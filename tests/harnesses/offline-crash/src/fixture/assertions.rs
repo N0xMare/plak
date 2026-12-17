@@ -6,10 +6,10 @@ use super::{
     ForkSessionRequest, FsyncEvidenceLog, HarnessResult, LocatorState, ModelResponse,
     OfflineReopenInspection, OfflineReopenOutcome, OpenSessionOutcome, OpenSessionRequest, Opened,
     PROTOCOL_VERSION, Path, ProbeReport, RebindSessionOutcome, RebindSessionRequest,
-    RecoverSessionOutcome, RecoverSessionRequest, RecoveryAction, RecoveryFact, RecoveryPhase,
-    RecoveryRequiredReport, SessionBackend, SessionContextStatusKind, SessionLocator,
-    SessionOperationId, SessionRecoveryAction, SessionRecoveryPhase, SessionWorkflowUnavailable,
-    TurnResultOutcome, Write, io, pause_if, runtime_binding, write_fsynced_json,
+    RecoveryAction, RecoveryFact, RecoveryPhase, RecoveryRequiredReport, SessionBackend,
+    SessionContextStatusKind, SessionLocator, SessionOperationId, SessionRecoveryAction,
+    SessionRecoveryPhase, TurnResultOutcome, Write, io, pause_if, runtime_binding,
+    write_fsynced_json,
 };
 
 pub(crate) async fn run_fixture(
@@ -106,7 +106,7 @@ pub(crate) async fn probe_fixture(
     let sessions = AgentSessions::new(backend)
         .map_err(|error| session_workflow_error("probe-service-create", &error))?;
     for attempt in 1_u8..=2 {
-        let predicted = match predicted_reopen(database, locator) {
+        let predicted = match plakous::sessions::rehearsal::inspect(&sessions, locator).await {
             Err(error) if error.kind() == AgentSessionsErrorKind::StaleLocator => {
                 locator = error
                     .current_locator()
@@ -212,18 +212,6 @@ fn check_prediction(
     }
 }
 
-/// What the read-only loaders of the one recovery predicate (the rehearsal
-/// and the `SQLite` recovery inspection) predict an open of this exact head
-/// does, over the same bytes the open loads (spec 01 §5.5).
-fn predicted_reopen(
-    database: &Path,
-    locator: SessionLocator,
-) -> Result<(OfflineReopenInspection, Option<RecoveryRequiredReport>), AgentSessionsError> {
-    let inspection = plakous::sessions::rehearsal::inspect_sqlite(database, locator)?;
-    let report = AgentSessions::inspect_recovery_sqlite(database, locator)?;
-    Ok((inspection, report))
-}
-
 async fn assert_recovery_remains_non_dispatching(
     sessions: &AgentSessions,
     source: SessionLocator,
@@ -231,27 +219,6 @@ async fn assert_recovery_remains_non_dispatching(
     workspace: &Path,
     controller: BoundaryController,
 ) -> HarnessResult {
-    let recover_operation = SessionOperationId::new("crash-harness:probe-recover")?;
-    let outcome = Box::pin(sessions.recover(RecoverSessionRequest::new(
-        recover_operation.clone(),
-        recovery.locator(),
-        runtime_binding(workspace, controller.clone())?,
-    )))
-    .await?;
-    match &outcome {
-        RecoverSessionOutcome::Unavailable {
-            operation_id,
-            recovery: still_required,
-            reason: SessionWorkflowUnavailable::WorkingRecovery,
-        } if operation_id == &recover_operation && still_required == recovery => {}
-        other => {
-            return Err(format!(
-                "working recovery guessed an outcome or changed authority: {other:?}"
-            )
-            .into());
-        }
-    }
-
     let context_operation = SessionOperationId::new("crash-harness:probe-context")?;
     let context = sessions
         .context_status(ContextStatusRequest::new(
@@ -451,7 +418,6 @@ fn recovery_report(
     let phase = match recovery.phase() {
         SessionRecoveryPhase::DispatchEvidence => RecoveryPhase::DispatchEvidence,
         SessionRecoveryPhase::EffectReconciliation => RecoveryPhase::EffectReconciliation,
-        SessionRecoveryPhase::CommitRecovery => RecoveryPhase::CommitRecovery,
         SessionRecoveryPhase::Finalization => RecoveryPhase::Finalization,
         _ => return Err("unknown public recovery phase".into()),
     };
@@ -460,7 +426,6 @@ fn recovery_report(
         .iter()
         .map(|obligation| {
             let action = match obligation.action() {
-                SessionRecoveryAction::CommitRecovery => RecoveryAction::CommitRecovery,
                 SessionRecoveryAction::ProviderEvidenceRequired => {
                     RecoveryAction::ProviderEvidenceRequired
                 }
@@ -483,7 +448,6 @@ fn recovery_report(
         phase,
         obligations,
         blocked: vec![
-            BlockedWorkingWorkflow::Recover,
             BlockedWorkingWorkflow::ContextStatus,
             BlockedWorkingWorkflow::Compact,
             BlockedWorkingWorkflow::Fork,

@@ -98,7 +98,7 @@ impl Driver {
         let component = runtime_component(RuntimeComponentKind::Operation, bytes)?;
         let operation = self.take_operation_id()?;
         let authority = self.authority.checkpoint();
-        let ledger = authority.manifest().ledger();
+        let ledger = authority.ledger();
         let provider = ledger
             .operation(provider_operation.0)
             .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
@@ -270,8 +270,7 @@ impl Driver {
     pub(super) fn continuation_bindings(
         &self,
     ) -> (ContinuationBindingReference, ContinuationBindingReference) {
-        let authority = self.authority.checkpoint();
-        let manifest = authority.manifest();
+        let manifest = self.authority.checkpoint();
         (
             ContinuationBindingReference::from(manifest.binding().admission().reference()),
             ContinuationBindingReference::from(manifest.tools().policy()),
@@ -368,12 +367,11 @@ impl Driver {
                 }
             }
             let prepared = match self.take_admitted_round(command.turn_id, over_budget) {
-                Ok(Some(admitted)) => Ok((admitted.attempt_id, RoundRequest::Admitted(admitted))),
-                Ok(None) => self.attempt_id().and_then(|attempt_id| {
+                Some(admitted) => Ok((admitted.attempt_id, RoundRequest::Admitted(admitted))),
+                None => self.attempt_id().and_then(|attempt_id| {
                     self.model_request(command, attempt_id, over_budget)
                         .map(|request| (attempt_id, RoundRequest::Fresh(Box::new(request))))
                 }),
-                Err(error) => Err(error),
             };
             let (attempt_id, request) = self
                 .finalize_continuation_on_refusal(command.turn_id, continuation_baton, prepared)
@@ -425,8 +423,7 @@ impl Driver {
                     "completed provider response lost its validated request plan",
                 )
             })?;
-            if let Err(error) = self.validate_provider_artifact_candidate(&provider_plan, &response)
-            {
+            if let Err(error) = self.validate_provider_state_source(&provider_plan, &response) {
                 let decision = self.fail_turn_decision(command.turn_id, &error).await?;
                 self.record_provider_decision(
                     command.turn_id,
@@ -439,9 +436,9 @@ impl Driver {
                 .await?;
                 return Err(error);
             }
-            if let Some(candidate) = response.family_artifact_candidate() {
+            if let Some(state) = response.provider_state() {
                 self.artifact_producer_prefix = Some((
-                    candidate.binding(),
+                    state.clone(),
                     provider_plan.request().stable_prefix().clone(),
                 ));
             }
@@ -623,10 +620,10 @@ impl Driver {
                 })
                 .count();
             let provider_programmatic = provider_programmatic_count != 0;
-            if provider_programmatic && response.family_artifact_candidate().is_none() {
+            if provider_programmatic && response.provider_state().is_none() {
                 let error = self.model_failure(
                     ModelErrorKind::IncompleteResponse,
-                    "provider-programmatic batch omitted its exact family artifact",
+                    "provider-programmatic batch omitted its continuation state",
                     ModelErrorPhase::Terminal,
                 );
                 let decision = self.fail_turn_decision(command.turn_id, &error).await?;
@@ -735,7 +732,7 @@ impl Driver {
                     attempt_id,
                     batch,
                     completed_operations,
-                    provider_artifact_transition(&provider_plan, &response),
+                    provider_artifact_transition(&response),
                 )
                 .await;
             self.finalize_continuation_on_refusal(command.turn_id, continuation_baton, promoted)

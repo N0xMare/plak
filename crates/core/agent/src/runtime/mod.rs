@@ -7,10 +7,9 @@ use crate::runtime::terminal::DurableTerminalResultRecord;
 use crate::state::{TurnMachine, TurnTransition};
 use crate::tool_runtime::{PendingEffectDecision, ToolRuntime, ToolRuntimeConfig, ToolScheduler};
 use crate::{
-    ActorCommandEffect, ActorControl, AgentError, AgentErrorKind, CheckpointId,
-    CheckpointObjectBundle, CommandAck, CommandId, EffectDecisionRef, EventHub, EventPipeline,
-    ResolvedHarnessPlan, RuntimeCheckpoint, SubscriptionLimits, TelemetryContext, TelemetryEmitter,
-    TurnControl, TurnEvents, TurnUsage,
+    ActorCommandEffect, ActorControl, AgentError, AgentErrorKind, CheckpointId, CommandAck,
+    CommandId, DriverState, EffectDecisionRef, EventHub, EventPipeline, ResolvedHarnessPlan,
+    SubscriptionLimits, TelemetryContext, TelemetryEmitter, TurnControl, TurnEvents, TurnUsage,
 };
 pub use config::AgentRequestPolicy;
 pub use config::RUNTIME_EXECUTOR_STACK_BYTES;
@@ -24,8 +23,7 @@ use plakous_model::{
     BranchId, CancellationToken, CanonicalHistory, Clock, CompiledProviderConfiguration,
     ContentBlock, ContextCapacityFailure, ConversationView, Digest, DriverInstanceId, IdGenerator,
     InstructionBlock, LanguageModel, ModelErrorTarget, ModelResponse, RunId, RuntimeModelAuthority,
-    SealedFamilyArtifactCandidate, SessionId, StableRequestPrefix, ToolResultBlock, TurnId,
-    ValidatedRequestPlan,
+    SessionId, StableRequestPrefix, ToolResultBlock, TurnId,
 };
 use plakous_tools::{
     FrozenToolRegistry, ProjectionCandidateAdmission, ToolExecutorBindings, ToolExposureMap,
@@ -48,8 +46,6 @@ pub enum CredentialWait {
     SessionWorkflow,
 }
 
-pub use durable::DurableCompactionReceipt;
-pub use durable::DurableCompactionRecoveryOutcome;
 pub use durable::DurableEffectEvidenceRecoveryOutcome;
 pub use durable::DurableEffectEvidenceRecoveryRequest;
 pub use durable::DurableRuntimeBranchOutcome;
@@ -60,14 +56,11 @@ pub use config::AgentConfig;
 mod checkpoint;
 mod durable;
 pub(crate) use durable::session::validate_seed_replay;
-mod family_artifact;
 pub(crate) mod feed_views;
 
 pub use durable::DurableSessionRuntime;
 pub(crate) use durable::turn_recovery::recovery_verdict_refuses;
 pub use durable::turn_recovery::{CheckpointRecoveryVerdict, checkpoint_recovery_verdict};
-pub use durable::{DurableBranchHold, DurableLineHead};
-pub use durable::{DurableCarryHead, DurableCarrySource};
 
 mod build;
 pub use build::compile_explicit_runtime_profile;
@@ -89,14 +82,14 @@ mod terminal;
 pub use terminal::checkpoint_closes_on_reopen;
 #[cfg(test)]
 pub(crate) use terminal::checkpoint_recovers_an_abandoned_turn;
+#[cfg(test)]
+pub(crate) use terminal::checkpoint_retained_history;
+pub(crate) use terminal::history_prunable_at;
 pub(crate) use terminal::valid_terminal_enrichment;
-pub(crate) use terminal::{checkpoint_retained_history, history_prunable_at};
 
 mod agent;
-pub use agent::{
-    abandon_and_release_many, close_admission, lease_released, line_owner, shutdown_for_transfer,
-};
-mod operation_record;
+pub use agent::{abandon_and_release_many, close_admission, line_owner, shutdown_for_transfer};
+pub(crate) mod operation_record;
 
 mod cleanup;
 
@@ -125,20 +118,13 @@ struct StoreTimeouts {
     cleanup: Duration,
 }
 
-#[derive(Clone)]
-struct RuntimeInstanceNonce([u8; 32]);
-
 /// Validated low-level durable branch handoff consumed by the private driver.
 ///
-/// High-level create/open/recovery workflows own store lookup and lease
-/// acquisition. This value admits an exact certified quiescent branch, after
-/// selectively folding checkpoint-contained terminal evidence when possible.
 pub(crate) struct DurableRuntimeBootstrap {
-    checkpoint: Arc<RuntimeCheckpoint>,
-    bundle: CheckpointObjectBundle,
+    checkpoint: Arc<DriverState>,
     branch: DurableBranchFacts,
     admission: crate::RevalidationFact,
-    /// Unconsumed job terminals a lease-only holder recorded for this head;
+    /// Unconsumed job terminals the previous owner recorded for this head;
     /// its first commit folds and consumes them.
     line_terminals: Vec<crate::manifest::LineJobTerminal>,
     /// A reopen verification that never owns the branch: it attaches to no
@@ -149,9 +135,6 @@ pub(crate) struct DurableRuntimeBootstrap {
 /// Builder for one independently owned agent actor.
 pub struct AgentBuilder {
     initial_named_state: crate::manifest::NamedState,
-    /// The line a durable genesis continues (a same-store carry); `None`
-    /// starts a new line.
-    line_carry: Option<Box<DurableCarryHead>>,
     /// Provenance recorded for a new line.
     line_origin: crate::session::LineOrigin,
     model: Arc<dyn LanguageModel>,
@@ -391,7 +374,7 @@ pub struct TurnResult {
     turn_id: TurnId,
     outcome: TurnResultOutcome,
     recovery_operation: Option<TurnRecoveryOperationId>,
-    checkpoint: Arc<RuntimeCheckpoint>,
+    checkpoint: Arc<DriverState>,
     conversation: ConversationView,
     usage: TurnUsage,
     feed_seq: Option<crate::feed::FeedSeq>,
@@ -735,11 +718,7 @@ struct OperationId(u64);
 
 enum ArtifactTransition {
     Preserve,
-    Replace {
-        candidate: SealedFamilyArtifactCandidate,
-        plan: Box<ValidatedRequestPlan>,
-        response_output_items: usize,
-    },
+    Replace(plakous_model::ProviderState),
     Clear,
 }
 

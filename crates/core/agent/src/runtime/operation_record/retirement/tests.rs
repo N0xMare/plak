@@ -625,18 +625,14 @@ fn retirement_keeps_a_yielded_locator_bound_group_and_its_below_p_children() -> 
     validate_live_retirement(&source, &retained, turn)?;
     let stripped = retained.without_retirement_source();
     let lifecycle = crate::runtime::operation_record::working_lifecycle(turn, &stripped)?;
-    let checkpoint = crate::checkpoint_bundle::tests::fixture_with_history_and_ledger(
+    let checkpoint = crate::state_fixture::fixture_with_history_and_ledger(
         plakous_model::CanonicalHistory::default(),
         3,
         true,
         Some(stripped.clone()),
         Some(lifecycle),
     )?;
-    let bundle = crate::RuntimeCheckpointCodec::bundle(&checkpoint, None)?;
-    assert_eq!(
-        bundle.validated_checkpoint()?.manifest().ledger(),
-        &stripped
-    );
+    assert_eq!(checkpoint.ledger(), &stripped);
     Ok(())
 }
 
@@ -735,31 +731,14 @@ fn assert_owned_publication_refusal(
     turn: TurnId,
 ) -> TestResult {
     let lifecycle = crate::runtime::operation_record::working_lifecycle(turn, &source)?;
-    let prior = crate::checkpoint_bundle::tests::fixture_with_history_and_ledger(
+    let prior = crate::state_fixture::fixture_with_history_and_ledger(
         plakous_model::CanonicalHistory::default(),
         3,
         true,
         Some(source),
-        Some(lifecycle.clone()),
+        Some(lifecycle),
     )?;
-    let bundle = crate::RuntimeCheckpointCodec::bundle(&prior, None)?;
-    let manifest = prior.manifest();
-    let candidate = crate::runtime::checkpoint::candidate::successor_candidate(
-        &prior,
-        &bundle,
-        crate::runtime::checkpoint::candidate::SuccessorFacts {
-            checkpoint_id: checkpoint(0x901)?,
-            lifecycle,
-            history: manifest.canonical().history().clone(),
-            ledger: lost_owner,
-            jobs: manifest.jobs().clone(),
-            named_state: manifest.named_state().clone(),
-            context: manifest.canonical().context().retained_for_exact_resume(),
-            family: manifest.family_artifact().cloned(),
-        },
-        1,
-        None,
-    );
+    let candidate = super::super::tests::candidate(&prior, lost_owner, checkpoint(0x901)?);
     assert_eq!(
         candidate.err().ok_or("lost owner published")?.message(),
         "retirement source disagrees with its parent"

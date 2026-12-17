@@ -23,7 +23,7 @@ impl Driver {
     ) -> Result<ValidatedRequestPlan, AgentError> {
         crate::runtime::continuation::restore_frame_plan(
             &self.provider_configuration,
-            self.authority.checkpoint().manifest(),
+            &self.authority.checkpoint(),
             provider_operation,
             provider_request,
             provider_plan_digest,
@@ -43,6 +43,7 @@ impl Driver {
             &frame.provider_request,
             frame.provider_plan_digest,
         )?;
+        self.validate_provider_state_source(&provider_plan, &frame.provider_response)?;
         let observation_budget_before_batch = self.observation_budget;
         let execution = Box::pin(self.resume_restored_batch(
             command,
@@ -104,7 +105,7 @@ impl Driver {
                 frame.attempt_id,
                 batch,
                 operations,
-                provider_artifact_transition(&provider_plan, &frame.provider_response),
+                provider_artifact_transition(&frame.provider_response),
             )
             .await;
         self.finalize_continuation_on_refusal(
@@ -142,13 +143,13 @@ impl Driver {
             frame.provider_plan_digest,
         )?;
         if !promoted {
-            self.validate_provider_artifact_candidate(&plan, &frame.provider_response)?;
+            self.validate_provider_state_source(&plan, &frame.provider_response)?;
             self.promote_completed_operations_with_history(
                 command.turn_id,
                 Some(history_segment_kind(frame.provider_response.output())),
                 frame.provider_response.output().iter().cloned(),
                 [frame.provider_operation],
-                provider_artifact_transition(&plan, &frame.provider_response),
+                provider_artifact_transition(&frame.provider_response),
             )
             .await?;
         }
@@ -200,7 +201,7 @@ impl Driver {
             frame.provider_plan_digest,
         )?;
         if !promoted {
-            self.validate_provider_artifact_candidate(&plan, &frame.provider_response)?;
+            self.validate_provider_state_source(&plan, &frame.provider_response)?;
         }
         let calls = frame
             .slots
@@ -345,7 +346,7 @@ impl Driver {
                 frame.attempt_id,
                 batch,
                 operations,
-                provider_artifact_transition(&plan, &frame.provider_response),
+                provider_artifact_transition(&frame.provider_response),
             )
             .await;
         self.finalize_continuation_on_refusal(

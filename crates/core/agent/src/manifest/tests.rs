@@ -1,6 +1,11 @@
 use super::context_state::compaction_provenance_identity;
 use super::*;
-use crate::checkpoint_bundle::RUNTIME_FORMAT_EPOCH;
+use crate::feed::{FeedSeq, FeedTail};
+use crate::session::rows::{
+    Head, JobWrite, NamedStateWrite, OpenedRows, ProviderStateRow, RootRow, RowDelta, SessionRow,
+    SessionState,
+};
+use crate::session::{BranchRevision, LineOrigin, SessionRevision};
 use crate::{
     CompilerModelFacts, CompilerRuntimeFacts, CompilerToolFacts, FeatureSupportFact,
     HARNESS_PLAN_COMPONENT_FORMAT_VERSION, HarnessCompilerInputs, HarnessPlanComponentEnvelope,
@@ -24,79 +29,6 @@ use plakous_model::{
 use uuid::Uuid;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
-
-#[test]
-fn million_command_links_drop_on_a_small_stack() -> TestResult {
-    let identity = digest(DigestDomain::Blob, b"drop-chain")?;
-    std::thread::Builder::new()
-        .stack_size(256 * 1024)
-        .spawn(move || {
-            let mut tail = None;
-            for _ in 0..1_000_000 {
-                tail = Some(Arc::new(LedgerNode {
-                    record: (),
-                    previous: tail,
-                    identity,
-                }));
-            }
-            let shared = tail.clone();
-            drop(tail);
-            drop(shared);
-        })?
-        .join()
-        .map_err(|_| "command-chain drop thread panicked")?;
-    Ok(())
-}
-
-#[test]
-fn million_operation_mutations_drop_on_a_small_stack() -> TestResult {
-    let entry = AuthenticatedOperationRecord::new(prepared_operation(1)?)?;
-    std::thread::Builder::new()
-        .stack_size(256 * 1024)
-        .spawn(move || {
-            let mut tail = None;
-            for _ in 0..1_000_000 {
-                tail = Some(Arc::new(OperationLedgerMutation {
-                    previous: tail,
-                    inserted: false,
-                    operation_identity: entry.identity,
-                    entry: entry.clone(),
-                }));
-            }
-            drop(tail);
-        })?
-        .join()
-        .map_err(|_| "operation-chain drop thread panicked")?;
-    Ok(())
-}
-
-#[test]
-fn ledger_drop_stops_at_a_shared_ancestor_and_releases_each_record_once() -> TestResult {
-    struct Record(Arc<std::sync::atomic::AtomicUsize>);
-    impl Drop for Record {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-    let dropped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let identity = digest(DigestDomain::Blob, b"shared-drop-chain")?;
-    let ancestor = Arc::new(LedgerNode {
-        record: Record(Arc::clone(&dropped)),
-        previous: None,
-        identity,
-    });
-    let tail = Arc::new(LedgerNode {
-        record: Record(Arc::clone(&dropped)),
-        previous: Some(Arc::clone(&ancestor)),
-        identity,
-    });
-    drop(tail);
-    assert_eq!(Arc::strong_count(&ancestor), 1);
-    assert_eq!(dropped.load(std::sync::atomic::Ordering::Relaxed), 1);
-    drop(ancestor);
-    assert_eq!(dropped.load(std::sync::atomic::Ordering::Relaxed), 2);
-    Ok(())
-}
 
 fn numeric_tool_segment(raw: &str) -> TestResult<HistorySegment> {
     let call_id = CallId::try_from(Uuid::from_u128(101))?;
@@ -145,7 +77,7 @@ fn numeric_tool_arguments_round_trip_checkpoint_segment() -> TestResult {
         r#"{"nested":[-0.0,1e2,1.5,9007199254740993,18446744073709551615]}"#,
     ] {
         let segment = numeric_tool_segment(raw)?;
-        let decoded = decode_bundle_history_segment(&encode_bundle_history_segment(&segment)?)?;
+        let decoded = HistorySegment::from_canonical(segment.canonical_bytes())?;
         assert_eq!(decoded, segment);
         assert_eq!(decoded.canonical_bytes(), segment.canonical_bytes());
         assert_eq!(decoded.identity(), segment.identity());
@@ -164,30 +96,12 @@ fn numeric_tool_segment_persisted_bytes_and_digest_are_unchanged() -> TestResult
     assert_eq!(segment.canonical_bytes(), canonical);
     assert_eq!(segment.identity().bytes(), &digest);
 
-    assert_eq!(encode_bundle_history_segment(&segment)?, canonical);
+    assert_eq!(HistorySegment::from_canonical(canonical)?, segment);
     Ok(())
 }
 
-/// Encodes `record`, then decodes it resolving each referenced component from
-/// the record's own components, as the checkpoint graph resolves them from
-/// its component objects.
 fn assert_operation_round_trips(record: &DurableOperationRecord) -> TestResult {
-    let mut components = BTreeMap::new();
-    OperationRecordWire::new(record, |component| {
-        let digest = crate::checkpoint_bundle::component_object_digest(component)?;
-        components.insert(*digest.bytes(), component.clone());
-        Ok::<_, RuntimeManifestError>(digest)
-    })?;
-    let decoded = OperationRecordWire::decode(
-        &encode_bundle_operation_record(record)?,
-        RUNTIME_FORMAT_EPOCH,
-    )?
-    .resolve(|digest| {
-        components
-            .get(digest.bytes())
-            .cloned()
-            .ok_or(RuntimeManifestError::Malformed)
-    })?;
+    let decoded: DurableOperationRecord = parse(&json(record)?)?;
     assert_eq!(&decoded, record);
     Ok(())
 }
@@ -297,7 +211,7 @@ fn an_unknown_outcome_finalizes_only_with_the_evidence_it_recorded() -> TestResu
                 DurableOperationState::Finalized(contradiction),
             ),
         ),
-        Err(RuntimeManifestError::InvalidLedger),
+        Err(StateError::InvalidLedger),
         "two different stories about one attempt is not one abandonment"
     );
     assert_eq!(
@@ -308,7 +222,7 @@ fn an_unknown_outcome_finalizes_only_with_the_evidence_it_recorded() -> TestResu
                 DurableOperationState::Finalized(evidence),
             ),
         ),
-        Err(RuntimeManifestError::InvalidLedger),
+        Err(StateError::InvalidLedger),
         "what is unknown has to be recorded before it is closed"
     );
     Ok(())
@@ -505,14 +419,12 @@ fn a_reopen_refuses_a_moved_bound_the_product_chose() -> TestResult {
 }
 
 #[test]
-fn provider_configuration_codec_revision_4_roundtrips_processing_tier() -> TestResult {
-    assert_eq!(RUNTIME_PROVIDER_CONFIGURATION_CODEC_REVISION, 4);
-    let configuration = provider_configuration()?;
+fn binding_roundtrips_provider_configuration_and_processing_tier() -> TestResult {
+    let original = quiescent("binding")?;
+    let configuration = original.provider_configuration();
     let model_implementation = configuration.effective().model_implementation().clone();
-
-    let encoded = encode_bundle_provider_configuration(&configuration)?;
-    let decoded = decode_bundle_provider_configuration(&encoded)?;
-
+    let reopened = DriverState::from_rows(&opened(&original)?)?;
+    let decoded = reopened.provider_configuration();
     assert_eq!(decoded, configuration);
     assert_eq!(
         decoded.effective().model_implementation(),
@@ -522,16 +434,14 @@ fn provider_configuration_codec_revision_4_roundtrips_processing_tier() -> TestR
 }
 
 #[test]
-fn provider_configuration_codec_rejects_predecessor_revisions() -> TestResult {
-    for revision in [2_u32, 3] {
-        let mut encoded = encode_bundle_provider_configuration(&provider_configuration()?)?;
-        encoded[8..12].copy_from_slice(&revision.to_be_bytes());
-
-        assert_eq!(
-            decode_bundle_provider_configuration(&encoded),
-            Err(RuntimeManifestError::UnsupportedVersion { found: revision })
-        );
-    }
+fn hydration_refuses_modified_binding_or_foreign_context() -> TestResult {
+    let original = quiescent("binding")?;
+    let mut rows = opened(&original)?;
+    rows.session.binding.push(0);
+    assert!(DriverState::from_rows(&rows).is_err());
+    rows.session.binding = original.binding_bytes()?;
+    rows.session.session = id(500)?;
+    assert!(DriverState::from_rows(&rows).is_err());
     Ok(())
 }
 
@@ -605,7 +515,7 @@ fn workflow_id(byte: u8) -> TestResult<SessionWorkflowRootId> {
 fn manifest(
     provenance: ProducerProvenance,
     lifecycle_and_ledger: Option<(RuntimeLifecycle, RuntimeOperationLedger)>,
-) -> TestResult<RuntimeManifest> {
+) -> TestResult<DriverState> {
     manifest_with_bounds(provenance, lifecycle_and_ledger, None)
 }
 
@@ -620,7 +530,7 @@ fn manifest_with_bounds(
     provenance: ProducerProvenance,
     lifecycle_and_ledger: Option<(RuntimeLifecycle, RuntimeOperationLedger)>,
     bounds: Option<(OutputBoundDisposition, OutputBoundDisposition)>,
-) -> TestResult<RuntimeManifest> {
+) -> TestResult<DriverState> {
     let persisted_configuration = match bounds {
         Some((persisted, _)) => provider_configuration_with_bound(persisted)?,
         None => provider_configuration()?,
@@ -698,7 +608,7 @@ fn manifest_with_bounds(
         admission,
     )?;
     let policy = BindingReference::new("tool-policy-authority", "policy-ref", 1)?;
-    let tools = ToolRuntimeManifest::new(
+    let tools = ToolBindings::new(
         component(RuntimeComponentKind::ToolRegistry, b"tool-registry-v1")?,
         component(RuntimeComponentKind::ToolExposure, b"tool-exposure-v1")?,
         component(
@@ -708,18 +618,16 @@ fn manifest_with_bounds(
         component(RuntimeComponentKind::EffectPolicy, b"effect-policy-v1")?,
         policy,
     )?;
-    let artifact = FamilyArtifact::new(
-        "responses",
-        RESPONSES_FAMILY_ARTIFACT_SCHEMA_REVISION,
-        RESPONSES_FAMILY_ARTIFACT_CODEC_REVISION,
-        digest(DigestDomain::ModelBinding, b"responses-binding-v1")?,
-        b"exact-responses-artifact-v1".as_slice(),
+    let provider_state = ProviderState::new(
+        plakous_model::ProviderStateKind::new("test.continuation")?,
+        7,
+        b"exact-state-v1".as_slice(),
     )?;
     let (lifecycle, ledger) = lifecycle_and_ledger.unwrap_or((
         RuntimeLifecycle::Quiescent,
         RuntimeOperationLedger::new(Vec::new(), Vec::new())?,
     ));
-    Ok(RuntimeManifest::new(
+    Ok(DriverState::new(
         provenance,
         RuntimeTopology {
             session_id: id(1)?,
@@ -730,8 +638,6 @@ fn manifest_with_bounds(
             fork: None,
             line: LineId::started_by(id(2)?),
             line_generation: 1,
-            lease_fence: 6,
-            commit_identity: digest(DigestDomain::ProviderOperation, b"commit")?,
         },
         lifecycle,
         harness_plan,
@@ -740,7 +646,7 @@ fn manifest_with_bounds(
         binding,
         tools,
         ledger,
-        Some(artifact),
+        Some(provider_state),
         None,
         JobLedger::default(),
         NamedState::default(),
@@ -748,11 +654,223 @@ fn manifest_with_bounds(
     )?)
 }
 
-fn quiescent(build: &str) -> TestResult<RuntimeCheckpoint> {
-    Ok(RuntimeCheckpoint::new(manifest(
-        ProducerProvenance::new("plakous", build, "offline")?,
-        None,
-    )?)?)
+fn quiescent(build: &str) -> TestResult<DriverState> {
+    manifest(ProducerProvenance::new("plakous", build, "offline")?, None)
+}
+
+fn opened(state: &DriverState) -> TestResult<OpenedRows> {
+    let topology = state.topology();
+    let mut rows = OpenedRows {
+        session: SessionRow {
+            session: topology.session_id,
+            state: SessionState::Live,
+            durability: state.durability(),
+            created_at: Timestamp::new(10, 0)?,
+            branch: topology.branch_id,
+            line: topology.line,
+            line_generation: topology.line_generation,
+            origin: LineOrigin::Created,
+            head: Head {
+                revision: BranchRevision::from_store(topology.branch_revision),
+                checkpoint: state.id(),
+            },
+            topology: SessionRevision::INITIAL,
+            feed: FeedTail::from_store(FeedSeq::new(1), FeedSeq::new(6)),
+            history_epoch: state.history_epoch(),
+            next_op: state.ledger().next_op(),
+            binding: state.binding_bytes()?,
+            context: state.context_bytes()?,
+        },
+        open_root: None,
+        history: state.canonical.history.segments().iter().cloned().collect(),
+        provider_state: state
+            .provider_state()
+            .into_iter()
+            .map(|provider| ProviderStateRow {
+                kind: provider.kind().as_str().to_owned(),
+                version: provider.version(),
+                epoch: state.history_epoch(),
+                covered: state.canonical.history.item_count() as u64,
+                state: provider.bytes().to_vec(),
+            })
+            .collect(),
+        commands: Vec::new(),
+        jobs: Vec::new(),
+        named_state: Vec::new(),
+    };
+    for delta in state.auxiliary_rows(None)? {
+        match delta {
+            RowDelta::Job(JobWrite::Put(job)) => rows.jobs.push(job),
+            RowDelta::NamedState(NamedStateWrite::Put { key, value }) => {
+                rows.named_state.push((key, value));
+            }
+            _ => return Err("unexpected initial row".into()),
+        }
+    }
+    Ok(rows)
+}
+
+#[test]
+fn hydration_derives_working_obligations_from_an_open_workflow() -> TestResult {
+    let prior = quiescent("workflow")?;
+    let workflow_id = workflow_id(5)?;
+    let root = RuntimeOperationRoot::SessionWorkflow(workflow_id);
+    let operation = DurableOperationRecord::new(
+        1,
+        DurableOperationKind::Compaction { workflow_id },
+        component(RuntimeComponentKind::Operation, b"workflow")?,
+        vec![DurableOperationTransition::new(
+            id(12)?,
+            DurableOperationState::Prepared,
+        )],
+    )?;
+    let ledger = RuntimeOperationLedger::new(Vec::new(), vec![operation])?;
+    let lifecycle = crate::runtime::operation_record::working_lifecycle_for_root(root, &ledger)?;
+    let state = manifest(prior.provenance.clone(), Some((lifecycle, ledger)))?;
+    let mut rows = opened(&state)?;
+    for delta in crate::runtime::operation_record::operation_rows(&prior, &state)? {
+        match delta {
+            RowDelta::AdmitRoot { root, command } => {
+                rows.open_root = Some(OpenRoot {
+                    root: RootRow {
+                        root,
+                        command,
+                        admitted: FeedSeq::new(6),
+                    },
+                    frame: None,
+                    calls: Vec::new(),
+                    attempts: Vec::new(),
+                });
+            }
+            RowDelta::Command(command) => rows.commands.push(command),
+            _ => return Err("unexpected workflow admission row".into()),
+        }
+    }
+    let reopened = DriverState::from_rows(&rows)?;
+    assert_eq!(reopened.kind(), HeadKind::Working);
+    assert_eq!(reopened.open_root(), rows.open_root.as_ref());
+    assert_eq!(reopened.lifecycle(), state.lifecycle());
+    assert_eq!(reopened.ledger(), state.ledger());
+    rows.open_root = None;
+    assert!(DriverState::from_rows(&rows).is_err());
+    Ok(())
+}
+
+#[test]
+fn historical_view_does_not_expose_the_live_continuation() -> TestResult {
+    let state = working()?.with_open_root(Some(OpenRoot {
+        root: RootRow {
+            root: RuntimeOperationRoot::Turn(id(20)?),
+            command: crate::CommandId::new("admit")?,
+            admitted: FeedSeq::new(5),
+        },
+        frame: None,
+        calls: Vec::new(),
+        attempts: Vec::new(),
+    }));
+    let earlier = state.at_history(id(4)?, CanonicalHistory::default());
+    assert_eq!(earlier.id(), id(4)?);
+    assert!(earlier.canonical().history().is_empty());
+    assert!(earlier.open_root().is_none());
+    assert!(earlier.provider_state().is_none());
+    assert_eq!(state.id(), id(3)?);
+    assert!(!state.canonical().history().is_empty());
+    assert!(state.open_root().is_some());
+    assert!(state.provider_state().is_some());
+    Ok(())
+}
+
+#[test]
+fn provider_continuation_is_bound_to_the_live_history_epoch() -> TestResult {
+    let state = quiescent("opaque")?.with_history_epoch(3);
+    let mut rows = opened(&state)?;
+    let reopened = DriverState::from_rows(&rows)?;
+    assert_eq!(reopened.history_epoch(), 3);
+    assert_eq!(reopened.provider_state(), state.provider_state());
+    assert!(!format!("{reopened:?}").contains("exact-state-v1"));
+    rows.provider_state[0].epoch = 2;
+    assert!(DriverState::from_rows(&rows).is_err());
+    rows.provider_state[0].epoch = 3;
+    rows.provider_state[0].covered += 1;
+    assert!(DriverState::from_rows(&rows).is_err());
+    Ok(())
+}
+
+#[test]
+fn only_changed_jobs_and_named_values_are_written() -> TestResult {
+    let mut prior = quiescent("auxiliary")?;
+    prior.jobs = JobLedger::new(4, vec![job_row(1)?, job_row(3)?])?;
+    prior.named_state = NamedState::default()
+        .put("stable".into(), &1.into())?
+        .put("old".into(), &2.into())?;
+    let mut next = DriverState::from_rows(&opened(&prior)?)?;
+    assert_eq!(next.auxiliary_rows(Some(&prior))?, []);
+    next.jobs = next.jobs.updated(5, [job_row(4)?], &[1])?;
+    next.named_state = next
+        .named_state
+        .drop_key("old")?
+        .put("new".into(), &3.into())?;
+    let changes = next.auxiliary_rows(Some(&prior))?;
+    assert!(matches!(changes.as_slice(), [
+        RowDelta::Job(JobWrite::Remove(1)),
+        RowDelta::Job(JobWrite::Put(row)),
+        RowDelta::NamedState(NamedStateWrite::Remove { key: old }),
+        RowDelta::NamedState(NamedStateWrite::Put { key: new, value }),
+    ] if row.job == 4 && old == "old" && new == "new" && value == b"3"));
+    next.jobs = next.jobs.cleared();
+    assert_eq!(DriverState::from_rows(&opened(&next)?)?, next);
+    Ok(())
+}
+
+#[test]
+fn hydration_rejects_mismatched_job_numbers_and_duplicate_keys() -> TestResult {
+    let mut state = quiescent("invalid-rows")?;
+    state.jobs = JobLedger::new(5, vec![job_row(2)?])?;
+    let mut rows = opened(&state)?;
+    rows.jobs[0].job = 3;
+    assert!(DriverState::from_rows(&rows).is_err());
+    rows.jobs[0].job = 2;
+    rows.named_state = vec![("key".into(), b"null".to_vec()); 2];
+    assert!(DriverState::from_rows(&rows).is_err());
+    Ok(())
+}
+
+#[test]
+fn decoding_row_records_revalidates_intent_transitions_and_commands() -> TestResult {
+    let mut operation = prepared_operation(1)?;
+    assert_operation_round_trips(&operation)?;
+    operation.transitions.clear();
+    assert!(parse::<DurableOperationRecord>(&json(&operation)?).is_err());
+    let mut command = command_record("retry", 1)?;
+    assert_eq!(parse::<DurableCommandRecord>(&json(&command)?)?, command);
+    command.command.bytes = Arc::from(b"changed".as_slice());
+    assert!(parse::<DurableCommandRecord>(&json(&command)?).is_err());
+    Ok(())
+}
+
+#[test]
+fn lifecycle_rejects_invalid_or_excess_obligations() -> TestResult {
+    let working = working()?;
+    for ids in [
+        vec![],
+        vec![0],
+        vec![1, 1],
+        (1..=u64::try_from(MAX_RUNTIME_RECORDS)? + 1).collect(),
+    ] {
+        let mut lifecycle = working.lifecycle.clone();
+        let RuntimeLifecycle::Working { obligations, .. } = &mut lifecycle else {
+            return Err("missing working lifecycle".into());
+        };
+        *obligations = ids
+            .into_iter()
+            .map(|operation| RecoveryObligation::new(operation, PROVIDER_HANDLER))
+            .collect();
+        assert_eq!(
+            lifecycle::validate_lifecycle_shape(&lifecycle),
+            Err(StateError::InvalidLifecycle)
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -796,7 +914,7 @@ fn interpreter_observation_is_closed_and_checkpoint_round_trips() -> TestResult 
     ] {
         assert_eq!(
             InterpreterObservation::new(1, availability, reason, cell, boundary),
-            Err(RuntimeManifestError::InvalidInterpreterObservation)
+            Err(StateError::InvalidInterpreterObservation)
         );
     }
     assert!(
@@ -820,7 +938,7 @@ fn interpreter_observation_is_closed_and_checkpoint_round_trips() -> TestResult 
         ProducerProvenance::new("plakous", "observation-build", "offline")?,
         None,
     )?;
-    let checkpoint = RuntimeCheckpoint::new(RuntimeManifest::new(
+    let checkpoint = DriverState::new(
         prior.provenance.clone(),
         prior.topology,
         prior.lifecycle.clone(),
@@ -830,28 +948,21 @@ fn interpreter_observation_is_closed_and_checkpoint_round_trips() -> TestResult 
         prior.binding.clone(),
         prior.tools.clone(),
         prior.ledger.clone(),
-        prior.family_artifact.clone(),
+        prior.provider_state.clone(),
         Some(observation.clone()),
         prior.jobs.clone(),
         NamedState::default(),
         prior.durability,
-    )?)?;
-    let bundle = crate::RuntimeCheckpointCodec::bundle(&checkpoint, None)?;
-    let decoded = crate::RuntimeCheckpointCodec::materialize(&bundle)?;
-    assert_eq!(
-        decoded.manifest().interpreter_observation(),
-        Some(&observation)
-    );
-    assert!(!bundle.objects().iter().any(|object| {
-        object
-            .canonical_bytes()
-            .windows(13)
-            .any(|bytes| bytes == b"print-secret!")
-    }));
+    )?;
+    let rows = opened(&checkpoint)?;
+    let decoded = DriverState::from_rows(&rows)?;
+    assert_eq!(decoded.interpreter_observation(), Some(&observation));
+    assert!(holds_retired_composition(&decoded));
+    assert!(require_recoverable(&decoded).is_err());
     Ok(())
 }
 
-fn working() -> TestResult<RuntimeCheckpoint> {
+fn working() -> TestResult<DriverState> {
     let turn_id = id(20)?;
     let operation = DurableOperationRecord::new(
         7,
@@ -874,13 +985,13 @@ fn working() -> TestResult<RuntimeCheckpoint> {
         obligations: vec![RecoveryObligation::new(7, PROVIDER_HANDLER)],
     };
     let ledger = RuntimeOperationLedger::new(Vec::new(), vec![operation])?;
-    Ok(RuntimeCheckpoint::new(manifest(
+    manifest(
         ProducerProvenance::new("plakous", "working-build", "offline")?,
         Some((lifecycle, ledger)),
-    )?)?)
+    )
 }
 
-fn witness(manifest: &RuntimeManifest) -> TestResult<RuntimeRevalidationWitness> {
+fn witness(manifest: &DriverState) -> TestResult<RuntimeRevalidationWitness> {
     let binding = manifest.binding();
     let tools = manifest.tools();
     Ok(RuntimeRevalidationWitness::new(
@@ -1261,7 +1372,7 @@ fn native_provenance_names_the_summary_and_its_trailing_tail() -> TestResult {
     forged.trailing_segment_count = 5;
     assert_eq!(
         forged.validate(),
-        Err(RuntimeManifestError::InvalidCompactionProvenance)
+        Err(StateError::InvalidCompactionProvenance)
     );
     let mut forged = provenance.clone();
     forged.trailing_segment_count = 1;
@@ -1269,7 +1380,7 @@ fn native_provenance_names_the_summary_and_its_trailing_tail() -> TestResult {
     let forged: CompactionProvenance = parse(&json(&forged)?)?;
     assert_eq!(
         forged.validate_history_prefix(&successor),
-        Err(RuntimeManifestError::InvalidCompactionProvenance),
+        Err(StateError::InvalidCompactionProvenance),
         "a tail count that misplaces the summary is refused against history"
     );
     provenance.validate_history_prefix(&successor)?;
@@ -1284,14 +1395,14 @@ fn runtime_context_genesis_resume_branch_rotations_and_redaction_are_closed() ->
     let checkpoint = id::<CheckpointId>(80_004)?;
     assert_eq!(
         RuntimeContextState::genesis(session, branch, [0; 32]),
-        Err(RuntimeManifestError::InvalidContextState)
+        Err(StateError::InvalidContextState)
     );
     let source = RuntimeContextState::genesis(session, branch, [0x41; 32])?;
     assert_eq!(source.affinity().epoch(), 0);
     source.validate_binding(session, branch)?;
     assert_eq!(
         source.validate_binding(session, target_branch),
-        Err(RuntimeManifestError::InvalidContextState)
+        Err(StateError::InvalidContextState)
     );
     assert_eq!(source.retained_for_exact_resume(), source);
     assert!(!format!("{source:?}").contains("4141414141414141"));
@@ -1312,7 +1423,7 @@ fn runtime_context_genesis_resume_branch_rotations_and_redaction_are_closed() ->
             checkpoint,
             RuntimeContextTransitionKind::Rebind,
         ),
-        Err(RuntimeManifestError::InvalidContextTransition)
+        Err(StateError::InvalidContextTransition)
     );
     assert_eq!(
         fork.validate_branch_transition_from(
@@ -1320,7 +1431,7 @@ fn runtime_context_genesis_resume_branch_rotations_and_redaction_are_closed() ->
             id(80_005)?,
             RuntimeContextTransitionKind::OrdinaryFork,
         ),
-        Err(RuntimeManifestError::InvalidContextTransition)
+        Err(StateError::InvalidContextTransition)
     );
     let other_source = RuntimeContextState::genesis(session, branch, [0x43; 32])?;
     assert_eq!(
@@ -1329,11 +1440,11 @@ fn runtime_context_genesis_resume_branch_rotations_and_redaction_are_closed() ->
             checkpoint,
             RuntimeContextTransitionKind::OrdinaryFork,
         ),
-        Err(RuntimeManifestError::InvalidContextTransition)
+        Err(StateError::InvalidContextTransition)
     );
     assert_eq!(
         source.ordinary_fork(checkpoint, session, branch, [0x44; 32]),
-        Err(RuntimeManifestError::InvalidContextTransition)
+        Err(StateError::InvalidContextTransition)
     );
 
     let rebind_branch = id::<BranchId>(80_006)?;
@@ -1363,38 +1474,24 @@ fn runtime_context_codec_recomputes_identities_and_is_bounded() -> TestResult {
     tampered[index] ^= 1;
     assert_eq!(
         RuntimeContextState::decode(&tampered),
-        Err(RuntimeManifestError::IntegrityMismatch)
+        Err(StateError::IntegrityMismatch)
     );
-    let body = decode_envelope(
-        &encoded,
-        CONTEXT_STATE_MAGIC,
-        RUNTIME_CONTEXT_STATE_CODEC_REVISION,
-        MAX_RUNTIME_CONTEXT_STATE_BYTES,
-        b"runtime-context-state",
-    )?;
-    let mut forged_state: RuntimeContextState = parse(body)?;
+    let mut forged_state = state.clone();
     forged_state.identity = digest(DigestDomain::ContextBudget, b"forged identity")?;
-    let forged_identity = json(&forged_state)?;
-    let forged = encode_envelope(
-        CONTEXT_STATE_MAGIC,
-        RUNTIME_CONTEXT_STATE_CODEC_REVISION,
-        &forged_identity,
-        root_integrity(b"runtime-context-state", &forged_identity)?,
-        MAX_RUNTIME_CONTEXT_STATE_BYTES,
-    )?;
+    let forged = forged_state.encode()?;
     assert_eq!(
         RuntimeContextState::decode(&forged),
-        Err(RuntimeManifestError::IntegrityMismatch)
+        Err(StateError::IntegrityMismatch)
     );
     let mut trailing = encoded;
     trailing.push(0);
     assert_eq!(
         RuntimeContextState::decode(&trailing),
-        Err(RuntimeManifestError::TrailingBytes)
+        Err(StateError::TrailingBytes)
     );
     assert_eq!(
         RuntimeContextState::decode(&vec![0; MAX_RUNTIME_CONTEXT_STATE_BYTES + 1]),
-        Err(RuntimeManifestError::EnvelopeSize)
+        Err(StateError::EnvelopeSize)
     );
     Ok(())
 }
@@ -1453,7 +1550,7 @@ fn occupancy_anchor_round_trips_and_no_successor_inherits_it() -> TestResult {
                 checkpoint,
                 RuntimeContextTransitionKind::OrdinaryFork,
             ),
-        Err(RuntimeManifestError::InvalidContextTransition),
+        Err(StateError::InvalidContextTransition),
         "a branch successor never carries an anchor"
     );
     let (compacted, _, _) =
@@ -1561,13 +1658,13 @@ fn historical_semantic_compaction_rotation_decodes_and_stays_constant_sized() ->
             &large_history,
             [0x64; 32],
         ),
-        Err(RuntimeManifestError::InvalidCompactionProvenance)
+        Err(StateError::InvalidCompactionProvenance)
     );
     Ok(())
 }
 
 #[test]
-fn operation_avl_shares_unaffected_subtrees_and_replays_every_mutation() -> TestResult {
+fn operation_updates_preserve_order_and_refuse_rewritten_transitions() -> TestResult {
     let operations = (1..=7)
         .map(prepared_operation)
         .collect::<TestResult<Vec<_>>>()?;
@@ -1579,34 +1676,16 @@ fn operation_avl_shares_unaffected_subtrees_and_replays_every_mutation() -> Test
         2,
         DurableOperationTransition::new(id(30_002)?, DurableOperationState::Dispatched),
     )?;
-    let before_root = appended
-        .operation_root
-        .as_ref()
-        .expect("nonempty operation map");
-    let after_root = updated
-        .operation_root
-        .as_ref()
-        .expect("nonempty operation map");
-    assert!(Arc::ptr_eq(
-        before_root.right.as_ref().expect("right subtree"),
-        after_root.right.as_ref().expect("right subtree")
-    ));
+    assert_eq!(
+        appended.operation(2).ok_or("operation")?.state(),
+        &DurableOperationState::Prepared
+    );
     let updated = updated.transition_operation(
         8,
         DurableOperationTransition::new(id(30_008)?, DurableOperationState::Dispatched),
     )?;
 
-    let delta = updated
-        .operation_delta_since(&base)
-        .expect("base is an exact pointer ancestor");
-    assert_eq!(
-        delta
-            .iter()
-            .copied()
-            .map(|mutation| (mutation.inserted(), mutation.record().operation_id()))
-            .collect::<Vec<_>>(),
-        vec![(true, 8), (true, 9), (false, 2), (false, 8)]
-    );
+    assert_eq!(updated.next_op(), 10);
     assert_eq!(
         updated
             .operations()
@@ -1616,18 +1695,7 @@ fn operation_avl_shares_unaffected_subtrees_and_replays_every_mutation() -> Test
         (1..=9).collect::<Vec<_>>()
     );
 
-    let semantic_base =
-        RuntimeOperationLedger::new(Vec::new(), base.operations().into_iter().cloned().collect())?;
-    assert_eq!(
-        updated
-            .operation_delta_since(&semantic_base)
-            .expect("authenticated semantic ancestor")
-            .len(),
-        4
-    );
-
-    let current =
-        operation_map_get(updated.operation_root.as_deref(), 2).expect("updated operation exists");
+    let current = updated.operation(2).expect("updated operation exists");
     let invalid_prefix = DurableOperationRecord::new(
         2,
         current.kind.clone(),
@@ -1639,7 +1707,7 @@ fn operation_avl_shares_unaffected_subtrees_and_replays_every_mutation() -> Test
     )?;
     assert_eq!(
         updated.replace_operation(invalid_prefix),
-        Err(RuntimeManifestError::InvalidLedger)
+        Err(StateError::InvalidLedger)
     );
     assert_eq!(updated.unresolved_operation_count(), 9);
     let updated = updated.transition_operation(
@@ -1670,11 +1738,11 @@ fn operation_avl_shares_unaffected_subtrees_and_replays_every_mutation() -> Test
 fn process_session_identity_kind_and_closed_lifetime_round_trip() -> TestResult {
     assert_eq!(
         ProcessSessionId::new([0; PROCESS_SESSION_ID_BYTES]),
-        Err(RuntimeManifestError::InvalidLedger)
+        Err(StateError::InvalidLedger)
     );
     assert_eq!(
         ProcessSessionOwnerGeneration::new(0),
-        Err(RuntimeManifestError::InvalidLedger)
+        Err(StateError::InvalidLedger)
     );
     let turn_id = id(89_001)?;
     let session_id = ProcessSessionId::new([0x89; PROCESS_SESSION_ID_BYTES])?;
@@ -1741,7 +1809,7 @@ fn process_session_identity_kind_and_closed_lifetime_round_trip() -> TestResult 
                 request.clone(),
                 transitions,
             ),
-            Err(RuntimeManifestError::InvalidLedger)
+            Err(StateError::InvalidLedger)
         );
     }
 
@@ -1761,7 +1829,7 @@ fn process_session_identity_kind_and_closed_lifetime_round_trip() -> TestResult 
     let ledger = RuntimeOperationLedger::new(Vec::new(), vec![record])?;
     assert_eq!(
         ledger.append_operation(duplicate),
-        Err(RuntimeManifestError::InvalidLedger)
+        Err(StateError::InvalidLedger)
     );
     Ok(())
 }
@@ -1868,7 +1936,7 @@ fn composition_child_round_trip_binds_parent_sequence_and_canonical_call() -> Te
                     DurableOperationState::Prepared,
                 )],
             ),
-            Err(RuntimeManifestError::InvalidLedger)
+            Err(StateError::InvalidLedger)
         );
     }
     Ok(())
@@ -2027,16 +2095,11 @@ fn composition_continuation_with_request(
 }
 
 #[test]
-fn whole_composition_graph_round_trips_through_checkpoint_materialization() -> TestResult {
-    let ledger = RuntimeOperationLedger::new(Vec::new(), composition_graph_records()?)?;
-    validate_composition_graph(&ledger)?;
-    let checkpoint = RuntimeCheckpoint::new(manifest(
-        ProducerProvenance::new("plakous", "composition-graph-build", "offline")?,
-        Some((RuntimeLifecycle::Quiescent, ledger)),
-    )?)?;
-    let bundle = crate::RuntimeCheckpointCodec::bundle(&checkpoint, None)?;
-    let decoded = crate::RuntimeCheckpointCodec::materialize(&bundle)?;
-    assert_eq!(decoded.manifest().ledger(), checkpoint.manifest().ledger());
+fn whole_composition_graph_round_trips_through_operation_records() -> TestResult {
+    let records = composition_graph_records()?;
+    let decoded: Vec<DurableOperationRecord> = parse(&json(&records)?)?;
+    assert_eq!(decoded, records);
+    validate_composition_graph(&RuntimeOperationLedger::new(Vec::new(), decoded)?)?;
     Ok(())
 }
 
@@ -2053,7 +2116,7 @@ fn whole_composition_graph_rejects_foreign_continuation_descriptor() -> TestResu
 
     assert_eq!(
         validate_composition_graph(&ledger),
-        Err(RuntimeManifestError::InvalidLedger)
+        Err(StateError::InvalidLedger)
     );
     Ok(())
 }
@@ -2071,7 +2134,7 @@ fn whole_composition_graph_rejects_foreign_continuation_host() -> TestResult {
 
     assert_eq!(
         validate_composition_graph(&ledger),
-        Err(RuntimeManifestError::InvalidLedger)
+        Err(StateError::InvalidLedger)
     );
     Ok(())
 }
@@ -2108,7 +2171,7 @@ fn whole_composition_graph_rejects_foreign_and_contradictory_edges() -> TestResu
         RuntimeOperationLedger::new(Vec::new(), vec![evaluation.clone(), foreign_continuation])?;
     assert_eq!(
         validate_composition_graph(&ledger),
-        Err(RuntimeManifestError::InvalidLedger)
+        Err(StateError::InvalidLedger)
     );
 
     let wrong_sequence = DurableOperationRecord::new(
@@ -2139,7 +2202,7 @@ fn whole_composition_graph_rejects_foreign_and_contradictory_edges() -> TestResu
     let ledger = RuntimeOperationLedger::new(Vec::new(), vec![evaluation, wrong_sequence])?;
     assert_eq!(
         validate_composition_graph(&ledger),
-        Err(RuntimeManifestError::InvalidLedger)
+        Err(StateError::InvalidLedger)
     );
     Ok(())
 }
@@ -2184,10 +2247,7 @@ fn process_session_working_obligation_is_effect_evidence_only() -> TestResult {
             RuntimeOperationLedger::new(Vec::new(), vec![operation.clone()])?,
         )),
     )?;
-    assert_eq!(
-        recovered.lifecycle().checkpoint_kind(),
-        RuntimeCheckpointKind::Working
-    );
+    assert_eq!(recovered.lifecycle().checkpoint_kind(), HeadKind::Working);
 
     let forbidden = RuntimeLifecycle::Working {
         root: RuntimeWorkingRoot::Turn {
@@ -2212,8 +2272,8 @@ fn process_session_working_obligation_is_effect_evidence_only() -> TestResult {
     )
     .expect_err("an active direct-host session has no non-dispatch recovery handler");
     assert_eq!(
-        error.downcast_ref::<RuntimeManifestError>(),
-        Some(&RuntimeManifestError::InvalidLifecycle)
+        error.downcast_ref::<StateError>(),
+        Some(&StateError::InvalidLifecycle)
     );
     Ok(())
 }
@@ -2275,7 +2335,7 @@ fn only_commands_may_be_atomically_recorded_as_finalized() -> TestResult {
             component(RuntimeComponentKind::Operation, b"provider-request-v1")?,
             vec![transition],
         ),
-        Err(RuntimeManifestError::InvalidLedger)
+        Err(StateError::InvalidLedger)
     );
     assert_eq!(
         DurableOperationRecord::new(
@@ -2295,7 +2355,7 @@ fn only_commands_may_be_atomically_recorded_as_finalized() -> TestResult {
                 ),
             ],
         ),
-        Err(RuntimeManifestError::InvalidLedger)
+        Err(StateError::InvalidLedger)
     );
     Ok(())
 }
@@ -2330,7 +2390,7 @@ fn same_checkpoint_finalization_cannot_replace_terminal_evidence() -> TestResult
             component(RuntimeComponentKind::Operation, b"provider-request-v2")?,
             transitions,
         ),
-        Err(RuntimeManifestError::InvalidLedger)
+        Err(StateError::InvalidLedger)
     );
     let accepted = DurableOperationRecord::new(
         90_014,
@@ -2408,7 +2468,7 @@ fn hosted_continuations_have_no_unrecoverable_published_state() -> TestResult {
                     request.clone(),
                     vec![DurableOperationTransition::new(id(90_107)?, forbidden)],
                 ),
-                Err(RuntimeManifestError::InvalidLedger)
+                Err(StateError::InvalidLedger)
             );
         }
     }
@@ -2489,7 +2549,7 @@ fn locator_evidence_is_provider_or_compaction_only_and_latest_supersedes() -> Te
                 ),
             ],
         ),
-        Err(RuntimeManifestError::InvalidLedger)
+        Err(StateError::InvalidLedger)
     );
     assert_eq!(
         DurableOperationRecord::new(
@@ -2511,7 +2571,7 @@ fn locator_evidence_is_provider_or_compaction_only_and_latest_supersedes() -> Te
                 ),
             ],
         ),
-        Err(RuntimeManifestError::InvalidLedger)
+        Err(StateError::InvalidLedger)
     );
     assert!(
         DurableOperationRecord::new(
@@ -2601,8 +2661,8 @@ fn lifecycle_rejects_mixed_operation_roots() -> TestResult {
     )
     .expect_err("mixed logical roots must fail closed");
     assert_eq!(
-        error.downcast_ref::<RuntimeManifestError>(),
-        Some(&RuntimeManifestError::InvalidLifecycle)
+        error.downcast_ref::<StateError>(),
+        Some(&StateError::InvalidLifecycle)
     );
     Ok(())
 }
@@ -2695,7 +2755,7 @@ fn command_append_rejects_duplicate_identity_through_persistent_index() -> TestR
         .append_command(command_record("same-command", 1)?)?;
     assert_eq!(
         ledger.append_command(command_record("same-command", 2)?),
-        Err(RuntimeManifestError::InvalidLedger)
+        Err(StateError::InvalidLedger)
     );
     assert_eq!(ledger.commands().len(), 1);
     Ok(())
@@ -2775,113 +2835,7 @@ fn effect_reconciliation_accepts_mixed_ambiguous_and_finalization_obligations() 
         ProducerProvenance::new("plakous", "mixed-effect-build", "offline")?,
         Some((lifecycle, ledger)),
     )?;
-    assert_eq!(
-        manifest.lifecycle().checkpoint_kind(),
-        RuntimeCheckpointKind::Working
-    );
-    Ok(())
-}
-
-#[test]
-fn checkpoint_construction_and_graph_publication_are_compositional() -> TestResult {
-    let operation = DurableOperationRecord::new(
-        1,
-        DurableOperationKind::Command { turn_id: None },
-        component(RuntimeComponentKind::Operation, b"checkpoint-operation-v1")?,
-        vec![
-            DurableOperationTransition::new(id(60_001)?, DurableOperationState::Prepared),
-            DurableOperationTransition::new(
-                id(60_002)?,
-                DurableOperationState::ProvenNotDispatched(component(
-                    RuntimeComponentKind::Operation,
-                    b"checkpoint-nondispatch-v1",
-                )?),
-            ),
-            DurableOperationTransition::new(
-                id(60_003)?,
-                DurableOperationState::Finalized(component(
-                    RuntimeComponentKind::Operation,
-                    b"checkpoint-nondispatch-v1",
-                )?),
-            ),
-        ],
-    )?;
-    let ledger = RuntimeOperationLedger::new(
-        vec![command_record("checkpoint-command", 1)?],
-        vec![operation],
-    )?;
-    let manifest = manifest(
-        ProducerProvenance::new("plakous", "composition-build", "offline")?,
-        Some((RuntimeLifecycle::Quiescent, ledger)),
-    )?;
-    let checkpoint = RuntimeCheckpoint::new(manifest.clone())?;
-    assert_eq!(
-        RuntimeCheckpoint::new(manifest)?.integrity(),
-        checkpoint.integrity()
-    );
-
-    let bundle = crate::RuntimeCheckpointCodec::bundle(&checkpoint, None)?;
-
-    let next_operation = DurableOperationRecord::new(
-        2,
-        DurableOperationKind::Command { turn_id: None },
-        component(
-            RuntimeComponentKind::Operation,
-            b"next-checkpoint-operation-v1",
-        )?,
-        vec![
-            DurableOperationTransition::new(id(61_001)?, DurableOperationState::Prepared),
-            DurableOperationTransition::new(
-                id(61_002)?,
-                DurableOperationState::ProvenNotDispatched(component(
-                    RuntimeComponentKind::Operation,
-                    b"next-checkpoint-nondispatch-v1",
-                )?),
-            ),
-            DurableOperationTransition::new(
-                id(61_003)?,
-                DurableOperationState::Finalized(component(
-                    RuntimeComponentKind::Operation,
-                    b"next-checkpoint-nondispatch-v1",
-                )?),
-            ),
-        ],
-    )?;
-    let prior = checkpoint.manifest();
-    let next_ledger = prior
-        .ledger
-        .append_command(command_record("next-checkpoint-command", 2)?)?
-        .append_operation(next_operation)?;
-    let mut next_topology = prior.topology;
-    next_topology.parent_checkpoint_id = Some(next_topology.checkpoint_id);
-    next_topology.checkpoint_id = id(61_004)?;
-    next_topology.branch_revision += 1;
-    next_topology.commit_identity = digest(DigestDomain::ProviderOperation, b"next-commit")?;
-    let next_checkpoint = RuntimeCheckpoint::new(RuntimeManifest::new(
-        prior.provenance.clone(),
-        next_topology,
-        RuntimeLifecycle::Quiescent,
-        prior.harness_plan.clone(),
-        prior.provider_configuration.clone(),
-        prior.canonical.clone(),
-        prior.binding.clone(),
-        prior.tools.clone(),
-        next_ledger,
-        prior.family_artifact.clone(),
-        prior.interpreter_observation.clone(),
-        prior.jobs.clone(),
-        NamedState::default(),
-        prior.durability,
-    )?)?;
-    let advanced = crate::RuntimeCheckpointCodec::advance(&next_checkpoint, &bundle)?;
-    assert_eq!(
-        advanced.validated_checkpoint()?.integrity(),
-        next_checkpoint.integrity()
-    );
-    assert_eq!(
-        crate::RuntimeCheckpointCodec::materialize(&advanced)?,
-        next_checkpoint
-    );
+    assert_eq!(manifest.lifecycle().checkpoint_kind(), HeadKind::Working);
     Ok(())
 }
 
@@ -2936,14 +2890,14 @@ fn effect_decision_pause_is_exact_pre_dispatch_and_closed() -> TestResult {
                 ),
             ],
         ),
-        Err(RuntimeManifestError::InvalidLedger)
+        Err(StateError::InvalidLedger)
     );
     assert_eq!(
         record.append_transition(DurableOperationTransition::new(
             id(70_008)?,
             DurableOperationState::Dispatched,
         )),
-        Err(RuntimeManifestError::InvalidLedger)
+        Err(StateError::InvalidLedger)
     );
     let completed = record.append_transition(DurableOperationTransition::new(
         id(70_009)?,
@@ -2956,227 +2910,6 @@ fn effect_decision_pause_is_exact_pre_dispatch_and_closed() -> TestResult {
         completed.state(),
         DurableOperationState::ProvenNotDispatched(_)
     ));
-    Ok(())
-}
-
-#[test]
-fn lifecycle_codec_golden_matrix_is_closed_bounded_and_tamper_checked() -> TestResult {
-    assert_eq!(RUNTIME_FORMAT_EPOCH, 41);
-    assert_eq!(RUNTIME_LIFECYCLE_CODEC_REVISION, 4);
-    let signature = RecoveryHandlerSignature::new;
-    let command = RecoveryObligation::new(
-        11,
-        signature(
-            RecoveryObligationKind::Command,
-            RecoveryAction::ProvenNotDispatched,
-        ),
-    );
-    let provider = RecoveryObligation::new(
-        12,
-        signature(
-            RecoveryObligationKind::ProviderAttempt,
-            RecoveryAction::ProviderEvidenceRequired,
-        ),
-    );
-    let decision = RecoveryObligation::new(
-        13,
-        signature(
-            RecoveryObligationKind::EffectDecision,
-            RecoveryAction::FinalizationRequired,
-        ),
-    );
-    let effect = RecoveryObligation::new(
-        14,
-        signature(
-            RecoveryObligationKind::Effect,
-            RecoveryAction::EffectEvidenceRequired,
-        ),
-    );
-    let commit = RecoveryObligation::new(
-        15,
-        signature(
-            RecoveryObligationKind::Commit,
-            RecoveryAction::CommitRecovery,
-        ),
-    );
-    let finalization = RecoveryObligation::new(
-        16,
-        signature(
-            RecoveryObligationKind::ProviderAttempt,
-            RecoveryAction::FinalizationRequired,
-        ),
-    );
-    let compaction = RecoveryObligation::new(
-        17,
-        signature(
-            RecoveryObligationKind::Compaction,
-            RecoveryAction::ProviderEvidenceRequired,
-        ),
-    );
-    let cases = [
-        (
-            "quiescent",
-            RuntimeLifecycle::Quiescent,
-            209,
-            "82233f1edf6b023b68d4e805c9d35b457705d3dd41719659b6ae65cfd885ea78",
-        ),
-        (
-            "dispatch-evidence",
-            RuntimeLifecycle::Working {
-                root: RuntimeWorkingRoot::Turn {
-                    turn_id: id(0x100)?,
-                    next_round: 1,
-                },
-                recovery_phase: WorkingRecoveryPhase::DispatchEvidence,
-                obligations: vec![command, provider],
-            },
-            531,
-            "7ddce6fb11d354c54474aa9fbf574b1975c059f7abe3aa54dfa47d2f6e63d3ed",
-        ),
-        (
-            "effect-reconciliation",
-            RuntimeLifecycle::Working {
-                root: RuntimeWorkingRoot::Turn {
-                    turn_id: id(0x200)?,
-                    next_round: 2,
-                },
-                recovery_phase: WorkingRecoveryPhase::EffectReconciliation,
-                obligations: vec![decision, effect],
-            },
-            529,
-            "91a58c0ceb292d03ba71de5a488f7e434cb2146d66082200bfe960d5cbb70afe",
-        ),
-        (
-            "commit-recovery",
-            RuntimeLifecycle::Working {
-                root: RuntimeWorkingRoot::Turn {
-                    turn_id: id(0x300)?,
-                    next_round: 3,
-                },
-                recovery_phase: WorkingRecoveryPhase::CommitRecovery,
-                obligations: vec![commit],
-            },
-            422,
-            "d3509d1d589efccc2f03eb2b5eb0f9cde2f0b00764d4cde58a905a48f91ace2f",
-        ),
-        (
-            "finalization",
-            RuntimeLifecycle::Working {
-                root: RuntimeWorkingRoot::Turn {
-                    turn_id: id(0x400)?,
-                    next_round: 4,
-                },
-                recovery_phase: WorkingRecoveryPhase::Finalization,
-                obligations: vec![finalization],
-            },
-            437,
-            "7065e684d6a968da9e20e406e15e0cfe953692b2e26d125f197896be8279ccc4",
-        ),
-        (
-            "session-workflow",
-            RuntimeLifecycle::Working {
-                root: RuntimeWorkingRoot::SessionWorkflow(workflow_id(0x51)?),
-                recovery_phase: WorkingRecoveryPhase::DispatchEvidence,
-                obligations: vec![compaction],
-            },
-            482,
-            "ced60b9c1570c56342c39e0b748d8383291b8e2e2064dfdfccb398425118a922",
-        ),
-    ];
-
-    for (label, lifecycle, expected_length, expected_digest) in &cases {
-        let encoded = RuntimeLifecycleCodec::encode(lifecycle)?;
-        assert_eq!(encoded.len(), *expected_length, "{label}");
-        assert_eq!(
-            hex(Digest::sha256(DigestDomain::Blob, 1, &[&encoded])?.bytes()),
-            *expected_digest,
-            "{label}"
-        );
-        assert_eq!(RuntimeLifecycleCodec::decode(&encoded)?, lifecycle.clone());
-    }
-
-    let valid = RuntimeLifecycleCodec::encode(&cases[1].1)?;
-    let mut tampered = valid.clone();
-    let index = tampered
-        .windows(7)
-        .position(|s| s == b"Working")
-        .ok_or("working lifecycle")?;
-    tampered[index] ^= 1;
-    assert_eq!(
-        RuntimeLifecycleCodec::decode(&tampered),
-        Err(RuntimeManifestError::IntegrityMismatch)
-    );
-    let mut trailing = valid.clone();
-    trailing.push(0);
-    assert_eq!(
-        RuntimeLifecycleCodec::decode(&trailing),
-        Err(RuntimeManifestError::TrailingBytes)
-    );
-    let body = decode_envelope(
-        &valid,
-        LIFECYCLE_MAGIC,
-        RUNTIME_LIFECYCLE_CODEC_REVISION,
-        MAX_RUNTIME_LIFECYCLE_BYTES,
-        b"runtime-lifecycle",
-    )?;
-    let rewrap = |body: &[u8]| {
-        encode_envelope(
-            LIFECYCLE_MAGIC,
-            RUNTIME_LIFECYCLE_CODEC_REVISION,
-            body,
-            root_integrity(b"runtime-lifecycle", body)?,
-            MAX_RUNTIME_LIFECYCLE_BYTES,
-        )
-    };
-    for path in [
-        "",
-        "/Working/root",
-        "/Working/recovery_phase",
-        "/Working/obligations/0/signature/kind",
-        "/Working/obligations/0/signature/action",
-    ] {
-        let mut unknown: serde_json::Value = parse(body)?;
-        *unknown.pointer_mut(path).ok_or("missing lifecycle field")? = "Unknown".into();
-        assert_eq!(
-            RuntimeLifecycleCodec::decode(&rewrap(&json(&unknown)?)?),
-            Err(RuntimeManifestError::Malformed)
-        );
-    }
-    let mut zero_operation = cases[1].1.clone();
-    if let RuntimeLifecycle::Working { obligations, .. } = &mut zero_operation {
-        obligations[0].operation_id = 0;
-    }
-    assert_eq!(
-        RuntimeLifecycleCodec::decode(&rewrap(&json(&zero_operation)?)?),
-        Err(RuntimeManifestError::InvalidLifecycle)
-    );
-    let mut workflow = serde_json::to_value(&cases[5].1)?;
-    *workflow
-        .pointer_mut("/Working/root/SessionWorkflow")
-        .ok_or("missing workflow")? = serde_json::to_value([0u8; 32])?;
-    assert_eq!(
-        RuntimeLifecycleCodec::decode(&rewrap(&json(&workflow)?)?),
-        Err(RuntimeManifestError::Malformed)
-    );
-    assert_eq!(
-        RuntimeLifecycleCodec::decode(&vec![0; MAX_RUNTIME_LIFECYCLE_BYTES + 1]),
-        Err(RuntimeManifestError::EnvelopeSize)
-    );
-    let over_bound_count = u64::try_from(MAX_RUNTIME_RECORDS)?.saturating_add(1);
-    let over_bound = RuntimeLifecycle::Working {
-        root: RuntimeWorkingRoot::Turn {
-            turn_id: id(0x500)?,
-            next_round: 1,
-        },
-        recovery_phase: WorkingRecoveryPhase::Finalization,
-        obligations: (1..=over_bound_count)
-            .map(|operation_id| RecoveryObligation::new(operation_id, finalization.signature()))
-            .collect(),
-    };
-    assert_eq!(
-        RuntimeLifecycleCodec::encode(&over_bound),
-        Err(RuntimeManifestError::InvalidLifecycle)
-    );
     Ok(())
 }
 
@@ -3213,91 +2946,6 @@ fn hosted_lifecycle_tags_are_explicit_closed_goldens() -> TestResult {
 }
 
 #[test]
-fn checkpoint_graph_golden_and_exact_artifact_bytes() -> TestResult {
-    let checkpoint = quiescent("golden-build")?;
-    let bundle = crate::RuntimeCheckpointCodec::bundle(&checkpoint, None)?;
-    assert_eq!(bundle.root().codec_revision(), RUNTIME_FORMAT_EPOCH);
-    assert!(
-        bundle
-            .objects()
-            .iter()
-            .all(|object| { object.address().codec_revision() == RUNTIME_FORMAT_EPOCH })
-    );
-    let decoded = crate::RuntimeCheckpointCodec::materialize(&bundle)?;
-    assert_eq!(decoded, checkpoint);
-    assert_eq!(
-        decoded
-            .manifest()
-            .family_artifact()
-            .expect("fixture artifact")
-            .bytes(),
-        b"exact-responses-artifact-v1"
-    );
-    Ok(())
-}
-
-#[test]
-fn family_artifact_is_exact_redacted_responses_v3_state() -> TestResult {
-    const SECRET: &[u8] = b"FAMILY_ARTIFACT_SECRET_SENTINEL";
-    let binding = digest(DigestDomain::ModelBinding, b"family-binding")?;
-    let artifact = FamilyArtifact::new(
-        "responses",
-        RESPONSES_FAMILY_ARTIFACT_SCHEMA_REVISION,
-        RESPONSES_FAMILY_ARTIFACT_CODEC_REVISION,
-        binding,
-        SECRET,
-    )?;
-    let active = artifact.to_active()?;
-    assert_eq!(active.family(), "responses");
-    assert_eq!(
-        active.schema_revision(),
-        RESPONSES_FAMILY_ARTIFACT_SCHEMA_REVISION
-    );
-    assert_eq!(
-        active.codec_revision(),
-        RESPONSES_FAMILY_ARTIFACT_CODEC_REVISION
-    );
-    assert_eq!(active.binding(), binding);
-    assert_eq!(active.bytes(), SECRET);
-    assert_eq!(
-        family_binding_digest(artifact.binding_component())?,
-        binding
-    );
-    assert!(!format!("{artifact:?}").contains("FAMILY_ARTIFACT_SECRET_SENTINEL"));
-    assert_eq!(
-        FamilyArtifact::new(
-            "messages",
-            RESPONSES_FAMILY_ARTIFACT_SCHEMA_REVISION,
-            RESPONSES_FAMILY_ARTIFACT_CODEC_REVISION,
-            binding,
-            SECRET,
-        ),
-        Err(RuntimeManifestError::RevisionDisagreement)
-    );
-    assert_eq!(
-        FamilyArtifact::new(
-            "responses",
-            RESPONSES_FAMILY_ARTIFACT_SCHEMA_REVISION.saturating_add(1),
-            RESPONSES_FAMILY_ARTIFACT_CODEC_REVISION,
-            binding,
-            SECRET,
-        ),
-        Err(RuntimeManifestError::RevisionDisagreement)
-    );
-    assert_eq!(
-        FamilyArtifact::new(
-            "responses",
-            RESPONSES_FAMILY_ARTIFACT_SCHEMA_REVISION,
-            RESPONSES_FAMILY_ARTIFACT_CODEC_REVISION,
-            digest(DigestDomain::Blob, b"wrong-binding-domain")?,
-            SECRET,
-        ),
-        Err(RuntimeManifestError::InvalidDigest)
-    );
-    Ok(())
-}
-
-#[test]
 fn oversized_reconstructive_component_fails_closed() {
     assert_eq!(
         ReconstructiveComponent::new(
@@ -3305,7 +2953,7 @@ fn oversized_reconstructive_component_fails_closed() {
             1,
             vec![0; MAX_RUNTIME_COMPONENT_BYTES + 1],
         ),
-        Err(RuntimeManifestError::ComponentSize)
+        Err(StateError::ComponentSize)
     );
 }
 
@@ -3327,7 +2975,6 @@ fn reconstructive_component_bounds_are_per_kind_and_preserve_the_codec() -> Test
         Kind::EffectPolicy,
         Kind::Command,
         Kind::Operation,
-        Kind::FamilyBinding,
     ] {
         let limit = if kind == RuntimeComponentKind::Operation {
             OPERATION_LIMIT
@@ -3342,36 +2989,26 @@ fn reconstructive_component_bounds_are_per_kind_and_preserve_the_codec() -> Test
             limit + 1,
         ] {
             let bytes = vec![0x5a; length];
-            let integrity = component_integrity(kind, 1, &bytes)?;
-            let wire = json(&(kind, 1, binary::encode(&bytes), integrity))?;
             if length == 0 || length > limit {
                 assert_eq!(
-                    ReconstructiveComponent::new(kind, 1, bytes),
-                    Err(RuntimeManifestError::ComponentSize),
+                    ReconstructiveComponent::new(kind, 1, bytes.as_slice()),
+                    Err(StateError::ComponentSize),
                     "{kind:?}/{length}"
                 );
-                assert_eq!(
-                    decode_bundle_component(&wire),
-                    Err(RuntimeManifestError::ComponentSize),
-                    "{kind:?}/{length}"
-                );
-                // A forged internal value must not let the writer bypass its bound.
+                // Even a well-digested value must pass the constructor on read.
                 let forged = ReconstructiveComponent {
                     kind,
                     codec_revision: 1,
-                    bytes: vec![0x5a; length].into(),
-                    integrity,
+                    integrity: component_integrity(kind, 1, &bytes)?,
+                    bytes: bytes.into(),
                 };
-                if length > limit {
-                    assert_eq!(
-                        encode_bundle_component(&forged),
-                        Err(RuntimeManifestError::ComponentSize)
-                    );
-                }
+                assert!(parse::<ReconstructiveComponent>(&json(&forged)?).is_err());
             } else {
                 let component = ReconstructiveComponent::new(kind, 1, bytes)?;
-                assert_eq!(encode_bundle_component(&component)?, wire);
-                assert_eq!(decode_bundle_component(&wire)?, component);
+                assert_eq!(
+                    parse::<ReconstructiveComponent>(&json(&component)?)?,
+                    component
+                );
             }
         }
     }
@@ -3382,16 +3019,13 @@ fn reconstructive_component_bounds_are_per_kind_and_preserve_the_codec() -> Test
 fn build_provenance_is_not_reopen_authority() -> TestResult {
     let left = quiescent("build-a")?;
     let right = quiescent("build-b")?;
-    assert_ne!(
-        crate::RuntimeCheckpointCodec::bundle(&left, None)?.root(),
-        crate::RuntimeCheckpointCodec::bundle(&right, None)?.root()
-    );
+    assert_ne!(left.binding_bytes()?, right.binding_bytes()?);
     assert!(matches!(
-        left.rehydrate(&witness(left.manifest())?)?,
+        left.rehydrate(&witness(&right)?)?,
         RuntimeRehydration::Quiescent { .. }
     ));
     assert!(matches!(
-        right.rehydrate(&witness(right.manifest())?)?,
+        right.rehydrate(&witness(&left)?)?,
         RuntimeRehydration::Quiescent { .. }
     ));
     Ok(())
@@ -3400,7 +3034,7 @@ fn build_provenance_is_not_reopen_authority() -> TestResult {
 #[test]
 fn rehydration_reconstructs_plan_and_refuses_an_unrecoverable_working_scope() -> TestResult {
     let checkpoint = quiescent("rehydrate-build")?;
-    let revalidation = witness(checkpoint.manifest())?;
+    let revalidation = witness(&checkpoint)?;
     let RuntimeRehydration::Quiescent {
         checkpoint: rebuilt,
         harness_plan,
@@ -3411,7 +3045,6 @@ fn rehydration_reconstructs_plan_and_refuses_an_unrecoverable_working_scope() ->
     assert_eq!(rebuilt, checkpoint);
     assert_eq!(
         checkpoint
-            .manifest()
             .canonical()
             .stable_prefix()
             .resolved_harness_plan_identity(),
@@ -3421,21 +3054,12 @@ fn rehydration_reconstructs_plan_and_refuses_an_unrecoverable_working_scope() ->
     // A lone provider-evidence obligation without its root command is not a
     // shape this build recovers.
     let working = working()?;
-    let revalidation = witness(working.manifest())?;
+    let revalidation = witness(&working)?;
     assert!(matches!(
         working.rehydrate(&revalidation),
-        Err(crate::RuntimeRehydrationError::UnsupportedRecoveryScope(_))
+        Err(RuntimeRehydrationError::UnsupportedRecoveryScope(_))
     ));
     Ok(())
-}
-
-fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-
-    bytes.iter().fold(String::new(), |mut output, byte| {
-        let _ = write!(output, "{byte:02x}");
-        output
-    })
 }
 
 /// A durable record's absent-field shape is frozen, in both directions.
@@ -3521,7 +3145,6 @@ fn job_row(number: u32) -> TestResult<JobRow> {
 
 #[test]
 fn quiescent_job_ledger_and_terminal_evidence_round_trip() -> TestResult {
-    assert_eq!(RUNTIME_FORMAT_EPOCH, 41);
     let mut manifest = manifest(ProducerProvenance::new("plakous", "jobs", "offline")?, None)?;
     let mut row = job_row(3)?;
     row.terminal = Some(JobTerminal {
@@ -3532,16 +3155,10 @@ fn quiescent_job_ledger_and_terminal_evidence_round_trip() -> TestResult {
         tail: "tail\n".to_owned(),
     });
     manifest.jobs = JobLedger::new(4, vec![row])?;
-    let checkpoint = RuntimeCheckpoint::new(manifest)?;
-    assert_eq!(checkpoint.kind(), RuntimeCheckpointKind::Quiescent);
-    let bundle = crate::RuntimeCheckpointCodec::bundle(&checkpoint, None)?;
-    let decoded = crate::RuntimeCheckpointCodec::materialize(&bundle)?;
-    assert_eq!(decoded.manifest().jobs(), checkpoint.manifest().jobs());
-    assert_eq!(decoded.integrity(), checkpoint.integrity());
-    assert_eq!(
-        decoded.manifest().jobs().cleared(),
-        JobLedger::new(4, Vec::new())?
-    );
+    assert_eq!(manifest.kind(), HeadKind::Quiescent);
+    let decoded = DriverState::from_rows(&opened(&manifest)?)?;
+    assert_eq!(decoded, manifest);
+    assert_eq!(decoded.jobs().cleared(), JobLedger::new(4, Vec::new())?);
     Ok(())
 }
 
@@ -3579,12 +3196,9 @@ fn released_job_terminal_round_trips_without_inventing_exit_or_stopper() -> Test
     )?;
     let mut row = job_row(1)?;
     manifest.jobs = JobLedger::new(2, vec![row.clone()])?;
-    let before_release = RuntimeCheckpoint::new(manifest.clone())?;
-    let before_release = crate::RuntimeCheckpointCodec::materialize(
-        &crate::RuntimeCheckpointCodec::bundle(&before_release, None)?,
-    )?;
+    let before_release = DriverState::from_rows(&opened(&manifest)?)?;
     assert_eq!(
-        before_release.manifest().jobs().rows()[0].view().status,
+        before_release.jobs().rows()[0].view().status,
         plakous_tools::JobStatus::OutcomeUnknown
     );
     row.terminal = Some(JobTerminal {
@@ -3595,16 +3209,14 @@ fn released_job_terminal_round_trips_without_inventing_exit_or_stopper() -> Test
         tail: "retained tail".into(),
     });
     manifest.jobs = JobLedger::new(2, vec![row.clone()])?;
-    let checkpoint = RuntimeCheckpoint::new(manifest)?;
-    let decoded = crate::RuntimeCheckpointCodec::materialize(
-        &crate::RuntimeCheckpointCodec::bundle(&checkpoint, None)?,
-    )?;
-    assert_eq!(decoded.manifest().jobs(), checkpoint.manifest().jobs());
+    let checkpoint = manifest;
+    let decoded = DriverState::from_rows(&opened(&checkpoint)?)?;
+    assert_eq!(decoded.jobs(), checkpoint.jobs());
     assert_eq!(
-        decoded.manifest().jobs().rows()[0].view().status,
+        decoded.jobs().rows()[0].view().status,
         plakous_tools::JobStatus::Released
     );
-    let view = decoded.manifest().jobs().rows()[0].view();
+    let view = decoded.jobs().rows()[0].view();
     assert_eq!(JobTerminal::from_view(&view), row.terminal);
     let mut invalid = row.clone();
     invalid.terminal.as_mut().ok_or("terminal")?.exit_code = Some(0);
@@ -3613,16 +3225,13 @@ fn released_job_terminal_round_trips_without_inventing_exit_or_stopper() -> Test
     invalid.terminal.as_mut().ok_or("terminal")?.stopper =
         Some(plakous_tools::JobStopReason::SessionExit);
     assert!(JobLedger::new(2, vec![invalid]).is_err());
-    let exact = checkpoint
-        .manifest()
-        .jobs()
-        .with_terminals(&[plakous_tools::JobView {
-            status: plakous_tools::JobStatus::Exited(Some(0)),
-            ..view
-        }])?;
+    let exact = checkpoint.jobs().with_terminals(&[plakous_tools::JobView {
+        status: plakous_tools::JobStatus::Exited(Some(0)),
+        ..view
+    }])?;
     assert_eq!(
         &exact,
-        checkpoint.manifest().jobs(),
+        checkpoint.jobs(),
         "release is already durable and cannot be overwritten"
     );
     Ok(())

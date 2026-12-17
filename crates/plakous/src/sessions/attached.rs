@@ -95,7 +95,20 @@ impl OpenedSession {
         plakous_agent::internal::close_admission(&self.agent);
     }
 
-    /// Joins the private driver, releases its branch lease, and flushes the
+    /// The runner owner installed on this session's driver.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn runner_owner(&self) -> Option<plakous_tools::LineOwner> {
+        plakous_agent::internal::line_owner(self.agent())
+    }
+
+    /// The agent line this session belongs to.
+    #[must_use]
+    pub fn line(&self) -> plakous_model::LineId {
+        super::agent_checkpoint(self.agent()).topology().line
+    }
+
+    /// Joins the private driver, records its release, and flushes the
     /// selected backend. The returned locator names the exact shutdown-receipt
     /// checkpoint, which may be newer than the last ordinary turn checkpoint.
     ///
@@ -105,19 +118,11 @@ impl OpenedSession {
     ///
     /// Returns a typed redaction-safe runtime or backend release failure.
     pub async fn release(self) -> Result<SessionLocator, AgentSessionsError> {
-        let result = self
-            .agent
+        self.agent
             .shutdown()
             .await
-            .map_err(|error| runtime_error(&error));
-        let locator = self.locator();
-        result.map(|()| locator).map_err(|error| {
-            if plakous_agent::internal::lease_released(&self.agent) {
-                error.with_released_locator(locator)
-            } else {
-                error
-            }
-        })
+            .map_err(|error| runtime_error(&error))?;
+        Ok(self.locator())
     }
 
     /// Joins and releases a predecessor while preserving jobs for a same-branch open.
@@ -126,40 +131,10 @@ impl OpenedSession {
     /// # Errors
     /// Returns a typed runtime cleanup failure.
     pub async fn release_for_transfer(self) -> Result<SessionLocator, AgentSessionsError> {
-        let result = plakous_agent::internal::shutdown_for_transfer(&self.agent)
+        plakous_agent::internal::shutdown_for_transfer(&self.agent)
             .await
-            .map_err(|error| runtime_error(&error));
-        let locator = self.locator();
-        result.map(|()| locator).map_err(|error| {
-            if plakous_agent::internal::lease_released(&self.agent) {
-                error.with_released_locator(locator)
-            } else {
-                error
-            }
-        })
-    }
-
-    /// Lease-only process-exit release, batched with related runtime handles.
-    /// Already dispatched work is not joined; the caller must enforce its exit bound.
-    ///
-    /// # Errors
-    /// Returns a typed store/runtime release failure.
-    pub async fn abandon_and_release(
-        self,
-        peers: &[Agent],
-        job_budget: std::time::Duration,
-    ) -> Result<SessionLocator, AgentSessionsError> {
-        let mut agents = vec![self.agent.clone()];
-        agents.extend_from_slice(peers);
-        let result = super::abandon_and_release(&agents, job_budget).await;
-        let locator = self.locator();
-        result.map(|()| locator).map_err(|error| {
-            if plakous_agent::internal::lease_released(&self.agent) {
-                error.with_released_locator(locator)
-            } else {
-                error
-            }
-        })
+            .map_err(|error| runtime_error(&error))?;
+        Ok(self.locator())
     }
 }
 

@@ -1,109 +1,10 @@
 use super::{
     AgentSessions, AgentSessionsError, AgentSessionsErrorKind, ArchiveSession,
     ArchiveSessionReport, ArchivedSessionReport, DeleteSession, DeleteSessionReport,
-    DurableSessionAddress, PruneHistoryOutcome, PruneHistoryReport, ReclaimReport, SessionId,
-    SessionLocator, store_error,
+    PruneHistoryOutcome, PruneHistoryReport, ReclaimReport, SessionId, SessionLocator, store_error,
 };
 
-/// Durable evidence at a deterministic spawn-create address.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SpawnGenesis {
-    /// Neither a session nor retired authority is present.
-    Absent,
-    /// An authenticated create with only initial checkpoint and lease releases.
-    Unstarted {
-        /// The exact runtime revision for retirement.
-        revision: u64,
-    },
-    /// The retained state does not prove an unstarted create.
-    Other,
-}
-
-impl SpawnGenesis {
-    fn from_store(evidence: plakous_agent::internal::SpawnGenesis) -> Self {
-        match evidence {
-            plakous_agent::internal::SpawnGenesis::Absent => Self::Absent,
-            plakous_agent::internal::SpawnGenesis::Unstarted(revision) => Self::Unstarted {
-                revision: revision.get(),
-            },
-            plakous_agent::internal::SpawnGenesis::Other => Self::Other,
-        }
-    }
-}
-
 impl AgentSessions {
-    /// Inspects a deterministic spawn through the serving session store.
-    ///
-    /// # Errors
-    /// Refuses inaccessible or corrupt evidence.
-    #[doc(hidden)]
-    pub async fn inspect_spawn_genesis(
-        &self,
-        operation: &super::SessionOperationId,
-    ) -> Result<SpawnGenesis, AgentSessionsError> {
-        let genesis = Self::genesis_locator_for(operation)?;
-        self.store
-            .inspect_spawn_genesis(
-                genesis.session_ref(),
-                genesis.checkpoint_id(),
-                operation.as_str().to_owned(),
-            )
-            .await
-            .map(SpawnGenesis::from_store)
-            .map_err(store_error)
-    }
-
-    /// Reads the revision to bind a child-retirement intent without changing runtime state.
-    ///
-    /// # Errors
-    /// Refuses a stale, owned, unsettled or pinned runtime, or backend failure.
-    #[doc(hidden)]
-    pub async fn child_retirement_revision(
-        &self,
-        locator: SessionLocator,
-    ) -> Result<u64, AgentSessionsError> {
-        let _reservation = self.drivers.reserve_session(locator.session_id)?;
-        self.store
-            .probe_child_retirement(locator.session_ref(), locator.checkpoint_id)
-            .await
-            .map(plakous_agent::internal::SessionRevision::get)
-            .map_err(store_error)
-    }
-
-    /// Resumes one exact retirement across either the archive or delete commit.
-    /// It does not follow a moved branch or discover a new archived revision.
-    ///
-    /// # Errors
-    /// Returns typed ownership, exact-head, unsettled-work or storage refusal.
-    #[doc(hidden)]
-    pub async fn retire_child_session(
-        &self,
-        locator: SessionLocator,
-        expected_revision: u64,
-    ) -> Result<(), AgentSessionsError> {
-        let _reservation = self.drivers.reserve_session(locator.session_id)?;
-        let expected = plakous_agent::internal::SessionRevision::from_store(expected_revision);
-        let archived = expected.checked_next().ok_or_else(|| {
-            AgentSessionsError::new(
-                AgentSessionsErrorKind::InvalidInput,
-                "retirement revision exhausted",
-            )
-        })?;
-        let request = ArchiveSession::new(locator.session_id, expected)
-            .retiring(locator.branch_id, locator.checkpoint_id);
-        let delete = DeleteSession::new(locator.session_id, archived);
-        match self.store.archive(request).await {
-            Ok(_) => self.store.delete(delete).await,
-            Err(plakous_agent::internal::SessionStoreError::NotFound) => {
-                self.store.recover_delete(delete).await
-            }
-            Err(error) => return Err(store_error(error)),
-        }
-        .map_err(store_error)?;
-        Ok(())
-    }
-
     /// Drains deferred object reclaim in bounded, crash-safe transactions.
     /// Does not prune checkpoints or delete session authority.
     ///
@@ -242,47 +143,59 @@ impl AgentSessions {
             .map(Some)
     }
 
-    /// Reclaims the superseded checkpoint history of one released session at
-    /// its exact head. The head, its parent, create and fork checkpoints,
-    /// checkpoints other sessions depend on, and terminal results the head
-    /// still names are kept; the locator stays valid. Repeating it reclaims
-    /// nothing more.
+    /// Reclaims superseded history and closed operation rows below the
+    /// session's current feed tail. The exact head stays valid.
     ///
     /// # Errors
     ///
-    /// Returns a typed ownership failure while the session is attached or
-    /// leased, a stale-locator failure naming the current head, or an
+    /// Returns a typed ownership failure while the session is attached,
+    /// a stale-locator failure naming the current head, or an
     /// integrity or backend failure. Never refused for store capacity.
     pub async fn prune_history(
         &self,
         locator: SessionLocator,
     ) -> Result<PruneHistoryOutcome, AgentSessionsError> {
-        const OPERATION: &str = "session-history-prune";
         let _reservation = self.drivers.reserve_session(locator.session_id)?;
-        let line = self
-            .load_exact(locator, "prune")
-            .await?
-            .checkpoint
-            .manifest()
-            .topology()
-            .line;
-        let address = DurableSessionAddress::new(
-            locator.session_id,
-            locator.branch_id,
-            locator.checkpoint_id,
-        );
-        match self.runtime.prune_history(OPERATION, address).await {
-            Ok(Some(receipt)) => Ok(PruneHistoryOutcome::Pruned(
-                PruneHistoryReport::from_receipt(locator, receipt),
-            )),
-            Ok(None) => Ok(PruneHistoryOutcome::RecoveryRequired),
-            Err(error) if error.is_not_line_head() => Ok(if self.line_ended(line).await {
-                PruneHistoryOutcome::LineEnded
-            } else {
-                PruneHistoryOutcome::Superseded
-            }),
-            Err(error) => Err(self.map_branch_runtime_error(locator, &error).await),
+        let rows = self
+            .store
+            .open(locator.session_id)
+            .await
+            .map_err(store_error)?;
+        let exact = super::ExactSource::validate(locator, &rows)?;
+        if rows.open_root.is_some() {
+            return Ok(PruneHistoryOutcome::RecoveryRequired);
         }
+        // The latest placeholder pass promises access to original results by
+        // call id. Keep its turn's phase rows even when its history epoch goes.
+        let mut below = rows.session.feed.tail();
+        if let Some(pass) = exact
+            .checkpoint
+            .canonical()
+            .context()
+            .compaction_provenance()
+            && pass.strategy()
+                == plakous_agent::internal::RuntimeCompactionStrategy::ToolResultPlaceholdersV1
+            && let Some(seq) = self
+                .find_in_feed(locator.session_id, |record| {
+                    (super::feed::publication(record) == Some(pass.source_checkpoint()))
+                        .then_some(record.header().seq)
+                })
+                .await?
+        {
+            below = seq;
+        }
+        let receipt = self
+            .store
+            .prune(plakous_agent::internal::rows::PruneSession {
+                session: locator.session_id,
+                expected: rows.session.head,
+                below,
+            })
+            .await
+            .map_err(store_error)?;
+        Ok(PruneHistoryOutcome::Pruned(
+            PruneHistoryReport::from_receipt(locator, receipt),
+        ))
     }
 
     /// Lists the sessions this host's store holds archived but not deleted,
@@ -316,27 +229,5 @@ impl AgentSessions {
             };
             query = query.after(after);
         }
-    }
-
-    /// Recovers the exact accepted deletion after acknowledgement loss.
-    ///
-    /// # Errors
-    ///
-    /// Returns a typed not-found, revision-conflict, integrity, or backend
-    /// failure.
-    pub async fn recover_delete(
-        &self,
-        session_id: SessionId,
-        expected_archived_revision: u64,
-    ) -> Result<DeleteSessionReport, AgentSessionsError> {
-        let receipt = self
-            .store
-            .recover_delete(DeleteSession::new(
-                session_id,
-                plakous_agent::internal::SessionRevision::from_store(expected_archived_revision),
-            ))
-            .await
-            .map_err(store_error)?;
-        Ok(DeleteSessionReport::from_receipt(receipt))
     }
 }

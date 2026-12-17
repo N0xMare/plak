@@ -1,23 +1,21 @@
-//! Retained-state bounds and lease-time helpers shared by the SQLite engine's
-//! native and Durable Object stores.
+//! Retained-state bounds shared by the native and Durable Object stores.
 
-use std::num::{NonZeroU64, NonZeroUsize};
+use std::num::NonZeroUsize;
 
 use plakous_agent::internal::{
-    BranchLease, FeedRecord, LeaseClock, LeaseDomain, LeaseInstant, MAX_FEED_BYTES_PER_SESSION,
-    MAX_FEED_RECORD_BYTES, MAX_FEED_RECORDS_PER_SESSION, MAX_FEED_TRIM_BATCH, SessionStoreError,
-    StoreCapacityBound,
+    FeedRecord, MAX_FEED_BYTES_PER_SESSION, MAX_FEED_RECORD_BYTES, MAX_FEED_RECORDS_PER_SESSION,
+    MAX_FEED_TRIM_BATCH, SessionStoreError, StoreCapacityBound,
 };
 
 /// Default maximum retained sessions.
 pub const DEFAULT_MAX_SESSIONS: usize = 1_024;
 /// Default maximum branches in one session.
 pub const DEFAULT_MAX_BRANCHES_PER_SESSION: usize = 1_024;
-/// Default maximum retained immutable checkpoints.
+/// Default maximum retained feed checkpoints.
 pub const DEFAULT_MAX_CHECKPOINTS: usize = 131_072;
-/// Default maximum unique content-addressed objects.
+/// Default maximum retained history parts.
 pub const DEFAULT_MAX_OBJECTS: usize = 1_048_576;
-/// Default maximum aggregate unique object bytes.
+/// Default maximum aggregate history bytes.
 pub const DEFAULT_MAX_OBJECT_BYTES: usize = 1024 * 1024 * 1024;
 /// Default maximum listing page size.
 pub const DEFAULT_MAX_PAGE_SIZE: usize = 256;
@@ -75,7 +73,7 @@ impl MemoryStoreLimits {
 
     /// Replaces the per-session feed retention bounds.
     #[must_use]
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
     pub const fn with_feed_limits(mut self, feed: MemoryFeedLimits) -> Self {
         self.feed = feed;
         self
@@ -89,7 +87,7 @@ impl MemoryStoreLimits {
 
     /// Returns the per-session branch bound.
     #[must_use]
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
     pub const fn max_branches_per_session(self) -> NonZeroUsize {
         self.branches_per_session
     }
@@ -100,13 +98,13 @@ impl MemoryStoreLimits {
         self.checkpoints
     }
 
-    /// Returns the unique-object bound.
+    /// Returns the retained history part bound.
     #[must_use]
     pub const fn max_objects(self) -> NonZeroUsize {
         self.objects
     }
 
-    /// Returns the aggregate unique-object byte bound.
+    /// Returns the aggregate history byte bound.
     #[must_use]
     pub const fn max_object_bytes(self) -> NonZeroUsize {
         self.object_bytes
@@ -145,7 +143,7 @@ impl MemoryFeedLimits {
     /// Production stores use the defaults; smaller bounds exist so tests can
     /// reach them.
     #[must_use]
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
     pub const fn new(records: u64, bytes: u64, trim_batch: NonZeroUsize) -> Self {
         Self {
             records,
@@ -196,42 +194,6 @@ pub(crate) fn encode_feed_record(record: &FeedRecord) -> Result<Vec<u8>, Session
         }
         Err(_) => Err(SessionStoreError::corrupt()),
     }
-}
-
-pub(crate) fn sample_clock(
-    clock: &dyn LeaseClock,
-    domain: LeaseDomain,
-) -> Result<LeaseInstant, SessionStoreError> {
-    let now = clock.now()?;
-    if now.domain() != domain {
-        return Err(SessionStoreError::LeaseDomainMismatch);
-    }
-    Ok(now)
-}
-
-pub(crate) fn require_lease_domain(
-    lease: &BranchLease,
-    now: LeaseInstant,
-) -> Result<(), SessionStoreError> {
-    if lease.expires_at().domain().epoch() != now.domain().epoch() {
-        return Err(SessionStoreError::FenceSuperseded);
-    }
-    lease.expires_at().same_domain_cmp(now)?;
-    Ok(())
-}
-
-pub(crate) fn expiry(
-    now: LeaseInstant,
-    seconds: NonZeroU64,
-) -> Result<LeaseInstant, SessionStoreError> {
-    now.checked_add_seconds(seconds.get())
-}
-
-pub(crate) fn expired(lease: &BranchLease, now: LeaseInstant) -> Result<bool, SessionStoreError> {
-    if lease.expires_at().domain().epoch() != now.domain().epoch() {
-        return Ok(true);
-    }
-    Ok(now.same_domain_cmp(lease.expires_at())? != std::cmp::Ordering::Less)
 }
 
 const fn nonzero(value: usize) -> NonZeroUsize {

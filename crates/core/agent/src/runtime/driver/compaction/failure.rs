@@ -77,8 +77,7 @@ impl Driver {
             )
             .await?;
         }
-        let head = self.authority.checkpoint();
-        let manifest = head.manifest();
+        let manifest = self.authority.checkpoint();
         let topology = manifest.topology();
         let source = identity.source;
         if (topology.session_id, topology.branch_id) != (source.session_id, source.branch_id)

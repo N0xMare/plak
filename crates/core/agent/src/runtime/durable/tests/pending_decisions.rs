@@ -39,11 +39,7 @@ async fn close_a_barrier(cause: crate::runtime::AbandonmentCause, note_text: &st
     );
     let registry = one_mutating_tool_registry()?;
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let original = sessions
         .create(
             "create:close-barrier",
@@ -58,7 +54,7 @@ async fn close_a_barrier(cause: crate::runtime::AbandonmentCause, note_text: &st
     let address = loop {
         let checkpoint = original.checkpoint();
         if matches!(
-            checkpoint.manifest().lifecycle(),
+            checkpoint.lifecycle(),
             RuntimeLifecycle::Working {
                 recovery_phase: WorkingRecoveryPhase::EffectDecision,
                 ..
@@ -72,7 +68,6 @@ async fn close_a_barrier(cause: crate::runtime::AbandonmentCause, note_text: &st
         }
         tokio::task::yield_now().await;
     };
-    store.expire_active_lease();
     let DurableRuntimeOpen::Opened(agent) = sessions
         .open(
             "open:close-barrier",
@@ -93,7 +88,7 @@ async fn close_a_barrier(cause: crate::runtime::AbandonmentCause, note_text: &st
     );
     assert_eq!(report.cause(), cause);
     let checkpoint = agent.checkpoint();
-    let manifest = checkpoint.manifest();
+    let manifest = checkpoint;
     assert!(matches!(manifest.lifecycle(), RuntimeLifecycle::Quiescent));
     let note = manifest
         .canonical()
@@ -187,11 +182,7 @@ pub(super) async fn reopen_pending_decision(
     let model = Arc::new(fixture);
     let registry = one_mutating_tool_registry()?;
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let original = sessions
         .create(
             if hosted {
@@ -219,7 +210,7 @@ pub(super) async fn reopen_pending_decision(
     let address = loop {
         let checkpoint = original.checkpoint();
         if matches!(
-            checkpoint.manifest().lifecycle(),
+            checkpoint.lifecycle(),
             RuntimeLifecycle::Working {
                 recovery_phase: WorkingRecoveryPhase::EffectDecision,
                 ..
@@ -234,9 +225,7 @@ pub(super) async fn reopen_pending_decision(
         tokio::task::yield_now().await;
     };
     assert_eq!(model.calls.load(Ordering::Acquire), 1);
-    crate::recovery_scope::require_recoverable(&original.checkpoint())
-        .map_err(|error| format!("decision checkpoint recovery scope failed: {error:?}"))?;
-    store.expire_active_lease();
+    assert!(original.checkpoint().open_root().is_some());
     let opened = sessions
         .open(
             if hosted {
@@ -295,7 +284,6 @@ pub(super) async fn reopen_pending_decision(
         assert!(
             result
                 .checkpoint()
-                .manifest()
                 .ledger()
                 .operations()
                 .iter()
@@ -312,7 +300,7 @@ pub(super) async fn reopen_pending_decision(
         result.outcome()
     );
     assert!(matches!(
-        result.checkpoint().manifest().lifecycle(),
+        result.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
     assert_eq!(model.calls.load(Ordering::Acquire), 2);
@@ -407,11 +395,7 @@ async fn pending_v2_projected_write_reopens_and_executes_without_provider_replay
             .with_scripted_tool_calls([(0, "write", write.to_string())]),
     );
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let original = sessions
         .create(
             "create:pending-v2-write",
@@ -427,7 +411,7 @@ async fn pending_v2_projected_write_reopens_and_executes_without_provider_replay
     let address = loop {
         let checkpoint = original.checkpoint();
         if matches!(
-            checkpoint.manifest().lifecycle(),
+            checkpoint.lifecycle(),
             RuntimeLifecycle::Working {
                 recovery_phase: WorkingRecoveryPhase::EffectDecision,
                 ..
@@ -443,8 +427,7 @@ async fn pending_v2_projected_write_reopens_and_executes_without_provider_replay
     };
     assert!(!directory.path().join("restored.txt").exists());
     assert_eq!(model.calls.load(Ordering::Acquire), 1);
-    crate::recovery_scope::require_recoverable(&original.checkpoint())?;
-    store.expire_active_lease();
+    assert!(original.checkpoint().open_root().is_some());
     let opened = sessions
         .open(
             "open:pending-v2-write",
@@ -480,9 +463,8 @@ async fn pending_v2_projected_write_reopens_and_executes_without_provider_replay
 }
 
 /// Raised tool-result texts committed to `checkpoint`'s canonical history.
-pub(super) fn committed_tool_result_texts(checkpoint: &RuntimeCheckpoint) -> Vec<String> {
+pub(super) fn committed_tool_result_texts(checkpoint: &DriverState) -> Vec<String> {
     checkpoint
-        .manifest()
         .canonical()
         .projection()
         .items()
@@ -545,11 +527,7 @@ async fn maximum_read_pages_raise_commit_and_reopen() -> TestResult {
             ]),
         );
         let store = Arc::new(TestCreateStore::default());
-        let sessions = DurableSessionRuntime::current(
-            store.clone(),
-            RuntimeDurability::Required,
-            NonZeroU64::new(30).ok_or("nonzero lease")?,
-        )?;
+        let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
         let agent = sessions
             .create(
                 &format!("create:maximum-read-{index}"),
@@ -594,7 +572,7 @@ async fn maximum_read_pages_raise_commit_and_reopen() -> TestResult {
         );
         let address =
             DurableSessionAddress::new(agent.session_id(), agent.branch_id(), checkpoint.id());
-        let history_identity = checkpoint.manifest().canonical().history().identity();
+        let history_identity = checkpoint.canonical().history().identity();
         agent.shutdown().await?;
         let DurableRuntimeOpen::Opened(reopened) = sessions
             .open(
@@ -609,11 +587,7 @@ async fn maximum_read_pages_raise_commit_and_reopen() -> TestResult {
         };
         let reopened_checkpoint = reopened.checkpoint();
         assert_eq!(
-            reopened_checkpoint
-                .manifest()
-                .canonical()
-                .history()
-                .identity(),
+            reopened_checkpoint.canonical().history().identity(),
             history_identity
         );
         assert_eq!(committed_tool_result_texts(&reopened_checkpoint), texts);
@@ -639,11 +613,7 @@ async fn expired_durable_effect_decision_returns_recovery_required_without_reope
     );
     let registry = one_mutating_tool_registry()?;
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let original = sessions
         .create(
             "create:expired-effect-decision",
@@ -661,7 +631,7 @@ async fn expired_durable_effect_decision_returns_recovery_required_without_reope
     let address = loop {
         let checkpoint = original.checkpoint();
         if matches!(
-            checkpoint.manifest().lifecycle(),
+            checkpoint.lifecycle(),
             RuntimeLifecycle::Working {
                 recovery_phase: WorkingRecoveryPhase::EffectDecision,
                 ..
@@ -675,7 +645,6 @@ async fn expired_durable_effect_decision_returns_recovery_required_without_reope
         }
         tokio::task::yield_now().await;
     };
-    store.expire_active_lease();
     assert!(matches!(
         sessions
             .open(

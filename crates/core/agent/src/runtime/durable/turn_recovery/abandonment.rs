@@ -1,16 +1,16 @@
 use super::{
     AbandonedRoot, AbandonedTurnClaim, AbandonedTurnRecoveryFold, AbandonmentCause, Actor,
     AgentError, AgentErrorKind, CheckpointId, CommandId, ContentBlock, ConversationItem, Digest,
-    DurableAgentError, DurableCommandRecord, DurableOperationKind, DurableOperationRecord,
-    DurableOperationState, DurableOperationTransition, DurableTerminalOutcome, HistorySegment,
-    HistorySegmentKind, ModelOperationRoot, OperationId, PendingTerminalResultRecord, Provenance,
-    ReconstructiveComponent, RecoveryAction, RecoveryObligationKind, RuntimeCheckpoint,
-    RuntimeComponentKind, RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot,
-    SessionStoreError, TERMINAL_RESULT_RECORD_VERSION, TextBlock, TurnFoldFacts, TurnId, TurnRow,
-    TurnUsage, abandoned_turn_entry_id, abandonment_rows, controls, encode_pending_terminal_record,
-    finalized_operation_evidence, in_turn_compaction, is_accepted_root, last_root_turn,
-    operation_turn_id, provider_outcome, replay, runtime_component, runtime_manifest_error,
-    terminal_record_for_command,
+    DriverState, DurableAgentError, DurableCommandRecord, DurableOperationKind,
+    DurableOperationRecord, DurableOperationState, DurableOperationTransition,
+    DurableTerminalOutcome, HistorySegment, HistorySegmentKind, ModelOperationRoot, OperationId,
+    PendingTerminalResultRecord, Provenance, ReconstructiveComponent, RecoveryAction,
+    RecoveryObligationKind, RuntimeComponentKind, RuntimeLifecycle, RuntimeOperationLedger,
+    RuntimeWorkingRoot, SessionStoreError, TERMINAL_RESULT_RECORD_VERSION, TextBlock,
+    TurnFoldFacts, TurnId, TurnRow, TurnUsage, abandoned_turn_entry_id, abandonment_rows, controls,
+    encode_pending_terminal_record, finalized_operation_evidence, in_turn_compaction,
+    is_accepted_root, last_root_turn, operation_turn_id, provider_outcome, replay,
+    runtime_component, runtime_manifest_error, terminal_record_for_command,
 };
 use crate::runtime::continuation::{RestoredContinuationFrame, decode_restored_continuation};
 
@@ -28,9 +28,8 @@ use crate::runtime::continuation::{RestoredContinuationFrame, decode_restored_co
 /// it, before that owner accepts work.
 ///
 /// It accepts provider attempts, tool effects, joined process sessions and one
-/// compaction. It refuses everything else: a pending effect decision or hosted
-/// continuation is restored instead of abandoned, and a commit obligation is
-/// settled by commit recovery before this fold ever sees the head.
+/// compaction. A pending effect decision or hosted continuation is restored
+/// unless the caller explicitly closes the barrier.
 ///
 /// # Errors
 ///
@@ -38,7 +37,7 @@ use crate::runtime::continuation::{RestoredContinuationFrame, decode_restored_co
 /// and a corrupt-store error when one of the turn's provider records does not
 /// decode.
 pub(super) fn abandonment_evidence_fold(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     barrier: super::DecisionBarrier,
 ) -> Result<AbandonedTurnRecoveryFold, AgentError> {
     abandonment_fold(checkpoint, barrier, None)
@@ -48,19 +47,18 @@ pub(super) fn abandonment_evidence_fold(
 /// over the live head, with `closing` the restored hosted baton the cancel's
 /// terminal finalizes (a tool batch or a server pause, promoted or not).
 pub(super) fn abandonment_fold(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     barrier: super::DecisionBarrier,
     closing: Option<OperationId>,
 ) -> Result<AbandonedTurnRecoveryFold, AgentError> {
     let refuse = |message: &'static str| AgentError::new(AgentErrorKind::OutcomeUnknown, message);
-    let manifest = checkpoint.manifest();
     let RuntimeLifecycle::Working {
         root, obligations, ..
-    } = manifest.lifecycle()
+    } = checkpoint.lifecycle()
     else {
         return Err(refuse("abandoning a turn requires one recovery-only root"));
     };
-    let ledger = manifest.ledger();
+    let ledger = checkpoint.ledger();
     let turn_id = match root {
         RuntimeWorkingRoot::Turn { turn_id, .. } => *turn_id,
         // A compaction fenced after its turn already delivered

@@ -38,11 +38,7 @@ async fn crash_after_guidance_retains_one_instruction_without_redispatch() -> Te
     store
         .block_after_content_filter_guidance
         .store(true, Ordering::Release);
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let original = sessions
         .create("create:filtered-guidance-crash", builder()?)
         .await?;
@@ -52,7 +48,6 @@ async fn crash_after_guidance_retains_one_instruction_without_redispatch() -> Te
             let checkpoint = original.checkpoint();
             if store.commits_blocked.load(Ordering::Acquire)
                 && checkpoint
-                    .manifest()
                     .canonical()
                     .history()
                     .segments()
@@ -77,19 +72,13 @@ async fn crash_after_guidance_retains_one_instruction_without_redispatch() -> Te
         1,
         "retry never reached dispatch"
     );
-    let history = original
-        .checkpoint()
-        .manifest()
-        .canonical()
-        .history()
-        .clone();
+    let history = original.checkpoint().canonical().history().clone();
     original.abort_driver_for_test();
     tokio::task::yield_now().await;
     store
         .block_after_content_filter_guidance
         .store(false, Ordering::Release);
     store.resume_commits();
-    store.expire_active_lease();
     // The decided retry was never sent: the open abandons the turn as
     // `NothingStarted` and says so (spec 01 §5.5), without redispatch.
     let DurableRuntimeOpen::Opened(reopened) = sessions
@@ -101,7 +90,6 @@ async fn crash_after_guidance_retains_one_instruction_without_redispatch() -> Te
     let note = serde_json::to_string(
         reopened
             .checkpoint()
-            .manifest()
             .canonical()
             .history()
             .segments()
@@ -111,11 +99,8 @@ async fn crash_after_guidance_retains_one_instruction_without_redispatch() -> Te
     )?;
     assert!(note.contains("The decided retry was not sent"), "{note}");
     reopened.shutdown().await?;
-    let stored = store.load_checkpoint(address.checkpoint_id).await?;
-    assert_eq!(
-        stored.checkpoint().manifest().canonical().history(),
-        &history
-    );
+    let stored = DriverState::from_rows(&lock_mutex(&store.state).at(address.checkpoint_id)?)?;
+    assert_eq!(stored.canonical().history(), &history);
     assert_eq!(
         history
             .segments()

@@ -4,27 +4,34 @@
 mod provider_attempt_tests;
 
 use super::*;
-use crate::runtime::checkpoint::identity::{CheckpointCommitFacts, checkpoint_commit_identity};
-use crate::{RuntimeCanonicalState, RuntimeManifest};
+use crate::RuntimeCanonicalState;
 use plakous_model::CanonicalHistory;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+#[tokio::test]
+async fn a_landed_round_can_only_finish_its_admitted_root() -> TestResult {
+    let head = super::super::tests::landed_round_abandonment::completed_text_round_cut().await?;
+    assert_eq!(
+        checkpoint_recovery_verdict(&head),
+        CheckpointRecoveryVerdict::Finish
+    );
+    assert!(recovery_verdict(None, &head, DecisionBarrier::Restore).refuses());
+    let mut other = head.open_root().ok_or("open turn")?.clone();
+    other.root.command = CommandId::new("other:turn")?;
+    assert!(recovery_verdict(Some(&other), &head, DecisionBarrier::Restore).refuses());
+    Ok(())
+}
+
 pub(in crate::runtime::durable) fn checkpoint_with_review_state(
-    source: &RuntimeCheckpoint,
+    source: &DriverState,
     records: Vec<DurableOperationRecord>,
     history: CanonicalHistory,
     reverse_obligations: bool,
-) -> TestResult<RuntimeCheckpoint> {
+) -> TestResult<DriverState> {
     checkpoint_with_review_commands(
         source,
-        source
-            .manifest()
-            .ledger()
-            .commands()
-            .into_iter()
-            .cloned()
-            .collect(),
+        source.ledger().commands().into_iter().cloned().collect(),
         records,
         history,
         reverse_obligations,
@@ -32,23 +39,22 @@ pub(in crate::runtime::durable) fn checkpoint_with_review_state(
 }
 
 pub(super) fn checkpoint_with_review_commands(
-    source: &RuntimeCheckpoint,
+    source: &DriverState,
     commands: Vec<DurableCommandRecord>,
     records: Vec<DurableOperationRecord>,
     history: CanonicalHistory,
     reverse_obligations: bool,
-) -> TestResult<RuntimeCheckpoint> {
+) -> TestResult<DriverState> {
     let ledger = RuntimeOperationLedger::new(commands, records)?;
     checkpoint_with_review_ledger(source, ledger, history, reverse_obligations)
 }
 
 fn checkpoint_with_review_ledger(
-    source: &RuntimeCheckpoint,
+    prior: &DriverState,
     ledger: RuntimeOperationLedger,
     history: CanonicalHistory,
     reverse_obligations: bool,
-) -> TestResult<RuntimeCheckpoint> {
-    let prior = source.manifest();
+) -> TestResult<DriverState> {
     let RuntimeLifecycle::Working { root, .. } = prior.lifecycle() else {
         return Err("working root".into());
     };
@@ -56,12 +62,15 @@ fn checkpoint_with_review_ledger(
         return Err("turn root".into());
     };
     let mut lifecycle = working_lifecycle(*turn_id, &ledger)?;
-    if let RuntimeLifecycle::Working {
+    let open_root = if let RuntimeLifecycle::Working {
         root: working_root, ..
     } = &mut lifecycle
     {
         *working_root = *root;
-    }
+        prior.open_root().cloned()
+    } else {
+        None
+    };
     if reverse_obligations {
         let RuntimeLifecycle::Working { obligations, .. } = &mut lifecycle else {
             return Err("working obligations".into());
@@ -74,21 +83,9 @@ fn checkpoint_with_review_ledger(
         prior.canonical().working().clone(),
         prior.canonical().context().clone(),
     )?;
-    let mut topology = prior.topology();
-    topology.commit_identity = checkpoint_commit_identity(CheckpointCommitFacts {
-        checkpoint_id: topology.checkpoint_id,
-        parent_checkpoint_id: topology.parent_checkpoint_id.ok_or("parent")?,
-        branch_revision: topology.branch_revision,
-        lifecycle: &lifecycle,
-        history_identity: canonical.history().identity(),
-        ledger: &ledger,
-        context_identity: canonical.context().identity(),
-        named_state: prior.named_state(),
-        family_artifact: prior.family_artifact(),
-    })?;
-    Ok(RuntimeCheckpoint::new(RuntimeManifest::new(
+    Ok(DriverState::new(
         prior.provenance().clone(),
-        topology,
+        prior.topology(),
         lifecycle,
         prior.harness_plan_component().clone(),
         prior.provider_configuration().clone(),
@@ -96,10 +93,12 @@ fn checkpoint_with_review_ledger(
         prior.binding().clone(),
         prior.tools().clone(),
         ledger,
-        prior.family_artifact().cloned(),
+        prior.provider_state().cloned(),
         prior.interpreter_observation().cloned(),
         prior.jobs().clone(),
         prior.named_state().clone(),
         prior.durability(),
-    )?)?)
+    )?
+    .with_history_epoch(prior.history_epoch())
+    .with_open_root(open_root))
 }

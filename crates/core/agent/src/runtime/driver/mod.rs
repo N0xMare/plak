@@ -131,10 +131,8 @@ struct Driver {
     pressure_folds_committed: usize,
     /// Worst-case append debt of accepted top-level calls not yet joined.
     reserved_top_level_operations: usize,
-    /// The family-artifact binding a round of this driver produced, with that
-    /// round's stable prefix. The manifest keeps only the binding digest, so
-    /// this is how a later round names which prefix field drifted.
-    artifact_producer_prefix: Option<(Digest, StableRequestPrefix)>,
+    /// Local prefix-drift telemetry for the state this driver last received.
+    artifact_producer_prefix: Option<(plakous_model::ProviderState, StableRequestPrefix)>,
     /// The last provider input count with the estimate of the request it
     /// counted; cleared by a committed compaction (spec 01, 10.3).
     context_anchor: Option<plakous_model::ContextAnchor>,
@@ -288,7 +286,6 @@ impl Driver {
             Box::pin(self.run_restored_startup(restored)).await?;
         }
         loop {
-            self.authority.check_heartbeat()?;
             let Some(command) = Box::pin(self.next_command()).await? else {
                 if self.recovery_gated {
                     return self.wait_recovery_gate().await;

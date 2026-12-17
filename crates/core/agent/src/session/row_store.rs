@@ -40,6 +40,8 @@ pub struct NewSession {
     pub context: Vec<u8>,
     /// Seeded history in epoch 0, contiguous from ordinal 0.
     pub items: Vec<SegmentRow>,
+    /// Initial job and named-state rows, applied atomically with genesis.
+    pub rows: Vec<RowDelta>,
     /// Facts of the genesis feed record.
     pub facts: Vec<FeedFact>,
 }
@@ -95,6 +97,12 @@ pub struct ForkSession {
     /// The target continues the source's line at the next generation, and
     /// the source becomes read-only; otherwise the target starts a new line.
     pub continue_line: bool,
+    /// Target binding, or `None` to copy the source's binding.
+    pub binding: Option<Vec<u8>>,
+    /// Target context, or `None` to copy the source's context.
+    pub context: Option<Vec<u8>>,
+    /// Initial jobs and named-state changes applied after copying named state.
+    pub rows: Vec<RowDelta>,
     /// Facts of the target's genesis feed record.
     pub facts: Vec<FeedFact>,
 }
@@ -201,6 +209,9 @@ pub enum FeedRows {
 
 /// The epoch-42 session store.
 pub trait RowStore: Send + Sync + 'static {
+    /// The store activation that fences writes and owns runner jobs.
+    fn writer_generation(&self) -> u64;
+
     /// Retry capacity-blocked colocated stores and the backend's own writer.
     fn recover_storage(&self) -> StoreFuture<'_, ()> {
         Box::pin(async { Ok(()) })
@@ -223,8 +234,8 @@ pub trait RowStore: Send + Sync + 'static {
     fn create(&self, request: NewSession) -> StoreFuture<'_, Committed>;
 
     /// Reads a live session's head row, its open root with every call and
-    /// attempt row, its live history, provider state and jobs. Writes
-    /// nothing.
+    /// attempt row, its live history, provider state, commands, jobs and
+    /// named state. Writes nothing.
     fn open(&self, session: SessionId) -> StoreFuture<'_, OpenedRows>;
 
     /// Advances the head by compare-and-swap on `expected` and applies the
@@ -260,8 +271,8 @@ pub trait RowStore: Send + Sync + 'static {
     /// Counts retained rows against the store's bounds.
     fn usage(&self) -> StoreFuture<'_, StoreUsage>;
 
-    /// Copies a quiescent source's live epoch, binding, context and named
-    /// state into a new session. Provider state is not copied.
+    /// Copies a quiescent source's live epoch and named state into a new
+    /// session with its target binding and context. Provider state is not copied.
     fn fork(&self, request: ForkSession) -> StoreFuture<'_, Committed>;
 
     /// Archives a live session without an open root at its exact topology

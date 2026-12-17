@@ -339,7 +339,6 @@ impl LanguageModel for LoopbackModel {
         // This request's own complete prompt, which is what a provider
         // reports as `input_tokens` for the operation it belongs to.
         let prepared_input_tokens = counted_tokens;
-        let cache_affinity = record.projection().cache_affinity();
         self.credential_prepared.store(true, Ordering::Release);
         Ok(PreparedModelCall::new(record, move |call_context| {
             let cancellation = call_context.cancellation().clone();
@@ -487,7 +486,7 @@ impl LanguageModel for LoopbackModel {
                     response
                 };
                 let response = if self.seal_final_artifact {
-                    seal_fixture_artifact(&plan, &response, cache_affinity)?
+                    seal_fixture_artifact(&plan, &response)?
                 } else {
                     response
                 };

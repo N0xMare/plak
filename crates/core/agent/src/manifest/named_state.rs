@@ -5,12 +5,9 @@ use std::{collections::BTreeMap, sync::Arc};
 use serde_json::Value;
 use thiserror::Error;
 
-use crate::checkpoint_bundle::{RuntimeObjectAddress, RuntimeObjectKind, object_address};
-
-use super::RuntimeManifestError;
-
-pub(crate) const MAX_STATE_KEYS: usize = 64;
-pub(crate) const MAX_STATE_VALUE_BYTES: usize = 1024 * 1024;
+use crate::session::rows::{
+    MAX_NAMED_STATE_KEYS as MAX_STATE_KEYS, MAX_ROW_BODY_BYTES as MAX_STATE_VALUE_BYTES,
+};
 const MAX_STATE_BYTES: usize = 4 * 1024 * 1024;
 
 /// A refused state request; no part of the request has been published.
@@ -47,12 +44,9 @@ pub enum StateError {
     /// Persisted JSON bytes are not their canonical encoding.
     #[error("noncanonical named-state JSON")]
     NonCanonical,
-    /// The immutable value could not be content-addressed.
-    #[error("invalid named-state object address")]
-    Address(#[source] crate::CheckpointBundleError),
 }
 
-impl From<StateError> for RuntimeManifestError {
+impl From<StateError> for super::StateError {
     fn from(source: StateError) -> Self {
         Self::InvalidNamedState(Box::new(source))
     }
@@ -84,7 +78,6 @@ impl PartialEq for StateError {
                     && left.column() == right.column()
                     && left.to_string() == right.to_string()
             }
-            (Self::Address(left), Self::Address(right)) => left == right,
             _ => false,
         }
     }
@@ -92,11 +85,10 @@ impl PartialEq for StateError {
 
 impl Eq for StateError {}
 
-/// Immutable, validated named values in a runtime manifest.
+/// Immutable, validated named values held by a session.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct NamedState {
     values: BTreeMap<String, Arc<[u8]>>,
-    addresses: BTreeMap<String, RuntimeObjectAddress>,
 }
 
 impl NamedState {
@@ -131,13 +123,12 @@ impl NamedState {
         validate_state_key(key)?;
         let mut state = self.clone();
         state.values.remove(key);
-        state.addresses.remove(key);
         Ok(state)
     }
 
     pub(crate) fn from_values(
         values: BTreeMap<String, Arc<[u8]>>,
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, super::StateError> {
         Self::validated_values(values).map_err(Into::into)
     }
 
@@ -149,33 +140,11 @@ impl NamedState {
         if bytes > MAX_STATE_BYTES {
             return Err(StateError::StateTooLarge { bytes });
         }
-        let mut addresses = BTreeMap::new();
         for (key, bytes) in &values {
             validate_state_key(key)?;
             validate_state_value(bytes)?;
-            addresses.insert(
-                key.clone(),
-                object_address(RuntimeObjectKind::NamedStateValue, bytes)
-                    .map_err(StateError::Address)?,
-            );
         }
-        Ok(Self { values, addresses })
-    }
-
-    pub(crate) const fn addresses(&self) -> &BTreeMap<String, RuntimeObjectAddress> {
-        &self.addresses
-    }
-
-    pub(crate) fn integrity_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        for (key, address) in &self.addresses {
-            bytes.extend_from_slice(&(key.len() as u64).to_be_bytes());
-            bytes.extend_from_slice(key.as_bytes());
-            bytes.push(address.kind() as u8);
-            bytes.extend_from_slice(&address.codec_revision().to_be_bytes());
-            bytes.extend_from_slice(address.digest().bytes());
-        }
-        bytes
+        Ok(Self { values })
     }
 }
 

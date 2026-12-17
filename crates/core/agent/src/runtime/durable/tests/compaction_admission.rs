@@ -254,20 +254,6 @@ fn compaction_summary_segment_concatenates_assistant_text_across_items() -> Test
     // copied an earlier summary's footer.
     let footer = crate::runtime::compaction::instruction::SUMMARY_RETRIEVAL_FOOTER;
     assert_eq!(block.summary(), format!("alpha\nbravo\n{footer}"));
-    // A receipt published before the footer existed rebuilds the 0.0.6
-    // summary, chosen by whether the published summary carries the footer.
-    let legacy = compaction_summary_segment(identity, &response, false)?;
-    let ContentBlock::Compaction(block) = &legacy.items()[0].blocks()[0] else {
-        panic!("expected compaction block");
-    };
-    assert_eq!(block.summary(), "alpha\nbravo");
-    let published_summary_footer = crate::runtime::compaction::record::published_summary_footer;
-    assert!(!published_summary_footer(&CanonicalHistory::new(vec![
-        legacy
-    ])?));
-    assert!(published_summary_footer(&CanonicalHistory::new(vec![
-        summary
-    ])?));
     let copied = ConversationItem::new(
         EntryId::try_from(uuid::Uuid::from_u128(23))?,
         Actor::Assistant,
@@ -297,11 +283,7 @@ async fn a_summary_cut_off_at_its_output_bound_is_rejected_and_publishes_nothing
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let (agent, source) = seeded_compaction_source(
         &sessions,
         Arc::clone(&workspace),
@@ -567,7 +549,7 @@ fn native_compaction_fixture(
 fn compaction_prepare_context(
     observations: &[PrepareContextObservation],
     attempt_id: AttemptId,
-) -> TestResult<(Option<ModelCacheAffinity>, Option<ActiveFamilyArtifact>)> {
+) -> TestResult<(Option<ModelCacheAffinity>, Option<ProviderState>)> {
     observations
         .iter()
         .find(|(id, _, _)| *id == attempt_id)
@@ -583,16 +565,12 @@ fn compaction_prepare_context(
 }
 
 #[tokio::test]
-async fn native_compaction_dispatch_carries_source_affinity_without_artifact() -> TestResult {
+async fn native_compaction_dispatch_keeps_source_affinity_without_provider_state() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let semantic_store: Arc<dyn SessionStore> = store;
-    let sessions = DurableSessionRuntime::current(
-        semantic_store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let semantic_store: Arc<dyn RowStore> = store;
+    let sessions = DurableSessionRuntime::current(semantic_store, RuntimeDurability::Required)?;
     let (agent, source) = seeded_compaction_source(
         &sessions,
         Arc::clone(&workspace),
@@ -603,13 +581,8 @@ async fn native_compaction_dispatch_carries_source_affinity_without_artifact() -
     let operation_id = "compact:native-dispatch-affinity";
     let identity = DurableCompactionIdentity::new(operation_id, source)?;
     let source_checkpoint = agent.checkpoint();
-    let expected_affinity = source_checkpoint
-        .manifest()
-        .canonical()
-        .context()
-        .affinity()
-        .clone();
-    let expected_artifact = source_checkpoint.manifest().family_artifact().cloned();
+    let expected_affinity = source_checkpoint.canonical().context().affinity().clone();
+    assert!(source_checkpoint.provider_state().is_none());
     let (builder, model) = native_compaction_fixture(workspace)?;
     let _ = agent
         .session_endpoint()
@@ -625,7 +598,7 @@ async fn native_compaction_dispatch_carries_source_affinity_without_artifact() -
         .map_err(|error| format!("native compaction endpoint failed: {error:?}"))?;
     let observations = model.observed_prepare_contexts();
     let measurement_attempt = compaction_attempt_id(identity.workflow_id, b"source-measurement")?;
-    let (dispatch_affinity, dispatch_artifact) =
+    let (dispatch_affinity, dispatch_state) =
         compaction_prepare_context(&observations, identity.attempt_id)?;
     assert_ne!(
         identity.attempt_id, measurement_attempt,
@@ -636,12 +609,8 @@ async fn native_compaction_dispatch_carries_source_affinity_without_artifact() -
         Some(&expected_affinity),
         "native dispatch must carry the source branch cache affinity"
     );
-    assert!(
-        dispatch_artifact.is_none(),
-        "native dispatch must not carry an active family artifact: the trigger prefix \
-             differs from the coding stable prefix the artifact is bound to"
-    );
-    if let Ok((measurement_affinity, measurement_artifact)) =
+    assert!(dispatch_state.is_none());
+    if let Ok((measurement_affinity, measurement_state)) =
         compaction_prepare_context(&observations, measurement_attempt)
     {
         assert_eq!(
@@ -649,10 +618,7 @@ async fn native_compaction_dispatch_carries_source_affinity_without_artifact() -
             Some(&expected_affinity),
             "when observed, source measurement must carry the live branch cache affinity"
         );
-        assert!(
-            measurement_artifact.is_none() || expected_artifact.is_some(),
-            "measurement artifact observation must match whether the source checkpoint had one"
-        );
+        assert!(measurement_state.is_none());
     }
     Ok(())
 }

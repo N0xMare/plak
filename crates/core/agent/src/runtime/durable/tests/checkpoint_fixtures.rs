@@ -95,25 +95,25 @@ pub(super) async fn seeded_compaction_source_with_prompts(
 }
 
 pub(super) fn checkpoint_with_compaction_records(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     identity: DurableCompactionIdentity,
     operations: Vec<DurableOperationRecord>,
-) -> TestResult<RuntimeCheckpoint> {
+) -> TestResult<DriverState> {
     checkpoint_with_compaction_state(
         checkpoint,
         identity,
         operations,
-        checkpoint.manifest().canonical().clone(),
+        checkpoint.canonical().clone(),
     )
 }
 
 pub(super) fn checkpoint_with_compaction_state(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     identity: DurableCompactionIdentity,
     operations: Vec<DurableOperationRecord>,
     canonical: RuntimeCanonicalState,
-) -> TestResult<RuntimeCheckpoint> {
-    let prior = checkpoint.manifest();
+) -> TestResult<DriverState> {
+    let prior = checkpoint;
     let ledger = RuntimeOperationLedger::new(
         prior.ledger().commands().into_iter().cloned().collect(),
         operations,
@@ -126,34 +126,9 @@ pub(super) fn checkpoint_with_compaction_state(
             &ledger,
         )?
     };
-    let old_topology = prior.topology();
-    let commit_identity = checkpoint_commit_identity(CheckpointCommitFacts {
-        checkpoint_id: old_topology.checkpoint_id,
-        parent_checkpoint_id: old_topology
-            .parent_checkpoint_id
-            .ok_or("working checkpoint omitted its parent")?,
-        branch_revision: old_topology.branch_revision,
-        lifecycle: &lifecycle,
-        history_identity: canonical.history().identity(),
-        ledger: &ledger,
-        context_identity: canonical.context().identity(),
-        named_state: prior.named_state(),
-        family_artifact: prior.family_artifact(),
-    })?;
-    Ok(RuntimeCheckpoint::new(RuntimeManifest::new(
+    Ok(DriverState::new(
         prior.provenance().clone(),
-        RuntimeTopology {
-            session_id: old_topology.session_id,
-            branch_id: old_topology.branch_id,
-            checkpoint_id: old_topology.checkpoint_id,
-            parent_checkpoint_id: old_topology.parent_checkpoint_id,
-            branch_revision: old_topology.branch_revision,
-            fork: old_topology.fork,
-            line: old_topology.line,
-            line_generation: old_topology.line_generation,
-            lease_fence: old_topology.lease_fence,
-            commit_identity,
-        },
+        prior.topology(),
         lifecycle,
         prior.harness_plan_component().clone(),
         prior.provider_configuration().clone(),
@@ -161,53 +136,30 @@ pub(super) fn checkpoint_with_compaction_state(
         prior.binding().clone(),
         prior.tools().clone(),
         ledger,
-        prior.family_artifact().cloned(),
+        prior.provider_state().cloned(),
         prior.interpreter_observation().cloned(),
         prior.jobs().clone(),
         prior.named_state().clone(),
         prior.durability(),
-    )?)?)
+    )?
+    .with_history_epoch(prior.history_epoch())
+    .with_open_root(prior.open_root().cloned()))
 }
 
 pub(super) fn checkpoint_with_code_cell_records(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     turn_id: TurnId,
     operations: Vec<DurableOperationRecord>,
-) -> TestResult<RuntimeCheckpoint> {
-    let prior = checkpoint.manifest();
+) -> TestResult<DriverState> {
+    let prior = checkpoint;
     let ledger = RuntimeOperationLedger::new(
         prior.ledger().commands().into_iter().cloned().collect(),
         operations,
     )?;
     let lifecycle = working_lifecycle(turn_id, &ledger)?;
-    let old_topology = prior.topology();
-    let commit_identity = checkpoint_commit_identity(CheckpointCommitFacts {
-        checkpoint_id: old_topology.checkpoint_id,
-        parent_checkpoint_id: old_topology
-            .parent_checkpoint_id
-            .ok_or("working checkpoint omitted its parent")?,
-        branch_revision: old_topology.branch_revision,
-        lifecycle: &lifecycle,
-        history_identity: prior.canonical().history().identity(),
-        ledger: &ledger,
-        context_identity: prior.canonical().context().identity(),
-        named_state: prior.named_state(),
-        family_artifact: prior.family_artifact(),
-    })?;
-    Ok(RuntimeCheckpoint::new(RuntimeManifest::new(
+    Ok(DriverState::new(
         prior.provenance().clone(),
-        RuntimeTopology {
-            session_id: old_topology.session_id,
-            branch_id: old_topology.branch_id,
-            checkpoint_id: old_topology.checkpoint_id,
-            parent_checkpoint_id: old_topology.parent_checkpoint_id,
-            branch_revision: old_topology.branch_revision,
-            fork: old_topology.fork,
-            line: old_topology.line,
-            line_generation: old_topology.line_generation,
-            lease_fence: old_topology.lease_fence,
-            commit_identity,
-        },
+        prior.topology(),
         lifecycle,
         prior.harness_plan_component().clone(),
         prior.provider_configuration().clone(),
@@ -215,10 +167,12 @@ pub(super) fn checkpoint_with_code_cell_records(
         prior.binding().clone(),
         prior.tools().clone(),
         ledger,
-        prior.family_artifact().cloned(),
+        prior.provider_state().cloned(),
         prior.interpreter_observation().cloned(),
         prior.jobs().clone(),
         prior.named_state().clone(),
         prior.durability(),
-    )?)?)
+    )?
+    .with_history_epoch(prior.history_epoch())
+    .with_open_root(prior.open_root().cloned()))
 }

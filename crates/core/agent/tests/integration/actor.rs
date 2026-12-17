@@ -1027,13 +1027,13 @@ async fn scripted_text_and_reasoning_close_with_authoritative_results() -> TestR
         assert!(result_debug.contains(&format!("{:?}", result.checkpoint_id())));
         assert!(!result_debug.contains(PROMPT));
         assert!(!result_debug.contains(expected_text));
-        assert!(!result_debug.contains("RuntimeManifest"));
+        assert!(!result_debug.contains("DriverState"));
         assert!(!result_debug.contains("CanonicalHistory"));
         let agent_debug = format!("{agent:?}");
         assert!(agent_debug.contains(&format!("{:?}", agent.checkpoint_id())));
         assert!(!agent_debug.contains(PROMPT));
         assert!(!agent_debug.contains(expected_text));
-        assert!(!agent_debug.contains("RuntimeManifest"));
+        assert!(!agent_debug.contains("DriverState"));
         if reasoning {
             assert!(
                 result.conversation().items()[1]

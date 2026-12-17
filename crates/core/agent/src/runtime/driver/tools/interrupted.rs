@@ -82,7 +82,7 @@ impl Driver {
         }
         let authority = self.authority.checkpoint();
         let mut effects = std::collections::BTreeMap::new();
-        for record in authority.manifest().ledger().operations() {
+        for record in authority.ledger().operations() {
             let DurableOperationKind::Effect {
                 turn_id,
                 attempt_id: recorded_attempt,

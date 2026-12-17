@@ -77,7 +77,6 @@ fn buffered_wait_terminal_beats_synthetic_steer_yield() -> TestResult {
         let sessions = DurableSessionRuntime::current(
             Arc::new(TestCreateStore::default()),
             RuntimeDurability::Required,
-            NonZeroU64::new(30).ok_or("lease")?,
         )?;
         let agent = sessions.create("create:buffered-wait", builder).await?;
         let turn = agent.prompt("finish the buffered wait").await?;

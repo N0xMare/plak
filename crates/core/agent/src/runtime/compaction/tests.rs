@@ -499,37 +499,34 @@ mod placeholders {
                 .collect(),
         )
         .expect("history");
-        for (pass, ids) in [
-            (PlaceholderPass::Observation, &[1_u128, 4, 5, 8, 9, 11][..]),
-            (PlaceholderPass::SizeOnlyObservation, &[8][..]),
-        ] {
-            let candidates = pass.candidates(&history);
-            let masked = pass
-                .successor(&history, &candidates, candidates.len(), workflow())
-                .expect("mask")
-                .history;
-            let bodies = placeholder_bodies(&masked);
-            assert_eq!(bodies.len(), ids.len());
-            for (body, id) in bodies.iter().zip(ids) {
-                assert!(
-                    body.contains(&format!(
-                        "call_id: {}",
-                        CallId::try_from(Uuid::from_u128(*id)).expect("id")
-                    )),
-                    "{body}"
-                );
-            }
-            assert_eq!(
-                masked
-                    .segments()
-                    .to_vec()
-                    .last_chunk::<OBSERVATION_HOT_TAIL_RESULTS>(),
-                history
-                    .segments()
-                    .to_vec()
-                    .last_chunk::<OBSERVATION_HOT_TAIL_RESULTS>()
+        let pass = PlaceholderPass::Observation;
+        let ids = [1_u128, 4, 5, 8, 9, 11];
+        let candidates = pass.candidates(&history);
+        let masked = pass
+            .successor(&history, &candidates, candidates.len(), workflow())
+            .expect("mask")
+            .history;
+        let bodies = placeholder_bodies(&masked);
+        assert_eq!(bodies.len(), ids.len());
+        for (body, id) in bodies.iter().zip(ids) {
+            assert!(
+                body.contains(&format!(
+                    "call_id: {}",
+                    CallId::try_from(Uuid::from_u128(id)).expect("id")
+                )),
+                "{body}"
             );
         }
+        assert_eq!(
+            masked
+                .segments()
+                .to_vec()
+                .last_chunk::<OBSERVATION_HOT_TAIL_RESULTS>(),
+            history
+                .segments()
+                .to_vec()
+                .last_chunk::<OBSERVATION_HOT_TAIL_RESULTS>()
+        );
     }
 
     #[test]

@@ -72,7 +72,7 @@ impl Driver {
         // paid finalization fences, not placeholder commits or provider success:
         // a completed summary can still fail the shrink proof and be billed.
         let checkpoint = self.authority.checkpoint();
-        let operations = checkpoint.manifest().ledger().operations();
+        let operations = checkpoint.ledger().operations();
         let Some(start) = operations.iter().position(|record| {
             matches!(record.kind(), DurableOperationKind::Command { turn_id: Some(root) } if *root == turn_id)
         }) else {
@@ -247,7 +247,6 @@ impl Driver {
     fn committed_segment_count(&self) -> usize {
         self.authority
             .checkpoint()
-            .manifest()
             .canonical()
             .history()
             .segments()
@@ -367,7 +366,6 @@ impl Driver {
             || self
                 .authority
                 .checkpoint()
-                .manifest()
                 .canonical()
                 .history()
                 .segments()
@@ -456,7 +454,7 @@ impl Driver {
     ) -> Result<TurnCompactionOutcome, AgentError> {
         self.check_dispatch_allowed(command)?;
         let checkpoint = self.authority.checkpoint();
-        let canonical = checkpoint.manifest().canonical();
+        let canonical = checkpoint.canonical();
         let source = canonical.history().identity();
         if matches!(
             trigger,
@@ -492,7 +490,7 @@ impl Driver {
                 refusal: None,
             });
         }
-        let topology = self.authority.checkpoint().manifest().topology();
+        let topology = self.authority.checkpoint().topology();
         let uuid = self
             .ids
             .next_uuid(self.clock.now())

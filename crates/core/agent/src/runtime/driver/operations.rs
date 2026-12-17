@@ -39,17 +39,17 @@ use crate::runtime::{
 use crate::tool_runtime::{AuthorizedToolInvocation, ClaimedToolInvocation, EffectDispatchIntent};
 use crate::{
     ActorCommandEffect, AgentError, AgentErrorKind, AgentEventKind, CheckpointId, CommandId,
-    ControlError, DurableCommandDisposition, DurableCommandRecord, DurableOperationKind,
-    DurableOperationRecord, DurableOperationState, DurableOperationTransition,
-    EffectDecisionResolution, EventContext, FamilyArtifact, RuntimeCheckpoint,
-    RuntimeComponentKind, RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot,
-    SessionStoreError, StoreAdmission, TurnUsage,
+    ControlError, DriverState, DurableCommandDisposition, DurableCommandRecord,
+    DurableOperationKind, DurableOperationRecord, DurableOperationState,
+    DurableOperationTransition, EffectDecisionResolution, EventContext, RuntimeComponentKind,
+    RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot, SessionStoreError,
+    StoreAdmission, TurnUsage,
 };
 use plakous_model::{
-    ActiveFamilyArtifact, Actor, AttemptId, CanonicalHistory, ContentBlock, ContextStatusKind,
-    ConversationItem, ConversationView, Digest, EntryId, HistorySegment, HistorySegmentKind,
-    ModelCacheAffinity, ModelError, ModelErrorKind, ModelErrorPhase, ModelOperationRoot,
-    ModelRequest, ModelResponse, PreparedCallRecord, Provenance, RequestMetadata, TurnId,
+    Actor, AttemptId, CanonicalHistory, ContentBlock, ContextStatusKind, ConversationItem,
+    ConversationView, Digest, EntryId, HistorySegment, HistorySegmentKind, ModelError,
+    ModelErrorKind, ModelErrorPhase, ModelOperationRoot, ModelRequest, ModelResponse,
+    PreparedCallRecord, Provenance, ProviderState, RequestMetadata, TurnId,
 };
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -137,8 +137,8 @@ fn settled_turn_operations(
 }
 
 /// Whether the terminal commit of a turn that ended with `error` keeps the
-/// family artifact. A context-capacity failure never started a new provider
-/// round, so the artifact stays; any other failure clears it. Shared by the
+/// provider state. A context-capacity failure never started a new provider
+/// round, so the state stays; any other failure clears it. Shared by the
 /// live terminal commit and recovery's finish row.
 pub(in crate::runtime) fn failure_preserves_artifact(error: &AgentError) -> bool {
     error

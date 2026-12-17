@@ -1,4 +1,4 @@
-//! A recovered finish promotes the same family artifact the live finish did.
+//! A recovered finish promotes the same provider state the live finish did.
 
 use super::*;
 use crate::runtime::durable::turn_recovery::local_terminal_recovery_fold;
@@ -52,13 +52,12 @@ impl ArtifactFixture {
         let (registry, _) = session_update_registry(SessionUpdateFixtureMode::Active)?;
         session_update_builder(workspace.clone(), model.clone(), registry)
     }
-    fn cuts(&self) -> Vec<StoredCheckpoint> {
-        self.saved
-            .stored_commits
-            .values()
+    fn cuts(&self) -> Vec<Arc<DriverState>> {
+        lock_mutex(&self.store.accepted_commits)
+            .iter()
+            .map(|(driver, _)| driver)
             .filter(|stored| {
-                local_terminal_recovery_fold(stored.checkpoint())
-                    .is_ok_and(|fold| !fold.output.is_empty())
+                local_terminal_recovery_fold(stored).is_ok_and(|fold| !fold.output.is_empty())
             })
             .cloned()
             .collect()
@@ -78,12 +77,8 @@ impl ArtifactFixture {
         .with_report_usage();
         model.response_provenance = true;
         let model = Arc::new(model);
-        let store = Arc::new(TestCreateStore::default());
-        let sessions = DurableSessionRuntime::current(
-            store.clone(),
-            RuntimeDurability::Required,
-            NonZeroU64::new(30).ok_or("lease")?,
-        )?;
+        let store = Arc::new(TestCreateStore::recording_snapshots());
+        let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
         let agent = sessions
             .create(
                 "create:artifact-finalization",
@@ -127,11 +122,11 @@ async fn artifact_finalization_parity(candidate_calls: usize) -> TestResult {
     let builder = || ArtifactFixture::builder_parts(workspace, model);
     let response = result.response().ok_or("live response")?;
     let live = result.checkpoint();
-    let live_artifact = live.manifest().family_artifact();
+    let live_artifact = live.provider_state();
     assert!(super::super::turn_recovery::root_turn_closure_for_test(live)?.is_none());
     assert_eq!(live_artifact.is_some(), candidate_calls == 2);
     if let Some(artifact) = live_artifact {
-        assert_eq!(artifact.family(), "responses");
+        assert_eq!(artifact.kind().as_str(), "responses");
     }
     let cuts = fixture.cuts();
     // The decision commit, and the two later heads a live process session
@@ -141,8 +136,7 @@ async fn artifact_finalization_parity(candidate_calls: usize) -> TestResult {
         3,
         "each cut between the decision and the consequence commit must close"
     );
-    for stored in cuts {
-        let checkpoint = stored.checkpoint();
+    for checkpoint in &cuts {
         let closure = super::super::turn_recovery::root_turn_closure_for_test(checkpoint)?
             .ok_or("root closure")?;
         let fold = local_terminal_recovery_fold(checkpoint)?;
@@ -153,41 +147,26 @@ async fn artifact_finalization_parity(candidate_calls: usize) -> TestResult {
             ),
             fold.synthesized.is_some()
         );
-        assert_eq!(fold.family_artifact.as_ref(), live_artifact);
+        assert_eq!(fold.provider_state.as_ref(), live_artifact);
         if let Some((_, evidence)) = &fold.synthesized {
             let pending = decode_pending_terminal_record(evidence.bytes()).ok_or("terminal")?;
             assert_eq!(pending.usage, result.usage());
             assert!(
                 matches!(pending.outcome, DurableTerminalOutcome::Completed(ref value) if value == response)
             );
-            let live_pending = saved
-                .stored_commits
-                .values()
-                .flat_map(|item| item.checkpoint().manifest().ledger().operations())
+            let live_pending = live
+                .ledger()
+                .operations()
+                .into_iter()
                 .find_map(live_pending_terminal)
                 .ok_or("live pending")?;
             assert_eq!(evidence.bytes(), live_pending.as_slice());
         }
-        let topology = checkpoint.manifest().topology();
+        let topology = checkpoint.topology();
         let source =
             DurableSessionAddress::new(topology.session_id, topology.branch_id, checkpoint.id());
-        let head = BranchHead::from_store(
-            source.session(),
-            BranchRevision::from_store(topology.branch_revision),
-            stored.reference(),
-        );
-        {
-            let mut state = lock_mutex(&store.state);
-            *state = (*saved).clone();
-            state.loaded = Some(crate::LoadedBranch::from_store(
-                saved.loaded.as_ref().ok_or("saved branch")?.session(),
-                head,
-                stored.clone(),
-            ));
-            state.stored = Some(stored.clone());
-            state.active_lease = None;
-            state.released_lease = None;
-        }
+        *lock_mutex(&store.state) = saved.clone();
+        store.rewind(checkpoint.id())?;
         let DurableRuntimeOpen::Opened(reopened) = sessions
             .open("open:artifact-finalization", source, builder()?)
             .await?
@@ -195,35 +174,15 @@ async fn artifact_finalization_parity(candidate_calls: usize) -> TestResult {
             return Err("artifact finalization refused".into());
         };
         let recovered = reopened.checkpoint();
-        assert_eq!(
-            recovered.manifest().lifecycle(),
-            &RuntimeLifecycle::Quiescent
-        );
-        assert_eq!(
-            recovered.manifest().canonical().history(),
-            live.manifest().canonical().history()
-        );
-        assert_eq!(recovered.manifest().family_artifact(), live_artifact);
-        assert_eq!(
-            recovered
-                .manifest()
-                .family_artifact()
-                .map(crate::FamilyArtifact::bytes),
-            live_artifact.map(crate::FamilyArtifact::bytes)
-        );
+        assert_eq!(recovered.lifecycle(), &RuntimeLifecycle::Quiescent);
+        assert_eq!(recovered.canonical().history(), live.canonical().history());
+        assert_eq!(recovered.provider_state(), live_artifact);
         let terminal =
             checkpoint_root_terminal_result(&recovered, &command)?.ok_or("recovered terminal")?;
         assert_eq!(terminal.response(), Some(response));
         assert_eq!(
             serde_json::to_vec(&terminal.response())?,
             serde_json::to_vec(&Some(response))?
-        );
-        assert_eq!(
-            recovered
-                .manifest()
-                .family_artifact()
-                .map(|value| value.binding_component().bytes()),
-            live_artifact.map(|value| value.binding_component().bytes())
         );
         assert_eq!(terminal.usage(), result.usage());
         reopened.shutdown().await?;
@@ -232,7 +191,7 @@ async fn artifact_finalization_parity(candidate_calls: usize) -> TestResult {
 }
 
 #[tokio::test]
-async fn recovered_finish_promotes_the_live_family_artifact() -> TestResult {
+async fn recovered_finish_promotes_the_live_provider_state() -> TestResult {
     artifact_finalization_parity(2).await
 }
 

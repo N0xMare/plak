@@ -20,7 +20,7 @@ impl plakous_tools::JobHost for RetainedJobHost {
 }
 
 #[tokio::test]
-async fn terminal_release_stops_hosted_jobs_before_releasing_lease() -> TestResult {
+async fn terminal_release_stops_hosted_jobs_before_release() -> TestResult {
     terminal_release_hosted_job(false).await
 }
 
@@ -44,11 +44,7 @@ async fn terminal_release_hosted_job(phantom: bool) -> TestResult {
     );
     let (registry, tool) = session_update_registry(SessionUpdateFixtureMode::Promoted)?;
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:terminal-hosted-job",
@@ -76,14 +72,13 @@ async fn terminal_release_hosted_job(phantom: bool) -> TestResult {
         plakous_tools::JobStatus::Stopped(plakous_tools::JobStopReason::SessionExit)
     );
     assert_eq!(
-        agent.checkpoint().manifest().jobs().rows()[0]
+        agent.checkpoint().jobs().rows()[0]
             .terminal
             .as_ref()
             .ok_or("terminal")?
             .stopper,
         Some(plakous_tools::JobStopReason::SessionExit)
     );
-    assert!(lock_mutex(&store.state).active_lease.is_none());
     Ok(())
 }
 
@@ -113,11 +108,7 @@ async fn transfer_hosted_job(panic: bool) -> TestResult {
     );
     let (registry, tool) = session_update_registry(SessionUpdateFixtureMode::Promoted)?;
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(1).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let host = Arc::new(RetainedJobHost::default());
     let agent = sessions
         .create(
@@ -136,19 +127,10 @@ async fn transfer_hosted_job(panic: bool) -> TestResult {
             result.outcome(),
             TurnResultOutcome::RecoveryRequired(_)
         ));
-        store.reject_renewal.store(true, Ordering::Release);
-        // A liveness bound only: generous, so load never trips it.
-        let _ = tokio::time::timeout(
-            Duration::from_secs(30),
-            crate::runtime::terminal::wait_for_completion(agent.inner.completion.clone()),
-        )
-        .await?;
         assert_eq!(service.jobs()[0].status, plakous_tools::JobStatus::Running);
     }
     let _ = crate::runtime::shutdown_for_transfer(&agent).await;
-    store.reject_renewal.store(false, Ordering::Release);
     assert_eq!(service.jobs()[0].status, plakous_tools::JobStatus::Running);
-    assert!(lock_mutex(&store.state).active_lease.is_none());
     let address =
         DurableSessionAddress::new(agent.session_id(), agent.branch_id(), agent.checkpoint_id());
     drop(agent);
@@ -173,12 +155,12 @@ async fn transfer_hosted_job(panic: bool) -> TestResult {
 }
 
 #[tokio::test]
-async fn jobs_carry_crash_then_recovery_release_preserves_rows_as_unknown() -> TestResult {
+async fn crash_then_reopen_preserves_job_rows_as_unknown() -> TestResult {
     crash_then_recovery_release_preserves_jobs(false).await
 }
 
 #[tokio::test]
-async fn jobs_carry_abandonment_of_working_turn_preserves_rows_and_counter() -> TestResult {
+async fn abandonment_of_working_turn_preserves_job_rows_and_counter() -> TestResult {
     crash_then_recovery_release_preserves_jobs(true).await
 }
 
@@ -199,11 +181,7 @@ async fn crash_then_recovery_release_preserves_jobs(working: bool) -> TestResult
     );
     let (registry, tool) = session_update_registry(SessionUpdateFixtureMode::Promoted)?;
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:crash-job",
@@ -228,12 +206,6 @@ async fn crash_then_recovery_release_preserves_jobs(working: bool) -> TestResult
     let service = lock_mutex(&tool.sessions).clone().ok_or("service")?;
     agent.begin_abandon();
     agent.abort_driver_for_test();
-    let lease = lock_mutex(&store.state)
-        .active_lease
-        .clone()
-        .ok_or("lease")?;
-    // A recovery release has no process-terminal evidence.
-    store.release(lease).await?;
     let address = DurableSessionAddress::new(agent.session_id(), agent.branch_id(), prior.id());
     drop(agent);
     let DurableRuntimeOpen::Opened(reopened) = sessions
@@ -247,15 +219,12 @@ async fn crash_then_recovery_release_preserves_jobs(working: bool) -> TestResult
         return Err("crash reopen refused".into());
     };
     assert_eq!(reopened.abandoned_turn().is_some(), working);
-    assert_eq!(
-        reopened.checkpoint().manifest().jobs(),
-        prior.manifest().jobs()
-    );
+    assert_eq!(reopened.checkpoint().jobs(), prior.jobs());
     assert_eq!(
         reopened.jobs()[0].status,
         plakous_tools::JobStatus::OutcomeUnknown
     );
-    assert_eq!(reopened.checkpoint().manifest().jobs().next_id(), 12);
+    assert_eq!(reopened.checkpoint().jobs().next_id(), 12);
     service.stop_jobs(
         plakous_tools::JobStopReason::User,
         Duration::from_millis(200),
@@ -265,7 +234,7 @@ async fn crash_then_recovery_release_preserves_jobs(working: bool) -> TestResult
 }
 
 #[tokio::test(start_paused = true)]
-async fn fast_abandon_stops_jobs_and_records_terminal_before_releasing_lease() -> TestResult {
+async fn fast_abandon_stops_jobs_and_records_terminal_before_release() -> TestResult {
     // This proves stop/publication/release order, not the wall-clock exit budget.
     // Keep Tokio time fixed while real process supervision gets scheduled.
     let completion = abandon_hosted_job(false, false);
@@ -280,12 +249,12 @@ async fn fast_abandon_stops_jobs_and_records_terminal_before_releasing_lease() -
 }
 
 #[tokio::test]
-async fn abandon_record_failure_still_releases_exact_lease() -> TestResult {
+async fn abandon_record_failure_still_releases_the_head() -> TestResult {
     abandon_hosted_job(true, false).await
 }
 
 #[tokio::test]
-async fn abandon_stop_failure_still_releases_exact_lease() -> TestResult {
+async fn abandon_stop_failure_still_releases_the_head() -> TestResult {
     abandon_hosted_job(false, true).await
 }
 
@@ -304,11 +273,7 @@ async fn abandon_hosted_job(fail_record: bool, fail_stop: bool) -> TestResult {
     );
     let (registry, tool) = session_update_registry(SessionUpdateFixtureMode::Promoted)?;
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:exit-job",
@@ -333,14 +298,14 @@ async fn abandon_hosted_job(fail_record: bool, fail_stop: bool) -> TestResult {
         *lock_mutex(&agent.inner.job_stop) = crate::runtime::JobStopState::Stopping(receiver);
         agent.begin_abandon();
         assert!(agent.abandon_and_release().await.is_err());
-        assert!(lock_mutex(&store.state).active_lease.is_none());
+        assert!(store.releases.load(Ordering::Acquire) > 0);
         return Ok(());
     }
     agent.begin_abandon();
     if fail_record {
-        *lock_mutex(&store.reject_next_commit) = Some(SessionStoreError::BackendUnavailable);
+        *lock_mutex(&store.reject_next_commit) = Some(SessionStoreError::Conflict);
         assert!(agent.abandon_and_release().await.is_err());
-        assert!(lock_mutex(&store.state).active_lease.is_none());
+        assert!(store.releases.load(Ordering::Acquire) > 0);
         return Ok(());
     }
     agent
@@ -352,16 +317,16 @@ async fn abandon_hosted_job(fail_record: bool, fail_stop: bool) -> TestResult {
         plakous_tools::JobStatus::Stopped(plakous_tools::JobStopReason::SessionExit),
     );
     let after = agent.checkpoint();
-    assert_eq!(before.manifest().canonical(), after.manifest().canonical());
+    assert_eq!(before.canonical(), after.canonical());
     assert_eq!(
-        after.manifest().jobs().rows()[0]
+        after.jobs().rows()[0]
             .terminal
             .as_ref()
             .ok_or("exit evidence")?
             .stopper,
         Some(plakous_tools::JobStopReason::SessionExit),
     );
-    assert!(lock_mutex(&store.state).active_lease.is_none());
+    assert!(store.releases.load(Ordering::Acquire) > 0);
     Ok(())
 }
 
@@ -380,12 +345,8 @@ async fn process_notice_admission_is_atomic_and_exactly_once() -> TestResult {
         .with_tool_first(),
     );
     let (registry, tool) = session_update_registry(SessionUpdateFixtureMode::Promoted)?;
-    let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let store = Arc::new(TestCreateStore::recording_snapshots());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:notice",
@@ -401,9 +362,9 @@ async fn process_notice_admission_is_atomic_and_exactly_once() -> TestResult {
     let id = process.session_for_number(1).ok_or("handle")?;
     process.stop(id, plakous_tools::JobStopReason::User)?;
     let result = agent.prompt("next intent").await?.result().await?;
-    assert_eq!(result.checkpoint().manifest().jobs().rows(), []);
+    assert_eq!(result.checkpoint().jobs().rows(), []);
     assert_eq!(agent.jobs(), [] as [plakous_tools::JobView; 0]);
-    let history = result.checkpoint().manifest().canonical().history();
+    let history = result.checkpoint().canonical().history();
     let segments = history.segments();
     let notice_index = segments
         .iter()
@@ -424,27 +385,21 @@ async fn process_notice_admission_is_atomic_and_exactly_once() -> TestResult {
         HistorySegmentKind::RecentIntent
     );
     {
-        let state = lock_mutex(&store.state);
+        let state = lock_mutex(&store.accepted_commits);
         let admission = state
-            .stored_commits
-            .values()
+            .iter()
+            .map(|(driver, _)| driver)
             .find(|stored| {
-                let segments = stored
-                    .checkpoint()
-                    .manifest()
-                    .canonical()
-                    .history()
-                    .segments();
+                let segments = stored.canonical().history().segments();
                 segments.len() == notice_index + 2
             })
             .ok_or("notice and prompt did not commit together")?;
-        assert_eq!(admission.checkpoint().manifest().jobs().rows(), []);
+        assert_eq!(admission.jobs().rows(), []);
     }
     let later = agent.prompt("third intent").await?.result().await?;
     assert_eq!(
         later
             .checkpoint()
-            .manifest()
             .canonical()
             .history()
             .segments()
@@ -472,12 +427,8 @@ async fn promoted_job_survives_turn_and_records_quiescent_terminal_once() -> Tes
         .with_tool_first(),
     );
     let (registry, tool) = session_update_registry(SessionUpdateFixtureMode::Promoted)?;
-    let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let store = Arc::new(TestCreateStore::recording_snapshots());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:promoted-job",
@@ -492,7 +443,7 @@ async fn promoted_job_survives_turn_and_records_quiescent_terminal_once() -> Tes
     let result = agent.prompt("start a job").await?.result().await?;
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     let checkpoint = result.checkpoint();
-    let ledger = checkpoint.manifest().jobs();
+    let ledger = checkpoint.jobs();
     assert_eq!(ledger.next_id(), 8);
     assert_eq!(ledger.rows().len(), 1);
     assert_eq!(ledger.rows()[0].number, 7);
@@ -503,7 +454,7 @@ async fn promoted_job_survives_turn_and_records_quiescent_terminal_once() -> Tes
     // The next turn's ordinary commits must preserve the first turn's row.
     let second = agent.prompt("continue").await?.result().await?;
     assert!(matches!(second.outcome(), TurnResultOutcome::Completed(_)));
-    assert_eq!(second.checkpoint().manifest().jobs(), ledger);
+    assert_eq!(second.checkpoint().jobs(), ledger);
     let process = lock_mutex(&tool.sessions)
         .clone()
         .ok_or("fixture service")?;
@@ -535,8 +486,8 @@ async fn promoted_job_survives_turn_and_records_quiescent_terminal_once() -> Tes
     .await??;
     let after = agent.checkpoint();
     assert_ne!(before.id(), after.id());
-    assert_eq!(before.manifest().canonical(), after.manifest().canonical());
-    let terminal = after.manifest().jobs().rows()[0]
+    assert_eq!(before.canonical(), after.canonical());
+    let terminal = after.jobs().rows()[0]
         .terminal
         .as_ref()
         .ok_or("terminal evidence")?;
@@ -544,8 +495,8 @@ async fn promoted_job_survives_turn_and_records_quiescent_terminal_once() -> Tes
     assert_eq!(terminal.exit_code, Some(7));
     assert_eq!(terminal.tail, "terminal\u{fffd}tail");
     assert!(!agent.record_job_terminals().await?);
-    let jobs = after.manifest().jobs().clone();
-    let topology = after.manifest().topology();
+    let jobs = after.jobs().clone();
+    let topology = after.topology();
     let (_, compaction_model) = recovery_compaction_fixture(
         Arc::new(WorkspacePolicy::host(directory.path(), ".")?),
         plakous_test_support::ScriptedRecoveryState::new(),
@@ -588,16 +539,12 @@ async fn promoted_job_survives_turn_and_records_quiescent_terminal_once() -> Tes
         compacted,
         AgentCompactSessionOutcome::Compacted { .. }
     ));
-    assert_eq!(agent.checkpoint().manifest().jobs(), &jobs);
+    assert_eq!(agent.checkpoint().jobs(), &jobs);
     // Every stored checkpoint after promotion carries the row, including
     // operation-only and terminal publications in the later turn.
     {
-        let state = lock_mutex(&store.state);
-        for stored in state.stored_commits.values() {
-            let manifest = stored.checkpoint().manifest();
-            if manifest.topology().branch_revision
-                >= checkpoint.manifest().topology().branch_revision
-            {
+        for (manifest, _) in lock_mutex(&store.accepted_commits).iter() {
+            if manifest.topology().branch_revision >= checkpoint.topology().branch_revision {
                 assert_eq!(manifest.jobs().rows().len(), 1);
                 assert_eq!(manifest.jobs().next_id(), 8);
             }
@@ -660,8 +607,8 @@ async fn promoted_job_survives_turn_and_records_quiescent_terminal_once() -> Tes
         reported.outcome(),
         TurnResultOutcome::Completed(_)
     ));
-    assert_eq!(reported.checkpoint().manifest().jobs().rows(), []);
-    assert_eq!(reported.checkpoint().manifest().jobs().next_id(), 8);
+    assert_eq!(reported.checkpoint().jobs().rows(), []);
+    assert_eq!(reported.checkpoint().jobs().next_id(), 8);
     assert_eq!(snapshots.jobs(), [] as [plakous_tools::JobView; 0]);
     assert!(snapshots.session_for_number(7).is_none());
     assert!(!reopened.record_job_terminals().await?);
@@ -685,11 +632,7 @@ async fn review_crash_reopen_running_job_is_pollable_and_consumed() -> TestResul
     );
     let (registry, tool) = session_update_registry(SessionUpdateFixtureMode::Promoted)?;
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:promoted-job",
@@ -704,7 +647,7 @@ async fn review_crash_reopen_running_job_is_pollable_and_consumed() -> TestResul
     let result = agent.prompt("start a job").await?.result().await?;
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     let checkpoint = result.checkpoint();
-    let ledger = checkpoint.manifest().jobs();
+    let ledger = checkpoint.jobs();
     assert_eq!(ledger.next_id(), 8);
     assert_eq!(ledger.rows().len(), 1);
     assert_eq!(ledger.rows()[0].number, 7);
@@ -714,8 +657,6 @@ async fn review_crash_reopen_running_job_is_pollable_and_consumed() -> TestResul
 
     let address =
         DurableSessionAddress::new(agent.session_id(), agent.branch_id(), checkpoint.id());
-    // Expiring the lease models a lost owner without a release checkpoint.
-    store.expire_active_lease();
     let DurableRuntimeOpen::Opened(reopened) = sessions
         .open(
             "open:lost-job",
@@ -754,7 +695,7 @@ async fn review_crash_reopen_running_job_is_pollable_and_consumed() -> TestResul
     assert_eq!(tool.dispatches.load(Ordering::Acquire), 1);
     assert!(result.conversation().items().iter().flat_map(ConversationItem::blocks)
         .any(|block| matches!(block, ContentBlock::Text(text) if text.text().contains("The harness stopped unexpectedly while this command was running."))));
-    assert_eq!(result.checkpoint().manifest().jobs().rows(), []);
+    assert_eq!(result.checkpoint().jobs().rows(), []);
     assert_eq!(snapshots.jobs(), [] as [plakous_tools::JobView; 0]);
     reopened.shutdown().await?;
     let _ = agent.shutdown().await;
@@ -778,11 +719,7 @@ async fn review_nul_tail_does_not_block_later_turn_commits() -> TestResult {
     );
     let (registry, tool) = session_update_registry(SessionUpdateFixtureMode::Promoted)?;
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:promoted-job",
@@ -797,7 +734,7 @@ async fn review_nul_tail_does_not_block_later_turn_commits() -> TestResult {
     let result = agent.prompt("start a job").await?.result().await?;
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     let checkpoint = result.checkpoint();
-    let ledger = checkpoint.manifest().jobs();
+    let ledger = checkpoint.jobs();
     assert_eq!(ledger.next_id(), 8);
     assert_eq!(ledger.rows().len(), 1);
     assert_eq!(ledger.rows()[0].number, 7);
@@ -827,7 +764,7 @@ async fn review_nul_tail_does_not_block_later_turn_commits() -> TestResult {
         .result()
         .await?;
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
-    assert_eq!(result.checkpoint().manifest().jobs().rows(), []);
+    assert_eq!(result.checkpoint().jobs().rows(), []);
     assert!(result.conversation().items().iter().flat_map(ConversationItem::blocks)
         .any(|block| matches!(block, ContentBlock::Text(text) if text.text().contains("terminal\u{fffd}tail"))));
     assert!(!agent.record_job_terminals().await?);

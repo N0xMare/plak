@@ -27,14 +27,11 @@ pub(in crate::runtime) const OBSERVATION_HOT_TAIL_RESULTS: usize = 10;
 /// The headroom it leaves is what keeps the next pass a batch away.
 pub(in crate::runtime) const OBSERVATION_MASK_TARGET_PERCENT: u64 = 75;
 
-/// Which placeholder pass built a successor. Each selects its results
-/// differently, and a receipt replays the one that matches.
+/// How a placeholder pass selects the results to replace.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(in crate::runtime) enum PlaceholderPass {
     /// Stage 1: cold observations anywhere in history, oldest first.
     Observation,
-    /// Replay only: earlier receipts skipped every result below the size floor.
-    SizeOnlyObservation,
     /// Clip one oversized, consumed result from the current turn.
     OverflowClip,
 }
@@ -47,9 +44,6 @@ impl PlaceholderPass {
     ) -> Vec<PlaceholderCandidate> {
         match self {
             Self::Observation => collect_observation_candidates(history),
-            Self::SizeOnlyObservation => {
-                collect_from(history, 0, current_round_batch(history), self)
-            }
             Self::OverflowClip => collect_placeholder_candidates(history)
                 .into_iter()
                 .filter(|candidate| candidate.bytes >= OBSERVATION_MASK_MIN_BYTES)

@@ -1,11 +1,12 @@
+use super::feed::{FeedChange, FeedFact, FeedLocator, FeedWorkflowKind, FeedWorkflowOutcome};
 use super::{
     AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentCompactionReason,
     AgentSessionEndpointError, AgentSessions, AgentSessionsError, AgentSessionsErrorKind,
     CompactReason, CompactSessionOutcome, CompactSessionRequest, ContextQuery,
-    ContextStatusRequest, DurableCompactionReceipt, DurableSessionAddress, RecoveryRequiredReport,
-    SessionBranchKey, SessionContextStatus, SessionContextStatusKind, SessionLocator,
-    SessionOperationId, SessionWorkflowUnavailable, compaction_pending_user_input, runtime_error,
-    validate_compaction_operation_id, validate_compaction_publication,
+    ContextStatusRequest, DurableSessionAddress, SessionBranchKey, SessionContextStatus,
+    SessionContextStatusKind, SessionLocator, SessionOperationId, SessionWorkflowUnavailable,
+    compaction_pending_user_input, validate_compaction_operation_id,
+    validate_compaction_publication,
 };
 
 impl AgentSessions {
@@ -25,10 +26,10 @@ impl AgentSessions {
         };
         let branch = SessionBranchKey::new(request.locator.session_id, request.locator.branch_id);
         let Some(endpoint) = self.drivers.endpoint(branch) else {
-            let metadata = self
-                .head_metadata(request.locator, "detached_context_status")
-                .await?;
-            let recovery = RecoveryRequiredReport::from_metadata(request.locator, metadata)?;
+            let recovery = self
+                .load_exact(request.locator, "detached_context_status")
+                .await?
+                .recovery_report();
             return Ok(SessionContextStatus {
                 operation_id: request.operation_id,
                 locator: request.locator,
@@ -82,8 +83,7 @@ impl AgentSessions {
         })
     }
 
-    /// Requests driver-owned active-model no-tools compaction, returning an
-    /// exact finalized receipt before consulting current branch freshness.
+    /// Requests driver-owned active-model no-tools compaction at the exact head.
     ///
     /// # Errors
     ///
@@ -101,57 +101,15 @@ impl AgentSessions {
         } = request;
         validate_compaction_operation_id(&operation_id)?;
         let pending_user_input = compaction_pending_user_input(reason, qualification)?;
-        match self
-            .runtime
-            .compaction_receipt(operation_id.as_str(), locator.durable())
-            .await
-        {
-            Ok(DurableCompactionReceipt::Compacted { source, target }) => {
-                let (source, target) = validate_compaction_publication(locator, source, target)?;
-                return Ok(CompactSessionOutcome::Compacted {
-                    operation_id,
-                    source,
-                    target,
-                    // A recovered receipt names the checkpoints and nothing
-                    // else; the figures live on the successor and this path
-                    // does not open it.
-                    summary: None,
-                    feed_seq: None,
-                });
+        let exact = match self.load_exact(locator, "compaction").await {
+            Err(error) if error.kind() == AgentSessionsErrorKind::StaleLocator => {
+                return self
+                    .settled_compaction(&operation_id, locator)
+                    .await?
+                    .ok_or(error);
             }
-            Ok(DurableCompactionReceipt::Failed { source, target }) => {
-                let (source, target) = validate_compaction_publication(locator, source, target)?;
-                return Ok(CompactSessionOutcome::Failed {
-                    operation_id,
-                    source,
-                    target,
-                    diagnostic: None,
-                });
-            }
-            Ok(DurableCompactionReceipt::Abandoned { source, target }) => {
-                let (source, target) = validate_compaction_publication(locator, source, target)?;
-                return Ok(CompactSessionOutcome::Abandoned {
-                    operation_id,
-                    source,
-                    target,
-                });
-            }
-            Ok(DurableCompactionReceipt::RecoveryRequired(address)) => {
-                return Ok(CompactSessionOutcome::RecoveryRequired {
-                    operation_id,
-                    recovery: self
-                        .load_recovery_required(SessionLocator::from_durable(address))
-                        .await?,
-                    diagnostic: None,
-                });
-            }
-            Ok(DurableCompactionReceipt::NotFound) => {}
-            Err(error) => {
-                return Err(self.map_branch_runtime_error(locator, &error).await);
-            }
-        }
-
-        let exact = self.load_exact(locator, "compaction").await?;
+            other => other?,
+        };
         if let Some(recovery) = exact.recovery_report() {
             return Ok(CompactSessionOutcome::RecoveryRequired {
                 operation_id,
@@ -186,6 +144,94 @@ impl AgentSessions {
             .await
     }
 
+    // A retry never dispatches. The feed binds the operation to the exact
+    // source at admission, then the workflow ID to the closing publication.
+    async fn settled_compaction(
+        &self,
+        operation_id: &SessionOperationId,
+        source: SessionLocator,
+    ) -> Result<Option<CompactSessionOutcome>, AgentSessionsError> {
+        let mut admitted = None;
+        let mut failed = None;
+        let settled = self
+            .find_in_feed(source.session_id, |record| {
+                let FeedChange::Advanced {
+                    parent, checkpoint, ..
+                } = record.header().change
+                else {
+                    return None;
+                };
+                if record.header().branch_id != source.branch_id {
+                    return None;
+                }
+                let target = SessionLocator::new(source.session_id, source.branch_id, checkpoint);
+                for fact in record.facts() {
+                    if let FeedFact::WorkflowAdmitted {
+                        workflow_id,
+                        operation_id: Some(id),
+                        kind: FeedWorkflowKind::Compact { .. },
+                    } = fact
+                        && parent == source.checkpoint_id
+                        && id == operation_id.as_str()
+                    {
+                        admitted = Some(*workflow_id);
+                    }
+                    let FeedFact::WorkflowSettled {
+                        workflow_id,
+                        operation_id: Some(id),
+                        kind: FeedWorkflowKind::Compact { .. },
+                        outcome,
+                    } = fact
+                    else {
+                        continue;
+                    };
+                    let primary = Some(*workflow_id) == admitted && id == operation_id.as_str();
+                    // A free replacement can follow a definitive failure only
+                    // on the exact head that recorded it.
+                    let prior = SessionLocator::new(source.session_id, source.branch_id, parent);
+                    let replacement = failed == Some(prior)
+                        && id.strip_suffix(":placeholders") == Some(operation_id.as_str());
+                    match outcome {
+                        FeedWorkflowOutcome::Compacted {
+                            source: from,
+                            target: to,
+                            ..
+                        } if feed_address(*to) == target
+                            && ((primary && feed_address(*from) == source)
+                                || (replacement && feed_address(*from) == prior)) =>
+                        {
+                            return Some(CompactSessionOutcome::Compacted {
+                                operation_id: operation_id.clone(),
+                                source,
+                                target,
+                                summary: None,
+                                feed_seq: None,
+                            });
+                        }
+                        FeedWorkflowOutcome::Failed { .. } if primary => failed = Some(target),
+                        FeedWorkflowOutcome::Abandoned { .. } if primary => {
+                            return Some(CompactSessionOutcome::Abandoned {
+                                operation_id: operation_id.clone(),
+                                source,
+                                target,
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+                None
+            })
+            .await?;
+        Ok(settled.or_else(|| {
+            failed.map(|target| CompactSessionOutcome::Failed {
+                operation_id: operation_id.clone(),
+                source,
+                target,
+                diagnostic: None,
+            })
+        }))
+    }
+
     pub(super) async fn map_compact_outcome(
         &self,
         operation_id: SessionOperationId,
@@ -200,25 +246,26 @@ impl AgentSessions {
                 feed_seq,
                 ..
             }) => {
+                if source != locator.checkpoint_id
+                    && let Some(CompactSessionOutcome::Compacted {
+                        target: settled, ..
+                    }) = self.settled_compaction(&operation_id, locator).await?
+                    && settled.checkpoint_id == target
+                {
+                    return Ok(CompactSessionOutcome::Compacted {
+                        operation_id,
+                        source: locator,
+                        target: settled,
+                        summary,
+                        feed_seq,
+                    });
+                }
                 let raw_source =
                     DurableSessionAddress::new(locator.session_id, locator.branch_id, source);
                 let raw_target =
                     DurableSessionAddress::new(locator.session_id, locator.branch_id, target);
-                let source = if source == locator.checkpoint_id {
-                    raw_source
-                } else {
-                    self.runtime
-                        .joined_compaction_source(
-                            operation_id.as_str(),
-                            locator.durable(),
-                            raw_source,
-                            raw_target,
-                        )
-                        .await
-                        .map_err(|error| runtime_error(&error))?
-                };
                 let (source, target) =
-                    validate_compaction_publication(locator, source, raw_target)?;
+                    validate_compaction_publication(locator, raw_source, raw_target)?;
                 CompactSessionOutcome::Compacted {
                     operation_id,
                     source,
@@ -306,4 +353,8 @@ impl AgentSessions {
             }
         })
     }
+}
+
+fn feed_address(locator: FeedLocator) -> SessionLocator {
+    SessionLocator::new(locator.session_id, locator.branch_id, locator.checkpoint_id)
 }

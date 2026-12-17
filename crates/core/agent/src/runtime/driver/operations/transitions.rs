@@ -1,8 +1,8 @@
 use super::{
-    AgentError, AgentErrorKind, Arc, CommitPlan, ConversationItem, Digest, Driver,
+    AgentError, AgentErrorKind, Arc, CommitPlan, ConversationItem, Digest, Driver, DriverState,
     DurableOperationState, DurableOperationTransition, EffectDecisionResolution, HistorySegment,
-    HistorySegmentKind, ModelResponse, OperationId, ProviderOutcome, RuntimeCheckpoint,
-    RuntimeComponentKind, SessionStoreError, StoreAdmission, TurnId, expected_provider_dispatch,
+    HistorySegmentKind, ModelResponse, OperationId, ProviderOutcome, RuntimeComponentKind,
+    SessionStoreError, StoreAdmission, TurnId, expected_provider_dispatch,
     finalized_operation_evidence, history_segment_kind, provider_terminal_state, runtime_component,
     runtime_manifest_error, transition_admission, working_lifecycle,
 };
@@ -15,7 +15,7 @@ impl Driver {
         turn_id: TurnId,
         operation_id: OperationId,
         state: DurableOperationState,
-    ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
+    ) -> Result<Arc<DriverState>, AgentError> {
         let admission = transition_admission(&self.operation_state(operation_id)?, &state);
         self.transition_operation_as(admission, turn_id, operation_id, state)
             .await
@@ -27,7 +27,7 @@ impl Driver {
         turn_id: TurnId,
         operation_id: OperationId,
         state: DurableOperationState,
-    ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
+    ) -> Result<Arc<DriverState>, AgentError> {
         self.transition_operation_with_relay(admission, turn_id, operation_id, state, None, None)
             .await
     }
@@ -40,7 +40,7 @@ impl Driver {
         state: DurableOperationState,
         locator: Option<crate::ReconstructiveComponent>,
         retry: Option<plakous_model::ModelDispatchRetry>,
-    ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
+    ) -> Result<Arc<DriverState>, AgentError> {
         let checkpoint_id = self.checkpoint_id()?;
         let transition = if let Some(locator) = locator {
             let dispatch = DurableOperationTransition::relay_dispatch(checkpoint_id, locator);
@@ -66,7 +66,7 @@ impl Driver {
         &mut self,
         turn_id: TurnId,
         transitions: Vec<(OperationId, DurableOperationState)>,
-    ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
+    ) -> Result<Arc<DriverState>, AgentError> {
         let mut admission = StoreAdmission::Ordinary;
         for (operation_id, state) in &transitions {
             if transition_admission(&self.operation_state(*operation_id)?, state)
@@ -96,8 +96,8 @@ impl Driver {
         turn_id: TurnId,
         checkpoint_id: crate::CheckpointId,
         transitions: impl IntoIterator<Item = (OperationId, DurableOperationTransition)> + Send,
-    ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
-        let mut ledger = self.authority.checkpoint().manifest().ledger().clone();
+    ) -> Result<Arc<DriverState>, AgentError> {
+        let mut ledger = self.authority.checkpoint().ledger().clone();
         let mut terminals = Vec::new();
         for (id, transition) in transitions {
             // A queued root starts accounting at dispatch, not at admission
@@ -146,7 +146,7 @@ impl Driver {
             return None;
         }
         let checkpoint = self.authority.checkpoint();
-        let record = checkpoint.manifest().ledger().operation(id.0)?;
+        let record = checkpoint.ledger().operation(id.0)?;
         match record.kind() {
             crate::DurableOperationKind::Effect {
                 call_id,
@@ -166,14 +166,13 @@ impl Driver {
         &mut self,
         turn_id: TurnId,
         operation_id: OperationId,
-    ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
+    ) -> Result<Arc<DriverState>, AgentError> {
         match self.operation_state(operation_id)? {
             DurableOperationState::Completed(evidence)
             | DurableOperationState::ProvenNotDispatched(evidence) => {
                 let checkpoint_id = self.checkpoint_id()?;
                 let (history, ledger, context, family) = {
-                    let authority = self.authority.checkpoint();
-                    let manifest = authority.manifest();
+                    let manifest = self.authority.checkpoint();
                     let history = manifest.canonical().history().clone();
                     let evidence =
                         finalized_operation_evidence(&evidence, checkpoint_id, history.identity())?;
@@ -191,7 +190,7 @@ impl Driver {
                         history,
                         ledger,
                         manifest.canonical().context().retained_for_exact_resume(),
-                        manifest.family_artifact().cloned(),
+                        manifest.provider_state().cloned(),
                     )
                 };
                 let lifecycle = working_lifecycle(turn_id, &ledger)?;
@@ -228,7 +227,7 @@ impl Driver {
         turn_id: TurnId,
         kind: Option<HistorySegmentKind>,
         items: I,
-    ) -> Result<Arc<RuntimeCheckpoint>, AgentError>
+    ) -> Result<Arc<DriverState>, AgentError>
     where
         I: IntoIterator<Item = ConversationItem>,
     {
@@ -241,7 +240,7 @@ impl Driver {
         kind: Option<HistorySegmentKind>,
         items: I,
         deliver_notices: bool,
-    ) -> Result<Arc<RuntimeCheckpoint>, AgentError>
+    ) -> Result<Arc<DriverState>, AgentError>
     where
         I: IntoIterator<Item = ConversationItem>,
     {
@@ -270,8 +269,7 @@ impl Driver {
         let checkpoint_id = self.checkpoint_id()?;
         let mut consumed = Vec::new();
         let (history, ledger, context, family) = {
-            let authority = self.authority.checkpoint();
-            let manifest = authority.manifest();
+            let manifest = self.authority.checkpoint();
             let mut history = manifest.canonical().history().clone();
             if let Some((notice, numbers)) = notices {
                 history = history
@@ -288,7 +286,7 @@ impl Driver {
                 history,
                 manifest.ledger().clone(),
                 manifest.canonical().context().retained_for_exact_resume(),
-                manifest.family_artifact().cloned(),
+                manifest.provider_state().cloned(),
             )
         };
         let lifecycle = working_lifecycle(turn_id, &ledger)?;
@@ -327,7 +325,6 @@ impl Driver {
     ) -> Result<DurableOperationState, AgentError> {
         self.authority
             .checkpoint()
-            .manifest()
             .ledger()
             .operation(operation_id.0)
             .map(|record| record.state().clone())
@@ -376,7 +373,6 @@ impl Driver {
     ) -> Result<(), AgentError> {
         let authority = self.authority.checkpoint();
         let record = authority
-            .manifest()
             .ledger()
             .operation(operation_id.0)
             .ok_or_else(|| {
@@ -411,8 +407,7 @@ impl Driver {
         };
         let checkpoint_id = self.checkpoint_id()?;
         let (history, ledger, context, family) = {
-            let authority = self.authority.checkpoint();
-            let manifest = authority.manifest();
+            let manifest = self.authority.checkpoint();
             let evidence = manifest
                 .ledger()
                 .operation(continuation.0)
@@ -439,7 +434,7 @@ impl Driver {
                     )
                     .map_err(runtime_manifest_error)?,
                 manifest.canonical().context().retained_for_exact_resume(),
-                manifest.family_artifact().cloned(),
+                manifest.provider_state().cloned(),
             )
         };
         let lifecycle = working_lifecycle(turn_id, &ledger)?;

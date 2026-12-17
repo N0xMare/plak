@@ -329,18 +329,9 @@ pub mod gateway;
 /// High-level exact session workflows and opaque backend composition.
 ///
 /// This surface exposes semantic locators and reports only. Store traits,
-/// leases, compare-and-swap operations, object graphs, and SQL remain private.
+/// compare-and-swap operations, row deltas, and SQL remain private.
 #[cfg(feature = "store")]
 pub mod sessions;
-
-#[cfg(all(feature = "store", feature = "test-support"))]
-mod test_session_lease;
-#[cfg(all(feature = "store", not(feature = "test-support")))]
-mod test_session_lease {
-    pub(crate) fn session_lease_seconds_override() -> Option<String> {
-        None
-    }
-}
 
 #[cfg(any(feature = "anthropic", feature = "claude"))]
 mod anthropic_retrieval;

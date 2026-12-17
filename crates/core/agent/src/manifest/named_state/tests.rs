@@ -66,7 +66,7 @@ fn named_state_restore_preserves_typed_error_sources() {
         };
         assert_eq!(error, error.clone());
         assert!(error.source().is_some());
-        let RuntimeManifestError::InvalidNamedState(source) = error else {
+        let crate::manifest::StateError::InvalidNamedState(source) = error else {
             panic!("typed state source missing");
         };
         if key == "bad/key" {
@@ -79,7 +79,7 @@ fn named_state_restore_preserves_typed_error_sources() {
 }
 
 #[test]
-fn named_state_canonical_values_and_key_contract() -> Result<(), RuntimeManifestError> {
+fn named_state_canonical_values_and_key_contract() -> Result<(), StateError> {
     let state =
         NamedState::default().put("_A.1-z".to_owned(), &json!({"z": null, "a": [true, 3]}))?;
     assert_eq!(
@@ -106,8 +106,7 @@ fn named_state_canonical_values_and_key_contract() -> Result<(), RuntimeManifest
 }
 
 #[test]
-fn named_state_limits_are_atomic_and_replacement_releases_capacity()
--> Result<(), RuntimeManifestError> {
+fn named_state_limits_are_atomic_and_replacement_releases_capacity() -> Result<(), StateError> {
     let large = Value::String("x".repeat(MAX_STATE_VALUE_BYTES - 2));
     let mut state = NamedState::default();
     for key in ["a", "b", "c", "d"] {

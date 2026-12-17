@@ -179,7 +179,6 @@ impl Driver {
                 biased;
                 () = cancellation.cancelled() => return Err(cancelled_error()),
                 () = self.shutdown.cancelled() => return Err(cancelled_error()),
-                () = self.authority.lease_lost() => return Err(self.authority.heartbeat_failure()),
                 result = &mut work => return Ok(result),
                 control = self.control_receiver.recv() => {
                     let Some(control) = control else { return Err(cancelled_error()); };
@@ -253,7 +252,6 @@ impl Driver {
                 biased;
                 () = cancellation.cancelled() => break Err(cancelled_error()),
                 () = self.shutdown.cancelled() => break Err(cancelled_error()),
-                () = self.authority.lease_lost() => break Err(self.authority.heartbeat_failure()),
                 result = &mut ready => break result.map_err(|error| self.authority_error(error)),
                 () = crate::executor::sleep(Duration::from_millis(100)), if active.is_none() => {
                     if interruption.cooperative_wait_interrupted() { break Err(cancelled_error()); }

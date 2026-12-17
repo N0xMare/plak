@@ -3,27 +3,12 @@
 use super::*;
 use crate::runtime::control::{command_binding, command_canonical_bytes, durable_rejection};
 
-#[test]
-fn command_and_operation_receipts_share_bytes_but_not_integrity() -> TestResult {
-    let (command, operation) =
-        crate::runtime::continuation::command_receipt_components(vec![23; 8192])?;
-    assert_eq!(command.kind(), RuntimeComponentKind::Command);
-    assert_eq!(operation.kind(), RuntimeComponentKind::Operation);
-    assert_ne!(command.integrity(), operation.integrity());
-    assert!(std::ptr::eq(command.bytes(), operation.bytes()));
-    Ok(())
-}
-
 #[tokio::test]
 async fn a_live_duplicate_reloads_its_authority_without_caching_the_checkpoint() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease duration")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:live-receipt",
@@ -44,7 +29,7 @@ async fn a_live_duplicate_reloads_its_authority_without_caching_the_checkpoint()
         .ok_or("later turn")?
         .result()
         .await?;
-    let before = store.checkpoint_loads.load(Ordering::Acquire);
+    let before = store.exact_reads.load(Ordering::Acquire);
     for count in 1..=2 {
         let duplicate = agent.start(first_id.clone(), "first prompt").await?;
         assert_eq!(
@@ -60,10 +45,7 @@ async fn a_live_duplicate_reloads_its_authority_without_caching_the_checkpoint()
             (result.turn_id(), result.checkpoint_id(), result.feed_seq()),
             (turn, checkpoint, feed)
         );
-        assert_eq!(
-            store.checkpoint_loads.load(Ordering::Acquire),
-            before + count
-        );
+        assert_eq!(store.exact_reads.load(Ordering::Acquire), before + count);
     }
     assert_eq!(issued.result().await?.checkpoint_id(), checkpoint);
     agent.shutdown().await?;
@@ -75,11 +57,7 @@ async fn full_settled_ledger_reclaims_capacity_after_durable_reopen() -> TestRes
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease duration")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:full-ledger",
@@ -95,8 +73,7 @@ async fn full_settled_ledger_reclaims_capacity_after_durable_reopen() -> TestRes
         .result()
         .await?;
     agent.shutdown().await?;
-    let source = agent.checkpoint();
-    let prior = source.manifest();
+    let prior = agent.checkpoint();
     assert_eq!(prior.lifecycle(), &RuntimeLifecycle::Quiescent);
     let mut commands = prior
         .ledger()
@@ -143,32 +120,13 @@ async fn full_settled_ledger_reclaims_capacity_after_durable_reopen() -> TestRes
     )?;
     assert_eq!(ledger.command_count(), 4_096);
     let topology = prior.topology();
-    let session = SessionRef::new(topology.session_id, topology.branch_id);
-    let lease = store
-        .acquire(AcquireBranch::new(
-            session,
-            RunId::try_from(uuid::Uuid::from_u128(0x96000))?,
-            NonZeroU64::new(30).ok_or("lease")?,
-        ))
-        .await?;
-    let loaded = store.load_branch(session, "test").await?;
+    let loaded = store.open(topology.session_id).await?;
     let checkpoint_id = CheckpointId::try_from(uuid::Uuid::from_u128(0x96001))?;
     let branch_revision = topology.branch_revision + 1;
     let lifecycle = RuntimeLifecycle::Quiescent;
     let history = prior.canonical().history().clone();
     let context = prior.canonical().context().retained_for_exact_resume();
-    let commit_identity = checkpoint_commit_identity(CheckpointCommitFacts {
-        checkpoint_id,
-        parent_checkpoint_id: topology.checkpoint_id,
-        branch_revision,
-        lifecycle: &lifecycle,
-        history_identity: history.identity(),
-        ledger: &ledger,
-        context_identity: context.identity(),
-        named_state: prior.named_state(),
-        family_artifact: prior.family_artifact(),
-    })?;
-    let checkpoint = RuntimeCheckpoint::new(RuntimeManifest::new(
+    let checkpoint = DriverState::new(
         prior.provenance().clone(),
         RuntimeTopology {
             session_id: topology.session_id,
@@ -179,8 +137,6 @@ async fn full_settled_ledger_reclaims_capacity_after_durable_reopen() -> TestRes
             fork: topology.fork,
             line: topology.line,
             line_generation: topology.line_generation,
-            lease_fence: lease.fence().get(),
-            commit_identity,
         },
         lifecycle,
         prior.harness_plan_component().clone(),
@@ -194,24 +150,36 @@ async fn full_settled_ledger_reclaims_capacity_after_durable_reopen() -> TestRes
         prior.binding().clone(),
         prior.tools().clone(),
         ledger,
-        prior.family_artifact().cloned(),
+        prior.provider_state().cloned(),
         prior.interpreter_observation().cloned(),
         prior.jobs().clone(),
         prior.named_state().clone(),
         prior.durability(),
-    )?)?;
+    )?;
+    let mut rows = crate::runtime::operation_record::operation_rows(&prior, &checkpoint)?;
+    rows.push(crate::session::rows::RowDelta::Context(
+        checkpoint.context_bytes()?,
+    ));
     store
-        .commit(CommitCheckpoint::new(
-            lease.clone(),
-            loaded.head(),
-            RuntimeCheckpointCodec::bundle(&checkpoint, None)?,
-        ))
+        .commit(crate::session::row_store::Commit {
+            session: topology.session_id,
+            expected: loaded.session.head,
+            id: checkpoint_id,
+            head_kind: crate::feed::FeedHeadKind::Quiescent,
+            next_op: checkpoint.ledger().next_op(),
+            rows,
+            facts: Vec::new(),
+        })
         .await?;
-    store.release(lease).await?;
-    let persisted = store.load_checkpoint(checkpoint_id).await?;
     assert_eq!(
-        persisted.checkpoint().manifest().ledger().command_count(),
-        4_096
+        store
+            .open(topology.session_id)
+            .await?
+            .commands
+            .iter()
+            .filter(|row| row.command.as_str().starts_with("seeded-rejection:"))
+            .count(),
+        4096 - prior.ledger().command_count()
     );
     let DurableRuntimeOpen::Opened(reopened) = sessions
         .open(
@@ -223,10 +191,7 @@ async fn full_settled_ledger_reclaims_capacity_after_durable_reopen() -> TestRes
     else {
         return Err("full quiescent ledger did not reopen".into());
     };
-    assert_eq!(
-        reopened.checkpoint().manifest().ledger().command_count(),
-        4_096
-    );
+    assert_eq!(reopened.checkpoint().ledger().command_count(), 257);
     let fresh_id = CommandId::new("fresh-root")?;
     let fresh = reopened.start(fresh_id.clone(), "fresh prompt").await?;
     assert_eq!(

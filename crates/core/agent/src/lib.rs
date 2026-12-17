@@ -17,7 +17,6 @@
 #![forbid(unsafe_code)]
 
 mod binding_change;
-mod checkpoint_bundle;
 mod compaction_verdict;
 mod context_source;
 mod control;
@@ -28,22 +27,21 @@ mod executor;
 mod facade_support;
 mod feed;
 mod input;
-mod lease;
 mod manifest;
 mod profile;
-mod recovery_scope;
 mod rehydration;
 mod runtime;
 mod session;
 mod state;
+#[cfg(test)]
+#[path = "tests/state_fixture.rs"]
+mod state_fixture;
 mod telemetry;
 #[cfg(feature = "test-hooks")]
 mod test_hooks;
 /// Without the gate's build, nothing is reported.
 #[cfg(not(feature = "test-hooks"))]
 mod test_hooks {
-    /// Repository tracing observations require the `test-hooks` capability.
-    pub mod commit_classes {}
     pub(crate) fn credential_wait_clear_refused(_: &dyn std::fmt::Debug) {}
     pub(crate) const fn final_runner_probe() {}
 
@@ -67,10 +65,6 @@ mod test_hooks {
         production
     }
 
-    pub(crate) const fn publication_renewal_expires(_: plakous_model::SessionId) -> bool {
-        false
-    }
-
     #[cfg(test)]
     pub(crate) fn note_working_prune_before_provider() {}
 
@@ -89,13 +83,6 @@ mod usage;
 /// Items in this namespace are deliberately nameable but are not part of the
 /// supported `plakous-agent` compatibility inventory.
 pub mod internal {
-    pub use crate::test_hooks::commit_classes as commit_trace;
-    /// Repository lease-fault fixtures; unavailable in production builds.
-    #[doc(hidden)]
-    #[cfg(feature = "test-hooks")]
-    pub mod test_publication {
-        pub use crate::test_hooks::expire_next_publication_renewal;
-    }
     /// Test stand-in for a keeper. Production hosts do not call this.
     #[doc(hidden)]
     #[must_use]
@@ -122,11 +109,6 @@ pub mod internal {
         builder.with_runner_services(services)
     }
     pub use crate::binding_change::BindingChange;
-    pub use crate::checkpoint_bundle::{
-        CheckpointBundleError, CheckpointBundleStats, CheckpointObjectBundle, RUNTIME_FORMAT_EPOCH,
-        RuntimeCheckpointBinding, RuntimeCheckpointCodec, RuntimeCheckpointInspection,
-        RuntimeObject, RuntimeObjectAddress, RuntimeObjectKind, reads_checkpoint_epoch,
-    };
     pub use crate::compaction_verdict::{CompactionMeasure, CompactionVerdict, MeasuredFit};
     pub use crate::context_source::{
         ContextSourceCatalog, ContextSourceResolver, RegisteredContextSource,
@@ -159,30 +141,30 @@ pub mod internal {
     pub use crate::feed::{
         FeedBranchTransition, FeedCallerLineage, FeedCancelCause, FeedChange, FeedCodecError,
         FeedCommandKind, FeedCompactPass, FeedCompactReason, FeedContextLimit, FeedFact,
-        FeedHeadKind, FeedHeader, FeedLocator, FeedOperationKind, FeedOperationState, FeedPage,
-        FeedRecord, FeedSeq, FeedTail, FeedTurnOutcome, FeedWorkflowKind, FeedWorkflowOutcome,
+        FeedHeadKind, FeedHeader, FeedLocator, FeedOperationKind, FeedOperationState, FeedRecord,
+        FeedSeq, FeedTail, FeedTurnOutcome, FeedWorkflowKind, FeedWorkflowOutcome,
         MAX_FEED_BYTES_PER_SESSION, MAX_FEED_PAGE_BYTES, MAX_FEED_RECORD_BYTES,
         MAX_FEED_RECORDS_PER_SESSION, MAX_FEED_TRIM_BATCH,
     };
     pub use crate::input::{
         MAX_USER_IMAGE_BYTES, MAX_USER_IMAGES, MAX_USER_MESSAGE_BYTES, UserInput, UserPart,
     };
-    pub use crate::lease::{LeaseClock, LeaseDomain, LeaseInstant};
     pub use crate::manifest::{
         BindingReference, CompactionInvalidation, CompactionProvenance, ContextEvaluationAudit,
-        DurableCommandDisposition, DurableCommandRecord, DurableOperationKind,
-        DurableOperationRecord, DurableOperationState, DurableOperationTransition, FamilyArtifact,
-        ForkLineage, InterpreterAvailability, InterpreterObservation, InterpreterResetReason,
+        DriverState, DurableCommandDisposition, DurableCommandRecord, DurableOperationKind,
+        DurableOperationRecord, DurableOperationState, DurableOperationTransition, ForkLineage,
+        HeadKind, InterpreterAvailability, InterpreterObservation, InterpreterResetReason,
         JobLedger, JobRow, JobTerminal, JobTerminalStatus, LineJobTerminal, ModelRouteBinding,
-        NamedState, PendingEffectDecisionState, ProducerProvenance,
-        RESPONSES_FAMILY_ARTIFACT_CODEC_REVISION, RESPONSES_FAMILY_ARTIFACT_SCHEMA_REVISION,
-        ReconstructiveComponent, RecoveryAction, RecoveryHandlerSignature, RecoveryObligation,
-        RecoveryObligationKind, RevalidationFact, RuntimeCanonicalState, RuntimeCheckpoint,
-        RuntimeCheckpointKind, RuntimeCompactionStrategy, RuntimeComponentKind,
+        NamedState, PendingEffectDecisionState, ProducerProvenance, ReconstructiveComponent,
+        RecoveryAction, RecoveryHandlerSignature, RecoveryObligation, RecoveryObligationKind,
+        RevalidationFact, RuntimeCanonicalState, RuntimeCompactionStrategy, RuntimeComponentKind,
         RuntimeContextState, RuntimeContextTransition, RuntimeContextTransitionKind,
-        RuntimeDurability, RuntimeLifecycle, RuntimeManifest, RuntimeManifestError,
-        RuntimeOperationLedger, RuntimeOperationRoot, RuntimeTopology, RuntimeWorkingRoot,
-        SemanticCompactionPublication, ToolRuntimeManifest, WorkingRecoveryPhase,
+        RuntimeDurability, RuntimeLifecycle, RuntimeOperationLedger, RuntimeOperationRoot,
+        RuntimeTopology, RuntimeWorkingRoot, SemanticCompactionPublication, StateError,
+        ToolBindings, WorkingRecoveryPhase,
+    };
+    pub use crate::manifest::{
+        RevalidationError, RuntimeRehydration, RuntimeRehydrationError, RuntimeRevalidationWitness,
     };
     pub use crate::profile::{
         CachePreferenceStrategy, CompilerModelFacts, CompilerRuntimeFacts, CompilerToolFacts,
@@ -196,10 +178,6 @@ pub mod internal {
         VerifiedContextSourceRef, compile_explicit_profile, compiler_model_facts_from_model,
         recommended_neutral_coding_profile,
     };
-    pub use crate::recovery_scope::{
-        RevalidationError, RuntimeRehydration, RuntimeRehydrationError, RuntimeRevalidationWitness,
-        UnsupportedRecoveryScope,
-    };
     pub use crate::rehydration::{
         HARNESS_PLAN_COMPONENT_FORMAT_VERSION, HarnessManifestCodecError,
         HarnessPlanComponentEnvelope, HarnessPlanComponentManifest, RUNTIME_POLICY_REVISION,
@@ -207,30 +185,25 @@ pub mod internal {
     pub use crate::runtime::{
         AbandonedTurnClaim, AbandonedTurnReport, AbandonmentCause, Agent, AgentBuilder,
         AgentConfig, AgentRequestPolicy, CheckpointRecoveryVerdict, ContextOverflowRemedy,
-        CredentialWait, DEFAULT_STORE_OPERATION_TIMEOUT, DurableBranchHold, DurableCarryHead,
-        DurableCarrySource, DurableCompactionReceipt, DurableCompactionRecoveryOutcome,
-        DurableEffectEvidenceRecoveryOutcome, DurableEffectEvidenceRecoveryRequest,
-        DurableLineHead, DurableOpenVerification, DurableRuntimeBranchOutcome, DurableRuntimeOpen,
-        DurableSessionAddress, DurableSessionRuntime, ModelReresolutionError,
+        CredentialWait, DEFAULT_STORE_OPERATION_TIMEOUT, DurableEffectEvidenceRecoveryOutcome,
+        DurableEffectEvidenceRecoveryRequest, DurableOpenVerification, DurableRuntimeBranchOutcome,
+        DurableRuntimeOpen, DurableSessionAddress, DurableSessionRuntime, ModelReresolutionError,
         ModelReresolutionOperation, ModelReresolutionRefusal, ModelReresolver,
         OPERATION_BUDGET_WRAP_UP_NOTE, RUNTIME_EXECUTOR_STACK_BYTES, RecoveredTurnHandle,
         RequestSlots, ReresolvedModel, Turn, TurnContextCapacity, TurnRecoveryOperationId,
         TurnResult, TurnResultHandle, TurnResultOutcome, TurnSubmission, WeakAgent,
         abandon_and_release_many, checkpoint_closes_on_reopen, checkpoint_recovery_verdict,
-        close_admission, compile_explicit_runtime_profile, lease_released, line_owner,
-        shutdown_for_transfer,
+        close_admission, compile_explicit_runtime_profile, line_owner, shutdown_for_transfer,
     };
+    pub use crate::session::row_store::RowStore;
+    pub use crate::session::rows::ROW_FORMAT_EPOCH as RUNTIME_FORMAT_EPOCH;
     pub use crate::session::{
-        AcquireBranch, ArchiveReceipt, ArchiveSession, BranchHead, BranchLease, BranchRevision,
-        BranchTransitionMode, CheckpointObjectRef, CommitCheckpoint, CommitOperation,
-        CommitReceipt, CommittedCheckpoint, CreateOperation, CreateReceipt, CreateSession,
-        DeleteReceipt, DeleteSession, DurabilityReport, ForkBranch, ForkOperation, ForkReceipt,
-        LineContinuation, LineOrigin, LineRecord, LineStep, LineTerminalsReceipt, LoadedBranch,
-        MAX_LINE_PROVENANCE_BYTES, Page, PruneBranch, PruneReceipt, RecordLineJobTerminals,
-        RecoverFork, SessionHead, SessionQuery, SessionRef, SessionRevision, SessionStore,
-        SessionStoreCapacity, SessionStoreError, SessionSummary, SessionWorkflowId, SpawnGenesis,
-        StoreAdmission, StoreBoundUsage, StoreCapacityBound, StoreFuture, StoreIntegrityReason,
-        StoreInvalidReason, StoreReclaimMode, StoreReclaimReport, StoreUsage, StoredCheckpoint,
+        ArchiveReceipt, ArchiveSession, BranchRevision, BranchTransitionMode, DeleteReceipt,
+        DeleteSession, DurabilityReport, LineOrigin, MAX_LINE_PROVENANCE_BYTES, Page, SessionHead,
+        SessionQuery, SessionRef, SessionRevision, SessionStoreCapacity, SessionStoreError,
+        SessionSummary, SessionWorkflowId, StoreAdmission, StoreBoundUsage, StoreCapacityBound,
+        StoreFuture, StoreIntegrityReason, StoreInvalidReason, StoreReclaimMode,
+        StoreReclaimReport, StoreUsage,
     };
     /// The epoch-42 row store port and its rows.
     pub mod rows {
@@ -292,29 +265,22 @@ pub(crate) use crate::rehydration::{HarnessPlanReadiness, rehydrate_harness_plan
     )
 )]
 pub(crate) use internal::{
-    AcquireBranch, ActorCommandEffect, ActorCommandReply, ActorControl, AgentCompactSessionOutcome,
+    ActorCommandEffect, ActorCommandReply, ActorControl, AgentCompactSessionOutcome,
     AgentCompactSessionRequest, AgentCompactionReason, AgentContextStatusRequest,
     AgentSessionEndpoint, AgentSessionEndpointError, ArchiveReceipt, ArchiveSession,
-    BindingReference, BranchHead, BranchLease, BranchRevision, BranchTransitionMode,
-    CheckpointBundleError, CheckpointObjectBundle, CheckpointObjectRef, CommitCheckpoint,
-    CommitOperation, CommitReceipt, CommittedCheckpoint, ContextEvaluationAudit, CreateOperation,
-    CreateReceipt, CreateSession, DeleteReceipt, DeleteSession, DurabilityReport,
-    DurableCommandDisposition, DurableCommandRecord, DurableOperationKind, DurableOperationRecord,
-    DurableOperationState, DurableOperationTransition, EventContext, EventHub, EventHubLimits,
-    EventPipeline, FamilyArtifact, ForkBranch, ForkLineage, ForkReceipt,
+    BindingReference, BranchRevision, BranchTransitionMode, ContextEvaluationAudit, DeleteReceipt,
+    DeleteSession, DriverState, DurabilityReport, DurableCommandDisposition, DurableCommandRecord,
+    DurableOperationKind, DurableOperationRecord, DurableOperationState,
+    DurableOperationTransition, EventContext, EventHub, EventHubLimits, EventPipeline, ForkLineage,
     HARNESS_PLAN_COMPONENT_FORMAT_VERSION, HarnessManifestCodecError, HarnessPlanComponentEnvelope,
-    LoadedBranch, ModelRouteBinding, Page, PendingEffectDecisionState, ProducerProvenance,
-    PruneBranch, PruneReceipt, RUNTIME_FORMAT_EPOCH, RUNTIME_POLICY_REVISION,
-    ReconstructiveComponent, RecoverFork, RecoveryAction, RecoveryHandlerSignature,
-    RecoveryObligation, RecoveryObligationKind, RevalidationFact, RuntimeCanonicalState,
-    RuntimeCheckpoint, RuntimeCheckpointCodec, RuntimeCheckpointKind, RuntimeComponentKind,
-    RuntimeDurability, RuntimeLifecycle, RuntimeManifest, RuntimeManifestError,
-    RuntimeObjectAddress, RuntimeObjectKind, RuntimeOperationLedger, RuntimeRehydration,
-    RuntimeRehydrationError, RuntimeRevalidationWitness, RuntimeTopology, RuntimeWorkingRoot,
-    SemanticCompactionPublication, SessionHead, SessionQuery, SessionRef, SessionRevision,
-    SessionStore, SessionStoreCapacity, SessionStoreError, SessionSummary, SessionWorkflowId,
-    StoreAdmission, StoreBoundUsage, StoreFuture, StoreUsage, StoredCheckpoint,
-    ToolRuntimeManifest, WorkingRecoveryPhase, submit_actor_command,
+    HeadKind, ModelRouteBinding, Page, PendingEffectDecisionState, ProducerProvenance,
+    RUNTIME_POLICY_REVISION, ReconstructiveComponent, RecoveryAction, RecoveryHandlerSignature,
+    RecoveryObligation, RecoveryObligationKind, RevalidationFact, RowStore, RuntimeCanonicalState,
+    RuntimeComponentKind, RuntimeDurability, RuntimeLifecycle, RuntimeOperationLedger,
+    RuntimeRehydration, RuntimeRehydrationError, RuntimeRevalidationWitness, RuntimeTopology,
+    RuntimeWorkingRoot, SemanticCompactionPublication, SessionQuery, SessionStoreCapacity,
+    SessionStoreError, SessionSummary, SessionWorkflowId, StateError, StoreAdmission,
+    StoreBoundUsage, StoreUsage, ToolBindings, WorkingRecoveryPhase, submit_actor_command,
 };
 
 pub use runtime::CompactionTriggerPolicy;

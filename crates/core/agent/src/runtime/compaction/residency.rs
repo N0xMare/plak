@@ -1,6 +1,5 @@
 //! Pure revision-one image selection and source-bound deterministic rewriting.
 
-pub(in crate::runtime) mod receipt;
 pub(in crate::runtime) mod record;
 pub(super) mod rewrite;
 pub(in crate::runtime) use rewrite::{ResidencySuccessor, residency_successor};

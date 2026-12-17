@@ -38,18 +38,8 @@ impl Driver {
         active: Option<&PromptCommand>,
         request: AgentContextStatusRequest,
     ) -> Result<ContextStatus, AgentSessionEndpointError> {
-        self.authority
-            .check_heartbeat()
-            .map_err(|_| AgentSessionEndpointError::Unavailable)?;
-        // Store-clock expiry can precede the monotonic heartbeat after suspend.
-        // Admission revives only the same owner, under the shared lease gate.
-        self.start_authority()
-            .admit()
-            .await
-            .map_err(|_| AgentSessionEndpointError::Unavailable)?;
         let checkpoint = self.authority.checkpoint();
-        let manifest = checkpoint.manifest();
-        let topology = manifest.topology();
+        let topology = checkpoint.topology();
         if (
             topology.session_id,
             topology.branch_id,
@@ -62,7 +52,7 @@ impl Driver {
                 checkpoint_id: topology.checkpoint_id,
             });
         }
-        if active.is_some() || !matches!(manifest.lifecycle(), RuntimeLifecycle::Quiescent) {
+        if active.is_some() || !matches!(checkpoint.lifecycle(), RuntimeLifecycle::Quiescent) {
             return Err(AgentSessionEndpointError::Busy);
         }
         let trigger_percent = self.read_compaction_trigger_percent().await;
@@ -104,17 +94,15 @@ impl Driver {
             prepared_at,
         )
         .map_err(|_| AgentSessionEndpointError::Unavailable)?;
-        let (active_family_artifact, cache_affinity) = self
-            .active_model_preparation_state()
-            .map_err(|_| AgentSessionEndpointError::Unavailable)?;
+        let (provider_state, cache_affinity) = self.active_model_preparation_state();
         let mut preparation_context = ModelPreparationContext::new(authority, prepared_at)
             .with_cache_affinity(cache_affinity);
         preparation_context = self
             .with_previous_response_metadata(&plan, preparation_context)
             .map_err(|_| AgentSessionEndpointError::Unavailable)?
             .with_turn_position(position);
-        if let Some(artifact) = active_family_artifact {
-            preparation_context = preparation_context.with_active_family_artifact(artifact);
+        if let Some(state) = provider_state {
+            preparation_context = preparation_context.with_provider_state(state);
         }
         let prepared = match Arc::clone(&self.model).prepare_call(plan.clone(), preparation_context)
         {
@@ -190,17 +178,15 @@ impl Driver {
             prepared_at,
         )
         .map_err(|_| AgentSessionEndpointError::Unavailable)?;
-        let (active_family_artifact, cache_affinity) = self
-            .active_model_preparation_state()
-            .map_err(|_| AgentSessionEndpointError::Unavailable)?;
+        let (provider_state, cache_affinity) = self.active_model_preparation_state();
         let mut preparation_context = ModelPreparationContext::new(authority, prepared_at)
             .with_cache_affinity(cache_affinity);
         preparation_context = self
             .with_previous_response_metadata(&plan, preparation_context)
             .map_err(|_| AgentSessionEndpointError::Unavailable)?
             .with_turn_position(position);
-        if let Some(artifact) = active_family_artifact {
-            preparation_context = preparation_context.with_active_family_artifact(artifact);
+        if let Some(state) = provider_state {
+            preparation_context = preparation_context.with_provider_state(state);
         }
         let prepared = match Arc::clone(&self.model).prepare_call(plan.clone(), preparation_context)
         {

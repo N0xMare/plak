@@ -199,9 +199,9 @@ impl PruneHistoryReport {
     pub const fn locator(self) -> SessionLocator {
         self.locator
     }
-    /// Returns removed superseded checkpoints.
+    /// Returns the number of removed item parts, call phases and attempt phases.
     #[must_use]
-    pub const fn pruned_checkpoints(self) -> u64 {
-        self.pruned_checkpoints
+    pub const fn pruned_rows(self) -> u64 {
+        self.pruned_rows
     }
 }

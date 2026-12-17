@@ -1,15 +1,51 @@
 //! Content-free, read-only ledger facts and scripted provider responses for the real-binary crash sweep.
+use futures_util::FutureExt;
 use plakous::sessions::SessionLocator;
-use plakous::sessions::test_support::SqliteSessionStore;
+use plakous::sessions::test_support::{MemoryStoreLimits, SqliteRowStore};
+use plakous_agent::internal::rows::{OpenedRows, RowStore};
 use plakous_agent::internal::{
-    DurableOperationKind as Kind, DurableOperationState as State, SessionRef,
+    DriverState, DurableOperationKind as Kind, DurableOperationState as State, SessionStoreError,
 };
+use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use std::path::Path;
+use std::sync::Arc;
 
 #[path = "root_terminal_answers.rs"]
 mod root_terminal_answers;
 pub use root_terminal_answers::{inspect_completed_root_answers, inspect_root_lifecycles};
+
+// Opening a row store takes the writer lock and advances its generation. Read
+// a single SQLite snapshot (including committed WAL frames), then run the real
+// row decoder on that private copy, never on the fixture owner's store.
+fn inspect_rows(database: &Path, branch: SessionLocator) -> Result<OpenedRows, SessionStoreError> {
+    let dir = tempfile::tempdir().map_err(|_| SessionStoreError::BackendUnavailable)?;
+    // VACUUM INTO otherwise creates the file with the process umask.
+    let snapshot = tempfile::NamedTempFile::new_in(dir.path())
+        .map_err(|_| SessionStoreError::BackendUnavailable)?;
+    let copy = snapshot.path();
+    let reader = Connection::open_with_flags(
+        database,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(|_| SessionStoreError::BackendUnavailable)?;
+    reader
+        .execute(
+            "VACUUM INTO ?1",
+            [copy.to_str().ok_or(SessionStoreError::BackendUnavailable)?],
+        )
+        .map_err(|_| SessionStoreError::BackendUnavailable)?;
+    let store = SqliteRowStore::open(copy, MemoryStoreLimits::default())?;
+    // The native backend performs this transaction synchronously.
+    let rows = store
+        .open(branch.session_id())
+        .now_or_never()
+        .ok_or(SessionStoreError::BackendUnavailable)??;
+    if rows.session.branch != branch.branch_id() {
+        return Err(SessionStoreError::NotFound);
+    }
+    Ok(rows)
+}
 
 /// Reads the current checkpoint of a fixture branch without claiming ownership.
 ///
@@ -18,15 +54,11 @@ pub use root_terminal_answers::{inspect_completed_root_answers, inspect_root_lif
 pub fn inspect_branch_checkpoint(
     database: &Path,
     branch: SessionLocator,
-) -> Result<
-    std::sync::Arc<plakous_agent::internal::RuntimeCheckpoint>,
-    plakous_agent::internal::SessionStoreError,
-> {
-    let loaded = SqliteSessionStore::inspect_branch(
-        database,
-        SessionRef::new(branch.session_id(), branch.branch_id()),
-    )?;
-    Ok(std::sync::Arc::clone(loaded.checkpoint().checkpoint()))
+) -> Result<Arc<DriverState>, SessionStoreError> {
+    let rows = inspect_rows(database, branch)?;
+    DriverState::from_rows(&rows)
+        .map(Arc::new)
+        .map_err(|_| SessionStoreError::corrupt())
 }
 
 /// The committed compaction strategy and number of protected trailing segments.
@@ -36,15 +68,8 @@ pub fn inspect_branch_checkpoint(
 pub fn inspect_compaction_strategy(
     database: &Path,
     head: SessionLocator,
-) -> Result<Option<(String, u32)>, plakous_agent::internal::SessionStoreError> {
-    let loaded = SqliteSessionStore::inspect_branch(
-        database,
-        SessionRef::new(head.session_id(), head.branch_id()),
-    )?;
-    Ok(loaded
-        .checkpoint()
-        .checkpoint()
-        .manifest()
+) -> Result<Option<(String, u32)>, SessionStoreError> {
+    Ok(inspect_branch_checkpoint(database, head)?
         .canonical()
         .context()
         .compaction_provenance()
@@ -63,15 +88,8 @@ pub fn inspect_compaction_strategy(
 pub fn inspect_steering_text(
     database: &Path,
     head: SessionLocator,
-) -> Result<Vec<String>, plakous_agent::internal::SessionStoreError> {
-    let loaded = SqliteSessionStore::inspect_branch(
-        database,
-        SessionRef::new(head.session_id(), head.branch_id()),
-    )?;
-    Ok(loaded
-        .checkpoint()
-        .checkpoint()
-        .manifest()
+) -> Result<Vec<String>, SessionStoreError> {
+    Ok(inspect_branch_checkpoint(database, head)?
         .canonical()
         .history()
         .segments()
@@ -98,15 +116,8 @@ pub fn inspect_steering_text(
 pub fn inspect_process_notices(
     database: &Path,
     head: SessionLocator,
-) -> Result<Vec<u32>, plakous_agent::internal::SessionStoreError> {
-    let loaded = SqliteSessionStore::inspect_branch(
-        database,
-        SessionRef::new(head.session_id(), head.branch_id()),
-    )?;
-    Ok(loaded
-        .checkpoint()
-        .checkpoint()
-        .manifest()
+) -> Result<Vec<u32>, SessionStoreError> {
+    Ok(inspect_branch_checkpoint(database, head)?
         .canonical()
         .history()
         .segments()
@@ -146,15 +157,8 @@ pub struct JobFact {
 pub fn inspect_jobs(
     database: &Path,
     head: SessionLocator,
-) -> Result<Vec<JobFact>, plakous_agent::internal::SessionStoreError> {
-    let loaded = SqliteSessionStore::inspect_branch(
-        database,
-        SessionRef::new(head.session_id(), head.branch_id()),
-    )?;
-    Ok(loaded
-        .checkpoint()
-        .checkpoint()
-        .manifest()
+) -> Result<Vec<JobFact>, SessionStoreError> {
+    Ok(inspect_branch_checkpoint(database, head)?
         .jobs()
         .rows()
         .iter()
@@ -169,26 +173,16 @@ pub fn inspect_jobs(
         .collect())
 }
 
-/// Reads the exact promoted family artifact without opening a writable store.
+/// Reads the exact promoted provider state without opening a writable store.
 ///
 /// # Errors
 /// Returns the store's typed schema, integrity or lookup error.
 pub fn inspect_family_artifact(
     database: &Path,
     head: SessionLocator,
-) -> Result<
-    Option<plakous_agent::internal::FamilyArtifact>,
-    plakous_agent::internal::SessionStoreError,
-> {
-    let loaded = SqliteSessionStore::inspect_branch(
-        database,
-        SessionRef::new(head.session_id(), head.branch_id()),
-    )?;
-    Ok(loaded
-        .checkpoint()
-        .checkpoint()
-        .manifest()
-        .family_artifact()
+) -> Result<Option<plakous_model::ProviderState>, SessionStoreError> {
+    Ok(inspect_branch_checkpoint(database, head)?
+        .provider_state()
         .cloned())
 }
 
@@ -205,61 +199,35 @@ pub struct LedgerFact {
     pub answer_marker: bool,
 }
 
-/// Reads retirement twins' operation facts and exact tagged counter bytes.
-/// Only the bound root UUID is alpha-renamed after checking it names a retained
-/// root command: independently created twins mint different root identities.
+/// Reads retirement twins' operation facts and tagged retired-attempt count.
+/// Decoding the command receipt checks its root binding before we normalize
+/// the independently minted turn id to zero for comparison.
 ///
 /// # Errors
-/// Returns typed store/schema errors or a malformed counter encoding.
+/// Returns typed store/schema errors or malformed operation rows.
 pub fn inspect_retirement_twin(
     database: &Path,
     head: SessionLocator,
-) -> Result<(Vec<LedgerFact>, Vec<u8>), plakous_agent::internal::SessionStoreError> {
-    use plakous_agent::internal::{RuntimeCheckpointCodec, RuntimeObjectKind, SessionStoreError};
-    let loaded = SqliteSessionStore::inspect_branch(
-        database,
-        SessionRef::new(head.session_id(), head.branch_id()),
-    )?;
-    let checkpoint = loaded.checkpoint().checkpoint();
-    let bundle = RuntimeCheckpointCodec::bundle(checkpoint, None)
-        .map_err(|_| SessionStoreError::corrupt())?;
-    let object = bundle
-        .objects()
-        .iter()
-        .find(|object| object.address().kind() == RuntimeObjectKind::OperationLedger)
-        .ok_or_else(SessionStoreError::corrupt)?;
-    let bytes = object.canonical_bytes();
-    let mut offset = 0;
-    for _ in 0..2 {
-        offset += 8;
-        let flag = *bytes.get(offset).ok_or_else(SessionStoreError::corrupt)?;
-        offset += 1 + if flag == 1 { 37 } else { 0 };
-    }
-    let length = u32::from_be_bytes(
-        bytes
-            .get(offset..offset + 4)
-            .ok_or_else(SessionStoreError::corrupt)?
-            .try_into()
-            .map_err(|_| SessionStoreError::corrupt())?,
-    ) as usize;
-    let mut counter = bytes
-        .get(offset + 4..)
-        .ok_or_else(SessionStoreError::corrupt)?
-        .to_vec();
-    if counter.len() != length {
-        return Err(SessionStoreError::corrupt());
-    }
-    match counter.as_mut_slice() {
-        [0] => {}
-        [1, rest @ ..] if rest.len() == 24 => {
-            let root =
-                uuid::Uuid::from_slice(&rest[..16]).map_err(|_| SessionStoreError::corrupt())?;
-            if !checkpoint.manifest().ledger().operations().iter().any(|record| matches!(record.kind(), Kind::Command { turn_id: Some(turn) } if turn.as_uuid() == root)) { return Err(SessionStoreError::corrupt()); }
-            rest[..16].fill(0);
+) -> Result<(Vec<LedgerFact>, Vec<u8>), SessionStoreError> {
+    let rows = inspect_rows(database, head)?;
+    let state = DriverState::from_rows(&rows).map_err(|_| SessionStoreError::corrupt())?;
+    let mut counter = vec![0];
+    for row in rows.commands {
+        let record: serde_json::Value =
+            serde_json::from_slice(&row.record).map_err(|_| SessionStoreError::corrupt())?;
+        let Some(command) = record.get("Command") else {
+            continue;
+        };
+        let count = command["retired"]
+            .as_u64()
+            .ok_or_else(SessionStoreError::corrupt)?;
+        if count != 0 {
+            counter[0] = 1;
+            counter.extend_from_slice(&[0; 16]);
+            counter.extend_from_slice(&count.to_be_bytes());
         }
-        _ => return Err(SessionStoreError::corrupt()),
     }
-    Ok((ledger_facts(checkpoint.manifest().ledger(), ""), counter))
+    Ok((ledger_facts(state.ledger(), ""), counter))
 }
 
 /// Retirement witnesses read from one immutable checkpoint, even with a live owner.
@@ -279,23 +247,12 @@ pub struct LiveFrontierFacts {
 pub fn inspect_live_frontier(
     database: &Path,
     head: SessionLocator,
-) -> Result<LiveFrontierFacts, plakous_agent::internal::SessionStoreError> {
-    let loaded = SqliteSessionStore::inspect_branch(
-        database,
-        SessionRef::new(head.session_id(), head.branch_id()),
-    )?;
-    let manifest = loaded.checkpoint().checkpoint().manifest();
+) -> Result<LiveFrontierFacts, SessionStoreError> {
+    let state = inspect_branch_checkpoint(database, head)?;
     Ok(LiveFrontierFacts {
-        ledger: ledger_facts(manifest.ledger(), ""),
-        working: !matches!(
-            manifest.lifecycle(),
-            plakous_agent::internal::RuntimeLifecycle::Quiescent
-        ),
-        live_process: manifest
-            .jobs()
-            .rows()
-            .iter()
-            .any(|job| job.terminal.is_none()),
+        ledger: ledger_facts(state.ledger(), ""),
+        working: state.open_root().is_some(),
+        live_process: state.jobs().rows().iter().any(|job| job.terminal.is_none()),
     })
 }
 
@@ -307,15 +264,9 @@ pub fn inspect_ledger(
     database: &Path,
     head: SessionLocator,
     answer: &str,
-) -> Result<Vec<LedgerFact>, plakous_agent::internal::SessionStoreError> {
-    let loaded = SqliteSessionStore::inspect_branch(
-        database,
-        SessionRef::new(head.session_id(), head.branch_id()),
-    )?;
-    Ok(ledger_facts(
-        loaded.checkpoint().checkpoint().manifest().ledger(),
-        answer,
-    ))
+) -> Result<Vec<LedgerFact>, SessionStoreError> {
+    let state = inspect_branch_checkpoint(database, head)?;
+    Ok(ledger_facts(state.ledger(), answer))
 }
 
 fn ledger_facts(
@@ -389,15 +340,8 @@ pub fn inspect_provider_owners(
     database: &Path,
     head: SessionLocator,
     answer: &str,
-) -> Result<Vec<ProviderOwnerFact>, plakous_agent::internal::SessionStoreError> {
-    let loaded = SqliteSessionStore::inspect_branch(
-        database,
-        SessionRef::new(head.session_id(), head.branch_id()),
-    )?;
-    Ok(loaded
-        .checkpoint()
-        .checkpoint()
-        .manifest()
+) -> Result<Vec<ProviderOwnerFact>, SessionStoreError> {
+    Ok(inspect_branch_checkpoint(database, head)?
         .ledger()
         .operations()
         .iter()
@@ -429,33 +373,24 @@ pub fn inspect_provider_owners(
 pub fn inspect_provider_decisions(
     database: &Path,
     head: SessionLocator,
-) -> Result<Vec<String>, plakous_agent::internal::SessionStoreError> {
-    let loaded = SqliteSessionStore::inspect_branch(
-        database,
-        SessionRef::new(head.session_id(), head.branch_id()),
-    )?;
+) -> Result<Vec<String>, SessionStoreError> {
+    let state = inspect_branch_checkpoint(database, head)?;
     let mut decisions = Vec::new();
-    for op in loaded
-        .checkpoint()
-        .checkpoint()
-        .manifest()
-        .ledger()
-        .operations()
-    {
+    for op in state.ledger().operations() {
         if !matches!(op.kind(), Kind::Provider { .. }) {
             continue;
         }
         let (State::Completed(evidence) | State::Finalized(evidence)) = op.state() else {
             continue;
         };
-        let (tag, value): (String, serde_json::Value) = serde_json::from_slice(evidence.bytes())
-            .map_err(|_| plakous_agent::internal::SessionStoreError::corrupt())?;
+        let (tag, value): (String, serde_json::Value) =
+            serde_json::from_slice(evidence.bytes()).map_err(|_| SessionStoreError::corrupt())?;
         if tag == "provider-outcome-v2" {
             decisions.push(
                 value
                     .get("decision")
                     .and_then(serde_json::Value::as_str)
-                    .ok_or_else(plakous_agent::internal::SessionStoreError::corrupt)?
+                    .ok_or_else(SessionStoreError::corrupt)?
                     .to_owned(),
             );
         }
@@ -470,19 +405,10 @@ pub fn inspect_provider_decisions(
 pub fn inspect_provider_responses(
     database: &Path,
     head: SessionLocator,
-) -> Result<Vec<plakous::model::ModelResponse>, plakous_agent::internal::SessionStoreError> {
-    let loaded = SqliteSessionStore::inspect_branch(
-        database,
-        SessionRef::new(head.session_id(), head.branch_id()),
-    )?;
+) -> Result<Vec<plakous::model::ModelResponse>, SessionStoreError> {
+    let state = inspect_branch_checkpoint(database, head)?;
     let mut responses = Vec::new();
-    for op in loaded
-        .checkpoint()
-        .checkpoint()
-        .manifest()
-        .ledger()
-        .operations()
-    {
+    for op in state.ledger().operations() {
         if !matches!(op.kind(), Kind::Provider { .. }) {
             continue;
         }
@@ -490,8 +416,7 @@ pub fn inspect_provider_responses(
             continue;
         };
         let (tag, mut value): (String, serde_json::Value) =
-            serde_json::from_slice(evidence.bytes())
-                .map_err(|_| plakous_agent::internal::SessionStoreError::corrupt())?;
+            serde_json::from_slice(evidence.bytes()).map_err(|_| SessionStoreError::corrupt())?;
         // A round attempt's provider-outcome-v2 record carries its response
         // under `result`; a compaction attempt keeps its own evidence.
         let response = match tag.as_str() {
@@ -503,10 +428,8 @@ pub fn inspect_provider_responses(
             _ => None,
         };
         if let Some(response) = response {
-            responses.push(
-                serde_json::from_value(response)
-                    .map_err(|_| plakous_agent::internal::SessionStoreError::corrupt())?,
-            );
+            responses
+                .push(serde_json::from_value(response).map_err(|_| SessionStoreError::corrupt())?);
         }
     }
     Ok(responses)

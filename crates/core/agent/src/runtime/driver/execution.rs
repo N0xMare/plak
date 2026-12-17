@@ -154,12 +154,11 @@ impl ActorToolDispatchObserver {
 impl ToolDispatchObserver for ActorToolDispatchObserver {
     fn dispatch_started(&self) -> ToolDispatchObserverFuture<'_> {
         Box::pin(async move {
-            let guard = self
-                .authority
+            self.authority
                 .admit()
                 .await
                 .map_err(|error| self.reject_start(error))?;
-            Ok(self.dispatch_permit(guard))
+            Ok(self.dispatch_permit())
         })
     }
 }
@@ -170,22 +169,17 @@ impl DurableToolDispatchObserver for ActorToolDispatchObserver {
         revalidate: &'a (dyn Fn() -> RemoteRevalidationFuture<'a> + Sync),
     ) -> ToolDispatchObserverFuture<'a> {
         Box::pin(async move {
-            let guard = self
-                .authority
+            self.authority
                 .admit_after(revalidate, |error| self.reject_start(error))
                 .await?;
-            Ok(self.dispatch_permit(guard))
+            Ok(self.dispatch_permit())
         })
     }
 }
 
 impl ActorToolDispatchObserver {
-    fn dispatch_permit(
-        &self,
-        guard: crate::runtime::checkpoint::owner::StartAdmission,
-    ) -> ToolDispatchPermit<'_> {
+    fn dispatch_permit(&self) -> ToolDispatchPermit<'_> {
         ToolDispatchPermit::new(move || {
-            let _guard = guard;
             let result = self.authority.check().and_then(|()| {
                 Self::check_controls(&self.cancellation)?;
                 self.observe_started()

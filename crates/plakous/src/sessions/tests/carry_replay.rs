@@ -9,6 +9,7 @@ use plakous_model::{
     ReplayKindId, ReplayScope, ResponseStateDisposition, RetentionDisposition, SystemClock,
     ToolChoice, ToolPresentationMode,
 };
+use std::num::NonZeroU64;
 
 fn behavior() -> TestResult<ProviderBehaviorConfiguration> {
     Ok(ProviderBehaviorConfiguration {
@@ -224,7 +225,6 @@ async fn unsupported_nested_opaque_result_successfully_carries_with_stripping() 
     assert!(session.replay_validation_error().is_some());
     let checkpoint = agent_checkpoint(session.agent());
     let result = checkpoint
-        .manifest()
         .canonical()
         .history()
         .segments()
@@ -317,15 +317,13 @@ async fn responses_account_scope_survives_import_rebind_and_fork() -> TestResult
     else {
         return Err("fork did not publish".into());
     };
-    for locator in [source, rebound, fork] {
-        let loaded = store.load_branch(locator.session_ref(), "test").await?;
+    assert_eq!(source.session_id(), rebound.session_id());
+    assert_ne!(rebound.session_id(), fork.session_id());
+    for locator in [rebound, fork] {
+        let loaded = store.open(locator.session_id()).await?;
+        assert_eq!(loaded.session.head.checkpoint, locator.checkpoint_id());
         let blocks = loaded
-            .checkpoint()
-            .checkpoint()
-            .manifest()
-            .canonical()
-            .history()
-            .segments()
+            .history
             .iter()
             .flat_map(HistorySegment::items)
             .flat_map(ConversationItem::blocks)
@@ -371,7 +369,6 @@ async fn responses_account_scope_survives_import_rebind_and_fork() -> TestResult
         .await?;
     let checkpoint = agent_checkpoint(session.agent());
     let retained = checkpoint
-        .manifest()
         .canonical()
         .history()
         .segments()

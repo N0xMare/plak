@@ -16,8 +16,8 @@ use crate::runtime::observation::{
 use crate::{
     AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentCompactionReason, AgentError,
     AgentErrorKind, AgentSessionEndpointError, CompactionEventOutcome, CompactionMeasurement,
-    ContextEvaluationAudit, DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    RuntimeCheckpoint, RuntimeLifecycle, TelemetryObservationKind,
+    ContextEvaluationAudit, DriverState, DurableOperationKind, DurableOperationRecord,
+    DurableOperationState, RuntimeLifecycle, TelemetryObservationKind,
 };
 use plakous_model::{
     ContextStatus, ContextStatusKind, ConversationView, Digest, ModelCacheAffinity, ModelError,
@@ -63,7 +63,7 @@ struct CompactionAttempt<'a> {
 
 /// The head one pass of the compaction ladder measured as its source.
 struct MeasuredSource {
-    checkpoint: Arc<RuntimeCheckpoint>,
+    checkpoint: Arc<DriverState>,
     cache_affinity: ModelCacheAffinity,
     projection: ConversationView,
     harness_plan: Digest,
@@ -129,8 +129,8 @@ fn possibly_billed(record: &DurableOperationRecord) -> bool {
 /// fence nor the host pays for another fold before a model round runs or a fold
 /// commits. A placeholder successor makes no provider call and leaves it set; a
 /// fold a lost process abandoned does not set it.
-pub(crate) fn paid_fold_failed_since_last_round(checkpoint: &RuntimeCheckpoint) -> bool {
-    ledger_paid_fold_failed_since_last_round(checkpoint.manifest().ledger())
+pub(crate) fn paid_fold_failed_since_last_round(checkpoint: &DriverState) -> bool {
+    ledger_paid_fold_failed_since_last_round(checkpoint.ledger())
 }
 
 /// [`paid_fold_failed_since_last_round`] over a ledger. Quiescent retention
@@ -199,7 +199,7 @@ impl Driver {
             return Err(AgentSessionEndpointError::Busy);
         }
         let checkpoint = self.authority.checkpoint();
-        let topology = checkpoint.manifest().topology();
+        let topology = checkpoint.topology();
         if (
             topology.session_id,
             topology.branch_id,
@@ -212,26 +212,14 @@ impl Driver {
                 checkpoint_id: topology.checkpoint_id,
             });
         }
-        let working_empty = checkpoint
-            .manifest()
-            .canonical()
-            .working()
-            .segments()
-            .is_empty();
+        let working_empty = checkpoint.canonical().working().segments().is_empty();
         let busy = match origin {
             CompactOrigin::Endpoint => {
-                active.is_some()
-                    || !matches!(
-                        checkpoint.manifest().lifecycle(),
-                        RuntimeLifecycle::Quiescent
-                    )
+                active.is_some() || !matches!(checkpoint.lifecycle(), RuntimeLifecycle::Quiescent)
             }
             CompactOrigin::TurnFence { .. } => {
                 active.is_none()
-                    || !matches!(
-                        checkpoint.manifest().lifecycle(),
-                        RuntimeLifecycle::Working { .. }
-                    )
+                    || !matches!(checkpoint.lifecycle(), RuntimeLifecycle::Working { .. })
                     || !working_empty
             }
         };
@@ -296,7 +284,7 @@ impl Driver {
                     ))
                 })?;
                 let current = self.authority.checkpoint();
-                let topology = current.manifest().topology();
+                let topology = current.topology();
                 if current.id() != checkpoint.id() {
                     return Err(AgentSessionEndpointError::Stale {
                         session_id: topology.session_id,
@@ -305,7 +293,7 @@ impl Driver {
                     });
                 }
                 if self.active_root.is_some()
-                    || !matches!(current.manifest().lifecycle(), RuntimeLifecycle::Quiescent)
+                    || !matches!(current.lifecycle(), RuntimeLifecycle::Quiescent)
                 {
                     return Err(AgentSessionEndpointError::Busy);
                 }

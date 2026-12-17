@@ -69,7 +69,7 @@ async fn a_landed_terminal_with_oversized_output_recovers_without_replaying_it()
     use crate::runtime::terminal::{DurableTerminalOutcome, decode_pending_terminal_record};
 
     let cut = cut_text_turn(ExtraCall::OversizedResponse).await?;
-    let loaded = RuntimeCheckpointCodec::bundle(&cut, None)?.validated_checkpoint()?;
+    let loaded = cut;
     let Some(RootClosure::Complete(fold)) = root_turn_closure_for_test(&loaded)? else {
         return Err("oversized terminal must have a local finish".into());
     };
@@ -96,14 +96,13 @@ async fn a_landed_terminal_with_oversized_output_recovers_without_replaying_it()
 /// A completed one-round text turn, cut back to: root Dispatched, its one
 /// provider attempt Completed, nothing else outstanding. Optionally the
 /// recorded response also carries one tool call.
-pub(in crate::runtime::durable) async fn completed_text_round_cut() -> TestResult<RuntimeCheckpoint>
-{
+pub(in crate::runtime::durable) async fn completed_text_round_cut() -> TestResult<DriverState> {
     cut_text_turn(ExtraCall::None).await
 }
 
 pub(in crate::runtime::durable) async fn cut_text_turn(
     extra: ExtraCall,
-) -> TestResult<RuntimeCheckpoint> {
+) -> TestResult<DriverState> {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let descriptor = durable_test_descriptor("test.route")?;
@@ -115,12 +114,8 @@ pub(in crate::runtime::durable) async fn cut_text_turn(
         false,
     ));
     let (registry, _) = session_update_registry(SessionUpdateFixtureMode::Active)?;
-    let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let store = Arc::new(TestCreateStore::recording_snapshots());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:landed-round",
@@ -131,28 +126,21 @@ pub(in crate::runtime::durable) async fn cut_text_turn(
     let turn_id = turn.id();
     let result = turn.result().await?;
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
-    let completed = lock_mutex(&store.state)
-        .stored_commits
-        .values()
+    let completed = lock_mutex(&store.accepted_commits)
+        .iter()
+        .map(|(driver, _)| driver)
         .find(|stored| {
-            stored
-                .checkpoint()
-                .manifest()
-                .ledger()
-                .operations()
-                .iter()
-                .any(|record| {
-                    matches!(record.kind(), DurableOperationKind::Provider { .. })
-                        && matches!(record.state(), DurableOperationState::Completed(_))
-                })
+            stored.ledger().operations().iter().any(|record| {
+                matches!(record.kind(), DurableOperationKind::Provider { .. })
+                    && matches!(record.state(), DurableOperationState::Completed(_))
+            })
         })
         .ok_or("landed provider cut")?
-        .checkpoint()
         .as_ref()
         .clone();
     agent.shutdown().await?;
 
-    let records = completed.manifest().ledger().operations();
+    let records = completed.ledger().operations();
     let provider_id = records
         .iter()
         .rfind(|record| matches!(record.kind(), DurableOperationKind::Provider { .. }))
@@ -277,7 +265,7 @@ pub(in crate::runtime::durable) async fn cut_text_turn(
     checkpoint_with_code_cell_records(&completed, turn_id, cut)
 }
 
-fn refuses_abandonment(cut: &RuntimeCheckpoint) {
+fn refuses_abandonment(cut: &DriverState) {
     let fold = abandoned_turn_recovery_fold(cut);
     assert!(
         fold.is_err(),
@@ -307,16 +295,16 @@ async fn recovery_classifier_rejects_duplicate_calls_on_a_landed_round() -> Test
 
 pub(in crate::runtime::durable) async fn root_without_provider_cut(
     prepared: bool,
-) -> TestResult<RuntimeCheckpoint> {
+) -> TestResult<DriverState> {
     let cut = cut_text_turn(ExtraCall::None).await?;
-    let turn_id = match cut.manifest().lifecycle() {
+    let turn_id = match cut.lifecycle() {
         RuntimeLifecycle::Working {
             root: RuntimeWorkingRoot::Turn { turn_id, .. },
             ..
         } => *turn_id,
         _ => return Err("working turn".into()),
     };
-    let root = cut.manifest().ledger().operations().into_iter().find(|record| {
+    let root = cut.ledger().operations().into_iter().find(|record| {
         matches!(record.kind(), DurableOperationKind::Command { turn_id: Some(bound) } if *bound == turn_id)
     }).ok_or("root")?;
     let transitions = if prepared {
@@ -354,7 +342,6 @@ async fn recovery_dispatched_root_without_provider_is_nothing_started() -> TestR
 async fn recovery_prepared_admitted_root_is_abandoned_not_requeued() -> TestResult {
     let cut = root_without_provider_cut(true).await?;
     let command = cut
-        .manifest()
         .ledger()
         .commands()
         .into_iter()
@@ -390,7 +377,7 @@ pub(in crate::runtime::durable) async fn completed_tool_round_cut(
     mode: SessionUpdateFixtureMode,
     reopen: bool,
     completed_debt: bool,
-) -> TestResult<RuntimeCheckpoint> {
+) -> TestResult<DriverState> {
     completed_tool_round_cut_with_lineage(mode, reopen, completed_debt, false).await
 }
 
@@ -399,7 +386,7 @@ pub(in crate::runtime::durable) async fn completed_tool_round_cut_with_lineage(
     reopen: bool,
     completed_debt: bool,
     programmatic: bool,
-) -> TestResult<RuntimeCheckpoint> {
+) -> TestResult<DriverState> {
     let directory = tempfile::tempdir()?;
     let descriptor = durable_test_descriptor("test.route")?;
     let model = ArtifactModel::new(
@@ -417,12 +404,8 @@ pub(in crate::runtime::durable) async fn completed_tool_round_cut_with_lineage(
     });
     let (registry, _) = session_update_registry(mode)?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let store = Arc::new(TestCreateStore::recording_snapshots());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:completed-tool-round",
@@ -437,9 +420,8 @@ pub(in crate::runtime::durable) async fn completed_tool_round_cut_with_lineage(
         "{:?}",
         result.outcome()
     );
-    let cut = lock_mutex(&store.state).stored_commits.values().find_map(|stored| {
-        let checkpoint = stored.checkpoint();
-        let records = checkpoint.manifest().ledger().operations();
+    let cut = lock_mutex(&store.accepted_commits).iter().find_map(|(checkpoint,_)| {
+        let records = checkpoint.ledger().operations();
         let providers = records.iter().filter(|record| matches!(record.kind(), DurableOperationKind::Provider { .. })).collect::<Vec<_>>();
         let effects = records.iter().filter(|record| matches!(record.kind(), DurableOperationKind::Effect { .. })).collect::<Vec<_>>();
         (providers.len() == 1 && !effects.is_empty()
@@ -450,34 +432,13 @@ pub(in crate::runtime::durable) async fn completed_tool_round_cut_with_lineage(
     }).ok_or("no live completed-tool / before-next-provider cut")?;
     agent.shutdown().await?;
     if reopen {
-        let topology = cut.manifest().topology();
+        let topology = cut.topology();
         let source = DurableSessionAddress {
             session_id: topology.session_id,
             branch_id: topology.branch_id,
             checkpoint_id: topology.checkpoint_id,
         };
-        {
-            let mut state = lock_mutex(&store.state);
-            let stored = state
-                .stored_commits
-                .get(&cut.id())
-                .ok_or("cut bundle")?
-                .clone();
-            let head = BranchHead::from_store(
-                source.session(),
-                BranchRevision::from_store(cut.manifest().topology().branch_revision),
-                stored.reference(),
-            );
-            let session = state.loaded.as_ref().ok_or("branch")?.session();
-            state.loaded = Some(crate::LoadedBranch::from_store(
-                session,
-                head,
-                stored.clone(),
-            ));
-            state.stored = Some(stored);
-            state.active_lease = None;
-            state.released_lease = None;
-        }
+        store.rewind(cut.id())?;
         let calls = model.calls.load(Ordering::Acquire);
         let DurableRuntimeOpen::Opened(reopened) = sessions
             .open(
@@ -497,10 +458,9 @@ pub(in crate::runtime::durable) async fn completed_tool_round_cut_with_lineage(
         assert_eq!(report.claim(), abandoned_turn_claim(&fold));
         if completed_debt {
             assert_eq!(report.claim(), crate::AbandonedTurnClaim::RunningTool);
-            for record in cut.manifest().ledger().operations() {
+            for record in cut.ledger().operations() {
                 if let DurableOperationState::Completed(evidence) = record.state() {
                     let retained = head
-                        .manifest()
                         .ledger()
                         .operations()
                         .into_iter()
@@ -518,7 +478,7 @@ pub(in crate::runtime::durable) async fn completed_tool_round_cut_with_lineage(
             }
         }
         for operation in &fold.process_operations {
-            let records = head.manifest().ledger().operations();
+            let records = head.ledger().operations();
             let record = records
                 .iter()
                 .find(|record| record.operation_id() == operation.0)
@@ -533,8 +493,8 @@ pub(in crate::runtime::durable) async fn completed_tool_round_cut_with_lineage(
             )));
             assert!(report.effects().contains(&operation.0));
         }
-        let before = cut.manifest().canonical().history().segments().to_vec();
-        let after = head.manifest().canonical().history().segments().to_vec();
+        let before = cut.canonical().history().segments().to_vec();
+        let after = head.canonical().history().segments().to_vec();
         assert_eq!(&after[..before.len()], before.as_slice());
         assert_eq!(after.len(), before.len() + 1);
         if completed_debt {
@@ -546,7 +506,7 @@ pub(in crate::runtime::durable) async fn completed_tool_round_cut_with_lineage(
                 }),
                 "recovery must not synthesize a tool result or provider output"
             );
-            for record in cut.manifest().ledger().operations() {
+            for record in cut.ledger().operations() {
                 if matches!(record.kind(), DurableOperationKind::Effect { .. }) {
                     assert!(report.effects().contains(&record.operation_id()));
                 }
@@ -576,11 +536,10 @@ pub(in crate::runtime::durable) async fn completed_tool_round_cut_with_lineage(
                 "{note}"
             );
         }
-        for record in cut.manifest().ledger().operations() {
+        for record in cut.ledger().operations() {
             if matches!(record.state(), DurableOperationState::Finalized(_)) {
                 assert_eq!(
-                    head.manifest()
-                        .ledger()
+                    head.ledger()
                         .operations()
                         .into_iter()
                         .find(|new| new.operation_id() == record.operation_id()),

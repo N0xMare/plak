@@ -77,11 +77,7 @@ async fn release(release: Release) -> TestResult {
         builder = builder.job_host(host.clone());
     }
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions.create("create:runner-release", builder).await?;
     agent.prompt("start a job").await?.result().await?;
     let service = lock_mutex(&tool.sessions).clone().ok_or("service")?;
@@ -115,7 +111,7 @@ async fn release(release: Release) -> TestResult {
     assert_eq!(after[0].number, before[0].number);
     assert_eq!(after[0].owner_generation, before[0].owner_generation);
     let checkpoint = agent.checkpoint();
-    let terminal = &checkpoint.manifest().jobs().rows()[0].terminal;
+    let terminal = &checkpoint.jobs().rows()[0].terminal;
     if retained {
         assert_eq!(after[0].status, plakous_tools::JobStatus::Running);
         assert!(terminal.is_none());
@@ -133,6 +129,5 @@ async fn release(release: Release) -> TestResult {
             Some(plakous_tools::JobStopReason::SessionExit)
         );
     }
-    assert!(lock_mutex(&store.state).active_lease.is_none());
     Ok(())
 }

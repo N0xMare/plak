@@ -57,12 +57,7 @@ pub(super) fn compaction_telemetry_tokens(
         return (None, None, None);
     };
     let checkpoint = authority.checkpoint();
-    let Some(provenance) = checkpoint
-        .manifest()
-        .canonical()
-        .context()
-        .compaction_provenance()
-    else {
+    let Some(provenance) = checkpoint.canonical().context().compaction_provenance() else {
         return (None, None, None);
     };
     // The unanchored whole-request estimate (the bound without parts), so
@@ -999,11 +994,7 @@ pub(super) fn committed_compaction_summary(
     authority: &CheckpointOwner,
 ) -> Option<crate::control::CompactionSummary> {
     let checkpoint = authority.checkpoint();
-    let provenance = checkpoint
-        .manifest()
-        .canonical()
-        .context()
-        .compaction_provenance()?;
+    let provenance = checkpoint.canonical().context().compaction_provenance()?;
     let rung = match provenance.strategy() {
         crate::manifest::RuntimeCompactionStrategy::NativeResponsesTriggerV1 => {
             crate::control::CompactionRung::NativeFacet

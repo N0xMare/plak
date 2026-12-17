@@ -1,12 +1,12 @@
 use super::*;
 
 #[tokio::test]
-async fn command_admission_sequences_follow_fork_ancestry_not_sibling_branches() -> TestResult {
+async fn forks_admit_commands_independently_from_the_source() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = memory_store()?;
     let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store),
+        store,
         RuntimeDurability::Disabled,
     ))?;
     let binding =
@@ -59,14 +59,30 @@ async fn command_admission_sequences_follow_fork_ancestry_not_sibling_branches()
             .agent()
             .start(inherited.clone(), "inherited")
             .await?;
-        assert_eq!(
-            inherited_ack.acknowledgement().feed_seq(),
-            Some(inherited_seq)
-        );
-        assert_eq!(
-            inherited_ack.acknowledgement().disposition(),
-            crate::agent::CommandAckDisposition::Duplicate
-        );
+        let admission = inherited_ack
+            .acknowledgement()
+            .feed_seq()
+            .ok_or("admission")?;
+        if locator == source {
+            assert_eq!(
+                inherited_ack.acknowledgement().feed_seq(),
+                Some(inherited_seq)
+            );
+            assert_eq!(
+                inherited_ack.acknowledgement().disposition(),
+                crate::agent::CommandAckDisposition::Duplicate
+            );
+        } else {
+            assert_eq!(
+                inherited_ack.acknowledgement().disposition(),
+                crate::agent::CommandAckDisposition::Accepted
+            );
+            inherited_ack
+                .into_turn()
+                .ok_or("fresh fork admission")?
+                .result()
+                .await?;
+        }
         let local = session
             .agent()
             .start(common.clone(), "same canonical content")
@@ -87,6 +103,7 @@ async fn command_admission_sequences_follow_fork_ancestry_not_sibling_branches()
             .ok_or("rejection")?
             .kind();
         branches.push((
+            admission,
             label,
             session.release().await?,
             local_seq,
@@ -94,9 +111,7 @@ async fn command_admission_sequences_follow_fork_ancestry_not_sibling_branches()
             rejection,
         ));
     }
-    assert_ne!(branches[0].2, branches[1].2);
-    assert_ne!(branches[0].3, branches[1].3);
-    for (label, locator, local_seq, rejected_seq, rejection) in branches {
+    for (admission, label, locator, local_seq, rejected_seq, rejection) in branches {
         assert!(matches!(
             sessions.prune_history(locator).await?,
             PruneHistoryOutcome::Pruned(_)
@@ -112,7 +127,7 @@ async fn command_admission_sequences_follow_fork_ancestry_not_sibling_branches()
             return Err("reopen branch".into());
         };
         for (id, text, seq, kind) in [
-            (inherited.clone(), "inherited", inherited_seq, None),
+            (inherited.clone(), "inherited", admission, None),
             (common.clone(), "same canonical content", local_seq, None),
             (rejected.clone(), "", rejected_seq, Some(rejection)),
         ] {
@@ -168,12 +183,12 @@ async fn resubmit(
 
 #[tokio::test]
 async fn command_admission_sequences_follow_rebind_ancestry_not_the_rebound_source() -> TestResult {
-    use crate::agent::CommandAckDisposition::{Accepted, Duplicate};
+    use crate::agent::CommandAckDisposition::Duplicate;
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = memory_store()?;
     let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store),
+        store,
         RuntimeDurability::Disabled,
     ))?;
     let source_binding =
@@ -246,8 +261,7 @@ async fn command_admission_sequences_follow_rebind_ancestry_not_the_rebound_sour
     started.into_turn().ok_or("local turn")?.result().await?;
     let target = session.release().await?;
 
-    // Pruning forces the reopened target to read admissions through the
-    // rebind's ancestry rather than its own retained head.
+    // Rebinding preserves the same session command rows, including rejections.
     assert!(matches!(
         sessions.prune_history(target).await?,
         PruneHistoryOutcome::Pruned(_)
@@ -271,8 +285,6 @@ async fn command_admission_sequences_follow_rebind_ancestry_not_the_rebound_sour
     }
     session.release().await?;
 
-    // The rebound source is read-only, and never saw the target's own
-    // admission: a fork of it (a new line) admits the same command afresh.
     let refused = sessions
         .open(OpenSessionRequest::new(
             SessionOperationId::new("open:rebind-ancestry:source")?,
@@ -281,30 +293,7 @@ async fn command_admission_sequences_follow_rebind_ancestry_not_the_rebound_sour
         ))
         .await
         .expect_err("a rebound source opened for work");
-    assert_eq!(refused.kind(), AgentSessionsErrorKind::NotLineHead);
-    let ForkSessionOutcome::Forked { target: fork, .. } = sessions
-        .fork(ForkSessionRequest::new(
-            SessionOperationId::new("fork:rebind-ancestry:source")?,
-            source,
-        ))
-        .await?
-    else {
-        return Err("fork rebound source".into());
-    };
-    let OpenSessionOutcome::Opened { session, .. } = sessions
-        .open(OpenSessionRequest::new(
-            SessionOperationId::new("open:rebind-ancestry:fork")?,
-            fork,
-            source_binding()?,
-        ))
-        .await?
-    else {
-        return Err("open fork of rebound source".into());
-    };
-    let started = session.agent().start(local, "local").await?;
-    assert_eq!(started.acknowledgement().disposition(), Accepted);
-    assert_ne!(started.acknowledgement().feed_seq(), local_seq);
-    started.into_turn().ok_or("source turn")?.result().await?;
-    session.release().await?;
+    assert_eq!(refused.kind(), AgentSessionsErrorKind::StaleLocator);
+    assert_eq!(refused.current_locator(), Some(target));
     Ok(())
 }

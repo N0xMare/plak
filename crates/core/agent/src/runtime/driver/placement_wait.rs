@@ -7,7 +7,7 @@ use crate::{AgentError, AgentErrorKind};
 impl Driver {
     /// Waits while this node's runner placement is held, before any new
     /// model or compaction dispatch (spec 01 §5.4): no request slot is kept,
-    /// controls are answered, and cancellation, shutdown or a lost lease end
+    /// controls are answered, and cancellation or shutdown ends
     /// the wait. Release is the placement owner's, after its reconnect
     /// barrier; a refused placement ends the wait without paid dispatch.
     /// The wait counts toward no model operation budget.
@@ -31,7 +31,6 @@ impl Driver {
                 biased;
                 () = cancellation.cancelled() => break Err(cancelled_error()),
                 () = self.shutdown.cancelled() => break Err(cancelled_error()),
-                () = self.authority.lease_lost() => break Err(self.authority.heartbeat_failure()),
                 () = gate.released() => break placement_admission(&gate),
                 // A session workflow (an idle compaction) has no turn to
                 // cancel: its owner's cooperative interruption stops it.

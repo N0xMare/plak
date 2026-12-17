@@ -1,16 +1,16 @@
 use super::{
     AgentError, AgentErrorKind, Arc, ArtifactTransition, CanonicalHistory, CheckpointId, CommandId,
-    ContextStatusKind, ConversationView, Digest, Driver, DurableActorCommandEffect,
+    ContextStatusKind, ConversationView, Digest, Driver, DriverState, DurableActorCommandEffect,
     DurableAgentError, DurableCommandDisposition, DurableCommandEnvelope, DurableCommandRecord,
     DurableOperationKind, DurableOperationRecord, DurableOperationState,
     DurableOperationTransition, DurableTerminalOutcome, DurableTerminalResultRecord, FailTurnShape,
-    FamilyArtifact, ModelErrorKind, ModelOperationRoot, OperationId, PendingTerminalResultRecord,
-    ProviderOutcome, RoundDecision, RuntimeCheckpoint, RuntimeComponentKind, RuntimeContextState,
-    RuntimeLifecycle, RuntimeOperationLedger, StoreAdmission, TERMINAL_RESULT_RECORD_VERSION,
-    TerminalPromptTail, TurnConsequence, TurnId, TurnUsage, cancelled_error,
-    encode_pending_terminal_record, encode_terminal_result_record, failure_preserves_artifact,
-    failure_prompt_tail, finalized_operation_evidence, operation_turn_id, provider_outcome,
-    runtime_component, runtime_manifest_error, trailing_prompt, working_lifecycle_for_root,
+    ModelErrorKind, ModelOperationRoot, OperationId, PendingTerminalResultRecord, ProviderOutcome,
+    ProviderState, RoundDecision, RuntimeComponentKind, RuntimeContextState, RuntimeLifecycle,
+    RuntimeOperationLedger, StoreAdmission, TERMINAL_RESULT_RECORD_VERSION, TerminalPromptTail,
+    TurnConsequence, TurnId, TurnUsage, cancelled_error, encode_pending_terminal_record,
+    encode_terminal_result_record, failure_preserves_artifact, failure_prompt_tail,
+    finalized_operation_evidence, operation_turn_id, provider_outcome, runtime_component,
+    runtime_manifest_error, trailing_prompt, working_lifecycle_for_root,
 };
 
 impl Driver {
@@ -26,7 +26,7 @@ impl Driver {
         operation_id: OperationId,
         consequence: TurnConsequence<'_>,
         usage: TurnUsage,
-    ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
+    ) -> Result<Arc<DriverState>, AgentError> {
         let closures = self.pending_turn_command_closures(turn_id, operation_id)?;
         let mut plan = self.commit_plan()?;
         plan.transitions = closures;
@@ -54,7 +54,7 @@ impl Driver {
             }
             TurnConsequence::Ended(error) => {
                 // Pre-dispatch context admission never started a new provider
-                // round. Clearing the family artifact here makes later
+                // round. Clearing provider state here makes later
                 // inspect/usage measure a smaller Current projection than the
                 // denied prepare, so compact no-ops.
                 plan.artifact = if failure_preserves_artifact(error) {
@@ -132,7 +132,6 @@ impl Driver {
         let open = self
             .authority
             .checkpoint()
-            .manifest()
             .ledger()
             .operation(baton.0)
             .is_some_and(|record| {
@@ -183,7 +182,7 @@ impl Driver {
         };
         let trailing = self.appended_prompt.and_then(|prompt| {
             trailing_prompt(
-                self.authority.checkpoint().manifest().canonical().history(),
+                self.authority.checkpoint().canonical().history(),
                 Some(prompt),
             )
         });
@@ -203,7 +202,7 @@ impl Driver {
         let failure = DurableAgentError::from_error(error)?;
         let authority = self.authority.checkpoint();
         let mut newest = None;
-        for record in authority.manifest().ledger().operations() {
+        for record in authority.ledger().operations() {
             if operation_turn_id(record) != Some(turn_id)
                 || matches!(record.state(), DurableOperationState::Finalized(_))
             {
@@ -237,7 +236,7 @@ impl Driver {
             && self.segment_refused_turn != Some(turn_id)
             && self.appended_prompt.is_some_and(|prompt| {
                 trailing_prompt(
-                    self.authority.checkpoint().manifest().canonical().history(),
+                    self.authority.checkpoint().canonical().history(),
                     Some(prompt),
                 )
                 .is_some()
@@ -251,7 +250,7 @@ impl Driver {
     pub(super) async fn fits_without_trailing_prompt(&mut self) -> bool {
         let input = {
             let authority = self.authority.checkpoint();
-            let canonical = authority.manifest().canonical();
+            let canonical = authority.canonical();
             let mut retained = canonical.history().segments().to_vec();
             retained.pop();
             let Ok(history) = CanonicalHistory::new(retained) else {
@@ -278,7 +277,7 @@ impl Driver {
         root_command_id: &CommandId,
         root_operation: OperationId,
         usage: TurnUsage,
-    ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
+    ) -> Result<Arc<DriverState>, AgentError> {
         if !matches!(
             self.operation_state(root_operation)?,
             DurableOperationState::Prepared
@@ -307,8 +306,7 @@ impl Driver {
             crate::runtime::continuation::command_receipt_components(bytes)?;
         let error = DurableAgentError::from_error(&cancelled_error())?;
         let (history, ledger, context, family, lifecycle_root) = {
-            let authority = self.authority.checkpoint();
-            let manifest = authority.manifest();
+            let manifest = self.authority.checkpoint();
             let history = manifest.canonical().history().clone();
             let lifecycle_root = manifest
                 .lifecycle()
@@ -420,7 +418,7 @@ impl Driver {
                 history,
                 ledger,
                 manifest.canonical().context().retained_for_exact_resume(),
-                manifest.family_artifact().cloned(),
+                manifest.provider_state().cloned(),
                 lifecycle_root,
             )
         };
@@ -446,7 +444,7 @@ impl Driver {
         operation_id: OperationId,
         error: &AgentError,
         usage: TurnUsage,
-    ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
+    ) -> Result<Arc<DriverState>, AgentError> {
         let bytes = encode_pending_terminal_record(PendingTerminalResultRecord {
             remedy: None,
             version: TERMINAL_RESULT_RECORD_VERSION,
@@ -485,7 +483,6 @@ impl Driver {
     ) -> Result<Vec<(OperationId, DurableOperationState)>, AgentError> {
         let authority = self.authority.checkpoint();
         authority
-            .manifest()
             .ledger()
             .operations()
             .into_iter()
@@ -552,8 +549,6 @@ impl Driver {
     /// Publishes a checkpoint that may end a turn. A quiescent one whose
     /// ledger has grown past its high-water mark first drops the finalized
     /// evidence of earlier turns, so a session is not bounded by its history.
-    /// Compaction publications never come here: their receipt is checked
-    /// against an exact re-fold of the ledger they started from.
     pub(super) async fn publish_turn_terminal(
         &mut self,
         checkpoint_id: CheckpointId,
@@ -561,21 +556,19 @@ impl Driver {
         history: CanonicalHistory,
         ledger: RuntimeOperationLedger,
         context: RuntimeContextState,
-        family: Option<FamilyArtifact>,
+        provider_state: Option<ProviderState>,
         notice_consumptions: &[u32],
-    ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
-        let published = self
-            .publish_checkpoint_consuming_jobs(
-                StoreAdmission::Settlement,
-                checkpoint_id,
-                lifecycle,
-                history,
-                ledger,
-                context,
-                family,
-                notice_consumptions,
-            )
-            .await?;
-        Ok(published)
+    ) -> Result<Arc<DriverState>, AgentError> {
+        self.publish_checkpoint_consuming_jobs(
+            StoreAdmission::Settlement,
+            checkpoint_id,
+            lifecycle,
+            history,
+            ledger,
+            context,
+            provider_state,
+            notice_consumptions,
+        )
+        .await
     }
 }

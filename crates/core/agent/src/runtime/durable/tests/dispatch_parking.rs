@@ -148,7 +148,6 @@ async fn parked_agent(
     let runtime = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = runtime.create(&format!("create:{label}"), builder).await?;
     Ok((agent, inner, model, directory))
@@ -235,12 +234,8 @@ async fn the_start_bound_counts_only_time_that_was_not_parked() -> TestResult {
 async fn a_compaction_dispatch_parked_past_its_bound_still_runs() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store: Arc<dyn SessionStore> = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let store: Arc<dyn RowStore> = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
     let (agent, source) = seeded_compaction_source(
         &sessions,
         Arc::clone(&workspace),

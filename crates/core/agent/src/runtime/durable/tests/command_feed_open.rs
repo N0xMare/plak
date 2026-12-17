@@ -19,7 +19,6 @@ async fn delayed_model_start_observation_retains_its_committed_prefix() -> TestR
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = sessions
         .create(
@@ -53,7 +52,7 @@ async fn delayed_model_start_observation_retains_its_committed_prefix() -> TestR
 }
 
 /// Every retained command's admission sequence comes from a bounded number of
-/// feed pages, not from one receipt and one feed read per ancestor commit, so
+/// feed pages, not from one row lookup and one feed read per ancestor commit, so
 /// opening a long session costs the same few store calls as a short one.
 #[tokio::test]
 async fn opening_a_long_session_reads_command_sequences_in_feed_pages() -> TestResult {
@@ -61,11 +60,7 @@ async fn opening_a_long_session_reads_command_sequences_in_feed_pages() -> TestR
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let model = artifact_test_model(0, 0x0fee_d000)?;
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:long-command-feed",
@@ -94,7 +89,7 @@ async fn opening_a_long_session_reads_command_sequences_in_feed_pages() -> TestR
     );
     agent.shutdown().await?;
     let reads_before = lock_mutex(&store.feed_read_ranges).len();
-    let receipts_before = store.recover_commit_calls.load(Ordering::Acquire);
+    let exact_reads_before = store.exact_reads.load(Ordering::Acquire);
     let DurableRuntimeOpen::Opened(reopened) = sessions
         .open(
             "open:long-command-feed",
@@ -106,14 +101,14 @@ async fn opening_a_long_session_reads_command_sequences_in_feed_pages() -> TestR
         return Err("long session did not reopen".into());
     };
     let reads = lock_mutex(&store.feed_read_ranges).len() - reads_before;
-    let receipts = store.recover_commit_calls.load(Ordering::Acquire) - receipts_before;
+    let exact_reads = store.exact_reads.load(Ordering::Acquire) - exact_reads_before;
     assert!(
         reads <= 4,
         "open read the feed {reads} times for 40 commits"
     );
     assert!(
-        receipts <= 1,
-        "open recovered {receipts} commit receipts for 40 commits"
+        exact_reads <= 1,
+        "open recovered {exact_reads} historical rows for 40 commits"
     );
     for (command_id, seq) in admitted {
         let duplicate = reopened.start(command_id, "next").await?;

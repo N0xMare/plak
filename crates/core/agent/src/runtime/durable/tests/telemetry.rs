@@ -16,11 +16,7 @@ async fn runtime_telemetry_records_turn_model_tool_compaction_and_durability() -
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
     let sink = Arc::new(RecordingTelemetrySink {
         observations: Mutex::new(Vec::new()),
     });
@@ -239,8 +235,7 @@ async fn driver_cleanup_emits_each_phase_timing() -> TestResult {
     for phase in [
         "CleanupToolDrain",
         "CleanupJobTerminals",
-        "CleanupHeartbeatJoin",
-        "CleanupLeaseRelease",
+        "CleanupRelease",
         "CleanupFlush",
     ] {
         assert!(
@@ -255,11 +250,7 @@ pub(super) async fn telemetry_durability_test_agent(
     telemetry: Arc<TelemetryEmitter>,
     workspace: Arc<WorkspacePolicy>,
 ) -> TestResult<Agent> {
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let model = artifact_test_model(0, 99_010)?;
     Ok(sessions
         .create(
@@ -289,11 +280,7 @@ async fn runtime_telemetry_model_first_event_stamps_output_item_not_envelope() -
         )
         .with_ttft_probe(Duration::from_millis(50)),
     );
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:telemetry-ttft",
@@ -365,12 +352,8 @@ async fn runtime_telemetry_turn_compaction_finished_carries_turn_context() -> Te
         LocalDurabilityDisposition::DurableRequired,
         ContextAdmissionRequirement::AnyBounded,
     )?;
-    let store: Arc<dyn SessionStore> = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        Arc::clone(&store),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let store: Arc<dyn RowStore> = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(Arc::clone(&store), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:telemetry-compaction-turn",
@@ -470,7 +453,6 @@ async fn runtime_telemetry_measures_the_real_canonical_tools_without_content() -
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
     )?;
     let sink = Arc::new(RecordingTelemetrySink {
         observations: Mutex::new(Vec::new()),
@@ -697,7 +679,6 @@ async fn scripted_tool_turn(
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
     )?;
     let descriptor = durable_test_descriptor("test.route")?;
     let model = Arc::new(
@@ -891,7 +872,6 @@ async fn manual_compaction_after_a_deferred_fence_check_records_no_threshold() -
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
     )?;
     let sink = Arc::new(RecordingTelemetrySink {
         observations: Mutex::new(Vec::new()),

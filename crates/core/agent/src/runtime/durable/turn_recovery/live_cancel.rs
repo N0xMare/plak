@@ -16,7 +16,7 @@ use super::{
 use crate::runtime::{
     AbandonedTurnClaim, AbandonedTurnReport, AbandonmentCause, OperationId, TurnShared,
 };
-use crate::{AgentError, AgentErrorKind, RuntimeCheckpoint, RuntimeLifecycle, RuntimeWorkingRoot};
+use crate::{AgentError, AgentErrorKind, DriverState, RuntimeLifecycle, RuntimeWorkingRoot};
 use plakous_model::{ContentBlock, TurnId};
 
 /// The report and the history note for a cancel of `turn_id` abandoned with
@@ -27,13 +27,13 @@ use plakous_model::{ContentBlock, TurnId};
 /// A head the recovery fold cannot classify (an obligation no closure row
 /// admits) or a record that does not decode is typed session integrity.
 pub(in crate::runtime) fn live_cancel_report(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     turn_id: TurnId,
     cause: AbandonmentCause,
     closing: Option<OperationId>,
 ) -> Result<(AbandonedTurnReport, String), AgentError> {
     let active = matches!(
-        checkpoint.manifest().lifecycle(),
+        checkpoint.lifecycle(),
         RuntimeLifecycle::Working {
             root: RuntimeWorkingRoot::Turn { turn_id: root, .. },
             ..
@@ -80,7 +80,7 @@ pub(in crate::runtime) fn live_cancel_report(
 /// cancel: the failure is kept for the caller, and the terminal is then a
 /// plain cancel's.
 pub(in crate::runtime) fn observe_live_abandonment(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     shared: &TurnShared,
     command: &crate::CommandId,
     turn_id: TurnId,

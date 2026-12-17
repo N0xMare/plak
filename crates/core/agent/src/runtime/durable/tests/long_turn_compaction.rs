@@ -157,7 +157,6 @@ async fn follow_up_admission_compacts_a_full_session_before_refusing() -> TestRe
         // still fits alone, but the committed source now exceeds the window.
         let source_tokens = agent
             .checkpoint()
-            .manifest()
             .canonical()
             .history()
             .retained_bytes_upper_bound()
@@ -285,7 +284,6 @@ async fn long_turn_success_resets_backoff_but_preserves_the_failure_cap() -> Tes
     assert_eq!(model.paid_compaction_calls.load(Ordering::Acquire), 4);
     let checkpoint = agent.checkpoint();
     let failures = checkpoint
-        .manifest()
         .ledger()
         .operations()
         .iter()

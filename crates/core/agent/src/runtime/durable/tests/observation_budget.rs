@@ -30,7 +30,6 @@ async fn a_usage_less_unanchored_round_keeps_half_its_estimated_headroom() -> Te
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = sessions.create("create:usage-less-round", builder).await?;
     let result = agent.prompt("read the file").await?.result().await?;
@@ -42,7 +41,6 @@ async fn a_usage_less_unanchored_round_keeps_half_its_estimated_headroom() -> Te
     assert!(
         result
             .checkpoint()
-            .manifest()
             .canonical()
             .context()
             .request_anchor()
@@ -86,11 +84,7 @@ async fn a_capped_budget_survives_a_server_pause_and_a_reopened_decision_frame()
     };
     let original_builder = capped(original_builder)?;
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let original = sessions
         .create("create:capped-decision-budget", original_builder)
         .await?;
@@ -106,7 +100,7 @@ async fn a_capped_budget_survives_a_server_pause_and_a_reopened_decision_frame()
     let address = loop {
         let checkpoint = original.checkpoint();
         if matches!(
-            checkpoint.manifest().lifecycle(),
+            checkpoint.lifecycle(),
             RuntimeLifecycle::Working {
                 recovery_phase: WorkingRecoveryPhase::EffectDecision,
                 ..
@@ -125,7 +119,6 @@ async fn a_capped_budget_survives_a_server_pause_and_a_reopened_decision_frame()
         2,
         "the paused round and the tool round"
     );
-    store.expire_active_lease();
     // The reopened owner continues on the same scripted model.
     let registry = oversized_tool_registry(&[5_000])?;
     let configured = configured_test_model(

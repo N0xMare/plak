@@ -1,9 +1,10 @@
 //! Recover command admission sequences without adding checkpoint authority.
 
-use crate::feed::{FeedChange, FeedFact, FeedPage, FeedSeq};
+use crate::feed::{FeedChange, FeedFact, FeedSeq};
+use crate::internal::rows::FeedRows;
 use crate::runtime::checkpoint::io::{StoreCallError, StorePhase, store_call};
 use crate::runtime::checkpoint::owner::DurableBranchFacts;
-use crate::{AgentError, CommandId, RuntimeCheckpoint, SessionStoreError};
+use crate::{AgentError, CommandId, DriverState, SessionStoreError};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
@@ -11,11 +12,10 @@ use std::num::NonZeroUsize;
 /// checkpoint links from `authority`, until every command the ledger retains
 /// has its admission sequence or the retained feed ends.
 pub(in crate::runtime) async fn command_feed_sequences(
-    authority: &RuntimeCheckpoint,
+    authority: &DriverState,
     branch: &DurableBranchFacts,
 ) -> Result<BTreeMap<CommandId, FeedSeq>, AgentError> {
     let mut wanted = authority
-        .manifest()
         .ledger()
         .commands()
         .into_iter()
@@ -29,51 +29,23 @@ pub(in crate::runtime) async fn command_feed_sequences(
 }
 
 async fn feed_ancestry(
-    authority: &RuntimeCheckpoint,
+    authority: &DriverState,
     branch: &DurableBranchFacts,
     wanted: &mut BTreeSet<String>,
     sequences: &mut BTreeMap<CommandId, FeedSeq>,
 ) -> Result<(), AgentError> {
-    let session = authority.manifest().topology().session_id;
+    let session = authority.topology().session_id;
     let timeout = branch.store_timeouts().operation;
     let mut checkpoint = authority.id();
-    // The head's receipt bounds the walk below a sibling's later records;
-    // genesis, fork and pruned heads start from the feed tail instead.
-    let mut upper = match store_call(
-        StorePhase::RecoverCommit,
+    let window = store_call(
+        StorePhase::ReadFeed,
         timeout,
-        branch.store().recover_commit(checkpoint),
+        branch.store().feed_tail(session),
     )
     .await
-    {
-        Ok(committed) => {
-            let receipt = committed.receipt();
-            if receipt.checkpoint().checkpoint_id() != checkpoint {
-                return Err(AgentError::from_store(SessionStoreError::corrupt()));
-            }
-            receipt.feed_seq().get()
-        }
-        Err(error)
-            if error.is(SessionStoreError::NotFound) || error.is(SessionStoreError::Pruned) =>
-        {
-            let page = store_call(
-                StorePhase::ReadFeed,
-                timeout,
-                branch
-                    .store()
-                    .read_feed(session, FeedSeq::new(0), NonZeroUsize::MIN),
-            )
-            .await
-            .map_err(StoreCallError::into_agent)?;
-            match page {
-                FeedPage::Records { window, .. } | FeedPage::BehindRetention { window, .. } => {
-                    window.tail().get()
-                }
-            }
-        }
-        Err(error) => return Err(error.into_agent()),
-    };
-    let mut retained_from = 1;
+    .map_err(StoreCallError::into_agent)?;
+    let mut upper = window.tail().get();
+    let mut retained_from = window.retained_from().get();
     while !wanted.is_empty() && upper >= retained_from {
         let lower = upper.saturating_sub(256).max(
             retained_from
@@ -94,11 +66,11 @@ async fn feed_ancestry(
             .await
             .map_err(StoreCallError::into_agent)?;
             let records = match page {
-                FeedPage::BehindRetention { window, .. } => {
+                FeedRows::BehindRetention { window, .. } => {
                     retained_from = window.retained_from().get();
                     break;
                 }
-                FeedPage::Records { records, window } => {
+                FeedRows::Records { records, window } => {
                     retained_from = window.retained_from().get();
                     records
                 }

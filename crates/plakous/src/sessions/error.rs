@@ -3,7 +3,7 @@ use plakous_agent::internal::facade_support::{
     SessionStoreOrigin, agent_store_origin, session_store_origin,
 };
 use plakous_agent::internal::{
-    SessionStoreCapacity, SessionStoreError, StoreAdmission, StoreCapacityBound, StoreInvalidReason,
+    SessionStoreCapacity, SessionStoreError, StoreAdmission, StoreCapacityBound,
 };
 use plakous_agent::{AgentError, AgentErrorKind, BindingChange};
 use plakous_model::{RuntimeModelAuthorityError, StableRequestPrefixField};
@@ -147,7 +147,6 @@ pub struct AgentSessionsError {
     kind: AgentSessionsErrorKind,
     message: String,
     current: Option<SessionLocator>,
-    released: Option<Box<SessionLocator>>,
     session: Option<SessionId>,
     pressure: Option<Box<SessionStorePressure>>,
     binding_change: Option<Box<BindingChange>>,
@@ -166,7 +165,6 @@ impl AgentSessionsError {
             kind,
             message: message.into(),
             current: None,
-            released: None,
             session: None,
             pressure: None,
             binding_change: None,
@@ -191,7 +189,6 @@ impl AgentSessionsError {
             kind: AgentSessionsErrorKind::StaleLocator,
             message: "session locator is not the current exact branch head".to_owned(),
             current: Some(current),
-            released: None,
             session: None,
             pressure: None,
             binding_change: None,
@@ -210,17 +207,6 @@ impl AgentSessionsError {
     #[must_use]
     pub const fn current_locator(&self) -> Option<SessionLocator> {
         self.current
-    }
-
-    /// The exact released head when cleanup failed after relinquishing ownership.
-    #[must_use]
-    pub fn released_locator(&self) -> Option<SessionLocator> {
-        self.released.as_deref().copied()
-    }
-
-    pub(super) fn with_released_locator(mut self, locator: SessionLocator) -> Self {
-        self.released = Some(Box::new(locator));
-        self
     }
 
     /// Returns the session an incompatible-build refusal names, when known.
@@ -444,7 +430,7 @@ pub(super) fn store_origin_error(origin: SessionStoreOrigin) -> AgentSessionsErr
         ),
         SessionStoreOrigin::Ownership => (
             AgentSessionsErrorKind::Ownership,
-            "ownership: the session is busy; its lease is held by another owner",
+            "ownership: the session head or store writer changed, or another owner holds the store",
         ),
         SessionStoreOrigin::NotLineHead => (
             AgentSessionsErrorKind::NotLineHead,
@@ -455,12 +441,6 @@ pub(super) fn store_origin_error(origin: SessionStoreOrigin) -> AgentSessionsErr
             AgentSessionsErrorKind::StorageUnavailable,
             "storage unavailable",
         ),
-        SessionStoreOrigin::InvalidInput(StoreInvalidReason::CarrySourceNotQuiescent) => {
-            return AgentSessionsError::new(
-                AgentSessionsErrorKind::NotQuiescent,
-                "the carry source has an unfinished turn or workflow; open it so it recovers, then carry it",
-            );
-        }
         SessionStoreOrigin::InvalidInput(reason) => {
             return AgentSessionsError::new(
                 AgentSessionsErrorKind::InvalidInput,

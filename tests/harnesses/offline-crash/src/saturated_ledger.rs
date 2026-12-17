@@ -1,19 +1,22 @@
 //! A full, settled operation prefix behind a real outcome-unknown child turn.
 
-use std::{error::Error, num::NonZeroU64, path::Path};
+use std::{error::Error, path::Path};
 
-use plakous::model::{AttemptId, CallId, CheckpointId, Digest, DigestDomain, RunId, TurnId};
+use plakous::model::{AttemptId, CallId, CheckpointId, ModelOperationRoot, TurnId};
 use plakous::sessions::SessionLocator;
-use plakous::sessions::test_support::SqliteSessionStore;
+use plakous::sessions::test_support::{MemoryStoreLimits, SqliteRowStore};
+use plakous_agent::internal::rows::{
+    CallIntent, CallKind, CallOutcome, CallPhase, CallPhaseRow, CommandRow, Commit, RowDelta,
+    RowStore,
+};
 use plakous_agent::internal::{
-    AcquireBranch, CommitCheckpoint, DurableOperationKind, DurableOperationRecord,
-    DurableOperationState, DurableOperationTransition, ReconstructiveComponent, RuntimeCheckpoint,
-    RuntimeCheckpointCodec, RuntimeComponentKind, RuntimeManifest, RuntimeOperationLedger,
-    RuntimeTopology, SessionRef, SessionStore,
+    DriverState, DurableOperationKind, DurableOperationState as State,
+    DurableOperationTransition as Transition, FeedHeadKind, ReconstructiveComponent,
+    RuntimeComponentKind,
 };
 use uuid::Uuid;
 
-type FixtureResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
+const LEDGER_LIMIT: usize = 4096;
 
 /// Fills a fixture turn's ledger with finalized effects through the real store.
 ///
@@ -21,106 +24,100 @@ type FixtureResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 /// This operates only on a test-owned database, never an operator session.
 ///
 /// # Errors
-/// Returns fixture construction, lease or commit failures.
+/// Returns fixture construction, commit or validation failures.
 pub async fn seed_saturated_operation_ledger(
     database: &Path,
     source: SessionLocator,
     turn_id: TurnId,
-) -> FixtureResult<SessionLocator> {
-    let store = SqliteSessionStore::open(database)?;
-    let session = SessionRef::new(source.session_id(), source.branch_id());
-    let loaded = store.load_branch(session, "test").await?;
-    let prior = loaded.checkpoint().checkpoint().manifest();
-    let ledger = saturated_ledger(prior.ledger(), turn_id)?;
-    let lease = store
-        .acquire(AcquireBranch::new(
-            session,
-            RunId::try_from(Uuid::new_v4())?,
-            NonZeroU64::new(30).ok_or("lease")?,
-        ))
-        .await?;
-    let checkpoint_id = CheckpointId::try_from(Uuid::new_v4())?;
-    let checkpoint = RuntimeCheckpoint::new(RuntimeManifest::new(
-        prior.provenance().clone(),
-        RuntimeTopology {
-            checkpoint_id,
-            parent_checkpoint_id: Some(prior.topology().checkpoint_id),
-            branch_revision: prior.topology().branch_revision + 1,
-            lease_fence: lease.fence().get(),
-            commit_identity: Digest::sha256(
-                DigestDomain::ProviderOperation,
-                1,
-                &[b"saturated-operation-ledger-fixture"],
-            )?,
-            ..prior.topology()
-        },
-        prior.lifecycle().clone(),
-        prior.harness_plan_component().clone(),
-        prior.provider_configuration().clone(),
-        prior.canonical().clone(),
-        prior.binding().clone(),
-        prior.tools().clone(),
-        ledger,
-        prior.family_artifact().cloned(),
-        prior.interpreter_observation().cloned(),
-        prior.jobs().clone(),
-        prior.named_state().clone(),
-        prior.durability(),
-    )?)?;
-    let bundle = RuntimeCheckpointCodec::advance(&checkpoint, loaded.checkpoint().bundle())?;
-    store
-        .commit(CommitCheckpoint::new(lease.clone(), loaded.head(), bundle))
-        .await?;
-    store.release(lease).await?;
-    Ok(SessionLocator::new(
-        source.session_id(),
-        source.branch_id(),
-        checkpoint_id,
-    ))
-}
-
-fn saturated_ledger(
-    ledger: &RuntimeOperationLedger,
-    turn_id: TurnId,
-) -> FixtureResult<RuntimeOperationLedger> {
-    let count = ledger.operations().len();
-    let next = ledger
-        .operations()
-        .last()
-        .ok_or("operation")?
-        .operation_id()
-        + 1;
+) -> Result<SessionLocator, Box<dyn Error + Send + Sync>> {
+    let store = SqliteRowStore::open(database, MemoryStoreLimits::default())?;
+    let loaded = store.open(source.session_id()).await?;
+    let root = ModelOperationRoot::Turn(turn_id);
+    if loaded.session.branch != source.branch_id()
+        || loaded.session.head.checkpoint != source.checkpoint_id()
+        || loaded.open_root.as_ref().map(|open| open.root.root) != Some(root)
+    {
+        return Err("saturation requires the exact open fixture turn".into());
+    }
+    let prior = DriverState::from_rows(&loaded)?;
+    let count = prior.ledger().operations().len();
+    let first = prior.ledger().next_op();
+    let next_op = first
+        .checked_add(u64::try_from(LEDGER_LIMIT - count)?)
+        .ok_or("operation id exhausted")?;
+    let checkpoint = || CheckpointId::try_from(Uuid::new_v4());
+    let id = checkpoint()?;
     let evidence = ReconstructiveComponent::new(
         RuntimeComponentKind::Operation,
         1,
         b"settled fixture effect".as_slice(),
     )?;
     let attempt_id = AttemptId::try_from(Uuid::new_v4())?;
-    let mut ledger = ledger.clone();
-    for id in next..next + u64::try_from(4096 - count)? {
-        let checkpoint = || CheckpointId::try_from(Uuid::new_v4());
-        ledger = ledger.append_operation(DurableOperationRecord::new(
-            id,
-            DurableOperationKind::Effect {
-                turn_id,
-                attempt_id,
-                call_id: CallId::try_from(Uuid::new_v4())?,
-                source_index: 0,
-            },
-            evidence.clone(),
-            vec![
-                DurableOperationTransition::new(checkpoint()?, DurableOperationState::Prepared),
-                DurableOperationTransition::new(checkpoint()?, DurableOperationState::Dispatched),
-                DurableOperationTransition::new(
-                    checkpoint()?,
-                    DurableOperationState::Completed(evidence.clone()),
-                ),
-                DurableOperationTransition::new(
-                    checkpoint()?,
-                    DurableOperationState::Finalized(evidence.clone()),
-                ),
-            ],
-        )?)?;
+    let mut rows = Vec::new();
+    for op in first..next_op {
+        let call_id = CallId::try_from(Uuid::new_v4())?;
+        let kind = DurableOperationKind::Effect {
+            turn_id,
+            attempt_id,
+            call_id,
+            source_index: 0,
+        };
+        let intent = CallIntent {
+            attempt: attempt_id,
+            call: call_id,
+            source_index: Some(0),
+            kind: CallKind::Effect,
+            mutating: false,
+            parent: None,
+        };
+        let prepared = Transition::new(checkpoint()?, State::Prepared);
+        let dispatched = Transition::new(checkpoint()?, State::Dispatched);
+        let completed = Transition::new(checkpoint()?, State::Completed(evidence.clone()));
+        for (phase, body) in [
+            (
+                CallPhase::Prepared(intent),
+                serde_json::to_vec(&(kind, &evidence, prepared))?,
+            ),
+            (CallPhase::Dispatched, serde_json::to_vec(&dispatched)?),
+            (
+                CallPhase::Settled(CallOutcome::Completed),
+                serde_json::to_vec(&completed)?,
+            ),
+        ] {
+            rows.push(RowDelta::Call(CallPhaseRow {
+                op,
+                root,
+                phase,
+                body: Some(body),
+            }));
+        }
+        // Settlement and folding into history are separate durable facts.
+        rows.push(RowDelta::Command(CommandRow {
+            command: CommandRow::progress_key(op),
+            op: Some(op),
+            record: serde_json::to_vec(&serde_json::json!({"Fold": [root, id]}))?,
+        }));
     }
-    Ok(ledger)
+    store
+        .commit(Commit {
+            session: source.session_id(),
+            expected: loaded.session.head,
+            id,
+            head_kind: FeedHeadKind::Working,
+            next_op,
+            rows,
+            facts: Vec::new(),
+        })
+        .await?;
+    let reopened = DriverState::from_rows(&store.open(source.session_id()).await?)?;
+    if reopened.ledger().operations().len() != LEDGER_LIMIT
+        || reopened.lifecycle() != prior.lifecycle()
+    {
+        return Err("saturation changed the open turn or missed the ledger limit".into());
+    }
+    Ok(SessionLocator::new(
+        source.session_id(),
+        source.branch_id(),
+        id,
+    ))
 }

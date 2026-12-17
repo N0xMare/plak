@@ -19,8 +19,10 @@ plakous = { workspace = true, features = ["coding-tools", "sessions-sqlite", "te
 plakous-agent.workspace = true
 plakous-model.workspace = true
 plakous-runner = { workspace = true, features = ["native"] }
+rusqlite.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 uuid = { workspace = true, features = ["v4"] }
 
@@ -30,13 +32,11 @@ uuid = { workspace = true, features = ["v4"] }
 plakous-providers = { workspace = true, features = ["fault-injection", "gateway-server", "transport"] }
 
 [dev-dependencies]
-rusqlite.workspace = true
 # The route axis lowers one recovered canonical history through each real wire
 # builder, so the reopen contract is proven carriable on every wire shape rather
 # than on the one the harness happens to speak. This is why the abandonment note
 # is spelled as User/Instruction: a shape every dialect can carry.
 plakous-providers = { workspace = true, features = ["chat-completions", "messages", "responses"] }
-tempfile.workspace = true
 
 [lints]
 workspace = true

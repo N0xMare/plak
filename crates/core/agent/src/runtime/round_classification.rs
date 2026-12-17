@@ -133,12 +133,12 @@ pub(super) fn classify_round(
         ));
     }
     if matches!(&disposition, HostedRoundDisposition::ServerPaused)
-        && response.family_artifact_candidate().is_none()
+        && response.provider_state().is_none()
     {
         return Err(RoundClassificationError::InvalidDisposition(
             ModelError::new(
                 ModelErrorKind::IncompleteResponse,
-                "provider server pause omitted its exact family artifact",
+                "provider server pause omitted its continuation state",
             ),
         ));
     }

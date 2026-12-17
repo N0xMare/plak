@@ -2,7 +2,7 @@
 
 use crate::runtime::admission::validate_configuration_runtime_authority;
 use crate::runtime::compaction::request::compact_runtime_endpoint_error;
-use crate::runtime::continuation::{previous_response, runtime_component, runtime_manifest_error};
+use crate::runtime::continuation::{previous_response, runtime_component};
 use crate::runtime::driver::model_cleanup::{
     ModelCleanupOutcome, agent_model_timeout, ambiguous_compaction_error,
     join_cancelled_control_start, join_cancelled_control_stream,
@@ -15,16 +15,16 @@ use crate::runtime::terminal::{agent_terminal_status, cancelled_error};
 use crate::runtime::{OperationId, PromptCommand};
 use crate::{
     AgentError, AgentErrorKind, AgentEventKind, AgentSessionEndpointError, DurableOperationKind,
-    DurableOperationState, EventContext, FamilyArtifact, RuntimeComponentKind, StoreAdmission,
-    TelemetryContext, TelemetryObservationKind, TelemetryTerminalStatus,
+    DurableOperationState, EventContext, RuntimeComponentKind, StoreAdmission, TelemetryContext,
+    TelemetryObservationKind, TelemetryTerminalStatus,
 };
 use futures_util::StreamExt;
 use plakous_model::{
-    ActiveFamilyArtifact, AttemptId, ContextStatus, ContextStatusKind, ConversationView,
-    ModelCacheAffinity, ModelCallContext, ModelError, ModelErrorKind, ModelErrorPhase, ModelEvent,
-    ModelOperationRoot, ModelPreparationContext, ModelPreparationError, ModelRequest,
-    ModelResponse, ModelStreamItem, PreparedModelCall, ProviderCallRecoveryLocatorStage,
-    RequestMetadata, ResolvedModelDescriptor, StableRequestPrefix, Timestamp, ToolChoice, Usage,
+    AttemptId, ContextStatus, ContextStatusKind, ConversationView, ModelCacheAffinity,
+    ModelCallContext, ModelError, ModelErrorKind, ModelErrorPhase, ModelEvent, ModelOperationRoot,
+    ModelPreparationContext, ModelPreparationError, ModelRequest, ModelResponse, ModelStreamItem,
+    PreparedModelCall, ProviderCallRecoveryLocatorStage, ProviderState, RequestMetadata,
+    ResolvedModelDescriptor, StableRequestPrefix, Timestamp, ToolChoice, Usage,
     ValidatedRequestPlan, ValidationMode,
 };
 use plakous_model::{ModelDispatchFence, ModelDispatchRetry, ModelJournalLocator};
@@ -41,8 +41,7 @@ impl Driver {
         plan: &ValidatedRequestPlan,
         mut context: ModelPreparationContext,
     ) -> ModelPreparationContext {
-        let checkpoint = self.authority.checkpoint();
-        let manifest = checkpoint.manifest();
+        let manifest = self.authority.checkpoint();
         if let Some(prefix) = completed_history_prefix(
             manifest.canonical().history(),
             manifest.lifecycle(),
@@ -61,8 +60,7 @@ impl Driver {
         let context = self
             .with_completed_history_prefix(plan, context)
             .with_request_anchor(self.request_anchor.clone());
-        let checkpoint = self.authority.checkpoint();
-        let manifest = checkpoint.manifest();
+        let manifest = self.authority.checkpoint();
         let context = context.with_turn_position(super::turn_position::turn_position(
             manifest.canonical().history(),
         ));
@@ -78,98 +76,49 @@ impl Driver {
 
     pub(super) fn active_model_preparation_state(
         &self,
-    ) -> Result<(Option<ActiveFamilyArtifact>, ModelCacheAffinity), AgentError> {
-        let authority = self.authority.checkpoint();
-        let manifest = authority.manifest();
-        let artifact = manifest
-            .family_artifact()
-            .map(FamilyArtifact::to_active)
-            .transpose()
-            .map_err(runtime_manifest_error)?;
-        Ok((artifact, manifest.canonical().context().affinity().clone()))
+    ) -> (Option<ProviderState>, ModelCacheAffinity) {
+        let checkpoint = self.authority.checkpoint();
+        (
+            checkpoint.provider_state().cloned(),
+            checkpoint.canonical().context().affinity().clone(),
+        )
     }
 
     /// Names the stable-prefix fields that differ between `request` and the
     /// round that produced `active`, when this driver saw that round.
     ///
     /// This only makes the drift observable: a Responses route keeps
-    /// replaying the artifact when only `tool-choice` differs and drops it to
+    /// replaying the state when only `tool-choice` differs and drops it to
     /// prepare fresh for any other field. A producer from before this driver
     /// started (a reopened session) is unknown and reports nothing.
     fn artifact_prefix_drift(
         &self,
-        active: Option<&ActiveFamilyArtifact>,
+        active: Option<&ProviderState>,
         request: &ModelRequest,
     ) -> Option<plakous_model::StableRequestPrefixDrift> {
-        let (binding, producer) = self.artifact_producer_prefix.as_ref()?;
-        if active?.binding() != *binding {
+        let (state, producer) = self.artifact_producer_prefix.as_ref()?;
+        if active? != state {
             return None;
         }
         let drift = request.stable_prefix().drift_from(producer);
         (!drift.is_empty()).then_some(drift)
     }
 
-    pub(super) fn validate_provider_artifact_candidate(
+    pub(super) fn validate_provider_state_source(
         &self,
         plan: &ValidatedRequestPlan,
         response: &ModelResponse,
     ) -> Result<(), AgentError> {
-        let Some(candidate) = response.family_artifact_candidate() else {
-            return Ok(());
-        };
-        if self
-            .provider_configuration
-            .effective()
-            .descriptor()
-            .integration_class()
-            == plakous_model::IntegrationClass::Custom
+        if response.provider_state().is_some()
+            && (response.plan_digest() != plan.digest()
+                || self.request_conversation().identity() != plan.request().input().identity())
         {
             return Err(AgentError::new(
                 AgentErrorKind::Model,
-                "custom model integration cannot produce a managed family artifact",
+                "provider state does not match the current request",
             ));
         }
-        let cache_affinity = self
-            .authority
-            .checkpoint()
-            .manifest()
-            .canonical()
-            .context()
-            .affinity()
-            .identity();
-        if candidate.producer().cache_affinity() != Some(cache_affinity) {
-            return Err(AgentError::new(
-                AgentErrorKind::Model,
-                "family artifact candidate belongs to a foreign cache affinity",
-            ));
-        }
-        if self.request_conversation().identity() != plan.request().input().identity() {
-            return Err(AgentError::new(
-                AgentErrorKind::Model,
-                "family artifact candidate belongs to a stale canonical projection",
-            ));
-        }
-        let covered_projection = plan
-            .request()
-            .input()
-            .staged_canonical_item_prefix_identity(response.output())
-            .map_err(|_| {
-                AgentError::new(
-                    AgentErrorKind::Model,
-                    "family artifact staged canonical item coverage is invalid",
-                )
-            })?;
-        candidate
-            .validate_for_commit(plan, covered_projection, response.output().len())
-            .map_err(|error| {
-                AgentError::new(
-                    AgentErrorKind::Model,
-                    format!("family artifact does not match the provider response: {error}"),
-                )
-            })?;
-        FamilyArtifact::from_candidate(candidate)
-            .map(|_| ())
-            .map_err(runtime_manifest_error)
+        Ok(())
     }
 
     /// Prepares one turn round, optionally with tool selection withdrawn.
@@ -345,7 +294,7 @@ impl Driver {
     /// Takes a slot in the host's shared request budget, if it set one,
     /// before any deadline of this request starts, once a held placement
     /// has released. A full budget publishes one `ModelRequestQueued` and
-    /// waits in arrival order; cancellation, shutdown and a lost lease end
+    /// waits in arrival order; cancellation and shutdown end
     /// the wait without taking a slot.
     pub(super) async fn take_request_slot(
         &mut self,
@@ -370,7 +319,6 @@ impl Driver {
         loop {
             tokio::select! {
                 slot = &mut take => return Ok(Some(slot)),
-                () = self.authority.lease_lost() => return Err(self.authority.heartbeat_failure()),
                 () = command.cancellation.cancelled() => return Err(cancelled_error()),
                 () = self.shutdown.cancelled() => return Err(cancelled_error()),
                 control = self.control_receiver.recv() => {
@@ -429,7 +377,7 @@ impl Driver {
                     AgentEventKind::ModelStarted,
                 );
                 if let Some(fields) = self.artifact_prefix_drift(
-                    admitted.family_artifact.as_ref(),
+                    admitted.provider_state.as_ref(),
                     admitted.plan.request(),
                 ) {
                     self.emit_telemetry(
@@ -662,7 +610,6 @@ impl Driver {
                 )
                 .map_err(ModelError::from)
                 .map_err(|error| self.project_model_error(error, ModelErrorPhase::Preparation))?;
-            self.authority.check_heartbeat()?;
             command
                 .shared
                 .transition(crate::state::TurnTransition::BeginModelStreaming)?;
@@ -680,7 +627,7 @@ impl Driver {
                 )
                 .await?;
             }
-            let _lease_guard = self.start_authority().admit().await?;
+            self.start_authority().admit().await?;
             if command.cancellation.is_cancelled() || self.shutdown.is_cancelled() {
                 return Err(cancelled_error());
             }
@@ -736,11 +683,6 @@ impl Driver {
             }
             ModelStartAdmission::Pending(mut start) => loop {
                 tokio::select! {
-                    () = self.authority.lease_lost() => {
-                        command.cancellation.cancel();
-                        let _ = join_cancelled_control_start(start, self.config.model_cleanup_timeout).await;
-                        return Err(self.authority.heartbeat_failure());
-                    }
                     () = &mut operation_timeout => {
                         command.cancellation.cancel();
                         return Err(self.project_timed_out_model_error(join_cancelled_control_start(start, self.config.model_cleanup_timeout).await));
@@ -790,11 +732,6 @@ impl Driver {
         let mut learned_locator = false;
         loop {
             let next = tokio::select! {
-                () = self.authority.lease_lost() => {
-                    command.cancellation.cancel();
-                    let _ = join_cancelled_control_stream(&mut stream, self.config.model_cleanup_timeout).await;
-                    return Err(self.authority.heartbeat_failure());
-                }
                 () = command.cancellation.cancelled() => {
                     return Err(self.project_cancelled_model_error(join_cancelled_control_stream(&mut stream, self.config.model_cleanup_timeout).await));
                 }
@@ -1005,7 +942,6 @@ impl Driver {
         else {
             return Ok(());
         };
-        self.authority.check_heartbeat()?;
         if command.cancellation.is_cancelled() || self.shutdown.is_cancelled() || ack.is_closed() {
             return Err(cancelled_error());
         }
@@ -1032,7 +968,6 @@ impl Driver {
             && self
                 .authority
                 .checkpoint()
-                .manifest()
                 .ledger()
                 .operation(operation.0)
                 .is_some_and(|record| {
@@ -1066,7 +1001,6 @@ impl Driver {
             retry,
         )
         .await?;
-        self.authority.check_heartbeat()?;
         if command.cancellation.is_cancelled() || self.shutdown.is_cancelled() {
             return Err(cancelled_error());
         }
@@ -1080,7 +1014,7 @@ impl Driver {
         Ok(())
     }
 
-    /// Validates and prepares a round request under the current artifact and
+    /// Validates and prepares a round request under the current provider state and
     /// cache affinity.
     async fn prepare_round(
         &mut self,
@@ -1096,10 +1030,8 @@ impl Driver {
             AgentEventKind::ModelStarted,
         );
         let prepared_at = self.clock.now();
-        let (active_family_artifact, cache_affinity) = self.active_model_preparation_state()?;
-        if let Some(fields) =
-            self.artifact_prefix_drift(active_family_artifact.as_ref(), plan.request())
-        {
+        let (provider_state, cache_affinity) = self.active_model_preparation_state();
+        if let Some(fields) = self.artifact_prefix_drift(provider_state.as_ref(), plan.request()) {
             self.emit_telemetry(
                 self.telemetry_context
                     .with_turn(command.turn_id)
@@ -1112,7 +1044,7 @@ impl Driver {
                 descriptor,
                 &plan,
                 prepared_at,
-                active_family_artifact,
+                provider_state,
                 cache_affinity,
             )
             .await?;
@@ -1140,7 +1072,7 @@ impl Driver {
     }
 
     /// Prepares a validated round plan under freshly revalidated runtime
-    /// authority, with the family artifact and cache affinity the round reads.
+    /// authority, with the provider state and cache affinity the round reads.
     /// A round and a tool exchange's admission of the next round both prepare
     /// here.
     pub(super) async fn prepare_round_call(
@@ -1148,7 +1080,7 @@ impl Driver {
         descriptor: &ResolvedModelDescriptor,
         plan: &ValidatedRequestPlan,
         prepared_at: Timestamp,
-        family_artifact: Option<ActiveFamilyArtifact>,
+        provider_state: Option<ProviderState>,
         cache_affinity: ModelCacheAffinity,
     ) -> Result<(PreparedModelCall, Timestamp), AgentError> {
         let (authority, prepared_at) = self
@@ -1165,8 +1097,8 @@ impl Driver {
         let mut preparation_context = ModelPreparationContext::new(authority, prepared_at)
             .with_cache_affinity(cache_affinity);
         preparation_context = self.with_previous_response_metadata(plan, preparation_context)?;
-        if let Some(artifact) = family_artifact {
-            preparation_context = preparation_context.with_active_family_artifact(artifact);
+        if let Some(state) = provider_state {
+            preparation_context = preparation_context.with_provider_state(state);
         }
         Arc::clone(&self.model)
             .prepare_call(plan.clone(), preparation_context)

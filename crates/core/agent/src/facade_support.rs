@@ -15,17 +15,6 @@ pub fn agent_builder_with_named_state(
     builder.seed_named_state(state)
 }
 
-/// Makes a durable genesis take over a carry source's held line head (a
-/// same-store carry): it becomes the line's next head with the head's job
-/// ledger, and the source lease ends once the create settles.
-#[must_use]
-pub fn agent_builder_carrying_head(
-    builder: AgentBuilder,
-    head: Box<crate::runtime::DurableCarryHead>,
-) -> AgentBuilder {
-    builder.carry_head(head)
-}
-
 /// Records the provenance of the new line a durable genesis starts.
 #[must_use]
 pub fn agent_builder_with_line_origin(
@@ -55,11 +44,12 @@ use crate::internal::{Agent, AgentBuilder, AgentError, SessionStoreCapacity, Ses
 pub use crate::internal::{
     AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentCompactionReason,
     AgentSessionEndpoint, AgentSessionEndpointError, CompactionRung, CompactionSummary,
-    ModelRouteBinding, RuntimeCheckpoint, WeakAgentSessionEndpoint,
+    DriverState, ModelRouteBinding, WeakAgentSessionEndpoint,
 };
 pub use crate::runtime::feed_views::{
     FeedOperationCall, checkpoint_completed_terminal_source, checkpoint_operation_call,
-    checkpoint_retained_turn_terminal, checkpoint_turn_terminal,
+    checkpoint_retained_turn_terminal, checkpoint_turn_terminal, row_completed_effect,
+    row_operation_call, row_turn_terminal,
 };
 use plakous_model::{
     Digest, EffectiveProviderConfigurationId, ModelId, ProtocolId, RouteId,
@@ -109,7 +99,7 @@ pub enum SessionStoreOrigin {
     Pruned,
     /// An idempotency identity is occupied by different semantic bytes.
     IdentityConflict,
-    /// Revision, lease, or fencing authority was refused.
+    /// Revision or writer authority was refused.
     Ownership,
     /// The branch is not its line's head: it is read-only history.
     NotLineHead,
@@ -133,7 +123,7 @@ pub enum SessionStoreOrigin {
 
 /// Returns an agent's full checkpoint only to the facade implementation.
 #[must_use]
-pub fn agent_checkpoint(agent: &Agent) -> Arc<RuntimeCheckpoint> {
+pub fn agent_checkpoint(agent: &Agent) -> Arc<DriverState> {
     agent.checkpoint()
 }
 
@@ -142,9 +132,9 @@ pub fn agent_checkpoint(agent: &Agent) -> Arc<RuntimeCheckpoint> {
 /// # Errors
 /// Returns an incompatible-session error when the stored environment is invalid.
 pub fn checkpoint_job_config(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
 ) -> Result<plakous_tools::JobConfig, AgentError> {
-    crate::runtime::stored_job_config(checkpoint.manifest().tools().environment().bytes())
+    crate::runtime::stored_job_config(checkpoint.tools().environment().bytes())
 }
 
 /// Reads the instruction sources an exact checkpoint was compiled from.
@@ -152,7 +142,7 @@ pub fn checkpoint_job_config(
 /// # Errors
 /// Returns an incompatible-session error when the stored plan is unreadable.
 pub fn checkpoint_instruction_sources(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
 ) -> Result<Vec<crate::ResolvedContextSourceFact>, AgentError> {
     checkpoint_harness_plan(checkpoint).map(|plan| plan.instructions().sources().to_vec())
 }
@@ -162,9 +152,9 @@ pub fn checkpoint_instruction_sources(
 /// # Errors
 /// Returns an incompatible-session error for unreadable or unsupported plans.
 pub fn checkpoint_harness_plan(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
 ) -> Result<crate::ResolvedHarnessPlan, AgentError> {
-    stored_harness_plan(checkpoint.manifest().harness_plan_component())
+    stored_harness_plan(checkpoint.harness_plan_component())
 }
 
 /// Rehydrates the plan from the binding-only projection.
@@ -188,10 +178,10 @@ pub fn stored_harness_plan(
 /// Returns an incompatible-session error when the stored registry is
 /// unreadable or carries an unsupported descriptor revision.
 pub fn checkpoint_registers_tool(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     name: &plakous_model::ToolName,
 ) -> Result<bool, AgentError> {
-    let registry = checkpoint.manifest().tools().registry();
+    let registry = checkpoint.tools().registry();
     let unreadable = |_| {
         AgentError::new(
             crate::AgentErrorKind::IncompatibleSession,
@@ -237,9 +227,6 @@ pub const fn session_store_origin(error: SessionStoreError) -> SessionStoreOrigi
         SessionStoreError::Pruned => SessionStoreOrigin::Pruned,
         SessionStoreError::IdentityConflict => SessionStoreOrigin::IdentityConflict,
         SessionStoreError::Conflict
-        | SessionStoreError::LeaseHeld
-        | SessionStoreError::LeaseExpired
-        | SessionStoreError::LeaseDomainMismatch
         | SessionStoreError::FenceSuperseded
         | SessionStoreError::StoreOwned => SessionStoreOrigin::Ownership,
         SessionStoreError::NotLineHead => SessionStoreOrigin::NotLineHead,
@@ -290,7 +277,7 @@ pub fn history_tool_result_observation(
 /// no such entry carries a time.
 #[must_use]
 pub fn last_operator_input_unix_ms(agent: &Agent) -> Option<u64> {
-    crate::runtime::last_operator_input_unix_ms(agent.checkpoint().manifest().canonical().history())
+    crate::runtime::last_operator_input_unix_ms(agent.checkpoint().canonical().history())
 }
 
 /// Whether `agent`'s newest finalized provider call is a fold that failed after
@@ -306,14 +293,7 @@ pub fn paid_fold_failed_since_last_round(agent: &Agent) -> bool {
 /// checkpoint.
 #[must_use]
 pub fn segment_limit_reached(agent: &Agent) -> bool {
-    agent
-        .checkpoint()
-        .manifest()
-        .canonical()
-        .history()
-        .segments()
-        .len()
-        >= crate::SEGMENT_REFUSAL_SEGMENTS
+    agent.checkpoint().canonical().history().segments().len() >= crate::SEGMENT_REFUSAL_SEGMENTS
 }
 
 /// Attaches to `agent`'s live view and returns the committed history at the

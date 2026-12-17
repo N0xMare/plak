@@ -10,11 +10,7 @@ async fn turn_fence_workflow_after_recovery_required_closes_the_turn_not_an_endp
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let (agent, source) = seeded_compaction_source(
         &sessions,
         Arc::clone(&workspace),
@@ -48,12 +44,9 @@ async fn turn_fence_workflow_after_recovery_required_closes_the_turn_not_an_endp
         outcome,
         AgentCompactSessionOutcome::RecoveryRequired { .. }
     ));
-    let working = store
-        .load_checkpoint(identity.dispatched_checkpoint)
-        .await?;
-    let working = Arc::clone(working.checkpoint());
+    let working =
+        DriverState::from_rows(&lock_mutex(&store.state).at(identity.dispatched_checkpoint)?)?;
     let root_command = working
-        .manifest()
         .ledger()
         .commands()
         .into_iter()
@@ -64,7 +57,7 @@ async fn turn_fence_workflow_after_recovery_required_closes_the_turn_not_an_endp
     // Seed the live-written shape: an in-turn fold remains open after the
     // root's RecoveryRequired publication leaves a SessionWorkflow head.
     let mut original_terminal = None;
-    let records = working.manifest().ledger().operations().into_iter().map(|record| {
+    let records = working.ledger().operations().into_iter().map(|record| {
         let mut request = record.request().clone();
         let mut transitions = record.transitions().to_vec();
         if matches!(record.kind(), DurableOperationKind::Compaction { workflow_id } if *workflow_id == identity.workflow_id) {
@@ -88,33 +81,30 @@ async fn turn_fence_workflow_after_recovery_required_closes_the_turn_not_an_endp
     }).collect::<TestResult<Vec<_>>>()?;
     let cut = checkpoint_with_compaction_records(&working, identity, records)?;
     assert!(matches!(
-        cut.manifest().lifecycle(),
+        cut.lifecycle(),
         RuntimeLifecycle::Working {
             root: RuntimeWorkingRoot::SessionWorkflow(_),
             ..
         }
     ));
     let _ = agent.shutdown().await;
-    let bundle = RuntimeCheckpointCodec::bundle(&cut, None)?;
-    let reference = CheckpointObjectRef::from_store(cut.id(), bundle.root(), cut.integrity());
-    let stored = StoredCheckpoint::from_store(reference, bundle)?;
+    store.rewind(cut.id())?;
     {
+        // Only the workflow request and the command terminal differ from the
+        // real dispatch cut. Keep the live-written attempt and history rows.
         let mut state = lock_mutex(&store.state);
-        let session = state.loaded.as_ref().ok_or("branch")?.session();
-        let head = BranchHead::from_store(
-            source.session(),
-            BranchRevision::from_store(cut.manifest().topology().branch_revision),
-            reference,
-        );
-        state.loaded = Some(crate::LoadedBranch::from_store(
-            session,
-            head,
-            stored.clone(),
-        ));
-        state.stored = Some(stored.clone());
-        state.stored_commits.insert(cut.id(), stored);
-        state.active_lease = None;
-        state.released_lease = None;
+        let prior = DriverState::from_rows(&state.at(source.checkpoint_id)?)?;
+        let rows = state.live.as_mut().ok_or("dispatch cut")?;
+        for change in crate::runtime::operation_record::operation_rows(&prior, &cut)? {
+            if let crate::session::rows::RowDelta::Command(command) = change {
+                let stored = rows
+                    .commands
+                    .iter_mut()
+                    .find(|row| row.command == command.command)
+                    .ok_or("missing workflow command")?;
+                *stored = command;
+            }
+        }
     }
     let restart = artifact_test_model(0, 91_200)?;
     let DurableRuntimeOpen::Opened(reopened) = sessions

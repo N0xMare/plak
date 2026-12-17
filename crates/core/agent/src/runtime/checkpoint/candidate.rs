@@ -1,52 +1,135 @@
-//! Pure successor checkpoint construction shared by live and recovery owners.
+//! The live driver and an opening driver publish the same row deltas.
 
-use crate::manifest::{InterpreterObservation, RuntimeContextState};
-use crate::runtime::checkpoint::identity::{CheckpointCommitFacts, checkpoint_commit_identity};
-use crate::runtime::continuation::{checkpoint_bundle_error, runtime_manifest_error};
-use crate::{
-    AgentError, AgentErrorKind, CheckpointId, CheckpointObjectBundle, CheckpointObjectRef,
-    FamilyArtifact, RuntimeCanonicalState, RuntimeCheckpoint, RuntimeCheckpointCodec,
-    RuntimeLifecycle, RuntimeManifest, RuntimeOperationLedger, RuntimeTopology,
+use crate::feed::{FeedHeadKind, FeedSeq};
+use crate::internal::rows::{
+    AttemptPhase, Commit, Head, OpenRoot, ProviderStateRow, ProviderStateWrite, RootRow, RowDelta,
+    SegmentRow,
 };
-use plakous_model::{CanonicalHistory, Digest, WorkingProjection};
+use crate::manifest::{
+    JobLedger, NamedState, RuntimeCompactionStrategy, RuntimeContextState,
+    RuntimeContextTransitionKind,
+};
+use crate::runtime::continuation::runtime_manifest_error;
+use crate::runtime::operation_record::operation_rows;
+use crate::{
+    AgentError, AgentErrorKind, CheckpointId, DriverState, HeadKind, RuntimeCanonicalState,
+    RuntimeLifecycle, RuntimeOperationLedger, RuntimeTopology,
+};
+use plakous_model::{
+    CanonicalHistory, HistorySegment, ModelOperationRoot, ProviderState, WorkingProjection,
+};
 use std::sync::Arc;
+
 pub(in crate::runtime) struct SuccessorFacts {
     pub(in crate::runtime) checkpoint_id: CheckpointId,
     pub(in crate::runtime) lifecycle: RuntimeLifecycle,
     pub(in crate::runtime) history: CanonicalHistory,
     pub(in crate::runtime) ledger: RuntimeOperationLedger,
-    pub(in crate::runtime) jobs: crate::manifest::JobLedger,
-    pub(in crate::runtime) named_state: crate::manifest::NamedState,
+    pub(in crate::runtime) jobs: JobLedger,
+    pub(in crate::runtime) named_state: NamedState,
     pub(in crate::runtime) context: RuntimeContextState,
-    pub(in crate::runtime) family: Option<FamilyArtifact>,
+    pub(in crate::runtime) family: Option<ProviderState>,
 }
 
-pub(in crate::runtime) struct CheckpointCandidate {
-    pub(in crate::runtime) checkpoint: Arc<RuntimeCheckpoint>,
-    pub(in crate::runtime) bundle: CheckpointObjectBundle,
-    pub(in crate::runtime) expected_ref: CheckpointObjectRef,
-    pub(in crate::runtime) commit_identity: Digest,
+pub(in crate::runtime) fn segments(
+    history: &CanonicalHistory,
+    root: Option<ModelOperationRoot>,
+) -> Vec<SegmentRow> {
+    segment_rows(history.segments().iter().cloned(), 0, root)
+}
+
+fn segment_rows(
+    segments: impl Iterator<Item = HistorySegment>,
+    mut ordinal: u64,
+    root: Option<ModelOperationRoot>,
+) -> Vec<SegmentRow> {
+    segments
+        .map(|segment| {
+            let first = ordinal;
+            ordinal += segment.items().len() as u64;
+            SegmentRow {
+                ordinal: first,
+                segment,
+                root,
+            }
+        })
+        .collect()
+}
+
+fn history_rows(prior: &DriverState, facts: &SuccessorFacts, rows: &mut Vec<RowDelta>) -> u64 {
+    let history = prior.canonical().history();
+    let epoch = prior.history_epoch();
+    let root = prior
+        .lifecycle()
+        .operation_root()
+        .or_else(|| facts.lifecycle.operation_root());
+    let compacted = facts.context.transition().is_some_and(|change| {
+        change.kind() == RuntimeContextTransitionKind::SuccessfulCompaction
+            && Some(change) != prior.canonical().context().transition()
+            && facts.context.compaction_provenance().is_some_and(|pass| {
+                matches!(
+                    pass.strategy(),
+                    RuntimeCompactionStrategy::NativeResponsesTriggerV1
+                        | RuntimeCompactionStrategy::SemanticSummaryPrefixV1
+                )
+            })
+    });
+    if !compacted {
+        if let Some(added) = facts.history.append_delta_since(history) {
+            if !added.is_empty() {
+                rows.push(RowDelta::AppendItems(segment_rows(
+                    added.into_iter(),
+                    history.item_count() as u64,
+                    root,
+                )));
+            }
+            return epoch;
+        }
+        // Masking and clipping preserve entry ordinals. A changed segment
+        // boundary would make later exact reads join unrelated revisions.
+        let old = history.segments();
+        let new = facts.history.segments();
+        if new.len() >= old.len()
+            && old.iter().zip(new.iter()).all(|(a, b)| {
+                a.items()
+                    .iter()
+                    .map(plakous_model::ConversationItem::id)
+                    .eq(b.items().iter().map(plakous_model::ConversationItem::id))
+            })
+        {
+            let mut items = segments(&facts.history, root);
+            let appended = items.split_off(old.len());
+            let changed: Vec<_> = items
+                .into_iter()
+                .zip(old.iter())
+                .filter_map(|(row, previous)| {
+                    (row.segment.identity() != previous.identity()).then_some(row)
+                })
+                .collect();
+            if !changed.is_empty() {
+                rows.push(RowDelta::RewriteItems(changed));
+            }
+            if !appended.is_empty() {
+                rows.push(RowDelta::AppendItems(appended));
+            }
+            return epoch;
+        }
+    }
+    rows.push(RowDelta::OpenEpoch {
+        epoch: epoch + 1,
+        items: segments(&facts.history, root),
+    });
+    epoch + 1
 }
 
 pub(in crate::runtime) fn successor_candidate(
-    checkpoint: &RuntimeCheckpoint,
-    prior_bundle: &CheckpointObjectBundle,
+    prior: &DriverState,
     facts: SuccessorFacts,
-    lease_fence: u64,
-    interpreter_observation: Option<InterpreterObservation>,
-) -> Result<CheckpointCandidate, AgentError> {
-    let SuccessorFacts {
-        checkpoint_id,
-        lifecycle,
-        history,
-        ledger,
-        jobs,
-        named_state,
-        context,
-        family,
-    } = facts;
-    let prior = checkpoint.manifest();
-    let ledger = validate_successor_ledger(prior, ledger, &lifecycle)?;
+    expected: Head,
+) -> Result<(Arc<DriverState>, Commit), AgentError> {
+    let mut rows = Vec::new();
+    let epoch = history_rows(prior, &facts, &mut rows);
+    let ledger = validate_successor_ledger(prior, facts.ledger, &facts.lifecycle)?;
     let topology = prior.topology();
     let branch_revision = topology.branch_revision.checked_add(1).ok_or_else(|| {
         AgentError::new(
@@ -54,71 +137,113 @@ pub(in crate::runtime) fn successor_candidate(
             "branch revision space was exhausted",
         )
     })?;
-    let commit_identity = checkpoint_commit_identity(CheckpointCommitFacts {
-        checkpoint_id,
-        parent_checkpoint_id: topology.checkpoint_id,
-        branch_revision,
-        lifecycle: &lifecycle,
-        history_identity: history.identity(),
-        ledger: &ledger,
-        context_identity: context.identity(),
-        named_state: &named_state,
-        family_artifact: family.as_ref(),
-    })?;
     let canonical = RuntimeCanonicalState::new(
         prior.canonical().stable_prefix().clone(),
-        history,
+        facts.history,
         WorkingProjection::default(),
-        context,
+        facts.context,
     )
     .map_err(runtime_manifest_error)?;
-    let checkpoint = Arc::new(
-        RuntimeCheckpoint::new(
-            RuntimeManifest::new(
-                prior.provenance().clone(),
-                RuntimeTopology {
-                    session_id: topology.session_id,
-                    branch_id: topology.branch_id,
-                    checkpoint_id,
-                    parent_checkpoint_id: Some(topology.checkpoint_id),
-                    branch_revision,
-                    fork: topology.fork,
-                    line: topology.line,
-                    line_generation: topology.line_generation,
-                    lease_fence,
-                    commit_identity,
+    let family = facts.family.filter(|_| epoch == prior.history_epoch());
+    let state = DriverState::new(
+        prior.provenance().clone(),
+        RuntimeTopology {
+            checkpoint_id: facts.checkpoint_id,
+            parent_checkpoint_id: Some(prior.id()),
+            branch_revision,
+            ..topology
+        },
+        facts.lifecycle,
+        prior.harness_plan_component().clone(),
+        prior.provider_configuration().clone(),
+        canonical,
+        prior.binding().clone(),
+        prior.tools().clone(),
+        ledger,
+        family,
+        prior.interpreter_observation().cloned(),
+        facts.jobs,
+        facts.named_state,
+        prior.durability(),
+    )
+    .map_err(runtime_manifest_error)?
+    .with_history_epoch(epoch);
+    if state.provider_state() != prior.provider_state() {
+        if prior.provider_state().is_some() {
+            rows.push(RowDelta::ProviderState(ProviderStateWrite::ClearAll));
+        }
+        if let Some(value) = state.provider_state() {
+            rows.push(RowDelta::ProviderState(ProviderStateWrite::Put(
+                ProviderStateRow {
+                    kind: value.kind().as_str().to_owned(),
+                    version: value.version(),
+                    epoch,
+                    covered: state.canonical().history().item_count() as u64,
+                    state: value.bytes().to_vec(),
                 },
-                lifecycle,
-                prior.harness_plan_component().clone(),
-                prior.provider_configuration().clone(),
-                canonical,
-                prior.binding().clone(),
-                prior.tools().clone(),
-                ledger,
-                family,
-                interpreter_observation,
-                jobs,
-                named_state,
-                prior.durability(),
-            )
-            .map_err(runtime_manifest_error)?,
-        )
-        .map_err(runtime_manifest_error)?,
-    );
-    let bundle = RuntimeCheckpointCodec::advance(&checkpoint, prior_bundle)
-        .map_err(checkpoint_bundle_error)?;
-    let expected_ref =
-        CheckpointObjectRef::from_store(checkpoint_id, bundle.root(), checkpoint.integrity());
-    Ok(CheckpointCandidate {
-        checkpoint,
-        bundle,
-        expected_ref,
-        commit_identity,
-    })
+            )));
+        }
+    }
+    rows.extend(state.auxiliary_rows(Some(prior))?);
+    // The context includes the exact parent used to resume publication.
+    rows.push(RowDelta::Context(state.context_bytes()?));
+    rows.extend(operation_rows(prior, &state)?);
+    let root = advance_root(prior.open_root().cloned(), &rows);
+    let next = Arc::new(state.with_open_root(root));
+    let commit = Commit {
+        session: topology.session_id,
+        expected,
+        id: next.id(),
+        head_kind: match next.kind() {
+            HeadKind::Working => FeedHeadKind::Working,
+            HeadKind::Quiescent => FeedHeadKind::Quiescent,
+        },
+        next_op: next.ledger().next_op(),
+        rows,
+        facts: crate::feed::facts::commit_facts(prior, &next)?,
+    };
+    Ok((next, commit))
 }
 
+fn advance_root(mut root: Option<OpenRoot>, rows: &[RowDelta]) -> Option<OpenRoot> {
+    for delta in rows {
+        match delta {
+            RowDelta::AdmitRoot { root: id, command } => {
+                root = Some(OpenRoot {
+                    root: RootRow {
+                        root: *id,
+                        command: command.clone(),
+                        admitted: FeedSeq::ZERO,
+                    },
+                    frame: None,
+                    calls: Vec::new(),
+                    attempts: Vec::new(),
+                });
+            }
+            RowDelta::CloseRoot { .. } => root = None,
+            _ => {
+                if let Some(active) = root.as_mut() {
+                    match delta {
+                        RowDelta::SetFrame { frame, .. } => active.frame.clone_from(frame),
+                        RowDelta::Call(row) => active.calls.push(row.clone()),
+                        RowDelta::Attempt(row) => {
+                            if row.phase == AttemptPhase::Bound {
+                                active.attempts.retain(|old| {
+                                    old.attempt != row.attempt || old.phase != AttemptPhase::Bound
+                                });
+                            }
+                            active.attempts.push(row.clone());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    root
+}
 fn validate_successor_ledger(
-    prior: &RuntimeManifest,
+    prior: &DriverState,
     ledger: RuntimeOperationLedger,
     lifecycle: &RuntimeLifecycle,
 ) -> Result<RuntimeOperationLedger, AgentError> {

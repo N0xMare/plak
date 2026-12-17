@@ -2,6 +2,7 @@
 //! rounds times history.
 
 use super::*;
+use crate::session::rows::{AttemptPhase, RowDelta};
 
 const ROUNDS: usize = 128;
 const WINDOW: usize = 16;
@@ -10,15 +11,15 @@ const WINDOW: usize = 16;
 /// finished provider rounds.
 #[derive(Clone, Copy, Default)]
 struct RoundBytes {
-    /// Everything reachable from that checkpoint.
+    /// Serialized history segment bytes at that checkpoint.
     head: usize,
     /// The round's own prepared-call record.
     record: usize,
     /// The same record with its wire-input list embedded (the old encoding).
     embedded_record: usize,
-    /// Objects first written by the round's commits, except the context state.
+    /// Body bytes in the changed operation and history rows.
     written: usize,
-    /// The round's new context-state objects (the superseded request anchor).
+    /// The round's new context writes (the superseded request anchor).
     written_context: usize,
 }
 
@@ -35,22 +36,6 @@ fn embedded_record_bytes(record: &PreparedCallRecord) -> TestResult<usize> {
     Ok(serde_json::to_vec(&value)?.len())
 }
 
-/// The finished provider rounds in the checkpoint's ledger and the last
-/// round's request bytes.
-fn last_provider_request(checkpoint: &RuntimeCheckpoint) -> (usize, Option<Vec<u8>>) {
-    let operations = checkpoint.manifest().ledger().operations();
-    let mut providers = operations
-        .iter()
-        .filter(|record| matches!(record.kind(), DurableOperationKind::Provider { .. }));
-    let count = providers.clone().count();
-    (
-        count,
-        providers
-            .next_back()
-            .map(|record| record.request().bytes().to_vec()),
-    )
-}
-
 fn mean(values: &[usize]) -> usize {
     values.iter().sum::<usize>() / values.len().max(1)
 }
@@ -62,57 +47,67 @@ fn round_bytes(store: &TestCreateStore, model: &ArtifactModel) -> TestResult<Vec
         .into_iter()
         .map(|record| (record.identity().to_string(), record))
         .collect::<BTreeMap<_, _>>();
-    let accepted = lock_mutex(&store.accepted_commits).clone();
-    let stored = lock_mutex(&store.state).stored_commits.clone();
-    let mut seen = BTreeSet::new();
+    let stored = lock_mutex(&store.state);
     let mut bytes = vec![RoundBytes::default(); ROUNDS + 2];
-    let mut last_commit = vec![None; ROUNDS + 2];
-    for (index, (checkpoint, _)) in accepted.iter().enumerate() {
-        let (round, request) = last_provider_request(checkpoint);
-        let round = round.min(ROUNDS + 1);
-        last_commit[round] = Some(index);
-        let entry = &mut bytes[round];
-        let supplied = stored
-            .get(&checkpoint.id())
-            .ok_or("accepted commit was not stored")?;
-        for object in supplied.bundle().supplied_objects() {
-            if seen.insert(object.address()) {
-                let size = object.canonical_bytes().len();
-                if object.address().kind() == RuntimeObjectKind::ContextState {
-                    entry.written_context += size;
-                } else {
-                    entry.written += size;
-                }
+    let mut round = 0;
+    let mut head = 0;
+    let mut segments = BTreeMap::new();
+    for (_, _, changes) in &stored.changes {
+        // The prepared row assigns each round exactly once. The closed
+        // root's retained operations no longer enumerate the whole turn.
+        for change in changes {
+            if let RowDelta::Attempt(row) = change
+                && let AttemptPhase::Prepared {
+                    round: Some(number),
+                    ..
+                } = row.phase
+            {
+                round += 1;
+                assert_eq!(round, usize::try_from(number)?);
+                let (projection, request, _): (
+                    plakous_model::PreparedRoundRecord,
+                    ReconstructiveComponent,
+                    serde::de::IgnoredAny,
+                ) = serde_json::from_slice(row.body.as_deref().ok_or("missing prepared row")?)?;
+                let prepared: PreparedCallRecord = serde_json::from_slice(request.bytes())?;
+                assert_eq!(prepared.round_record(), projection);
+                assert!(
+                    prepared
+                        .projection()
+                        .token_projection()
+                        .wire_input()
+                        .is_none()
+                );
+                let live = live
+                    .get(&prepared.identity().to_string())
+                    .ok_or("attempt was not prepared live")?;
+                assert_eq!(prepared, *live);
+                bytes[round].record = request.bytes().len();
+                bytes[round].embedded_record = embedded_record_bytes(live)?;
             }
         }
-        if let Some(request) = request {
-            entry.record = request.len();
-            let prepared: PreparedCallRecord = serde_json::from_slice(&request)?;
-            assert!(
-                prepared
-                    .projection()
-                    .token_projection()
-                    .wire_input()
-                    .is_none()
-            );
-            let live = live
-                .get(&prepared.identity().to_string())
-                .ok_or("ledger record was not prepared live")?;
-            assert_eq!(prepared, *live);
-            entry.embedded_record = embedded_record_bytes(live)?;
+        let entry = &mut bytes[round];
+        for change in changes {
+            match change {
+                RowDelta::Context(value) => entry.written_context += value.len(),
+                RowDelta::Command(row) => entry.written += row.record.len(),
+                RowDelta::Attempt(row) => entry.written += row.body.as_ref().map_or(0, Vec::len),
+                RowDelta::Call(row) => entry.written += row.body.as_ref().map_or(0, Vec::len),
+                RowDelta::AppendItems(items) | RowDelta::RewriteItems(items) => {
+                    for item in items {
+                        let size = serde_json::to_vec(&item.segment)?.len();
+                        entry.written += size;
+                        head += size;
+                        head -= segments.insert(item.ordinal, size).unwrap_or_default();
+                    }
+                }
+                RowDelta::OpenEpoch { .. } => return Err("unexpected history replacement".into()),
+                _ => {}
+            }
         }
+        entry.head = head;
     }
-    // Everything reachable from a round's last checkpoint, for the rounds the
-    // assertions compare.
-    for round in (1..=WINDOW).chain(ROUNDS - WINDOW + 1..=ROUNDS) {
-        let index = last_commit[round].ok_or("a round left no checkpoint")?;
-        let bundle = RuntimeCheckpointCodec::bundle(&accepted[index].0, None)?;
-        bytes[round].head = bundle
-            .objects()
-            .iter()
-            .map(|object| object.canonical_bytes().len())
-            .sum();
-    }
+    assert_eq!(round, ROUNDS + 1);
     Ok(bytes)
 }
 
@@ -187,7 +182,7 @@ fn assert_rounds_track_new_items(bytes: &[RoundBytes]) {
     );
     // What the head retains, and every round writes besides the one
     // superseded anchor, tracks the round's new items: the head exactly, the
-    // writes up to the ledger map's logarithmic path.
+    // writes up to the encoded row overhead.
     let (head_early, head_late) = (mean(&report[2].1), mean(&report[2].2));
     assert!(head_late <= head_early + 256, "{head_early} -> {head_late}");
     let (written_early, written_late) = (mean(&report[3].1), mean(&report[3].2));
@@ -197,11 +192,7 @@ fn assert_rounds_track_new_items(bytes: &[RoundBytes]) {
     );
 }
 
-/// Runs the long turn against a store that prunes like a backend when
-/// `simulate_prune` is set, and like the stub (never) otherwise.
-async fn long_turn(
-    simulate_prune: bool,
-) -> TestResult<(Arc<TestCreateStore>, Arc<ArtifactModel>, Agent)> {
+async fn long_turn() -> TestResult<(Arc<TestCreateStore>, Arc<ArtifactModel>, Agent)> {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let rounds = (0..ROUNDS).collect::<Vec<_>>();
@@ -216,14 +207,7 @@ async fn long_turn(
     )?;
     model.item_context.store(true, Ordering::Release);
     let store = Arc::new(TestCreateStore::default());
-    store
-        .simulate_prune
-        .store(simulate_prune, Ordering::Release);
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:store-growth",
@@ -247,101 +231,27 @@ async fn long_turn(
 
 #[tokio::test]
 async fn long_turn_persists_each_round_in_proportion_to_its_new_items() -> TestResult {
-    let (store, model, agent) = long_turn(false).await?;
-    let bytes = round_bytes(&store, &model)?;
-    assert_rounds_track_new_items(&bytes);
-    agent.shutdown().await?;
-    Ok(())
-}
-
-/// Bytes of the objects reachable from `checkpoints`, counting shared objects once.
-fn closure_bytes<'a>(
-    checkpoints: impl IntoIterator<Item = &'a Arc<RuntimeCheckpoint>>,
-) -> TestResult<usize> {
-    let mut seen = BTreeSet::new();
-    let mut total = 0;
-    for checkpoint in checkpoints {
-        for object in RuntimeCheckpointCodec::bundle(checkpoint, None)?.objects() {
-            if seen.insert(object.address()) {
-                total += object.canonical_bytes().len();
-            }
-        }
-    }
-    Ok(total)
-}
-
-#[tokio::test]
-async fn long_turn_keeps_its_superseded_working_checkpoints_bounded() -> TestResult {
-    // One automatic prune's minimum, the recency margin, and the rounds
-    // committed before the next round boundary reaches it.
-    const RETAINED_BOUND: usize = 64 + 64 + 16;
-    let (store, _model, agent) = long_turn(true).await?;
-    let accepted = lock_mutex(&store.accepted_commits).clone();
-    let log = lock_mutex(&store.prune_log).clone();
-    assert!(
-        log.iter().filter(|prune| prune.working_head).count() >= ROUNDS / 20,
-        "{} mid-turn prunes over {ROUNDS} rounds",
-        log.iter().filter(|prune| prune.working_head).count()
-    );
+    let (store, model, agent) = long_turn().await?;
     assert_eq!(
         crate::test_hooks::working_prune_before_provider(),
         0,
         "a turn's first round is not a prune point"
     );
-    // Retained after each accepted commit: everything accepted so far minus
-    // what the prunes acknowledged by then removed.
-    let mut removed = BTreeSet::new();
-    let mut prunes = log.iter().peekable();
-    let mut peak = 0;
-    for index in 0..accepted.len() {
-        while let Some(prune) = prunes.next_if(|prune| prune.accepted <= index + 1) {
-            removed.extend(prune.removed.iter().copied());
-        }
-        peak = peak.max(index + 1 - removed.len());
-    }
-    for prune in &log {
-        assert!(prune.retained.len() <= 4, "the terminal window is 4");
-        assert!(prune.removed.is_disjoint(&prune.retained));
-    }
-    let (head, _) = accepted.last().ok_or("no accepted commit")?;
-    let retained = accepted
-        .iter()
-        .map(|(checkpoint, _)| checkpoint)
-        .filter(|checkpoint| !removed.contains(&checkpoint.id()))
-        .collect::<Vec<_>>();
-    let head_bytes = closure_bytes([head])?;
-    let retained_bytes = closure_bytes(retained.iter().copied())?;
-    let mut written = BTreeSet::new();
-    let stored = lock_mutex(&store.state).stored_commits.clone();
-    let mut written_bytes = 0;
-    for (checkpoint, _) in &accepted {
-        for object in stored
-            .get(&checkpoint.id())
-            .ok_or("accepted commit was not stored")?
-            .bundle()
-            .supplied_objects()
-        {
-            if written.insert(object.address()) {
-                written_bytes += object.canonical_bytes().len();
-            }
-        }
-    }
-    eprintln!(
-        "store-growth retention: {} commits, {} mid-turn prunes; peak {peak} retained checkpoints, {} at the end; non-head bytes {} without mid-turn pruning, {} with it (head {head_bytes} B)",
-        accepted.len(),
-        log.iter().filter(|prune| prune.working_head).count(),
-        retained.len(),
-        written_bytes.saturating_sub(head_bytes),
-        retained_bytes.saturating_sub(head_bytes),
-    );
+    let prunes = lock_mutex(&store.prune_log).clone();
     assert!(
-        peak <= RETAINED_BOUND,
-        "{peak} checkpoints retained during the turn"
+        prunes.len() >= ROUNDS / 20,
+        "{} prunes over {ROUNDS} rounds",
+        prunes.len()
     );
-    assert!(
-        retained_bytes.saturating_sub(head_bytes) * 4 < written_bytes.saturating_sub(head_bytes),
-        "mid-turn pruning reclaims most non-head bytes"
+    assert!(prunes.windows(2).all(|pair| pair[0].below < pair[1].below));
+    let reopened = store.open(agent.session_id()).await?;
+    assert!(reopened.open_root.is_none());
+    assert_eq!(
+        DriverState::from_rows(&reopened)?.canonical().history(),
+        agent.checkpoint().canonical().history()
     );
+    let bytes = round_bytes(&store, &model)?;
+    assert_rounds_track_new_items(&bytes);
     agent.shutdown().await?;
     Ok(())
 }

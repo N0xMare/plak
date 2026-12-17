@@ -62,7 +62,7 @@ impl Drop for SessionLifecycleReservation {
     fn drop(&mut self) {
         self.registry
             .lock()
-            .destructive_sessions
+            .reserved_sessions
             .remove(&self.session_id);
     }
 }
@@ -76,7 +76,7 @@ impl Drop for DriverReservation {
 #[derive(Default)]
 struct DriverRegistryState {
     reserved: BTreeSet<SessionOperationId>,
-    destructive_sessions: BTreeSet<SessionId>,
+    reserved_sessions: BTreeSet<SessionId>,
     by_operation: BTreeMap<SessionOperationId, ActiveDriver>,
     by_branch: BTreeMap<SessionBranchKey, ActiveDriver>,
 }
@@ -97,10 +97,10 @@ impl DriverRegistry {
             .by_branch
             .keys()
             .any(|key| key.session_id == session_id);
-        if attached || !state.destructive_sessions.insert(session_id) {
+        if attached || !state.reserved_sessions.insert(session_id) {
             return Err(AgentSessionsError::new(
                 AgentSessionsErrorKind::Ownership,
-                "session has an attached or destructive private workflow",
+                "session has an attached driver or a private workflow in progress",
             ));
         }
         Ok(SessionLifecycleReservation {
@@ -115,13 +115,14 @@ impl DriverRegistry {
     ) -> Result<DriverReservation, AgentSessionsError> {
         let mut state = self.lock();
         Self::prune(&mut state);
-        if state.reserved.contains(operation_id) || state.by_operation.contains_key(operation_id) {
+        if state.by_operation.contains_key(operation_id)
+            || !state.reserved.insert(operation_id.clone())
+        {
             return Err(AgentSessionsError::new(
                 AgentSessionsErrorKind::Ownership,
                 "session operation already has an active private driver",
             ));
         }
-        state.reserved.insert(operation_id.clone());
         Ok(DriverReservation {
             operation_id: operation_id.clone(),
             registry: Arc::clone(self),
@@ -139,10 +140,10 @@ impl DriverRegistry {
     ) -> Result<DriverRegistration, AgentSessionsError> {
         let mut state = self.lock();
         Self::prune(&mut state);
-        state.reserved.remove(&operation_id);
         let branch = SessionBranchKey::from_agent(agent);
-        if state.by_branch.contains_key(&branch)
-            || state.destructive_sessions.contains(&branch.session_id)
+        if !state.reserved.contains(&operation_id)
+            || state.by_branch.contains_key(&branch)
+            || !state.reserved_sessions.contains(&branch.session_id)
         {
             return Err(AgentSessionsError::new(
                 AgentSessionsErrorKind::Ownership,

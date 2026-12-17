@@ -1,6 +1,6 @@
 //! Session-owned process metadata, independent of recovery obligations.
 
-use super::{ProcessSessionId, ProcessSessionOwnerGeneration, RuntimeManifestError};
+use super::{ProcessSessionId, ProcessSessionOwnerGeneration, StateError};
 use plakous_model::Timestamp;
 use plakous_tools::{JobOwner, JobStatus, JobStopReason, JobView};
 use std::time::Duration;
@@ -51,7 +51,7 @@ impl JobTerminal {
         })
     }
 
-    fn validate(&self) -> Result<(), RuntimeManifestError> {
+    fn validate(&self) -> Result<(), StateError> {
         if self.tail.len() > 4096
             || self.tail.contains('\0')
             || (self.status == JobTerminalStatus::Exited && self.stopper.is_some())
@@ -60,7 +60,7 @@ impl JobTerminal {
             || (self.status == JobTerminalStatus::Released
                 && (self.stopper.is_some() || self.exit_code.is_some()))
         {
-            return Err(RuntimeManifestError::InvalidText {
+            return Err(StateError::InvalidText {
                 field: "job terminal",
             });
         }
@@ -68,7 +68,7 @@ impl JobTerminal {
     }
 }
 
-/// Terminal evidence for one job, recorded under a lease-only open of its
+/// Terminal evidence for one job, recorded outside the turn on its
 /// line head and folded into the head's ledger by its next commit.
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LineJobTerminal {
@@ -85,7 +85,7 @@ pub struct LineJobTerminal {
 impl LineJobTerminal {
     /// Captures a terminal snapshot; running and unknown snapshots carry no
     /// evidence and return `None`.
-    pub fn from_view(view: &JobView) -> Result<Option<Self>, RuntimeManifestError> {
+    pub fn from_view(view: &JobView) -> Result<Option<Self>, StateError> {
         let Some(terminal) = JobTerminal::from_view(view) else {
             return Ok(None);
         };
@@ -100,19 +100,23 @@ impl LineJobTerminal {
     }
 
     /// Canonical evidence bytes, as the store keeps them.
-    pub fn encode(&self) -> Result<Vec<u8>, RuntimeManifestError> {
+    pub fn encode(&self) -> Result<Vec<u8>, StateError> {
         self.validate()?;
         super::json(self)
     }
 
     /// Decodes canonical evidence bytes.
-    pub fn decode(bytes: &[u8]) -> Result<Self, RuntimeManifestError> {
-        super::encoding::decode_line_job_terminal(bytes)
+    pub fn decode(bytes: &[u8]) -> Result<Self, StateError> {
+        let terminal: Self = super::parse(bytes)?;
+        if terminal.encode()? != bytes {
+            return Err(StateError::Malformed);
+        }
+        Ok(terminal)
     }
 
-    pub(super) fn validate(&self) -> Result<(), RuntimeManifestError> {
+    pub(super) fn validate(&self) -> Result<(), StateError> {
         if self.number == 0 {
-            return Err(RuntimeManifestError::InvalidText {
+            return Err(StateError::InvalidText {
                 field: "job number",
             });
         }
@@ -172,14 +176,14 @@ impl JobRow {
         }
     }
 
-    fn validate(&self) -> Result<(), RuntimeManifestError> {
+    fn validate(&self) -> Result<(), StateError> {
         if self.number == 0
             || self.command.is_empty()
             || self.command.len() > 1024
             || self.command.contains('\0')
             || self.owner.generation == 0
         {
-            return Err(RuntimeManifestError::InvalidText { field: "job row" });
+            return Err(StateError::InvalidText { field: "job row" });
         }
         if let Some(terminal) = &self.terminal {
             terminal.validate()?;
@@ -208,15 +212,15 @@ impl Default for JobLedger {
 
 impl JobLedger {
     /// Validates a complete bounded ledger. Rows are ordered by number.
-    pub fn new(next_id: u32, rows: Vec<JobRow>) -> Result<Self, RuntimeManifestError> {
+    pub fn new(next_id: u32, rows: Vec<JobRow>) -> Result<Self, StateError> {
         if next_id == 0 || rows.len() > MAX_JOB_ROWS {
-            return Err(RuntimeManifestError::ComponentSize);
+            return Err(StateError::ComponentSize);
         }
         let mut previous = 0;
         for row in &rows {
             row.validate()?;
             if row.number <= previous || row.number >= next_id {
-                return Err(RuntimeManifestError::InvalidText {
+                return Err(StateError::InvalidText {
                     field: "job number",
                 });
             }
@@ -242,10 +246,7 @@ impl JobLedger {
     /// A successor may fill a row that had none. It cannot clear or replace
     /// evidence, including when its snapshot was taken before that evidence
     /// was published. Rows the successor dropped stay dropped.
-    pub(crate) fn retaining_recorded_terminals(
-        mut self,
-        prior: &Self,
-    ) -> Result<Self, RuntimeManifestError> {
+    pub(crate) fn retaining_recorded_terminals(mut self, prior: &Self) -> Result<Self, StateError> {
         for row in &mut self.rows {
             if let Some(before) = prior.rows.iter().find(|before| {
                 before.number == row.number
@@ -261,7 +262,7 @@ impl JobLedger {
     }
 
     /// Copies terminal snapshots without replacing already durable evidence.
-    pub fn with_terminals(&self, views: &[JobView]) -> Result<Self, RuntimeManifestError> {
+    pub fn with_terminals(&self, views: &[JobView]) -> Result<Self, StateError> {
         let mut rows = self.rows.clone();
         for row in &mut rows {
             if row.terminal.is_none()
@@ -277,29 +278,18 @@ impl JobLedger {
         Self::new(self.next_id, rows)
     }
 
-    pub(crate) fn is_terminal_extension_of(&self, prior: &Self) -> bool {
-        self.next_id >= prior.next_id
-            && self.rows.len() == prior.rows.len()
-            && self.rows.iter().zip(&prior.rows).all(|(row, before)| {
-                let mut metadata = row.clone();
-                metadata.terminal.clone_from(&before.terminal);
-                metadata == *before
-                    && (before.terminal.is_none() || row.terminal == before.terminal)
-            })
-    }
-
     /// Appends promotions and consumes terminal observations atomically.
     pub fn updated(
         &self,
         next_id: u32,
         promoted: impl IntoIterator<Item = JobRow>,
         consumed: &[u32],
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         let mut rows = self.rows.clone();
         for row in promoted {
             if let Some(existing) = rows.iter().find(|existing| existing.number == row.number) {
                 if existing != &row {
-                    return Err(RuntimeManifestError::Malformed);
+                    return Err(StateError::Malformed);
                 }
             } else {
                 rows.push(row);
@@ -327,10 +317,7 @@ impl JobLedger {
     /// Folds line job terminals into rows that lack terminal evidence and
     /// match the terminal's process identity. Already durable evidence is
     /// never replaced.
-    pub fn with_line_terminals(
-        &self,
-        terminals: &[LineJobTerminal],
-    ) -> Result<Self, RuntimeManifestError> {
+    pub fn with_line_terminals(&self, terminals: &[LineJobTerminal]) -> Result<Self, StateError> {
         let mut rows = self.rows.clone();
         for row in &mut rows {
             if row.terminal.is_none()
@@ -436,11 +423,11 @@ mod tests {
     }
 
     #[test]
-    fn review_extension_accepts_monotonic_counter() {
+    fn updating_jobs_never_reuses_numbers() {
         let prior = JobLedger::new(2, Vec::new()).expect("prior");
-        let next = JobLedger::new(3, Vec::new()).expect("next");
-        assert!(next.is_terminal_extension_of(&prior));
-        assert!(!prior.is_terminal_extension_of(&next));
+        let next = prior.updated(3, [], &[]).expect("next");
+        assert_eq!(next.next_id(), 3);
+        assert_eq!(next.updated(2, [], &[]).expect("stale").next_id(), 3);
     }
 
     #[test]

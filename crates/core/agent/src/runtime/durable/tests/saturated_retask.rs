@@ -1,7 +1,7 @@
 use super::*;
 
 #[tokio::test]
-async fn saturated_outcome_unknown_recycle_admits_a_new_root() -> TestResult {
+async fn outcome_unknown_recycle_preserves_high_water_and_admits_a_new_root() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let model = artifact_test_model(0, 0xF2_0000)?;
@@ -9,11 +9,7 @@ async fn saturated_outcome_unknown_recycle_admits_a_new_root() -> TestResult {
     let (registry, _) = session_update_registry(SessionUpdateFixtureMode::Active)?;
     let make = || session_update_builder(workspace.clone(), model.clone(), registry.clone());
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions.create("create:saturated-retask", make()?).await?;
     seed_expiring_command_receipts(&agent).await?;
     let original_command = CommandId::new("root:original")?;
@@ -30,7 +26,7 @@ async fn saturated_outcome_unknown_recycle_admits_a_new_root() -> TestResult {
     ));
     let source = agent.checkpoint();
     let _ = agent.shutdown().await;
-    let cut = saturated_turn(&source)?;
+    let cut = source;
     let address = install_cut(&store, &cut)?;
     model
         .unknown_outcome_from_call
@@ -44,20 +40,17 @@ async fn saturated_outcome_unknown_recycle_admits_a_new_root() -> TestResult {
     };
     assert!(reopened.abandoned_turn().is_some());
     assert_eq!(
-        reopened.checkpoint().manifest().lifecycle(),
+        reopened.checkpoint().lifecycle(),
         &RuntimeLifecycle::Quiescent
     );
-    assert_eq!(
-        reopened.checkpoint().manifest().ledger().operations().len(),
-        4_096
-    );
+    assert!(reopened.checkpoint().ledger().next_op() >= cut.ledger().next_op());
     assert_eq!(
         model.calls.load(Ordering::Acquire),
         1,
         "no recovery dispatch"
     );
     let original_terminal = terminal_evidence_bytes(&reopened.checkpoint(), &original_command)?;
-    let old_full = reopened.checkpoint();
+    let before_retask = reopened.checkpoint();
     assert_refused_admission_is_atomic(&reopened, &store).await?;
     let next = reopened
         .start(CommandId::new("root:retask")?, "new task")
@@ -73,7 +66,8 @@ async fn saturated_outcome_unknown_recycle_admits_a_new_root() -> TestResult {
     assert_eq!(model.calls.load(Ordering::Acquire), 2);
     assert_expired_command_identity_is_reusable(&reopened).await?;
     assert_eq!(model.calls.load(Ordering::Acquire), 3);
-    let reopened = assert_admission_crash_cuts(reopened, old_full, &sessions, &store, make).await?;
+    let reopened =
+        assert_admission_crash_cuts(reopened, before_retask, &sessions, &store, make).await?;
     assert_eq!(
         model.calls.load(Ordering::Acquire),
         3,
@@ -125,13 +119,9 @@ async fn assert_expired_command_identity_is_reusable(agent: &Agent) -> TestResul
     Ok(())
 }
 
-fn terminal_evidence_bytes(
-    checkpoint: &RuntimeCheckpoint,
-    command: &CommandId,
-) -> TestResult<Vec<u8>> {
+fn terminal_evidence_bytes(checkpoint: &DriverState, command: &CommandId) -> TestResult<Vec<u8>> {
     let terminal = terminal_record_at_checkpoint(checkpoint, command)?;
     let record = checkpoint
-        .manifest()
         .ledger()
         .operation(terminal.operation_id.0)
         .ok_or("terminal operation")?;
@@ -141,93 +131,13 @@ fn terminal_evidence_bytes(
     Ok(evidence.bytes().to_vec())
 }
 
-fn saturated_turn(source: &RuntimeCheckpoint) -> TestResult<RuntimeCheckpoint> {
-    use super::super::turn_recovery::review_tests::checkpoint_with_review_state;
-
-    let turn_id = source
-        .manifest()
-        .lifecycle()
-        .operation_root()
-        .and_then(|root| match root {
-            ModelOperationRoot::Turn(turn_id) => Some(turn_id),
-            ModelOperationRoot::SessionWorkflow(_) => None,
-        })
-        .ok_or("working turn")?;
-    let mut records = source
-        .manifest()
-        .ledger()
-        .operations()
-        .into_iter()
-        .cloned()
-        .collect::<Vec<_>>();
-    let evidence = runtime_component(RuntimeComponentKind::Operation, b"settled effect".to_vec())?;
-    // Earlier tool rounds can fill a turn's ledger before its last request
-    // fails. Seed their already-finalized effects rather than dispatching
-    // thousands of tools in this regression.
-    for id in (records.last().ok_or("last operation")?.operation_id() + 1)..=4_096 {
-        let checkpoint =
-            |offset| CheckpointId::try_from(uuid::Uuid::from_u128(u128::from(id) * 8 + offset));
-        records.push(DurableOperationRecord::new(
-            id,
-            DurableOperationKind::Effect {
-                turn_id,
-                attempt_id: AttemptId::try_from(uuid::Uuid::from_u128(0xF2_1000))?,
-                call_id: CallId::try_from(uuid::Uuid::from_u128(u128::from(id)))?,
-                source_index: 0,
-            },
-            evidence.clone(),
-            vec![
-                DurableOperationTransition::new(checkpoint(0)?, DurableOperationState::Prepared),
-                DurableOperationTransition::new(checkpoint(1)?, DurableOperationState::Dispatched),
-                DurableOperationTransition::new(
-                    checkpoint(2)?,
-                    DurableOperationState::Completed(evidence.clone()),
-                ),
-                DurableOperationTransition::new(
-                    checkpoint(3)?,
-                    DurableOperationState::Finalized(evidence.clone()),
-                ),
-            ],
-        )?);
-    }
-    checkpoint_with_review_state(
-        source,
-        records,
-        source.manifest().canonical().history().clone(),
-        false,
-    )
-}
-
-fn install_cut(
-    store: &TestCreateStore,
-    cut: &RuntimeCheckpoint,
-) -> TestResult<DurableSessionAddress> {
-    let bundle = RuntimeCheckpointCodec::bundle(cut, None)?;
-    let reference = CheckpointObjectRef::from_store(cut.id(), bundle.root(), cut.integrity());
-    let stored = StoredCheckpoint::from_store(reference, bundle)?;
-    let address = DurableSessionAddress {
-        session_id: cut.manifest().topology().session_id,
-        branch_id: cut.manifest().topology().branch_id,
-        checkpoint_id: cut.id(),
-    };
-    {
-        let mut state = lock_mutex(&store.state);
-        let session = state.loaded.as_ref().ok_or("branch")?.session();
-        let head = BranchHead::from_store(
-            address.session(),
-            BranchRevision::from_store(cut.manifest().topology().branch_revision),
-            reference,
-        );
-        state.loaded = Some(crate::LoadedBranch::from_store(
-            session,
-            head,
-            stored.clone(),
-        ));
-        state.stored = Some(stored.clone());
-        state.stored_commits.insert(cut.id(), stored);
-        state.active_lease = None;
-        state.released_lease = None;
-    }
+fn install_cut(store: &TestCreateStore, cut: &DriverState) -> TestResult<DurableSessionAddress> {
+    store.rewind(cut.id())?;
+    let address = DurableSessionAddress::new(
+        cut.topology().session_id,
+        cut.topology().branch_id,
+        cut.id(),
+    );
     Ok(address)
 }
 
@@ -236,10 +146,12 @@ async fn assert_refused_admission_is_atomic(
     store: &TestCreateStore,
 ) -> TestResult {
     let recovered = reopened.checkpoint();
-    store.refuse_ordinary_commit_on.store(
-        store.ordinary_commits.load(Ordering::Acquire) + 1,
-        Ordering::Release,
-    );
+    *lock_mutex(&store.reject_next_commit) = Some(SessionStoreError::admission_capacity(
+        StoreCapacityBound::Checkpoints,
+        57,
+        64,
+        StoreAdmission::Ordinary,
+    ));
     let refused = reopened
         .command(TurnCommand::Start {
             command_id: CommandId::new("root:refused-retask")?,
@@ -254,21 +166,18 @@ async fn assert_refused_admission_is_atomic(
         "{rejection}"
     );
     assert_eq!(reopened.checkpoint().id(), recovered.id());
-    assert_eq!(
-        reopened.checkpoint().manifest().ledger(),
-        recovered.manifest().ledger()
-    );
+    assert_eq!(reopened.checkpoint().ledger(), recovered.ledger());
     Ok(())
 }
 
 async fn assert_admission_crash_cuts(
     reopened: Agent,
-    old: Arc<RuntimeCheckpoint>,
+    old: Arc<DriverState>,
     sessions: &DurableSessionRuntime,
     store: &TestCreateStore,
     make: impl Fn() -> TestResult<AgentBuilder>,
 ) -> TestResult<Agent> {
-    // A cut before the admission CAS sees exactly the old full ledger and no
+    // A cut before the admission CAS sees exactly the old high-water mark and no
     // new root. Reopen that cut, not an in-memory pruned intermediate.
     reopened.abort_driver_for_test();
     tokio::task::yield_now().await;
@@ -281,13 +190,13 @@ async fn assert_admission_crash_cuts(
     };
     assert_eq!(reopened.checkpoint().id(), old.id());
     assert_eq!(
-        reopened.checkpoint().manifest().ledger().operations().len(),
-        4096
+        reopened.checkpoint().ledger().next_op(),
+        old.ledger().next_op()
     );
 
     // Accept only the next commit, then halt the store as if the process
     // died immediately after admission and before root dispatch.
-    let accepted = lock_mutex(&store.accepted_commits).len();
+    let accepted = lock_mutex(&store.state).changes.len();
     store
         .halt_after_accepted_commit
         .store(accepted + 1, Ordering::Release);
@@ -301,15 +210,15 @@ async fn assert_admission_crash_cuts(
     reopened.abort_driver_for_test();
     tokio::task::yield_now().await;
     let admission = {
-        let commits = lock_mutex(&store.accepted_commits);
-        assert_eq!(commits.len(), accepted + 1, "one atomic admission commit");
-        commits.last().ok_or("admission checkpoint")?.0.clone()
+        let state = lock_mutex(&store.state);
+        assert_eq!(
+            state.changes.len(),
+            accepted + 1,
+            "one atomic admission commit"
+        );
+        DriverState::from_rows(state.live.as_ref().ok_or("admission checkpoint")?)?
     };
-    let ledger = admission.manifest().ledger();
-    assert!(
-        ledger.operations().len() < 4096,
-        "admission includes pruning"
-    );
+    let ledger = admission.ledger();
     assert!(
         ledger
             .commands()
@@ -326,18 +235,7 @@ async fn assert_admission_crash_cuts(
             .last()
             .ok_or("new sequence")?
             .operation_id()
-            > old
-                .manifest()
-                .ledger()
-                .operations()
-                .last()
-                .ok_or("old sequence")?
-                .operation_id()
-    );
-    assert_eq!(
-        old.manifest().ledger().operations().len(),
-        4096,
-        "old checkpoint stays immutable"
+            >= old.ledger().next_op()
     );
     store.commits_halted.store(false, Ordering::Release);
     let address = install_cut(store, &admission)?;

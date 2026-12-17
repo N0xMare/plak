@@ -7,26 +7,10 @@ pub enum StoreInvalidReason {
     #[serde(rename = "branch revision exhausted")]
     #[error("branch revision exhausted")]
     BranchRevisionExhausted,
-    /// A line-continuing genesis's source head is not quiescent.
-    #[serde(rename = "carry source is not quiescent")]
-    #[error("carry source is not quiescent")]
-    CarrySourceNotQuiescent,
     /// Checkpoint commit topology.
     #[serde(rename = "checkpoint commit topology")]
     #[error("checkpoint commit topology")]
     CheckpointCommitTopology,
-    /// Checkpoint object binding.
-    #[serde(rename = "checkpoint object binding")]
-    #[error("checkpoint object binding")]
-    CheckpointObjectBinding,
-    /// Checkpoint object bundle.
-    #[serde(rename = "checkpoint object bundle")]
-    #[error("checkpoint object bundle")]
-    CheckpointObjectBundle,
-    /// Checkpoint objects are not canonical.
-    #[serde(rename = "checkpoint objects are not canonical")]
-    #[error("checkpoint objects are not canonical")]
-    NoncanonicalCheckpointObjects,
     /// Disabled durability requires an in-memory session store.
     #[serde(rename = "disabled durability requires an in-memory session store")]
     #[error("disabled durability requires an in-memory session store")]
@@ -51,22 +35,6 @@ pub enum StoreInvalidReason {
     #[serde(rename = "invalid typed branch context transition")]
     #[error("invalid typed branch context transition")]
     InvalidBranchContextTransition,
-    /// Lease expiry.
-    #[serde(rename = "lease expiry")]
-    #[error("lease expiry")]
-    LeaseExpiry,
-    /// Lease expiry overflow.
-    #[serde(rename = "lease expiry overflow")]
-    #[error("lease expiry overflow")]
-    LeaseExpiryOverflow,
-    /// A head move did not fold exactly the line's pending job terminals.
-    #[serde(rename = "head move did not fold the line's pending job terminals")]
-    #[error("head move did not fold the line's pending job terminals")]
-    LineTerminalsNotFolded,
-    /// Manifest root delta.
-    #[serde(rename = "manifest root delta")]
-    #[error("manifest root delta")]
-    ManifestRootDelta,
     /// Ordinary fork changed source semantics.
     #[serde(rename = "ordinary fork changed source semantics")]
     #[error("ordinary fork changed source semantics")]
@@ -75,18 +43,10 @@ pub enum StoreInvalidReason {
     #[serde(rename = "rebind did not change a bound configuration fact")]
     #[error("rebind did not change a bound configuration fact")]
     RebindConfigurationUnchanged,
-    /// Prune head is not quiescent.
-    #[serde(rename = "prune head is not quiescent")]
-    #[error("prune head is not quiescent")]
-    PruneHeadNotQuiescent,
     /// Session is not archived.
     #[serde(rename = "session is not archived")]
     #[error("session is not archived")]
     SessionNotArchived,
-    /// Unauthorized branch manifest transition.
-    #[serde(rename = "unauthorized branch manifest transition")]
-    #[error("unauthorized branch manifest transition")]
-    UnauthorizedBranchManifestTransition,
 }
 
 /// Closed resource or numeric bound enforced by a session store.
@@ -104,10 +64,6 @@ pub enum StoreCapacityBound {
     #[serde(rename = "checkpoints")]
     #[error("checkpoints")]
     Checkpoints,
-    /// Lease fence.
-    #[serde(rename = "lease fence")]
-    #[error("lease fence")]
-    LeaseFence,
     /// Object bytes.
     #[serde(rename = "object bytes")]
     #[error("object bytes")]
@@ -390,15 +346,6 @@ impl StoreUsage {
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StoreIntegrityReason {
-    /// An incremental publication's base is absent.
-    #[error("missing_base")]
-    MissingBase,
-    /// A checkpoint's root is absent.
-    #[error("missing_root")]
-    MissingRoot,
-    /// An object references an absent child.
-    #[error("missing_child")]
-    MissingChild,
     /// Other stored semantics or backend integrity are inconsistent.
     #[error("inconsistent")]
     Inconsistent,
@@ -420,15 +367,6 @@ pub enum SessionStoreError {
     /// Expected session/branch revision or head disagrees.
     #[error("session-store optimistic concurrency conflict")]
     Conflict,
-    /// Another unexpired owner holds the branch.
-    #[error("session branch is leased by another owner")]
-    LeaseHeld,
-    /// The supplied lease has expired.
-    #[error("session branch lease expired")]
-    LeaseExpired,
-    /// The supplied reading or grant belongs to a different clock domain.
-    #[error("session branch lease clock domain differs")]
-    LeaseDomainMismatch,
     /// A newer or renewed fence value superseded the supplied token.
     #[error("session branch fence is superseded")]
     FenceSuperseded,
@@ -444,9 +382,9 @@ pub enum SessionStoreError {
     /// The session is archived and closed to ordinary mutation/load.
     #[error("session is archived")]
     Archived,
-    /// A head manifest still has a job row without terminal evidence.
+    /// A session still has a job row without terminal evidence.
     ///
-    /// Archive refuses this inside the same transaction as the lease fence.
+    /// Archive refuses this inside the same transaction as the writer fence.
     /// An [`super::ArchiveSession::abandoning_jobs`] request is the operator override.
     #[error("session has running jobs without terminal evidence")]
     RunningJobs,

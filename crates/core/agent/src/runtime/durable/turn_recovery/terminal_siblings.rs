@@ -1,9 +1,9 @@
 //! Exact sibling settlement under an already-recorded root terminal.
 
 use super::{
-    AgentError, CheckpointId, DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    OperationId, ReconstructiveComponent, RecoveryAction, RecoveryObligation,
-    RecoveryObligationKind, RuntimeCheckpoint, RuntimeLifecycle, RuntimeOperationLedger,
+    AgentError, CheckpointId, DriverState, DurableOperationKind, DurableOperationRecord,
+    DurableOperationState, OperationId, ReconstructiveComponent, RecoveryAction,
+    RecoveryObligation, RecoveryObligationKind, RuntimeLifecycle, RuntimeOperationLedger,
     SessionStoreError, abandoned_effect_evidence, abandoned_operation_evidence,
     abandoned_process_evidence, close_as_unobserved,
 };
@@ -49,12 +49,12 @@ pub(super) fn uncertain_evidence(
 }
 
 pub(super) fn settle_uncertain(
-    source: &RuntimeCheckpoint,
+    source: &DriverState,
     ledger: &RuntimeOperationLedger,
     operation: OperationId,
     checkpoint_id: CheckpointId,
 ) -> Result<Option<RuntimeOperationLedger>, AgentError> {
-    let RuntimeLifecycle::Working { obligations, .. } = source.manifest().lifecycle() else {
+    let RuntimeLifecycle::Working { obligations, .. } = source.lifecycle() else {
         return Ok(None);
     };
     let obligation = obligations

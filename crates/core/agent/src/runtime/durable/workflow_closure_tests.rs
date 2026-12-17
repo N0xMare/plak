@@ -83,11 +83,7 @@ async fn open_closes_each_workflow_row_in_one_commit_without_redispatch() -> Tes
         let directory = tempfile::tempdir()?;
         let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
         let store = Arc::new(TestCreateStore::default());
-        let sessions = DurableSessionRuntime::current(
-            store.clone(),
-            RuntimeDurability::Required,
-            NonZeroU64::new(30).ok_or("lease")?,
-        )?;
+        let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
         let entry_base = 93_100 + u128::try_from(index)? * 100;
         let (agent, source) = seeded_compaction_source(
             &sessions,
@@ -123,11 +119,9 @@ async fn open_closes_each_workflow_row_in_one_commit_without_redispatch() -> Tes
         );
         let _ = agent.shutdown().await;
         store.resume_commits();
-        store.expire_active_lease();
-        let head = store.load_branch(source.session(), "test").await?;
-        assert_eq!(head.checkpoint().checkpoint().id(), cut, "{label}");
-        // The test store records a halted commit's facts too, so only
-        // records appended by the open count.
+        let head = store.open(source.session_id).await?;
+        assert_eq!(head.session.head.checkpoint, cut, "{label}");
+        assert!(head.open_root.is_some());
         let records_before = lock_mutex(&store.feed_facts).len();
         let starts = model.starts.load(Ordering::Acquire);
 
@@ -159,7 +153,7 @@ async fn open_closes_each_workflow_row_in_one_commit_without_redispatch() -> Tes
         let target = (row.target)(&identity);
         assert_eq!(reopened.checkpoint().id(), target, "{label}");
         assert!(matches!(
-            reopened.checkpoint().manifest().lifecycle(),
+            reopened.checkpoint().lifecycle(),
             RuntimeLifecycle::Quiescent
         ));
         assert_eq!(
@@ -191,14 +185,9 @@ async fn open_closes_each_workflow_row_in_one_commit_without_redispatch() -> Tes
             0,
             "{label}"
         );
-        let receipt = sessions.compaction_receipt(&operation, source).await?;
-        let receipt_target = match receipt {
-            DurableCompactionReceipt::Abandoned { target, .. }
-            | DurableCompactionReceipt::Compacted { target, .. }
-            | DurableCompactionReceipt::Failed { target, .. } => target.checkpoint_id,
-            other => return Err(format!("{label}: receipt {other:?}").into()),
-        };
-        assert_eq!(receipt_target, target, "{label}");
+        let closed = store.open(source.session_id).await?;
+        assert_eq!(closed.session.head.checkpoint, target, "{label}");
+        assert!(closed.open_root.is_none());
         reopened.shutdown().await?;
     }
     Ok(())
@@ -211,11 +200,7 @@ async fn a_workflow_head_no_row_admits_is_refused() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let (agent, source) = seeded_compaction_source(
         &sessions,
         Arc::clone(&workspace),
@@ -244,18 +229,17 @@ async fn a_workflow_head_no_row_admits_is_refused() -> TestResult {
         .await
         .map_err(|_| "exact source rejected")?;
     let _ = agent.shutdown().await;
-    let cut = store.load_checkpoint(identity.prepared_checkpoint).await?;
-    let operations = decode_paid_compaction_operations(cut.checkpoint(), identity)?;
+    let cut = DriverState::from_rows(&store.open(source.session_id).await?)?;
     assert_eq!(
-        crate::runtime::checkpoint_recovery_verdict(cut.checkpoint()),
+        crate::runtime::checkpoint_recovery_verdict(&cut),
         crate::runtime::CheckpointRecoveryVerdict::SettleWorkflow
     );
     // A summary proven unsent beside an open compaction record is a shape no
     // live workflow writes.
     let evidence = runtime_component(RuntimeComponentKind::Operation, b"{}".to_vec())?;
     let mut records = Vec::new();
-    for record in cut.checkpoint().manifest().ledger().operations() {
-        records.push(if record.operation_id() == operations.provider.0 {
+    for record in cut.ledger().operations() {
+        records.push(if matches!(record.kind(), DurableOperationKind::Provider {attempt_id,..} if *attempt_id == identity.attempt_id) {
             record.append_transitions([DurableOperationTransition::new(
                 identity.abandonment_evidence_checkpoint,
                 DurableOperationState::ProvenNotDispatched(evidence.clone()),
@@ -264,7 +248,7 @@ async fn a_workflow_head_no_row_admits_is_refused() -> TestResult {
             record.clone()
         });
     }
-    let poisoned = checkpoint_with_compaction_records(cut.checkpoint(), identity, records)?;
+    let poisoned = checkpoint_with_compaction_records(&cut, identity, records)?;
     assert_eq!(
         crate::runtime::checkpoint_recovery_verdict(&poisoned),
         crate::runtime::CheckpointRecoveryVerdict::Refuse

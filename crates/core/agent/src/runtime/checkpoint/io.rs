@@ -1,13 +1,13 @@
 //! Bounded store calls and exact commit acknowledgement recovery.
 
 use super::storage_pause::StoragePause;
+use crate::internal::rows::{Commit, Committed};
 use crate::{
-    AgentError, AgentErrorKind, BranchHead, BranchLease, CheckpointId, CheckpointObjectRef,
-    CommitCheckpoint, CommitReceipt, CommittedCheckpoint, DurabilityAttemptKind,
-    DurabilityAttemptOutcome, SessionStore, SessionStoreError, TelemetryContext, TelemetryEmitter,
-    TelemetryObservation, TelemetryObservationKind, TelemetryTerminalStatus,
+    AgentError, AgentErrorKind, DurabilityAttemptKind, DurabilityAttemptOutcome, RowStore,
+    SessionStoreError, TelemetryContext, TelemetryEmitter, TelemetryObservation,
+    TelemetryObservationKind, TelemetryTerminalStatus,
 };
-use plakous_model::{Clock, Digest};
+use plakous_model::Clock;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -15,16 +15,11 @@ use std::time::Duration;
 #[derive(Clone, Copy)]
 pub(in crate::runtime) enum StorePhase {
     Create,
-    RecoverCreate,
     Fork,
-    RecoverFork,
     LoadBranch,
-    LoadCheckpoint,
     ReadFeed,
-    Acquire,
     Commit,
-    RecoverCommit,
-    Renew,
+    RecoverStorage,
     Release,
     Prune,
     Flush,
@@ -35,25 +30,14 @@ impl StorePhase {
     const fn timeout_message(self) -> &'static str {
         match self {
             Self::Create => "session store create phase exceeded its configured deadline",
-            Self::RecoverCreate => {
-                "session store create-recovery phase exceeded its configured deadline"
-            }
             Self::Fork => "session store fork phase exceeded its configured deadline",
-            Self::RecoverFork => {
-                "session store fork-recovery phase exceeded its configured deadline"
-            }
             Self::LoadBranch => "session store branch-load phase exceeded its configured deadline",
-            Self::LoadCheckpoint => {
-                "session store checkpoint-load phase exceeded its configured deadline"
-            }
             Self::ReadFeed => "session store feed-read phase exceeded its configured deadline",
-            Self::Acquire => "session store lease-acquire phase exceeded its configured deadline",
             Self::Commit => "session store commit phase exceeded its configured deadline",
-            Self::RecoverCommit => {
-                "session store commit-recovery phase exceeded its configured deadline"
+            Self::RecoverStorage => {
+                "session store storage recovery phase exceeded its configured deadline"
             }
-            Self::Renew => "session store lease-renew phase exceeded its configured deadline",
-            Self::Release => "session store lease-release phase exceeded its configured deadline",
+            Self::Release => "session store release phase exceeded its configured deadline",
             Self::Prune => "session store prune phase exceeded its configured deadline",
             Self::Flush => "session store flush phase exceeded its configured deadline",
             Self::Shutdown => "session store shutdown phase exceeded its configured deadline",
@@ -119,8 +103,8 @@ pub(in crate::runtime) async fn store_call<T>(
         .map_err(StoreCallError::Store)
 }
 
-/// Independent store owners can contend on a passive SQLite checkpoint while
-/// releasing together. Lease release and flush are idempotent; retry only a
+/// A passive SQLite checkpoint can contend with a reader while
+/// releasing together. Release and flush are idempotent; retry only a
 /// definite busy refusal under the original bound, never an ambiguous failure.
 pub(in crate::runtime) async fn cleanup_store_call<T, F>(
     phase: StorePhase,
@@ -190,65 +174,6 @@ where
     }
 }
 
-async fn capacity_checkpoint_commit(
-    store: &Arc<dyn SessionStore>,
-    timeout: Duration,
-    mut request: CommitCheckpoint,
-    lease: &mut BranchLease,
-) -> Result<CommitReceipt, StoreCallError> {
-    let pause = StoragePause::current();
-    let mut waiting = None;
-    loop {
-        let result = store_call(StorePhase::Commit, timeout, store.commit(request.clone())).await;
-        if !matches!(
-            result,
-            Err(StoreCallError::Store(SessionStoreError::StorageFull))
-        ) {
-            return result;
-        }
-        waiting.get_or_insert_with(|| pause.enter());
-        if !pause.retry(&|| store.storage_wait_cancelled()).await {
-            return result;
-        }
-        // Publication holds the heartbeat gate while parked. Refresh only the
-        // same grant, keeping both the prepared checkpoint and its CAS intact.
-        if store.lease_now().is_ok_and(|now| {
-            now.same_domain_cmp(lease.expires_at())
-                .is_ok_and(|order| !order.is_lt())
-        }) {
-            let renewed = capacity_store_call(
-                StorePhase::Renew,
-                timeout,
-                || store.revive(lease.clone()),
-                || store.storage_wait_cancelled(),
-            )
-            .await?;
-            request
-                .refresh_lease(renewed)
-                .map_err(StoreCallError::Store)?;
-            lease.clone_from(request.lease());
-        }
-    }
-}
-
-pub(in crate::runtime) fn recovered_commit_matches_exact(
-    recovered: &CommittedCheckpoint,
-    lease: &BranchLease,
-    head: BranchHead,
-    expected: CheckpointObjectRef,
-    commit_identity: Digest,
-) -> bool {
-    let operation = recovered.operation();
-    let receipt = recovered.receipt();
-    operation.lease() == lease
-        && operation.expected() == head
-        && operation.checkpoint() == expected
-        && operation.checkpoint_commit_identity() == commit_identity
-        && receipt.previous() == head
-        && receipt.checkpoint() == expected
-        && receipt.head().checkpoint() == expected
-}
-
 pub(in crate::runtime) struct DurabilityCommitTelemetry {
     pub(in crate::runtime) emitter: Arc<TelemetryEmitter>,
     pub(in crate::runtime) clock: Arc<dyn Clock>,
@@ -301,139 +226,74 @@ impl DurabilityCommitTelemetry {
     }
 }
 
-/// Bounded durability protocol: one retained commit identity, then at most one acknowledgement
-/// recovery. Call sites retain `Box::pin` to bound already-large driver futures;
-/// inlining this protocol previously overflowed the nested local-composition
-/// scheduler's stack.
-pub(in crate::runtime) async fn commit_with_acknowledgement_recovery(
-    store: &Arc<dyn SessionStore>,
+/// Retry the identical CAS and id once after an ambiguous acknowledgement.
+/// The store checks the feed id before checking the (now possibly stale) head.
+pub(super) async fn commit_rows(
+    store: &dyn RowStore,
     timeout: Duration,
-    checkpoint_id: CheckpointId,
-    request: CommitCheckpoint,
-    expected_previous: BranchHead,
-    expected_checkpoint: CheckpointObjectRef,
-    commit_identity: Digest,
+    request: Commit,
     telemetry: Option<&DurabilityCommitTelemetry>,
-    lease: &mut BranchLease,
-) -> Result<CommitReceipt, AgentError> {
-    let durability_started = crate::executor::now();
-    let finish_durability = |status: TelemetryTerminalStatus| {
-        if let Some(telemetry) = telemetry {
-            telemetry.emit_finished(durability_started.elapsed(), status);
-        }
+) -> Result<Committed, AgentError> {
+    let started = crate::executor::now();
+    let write = || {
+        capacity_store_call(
+            StorePhase::Commit,
+            timeout,
+            || store.commit(request.clone()),
+            || store.storage_wait_cancelled(),
+        )
     };
-    let commit_started = crate::executor::now();
-    let committed = capacity_checkpoint_commit(store, timeout, request, lease).await;
-    let receipt = match committed {
-        Ok(receipt) => {
-            if let Some(telemetry) = telemetry {
-                telemetry.emit_attempt(
-                    commit_started.elapsed(),
-                    DurabilityAttemptKind::InitialCommit,
-                    DurabilityAttemptOutcome::Committed,
-                );
-            }
-            receipt
-        }
-        Err(commit_error) => {
-            if let Some(telemetry) = telemetry {
-                telemetry.emit_attempt(
-                    commit_started.elapsed(),
-                    DurabilityAttemptKind::InitialCommit,
-                    DurabilityAttemptOutcome::Failed,
-                );
-            }
-            // A failed recovery read cannot turn a proven rejection into
-            // lost-ack ambiguity: these store refusals precede publication.
-            if matches!(
-                commit_error,
-                StoreCallError::Store(
-                    SessionStoreError::Corrupt(_)
-                        | SessionStoreError::StorageFull
-                        | SessionStoreError::Invalid(_)
-                        | SessionStoreError::Capacity(_)
-                )
-            ) {
-                finish_durability(TelemetryTerminalStatus::Failed);
-                return Err(commit_error.into_agent());
-            }
-            let recovery_started = crate::executor::now();
-            match store_call(
-                StorePhase::RecoverCommit,
-                timeout,
-                store.recover_commit(checkpoint_id),
-            )
-            .await
-            {
-                Ok(recovered)
-                    if recovered_commit_matches_exact(
-                        &recovered,
-                        lease,
-                        expected_previous,
-                        expected_checkpoint,
-                        commit_identity,
-                    ) =>
-                {
-                    if let Some(telemetry) = telemetry {
-                        telemetry.emit_attempt(
-                            recovery_started.elapsed(),
-                            DurabilityAttemptKind::InitialAcknowledgementRecovery,
-                            DurabilityAttemptOutcome::RecoveredAcknowledgement,
-                        );
-                    }
-                    recovered.receipt()
-                }
-                Ok(_) => {
-                    if let Some(telemetry) = telemetry {
-                        telemetry.emit_attempt(
-                            recovery_started.elapsed(),
-                            DurabilityAttemptKind::InitialAcknowledgementRecovery,
-                            DurabilityAttemptOutcome::Failed,
-                        );
-                    }
-                    finish_durability(TelemetryTerminalStatus::Failed);
-                    return Err(AgentError::from_ambiguous_store(
-                        SessionStoreError::corrupt(),
-                    ));
-                }
-                Err(recovery) if recovery.is(SessionStoreError::NotFound) => {
-                    if let Some(telemetry) = telemetry {
-                        telemetry.emit_attempt(
-                            recovery_started.elapsed(),
-                            DurabilityAttemptKind::InitialAcknowledgementRecovery,
-                            DurabilityAttemptOutcome::Failed,
-                        );
-                    }
-                    finish_durability(TelemetryTerminalStatus::Failed);
-                    return Err(if commit_error.is_retryable() {
-                        commit_error.into_ambiguous_agent()
-                    } else {
-                        commit_error.into_agent()
-                    });
-                }
-                Err(recovery_error) => {
-                    if let Some(telemetry) = telemetry {
-                        telemetry.emit_attempt(
-                            recovery_started.elapsed(),
-                            DurabilityAttemptKind::InitialAcknowledgementRecovery,
-                            DurabilityAttemptOutcome::Failed,
-                        );
-                    }
-                    finish_durability(TelemetryTerminalStatus::Failed);
-                    return Err(recovery_error.into_ambiguous_agent());
-                }
-            }
-        }
-    };
-    if receipt.previous() != expected_previous
-        || receipt.checkpoint() != expected_checkpoint
-        || receipt.head().checkpoint() != expected_checkpoint
-    {
-        finish_durability(TelemetryTerminalStatus::Failed);
-        return Err(AgentError::from_ambiguous_store(
-            SessionStoreError::corrupt(),
-        ));
+    let first = write().await;
+    if let Some(t) = telemetry {
+        t.emit_attempt(
+            started.elapsed(),
+            DurabilityAttemptKind::InitialCommit,
+            if first.is_ok() {
+                DurabilityAttemptOutcome::Committed
+            } else {
+                DurabilityAttemptOutcome::Failed
+            },
+        );
     }
-    finish_durability(TelemetryTerminalStatus::Completed);
-    Ok(receipt)
+    let result = match first {
+        Err(error) if error.is_retryable() => {
+            let retry = crate::executor::now();
+            let result = write().await;
+            if let Some(t) = telemetry {
+                t.emit_attempt(
+                    retry.elapsed(),
+                    DurabilityAttemptKind::InitialAcknowledgementRecovery,
+                    if result.is_ok() {
+                        DurabilityAttemptOutcome::RecoveredAcknowledgement
+                    } else {
+                        DurabilityAttemptOutcome::Failed
+                    },
+                );
+            }
+            result.map_err(StoreCallError::into_ambiguous_agent)
+        }
+        other => other.map_err(StoreCallError::into_agent),
+    }
+    .and_then(|receipt| {
+        if receipt.session != request.session
+            || receipt.head.checkpoint != request.id
+            || Some(receipt.head.revision) != request.expected.revision.checked_next()
+        {
+            return Err(AgentError::from_ambiguous_store(
+                SessionStoreError::corrupt(),
+            ));
+        }
+        Ok(receipt)
+    });
+    if let Some(t) = telemetry {
+        t.emit_finished(
+            started.elapsed(),
+            if result.is_ok() {
+                TelemetryTerminalStatus::Completed
+            } else {
+                TelemetryTerminalStatus::Failed
+            },
+        );
+    }
+    result
 }

@@ -392,10 +392,7 @@ impl Driver {
                     attempt_id,
                 },
                 continuation,
-                Some((
-                    segment,
-                    provider_artifact_transition(provider_plan, &response),
-                )),
+                Some((segment, provider_artifact_transition(&response))),
             ))
             .await?;
             let _ = self.apply_steering(command).await?;
@@ -414,7 +411,7 @@ impl Driver {
                 &response,
                 last_round_usage,
                 continuation_baton,
-                provider_artifact_transition(provider_plan, &response),
+                provider_artifact_transition(&response),
                 segment,
             ))
             .await?;
@@ -450,7 +447,7 @@ impl Driver {
             TurnConsequence::Completed {
                 response: &response,
                 segment,
-                artifact: provider_artifact_transition(provider_plan, &response),
+                artifact: provider_artifact_transition(&response),
             },
             command.shared.usage(),
         ))

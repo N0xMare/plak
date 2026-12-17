@@ -67,13 +67,9 @@ fn builder(
 async fn genesis(
     workspace: &Arc<WorkspacePolicy>,
     tool_mode: ToolPresentationMode,
-) -> TestResult<(Result<(), AgentError>, RuntimeCheckpoint)> {
+) -> TestResult<(Result<(), AgentError>, DriverState)> {
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let created = sessions
         .create(
             "create:retired-composition",
@@ -85,32 +81,29 @@ async fn genesis(
         Err(error) => Err(error),
     };
     let stored = lock_mutex(&store.state)
-        .stored
+        .live
         .clone()
         .ok_or("the create published no genesis")?;
-    Ok((
-        created,
-        RuntimeCheckpointCodec::materialize(stored.bundle())?,
-    ))
+    Ok((created, DriverState::from_rows(&stored)?))
 }
 
 /// The same checkpoint with other tool-runtime components, as v0.0.5 wrote
-/// them for a composition session. The commit identity does not cover them.
+/// them for a composition session.
 fn with_tools(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     registry: Option<ReconstructiveComponent>,
     environment: Option<ReconstructiveComponent>,
-) -> TestResult<RuntimeCheckpoint> {
-    let prior = checkpoint.manifest();
+) -> TestResult<DriverState> {
+    let prior = checkpoint;
     let tools = prior.tools();
-    let tools = crate::manifest::ToolRuntimeManifest::new(
+    let tools = crate::manifest::ToolBindings::new(
         registry.unwrap_or_else(|| tools.registry().clone()),
         tools.exposure().clone(),
         environment.unwrap_or_else(|| tools.environment().clone()),
         tools.effect_policy().clone(),
         tools.policy().clone(),
     )?;
-    Ok(RuntimeCheckpoint::new(RuntimeManifest::new(
+    Ok(DriverState::new(
         prior.provenance().clone(),
         prior.topology(),
         prior.lifecycle().clone(),
@@ -120,18 +113,18 @@ fn with_tools(
         prior.binding().clone(),
         tools,
         prior.ledger().clone(),
-        prior.family_artifact().cloned(),
+        prior.provider_state().cloned(),
         prior.interpreter_observation().cloned(),
         prior.jobs().clone(),
         prior.named_state().clone(),
         prior.durability(),
-    )?)?)
+    )?)
 }
 
 /// The environment with the attachment suffix v0.0.5 placed between the
 /// workspace facts and the job limits.
-fn composition_environment(checkpoint: &RuntimeCheckpoint) -> TestResult<ReconstructiveComponent> {
-    let environment = checkpoint.manifest().tools().environment();
+fn composition_environment(checkpoint: &DriverState) -> TestResult<ReconstructiveComponent> {
+    let environment = checkpoint.tools().environment();
     let bytes = environment.bytes();
     let split = bytes
         .windows(JOB_LIMITS_TAG.len())
@@ -152,7 +145,7 @@ fn composition_environment(checkpoint: &RuntimeCheckpoint) -> TestResult<Reconst
 
 /// A registry whose one registration binds the retired JavaScript marker, in
 /// the codec of `checkpoint`'s registry.
-fn marker_registry(checkpoint: &RuntimeCheckpoint) -> TestResult<ReconstructiveComponent> {
+fn marker_registry(checkpoint: &DriverState) -> TestResult<ReconstructiveComponent> {
     let mut marker = ToolRegistryBuilder::default();
     marker.register(ToolRegistration::new(
         RegisteredToolId::new("plakous.product-javascript-composition.run-marker.v1")?,
@@ -176,7 +169,7 @@ fn marker_registry(checkpoint: &RuntimeCheckpoint) -> TestResult<ReconstructiveC
         Arc::new(plakous_test_support::ScriptedTool::new([])),
     ))?;
     let descriptor = FrozenToolRegistryDescriptor::capture(&marker.freeze())?;
-    let revision = checkpoint.manifest().tools().registry().codec_revision();
+    let revision = checkpoint.tools().registry().codec_revision();
     let bytes = if revision == TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION {
         descriptor.encode_v2()?
     } else {
@@ -193,35 +186,32 @@ fn marker_registry(checkpoint: &RuntimeCheckpoint) -> TestResult<ReconstructiveC
 /// it with this build's Direct builder.
 async fn store_and_open(
     workspace: &Arc<WorkspacePolicy>,
-    checkpoint: &RuntimeCheckpoint,
-) -> TestResult<(RuntimeCheckpoint, Result<DurableRuntimeOpen, AgentError>)> {
-    let bundle = RuntimeCheckpointCodec::bundle(checkpoint, None)?;
-    let topology = checkpoint.manifest().topology();
+    checkpoint: &DriverState,
+) -> TestResult<(DriverState, Result<DurableRuntimeOpen, AgentError>)> {
+    let topology = checkpoint.topology();
     let address =
         DurableSessionAddress::new(topology.session_id, topology.branch_id, checkpoint.id());
     let store = Arc::new(TestCreateStore::default());
-    let created = store
-        .create(CreateSession::new(
-            address.session(),
-            Timestamp::new(10, 0)?,
-            RunId::try_from(uuid::Uuid::from_u128(41_001))?,
-            NonZeroU64::new(30).ok_or("lease")?,
-            bundle.clone(),
-        ))
+    store
+        .create(crate::session::row_store::NewSession {
+            session: topology.session_id,
+            branch: topology.branch_id,
+            genesis: checkpoint.id(),
+            durability: checkpoint.durability(),
+            created_at: Timestamp::new(10, 0)?,
+            origin: crate::session::LineOrigin::Created,
+            binding: checkpoint.binding_bytes()?,
+            context: checkpoint.context_bytes()?,
+            items: Vec::new(),
+            rows: checkpoint.auxiliary_rows(None)?,
+            facts: crate::feed::facts::genesis_facts("create:retired-composition", checkpoint),
+        })
         .await?;
-    store.release(created.lease().clone()).await?;
-    let loaded = store.load_branch(address.session(), "read").await?;
-    let read = RuntimeCheckpointCodec::materialize(loaded.checkpoint().bundle())?;
-    assert_eq!(
-        RuntimeCheckpointCodec::bundle(&read, None)?,
-        bundle,
-        "the stored session reads back byte for byte"
-    );
-    let sessions = DurableSessionRuntime::current(
-        store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let loaded = store.open(topology.session_id).await?;
+    let read = DriverState::from_rows(&loaded)?;
+    assert_eq!(read.binding_bytes()?, loaded.session.binding);
+    assert_eq!(read.context_bytes()?, loaded.session.context);
+    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
     let opened = sessions
         .open(
             "open:retired-composition",
@@ -245,8 +235,8 @@ async fn retired_composition_sessions_read_but_reopen_as_incompatible() -> TestR
         return Err("a quiescent Direct session reopened as recovery".into());
     };
     assert_eq!(
-        agent.checkpoint().manifest().tools(),
-        direct.manifest().tools(),
+        agent.checkpoint().tools(),
+        direct.tools(),
         "a Direct reopen keeps the frozen tool-runtime bytes"
     );
     agent.shutdown().await?;

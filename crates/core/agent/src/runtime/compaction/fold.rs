@@ -8,7 +8,7 @@ use crate::runtime::compaction::record::{
     compaction_attempt_id, compaction_operation_component, compaction_uuid,
 };
 use crate::runtime::compaction::request::{
-    compaction_recency_ceiling, context_status_audit, harness_compaction_prefix_for_receipt,
+    compaction_recency_ceiling, context_status_audit, harness_compaction_prefix_for_policy,
     validate_compaction_provider_configuration, validate_harness_compaction_input,
 };
 use crate::runtime::compaction::{
@@ -20,9 +20,8 @@ use crate::runtime::continuation::{runtime_component, runtime_manifest_error};
 use crate::runtime::driver::model_cleanup::ambiguous_compaction_error;
 use crate::runtime::driver::turn_position::summarized_turns;
 use crate::{
-    AgentError, AgentErrorKind, ContextEvaluationAudit, DurableOperationState,
-    DurableOperationTransition, RuntimeComponentKind, RuntimeManifest,
-    SemanticCompactionPublication,
+    AgentError, AgentErrorKind, ContextEvaluationAudit, DriverState, DurableOperationState,
+    DurableOperationTransition, RuntimeComponentKind, SemanticCompactionPublication,
 };
 use plakous_model::{
     Actor, CanonicalHistory, Clock, CompactionBlock, CompiledProviderConfiguration, ContentBlock,
@@ -406,7 +405,7 @@ pub(in crate::runtime) fn native_compaction_successor(
 
 async fn measure_compaction_successor(
     model: Arc<dyn LanguageModel>,
-    source: &RuntimeManifest,
+    source: &DriverState,
     provider_configuration: &CompiledProviderConfiguration,
     request: ModelRequest,
     affinity: ModelCacheAffinity,
@@ -523,7 +522,7 @@ impl CompactionCompletionError {
 }
 
 pub(in crate::runtime) fn reconstruct_compaction_cut(
-    manifest: &RuntimeManifest,
+    manifest: &DriverState,
     identity: DurableCompactionIdentity,
     request: &DurableCompactionRequestRecord,
 ) -> Result<SemanticCompactionCut, AgentError> {
@@ -558,7 +557,7 @@ pub(in crate::runtime) fn reconstruct_compaction_cut(
             "compaction completion cut is unavailable",
         )
     })?;
-    let expected_prefix = harness_compaction_prefix_for_receipt(
+    let expected_prefix = harness_compaction_prefix_for_policy(
         manifest.canonical().stable_prefix(),
         request.provider_configuration.selected_identity(),
         request.provider_configuration.effective_identity(),
@@ -610,7 +609,7 @@ pub(in crate::runtime) fn reconstruct_compaction_cut(
 }
 
 pub(super) fn fold_compaction_success(
-    manifest: &RuntimeManifest,
+    manifest: &DriverState,
     identity: DurableCompactionIdentity,
     compaction: OperationId,
     provider: OperationId,
@@ -744,7 +743,7 @@ pub(super) fn fold_compaction_success(
 }
 
 pub(in crate::runtime) async fn build_compaction_success_fold(
-    manifest: &RuntimeManifest,
+    manifest: &DriverState,
     identity: DurableCompactionIdentity,
     compaction: OperationId,
     provider: OperationId,

@@ -1,16 +1,15 @@
 use super::{
     ActorCommandEffect, AgentError, AgentErrorKind, Arc, BTreeMap, CommandAck, CommandId,
-    CommandLedgerEntry, CompiledProviderConfiguration, Digest, DigestDomain,
+    CommandLedgerEntry, CompiledProviderConfiguration, Digest, DigestDomain, DriverState,
     DurableCommandDisposition, DurableCommandEnvelope, DurableCommandRecord, DurableOperationKind,
-    DurableOperationRecord, DurableOperationState, DurableTerminalResultRecord,
-    FrozenToolExposureDescriptor, FrozenToolProjectionDescriptorV2, FrozenToolRegistry,
-    FrozenToolRegistryDescriptor, LanguageModel, RuntimeCheckpoint, RuntimeLifecycle,
-    RuntimeManifest, RuntimeOperationLedger, RuntimeRevalidationWitness, RuntimeWorkingRoot,
-    TOOL_EXPOSURE_DESCRIPTOR_CODEC_REVISION, TOOL_EXPOSURE_DESCRIPTOR_V2_CODEC_REVISION,
-    TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION, TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION,
-    TerminalRecordRejection, Timestamp, ToolBindingError, ToolExecutorBindings, ToolPresentation,
-    ToolRuntime, WorkspacePolicy, actor_command_effect, control_error_from_durable,
-    read_terminal_result_record,
+    DurableOperationState, DurableTerminalResultRecord, FrozenToolExposureDescriptor,
+    FrozenToolProjectionDescriptorV2, FrozenToolRegistry, FrozenToolRegistryDescriptor,
+    LanguageModel, RuntimeLifecycle, RuntimeOperationLedger, RuntimeRevalidationWitness,
+    RuntimeWorkingRoot, TOOL_EXPOSURE_DESCRIPTOR_CODEC_REVISION,
+    TOOL_EXPOSURE_DESCRIPTOR_V2_CODEC_REVISION, TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION,
+    TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION, TerminalRecordRejection, Timestamp,
+    ToolBindingError, ToolExecutorBindings, ToolPresentation, ToolRuntime, WorkspacePolicy,
+    actor_command_effect, control_error_from_durable, read_terminal_result_record,
 };
 
 pub(in crate::runtime) fn runtime_revalidation_witness(
@@ -47,12 +46,12 @@ pub(in crate::runtime) fn runtime_revalidation_witness(
 }
 
 pub(in crate::runtime) fn rehydrate_runtime_indexes(
-    authority: &RuntimeCheckpoint,
+    authority: &DriverState,
     feed_sequences: &BTreeMap<CommandId, crate::feed::FeedSeq>,
     durable: bool,
 ) -> Result<(BTreeMap<CommandId, CommandLedgerEntry>, u64, u64), AgentError> {
-    let ledger = authority.manifest().ledger();
-    let active_turn = match authority.manifest().lifecycle() {
+    let ledger = authority.ledger();
+    let active_turn = match authority.lifecycle() {
         RuntimeLifecycle::Working {
             root: RuntimeWorkingRoot::Turn { turn_id, .. },
             ..
@@ -158,20 +157,7 @@ pub(in crate::runtime) fn rehydrate_runtime_indexes(
             },
         );
     }
-    let next_operation = ledger
-        .operations()
-        .into_iter()
-        .map(DurableOperationRecord::operation_id)
-        .max()
-        .unwrap_or(0)
-        .checked_add(1)
-        .ok_or_else(|| {
-            AgentError::new(
-                AgentErrorKind::Session,
-                "durable operation identity space was exhausted",
-            )
-        })?;
-    Ok((commands, next_command, next_operation))
+    Ok((commands, next_command, ledger.next_op()))
 }
 
 pub(in crate::runtime) fn terminal_record_for_command(
@@ -251,10 +237,10 @@ pub(in crate::runtime) fn terminal_record_for_command(
 }
 
 pub(in crate::runtime) fn terminal_record_at_checkpoint(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     command_id: &CommandId,
 ) -> Result<DurableTerminalResultRecord, AgentError> {
-    let ledger = checkpoint.manifest().ledger();
+    let ledger = checkpoint.ledger();
     let command = ledger
         .commands()
         .into_iter()
@@ -269,7 +255,7 @@ pub(in crate::runtime) fn terminal_record_at_checkpoint(
 }
 
 pub(in crate::runtime) fn reconstruct_persisted_tools(
-    manifest: &RuntimeManifest,
+    manifest: &DriverState,
     bindings: &ToolExecutorBindings,
 ) -> Result<(FrozenToolRegistry, ToolPresentation), AgentError> {
     let tools = manifest.tools();

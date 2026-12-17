@@ -277,26 +277,18 @@ async fn recompiling_fork_publication_is_read_from_the_feed_without_a_runtime() 
     let result = session.agent().prompt("work").await?.result().await?;
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     let source = session.release().await?;
-    let before = store.stats().await?;
+    let before = store.usage().await?;
     assert!(
         read_all(&sessions, source.session_id())
             .await?
             .iter()
             .all(|record| !matches!(record.header().change, FeedChange::Branched { .. }))
     );
-    assert_eq!(store.stats().await?, before);
+    assert_eq!(store.usage().await?, before);
 
-    for (operation, instructions, transition) in [
-        (
-            "fork:feed-unchanged",
-            "original instructions",
-            crate::sessions::feed::FeedBranchTransition::Fork,
-        ),
-        (
-            "fork:feed-edited",
-            "edited instructions",
-            crate::sessions::feed::FeedBranchTransition::Rebind,
-        ),
+    for (operation, instructions) in [
+        ("fork:feed-unchanged", "original instructions"),
+        ("fork:feed-edited", "edited instructions"),
     ] {
         let outcome = sessions
             .fork(ForkSessionRequest::recompiling(
@@ -308,17 +300,22 @@ async fn recompiling_fork_publication_is_read_from_the_feed_without_a_runtime() 
         let ForkSessionOutcome::Forked { target, .. } = &outcome else {
             return Err("the fork did not publish".into());
         };
-        let before = store.stats().await?;
+        let before = store.usage().await?;
         let records = read_all(&sessions, source.session_id()).await?;
         let record = record_at(&records, outcome.feed_seq().ok_or("fork feed sequence")?)?;
         assert!(matches!(
             record.header().change,
             FeedChange::Branched { target: published, transition: kind, .. }
-                if published == target.checkpoint_id() && kind == transition
+                if published == target.checkpoint_id() && kind == crate::sessions::feed::FeedBranchTransition::Fork
         ));
-        assert_eq!(record.header().branch_id, target.branch_id());
+        assert_eq!(record.header().branch_id, source.branch_id());
+        assert_ne!(target.session_id(), source.session_id());
+        let fork = read_all(&sessions, target.session_id()).await?;
+        assert!(
+            matches!(fork[0].header().change, FeedChange::Created { genesis, .. } if genesis == target.checkpoint_id())
+        );
         assert_eq!(
-            store.stats().await?,
+            store.usage().await?,
             before,
             "feed inspection writes nothing"
         );
@@ -327,7 +324,7 @@ async fn recompiling_fork_publication_is_read_from_the_feed_without_a_runtime() 
 }
 
 #[tokio::test]
-async fn feed_items_fall_back_by_entry_identity_and_never_guess() -> TestResult {
+async fn feed_items_retain_exact_entry_identity_and_never_guess() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let sessions = AgentSessions::new(SessionBackend::memory()?)?;
@@ -400,26 +397,28 @@ async fn feed_items_fall_back_by_entry_identity_and_never_guess() -> TestResult 
         return Err("a quiescent head prunes".into());
     };
     let FeedItemsOutcome::Items {
-        checkpoint: fallback,
+        checkpoint: retained_checkpoint,
         items: retained,
     } = sessions.feed_items(request).await?
     else {
         return Err("the head still holds the appended items".into());
     };
-    assert_eq!(fallback, released.checkpoint_id());
+    assert_eq!(retained_checkpoint, request.checkpoint);
     assert_eq!(retained, items);
-    // The fallback head locates a range only by a named first entry.
-    assert_eq!(
-        sessions.feed_items(anonymous).await?,
-        FeedItemsOutcome::NotRetained
+    assert!(
+        matches!(sessions.feed_items(anonymous).await?, FeedItemsOutcome::Items { items: after, .. } if after == items)
     );
     let removed = FeedItemsRequest {
         first_entry: Some(EntryId::try_from(Uuid::from_u128(0xdead))?),
         ..request
     };
     assert_eq!(
-        sessions.feed_items(removed).await?,
-        FeedItemsOutcome::NotRetained
+        sessions
+            .feed_items(removed)
+            .await
+            .expect_err("false entry identity")
+            .kind(),
+        AgentSessionsErrorKind::InvalidInput
     );
     Ok(())
 }
@@ -515,9 +514,9 @@ async fn pruned_terminal_lookup_does_not_compare_an_older_turn_with_later_histor
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let database = directory.path().join("terminal-lookup.sqlite3");
-    let store = Arc::new(SqliteSessionStore::open_with_clock(
+    let store = Arc::new(SqliteRowStore::open(
         &database,
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
+        MemoryStoreLimits::default(),
     )?);
     let sessions = AgentSessions::new(SessionBackend::from_store(
         store.clone(),
@@ -553,10 +552,6 @@ async fn pruned_terminal_lookup_does_not_compare_an_older_turn_with_later_histor
         .await?;
     let head = session.release().await?;
     sessions.prune_history(head).await?;
-    assert!(matches!(
-        store.load_checkpoint(request.checkpoint).await,
-        Err(SessionStoreError::Pruned)
-    ));
     // The terminal's own retained checkpoint still authenticates the first history.
     let exact = sessions
         .feed_terminal(FeedTerminalRequest {
@@ -564,56 +559,48 @@ async fn pruned_terminal_lookup_does_not_compare_an_older_turn_with_later_histor
             ..request
         })
         .await?;
-    assert!(matches!(exact, FeedTerminalOutcome::Terminal(_)));
+    let FeedTerminalOutcome::Terminal(read) = exact else {
+        return Err("the first terminal is still retained".into());
+    };
+    assert_eq!(read.result().turn_id(), first.turn_id());
+    assert_eq!(read.result().conversation(), first.conversation());
     let mut outcomes = sessions.feed_terminals(vec![request, request]).await;
     outcomes.push(sessions.feed_terminal(request).await);
-    outcomes.push(AgentSessions::inspect_feed_terminal_sqlite(
-        &database, &request,
-    ));
     for outcome in outcomes {
-        let FeedTerminalOutcome::Terminal(read) = outcome? else {
-            return Err("the first terminal is still retained".into());
-        };
-        assert_eq!(read.result().turn_id(), first.turn_id());
-        assert!(matches!(
-            read.result().outcome(),
-            TurnResultOutcome::Completed(_)
-        ));
-        assert_eq!(read.result().conversation(), first.conversation());
+        assert_eq!(
+            outcome
+                .expect_err("admission does not publish the terminal")
+                .kind(),
+            AgentSessionsErrorKind::InvalidInput
+        );
     }
     Ok(())
 }
 
+#[cfg(feature = "test-support")]
 fn sqlite_sessions_with_feed_limits(
     path: &Path,
     feed: store::MemoryFeedLimits,
 ) -> TestResult<AgentSessions> {
-    let store = SqliteSessionStore::open_with_clock_and_options(
-        path,
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-        store::SqliteStoreOptions::new(
-            MemoryStoreLimits::default().with_feed_limits(feed),
-            NonZeroUsize::new(8).ok_or("queue")?,
-        ),
-    )?;
+    let store = SqliteRowStore::open(path, MemoryStoreLimits::default().with_feed_limits(feed))?;
     Ok(AgentSessions::new(SessionBackend::from_store(
         Arc::new(store),
         RuntimeDurability::Required,
     ))?)
 }
 
-fn inspected_records(path: &Path, request: FeedPageRequest) -> TestResult<Vec<FeedRecord>> {
-    match AgentSessions::inspect_feed_sqlite(path, request)? {
+async fn inspected_records(
+    sessions: &AgentSessions,
+    request: FeedPageRequest,
+) -> TestResult<Vec<FeedRecord>> {
+    match sessions.feed_page(request).await? {
         FeedPage::Records { records, .. } => Ok(records),
         FeedPage::BehindRetention { .. } => Err("the inspected cursor fell behind".into()),
     }
 }
 
-/// The read-only twin pages the same records over one snapshot, follows the
-/// cursor, and takes no lease: a session holding its lease reads too and
-/// keeps running afterwards.
 #[tokio::test]
-async fn inspect_feed_sqlite_pages_a_snapshot_without_a_lease() -> TestResult {
+async fn sqlite_feed_pages_do_not_interrupt_attached_sessions() -> TestResult {
     let directory = tempfile::tempdir()?;
     let database = directory.path().join("feed.sqlite3");
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
@@ -644,7 +631,7 @@ async fn inspect_feed_sqlite_pages_a_snapshot_without_a_lease() -> TestResult {
         records: first,
         retained_from,
         tail: observed,
-    } = AgentSessions::inspect_feed_sqlite(&database, two)?
+    } = sessions.feed_page(two).await?
     else {
         return Err("records".into());
     };
@@ -656,22 +643,24 @@ async fn inspect_feed_sqlite_pages_a_snapshot_without_a_lease() -> TestResult {
         .fold(FeedCursor::start(session), FeedCursor::advanced_past);
     assert_eq!(cursor.applied(), FeedSeq::new(2));
     assert_eq!(
-        inspected_records(&database, FeedPageRequest::after(cursor))?,
+        inspected_records(&sessions, FeedPageRequest::after(cursor)).await?,
         records[2..]
     );
     assert!(
         inspected_records(
-            &database,
+            &sessions,
             FeedPageRequest::after(FeedCursor::new(session, tail))
-        )?
+        )
+        .await?
         .is_empty(),
         "a cursor at the tail reads an empty page"
     );
 
     let held_records = inspected_records(
-        &database,
+        &sessions,
         FeedPageRequest::after(FeedCursor::start(held_id)),
-    )?;
+    )
+    .await?;
     assert!(matches!(
         held_records.first().map(|record| &record.header().change),
         Some(FeedChange::Created { .. })
@@ -682,28 +671,20 @@ async fn inspect_feed_sqlite_pages_a_snapshot_without_a_lease() -> TestResult {
         max_records: NonZeroUsize::new(257).ok_or("257")?,
     };
     assert_eq!(
-        AgentSessions::inspect_feed_sqlite(&database, oversized)
+        sessions
+            .feed_page(oversized)
+            .await
             .err()
             .map(|error| error.kind()),
         Some(AgentSessionsErrorKind::InvalidInput)
     );
     let unknown = SessionId::try_from(Uuid::from_u128(0xfeed))?;
     assert_eq!(
-        AgentSessions::inspect_feed_sqlite(
-            &database,
-            FeedPageRequest::after(FeedCursor::start(unknown))
-        )
-        .err()
-        .map(|error| error.kind()),
-        Some(AgentSessionsErrorKind::NotFound)
-    );
-    assert_eq!(
-        AgentSessions::inspect_feed_sqlite(
-            directory.path().join("missing.sqlite3"),
-            FeedPageRequest::after(FeedCursor::start(session))
-        )
-        .err()
-        .map(|error| error.kind()),
+        sessions
+            .feed_page(FeedPageRequest::after(FeedCursor::start(unknown)))
+            .await
+            .err()
+            .map(|error| error.kind()),
         Some(AgentSessionsErrorKind::NotFound)
     );
 
@@ -719,10 +700,9 @@ async fn inspect_feed_sqlite_pages_a_snapshot_without_a_lease() -> TestResult {
     Ok(())
 }
 
-/// Below the retained window the twin answers as the runtime read does: the
-/// window and the session's heads, never records.
+#[cfg(feature = "test-support")]
 #[tokio::test]
-async fn inspect_feed_sqlite_answers_behind_retention_below_the_window() -> TestResult {
+async fn sqlite_feed_answers_behind_retention_below_the_window() -> TestResult {
     let directory = tempfile::tempdir()?;
     let database = directory.path().join("feed.sqlite3");
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
@@ -734,8 +714,8 @@ async fn inspect_feed_sqlite_answers_behind_retention_below_the_window() -> Test
     let session = released.session_id();
 
     let start = FeedPageRequest::after(FeedCursor::start(session));
-    let inspected = AgentSessions::inspect_feed_sqlite(&database, start)?;
-    assert_eq!(inspected, sessions.feed_page(start).await?);
+    sessions.reclaim().await?;
+    let inspected = sessions.feed_page(start).await?;
     let FeedPage::BehindRetention {
         retained_from,
         tail,
@@ -748,7 +728,7 @@ async fn inspect_feed_sqlite_answers_behind_retention_below_the_window() -> Test
     assert_eq!(heads, [released]);
 
     let resumed = FeedCursor::new(session, FeedSeq::new(retained_from.get() - 1));
-    let retained = inspected_records(&database, FeedPageRequest::after(resumed))?;
+    let retained = inspected_records(&sessions, FeedPageRequest::after(resumed)).await?;
     assert_eq!(
         retained
             .iter()
@@ -761,10 +741,8 @@ async fn inspect_feed_sqlite_answers_behind_retention_below_the_window() -> Test
     Ok(())
 }
 
-/// The content twins read the same items, call and terminal as the runtime
-/// reads, refuse the same way, and fall back to the head after a prune.
 #[tokio::test]
-async fn inspect_feed_content_twins_read_sqlite_snapshots() -> TestResult {
+async fn sqlite_feed_content_reads_validate_ranges_and_identity() -> TestResult {
     let directory = tempfile::tempdir()?;
     let database = directory.path().join("feed.sqlite3");
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
@@ -796,8 +774,7 @@ async fn inspect_feed_content_twins_read_sqlite_snapshots() -> TestResult {
         first_entry: Some(first_entry),
         last_entry: Some(last_entry),
     };
-    let inspected = AgentSessions::inspect_feed_items_sqlite(&database, &items)?;
-    assert_eq!(inspected, sessions.feed_items(items).await?);
+    let inspected = sessions.feed_items(items).await?;
     let FeedItemsOutcome::Items { checkpoint, .. } = &inspected else {
         return Err("the record's own checkpoint holds its items".into());
     };
@@ -807,7 +784,9 @@ async fn inspect_feed_content_twins_read_sqlite_snapshots() -> TestResult {
         ..items
     };
     assert_eq!(
-        AgentSessions::inspect_feed_items_sqlite(&database, &shifted)
+        sessions
+            .feed_items(shifted)
+            .await
             .err()
             .map(|error| error.kind()),
         Some(AgentSessionsErrorKind::InvalidInput)
@@ -816,21 +795,13 @@ async fn inspect_feed_content_twins_read_sqlite_snapshots() -> TestResult {
         session: SessionId::try_from(Uuid::from_u128(0xfeed))?,
         ..items
     };
-    // The named checkpoint is read directly, as the live read does, so a
-    // checkpoint named under another session is refused the same way by both.
-    assert_eq!(
-        AgentSessions::inspect_feed_items_sqlite(&database, &unknown)
-            .err()
-            .map(|error| error.kind()),
-        Some(AgentSessionsErrorKind::InvalidInput)
-    );
     assert_eq!(
         sessions
             .feed_items(unknown)
             .await
             .err()
             .map(|error| error.kind()),
-        Some(AgentSessionsErrorKind::InvalidInput)
+        Some(AgentSessionsErrorKind::NotFound)
     );
 
     let (terminal_record, turn_id) = records
@@ -848,9 +819,7 @@ async fn inspect_feed_content_twins_read_sqlite_snapshots() -> TestResult {
         checkpoint: checkpoint_of(terminal_record)?,
         turn_id,
     };
-    let FeedTerminalOutcome::Terminal(read) =
-        AgentSessions::inspect_feed_terminal_sqlite(&database, &terminal)?
-    else {
+    let FeedTerminalOutcome::Terminal(read) = sessions.feed_terminal(terminal).await? else {
         return Err("the terminal's own checkpoint holds its record".into());
     };
     assert_eq!(read.checkpoint(), terminal.checkpoint);
@@ -861,15 +830,14 @@ async fn inspect_feed_content_twins_read_sqlite_snapshots() -> TestResult {
     ));
     assert!(read.abandoned_turn().is_none());
     assert_eq!(
-        AgentSessions::inspect_feed_terminal_sqlite(
-            &database,
-            &FeedTerminalRequest {
+        sessions
+            .feed_terminal(FeedTerminalRequest {
                 checkpoint: checkpoint_of(&records[0])?,
                 ..terminal
-            }
-        )
-        .err()
-        .map(|error| error.kind()),
+            })
+            .await
+            .err()
+            .map(|error| error.kind()),
         Some(AgentSessionsErrorKind::InvalidInput),
         "an exact checkpoint without the terminal is not a guess"
     );
@@ -877,20 +845,7 @@ async fn inspect_feed_content_twins_read_sqlite_snapshots() -> TestResult {
     let PruneHistoryOutcome::Pruned(_) = sessions.prune_history(released).await? else {
         return Err("a quiescent head prunes".into());
     };
-    let fallback = AgentSessions::inspect_feed_items_sqlite(&database, &items)?;
-    assert_eq!(fallback, sessions.feed_items(items).await?);
-    let FeedItemsOutcome::Items { checkpoint, .. } = fallback else {
-        return Err("the head still holds the appended items".into());
-    };
-    assert_eq!(checkpoint, released.checkpoint_id());
-    let removed = FeedItemsRequest {
-        first_entry: Some(EntryId::try_from(Uuid::from_u128(0xdead))?),
-        ..items
-    };
-    assert_eq!(
-        AgentSessions::inspect_feed_items_sqlite(&database, &removed)?,
-        FeedItemsOutcome::NotRetained
-    );
+    assert_eq!(sessions.feed_items(items).await?, inspected);
 
     let account = b"carry-account";
     let CreateSessionOutcome::Created { session, .. } = sessions
@@ -917,8 +872,7 @@ async fn inspect_feed_content_twins_read_sqlite_snapshots() -> TestResult {
         checkpoint: genesis.checkpoint_id(),
         call: FeedCallTarget::Call(CallId::try_from(Uuid::from_u128(0xca11))?),
     };
-    let inspected = AgentSessions::inspect_feed_call_sqlite(&database, &call)?;
-    assert_eq!(inspected, sessions.feed_call(call).await?);
+    let inspected = sessions.feed_call(call).await?;
     assert!(matches!(
         inspected,
         FeedCallOutcome::Call {
@@ -927,15 +881,14 @@ async fn inspect_feed_content_twins_read_sqlite_snapshots() -> TestResult {
         } if checkpoint == genesis.checkpoint_id()
     ));
     assert_eq!(
-        AgentSessions::inspect_feed_call_sqlite(
-            &database,
-            &FeedCallRequest {
+        sessions
+            .feed_call(FeedCallRequest {
                 call: FeedCallTarget::Call(CallId::try_from(Uuid::from_u128(0xdead))?),
                 ..call
-            }
-        )
-        .err()
-        .map(|error| error.kind()),
+            })
+            .await
+            .err()
+            .map(|error| error.kind()),
         Some(AgentSessionsErrorKind::InvalidInput)
     );
     session.release().await?;
@@ -943,14 +896,17 @@ async fn inspect_feed_content_twins_read_sqlite_snapshots() -> TestResult {
 }
 
 #[tokio::test]
-async fn abandonment_terminal_report_survives_parent_pruning_and_sqlite_inspection() -> TestResult {
+async fn abandonment_terminal_report_survives_pruning() -> TestResult {
     let directory = tempfile::tempdir()?;
     let database = directory.path().join("working-inspect.sqlite3");
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::open_with_clock(
-        &database,
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
+    let store = Probe::new(
+        Arc::new(SqliteRowStore::open(
+            &database,
+            MemoryStoreLimits::default(),
+        )?),
+        Cut::Prepared,
+    );
     let sessions = sessions_over(&store, RuntimeDurability::Required)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
@@ -962,8 +918,7 @@ async fn abandonment_terminal_report_survives_parent_pruning_and_sqlite_inspecti
             )?,
         ))
         .await?;
-    let source = session.release().await?;
-    let (head, turn_id) = commit_working_head(&store, source).await?;
+    let (head, turn_id) = interrupt_prompt(session, &store).await?;
     assert_eq!(sessions.head_running_turn(head).await?, Some(turn_id));
     let status = sessions
         .context_status(ContextStatusRequest::new(
@@ -977,7 +932,7 @@ async fn abandonment_terminal_report_survives_parent_pruning_and_sqlite_inspecti
     };
     assert_eq!(
         Some(report.clone()),
-        AgentSessions::inspect_recovery_sqlite(&database, head)?
+        sessions.load_exact(head, "test").await?.recovery_report()
     );
     let OpenSessionOutcome::Opened {
         session: reopened, ..
@@ -1015,12 +970,7 @@ async fn abandonment_terminal_report_survives_parent_pruning_and_sqlite_inspecti
         assert_eq!(read.result().usage().model_operations(), 0);
         Ok(())
     };
-    assert_report(AgentSessions::inspect_feed_terminal_sqlite(
-        &database, &request,
-    )?)?;
     assert_report(sessions.feed_terminal(request).await?)?;
-    // Pruning keeps the current head's immediate parent. Advance past the
-    // closure so the abandoned Working cut is outside that retained pair.
     let advanced = reopened
         .agent()
         .prompt("advance pruning horizon")
@@ -1033,13 +983,6 @@ async fn abandonment_terminal_report_survives_parent_pruning_and_sqlite_inspecti
     ));
     let released = reopened.release().await?;
     sessions.prune_history(released).await?;
-    assert!(matches!(
-        store.load_checkpoint(head.checkpoint_id()).await,
-        Err(SessionStoreError::Pruned)
-    ));
-    assert_report(AgentSessions::inspect_feed_terminal_sqlite(
-        &database, &request,
-    )?)?;
     assert_report(sessions.feed_terminal(request).await?)?;
     Ok(())
 }

@@ -5,7 +5,7 @@
 //! not hold, and recovery commits state their closure in the vocabulary of
 //! live work.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use plakous_model::{
@@ -20,17 +20,17 @@ use crate::manifest::{RuntimeContextTransitionKind, RuntimeOperationRoot};
 use crate::runtime::feed_views::{self, CommandOperation};
 use crate::session::{BranchTransitionMode, SessionWorkflowId};
 use crate::{
-    AgentError, AgentErrorKind, CommandId, DurableCommandDisposition, DurableCommandRecord,
-    DurableOperationKind, DurableOperationRecord, DurableOperationState, RuntimeCheckpoint,
-    RuntimeLifecycle, RuntimeWorkingRoot,
+    AgentError, AgentErrorKind, CommandId, DriverState, DurableCommandDisposition,
+    DurableOperationKind, DurableOperationRecord, DurableOperationState, RuntimeLifecycle,
+    RuntimeWorkingRoot,
 };
 
 /// The facts of a create: the session and whether its genesis was seeded.
 /// A seeded genesis's history is the session's starting point, not an append.
-pub(crate) fn genesis_facts(operation_id: &str, genesis: &RuntimeCheckpoint) -> Vec<FeedFact> {
+pub(crate) fn genesis_facts(operation_id: &str, genesis: &DriverState) -> Vec<FeedFact> {
     vec![FeedFact::SessionCreated {
         operation_id: operation_id.to_owned(),
-        seeded: !genesis.manifest().canonical().history().is_empty(),
+        seeded: !genesis.canonical().history().is_empty(),
     }]
 }
 
@@ -40,7 +40,7 @@ pub(crate) fn branch_facts(
     workflow_id: SessionWorkflowId,
     operation_id: &str,
     transition: BranchTransitionMode,
-    target: &RuntimeCheckpoint,
+    target: &DriverState,
 ) -> Vec<FeedFact> {
     let kind = match transition {
         BranchTransitionMode::OrdinaryFork => FeedWorkflowKind::Fork,
@@ -71,11 +71,11 @@ pub(crate) fn branch_facts(
 ///
 /// Refuses ledger records whose exact encodings this build cannot read.
 pub(crate) fn commit_facts(
-    parent: &RuntimeCheckpoint,
-    successor: &Arc<RuntimeCheckpoint>,
+    parent: &DriverState,
+    successor: &Arc<DriverState>,
 ) -> Result<Vec<FeedFact>, AgentError> {
     let mut facts = command_facts(parent, successor)?;
-    let operations = advanced_operations(parent, successor);
+    let operations = advanced_operations(successor);
     let checkpoint_id = successor.id();
     let mut settled = Vec::new();
     for record in &operations {
@@ -108,11 +108,10 @@ pub(crate) fn commit_facts(
             }
         }
     }
-    let turn_id = owning_turn(parent.manifest().lifecycle())
-        .or_else(|| owning_turn(successor.manifest().lifecycle()));
+    let turn_id = owning_turn(parent.lifecycle()).or_else(|| owning_turn(successor.lifecycle()));
     let history = history_facts(
-        parent.manifest().canonical().history(),
-        successor.manifest().canonical().history(),
+        parent.canonical().history(),
+        successor.canonical().history(),
         turn_id,
     );
     let closed_exchange = history.iter().any(|fact| {
@@ -154,27 +153,19 @@ pub(crate) fn commit_facts(
 }
 
 fn command_facts(
-    parent: &RuntimeCheckpoint,
-    successor: &RuntimeCheckpoint,
+    parent: &DriverState,
+    successor: &DriverState,
 ) -> Result<Vec<FeedFact>, AgentError> {
-    let ledger = successor.manifest().ledger();
-    let appended: Vec<&DurableCommandRecord> = ledger
-        .command_delta_since(parent.manifest().ledger())
-        .unwrap_or_else(|| {
-            let last = parent
-                .manifest()
-                .ledger()
-                .commands()
-                .last()
-                .map_or(0, |record| record.sequence());
-            ledger
-                .commands()
-                .into_iter()
-                .filter(|record| record.sequence() > last)
-                .collect()
-        });
-    appended
+    let ledger = successor.ledger();
+    let last = parent
+        .ledger()
+        .commands()
+        .last()
+        .map_or(0, |record| record.sequence());
+    ledger
+        .commands()
         .into_iter()
+        .filter(|record| record.sequence() > last)
         .map(|record| {
             let view = feed_views::command_view(record)?;
             let command_id = CommandId::new(record.command_id())
@@ -199,28 +190,12 @@ fn command_facts(
 }
 
 /// The records this commit changed, each once, in operation order.
-fn advanced_operations<'a>(
-    parent: &RuntimeCheckpoint,
-    successor: &'a RuntimeCheckpoint,
-) -> Vec<&'a DurableOperationRecord> {
-    let ledger = successor.manifest().ledger();
+fn advanced_operations(successor: &DriverState) -> Vec<&DurableOperationRecord> {
+    let ledger = successor.ledger();
     let checkpoint_id = successor.id();
-    let changed: BTreeMap<u64, &DurableOperationRecord> = ledger
-        .operation_delta_since(parent.manifest().ledger())
-        .map_or_else(
-            || ledger.operations(),
-            |delta| {
-                delta
-                    .into_iter()
-                    .map(crate::manifest::OperationLedgerMutationRef::record)
-                    .collect()
-            },
-        )
+    ledger
+        .operations()
         .into_iter()
-        .map(|record| (record.operation_id(), record))
-        .collect();
-    changed
-        .into_values()
         .filter(|record| {
             record
                 .transitions()
@@ -248,8 +223,8 @@ fn reported_state(state: &DurableOperationState) -> Option<FeedOperationState> {
 }
 
 fn operation_kind(
-    parent: &RuntimeCheckpoint,
-    successor: &RuntimeCheckpoint,
+    parent: &DriverState,
+    successor: &DriverState,
     record: &DurableOperationRecord,
 ) -> Option<FeedOperationKind> {
     Some(match record.kind() {
@@ -272,7 +247,6 @@ fn operation_kind(
         DurableOperationKind::ProcessSession { session_id, .. } => {
             let job_number = [successor, parent].into_iter().find_map(|checkpoint| {
                 checkpoint
-                    .manifest()
                     .jobs()
                     .rows()
                     .iter()
@@ -342,8 +316,8 @@ fn finalized_here(record: &DurableOperationRecord, checkpoint_id: CheckpointId) 
 /// with its abandoned turn) is `Abandoned`; any other recorded failure is a
 /// live `Failed`.
 fn compaction_outcome(
-    parent: &RuntimeCheckpoint,
-    successor: &RuntimeCheckpoint,
+    parent: &DriverState,
+    successor: &DriverState,
     record: &DurableOperationRecord,
     view: &feed_views::CompactionView,
 ) -> Result<FeedWorkflowOutcome, AgentError> {
@@ -352,10 +326,10 @@ fn compaction_outcome(
             "feed compaction record is not a compaction",
         ));
     };
-    let transition = successor.manifest().canonical().context().transition();
+    let transition = successor.canonical().context().transition();
     if let Some(transition) = transition.filter(|transition| {
         transition.kind() == RuntimeContextTransitionKind::SuccessfulCompaction
-            && parent.manifest().canonical().context().transition() != Some(transition)
+            && parent.canonical().context().transition() != Some(transition)
     }) {
         let tokens_after = view
             .tokens_after
@@ -369,15 +343,14 @@ fn compaction_outcome(
             target: locator(successor),
             pass: view.pass,
             selected_segments: count(replaced_segments(
-                parent.manifest().canonical().history(),
-                successor.manifest().canonical().history(),
+                parent.canonical().history(),
+                successor.canonical().history(),
             )),
             tokens_before: view.tokens_before,
             tokens_after,
         });
     }
     let summary = successor
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -537,8 +510,8 @@ fn history_facts(
 }
 
 fn terminal_facts(
-    parent: &RuntimeCheckpoint,
-    successor: &Arc<RuntimeCheckpoint>,
+    parent: &DriverState,
+    successor: &Arc<DriverState>,
     operations: &[&DurableOperationRecord],
     closed_exchange: bool,
 ) -> Result<Vec<FeedFact>, AgentError> {
@@ -554,7 +527,6 @@ fn terminal_facts(
             continue;
         }
         if parent
-            .manifest()
             .ledger()
             .operation(record.operation_id())
             .is_some_and(|prior| matches!(prior.state(), DurableOperationState::Finalized(_)))
@@ -580,8 +552,8 @@ fn terminal_facts(
         .collect())
 }
 
-fn locator(checkpoint: &RuntimeCheckpoint) -> FeedLocator {
-    let topology = checkpoint.manifest().topology();
+fn locator(checkpoint: &DriverState) -> FeedLocator {
+    let topology = checkpoint.topology();
     FeedLocator {
         session_id: topology.session_id,
         branch_id: topology.branch_id,

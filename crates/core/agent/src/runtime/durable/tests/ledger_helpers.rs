@@ -36,7 +36,6 @@ pub(super) fn durable_state_name(state: &DurableOperationState) -> &'static str 
 pub(super) fn describe_ledger(result: &TurnResult) -> String {
     result
         .checkpoint()
-        .manifest()
         .ledger()
         .operations()
         .into_iter()

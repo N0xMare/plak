@@ -19,7 +19,7 @@ use super::codec::{
     root_text, session_head, uint_at,
 };
 use super::open::{CALL_COLUMNS, decode_call};
-use crate::sessions::store::sqlite::sql::{MAX_SAFE_INTEGER, Sql, bind};
+use crate::sessions::store::sql::{MAX_SAFE_INTEGER, Sql, bind};
 
 /// The feed sequence and history epoch a checkpoint was published at.
 fn resolve<C: Sql>(c: &C, session: SessionId, at: CheckpointId) -> Result<(u64, u64)> {

@@ -1,6 +1,6 @@
 //! Single-terminal transitions, result records and error reconstruction.
 
-use crate::manifest::RuntimeCheckpoint;
+use crate::manifest::DriverState;
 use crate::runtime::cleanup::error_with_cleanup_disposition;
 use crate::runtime::continuation::runtime_component;
 use crate::runtime::control::usage_error;
@@ -27,7 +27,9 @@ use plakous_model::{
     ModelResponse, TurnId, Usage,
 };
 use plakous_tools::{ToolOutcome, ToolOutcomeKind, ToolRuntimeError, ToolRuntimeErrorKind};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::collections::BTreeSet;
 use std::panic::AssertUnwindSafe;
 #[cfg(test)]
 use std::sync::atomic::Ordering;
@@ -717,11 +719,7 @@ impl DurableSessionStoreError {
             // it before any checkpoint write, so the canonical error codec is
             // unchanged.
             SessionStoreError::Conflict | SessionStoreError::RunningJobs => Self::Conflict,
-            // An open-time refusal never reaches a checkpoint, so it shares
-            // the durable tag of another owner's hold.
-            SessionStoreError::LeaseHeld | SessionStoreError::StoreOwned => Self::LeaseHeld,
-            SessionStoreError::LeaseExpired => Self::LeaseExpired,
-            SessionStoreError::LeaseDomainMismatch => Self::LeaseDomainMismatch,
+            SessionStoreError::StoreOwned => Self::StoreOwned,
             SessionStoreError::FenceSuperseded => Self::FenceSuperseded,
             // The host-only diagnostic adds no durable error tag or epoch cut.
             SessionStoreError::NotLineHead => Self::NotLineHead,
@@ -755,9 +753,7 @@ impl DurableSessionStoreError {
             Self::NotFound => SessionStoreError::NotFound,
             Self::IdentityConflict => SessionStoreError::IdentityConflict,
             Self::Conflict => SessionStoreError::Conflict,
-            Self::LeaseHeld => SessionStoreError::LeaseHeld,
-            Self::LeaseExpired => SessionStoreError::LeaseExpired,
-            Self::LeaseDomainMismatch => SessionStoreError::LeaseDomainMismatch,
+            Self::StoreOwned => SessionStoreError::StoreOwned,
             Self::FenceSuperseded => SessionStoreError::FenceSuperseded,
             Self::NotLineHead => SessionStoreError::NotLineHead,
             Self::Archived => SessionStoreError::Archived,
@@ -1156,9 +1152,8 @@ pub(super) fn actor_panic_error() -> AgentError {
 pub(super) const TERMINAL_RESULT_RECORD_VERSION: u32 = 2;
 
 /// Canonical bounded terminal authority retained by the root operation after
-/// finalization. The checkpoint binding is compositional and non-recursive:
-/// the record names the checkpoint and exact canonical history identity while
-/// the store retains that checkpoint's content-addressed object graph.
+/// finalization. The checkpoint identifies the as-of item rows; their history
+/// must match the conversation identity in the record.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub(in crate::runtime) struct DurableTerminalResultRecord {
     pub(in crate::runtime) remedy: Option<crate::runtime::operation_record::DecidedRemedy>,
@@ -1200,9 +1195,7 @@ pub(in crate::runtime) enum DurableSessionStoreError {
     NotFound,
     IdentityConflict,
     Conflict,
-    LeaseHeld,
-    LeaseExpired,
-    LeaseDomainMismatch,
+    StoreOwned,
     FenceSuperseded,
     NotLineHead,
     Archived,
@@ -1275,7 +1268,7 @@ pub(in crate::runtime) struct PendingTerminalResultRecord {
 /// Whether reopening this checkpoint would close an unfinished turn itself.
 #[cfg(test)]
 #[must_use]
-pub(crate) fn checkpoint_recovers_an_abandoned_turn(checkpoint: &RuntimeCheckpoint) -> bool {
+pub(crate) fn checkpoint_recovers_an_abandoned_turn(checkpoint: &DriverState) -> bool {
     crate::runtime::durable::turn_recovery::reopen_abandons_working_turn(checkpoint)
 }
 
@@ -1339,14 +1332,14 @@ pub(in crate::runtime) fn completed_turn_result(
     turn_id: TurnId,
     response: ModelResponse,
     usage: TurnUsage,
-    checkpoint: Arc<RuntimeCheckpoint>,
+    checkpoint: Arc<DriverState>,
 ) -> TurnResult {
     TurnResult {
         context_overflow_remedy: None,
         turn_id,
         outcome: TurnResultOutcome::Completed(response),
         recovery_operation: None,
-        conversation: checkpoint.manifest().canonical().projection(),
+        conversation: checkpoint.canonical().projection(),
         checkpoint,
         usage,
         feed_seq: None,
@@ -1365,19 +1358,18 @@ pub(in crate::runtime) fn completed_turn_result(
 /// command or result record is inconsistent.
 #[cfg(test)]
 pub(crate) fn checkpoint_root_terminal_result(
-    checkpoint: &Arc<RuntimeCheckpoint>,
+    checkpoint: &Arc<DriverState>,
     command_id: &CommandId,
 ) -> Result<Option<TurnResult>, AgentError> {
-    let manifest = checkpoint.manifest();
-    let published_here = matches!(manifest.lifecycle(), crate::RuntimeLifecycle::Quiescent)
-        && terminal_published_here(manifest.ledger(), checkpoint.id(), command_id)?;
+    let published_here = matches!(checkpoint.lifecycle(), crate::RuntimeLifecycle::Quiescent)
+        && terminal_published_here(checkpoint.ledger(), checkpoint.id(), command_id)?;
     if !published_here {
         return Ok(None);
     }
     let terminal =
         crate::runtime::continuation::terminal_record_at_checkpoint(checkpoint, command_id)?;
     if terminal.checkpoint_id != checkpoint.id()
-        || manifest.canonical().history().identity() != terminal.conversation_identity
+        || checkpoint.canonical().history().identity() != terminal.conversation_identity
     {
         return Err(AgentError::new(
             AgentErrorKind::Session,
@@ -1425,7 +1417,7 @@ fn terminal_published_here(
 /// published at.
 pub(in crate::runtime) fn terminal_turn_result(
     terminal: &DurableTerminalResultRecord,
-    checkpoint: Arc<RuntimeCheckpoint>,
+    checkpoint: Arc<DriverState>,
 ) -> Result<TurnResult, AgentError> {
     let outcome = match terminal.outcome.clone() {
         DurableTerminalOutcome::Completed(response) => {
@@ -1450,37 +1442,26 @@ pub(in crate::runtime) fn terminal_turn_result(
         recovery_operation: matches!(outcome, TurnResultOutcome::RecoveryRequired(_))
             .then_some(terminal.operation_id.into()),
         outcome,
-        conversation: checkpoint.manifest().canonical().projection(),
+        conversation: checkpoint.canonical().projection(),
         checkpoint,
         usage: terminal.usage,
         feed_seq: None,
     })
 }
 
-/// Root terminal results a duplicate command can still rehydrate after
-/// history retention; older duplicates are refused as reclaimed.
-const RETAINED_TERMINAL_RESULTS: usize = 4;
-
-/// Finalized compaction passes whose source checkpoints history retention
-/// keeps, so a host can still read what the newest passes masked or folded.
-const RETAINED_COMPACTION_SOURCES: usize = 4;
-
-/// Historical checkpoints this head still names as authority: the checkpoints
-/// the most recent finalized root commands published their terminal results
-/// at, and the sources of the most recent finalized compaction passes. A
-/// duplicate of one of those commands rehydrates its result from there, and a
-/// compacted tool result's original is read from its pass's source, so history
-/// retention keeps them.
+/// Recent terminal and compaction source IDs for history retention tests.
+#[cfg(test)]
 #[must_use]
-pub(crate) fn checkpoint_retained_history(
-    checkpoint: &RuntimeCheckpoint,
-) -> BTreeSet<CheckpointId> {
+pub(crate) fn checkpoint_retained_history(checkpoint: &DriverState) -> BTreeSet<CheckpointId> {
+    const RETAINED_TERMINAL_RESULTS: usize = 4;
+    const RETAINED_COMPACTION_SOURCES: usize = 4;
+
     /// The source every compaction request record names, whatever its pass.
     #[derive(serde::Deserialize)]
     struct CompactionSource {
         source_checkpoint: CheckpointId,
     }
-    let operations = checkpoint.manifest().ledger().operations();
+    let operations = checkpoint.ledger().operations();
     let terminals = operations
         .iter()
         .filter_map(|operation| match operation.state() {
@@ -1516,34 +1497,30 @@ pub(crate) fn checkpoint_retained_history(
         .collect()
 }
 
-/// Whether the owner of `checkpoint`, its branch head, may prune the history
-/// below it now. A Quiescent head may. A Working head may only while no
-/// compaction workflow is between its identity commit and its receipt: its
-/// `Compaction` operation is recorded first and finalized last, and until then
-/// its recovery loads its source, its deterministic targets and their parent
-/// checkpoints by name. Everything else a Working turn's recovery reads is the
-/// head itself, and the terminal checkpoints it names are retained by
-/// [`checkpoint_retained_history`].
+/// Keep the source history available until an in-flight compaction finalizes.
 #[must_use]
-pub(crate) fn history_prunable_at(checkpoint: &RuntimeCheckpoint) -> bool {
-    let manifest = checkpoint.manifest();
-    matches!(manifest.lifecycle(), crate::RuntimeLifecycle::Quiescent)
-        || manifest.ledger().operations().into_iter().all(|operation| {
-            !matches!(
-                operation.kind(),
-                crate::DurableOperationKind::Compaction { .. }
-            ) || matches!(
-                operation.state(),
-                crate::DurableOperationState::Finalized(_)
-            )
-        })
+pub(crate) fn history_prunable_at(checkpoint: &DriverState) -> bool {
+    matches!(checkpoint.lifecycle(), crate::RuntimeLifecycle::Quiescent)
+        || checkpoint
+            .ledger()
+            .operations()
+            .into_iter()
+            .all(|operation| {
+                !matches!(
+                    operation.kind(),
+                    crate::DurableOperationKind::Compaction { .. }
+                ) || matches!(
+                    operation.state(),
+                    crate::DurableOperationState::Finalized(_)
+                )
+            })
 }
 
 /// Whether an exact reopen can close this Working head using saved local
 /// terminal evidence or the certified abandonment fold. This does not authorize
 /// advancing a stale product locator past an unseen definite terminal result.
 #[must_use]
-pub fn checkpoint_closes_on_reopen(checkpoint: &RuntimeCheckpoint) -> bool {
+pub fn checkpoint_closes_on_reopen(checkpoint: &DriverState) -> bool {
     crate::runtime::durable::turn_recovery::reopen_closes_working_turn(checkpoint)
 }
 

@@ -19,8 +19,9 @@ use super::codec::{
 };
 use super::commit::{
     advance_tail, append_feed, fenced, forked_origin, receipt_of, require_session_capacity,
+    seed_rows,
 };
-use crate::sessions::store::sqlite::sql::{Sql, bind};
+use crate::sessions::store::sql::{Sql, bind};
 
 fn has_open_root<C: Sql>(c: &C, session: SessionId) -> Result<bool> {
     Ok(one(
@@ -45,6 +46,8 @@ pub(in crate::sessions::store) fn fork<C: Sql>(
     meta: &Meta,
     request: &ForkSession,
 ) -> Result<Committed> {
+    #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+    let _trace = super::trace::label("fork");
     c.write(|c| {
         fenced(c, meta)?;
         if let Some((record, receipt)) = receipt_of(c, request.target, request.genesis)? {
@@ -56,7 +59,11 @@ pub(in crate::sessions::store) fn fork<C: Sql>(
         if request.target == request.source || load_session(c, request.target, false)?.is_some() {
             return Err(SessionStoreError::IdentityConflict);
         }
-        let source = live(c, request.source, true)?;
+        let source = live(
+            c,
+            request.source,
+            request.binding.is_none() || request.context.is_none(),
+        )?;
         if source.head != request.expected {
             return Err(SessionStoreError::Conflict);
         }
@@ -97,8 +104,8 @@ pub(in crate::sessions::store) fn fork<C: Sql>(
             feed: FeedTail::from_store(FeedSeq::new(1), FeedSeq::new(1)),
             history_epoch: 0,
             next_op: 1,
-            binding: source.binding.clone(),
-            context: source.context.clone(),
+            binding: request.binding.clone().unwrap_or(source.binding),
+            context: request.context.clone().unwrap_or(source.context),
         };
         insert_session(c, &target)?;
         let (target_id, source_id) = (request.target.to_string(), request.source.to_string());
@@ -120,6 +127,7 @@ pub(in crate::sessions::store) fn fork<C: Sql>(
              SELECT ?1, key, value FROM named_state WHERE session_id = ?2",
             bind![target_id, source_id],
         )?;
+        seed_rows(c, &target, &request.rows)?;
         append_feed(
             c,
             &target,
@@ -174,6 +182,8 @@ pub(in crate::sessions::store) fn archive<C: Sql>(
     meta: &Meta,
     request: &ArchiveSession,
 ) -> Result<ArchiveReceipt> {
+    #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+    let _trace = super::trace::label("archive");
     c.write(|c| {
         fenced(c, meta)?;
         let session = request.session_id();
@@ -261,6 +271,8 @@ pub(in crate::sessions::store) fn delete<C: Sql>(
     meta: &Meta,
     request: &DeleteSession,
 ) -> Result<DeleteReceipt> {
+    #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+    let _trace = super::trace::label("delete");
     c.write(|c| {
         fenced(c, meta)?;
         let session = request.session_id();
@@ -339,6 +351,8 @@ pub(in crate::sessions::store) fn prune<C: Sql>(
     meta: &Meta,
     request: &PruneSession,
 ) -> Result<PruneReceipt> {
+    #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+    let _trace = super::trace::label("prune");
     c.write(|c| {
         fenced(c, meta)?;
         let row = live(c, request.session, false)?;
@@ -399,12 +413,14 @@ pub(in crate::sessions::store) fn prune<C: Sql>(
 
 /// Feed retention: every session over a feed bound raises its floor and
 /// deletes the records below it, at most one trim batch per session in a
-/// bounded pass. The native backend vacuums afterwards.
+/// bounded pass. Native vacuum runs under the same writer fence.
 pub(in crate::sessions::store) fn trim_feeds<C: Sql>(
     c: &mut C,
     meta: &Meta,
     mode: StoreReclaimMode,
 ) -> Result<StoreReclaimReport> {
+    #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+    let _trace = super::trace::label("feed_trim");
     let limits = meta.limits.feed_limits();
     let batch = limits.trim_batch().get();
     let (mut records, mut bytes) = (0_u64, 0_u64);
@@ -466,6 +482,9 @@ pub(in crate::sessions::store) fn trim_feeds<C: Sql>(
                     bind![id, int(next)?],
                 )?)?;
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            c.batch("PRAGMA incremental_vacuum;")
+                .map_err(super::codec::map)?;
             Ok((removed, removed_bytes, pending))
         })?;
         records = records.saturating_add(removed);

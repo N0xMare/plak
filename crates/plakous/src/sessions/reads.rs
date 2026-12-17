@@ -7,202 +7,6 @@ use super::{
     history_page_preflight, project_history_page, require_export_job_terminals, runtime_error,
     store_error,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use {crate::sessions::store::SqliteSessionStore, std::path::Path};
-
-#[cfg(not(target_arch = "wasm32"))]
-impl AgentSessions {
-    /// Checks whether an exclusive stopped-home owner can abort a child retirement.
-    ///
-    /// # Errors
-    /// Refuses an unreadable runtime store; absence does not authorize abort.
-    #[doc(hidden)]
-    pub fn child_retirement_can_abort_sqlite(
-        path: impl AsRef<Path>,
-        locator: SessionLocator,
-    ) -> Result<bool, AgentSessionsError> {
-        SqliteSessionStore::inspect_child_retirement_abort(path, locator.session_id())
-            .map_err(store_error)
-    }
-
-    /// Read the current durable checkpoint revision of a SQLite branch.
-    ///
-    /// Only the locator's session and branch identify the read; its checkpoint
-    /// may have advanced. This acquires no runtime lease and never performs
-    /// recovery or a write. Lease release and pruning do not advance this value.
-    ///
-    /// # Errors
-    /// Returns typed schema, lookup, integrity or backend read failure.
-    pub fn inspect_branch_revision_sqlite(
-        path: impl AsRef<Path>,
-        locator: SessionLocator,
-    ) -> Result<u64, AgentSessionsError> {
-        let (head, _) = SqliteSessionStore::inspect_branch_metadata(path, locator.session_ref())
-            .map_err(store_error)?;
-        Ok(head.revision().get())
-    }
-
-    /// Read directory activity revisions with one read-only SQLite snapshot.
-    /// Missing or unreadable branches return `None` independently of other rows.
-    /// No runtime, lease, recovery or write is opened.
-    ///
-    /// # Errors
-    /// The shared database snapshot cannot be read or admitted.
-    pub fn inspect_branch_revisions_sqlite(
-        path: impl AsRef<Path>,
-        locators: &[SessionLocator],
-    ) -> Result<Vec<Option<u64>>, AgentSessionsError> {
-        let selectors = locators
-            .iter()
-            .map(|locator| locator.session_ref())
-            .collect::<Vec<_>>();
-        SqliteSessionStore::inspect_branch_revisions(path, &selectors).map_err(store_error)
-    }
-
-    /// Pages committed canonical history at one exact SQLite branch head,
-    /// including Working heads. This reads no uncommitted stream items, opens
-    /// no mutable runtime, takes no lease, and performs no recovery or writes.
-    /// Cursor, visibility and page bounds are the same as [`Self::history_page`].
-    /// A committed compaction segment projects as kind `compaction` with a short
-    /// display phrase; its summary and provider replay envelope are omitted.
-    ///
-    /// # Errors
-    ///
-    /// Returns typed lookup, stale-locator, integrity, schema, invalid-input,
-    /// or storage failure. Cursor/revision mismatch requests a resnapshot.
-    pub fn inspect_history_page_sqlite(
-        path: impl AsRef<Path>,
-        request: &SessionHistoryPageRequest,
-    ) -> Result<SessionHistoryPageOutcome, AgentSessionsError> {
-        if let Some(outcome) = history_page_preflight(request)? {
-            return Ok(outcome);
-        }
-        let loaded = SqliteSessionStore::inspect_branch(path, request.locator.session_ref())
-            .map_err(store_error)?;
-        let exact = ExactSource::validate(request.locator, &loaded)?;
-        Ok(project_history_page(
-            exact.checkpoint.manifest().canonical().history(),
-            request,
-            committed_compaction_facts(&exact.checkpoint),
-        ))
-    }
-
-    /// Reads the committed conversation and named state of one exact quiescent SQLite branch
-    /// head so it can seed a new session elsewhere, without opening a mutable
-    /// runtime, acquiring a lease, or calling a provider or tool.
-    ///
-    /// # Errors
-    ///
-    /// Returns typed lookup, stale-locator, integrity, schema, or storage
-    /// failure, and an invalid-input refusal when the head is an unfinished
-    /// turn.
-    pub fn export_history_sqlite(
-        path: impl AsRef<Path>,
-        locator: SessionLocator,
-    ) -> Result<PortableSessionHistory, AgentSessionsError> {
-        let exact = Self::read_export_source(path, locator)?;
-        Ok(portable_history(&exact))
-    }
-
-    /// Reads the revision of an exact live, quiescent head with terminal job
-    /// evidence, without loading its canonical history.
-    ///
-    /// # Errors
-    /// As in [`Self::export_history_sqlite`]; individual history objects are not read.
-    #[doc(hidden)]
-    pub fn inspect_settled_revision_sqlite(
-        path: impl AsRef<Path>,
-        locator: SessionLocator,
-    ) -> Result<u64, AgentSessionsError> {
-        let (session, head, inspection) =
-            SqliteSessionStore::inspect_live_head_metadata(path, locator.session_ref())
-                .map_err(store_error)?;
-        check_head_locator(locator, head)?;
-        require_quiescent(&inspection.lifecycle)?;
-        require_export_job_terminals(inspection.has_unsettled_jobs)?;
-        Ok(session.revision().get())
-    }
-
-    /// Reads the settled revision, exact historical route and model binding,
-    /// and canonical segments from one read-only snapshot. No named state is carried.
-    ///
-    /// # Errors
-    /// As in [`Self::export_history_sqlite`].
-    #[doc(hidden)]
-    pub fn inspect_settled_history_sqlite(
-        path: impl AsRef<Path>,
-        locator: SessionLocator,
-    ) -> Result<
-        (
-            u64,
-            super::SessionBindingReport,
-            Vec<plakous_model::HistorySegment>,
-        ),
-        AgentSessionsError,
-    > {
-        let exact = Self::read_export_source(path, locator)?;
-        Ok((
-            exact.session_revision.get(),
-            super::SessionBindingReport::from_checkpoint(&exact.checkpoint),
-            exact
-                .checkpoint
-                .manifest()
-                .canonical()
-                .history()
-                .segments()
-                .to_vec(),
-        ))
-    }
-
-    /// Process ids (`pN`) of durable job rows that have no terminal evidence.
-    ///
-    /// A product delete or runner unpair uses this before it changes anything.
-    /// The read takes no lease and writes nothing.
-    ///
-    /// # Errors
-    /// Returns the same typed lookup, stale-locator, integrity or storage
-    /// failure as [`Self::export_history_sqlite`].
-    pub fn unsettled_job_labels(
-        path: impl AsRef<Path>,
-        locator: SessionLocator,
-    ) -> Result<Vec<String>, AgentSessionsError> {
-        let path = path.as_ref();
-        let mut locator = locator;
-        let mut followed = false;
-        loop {
-            let loaded = SqliteSessionStore::inspect_branch(path, locator.session_ref())
-                .map_err(store_error)?;
-            match ExactSource::validate(locator, &loaded) {
-                Ok(exact) => {
-                    return Ok(exact
-                        .checkpoint
-                        .manifest()
-                        .jobs()
-                        .rows()
-                        .iter()
-                        .filter(|row| row.terminal.is_none())
-                        .map(|row| format!("p{}", row.number))
-                        .collect());
-                }
-                Err(error) if !followed && error.kind() == AgentSessionsErrorKind::StaleLocator => {
-                    followed = true;
-                    locator = error.current_locator().ok_or(error)?;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-    }
-    fn read_export_source(
-        path: impl AsRef<Path>,
-        locator: SessionLocator,
-    ) -> Result<ExactSource, AgentSessionsError> {
-        let loaded =
-            SqliteSessionStore::inspect_branch(path, locator.session_ref()).map_err(store_error)?;
-        let exact = ExactSource::validate(locator, &loaded)?;
-        require_exportable(&exact)?;
-        Ok(exact)
-    }
-}
 
 fn require_quiescent(lifecycle: &RuntimeLifecycle) -> Result<(), AgentSessionsError> {
     if matches!(lifecycle, RuntimeLifecycle::Quiescent) {
@@ -216,31 +20,25 @@ fn require_quiescent(lifecycle: &RuntimeLifecycle) -> Result<(), AgentSessionsEr
 }
 
 pub(super) fn require_exportable(exact: &ExactSource) -> Result<(), AgentSessionsError> {
-    let manifest = exact.checkpoint.manifest();
-    require_quiescent(manifest.lifecycle())?;
-    require_export_job_terminals(
-        manifest
-            .jobs()
-            .rows()
-            .iter()
-            .any(|row| row.terminal.is_none()),
-    )
+    let state = &exact.checkpoint;
+    require_quiescent(state.lifecycle())?;
+    require_export_job_terminals(state.jobs().rows().iter().any(|row| row.terminal.is_none()))
 }
 
 pub(super) fn portable_history(exact: &ExactSource) -> PortableSessionHistory {
-    let manifest = exact.checkpoint.manifest();
+    let state = &exact.checkpoint;
     let mut history = PortableSessionHistory::new(
-        manifest.canonical().history().segments().to_vec(),
-        manifest.binding().account().subject().to_owned(),
-        manifest.binding().requested_model().clone(),
+        state.canonical().history().segments().to_vec(),
+        state.binding().account().subject().to_owned(),
+        state.binding().requested_model().clone(),
     );
-    history.named_state = manifest.named_state().clone();
+    history.named_state = state.named_state().clone();
     history
 }
 
 impl AgentSessions {
     /// Exports portable history and named state from one exact quiescent head.
-    /// Does not take a lease, perform recovery, or dispatch work.
+    /// Does not perform recovery or dispatch work.
     ///
     /// # Errors
     /// Refuses a stale, missing, archived, or unfinished head, or unsettled
@@ -252,76 +50,6 @@ impl AgentSessions {
         let exact = self.load_exact(locator, "export_history").await?;
         require_exportable(&exact)?;
         Ok(portable_history(&exact))
-    }
-
-    /// Proves that the current head of this branch's line is quiescent and
-    /// already published at `cursor`, without reconstructing history.
-    ///
-    /// A later release or prune does not disqualify the head. A gap or a
-    /// suffix that does not fit in one authenticated feed page is unproven.
-    ///
-    /// # Errors
-    /// Returns typed lookup, metadata integrity or backend read failures.
-    #[doc(hidden)]
-    pub async fn quiescent_head_at_feed_cursor(
-        &self,
-        branch: SessionLocator,
-        cursor: u64,
-    ) -> Result<bool, AgentSessionsError> {
-        use super::feed::{FeedChange, FeedCursor, FeedPage, FeedPageRequest, FeedSeq};
-
-        let (head, metadata) = self
-            .store
-            .load_branch_metadata(branch.session_ref(), "quiescent_head_at_feed_cursor")
-            .await
-            .map_err(store_error)?;
-        if !matches!(metadata.lifecycle, RuntimeLifecycle::Quiescent) {
-            return Ok(false);
-        }
-        let seq = FeedSeq::new(cursor);
-        let FeedPage::Records { records, tail, .. } = self
-            .feed_page(FeedPageRequest::after(FeedCursor::new(
-                branch.session_id,
-                seq,
-            )))
-            .await?
-        else {
-            return Ok(false);
-        };
-        let checkpoint = head.checkpoint().checkpoint_id();
-        if records.last().map_or(seq, |record| record.header().seq) != tail
-            || records.iter().any(|record| match record.header().change {
-                FeedChange::Created { genesis, .. } => genesis == checkpoint,
-                FeedChange::Advanced {
-                    checkpoint: published,
-                    ..
-                } => published == checkpoint,
-                FeedChange::Branched { target, .. } => target == checkpoint,
-                _ => false,
-            })
-        {
-            return Ok(false);
-        }
-        let line = self
-            .store
-            .load_line(metadata.topology.line)
-            .await
-            .map_err(store_error)?;
-        Ok(line.head() == head.session() && line.generation() == metadata.topology.line_generation)
-    }
-
-    pub(super) async fn head_metadata(
-        &self,
-        locator: SessionLocator,
-        operation: &'static str,
-    ) -> Result<plakous_agent::internal::RuntimeCheckpointInspection, AgentSessionsError> {
-        let (head, metadata) = self
-            .store
-            .load_branch_metadata(locator.session_ref(), operation)
-            .await
-            .map_err(|error| store_error(error).for_session(locator.session_id))?;
-        check_head_locator(locator, head)?;
-        Ok(metadata)
     }
 
     /// Whether the head at this locator is quiescent: no turn or session
@@ -343,14 +71,13 @@ impl AgentSessions {
             self.load_exact(head, "quiescence_check")
                 .await?
                 .checkpoint
-                .manifest()
                 .lifecycle(),
             RuntimeLifecycle::Quiescent
         ))
     }
 
-    /// Reads the running ordinary turn of an exact head without acquiring a
-    /// lease. Quiescent heads and session workflow roots have no ordinary turn.
+    /// Reads the running ordinary turn of an exact head. Quiescent heads and
+    /// session workflow roots have no ordinary turn.
     ///
     /// # Errors
     /// Returns typed exact-head lookup, stale-locator, metadata integrity or backend failure.
@@ -359,11 +86,16 @@ impl AgentSessions {
         head: SessionLocator,
     ) -> Result<Option<TurnId>, AgentSessionsError> {
         Ok(
-            match self.head_metadata(head, "retention_seed").await?.lifecycle {
+            match self
+                .load_exact(head, "retention_seed")
+                .await?
+                .checkpoint
+                .lifecycle()
+            {
                 RuntimeLifecycle::Working {
                     root: RuntimeWorkingRoot::Turn { turn_id, .. },
                     ..
-                } => Some(turn_id),
+                } => Some(*turn_id),
                 _ => None,
             },
         )
@@ -465,7 +197,6 @@ impl AgentSessions {
             .load_exact(locator, "reopen_binding")
             .await?
             .checkpoint
-            .manifest()
             .provider_configuration()
             .effective()
             .behavior()
@@ -491,7 +222,6 @@ impl AgentSessions {
             .load_exact(locator, "reopen_binding")
             .await?
             .checkpoint
-            .manifest()
             .provider_configuration()
             .effective()
             .authority()
@@ -516,7 +246,7 @@ impl AgentSessions {
         }
         let exact = self.load_exact(request.locator, "history_page").await?;
         Ok(project_history_page(
-            exact.checkpoint.manifest().canonical().history(),
+            exact.checkpoint.canonical().history(),
             &request,
             committed_compaction_facts(&exact.checkpoint),
         ))
@@ -541,7 +271,7 @@ impl AgentSessions {
     ) -> Result<SessionCallDetailOutcome, AgentSessionsError> {
         let exact = self.load_exact(locator, "call_detail").await?;
         Ok(call_detail::project_call_detail(
-            exact.checkpoint.manifest().canonical().history(),
+            exact.checkpoint.canonical().history(),
             call_id,
         ))
     }
@@ -564,7 +294,6 @@ impl AgentSessions {
         let mut calls: BTreeMap<_, _> = ids.iter().map(|id| (*id, (false, false))).collect();
         for block in exact
             .checkpoint
-            .manifest()
             .canonical()
             .history()
             .segments()
@@ -610,7 +339,7 @@ impl AgentSessions {
     ) -> Result<SessionTranscriptSource, AgentSessionsError> {
         let loaded = self
             .store
-            .load_branch(locator.session_ref(), "transcript_read")
+            .open(locator.session_id)
             .await
             .map_err(|error| store_error(error).for_session(locator.session_id))?;
         let (current, exact) = match ExactSource::validate(locator, &loaded) {
@@ -628,23 +357,8 @@ impl AgentSessions {
         };
         Ok(SessionTranscriptSource::new(
             current,
-            exact.checkpoint.manifest().canonical().history().clone(),
-            exact.checkpoint.manifest().ledger().clone(),
+            exact.checkpoint.canonical().history().clone(),
+            exact.checkpoint.ledger().clone(),
         ))
     }
-}
-
-pub(super) fn check_head_locator(
-    requested: SessionLocator,
-    head: plakous_agent::internal::BranchHead,
-) -> Result<(), AgentSessionsError> {
-    let current = SessionLocator::new(
-        head.session().session_id(),
-        head.session().branch_id(),
-        head.checkpoint().checkpoint_id(),
-    );
-    if current != requested {
-        return Err(AgentSessionsError::stale(current));
-    }
-    Ok(())
 }

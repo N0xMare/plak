@@ -6,7 +6,7 @@ use super::{
     SessionHistoryPageRequest, SessionHistoryResnapshot, SessionHistoryToolBlock,
     SessionHistoryVisibility,
 };
-use plakous_agent::internal::{CompactionProvenance, RuntimeCheckpoint, RuntimeCompactionStrategy};
+use plakous_agent::internal::{CompactionProvenance, DriverState, RuntimeCompactionStrategy};
 use plakous_model::{
     CanonicalHistory, ContentBlock, ConversationItem, Digest, HistorySegment, HistorySegmentKind,
 };
@@ -23,9 +23,9 @@ pub(super) struct CommittedCompactionFacts {
 }
 
 pub(super) fn committed_compaction_facts(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
 ) -> Option<CommittedCompactionFacts> {
-    let context = checkpoint.manifest().canonical().context();
+    let context = checkpoint.canonical().context();
     context
         .compaction_provenance()
         .map(facts_from_provenance)

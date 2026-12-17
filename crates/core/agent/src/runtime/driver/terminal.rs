@@ -13,14 +13,11 @@ use crate::runtime::{
     TurnResultOutcome,
 };
 use crate::{
-    AgentError, AgentErrorKind, AgentEventKind, DurableOperationState, EventContext, PruneReceipt,
+    AgentError, AgentErrorKind, AgentEventKind, DurableOperationState, EventContext,
     TelemetryObservationKind, TelemetryTerminalStatus,
 };
 
-/// Superseded checkpoints a branch accumulates before a terminal publication
-/// prunes them. Each prune marks the whole store's reachable graph once, so a
-/// batch amortizes that walk over many turns while keeping per-session history
-/// bounded.
+/// Minimum feed distance between automatic sweeps of superseded rows.
 pub(in crate::runtime) const AUTOMATIC_PRUNE_MINIMUM_CHECKPOINTS: u64 = 64;
 use futures_util::FutureExt;
 use std::panic::AssertUnwindSafe;
@@ -246,7 +243,6 @@ impl Driver {
             let provider_rounds = self
                 .authority
                 .checkpoint()
-                .manifest()
                 .ledger()
                 .operations()
                 .into_iter()
@@ -273,18 +269,26 @@ impl Driver {
         let pruned = AssertUnwindSafe(self.authority.prune_superseded(minimum))
             .catch_unwind()
             .await;
-        let (status, receipt) = match pruned {
+        let (status, pruned_rows) = match pruned {
             Ok(Ok(None)) => return,
-            Ok(Ok(Some(receipt))) if receipt.pruned_checkpoints() == 0 => return,
-            Ok(Ok(Some(receipt))) => (TelemetryTerminalStatus::Completed, Some(receipt)),
-            Ok(Err(_)) | Err(_) => (TelemetryTerminalStatus::Failed, None),
+            Ok(Ok(Some(receipt))) => {
+                let count = receipt
+                    .items
+                    .saturating_add(receipt.calls)
+                    .saturating_add(receipt.attempts);
+                if count == 0 {
+                    return;
+                }
+                (TelemetryTerminalStatus::Completed, count)
+            }
+            Ok(Err(_)) | Err(_) => (TelemetryTerminalStatus::Failed, 0),
         };
         self.emit_telemetry(
             self.telemetry_context.with_turn(turn_id),
             &TelemetryObservationKind::RetentionFinished {
                 elapsed: started.elapsed(),
                 status,
-                pruned_checkpoints: receipt.map_or(0, PruneReceipt::pruned_checkpoints),
+                pruned_checkpoints: pruned_rows,
             },
         );
     }
@@ -320,7 +324,7 @@ impl Driver {
                     turn_id: command.turn_id,
                     outcome: TurnResultOutcome::RecoveryRequired(error),
                     recovery_operation: Some(command.operation_id.into()),
-                    conversation: checkpoint.manifest().canonical().projection(),
+                    conversation: checkpoint.canonical().projection(),
                     checkpoint,
                     usage: command.shared.usage(),
                     feed_seq: None,
@@ -433,7 +437,7 @@ impl Driver {
         terminal: &DurableTerminalResultRecord,
     ) -> Result<TurnResult, AgentError> {
         let current = self.authority.checkpoint();
-        let current_topology = current.manifest().topology();
+        let current_topology = current.topology();
         let checkpoint = if current.id() == terminal.checkpoint_id {
             Arc::clone(&current)
         } else {
@@ -441,18 +445,17 @@ impl Driver {
                 .load_checkpoint(terminal.checkpoint_id)
                 .await?
         };
-        let manifest = checkpoint.manifest();
-        let topology = manifest.topology();
+        let topology = checkpoint.topology();
         if topology.checkpoint_id != terminal.checkpoint_id
             || topology.session_id != current_topology.session_id
-            || manifest.canonical().history().identity() != terminal.conversation_identity
+            || checkpoint.canonical().history().identity() != terminal.conversation_identity
         {
             return Err(AgentError::new(
                 AgentErrorKind::Session,
                 "historical terminal checkpoint facts disagree with the result record",
             ));
         }
-        let command = manifest
+        let command = checkpoint
             .ledger()
             .commands()
             .into_iter()
@@ -463,7 +466,7 @@ impl Driver {
                     "historical terminal checkpoint omitted its root command",
                 )
             })?;
-        let historical = terminal_record_for_command(manifest.ledger(), command)?;
+        let historical = terminal_record_for_command(checkpoint.ledger(), command)?;
         let encode = |record| {
             encode_terminal_result_record(record).map_err(|error| {
                 AgentError::new(

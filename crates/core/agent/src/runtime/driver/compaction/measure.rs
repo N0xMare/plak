@@ -13,7 +13,7 @@ use crate::runtime::context::context_status_projection;
 use crate::runtime::driver::Driver;
 use crate::{
     AgentCompactSessionRequest, AgentCompactionReason, AgentError, AgentErrorKind,
-    AgentSessionEndpointError, ContextEvaluationAudit, RuntimeCheckpoint,
+    AgentSessionEndpointError, ContextEvaluationAudit, DriverState,
 };
 use plakous_model::{
     ContextStatus, ContextStatusKind, ConversationView, Digest, ModelCacheAffinity, ModelError,
@@ -34,13 +34,8 @@ impl Driver {
     ) -> Result<MeasuredSource, AgentSessionEndpointError> {
         let request = attempt.request;
         let checkpoint = self.authority.checkpoint();
-        let cache_affinity = checkpoint
-            .manifest()
-            .canonical()
-            .context()
-            .affinity()
-            .clone();
-        let projection = checkpoint.manifest().canonical().projection();
+        let cache_affinity = checkpoint.canonical().context().affinity().clone();
+        let projection = checkpoint.canonical().projection();
         let (source_request, qualification_request) = self.compaction_measurement_requests(
             &checkpoint,
             &projection,
@@ -111,7 +106,6 @@ impl Driver {
         });
         *measured_source_tokens = Some(before.input_tokens());
         let harness_plan = checkpoint
-            .manifest()
             .canonical()
             .stable_prefix()
             .resolved_harness_plan_identity()
@@ -135,7 +129,7 @@ impl Driver {
     /// qualifies a scheduled compaction.
     fn compaction_measurement_requests(
         &mut self,
-        checkpoint: &RuntimeCheckpoint,
+        checkpoint: &DriverState,
         source_projection: &ConversationView,
         request: &AgentCompactSessionRequest,
         identity: &DurableCompactionIdentity,
@@ -143,7 +137,7 @@ impl Driver {
         native_allowed: bool,
     ) -> Result<(ModelRequest, Option<ModelRequest>), AgentSessionEndpointError> {
         let source_request = ModelRequest::from_parts(
-            checkpoint.manifest().canonical().stable_prefix().clone(),
+            checkpoint.canonical().stable_prefix().clone(),
             source_projection.clone(),
             RequestMetadata::for_session_workflow(
                 self.run_id,
@@ -171,7 +165,7 @@ impl Driver {
                     .map(|(segment, _)| segment);
                 let projection = context_status_projection(checkpoint, Some(pending), notice)?;
                 ModelRequest::from_parts(
-                    checkpoint.manifest().canonical().stable_prefix().clone(),
+                    checkpoint.canonical().stable_prefix().clone(),
                     projection,
                     RequestMetadata::for_session_workflow(
                         self.run_id,
@@ -296,10 +290,10 @@ impl Driver {
             context = context.with_cache_affinity(affinity);
         } else {
             context = self.with_previous_response_metadata(&plan, context)?;
-            let (artifact, affinity) = self.active_model_preparation_state()?;
+            let (provider_state, affinity) = self.active_model_preparation_state();
             context = context.with_cache_affinity(affinity);
-            if let Some(artifact) = artifact {
-                context = context.with_active_family_artifact(artifact);
+            if let Some(state) = provider_state {
+                context = context.with_provider_state(state);
             }
         }
         let mut wire_digest = None;

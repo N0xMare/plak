@@ -1,4 +1,5 @@
 use super::*;
+use crate::session::rows::{JobWrite, RowDelta};
 
 mod reopen;
 
@@ -53,11 +54,7 @@ impl NoticeFixture {
         tool.await_promoted_terminal
             .store(terminal_poll, Ordering::Release);
         let store = Arc::new(TestCreateStore::default());
-        let sessions = DurableSessionRuntime::current(
-            store.clone(),
-            RuntimeDurability::Required,
-            NonZeroU64::new(30).ok_or("lease")?,
-        )?;
+        let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
         let mut builder = session_update_builder(
             Arc::new(WorkspacePolicy::host(directory.path(), ".")?),
             model.clone(),
@@ -101,7 +98,6 @@ impl NoticeFixture {
 
     async fn reopen(&self) -> TestResult<Agent> {
         self.agent.abort_driver_for_test();
-        self.store.expire_active_lease();
         self.store
             .block_process_notice_commits
             .store(false, Ordering::Release);
@@ -135,7 +131,7 @@ impl NoticeFixture {
 }
 
 fn notice_count(agent: &Agent) -> usize {
-    agent.checkpoint().manifest().canonical().history().segments().iter()
+    agent.checkpoint().canonical().history().segments().iter()
         .filter(|segment| segment.items().iter().flat_map(ConversationItem::blocks)
             .any(|block| matches!(block, ContentBlock::Text(text) if text.text().contains("<process_notice"))))
         .count()
@@ -182,7 +178,6 @@ async fn wait_after_notice_commit(on_runner: bool) -> TestResult {
     let runtime = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = runtime.create("create:wait-after-notice", builder).await?;
     let start = agent.prompt("start the command").await?;
@@ -342,14 +337,14 @@ async fn process_notice_capacity_refusal_defers_to_next_boundary() -> TestResult
     let turn = fixture.agent.prompt("start").await?;
     fixture.held().await?;
     fixture.stop()?;
-    fixture.store.refuse_ordinary_commit_on.store(
-        fixture.store.ordinary_commits.load(Ordering::Acquire) + 1,
-        Ordering::Release,
-    );
+    fixture
+        .store
+        .refuse_process_notice
+        .store(true, Ordering::Release);
     fixture.release.notify_one();
     let result = turn.result().await?;
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
-    assert_eq!(fixture.store.ordinary_refusals.load(Ordering::Acquire), 1);
+    assert!(!fixture.store.refuse_process_notice.load(Ordering::Acquire));
     assert_eq!(notice_count(&fixture.agent), 1);
     assert_eq!(fixture.agent.jobs(), [] as [plakous_tools::JobView; 0]);
     fixture.agent.shutdown().await?;
@@ -374,7 +369,7 @@ async fn process_notice_crash_before_commit_redelivers_after_reopen() -> TestRes
     )
     .await?;
     assert_eq!(notice_count(&fixture.agent), 0);
-    assert_eq!(fixture.agent.checkpoint().manifest().jobs().rows().len(), 1);
+    assert_eq!(fixture.agent.checkpoint().jobs().rows().len(), 1);
     let reopened = fixture.reopen().await?;
     reopened
         .prompt("continue after crash")
@@ -443,16 +438,19 @@ async fn process_notice_rides_pending_steering_commit() -> TestResult {
     assert_eq!(fixture.agent.jobs(), [] as [plakous_tools::JobView; 0]);
     {
         let state = lock_mutex(&fixture.store.state);
-        let first_notice = state.stored_commits.values()
-            .filter(|stored| stored.checkpoint().manifest().canonical().history().segments().iter()
-                .any(|segment| segment.items().iter().flat_map(ConversationItem::blocks)
-                    .any(|block| matches!(block, ContentBlock::Text(text) if text.text().contains("<process_notice")))))
-            .min_by_key(|stored| stored.checkpoint().manifest().topology().branch_revision)
+        let (_, _, first_notice) = state
+            .changes
+            .iter()
+            .find(|(_, _, changes)| {
+                appended_texts(changes).any(|text| text.contains("<process_notice"))
+            })
             .ok_or("notice commit")?;
-        assert_eq!(first_notice.checkpoint().manifest().jobs().rows(), []);
-        assert!(first_notice.checkpoint().manifest().canonical().history().segments().iter()
-            .flat_map(HistorySegment::items).flat_map(ConversationItem::blocks)
-            .any(|block| matches!(block, ContentBlock::Text(text) if text.text() == "change course")));
+        assert!(
+            first_notice
+                .iter()
+                .any(|change| matches!(change, RowDelta::Job(JobWrite::Remove(_))))
+        );
+        assert!(appended_texts(first_notice).any(|text| text == "change course"));
     }
     fixture.agent.shutdown().await?;
     Ok(())
@@ -594,7 +592,6 @@ async fn a_parallel_observer_join_does_not_preempt_its_waiting_sibling() -> Test
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = sessions
         .create(

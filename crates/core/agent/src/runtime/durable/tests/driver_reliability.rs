@@ -58,7 +58,7 @@ async fn nonfitting_successor_after_fold(unpreparable: bool) -> TestResult {
     assert_eq!(result.model_rounds(), 1);
     assert_eq!(result.tool_calls(), 1);
     assert_eq!(
-        placeholder_bodies(agent.checkpoint().manifest().canonical().history()),
+        placeholder_bodies(agent.checkpoint().canonical().history()),
         [] as [String; 0]
     );
     agent.shutdown().await?;

@@ -43,7 +43,6 @@ impl Driver {
         .map_err(runtime_manifest_error)?;
         self.authority
             .checkpoint()
-            .manifest()
             .ledger()
             .clone()
             .append_operation(operation)
@@ -58,9 +57,9 @@ impl Driver {
         let identity = live.identity;
         let turn_id = live.turn_id();
         let checkpoint = self.authority.checkpoint();
-        let source_history = checkpoint.manifest().canonical().history().clone();
+        let source_history = checkpoint.canonical().history().clone();
         let mut fold = build_compaction_success_fold(
-            checkpoint.manifest(),
+            &checkpoint,
             identity,
             live.operations.0,
             live.operations.1,
@@ -116,7 +115,7 @@ impl Driver {
         context: RuntimeContextState,
     ) -> Result<(), AgentError> {
         // Every compaction changes the request binding, invalidating the
-        // old anchors and family artifact.
+        // old anchors and provider state.
         self.context_anchor = None;
         self.request_anchor = None;
         self.publish_checkpoint(
@@ -131,14 +130,8 @@ impl Driver {
         .await?;
         // Capture the actual published successor, including continuation and
         // post-compaction notes rather than just the semantic fold's target.
-        self.last_compaction_successor = Some(
-            self.authority
-                .checkpoint()
-                .manifest()
-                .canonical()
-                .history()
-                .identity(),
-        );
+        self.last_compaction_successor =
+            Some(self.authority.checkpoint().canonical().history().identity());
         Ok(())
     }
 }

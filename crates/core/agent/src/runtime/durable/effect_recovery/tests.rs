@@ -6,8 +6,8 @@ use super::{
     COMPLETED_TOOL_OUTCOME_TAG, DurableEffectEvidenceIdentity,
     DurableEffectEvidenceRecoveryRequest, DurableSessionAddress, ToolCallBlock,
     ToolExecutionResult, ToolExecutorId, ToolOutcome, ToolResultBlock, ToolResultKind,
-    effect_evidence_matches_ledger, effect_evidence_topology_matches, retained_evidence_matches,
-    terminal_tool_execution,
+    effect_evidence_matches_ledger, retained_evidence_matches, terminal_tool_execution,
+    validate_retained_effect,
 };
 use crate::runtime::operation_record::operation_binding_component;
 use crate::{
@@ -161,68 +161,48 @@ fn address(checkpoint: u128) -> Result<DurableSessionAddress, TestError> {
     ))
 }
 
-fn identity(source: DurableSessionAddress) -> Result<DurableEffectEvidenceIdentity, TestError> {
-    Ok(DurableEffectEvidenceIdentity {
-        source,
-        recovery_operation: 1,
-        workflow: digest(b"workflow")?,
-        evidence_checkpoint: checkpoint(720)?,
-    })
-}
-
-fn topology(
-    source: DurableSessionAddress,
-    checkpoint_id: CheckpointId,
-    parent: Option<CheckpointId>,
-) -> Result<crate::RuntimeTopology, TestError> {
-    Ok(crate::RuntimeTopology {
-        session_id: source.session_id,
-        branch_id: source.branch_id,
-        checkpoint_id,
-        parent_checkpoint_id: parent,
-        branch_revision: 1,
-        fork: None,
-        line: plakous_model::LineId::started_by(source.branch_id),
-        line_generation: 1,
-        lease_fence: 1,
-        commit_identity: digest(b"commit")?,
-    })
-}
-
 #[test]
 fn only_the_named_successor_of_the_named_source_answers_for_evidence() -> Result<(), TestError> {
-    let source = address(710)?;
-    let identity = identity(source)?;
-    let evidence = checkpoint(720)?;
+    let request = recovery_request(None)?;
+    let identity = DurableEffectEvidenceIdentity::new(&request)?;
+    let call = recovery_call()?;
+    let outcome = super::completed_tool_outcome_component(
+        &Ok(terminal_tool_execution(&call, &request)?),
+        super::effect_evidence_entry_id(identity.workflow)?,
+    )?;
+    let prepared = effect_record(vec![
+        DurableOperationState::Prepared,
+        DurableOperationState::Dispatched,
+    ])?;
+    let record = DurableOperationRecord::new(
+        prepared.operation_id(),
+        prepared.kind().clone(),
+        crate::runtime::continuation::runtime_component(
+            crate::RuntimeComponentKind::Operation,
+            serde_json::to_vec(&(digest(b"call")?, call))?,
+        )?,
+        prepared.transitions().to_vec(),
+    )?
+    .append_transition(DurableOperationTransition::new(
+        identity.evidence_checkpoint,
+        DurableOperationState::Completed(outcome),
+    ))?;
+    validate_retained_effect(&record, identity, &request)?;
 
-    let exact = topology(source, evidence, Some(source.checkpoint_id))?;
-    assert!(effect_evidence_topology_matches(&exact, identity));
-
-    // A checkpoint that is not the named successor cannot answer, even
-    // though it sits on the same branch.
-    let other_successor = topology(source, checkpoint(721)?, Some(source.checkpoint_id))?;
-    assert!(!effect_evidence_topology_matches(
-        &other_successor,
-        identity
-    ));
-
-    // The successor must descend from the exact source the caller named.
-    let other_parent = topology(source, evidence, Some(checkpoint(719)?))?;
-    assert!(!effect_evidence_topology_matches(&other_parent, identity));
-
-    // A root has no parent at all, so it is nobody's evidence successor.
-    let rootless = topology(source, evidence, None)?;
-    assert!(!effect_evidence_topology_matches(&rootless, identity));
-
-    // A same-shaped checkpoint on another session is the case the gate
-    // exists for: the store answered with something else entirely.
-    let mut foreign = topology(source, evidence, Some(source.checkpoint_id))?;
-    foreign.session_id = SessionId::try_from(uuid::Uuid::from_u128(799))?;
-    assert!(!effect_evidence_topology_matches(&foreign, identity));
-
-    let mut other_branch = topology(source, evidence, Some(source.checkpoint_id))?;
-    other_branch.branch_id = BranchId::try_from(uuid::Uuid::from_u128(798))?;
-    assert!(!effect_evidence_topology_matches(&other_branch, identity));
+    let mut foreign = request.clone();
+    foreign.source.session_id = SessionId::try_from(uuid::Uuid::from_u128(799))?;
+    let mut other_branch = request.clone();
+    other_branch.source.branch_id = BranchId::try_from(uuid::Uuid::from_u128(798))?;
+    let mut other_source = request.clone();
+    other_source.source = address(719)?;
+    let mut other_op = request.clone();
+    other_op.recovery_operation = 2;
+    let mut other_claim = request.clone();
+    other_claim.claim_digest = Some(digest(b"invented")?);
+    for retry in [foreign, other_branch, other_source, other_op, other_claim] {
+        let identity = DurableEffectEvidenceIdentity::new(&retry)?;
+        assert!(validate_retained_effect(&record, identity, &retry).is_err());
+    }
     Ok(())
 }
 
@@ -315,7 +295,6 @@ async fn prepared_undispatched_cut_refuses_external_success_evidence() -> Result
     let source =
         completed_tool_round_cut(SessionUpdateFixtureMode::JoinedForeground, false, false).await?;
     let effect = source
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -342,7 +321,6 @@ async fn prepared_undispatched_cut_refuses_external_success_evidence() -> Result
         )],
     )?;
     let records = source
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -357,10 +335,10 @@ async fn prepared_undispatched_cut_refuses_external_success_evidence() -> Result
     let cut = checkpoint_with_review_state(
         &source,
         records,
-        source.manifest().canonical().history().clone(),
+        source.canonical().history().clone(),
         false,
     )?;
-    let topology = cut.manifest().topology();
+    let topology = cut.topology();
     let external = DurableEffectEvidenceRecoveryRequest::new(
         "evidence:undispatched",
         DurableSessionAddress::new(topology.session_id, topology.branch_id, cut.id()),
@@ -432,7 +410,7 @@ fn an_already_terminal_effect_matches_nothing() -> Result<(), TestError> {
         DurableOperationState::Dispatched,
         DurableOperationState::Completed(component(b"outcome")?),
     ])?;
-    // A completed effect is answered by the receipt path, never by fresh
+    // A completed effect is answered by retained call rows, never by fresh
     // evidence; letting evidence match here would overwrite a settled fact.
     assert!(!effect_evidence_matches_ledger(
         &record,

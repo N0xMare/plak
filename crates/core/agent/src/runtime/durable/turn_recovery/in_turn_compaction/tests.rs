@@ -5,11 +5,10 @@ use crate::runtime::durable::tests::landed_round_abandonment::completed_tool_rou
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn compaction_cut(
-    source: &RuntimeCheckpoint,
+    source: &DriverState,
     completed: bool,
-) -> TestResult<(RuntimeCheckpoint, u64, ReconstructiveComponent)> {
+) -> TestResult<(DriverState, u64, ReconstructiveComponent)> {
     let mut records = source
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -60,7 +59,7 @@ fn compaction_cut(
     let cut = review_tests::checkpoint_with_review_state(
         source,
         records,
-        source.manifest().canonical().history().clone(),
+        source.canonical().history().clone(),
         true,
     )?;
     Ok((cut, next, evidence))
@@ -109,7 +108,7 @@ async fn completed_in_turn_compaction_abandons_without_applying_or_replaying() -
     }
     assert_eq!(
         closed.history.segments().len(),
-        cut.manifest().canonical().history().segments().len() + 1
+        cut.canonical().history().segments().len() + 1
     );
     Ok(())
 }

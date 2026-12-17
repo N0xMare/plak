@@ -21,12 +21,8 @@ async fn top_level_no_effect_executor_error_completes_with_durable_completed_eff
         ToolRuntimeErrorKind::InvalidArguments,
         "size is not available on this route; omit it",
     ))])?;
-    let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let store = Arc::new(TestCreateStore::recording_snapshots());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:top-level-no-effect",
@@ -56,15 +52,10 @@ async fn top_level_no_effect_executor_error_completes_with_durable_completed_eff
         lock_mutex(&store.accepted_commits)
             .iter()
             .any(|(checkpoint, _)| {
-                checkpoint
-                    .manifest()
-                    .ledger()
-                    .operations()
-                    .iter()
-                    .any(|record| {
-                        matches!(record.kind(), DurableOperationKind::Effect { .. })
-                            && matches!(record.state(), DurableOperationState::Completed(_))
-                    })
+                checkpoint.ledger().operations().iter().any(|record| {
+                    matches!(record.kind(), DurableOperationKind::Effect { .. })
+                        && matches!(record.state(), DurableOperationState::Completed(_))
+                })
             })
     );
     agent.shutdown().await?;
@@ -90,11 +81,7 @@ async fn live_decision_is_answerable_after_an_acceptance_write_fails() -> TestRe
         .with_tool_first(),
     );
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:retried-approval",

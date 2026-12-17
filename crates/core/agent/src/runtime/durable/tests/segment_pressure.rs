@@ -96,11 +96,7 @@ async fn seeded_on(name: &str, segments: usize, route: Route) -> TestResult<Seed
     )?;
     model.script_tool_rounds_around_compactions();
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create_seeded(
             name,
@@ -122,10 +118,10 @@ async fn seeded_on(name: &str, segments: usize, route: Route) -> TestResult<Seed
 async fn reopen(
     sessions: &DurableSessionRuntime,
     workspace: &Arc<WorkspacePolicy>,
-    head: &RuntimeCheckpoint,
+    head: &DriverState,
     name: &str,
 ) -> TestResult<(Agent, Arc<ArtifactModel>)> {
-    let topology = head.manifest().topology();
+    let topology = head.topology();
     let (builder, model) = placeholder_fixture(
         Arc::clone(workspace),
         0x5e7_0000,
@@ -153,11 +149,10 @@ async fn reopen(
 }
 
 /// The export precondition: a quiescent head with no unsettled job.
-fn assert_exportable(checkpoint: &RuntimeCheckpoint) {
+fn assert_exportable(checkpoint: &DriverState) {
     assert_quiescent(checkpoint);
     assert!(
         checkpoint
-            .manifest()
             .jobs()
             .rows()
             .iter()
@@ -165,13 +160,13 @@ fn assert_exportable(checkpoint: &RuntimeCheckpoint) {
     );
 }
 
-fn head_segments(checkpoint: &RuntimeCheckpoint) -> usize {
-    checkpoint.manifest().canonical().history().segments().len()
+fn head_segments(checkpoint: &DriverState) -> usize {
+    checkpoint.canonical().history().segments().len()
 }
 
-fn assert_quiescent(checkpoint: &RuntimeCheckpoint) {
+fn assert_quiescent(checkpoint: &DriverState) {
     assert!(matches!(
-        checkpoint.manifest().lifecycle(),
+        checkpoint.lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
 }
@@ -267,7 +262,6 @@ async fn segment_pressure_uses_the_harness_cut_on_a_native_route() -> TestResult
     );
     let strategy = result
         .checkpoint()
-        .manifest()
         .canonical()
         .context()
         .compaction_provenance()

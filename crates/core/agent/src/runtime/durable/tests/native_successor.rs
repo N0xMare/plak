@@ -138,11 +138,7 @@ async fn native_tail_that_does_not_shrink_falls_back_to_the_same_item() -> TestR
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let (builder, _model) = placeholder_fixture(
         workspace.clone(),
         ENTRY_BASE,
@@ -203,8 +199,10 @@ async fn native_tail_that_does_not_shrink_falls_back_to_the_same_item() -> TestR
         compact_model.paid_compaction_calls.load(Ordering::Acquire),
         1
     );
-    let published = store.load_checkpoint(identity.success_checkpoint).await?;
-    let context = published.checkpoint().manifest().canonical().context();
+    let rows = store.open(source.session_id).await?;
+    assert_eq!(rows.session.head.checkpoint, identity.success_checkpoint);
+    let published = DriverState::from_rows(&rows)?;
+    let context = published.canonical().context();
     let provenance = context
         .compaction_provenance()
         .ok_or("native compaction provenance")?;
@@ -213,20 +211,12 @@ async fn native_tail_that_does_not_shrink_falls_back_to_the_same_item() -> TestR
         RuntimeCompactionStrategy::NativeResponsesTriggerV1
     );
     assert_eq!(provenance.trailing_segment_count(), 0);
-    let segments = published
-        .checkpoint()
-        .manifest()
-        .canonical()
-        .history()
-        .segments();
+    let segments = published.canonical().history().segments();
     assert_eq!(
         segments.iter().last().map(HistorySegment::kind),
         Some(HistorySegmentKind::Compaction)
     );
-    assert!(matches!(
-        sessions.compaction_receipt(operation, source).await?,
-        DurableCompactionReceipt::Compacted { .. }
-    ));
+    assert!(rows.open_root.is_none());
     agent.shutdown().await?;
     Ok(())
 }

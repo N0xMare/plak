@@ -281,10 +281,8 @@ pub enum DurabilityAttemptKind {
     CleanupToolDrain,
     /// Stopping jobs and publishing their terminal records at session shutdown.
     CleanupJobTerminals,
-    /// Joining the lease heartbeat before reading release authority.
-    CleanupHeartbeatJoin,
-    /// Releasing the exact branch lease.
-    CleanupLeaseRelease,
+    /// Recording release at the current head.
+    CleanupRelease,
     /// Flushing the selected session backend.
     CleanupFlush,
 }

@@ -1,13 +1,11 @@
 use super::{
-    AgentError, AgentErrorKind, CommandId, DurableCommandRecord, DurableOperationKind,
-    DurableOperationRecord, DurableOperationState, DurableTerminalOutcome, HistorySegment,
-    LocalTerminalRecoveryFold, ModelOperationRoot, ModelResponse, OperationId,
-    PendingTerminalResultRecord, PreparedCallRecord, RecoveryAction, RecoveryObligationKind,
-    RoundDecision, RuntimeCheckpoint, RuntimeComponentKind, RuntimeLifecycle,
+    AgentError, AgentErrorKind, CommandId, DriverState, DurableCommandRecord, DurableOperationKind,
+    DurableOperationRecord, DurableOperationState, DurableTerminalOutcome,
+    LocalTerminalRecoveryFold, ModelOperationRoot, OperationId, PendingTerminalResultRecord,
+    RecoveryAction, RecoveryObligationKind, RoundDecision, RuntimeComponentKind, RuntimeLifecycle,
     RuntimeOperationLedger, RuntimeWorkingRoot, SessionStoreError, TERMINAL_RESULT_RECORD_VERSION,
-    TurnId, TurnUsage, WorkingProjection, WorkingRecoveryPhase, controls,
-    decode_pending_terminal_record, encode_pending_terminal_record, history_segment_kind,
-    operation_turn_id, pending_steering, provider_outcome, replay,
+    TurnId, TurnUsage, WorkingRecoveryPhase, controls, decode_pending_terminal_record,
+    encode_pending_terminal_record, operation_turn_id, pending_steering, provider_outcome, replay,
     require_readable_provider_records, root_turn_command, runtime_component,
     terminal_record_for_command, terminal_siblings, uncertain_process_state,
 };
@@ -15,23 +13,22 @@ use crate::runtime::terminal::response_segment;
 use plakous_model::ModelErrorKind;
 
 pub(super) fn terminal_evidence_fold(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
 ) -> Result<LocalTerminalRecoveryFold, AgentError> {
     local_terminal_from_ledger(
         checkpoint,
-        checkpoint.manifest().ledger(),
-        checkpoint.manifest().lifecycle(),
+        checkpoint.ledger(),
+        checkpoint.lifecycle(),
         false,
     )
 }
 
 pub(super) fn local_terminal_from_ledger(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     ledger: &RuntimeOperationLedger,
     lifecycle: &RuntimeLifecycle,
     allow_uncertain_siblings: bool,
 ) -> Result<LocalTerminalRecoveryFold, AgentError> {
-    let manifest = checkpoint.manifest();
     // Prepared controls leave DispatchEvidence even when the provider round landed.
     // The exact debt checks below still reject unfinished provider or tool work.
     let RuntimeLifecycle::Working {
@@ -167,7 +164,7 @@ pub(super) fn local_terminal_from_ledger(
             output: Vec::new(),
             withhold_prompt: false,
             tail: None,
-            family_artifact: manifest.family_artifact().cloned(),
+            provider_state: checkpoint.provider_state().cloned(),
         });
     }
     if !operations.contains(&OperationId(root_operation.operation_id())) {
@@ -186,7 +183,7 @@ pub(super) fn local_terminal_from_ledger(
     {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     }
-    let mut family_artifact = None;
+    let mut provider_state = None;
     let output = match &pending.outcome {
         DurableTerminalOutcome::Completed(response) => {
             response
@@ -211,8 +208,7 @@ pub(super) fn local_terminal_from_ledger(
                     "terminal response lacks one exact completed provider result",
                 ));
             }
-            family_artifact =
-                terminal_family_artifact(checkpoint, matching_providers[0], response)?;
+            provider_state = response.provider_state().cloned();
             response.output().to_vec()
         }
         DurableTerminalOutcome::Cancelled(_)
@@ -228,7 +224,7 @@ pub(super) fn local_terminal_from_ledger(
         output,
         withhold_prompt: false,
         tail: None,
-        family_artifact,
+        provider_state,
     })
 }
 
@@ -240,7 +236,7 @@ pub(super) fn local_terminal_from_ledger(
 /// a control (pending steers unapplied), or, for an uncertain process
 /// session, closed as outcome unknown.
 fn landed_terminal_recovery_fold(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     command: &DurableCommandRecord,
     root: &DurableOperationRecord,
     turn_id: TurnId,
@@ -251,7 +247,7 @@ fn landed_terminal_recovery_fold(
             "landed response is outside exact local finalization scope",
         )
     };
-    let ledger = checkpoint.manifest().ledger();
+    let ledger = checkpoint.ledger();
     let (provider, recorded) = replay::newest_decision(ledger, turn_id)?.ok_or_else(refusal)?;
     if !matches!(
         provider.state(),
@@ -308,7 +304,7 @@ fn landed_terminal_recovery_fold(
         }
         operations.push(OperationId(record.operation_id()));
     }
-    let (outcome, response, tail, family_artifact) = match &recorded.decision {
+    let (outcome, response, tail, provider_state) = match &recorded.decision {
         RoundDecision::Terminal => {
             let response = recorded.response().cloned().ok_or_else(refusal)?;
             response
@@ -318,10 +314,8 @@ fn landed_terminal_recovery_fold(
                 && error.model_kind() == Some(ModelErrorKind::OutputLimit)
             {
                 // An earlier build could record Terminal before checking its segment.
-                let trailing = crate::runtime::driver::trailing_prompt(
-                    checkpoint.manifest().canonical().history(),
-                    None,
-                );
+                let trailing =
+                    crate::runtime::driver::trailing_prompt(checkpoint.canonical().history(), None);
                 let tail = crate::runtime::driver::failure_prompt_tail(
                     turn_id, &error, false, trailing, None,
                 )?
@@ -333,21 +327,19 @@ fn landed_terminal_recovery_fold(
                     None,
                 )
             } else {
-                let family_artifact = terminal_family_artifact(checkpoint, provider, &response)?;
+                let provider_state = response.provider_state().cloned();
                 (
                     DurableTerminalOutcome::Completed(response.clone()),
                     Some(response),
                     (false, None),
-                    family_artifact,
+                    provider_state,
                 )
             }
         }
         RoundDecision::FailTurn(shape) => {
             let error = shape.failure.clone().into_error()?;
-            let trailing = crate::runtime::driver::trailing_prompt(
-                checkpoint.manifest().canonical().history(),
-                None,
-            );
+            let trailing =
+                crate::runtime::driver::trailing_prompt(checkpoint.canonical().history(), None);
             let tail = crate::runtime::driver::failure_prompt_tail(
                 turn_id,
                 &error,
@@ -356,8 +348,8 @@ fn landed_terminal_recovery_fold(
                 None,
             )?
             .into_commit()?;
-            let family_artifact = if crate::runtime::driver::failure_preserves_artifact(&error) {
-                checkpoint.manifest().family_artifact().cloned()
+            let provider_state = if crate::runtime::driver::failure_preserves_artifact(&error) {
+                checkpoint.provider_state().cloned()
             } else {
                 None
             };
@@ -367,7 +359,7 @@ fn landed_terminal_recovery_fold(
                 AgentErrorKind::OutcomeUnknown => DurableTerminalOutcome::RecoveryRequired(failure),
                 _ => DurableTerminalOutcome::Failed(failure),
             };
-            (outcome, None, tail, family_artifact)
+            (outcome, None, tail, provider_state)
         }
         _ => return Err(refusal()),
     };
@@ -399,7 +391,7 @@ fn landed_terminal_recovery_fold(
         output: response.map_or_default(|response| response.output().to_vec()),
         withhold_prompt: tail.0,
         tail: tail.1,
-        family_artifact,
+        provider_state,
     })
 }
 
@@ -467,43 +459,4 @@ pub(super) fn terminal_turn_usage(
         }
     }
     Ok(usage)
-}
-
-fn terminal_family_artifact(
-    checkpoint: &RuntimeCheckpoint,
-    provider: &DurableOperationRecord,
-    response: &ModelResponse,
-) -> Result<Option<crate::FamilyArtifact>, AgentError> {
-    let Some(candidate) = response.family_artifact_candidate() else {
-        return Ok(None);
-    };
-    let prepared: PreparedCallRecord = serde_json::from_slice(provider.request().bytes())
-        .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
-    let canonical = checkpoint.manifest().canonical();
-    let source_items = plakous_model::ConversationView::from_shared(
-        canonical.history().clone(),
-        WorkingProjection::default(),
-    )
-    .items()
-    .len();
-    let history = canonical
-        .history()
-        .append(
-            HistorySegment::new(
-                history_segment_kind(response.output()),
-                response.output().to_vec(),
-            )
-            .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?,
-        )
-        .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
-    crate::runtime::family_artifact::promote_family_artifact(
-        candidate,
-        &prepared,
-        &history,
-        canonical.context(),
-        source_items,
-        response.output().len(),
-    )
-    .map(Some)
-    .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))
 }

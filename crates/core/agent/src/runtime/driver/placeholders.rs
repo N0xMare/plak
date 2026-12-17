@@ -1,5 +1,5 @@
 //! No model call is made, so the operation is durably recorded as a single
-//! atomic `Finalized` transition in one lease-fenced CAS: there is never an
+//! atomic `Finalized` transition in one head CAS: there is never an
 //! ambiguous paid outcome to recover, and no checkpoint is named that the
 //! branch does not publish. The successor carries the same provenance,
 //! measurements as a summarised compaction, preserves cache affinity, and the
@@ -58,13 +58,7 @@ impl Driver {
         if origin.segment_pressure_only() {
             return Ok(AgentCompactSessionOutcome::NotNeeded);
         }
-        let source_history = self
-            .authority
-            .checkpoint()
-            .manifest()
-            .canonical()
-            .history()
-            .clone();
+        let source_history = self.authority.checkpoint().canonical().history().clone();
         // A single outsized result may prevent even the summary from fitting.
         // Never search progressively deeper into the hot tail.
         let pass = PlaceholderPass::OverflowClip;
@@ -143,7 +137,7 @@ impl Driver {
         request: &AgentCompactSessionRequest,
     ) -> Result<Option<AgentCompactSessionOutcome>, AgentSessionEndpointError> {
         let checkpoint = self.authority.checkpoint();
-        let canonical = checkpoint.manifest().canonical();
+        let canonical = checkpoint.canonical();
         let history = canonical.history().clone();
         let candidates = collect_observation_candidates(&history);
         let Some(source_harness_plan) = canonical.stable_prefix().resolved_harness_plan_identity()
@@ -315,7 +309,6 @@ impl Driver {
         let request = ModelRequest::from_parts(
             self.authority
                 .checkpoint()
-                .manifest()
                 .canonical()
                 .stable_prefix()
                 .clone(),
@@ -329,7 +322,7 @@ impl Driver {
         )
         .map_err(|error| ModelError::new(ModelErrorKind::InvalidRequest, error.to_string()))
         .map_err(|error| self.project_model_error(error, ModelErrorPhase::Preparation))?;
-        // Do not attach the live turn's family artifact: the successor's
+        // Do not attach the live turn's provider state: the successor's
         // coverage differs, and measuring against the live binding reports
         // Fits at depth 1 even when occupancy is still over the envelope.
         // Preserve the source session affinity, however: Claude OAuth needs
@@ -337,7 +330,6 @@ impl Driver {
         let affinity = self
             .authority
             .checkpoint()
-            .manifest()
             .canonical()
             .context()
             .affinity()
@@ -351,7 +343,7 @@ impl Driver {
         .await
     }
 
-    /// Publishes the placeholder pass in one lease-fenced CAS.
+    /// Publishes the placeholder pass in one head CAS.
     async fn publish_placeholders(
         &mut self,
         active: Option<&PromptCommand>,
@@ -365,7 +357,7 @@ impl Driver {
     ) -> Result<AgentCompactSessionOutcome, AgentError> {
         let source = identity.source;
         let checkpoint = self.authority.checkpoint();
-        let canonical = checkpoint.manifest().canonical();
+        let canonical = checkpoint.canonical();
         let AcceptedPlaceholders {
             successor,
             input,
@@ -424,7 +416,7 @@ impl Driver {
         self.publish_compacted_history(
             StoreAdmission::Ordinary,
             identity,
-            checkpoint.manifest().lifecycle().clone(),
+            checkpoint.lifecycle().clone(),
             published_history,
             ledger,
             context,

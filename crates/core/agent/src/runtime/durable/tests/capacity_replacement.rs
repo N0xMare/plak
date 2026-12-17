@@ -52,11 +52,7 @@ async fn durable_multi_result_capacity_shrink_reports_each_committed_replacement
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let (builder, model) = replacement_fixture(Arc::clone(&workspace), 23_300, 86_000)?;
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
     let agent = sessions
         .create("create:observation-replacement", builder)
         .await?;
@@ -119,7 +115,7 @@ async fn durable_multi_result_capacity_shrink_reports_each_committed_replacement
         })
     }));
     assert_eq!(model.calls.load(Ordering::Acquire), 2);
-    let history = agent.checkpoint().manifest().canonical().history().clone();
+    let history = agent.checkpoint().canonical().history().clone();
     let marker_count = history
         .segments()
         .iter()
@@ -162,11 +158,7 @@ async fn failed_tool_exchange_promotion_emits_no_replacement_observation() -> Te
     store
         .fail_tool_exchange_promotion
         .store(true, Ordering::Release);
-    let sessions = DurableSessionRuntime::current(
-        store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
     let agent = sessions
         .create("create:observation-replacement-rejected", builder)
         .await?;

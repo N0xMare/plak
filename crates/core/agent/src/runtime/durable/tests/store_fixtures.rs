@@ -1,36 +1,262 @@
 use super::*;
+use crate::feed::{FeedChange, FeedHeader, FeedRecord, FeedSeq, FeedTail};
+use crate::session::row_store::{
+    Commit, Committed, FeedRows, ForkSession, ItemsRead, NewSession, PruneReceipt, PruneSession,
+    RootTerminal, RowTarget, RowsAt, RowsRead,
+};
+use crate::session::rows::{
+    AttemptPhase, CallPhase, Head, JobWrite, NamedStateWrite, OpenRoot, OpenedRows,
+    ProviderStateWrite, RootRow, RowDelta, SegmentRow, SessionRow, SessionState,
+};
+use crate::session::{SessionRevision, StoreFuture};
 
 pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Clone, Default)]
 pub(super) struct CreateStoreState {
-    pub(super) persisted_objects: BTreeSet<RuntimeObjectAddress>,
-    pub(super) receipt: Option<crate::CreateReceipt>,
-    pub(super) loaded: Option<crate::LoadedBranch>,
-    pub(super) stored: Option<StoredCheckpoint>,
-    pub(super) commits: BTreeMap<CheckpointId, CommittedCheckpoint>,
-    pub(super) stored_commits: BTreeMap<CheckpointId, StoredCheckpoint>,
-    pub(super) active_lease: Option<BranchLease>,
-    pub(super) previous_lease: Option<BranchLease>,
-    pub(super) released_lease: Option<BranchLease>,
-    pub(super) last_fence: u64,
+    pub(super) live: Option<OpenedRows>,
+    pub(super) commits: BTreeMap<CheckpointId, Committed>,
+    pub(super) changes: Vec<(FeedSeq, u64, Vec<RowDelta>)>,
+    genesis: Option<OpenedRows>,
+    pruned_epoch: u64,
+}
+
+impl CreateStoreState {
+    fn session(&self, id: SessionId) -> Result<&OpenedRows, SessionStoreError> {
+        self.live
+            .as_ref()
+            .filter(|rows| rows.session.session == id)
+            .ok_or(SessionStoreError::NotFound)
+    }
+
+    pub(super) fn at(&self, id: CheckpointId) -> Result<OpenedRows, SessionStoreError> {
+        let mut rows = self.genesis.clone().ok_or(SessionStoreError::NotFound)?;
+        let seq = self
+            .commits
+            .get(&id)
+            .ok_or(SessionStoreError::NotFound)?
+            .seq;
+        for (at, next_op, changes) in &self.changes {
+            if *at > seq {
+                break;
+            }
+            apply(&mut rows, *at, changes)?;
+            rows.session.next_op = *next_op;
+        }
+        rows.session.head = self.commits[&id].head;
+        rows.session.feed = FeedTail::from_store(FeedSeq::new(1), seq);
+        Ok(rows)
+    }
+}
+
+fn append_segments(
+    history: &mut Vec<HistorySegment>,
+    items: &[SegmentRow],
+) -> Result<(), SessionStoreError> {
+    let mut next = history
+        .iter()
+        .map(|segment| segment.items().len() as u64)
+        .sum::<u64>();
+    for item in items {
+        if item.ordinal != next {
+            return Err(SessionStoreError::Invalid(
+                StoreInvalidReason::CheckpointCommitTopology,
+            ));
+        }
+        next += item.segment.items().len() as u64;
+        history.push(item.segment.clone());
+    }
+    Ok(())
+}
+
+pub(super) fn appended_texts(changes: &[RowDelta]) -> impl Iterator<Item = &str> {
+    changes
+        .iter()
+        .filter_map(|change| match change {
+            RowDelta::AppendItems(items) => Some(items),
+            _ => None,
+        })
+        .flatten()
+        .flat_map(|item| item.segment.items())
+        .flat_map(ConversationItem::blocks)
+        .filter_map(|block| match block {
+            ContentBlock::Text(text) => Some(text.text()),
+            _ => None,
+        })
+}
+
+fn apply(
+    rows: &mut OpenedRows,
+    seq: FeedSeq,
+    changes: &[RowDelta],
+) -> Result<(), SessionStoreError> {
+    fn root_mut(
+        rows: &mut OpenedRows,
+        root: ModelOperationRoot,
+    ) -> Result<&mut OpenRoot, SessionStoreError> {
+        rows.open_root
+            .as_mut()
+            .filter(|open| open.root.root == root)
+            .ok_or(SessionStoreError::Conflict)
+    }
+    for change in changes {
+        match change {
+            RowDelta::AdmitRoot { root, command } => {
+                if rows.open_root.is_some() {
+                    return Err(SessionStoreError::Conflict);
+                }
+                rows.open_root = Some(OpenRoot {
+                    root: RootRow {
+                        root: *root,
+                        command: command.clone(),
+                        admitted: seq,
+                    },
+                    frame: None,
+                    calls: Vec::new(),
+                    attempts: Vec::new(),
+                });
+            }
+            RowDelta::CloseRoot { root, .. } => {
+                root_mut(rows, *root)?;
+                rows.open_root = None;
+            }
+            RowDelta::SetFrame { root, frame } => root_mut(rows, *root)?.frame.clone_from(frame),
+            RowDelta::Call(call) => {
+                let calls = &mut root_mut(rows, call.root)?.calls;
+                if calls
+                    .iter()
+                    .any(|row| row.op == call.op && row.phase.number() == call.phase.number())
+                    || !matches!(call.phase, CallPhase::Prepared(_))
+                        && !calls.iter().any(|row| {
+                            row.op == call.op && matches!(row.phase, CallPhase::Prepared(_))
+                        })
+                {
+                    return Err(SessionStoreError::Conflict);
+                }
+                calls.push(call.clone());
+                calls.sort_by_key(|row| (row.op, row.phase.number()));
+            }
+            RowDelta::Attempt(attempt) => {
+                let attempts = &mut root_mut(rows, attempt.root)?.attempts;
+                if !matches!(attempt.phase, AttemptPhase::Prepared { .. })
+                    && !attempts.iter().any(|row| {
+                        row.attempt == attempt.attempt
+                            && matches!(row.phase, AttemptPhase::Prepared { .. })
+                    })
+                {
+                    return Err(SessionStoreError::Conflict);
+                }
+                if let Some(row) = attempts.iter_mut().find(|row| {
+                    row.attempt == attempt.attempt && row.phase.number() == attempt.phase.number()
+                }) {
+                    if attempt.phase != AttemptPhase::Bound {
+                        return Err(SessionStoreError::Conflict);
+                    }
+                    row.clone_from(attempt);
+                } else {
+                    attempts.push(attempt.clone());
+                    attempts.sort_by_key(|row| (row.attempt, row.phase.number()));
+                }
+            }
+            RowDelta::ForgetCommand(command) => {
+                rows.commands.retain(|row| row.command != command.as_str());
+            }
+            RowDelta::Command(command) => {
+                if let Some(row) = rows
+                    .commands
+                    .iter_mut()
+                    .find(|row| row.command == command.command)
+                {
+                    if row.op.is_none() || row.op != command.op {
+                        return Err(SessionStoreError::Conflict);
+                    }
+                    row.clone_from(command);
+                } else {
+                    rows.commands.push(command.clone());
+                }
+            }
+            RowDelta::AppendItems(items) => append_segments(&mut rows.history, items)?,
+            RowDelta::RewriteItems(items) => {
+                for item in items {
+                    let mut ordinal = 0;
+                    let segment = rows
+                        .history
+                        .iter_mut()
+                        .find(|segment| {
+                            let current = ordinal;
+                            ordinal += segment.items().len() as u64;
+                            current == item.ordinal
+                        })
+                        .ok_or(SessionStoreError::Conflict)?;
+                    if segment.items().len() != item.segment.items().len() {
+                        return Err(SessionStoreError::Conflict);
+                    }
+                    segment.clone_from(&item.segment);
+                }
+            }
+            RowDelta::OpenEpoch { epoch, items } => {
+                if *epoch != rows.session.history_epoch + 1 || items.is_empty() {
+                    return Err(SessionStoreError::Conflict);
+                }
+                rows.session.history_epoch = *epoch;
+                rows.history.clear();
+                append_segments(&mut rows.history, items)?;
+            }
+            RowDelta::ProviderState(write) => match write {
+                ProviderStateWrite::Put(row) => {
+                    rows.provider_state.retain(|old| old.kind != row.kind);
+                    rows.provider_state.push(row.clone());
+                }
+                ProviderStateWrite::Clear(kind) => {
+                    rows.provider_state.retain(|old| old.kind != *kind);
+                }
+                ProviderStateWrite::ClearAll => rows.provider_state.clear(),
+            },
+            RowDelta::Job(write) => match write {
+                JobWrite::Put(row) => {
+                    rows.jobs.retain(|old| old.job != row.job);
+                    rows.jobs.push(row.clone());
+                    rows.jobs.sort_by_key(|row| row.job);
+                }
+                JobWrite::Remove(job) => rows.jobs.retain(|old| old.job != *job),
+            },
+            RowDelta::NamedState(write) => match write {
+                NamedStateWrite::Put { key, value } => {
+                    rows.named_state.retain(|(old, _)| old != key);
+                    rows.named_state.push((key.clone(), value.clone()));
+                    rows.named_state.sort_by(|a, b| a.0.cmp(&b.0));
+                }
+                NamedStateWrite::Remove { key } => rows.named_state.retain(|(old, _)| old != key),
+            },
+            RowDelta::Context(context) => rows.session.context.clone_from(context),
+            RowDelta::Binding {
+                binding,
+                branch,
+                line_generation,
+            } => {
+                rows.session.binding.clone_from(binding);
+                rows.session.branch = *branch;
+                rows.session.line_generation = *line_generation;
+                rows.provider_state.clear();
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Default)]
 pub(super) struct TestCreateStore {
     pub(super) state: Mutex<CreateStoreState>,
-    pub(super) genesis: Mutex<Option<StoredCheckpoint>>,
-    pub(super) line_terminals: Mutex<Vec<crate::manifest::LineJobTerminal>>,
-    pub(super) feed_records: Mutex<Vec<crate::feed::FeedRecord>>,
+    pub(super) feed_records: Mutex<Vec<FeedRecord>>,
     pub(super) feed_retained_from: AtomicU64,
     pub(super) feed_read_budgets: Mutex<Vec<usize>>,
     pub(super) feed_read_ranges: Mutex<Vec<(u64, usize)>>,
-    pub(super) checkpoint_loads: AtomicUsize,
-    pub(super) pruned_commits: Mutex<BTreeSet<CheckpointId>>,
     /// The feed facts of every create and commit request, in call order.
     pub(super) feed_facts: Mutex<Vec<Vec<crate::feed::FeedFact>>>,
-    /// Every accepted commit's checkpoint with its feed facts, in order.
-    pub(super) accepted_commits: Mutex<Vec<(Arc<RuntimeCheckpoint>, Vec<crate::feed::FeedFact>)>>,
+    /// Decoding and retaining every prefix of a long turn is quadratic.
+    /// Only snapshot assertions opt in; the store itself keeps rows.
+    record_snapshots: bool,
+    pub(super) accepted_commits: Mutex<Vec<(Arc<DriverState>, Vec<crate::feed::FeedFact>)>>,
     /// Halts every commit after the n-th (1-based) accepted one, as a crash
     /// right after that commit would.
     pub(super) halt_after_accepted_commit: AtomicUsize,
@@ -38,9 +264,9 @@ pub(super) struct TestCreateStore {
     pub(super) lose_commit_ack_on: AtomicUsize,
     pub(super) lost_commit_acks: AtomicUsize,
     pub(super) commit_calls: AtomicUsize,
-    pub(super) recover_commit_calls: AtomicUsize,
     pub(super) create_calls: AtomicUsize,
-    pub(super) recover_calls: AtomicUsize,
+    pub(super) open_calls: AtomicUsize,
+    pub(super) exact_reads: AtomicUsize,
     pub(super) releases: AtomicUsize,
     pub(super) flushes: AtomicUsize,
     pub(super) hang_release_on: AtomicUsize,
@@ -52,103 +278,52 @@ pub(super) struct TestCreateStore {
     pub(super) commits_blocked: AtomicBool,
     pub(super) commits_halted: AtomicBool,
     pub(super) reject_next_commit: Mutex<Option<SessionStoreError>>,
+    #[cfg(feature = "test-hooks")]
     pub(super) reject_retirement_commit: Mutex<Option<SessionStoreError>>,
-    pub(super) refused_retirement: Mutex<Option<Arc<RuntimeCheckpoint>>>,
+    #[cfg(feature = "test-hooks")]
+    pub(super) refused_retirement: Mutex<Option<Arc<DriverState>>>,
     pub(super) full_after_completed_round: AtomicBool,
     pub(super) full_until: Mutex<Option<tokio::time::Instant>>,
     pub(super) remain_full_after_round: AtomicBool,
     pub(super) full_writes: AtomicBool,
-    pub(super) full_renewals: AtomicUsize,
-    pub(super) full_next_acquire: AtomicBool,
     pub(super) full_after_tool_result: AtomicBool,
     /// Refuses the next tool-exchange promotion as invalid, once.
     pub(super) fail_tool_exchange_promotion: AtomicBool,
     pub(super) full_round_refused: Notify,
-    pub(super) fail_quiescent_terminal: AtomicBool,
-    pub(super) refused_terminal:
-        Mutex<Option<(Arc<RuntimeCheckpoint>, Vec<crate::feed::FeedFact>)>>,
+    terminal_failures: AtomicUsize,
     pub(super) block_process_notice_commits: AtomicBool,
+    pub(super) refuse_process_notice: AtomicBool,
     pub(super) process_notice_commit_started: Notify,
     pub(super) fail_provider_preparation: AtomicBool,
-    /// Refuses the n-th (1-based) ordinary commit at its admission threshold.
-    pub(super) refuse_ordinary_commit_on: AtomicUsize,
-    /// While set, the store reports its checkpoint bound exhausted for
-    /// ordinary work and refuses every ordinary commit.
-    pub(super) ordinary_exhausted: Mutex<Option<Arc<AtomicBool>>>,
-    pub(super) ordinary_commits: AtomicUsize,
-    pub(super) ordinary_refusals: AtomicUsize,
-    pub(super) reject_renewal: AtomicBool,
-    /// Revives an expired lease under its fence, as a store does for a holder
-    /// that was suspended rather than replaced.
-    pub(super) allow_revival: AtomicBool,
-    pub(super) revive_calls: AtomicUsize,
-    pub(super) publication_clock: Mutex<Option<(tokio::time::Instant, u64)>>,
     pub(super) fail_prune: AtomicBool,
     pub(super) prune_calls: AtomicUsize,
-    pub(super) block_terminal_at_revision: AtomicU64,
+    pub(super) prune_log: Mutex<Vec<PruneSession>>,
+    pub(super) block_terminal_at_seq: AtomicU64,
     pub(super) terminal_started: Notify,
     pub(super) terminal_release: Notify,
     pub(super) block_prune: AtomicBool,
     pub(super) prune_started: Notify,
     pub(super) prune_release: Notify,
-    /// The horizon of the last acknowledged prune, reported by `load_branch`.
-    pub(super) horizon: Mutex<Option<BranchRevision>>,
-    /// Prunes like a backend: every stored commit below the request's horizon
-    /// that the request does not retain, once at least its minimum would go.
-    pub(super) simulate_prune: AtomicBool,
-    /// Each simulated prune: accepted commits at the time, whether the head
-    /// was Working, the retained set it named, and what it removed.
-    pub(super) prune_log: Mutex<Vec<SimulatedPrune>>,
-}
-
-#[derive(Clone)]
-pub(super) struct SimulatedPrune {
-    pub(super) accepted: usize,
-    pub(super) working_head: bool,
-    pub(super) retained: BTreeSet<CheckpointId>,
-    pub(super) removed: BTreeSet<CheckpointId>,
 }
 
 impl TestCreateStore {
-    fn simulated_prune(
-        &self,
-        request: &crate::PruneBranch,
-        horizon: BranchRevision,
-    ) -> Result<u64, SessionStoreError> {
-        let state = lock_mutex(&self.state);
-        let head = state
-            .stored_commits
-            .get(&request.expected().checkpoint().checkpoint_id())
-            .ok_or(SessionStoreError::Conflict)?;
-        let working_head = head.checkpoint().kind() != crate::RuntimeCheckpointKind::Quiescent;
-        if working_head && !request.admits_working_head() {
-            return Err(SessionStoreError::Invalid(
-                StoreInvalidReason::PruneHeadNotQuiescent,
-            ));
+    pub(super) fn recording_snapshots() -> Self {
+        Self {
+            record_snapshots: true,
+            ..Self::default()
         }
-        let mut pruned = lock_mutex(&self.pruned_commits);
-        let removed = state
-            .stored_commits
-            .iter()
-            .filter(|(id, stored)| {
-                stored.checkpoint().manifest().topology().branch_revision < horizon.get()
-                    && !request.retain().contains(id)
-                    && !pruned.contains(id)
-            })
-            .map(|(id, _)| *id)
-            .collect::<BTreeSet<_>>();
-        let count = u64::try_from(removed.len()).unwrap_or(u64::MAX);
-        if count == 0 || count < request.minimum() {
-            return Ok(0);
+    }
+
+    fn needs_checkpoint(&self) -> bool {
+        #[cfg(feature = "test-hooks")]
+        if lock_mutex(&self.reject_retirement_commit).is_some() {
+            return true;
         }
-        pruned.extend(removed.iter().copied());
-        lock_mutex(&self.prune_log).push(SimulatedPrune {
-            accepted: lock_mutex(&self.accepted_commits).len(),
-            working_head,
-            retained: request.retain().clone(),
-            removed,
-        });
-        Ok(count)
+        self.record_snapshots
+            || self.block_after_promoted_hosted.load(Ordering::Acquire)
+            || self.block_after_hosted_effect_count.load(Ordering::Acquire) != 0
+            || self.full_after_completed_round.load(Ordering::Acquire)
+            || self.fail_provider_preparation.load(Ordering::Acquire)
     }
 
     fn capacity_refused(&self) -> bool {
@@ -176,28 +351,6 @@ impl TestCreateStore {
         self.hang_release_on.store(call, Ordering::Release);
     }
 
-    /// Makes every renewal extend the active lease, exactly as the release
-    /// stores do, and hold inside the store until [`Self::renew_gate`] fires.
-    pub(super) fn active_lease(&self) -> Option<BranchLease> {
-        lock_mutex(&self.state).active_lease.clone()
-    }
-
-    pub(super) fn released_lease(&self) -> Option<BranchLease> {
-        lock_mutex(&self.state).released_lease.clone()
-    }
-
-    pub(super) fn expire_active_lease(&self) {
-        let mut state = lock_mutex(&self.state);
-        state.active_lease = None;
-        state.released_lease = None;
-    }
-
-    pub(super) fn ordinary_is_exhausted(&self) -> bool {
-        lock_mutex(&self.ordinary_exhausted)
-            .as_ref()
-            .is_some_and(|flag| flag.load(Ordering::Acquire))
-    }
-
     pub(super) fn halt_after_checkpoint(&self, checkpoint_id: CheckpointId) {
         *lock_mutex(&self.halt_after_checkpoint) = Some(checkpoint_id);
     }
@@ -218,334 +371,135 @@ impl TestCreateStore {
     }
 
     pub(super) fn fail_quiescent_terminal(&self) {
-        self.fail_quiescent_terminal.store(true, Ordering::Release);
+        // Refuse both the initial write and its idempotent acknowledgement retry.
+        self.terminal_failures.store(2, Ordering::Release);
     }
 
-    pub(super) fn create_receipt(
-        request: &CreateSession,
-    ) -> Result<(crate::CreateReceipt, crate::LoadedBranch, StoredCheckpoint), SessionStoreError>
-    {
-        let checkpoint = request
-            .initial()
-            .validated_checkpoint()
-            .map_err(|_| SessionStoreError::corrupt())?;
-        let reference = CheckpointObjectRef::from_store(
-            checkpoint.id(),
-            request.initial().root(),
-            checkpoint.integrity(),
-        );
-        let session = crate::SessionHead::from_store(
-            request.session().session_id(),
-            request.session().branch_id(),
-            crate::SessionRevision::INITIAL,
-            request.created_at(),
-            checkpoint.manifest().durability(),
-            false,
-        );
-        let branch = BranchHead::from_store(request.session(), BranchRevision::INITIAL, reference);
-        let lease = BranchLease::from_store(
-            request.session(),
-            request.owner(),
-            NonZeroU64::new(1).ok_or(SessionStoreError::corrupt())?,
-            lease_instant(request.created_at().seconds().saturating_add(300), 0)
-                .map_err(|_| SessionStoreError::corrupt())?,
-            request.lease_seconds(),
-        );
-        let operation = crate::CreateOperation::from_store(
-            request.session(),
-            request.created_at(),
-            request.owner(),
-            request.lease_seconds(),
-            reference,
-            checkpoint.checkpoint_commit_identity(),
-        );
-        let receipt = crate::CreateReceipt::from_store(
-            operation,
-            session,
-            branch,
-            lease,
-            crate::feed::FeedSeq::new(1),
-        );
-        let stored = StoredCheckpoint::from_store(reference, request.initial().clone())
-            .map_err(|_| SessionStoreError::corrupt())?;
-        let loaded = crate::LoadedBranch::from_store(session, branch, stored.clone());
-        Ok((receipt, loaded, stored))
-    }
-
-    pub(super) fn matches_create(receipt: &crate::CreateReceipt, request: &CreateSession) -> bool {
-        let operation = receipt.operation();
-        operation.session() == request.session()
-            && operation.created_at() == request.created_at()
-            && operation.owner() == request.owner()
-            && operation.lease_seconds() == request.lease_seconds()
-            && operation.initial().checkpoint_id() == request.initial().checkpoint_id()
-            && operation.initial().root() == request.initial().root()
-            && operation.initial().integrity() == request.initial().checkpoint_integrity()
-            && request
-                .initial()
-                .validated_checkpoint()
-                .is_ok_and(|checkpoint| {
-                    operation.checkpoint_commit_identity()
-                        == checkpoint.checkpoint_commit_identity()
-                })
-    }
-
-    pub(super) fn unsupported<T>() -> crate::StoreFuture<'static, T> {
+    fn unsupported<T>() -> StoreFuture<'static, T> {
         Box::pin(async { Err(SessionStoreError::BackendUnavailable) })
+    }
+
+    pub(super) fn rewind(&self, id: CheckpointId) -> TestResult {
+        let mut state = lock_mutex(&self.state);
+        let rows = state.at(id)?;
+        let seq = rows.session.feed.tail();
+        state.live = Some(rows);
+        state.changes.retain(|(at, ..)| *at <= seq);
+        state.commits.retain(|_, receipt| receipt.seq <= seq);
+        lock_mutex(&self.feed_records).retain(|record| record.header().seq <= seq);
+        lock_mutex(&self.accepted_commits)
+            .retain(|(driver, _)| state.commits.contains_key(&driver.id()));
+        Ok(())
+    }
+
+    fn publish(
+        &self,
+        rows: &OpenedRows,
+        change: FeedChange,
+        facts: Vec<crate::feed::FeedFact>,
+    ) -> Committed {
+        let session = &rows.session;
+        let seq = session.feed.tail();
+        lock_mutex(&self.feed_records).push(FeedRecord::from_store(
+            FeedHeader {
+                session_id: session.session,
+                branch_id: session.branch,
+                seq,
+                committed_at_ms: 0,
+                change,
+            },
+            facts,
+        ));
+        Committed {
+            session: session.session,
+            branch: session.branch,
+            head: session.head,
+            seq,
+        }
     }
 }
 
-impl SessionStore for TestCreateStore {
-    fn lease_now(&self) -> Result<LeaseInstant, SessionStoreError> {
-        let now = if let Some((epoch, base)) = *lock_mutex(&self.publication_clock) {
-            base + epoch.elapsed().as_secs()
-        } else {
-            997
-        };
-        lease_instant(now, 0)
+impl RowStore for TestCreateStore {
+    fn writer_generation(&self) -> u64 {
+        1
     }
-
-    fn create(&self, request: CreateSession) -> crate::StoreFuture<'_, crate::CreateReceipt> {
+    fn create(&self, request: NewSession) -> StoreFuture<'_, Committed> {
         self.create_calls.fetch_add(1, Ordering::Relaxed);
-        lock_mutex(&self.feed_facts).push(request.feed_facts().to_vec());
         Box::pin(async move {
             let mut state = lock_mutex(&self.state);
-            if state.receipt.is_some() {
+            if let Some(receipt) = state.commits.get(&request.genesis) {
+                return Ok(*receipt);
+            }
+            if state.live.is_some() {
                 return Err(SessionStoreError::IdentityConflict);
             }
-            let (receipt, loaded, stored) = Self::create_receipt(&request)?;
-            lock_mutex(&self.feed_records).push(crate::feed::FeedRecord::from_store(
-                crate::feed::FeedHeader {
-                    session_id: request.session().session_id(),
-                    branch_id: request.session().branch_id(),
-                    seq: receipt.feed_seq(),
-                    committed_at_ms: 0,
-                    change: crate::feed::FeedChange::Created {
-                        genesis: receipt.branch().checkpoint().checkpoint_id(),
-                        revision: receipt.branch().revision(),
-                        line: stored.checkpoint().manifest().topology().line,
-                        generation: stored.checkpoint().manifest().topology().line_generation,
-                    },
+            let seq = FeedSeq::new(1);
+            let line = plakous_model::LineId::started_by(request.branch);
+            let head = Head {
+                revision: BranchRevision::INITIAL,
+                checkpoint: request.genesis,
+            };
+            let mut rows = OpenedRows {
+                session: SessionRow {
+                    session: request.session,
+                    state: SessionState::Live,
+                    durability: request.durability,
+                    created_at: request.created_at,
+                    branch: request.branch,
+                    line,
+                    line_generation: 1,
+                    origin: request.origin,
+                    head,
+                    topology: SessionRevision::INITIAL,
+                    feed: FeedTail::from_store(seq, seq),
+                    history_epoch: 0,
+                    next_op: 1,
+                    binding: request.binding,
+                    context: request.context,
                 },
-                request.feed_facts().to_vec(),
-            ));
-            state.active_lease = Some(receipt.lease().clone());
-            state.released_lease = None;
-            state.last_fence = receipt.lease().fence().get();
-            state.receipt = Some(receipt.clone());
-            state.loaded = Some(loaded);
-            state.persisted_objects.extend(
-                request
-                    .initial()
-                    .supplied_objects()
-                    .iter()
-                    .map(crate::checkpoint_bundle::RuntimeObject::address),
+                open_root: None,
+                history: Vec::new(),
+                provider_state: Vec::new(),
+                jobs: Vec::new(),
+                commands: Vec::new(),
+                named_state: Vec::new(),
+            };
+            append_segments(&mut rows.history, &request.items)?;
+            apply(&mut rows, seq, &request.rows)?;
+            lock_mutex(&self.feed_facts).push(request.facts.clone());
+            let receipt = self.publish(
+                &rows,
+                FeedChange::Created {
+                    genesis: request.genesis,
+                    revision: head.revision,
+                    line,
+                    generation: 1,
+                },
+                request.facts,
             );
-            *lock_mutex(&self.genesis) = Some(stored.clone());
-            state.stored = Some(stored);
+            state.commits.insert(request.genesis, receipt);
+            state.genesis = Some(rows.clone());
+            state.live = Some(rows);
             if self.lose_create_ack.swap(false, Ordering::AcqRel) {
-                Err(SessionStoreError::BackendUnavailable)
-            } else {
-                Ok(receipt)
+                return Err(SessionStoreError::BackendUnavailable);
             }
+            Ok(receipt)
         })
     }
 
-    fn recover_create(
-        &self,
-        request: CreateSession,
-    ) -> crate::StoreFuture<'_, crate::CreateReceipt> {
-        self.recover_calls.fetch_add(1, Ordering::Relaxed);
+    fn open(&self, session: SessionId) -> StoreFuture<'_, OpenedRows> {
+        self.open_calls.fetch_add(1, Ordering::Relaxed);
         Box::pin(async move {
-            let state = lock_mutex(&self.state);
-            let receipt = state.receipt.as_ref().ok_or(SessionStoreError::NotFound)?;
-            if Self::matches_create(receipt, &request) {
-                Ok(receipt.clone())
-            } else {
-                Err(SessionStoreError::IdentityConflict)
-            }
-        })
-    }
-
-    fn load_branch(
-        &self,
-        session: SessionRef,
-        _: &'static str,
-    ) -> crate::StoreFuture<'_, crate::LoadedBranch> {
-        Box::pin(async move {
-            let loaded = lock_mutex(&self.state)
-                .loaded
-                .clone()
-                .filter(|loaded| loaded.head().session() == session)
-                .ok_or(SessionStoreError::NotFound)?;
-            Ok(match *lock_mutex(&self.horizon) {
-                Some(horizon) => loaded.with_horizon(horizon),
-                None => loaded,
-            })
-        })
-    }
-
-    fn load_checkpoint(
-        &self,
-        checkpoint: CheckpointId,
-    ) -> crate::StoreFuture<'_, StoredCheckpoint> {
-        self.checkpoint_loads.fetch_add(1, Ordering::Relaxed);
-        Box::pin(async move {
-            if self.simulate_prune.load(Ordering::Acquire)
-                && lock_mutex(&self.pruned_commits).contains(&checkpoint)
-            {
-                return Err(SessionStoreError::Pruned);
-            }
-            let state = lock_mutex(&self.state);
-            state
-                .stored_commits
-                .get(&checkpoint)
-                .cloned()
-                .or_else(|| {
-                    state
-                        .stored
-                        .clone()
-                        .filter(|stored| stored.reference().checkpoint_id() == checkpoint)
-                })
-                .or_else(|| {
-                    lock_mutex(&self.genesis)
-                        .clone()
-                        .filter(|stored| stored.reference().checkpoint_id() == checkpoint)
-                })
-                .ok_or(SessionStoreError::NotFound)
-        })
-    }
-
-    fn acquire(&self, request: AcquireBranch) -> crate::StoreFuture<'_, BranchLease> {
-        Box::pin(async move {
-            if self.full_next_acquire.swap(false, Ordering::AcqRel) {
-                return Err(SessionStoreError::StorageFull);
-            }
-            let mut state = lock_mutex(&self.state);
-            let loaded = state.loaded.as_ref().ok_or(SessionStoreError::NotFound)?;
-            if loaded.head().session() != request.session() {
-                return Err(SessionStoreError::NotFound);
-            }
-            if let Some(current) = state.active_lease.as_ref() {
-                return if current.owner() == request.owner()
-                    && current.lease_seconds() == request.lease_seconds()
-                {
-                    Ok(current.clone())
-                } else {
-                    Err(SessionStoreError::LeaseHeld)
-                };
-            }
-            let fence = state
-                .last_fence
-                .checked_add(1)
-                .and_then(NonZeroU64::new)
-                .ok_or(SessionStoreError::corrupt())?;
-            let lease = BranchLease::from_store(
-                request.session(),
-                request.owner(),
-                fence,
-                lease_instant(1_000, 0)?,
-                request.lease_seconds(),
+            let mut rows = lock_mutex(&self.state).session(session)?.clone();
+            rows.session.feed = FeedTail::from_store(
+                FeedSeq::new(self.feed_retained_from.load(Ordering::Acquire).max(1)),
+                rows.session.feed.tail(),
             );
-            state.last_fence = fence.get();
-            state.previous_lease = None;
-            state.active_lease = Some(lease.clone());
-            state.released_lease = None;
-            Ok(lease)
+            Ok(rows)
         })
     }
 
-    fn renew(&self, lease: BranchLease) -> crate::StoreFuture<'_, BranchLease> {
-        Box::pin(async move {
-            if self.capacity_refused() {
-                self.full_renewals.fetch_add(1, Ordering::AcqRel);
-                return Err(SessionStoreError::StorageFull);
-            }
-            if self.reject_renewal.load(Ordering::Acquire) {
-                return Err(SessionStoreError::LeaseExpired);
-            }
-            {
-                let state = lock_mutex(&self.state);
-                if state.previous_lease.as_ref() == Some(&lease) {
-                    let now = self.lease_now()?;
-                    let active = state
-                        .active_lease
-                        .as_ref()
-                        .ok_or(SessionStoreError::corrupt())?;
-                    return if now.same_domain_cmp(active.expires_at())? == std::cmp::Ordering::Less
-                    {
-                        Ok(active.clone())
-                    } else {
-                        Err(SessionStoreError::LeaseExpired)
-                    };
-                }
-            }
-            let publication_clock = *lock_mutex(&self.publication_clock);
-            if let Some((epoch, base)) = publication_clock {
-                let now = base + epoch.elapsed().as_secs();
-                let renewed = {
-                    let mut state = lock_mutex(&self.state);
-                    if state.active_lease.as_ref() != Some(&lease) {
-                        return Err(SessionStoreError::FenceSuperseded);
-                    }
-                    if now >= lease.expires_at().seconds() {
-                        return Err(SessionStoreError::LeaseExpired);
-                    }
-                    let renewed = BranchLease::from_store(
-                        lease.session(),
-                        lease.owner(),
-                        lease.fence(),
-                        lease_instant(now + lease.lease_seconds().get(), 0)
-                            .map_err(|_| SessionStoreError::corrupt())?,
-                        lease.lease_seconds(),
-                    );
-                    if renewed != lease {
-                        state.previous_lease = Some(lease.clone());
-                    }
-                    state.active_lease = Some(renewed.clone());
-                    renewed
-                };
-                return Ok(renewed);
-            }
-            let state = lock_mutex(&self.state);
-            if state.active_lease.as_ref() == Some(&lease) {
-                Ok(lease)
-            } else {
-                Err(SessionStoreError::FenceSuperseded)
-            }
-        })
-    }
-
-    fn revive(&self, lease: BranchLease) -> crate::StoreFuture<'_, BranchLease> {
-        self.revive_calls.fetch_add(1, Ordering::Relaxed);
-        Box::pin(async move {
-            if self.capacity_refused() {
-                return Err(SessionStoreError::StorageFull);
-            }
-            if !self.allow_revival.load(Ordering::Acquire) {
-                return Err(SessionStoreError::FenceSuperseded);
-            }
-            let now = self.lease_now()?;
-            let mut state = lock_mutex(&self.state);
-            if state.active_lease.as_ref() != Some(&lease)
-                || state.last_fence != lease.fence().get()
-            {
-                return Err(SessionStoreError::FenceSuperseded);
-            }
-            let revived = BranchLease::from_store(
-                lease.session(),
-                lease.owner(),
-                lease.fence(),
-                now.checked_add_seconds(lease.lease_seconds().get())?,
-                lease.lease_seconds(),
-            );
-            state.active_lease = Some(revived.clone());
-            state.previous_lease = Some(lease);
-            Ok(revived)
-        })
-    }
-
-    fn release(&self, lease: BranchLease) -> crate::StoreFuture<'_, ()> {
+    fn release(&self, session: SessionId, head: Head) -> StoreFuture<'_, ()> {
         let call = self
             .releases
             .fetch_add(1, Ordering::AcqRel)
@@ -558,37 +512,51 @@ impl SessionStore for TestCreateStore {
                 std::future::pending::<()>().await;
             }
             let mut state = lock_mutex(&self.state);
-            if state.active_lease.as_ref() == Some(&lease) {
-                state.active_lease = None;
-                state.previous_lease = None;
-                state.released_lease = Some(lease);
+            if state.session(session)?.session.head != head {
+                return Err(SessionStoreError::Conflict);
+            }
+            let change = FeedChange::LeaseReleased {
+                head: head.checkpoint,
+                fence: self.writer_generation(),
+            };
+            if lock_mutex(&self.feed_records)
+                .last()
+                .is_some_and(|record| record.header().change == change)
+            {
                 return Ok(());
             }
-            if state.active_lease.is_none() && state.released_lease.as_ref() == Some(&lease) {
-                Ok(())
-            } else {
-                Err(SessionStoreError::FenceSuperseded)
-            }
+            let rows = state.live.as_mut().ok_or(SessionStoreError::NotFound)?;
+            rows.session.feed = FeedTail::from_store(
+                rows.session.feed.retained_from(),
+                FeedSeq::new(rows.session.feed.tail().get() + 1),
+            );
+            self.publish(rows, change, Vec::new());
+            Ok(())
         })
     }
 
-    fn commit(&self, request: CommitCheckpoint) -> crate::StoreFuture<'_, CommitReceipt> {
+    fn commit(&self, request: Commit) -> StoreFuture<'_, Committed> {
         let call = self
             .commit_calls
             .fetch_add(1, Ordering::AcqRel)
             .saturating_add(1);
-        lock_mutex(&self.feed_facts).push(request.feed_facts().to_vec());
         Box::pin(async move {
+            let mut rows = {
+                let state = lock_mutex(&self.state);
+                if let Some(receipt) = state.commits.get(&request.id) {
+                    return Ok(*receipt);
+                }
+                let rows = state.session(request.session)?;
+                if rows.session.head != request.expected {
+                    return Err(SessionStoreError::Conflict);
+                }
+                rows.clone()
+            };
             if self.capacity_refused() {
                 return Err(SessionStoreError::StorageFull);
             }
             if let Some(error) = lock_mutex(&self.reject_next_commit).take() {
                 return Err(error);
-            }
-            if let Some((epoch, base)) = *lock_mutex(&self.publication_clock)
-                && base + epoch.elapsed().as_secs() >= request.lease().expires_at().seconds()
-            {
-                return Err(SessionStoreError::LeaseExpired);
             }
             if self.commits_blocked.load(Ordering::Acquire) {
                 std::future::pending::<()>().await;
@@ -596,22 +564,11 @@ impl SessionStore for TestCreateStore {
             if self.commits_halted.load(Ordering::Acquire) {
                 return Err(SessionStoreError::BackendUnavailable);
             }
-            if request.admission() == StoreAdmission::Ordinary && self.ordinary_is_exhausted() {
-                self.ordinary_refusals.fetch_add(1, Ordering::AcqRel);
-                return Err(SessionStoreError::admission_capacity(
-                    StoreCapacityBound::Checkpoints,
-                    57,
-                    64,
-                    StoreAdmission::Ordinary,
-                ));
-            }
-            if request.admission() == StoreAdmission::Ordinary {
-                let ordinary = self
-                    .ordinary_commits
-                    .fetch_add(1, Ordering::AcqRel)
-                    .saturating_add(1);
-                if ordinary == self.refuse_ordinary_commit_on.load(Ordering::Acquire) {
-                    self.ordinary_refusals.fetch_add(1, Ordering::AcqRel);
+            if (self.refuse_process_notice.load(Ordering::Acquire)
+                || self.block_process_notice_commits.load(Ordering::Acquire))
+                && appended_texts(&request.rows).any(|text| text.contains("<process_notice"))
+            {
+                if self.refuse_process_notice.swap(false, Ordering::AcqRel) {
                     return Err(SessionStoreError::admission_capacity(
                         StoreCapacityBound::Checkpoints,
                         57,
@@ -619,32 +576,31 @@ impl SessionStore for TestCreateStore {
                         StoreAdmission::Ordinary,
                     ));
                 }
+                self.process_notice_commit_started.notify_one();
+                std::future::pending::<()>().await;
             }
-            let checkpoint = request
-                .checkpoint()
-                .validated_checkpoint()
-                .map_err(|_| SessionStoreError::corrupt())?;
-            if checkpoint.manifest().ledger().retired_counter().is_some()
+            let seq = FeedSeq::new(rows.session.feed.tail().get() + 1);
+            rows.session.feed = FeedTail::from_store(rows.session.feed.retained_from(), seq);
+            rows.session.head = Head {
+                revision: BranchRevision::from_store(request.expected.revision.get() + 1),
+                checkpoint: request.id,
+            };
+            rows.session.next_op = rows.session.next_op.max(request.next_op);
+            apply(&mut rows, seq, &request.rows)?;
+            let checkpoint = self.needs_checkpoint().then(|| {
+                Arc::new(DriverState::from_rows(&rows).expect("committed rows must reopen"))
+            });
+            #[cfg(feature = "test-hooks")]
+            if let Some(checkpoint) = &checkpoint
+                && checkpoint.ledger().retired_counter().is_some()
                 && let Some(error) = lock_mutex(&self.reject_retirement_commit).take()
             {
-                // Immutable objects may arrive before a rejected/fenced CAS;
-                // their presence must not install the candidate's authority.
-                lock_mutex(&self.state).persisted_objects.extend(
-                    request
-                        .checkpoint()
-                        .supplied_objects()
-                        .iter()
-                        .map(crate::checkpoint_bundle::RuntimeObject::address),
-                );
-                *lock_mutex(&self.refused_retirement) = Some(checkpoint);
+                *lock_mutex(&self.refused_retirement) = Some(checkpoint.clone());
                 return Err(error);
             }
-            if checkpoint
-                .manifest()
-                .ledger()
-                .operations()
-                .iter()
-                .any(|record| {
+            if self.full_after_completed_round.load(Ordering::Acquire)
+                && let Some(checkpoint) = &checkpoint
+                && checkpoint.ledger().operations().iter().any(|record| {
                     matches!(record.kind(), DurableOperationKind::Provider { .. })
                         && matches!(record.state(), DurableOperationState::Completed(_))
                 })
@@ -658,35 +614,15 @@ impl SessionStore for TestCreateStore {
                 self.full_round_refused.notify_one();
                 return Err(SessionStoreError::StorageFull);
             }
-            if self.block_process_notice_commits.load(Ordering::Acquire)
-                && checkpoint.manifest().canonical().history().segments().iter()
-                    .flat_map(HistorySegment::items).flat_map(ConversationItem::blocks)
-                    .any(|block| matches!(block, ContentBlock::Text(text) if text.text().contains("<process_notice")))
-            {
-                self.process_notice_commit_started.notify_one();
-                std::future::pending::<()>().await;
-            }
-            if checkpoint
-                .manifest()
-                .canonical()
-                .history()
-                .segments()
-                .iter()
+            let tool_exchange = rows
+                .history
                 .last()
-                .is_some_and(|segment| segment.kind() == HistorySegmentKind::ToolExchange)
-                && self.full_after_tool_result.swap(false, Ordering::AcqRel)
-            {
+                .is_some_and(|segment| segment.kind() == HistorySegmentKind::ToolExchange);
+            if tool_exchange && self.full_after_tool_result.swap(false, Ordering::AcqRel) {
                 self.full_round_refused.notify_one();
                 return Err(SessionStoreError::StorageFull);
             }
-            if checkpoint
-                .manifest()
-                .canonical()
-                .history()
-                .segments()
-                .iter()
-                .last()
-                .is_some_and(|segment| segment.kind() == HistorySegmentKind::ToolExchange)
+            if tool_exchange
                 && self
                     .fail_tool_exchange_promotion
                     .swap(false, Ordering::AcqRel)
@@ -696,15 +632,11 @@ impl SessionStore for TestCreateStore {
                 ));
             }
             if self.fail_provider_preparation.load(Ordering::Acquire)
-                && checkpoint
-                    .manifest()
-                    .ledger()
-                    .operations()
-                    .iter()
-                    .any(|record| {
-                        matches!(record.kind(), DurableOperationKind::Provider { .. })
-                            && matches!(record.state(), DurableOperationState::Prepared)
-                    })
+                && let Some(checkpoint) = &checkpoint
+                && checkpoint.ledger().operations().iter().any(|record| {
+                    matches!(record.kind(), DurableOperationKind::Provider { .. })
+                        && matches!(record.state(), DurableOperationState::Prepared)
+                })
             {
                 self.fail_provider_preparation
                     .store(false, Ordering::Release);
@@ -712,162 +644,90 @@ impl SessionStore for TestCreateStore {
                     StoreInvalidReason::CheckpointCommitTopology,
                 ));
             }
-            let terminal_revision = self.block_terminal_at_revision.load(Ordering::Acquire);
-            if terminal_revision > 0
-                && request.expected().revision().get() >= terminal_revision
-                && matches!(
-                    checkpoint.manifest().lifecycle(),
-                    RuntimeLifecycle::Quiescent
-                )
-            {
-                self.block_terminal_at_revision.store(0, Ordering::Release);
+            let terminal_seq = self.block_terminal_at_seq.load(Ordering::Acquire);
+            if terminal_seq > 0 && seq.get() >= terminal_seq && rows.open_root.is_none() {
+                self.block_terminal_at_seq.store(0, Ordering::Release);
                 self.terminal_started.notify_one();
                 self.terminal_release.notified().await;
             }
-            if self.fail_quiescent_terminal.load(Ordering::Acquire)
-                && matches!(
-                    checkpoint.manifest().lifecycle(),
-                    RuntimeLifecycle::Quiescent
-                )
+            if rows.open_root.is_none()
+                && self
+                    .terminal_failures
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |remaining| {
+                        remaining.checked_sub(1)
+                    })
+                    .is_ok()
             {
-                self.fail_quiescent_terminal.store(false, Ordering::Release);
-                *lock_mutex(&self.refused_terminal) =
-                    Some((checkpoint.clone(), request.feed_facts().to_vec()));
                 return Err(SessionStoreError::BackendUnavailable);
             }
             let mut state = lock_mutex(&self.state);
-            let loaded = state.loaded.as_ref().ok_or(SessionStoreError::NotFound)?;
-            if loaded.head() != request.expected()
-                || request.lease().session() != request.expected().session()
-                || state.active_lease.as_ref() != Some(request.lease())
-            {
+            if let Some(receipt) = state.commits.get(&request.id) {
+                return Ok(*receipt);
+            }
+            if state.session(request.session)?.session.head != request.expected {
                 return Err(SessionStoreError::Conflict);
             }
-            let reference = CheckpointObjectRef::from_store(
-                checkpoint.id(),
-                request.checkpoint().root(),
-                checkpoint.integrity(),
-            );
-            let revision = request
-                .expected()
-                .revision()
-                .get()
-                .checked_add(1)
-                .ok_or(SessionStoreError::corrupt())?;
-            let head = BranchHead::from_store(
-                request.expected().session(),
-                BranchRevision::from_store(revision),
-                reference,
-            );
-            let receipt = CommitReceipt::from_store(
-                reference,
-                request.expected(),
-                head,
-                crate::feed::FeedSeq::new(
-                    lock_mutex(&self.feed_records)
-                        .last()
-                        .map_or(1, |record| record.header().seq.get() + 1),
-                ),
-            );
-            let committed = CommittedCheckpoint::from_store(
-                CommitOperation::from_store(
-                    request.lease().clone(),
-                    request.expected(),
-                    reference,
-                    checkpoint.checkpoint_commit_identity(),
-                ),
-                receipt,
-            );
-            let stored = StoredCheckpoint::from_store(reference, request.checkpoint().clone())
-                .map_err(|_| SessionStoreError::corrupt())?;
-            let session = loaded.session();
-            state.loaded = Some(crate::LoadedBranch::from_store(
-                session,
-                head,
-                stored.clone(),
-            ));
-            state.persisted_objects.extend(
-                request
-                    .checkpoint()
-                    .supplied_objects()
-                    .iter()
-                    .map(crate::checkpoint_bundle::RuntimeObject::address),
-            );
-            state.stored = Some(stored.clone());
-            state
-                .stored_commits
-                .insert(reference.checkpoint_id(), stored);
-            state.commits.insert(reference.checkpoint_id(), committed);
-            lock_mutex(&self.line_terminals)
-                .retain(|terminal| !request.consumed_line_terminals().contains(&terminal.number));
-            lock_mutex(&self.feed_records).push(crate::feed::FeedRecord::from_store(
-                crate::feed::FeedHeader {
-                    session_id: head.session().session_id(),
-                    branch_id: head.session().branch_id(),
-                    seq: receipt.feed_seq(),
-                    committed_at_ms: 0,
-                    change: crate::feed::FeedChange::Advanced {
-                        parent: receipt.previous().checkpoint().checkpoint_id(),
-                        checkpoint: reference.checkpoint_id(),
-                        revision: head.revision(),
-                        head: if matches!(
-                            checkpoint.manifest().lifecycle(),
-                            RuntimeLifecycle::Quiescent
-                        ) {
-                            crate::feed::FeedHeadKind::Quiescent
-                        } else {
-                            crate::feed::FeedHeadKind::Working
-                        },
-                    },
+            let receipt = self.publish(
+                &rows,
+                FeedChange::Advanced {
+                    parent: request.expected.checkpoint,
+                    checkpoint: request.id,
+                    revision: rows.session.head.revision,
+                    head: request.head_kind,
                 },
-                request.feed_facts().to_vec(),
-            ));
-            let accepted = {
-                let mut accepted = lock_mutex(&self.accepted_commits);
-                accepted.push((Arc::clone(&checkpoint), request.feed_facts().to_vec()));
-                accepted.len()
-            };
-            if accepted == self.halt_after_accepted_commit.load(Ordering::Acquire) {
+                request.facts.clone(),
+            );
+            state
+                .changes
+                .push((seq, rows.session.next_op, request.rows));
+            state.live = Some(rows);
+            state.commits.insert(request.id, receipt);
+            lock_mutex(&self.feed_facts).push(request.facts.clone());
+            if self.record_snapshots {
+                lock_mutex(&self.accepted_commits)
+                    .push((checkpoint.as_ref().unwrap().clone(), request.facts));
+            }
+            if state.changes.len() == self.halt_after_accepted_commit.load(Ordering::Acquire)
+                || *lock_mutex(&self.halt_after_checkpoint) == Some(request.id)
+            {
                 self.commits_halted.store(true, Ordering::Release);
             }
-            let promoted_hosted = matches!(
-                checkpoint.manifest().lifecycle(),
-                RuntimeLifecycle::Working {
-                    recovery_phase: WorkingRecoveryPhase::HostedContinuation,
-                    obligations,
-                    ..
-                } if obligations.len() == 2
-            );
-            let hosted_effect_target = self.block_after_hosted_effect_count.load(Ordering::Acquire);
-            let hosted_effect_count = checkpoint
-                .manifest()
-                .ledger()
-                .operations()
-                .into_iter()
-                .filter(|record| {
-                    matches!(record.kind(), DurableOperationKind::Effect { .. })
-                        && matches!(
-                            record.state(),
-                            DurableOperationState::Completed(_)
-                                | DurableOperationState::ProvenNotDispatched(_)
-                                | DurableOperationState::Finalized(_)
-                        )
-                })
-                .count();
-            let hosted_tool_prefix = hosted_effect_target != 0
-                && matches!(
-                    checkpoint.manifest().lifecycle(),
+            let promoted_hosted = checkpoint.as_ref().is_some_and(|checkpoint| {
+                matches!(
+                    checkpoint.lifecycle(),
                     RuntimeLifecycle::Working {
                         recovery_phase: WorkingRecoveryPhase::HostedContinuation,
+                        obligations,
                         ..
-                    }
+                    } if obligations.len() == 2
                 )
-                && checkpoint
-                    .manifest()
+            });
+            let hosted_effect_target = self.block_after_hosted_effect_count.load(Ordering::Acquire);
+            if hosted_effect_target != 0
+                && let Some(checkpoint) = &checkpoint
+            {
+                let hosted_effect_count = checkpoint
                     .ledger()
                     .operations()
                     .into_iter()
-                    .any(|record| {
+                    .filter(|record| {
+                        matches!(record.kind(), DurableOperationKind::Effect { .. })
+                            && matches!(
+                                record.state(),
+                                DurableOperationState::Completed(_)
+                                    | DurableOperationState::ProvenNotDispatched(_)
+                                    | DurableOperationState::Finalized(_)
+                            )
+                    })
+                    .count();
+                let hosted_tool_prefix =
+                    matches!(
+                        checkpoint.lifecycle(),
+                        RuntimeLifecycle::Working {
+                            recovery_phase: WorkingRecoveryPhase::HostedContinuation,
+                            ..
+                        }
+                    ) && checkpoint.ledger().operations().into_iter().any(|record| {
                         matches!(
                             record.kind(),
                             DurableOperationKind::ToolBatchContinuation { .. }
@@ -875,39 +735,25 @@ impl SessionStore for TestCreateStore {
                             record.state(),
                             DurableOperationState::ContinuationRequired(_)
                         )
-                    })
-                && hosted_effect_count.saturating_add(1) == hosted_effect_target;
-            if *lock_mutex(&self.halt_after_checkpoint) == Some(reference.checkpoint_id()) {
-                self.commits_halted.store(true, Ordering::Release);
+                    }) && hosted_effect_count.saturating_add(1) == hosted_effect_target;
+                // One cut: a restored owner whose own commits return the
+                // head to the cut frame's shape (a cancel settling before
+                // its batch starts) is not cut again.
+                if hosted_tool_prefix {
+                    self.block_after_hosted_effect_count
+                        .store(0, Ordering::Release);
+                    self.commits_blocked.store(true, Ordering::Release);
+                }
             }
-            if self
-                .block_after_content_filter_guidance
-                .load(Ordering::Acquire)
-                && checkpoint
-                    .manifest()
-                    .canonical()
-                    .history()
-                    .segments()
-                    .iter()
-                    .flat_map(HistorySegment::items)
-                    .any(|item| {
-                        item.actor() == Actor::User
-                            && item.provenance() == Provenance::Instruction
-                            && matches!(item.blocks(), [ContentBlock::Text(text)]
-                                        if text.text().starts_with("<content_filter_guidance>"))
-                    })
+            if self.block_after_content_filter_guidance.load(Ordering::Acquire)
+                && state.session(request.session)?.history.iter().flat_map(HistorySegment::items).any(|item| {
+                    item.actor() == Actor::User && item.provenance() == Provenance::Instruction
+                        && matches!(item.blocks(), [ContentBlock::Text(text)] if text.text().starts_with("<content_filter_guidance>"))
+                })
             {
                 self.commits_blocked.store(true, Ordering::Release);
             }
             if self.block_after_promoted_hosted.load(Ordering::Acquire) && promoted_hosted {
-                self.commits_blocked.store(true, Ordering::Release);
-            }
-            // One cut: a restored owner whose own commits return the
-            // head to the cut frame's shape (a cancel settling before
-            // its batch starts) is not cut again.
-            if hosted_tool_prefix {
-                self.block_after_hosted_effect_count
-                    .store(0, Ordering::Release);
                 self.commits_blocked.store(true, Ordering::Release);
             }
             if self.lose_commit_ack_on.load(Ordering::Acquire) == call {
@@ -919,102 +765,146 @@ impl SessionStore for TestCreateStore {
         })
     }
 
-    fn recover_commit(
-        &self,
-        checkpoint: CheckpointId,
-    ) -> crate::StoreFuture<'_, CommittedCheckpoint> {
-        self.recover_commit_calls.fetch_add(1, Ordering::Relaxed);
+    fn fork(&self, _: ForkSession) -> StoreFuture<'_, Committed> {
+        Self::unsupported()
+    }
+
+    fn items(&self, read: ItemsRead) -> StoreFuture<'_, Option<Vec<HistorySegment>>> {
+        self.exact_reads.fetch_add(1, Ordering::Relaxed);
         Box::pin(async move {
-            if lock_mutex(&self.pruned_commits).contains(&checkpoint) {
-                return Err(SessionStoreError::Pruned);
-            }
-            lock_mutex(&self.state)
-                .commits
-                .get(&checkpoint)
-                .cloned()
-                .ok_or(SessionStoreError::NotFound)
+            let state = lock_mutex(&self.state);
+            let live = state.session(read.session)?;
+            let history = match read.at {
+                Some(id) => {
+                    let rows = state.at(id)?;
+                    if rows.session.history_epoch < state.pruned_epoch {
+                        return Ok(None);
+                    }
+                    rows.history
+                }
+                None => live.history.clone(),
+            };
+            let mut ordinal = 0;
+            let range = read.first_ordinal..read.first_ordinal.saturating_add(read.count);
+            Ok(Some(
+                history
+                    .into_iter()
+                    .filter(|segment| {
+                        let current = ordinal;
+                        ordinal += segment.items().len() as u64;
+                        range.contains(&current)
+                    })
+                    .collect(),
+            ))
         })
     }
 
-    fn fork(&self, _request: ForkBranch) -> crate::StoreFuture<'_, ForkReceipt> {
-        Self::unsupported()
+    fn rows_at(&self, read: RowsRead) -> StoreFuture<'_, RowsAt> {
+        self.exact_reads.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move {
+            let state = lock_mutex(&self.state);
+            state.session(read.session)?;
+            let at = state
+                .commits
+                .get(&read.at)
+                .ok_or(SessionStoreError::NotFound)?
+                .seq;
+            let mut calls = Vec::new();
+            for (seq, _, deltas) in &state.changes {
+                if *seq > at {
+                    break;
+                }
+                for delta in deltas {
+                    match (read.target, delta) {
+                        (RowTarget::Call(op), RowDelta::Call(row)) if row.op == op => {
+                            calls.push(row.clone());
+                        }
+                        (
+                            RowTarget::Terminal(id),
+                            RowDelta::CloseRoot {
+                                root,
+                                terminal,
+                                usage,
+                            },
+                        ) if *root == id => {
+                            return Ok(RowsAt::Terminal(Some(RootTerminal {
+                                seq: *seq,
+                                terminal: terminal.clone(),
+                                usage: usage.clone(),
+                            })));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Ok(match read.target {
+                RowTarget::Terminal(_) => RowsAt::Terminal(None),
+                RowTarget::Call(_) => RowsAt::Call(calls),
+            })
+        })
     }
 
-    fn recover_fork(&self, _request: RecoverFork) -> crate::StoreFuture<'_, ForkReceipt> {
-        Self::unsupported()
+    fn feed_tail(&self, session: SessionId) -> StoreFuture<'_, FeedTail> {
+        Box::pin(async move {
+            let tail = lock_mutex(&self.state)
+                .session(session)?
+                .session
+                .feed
+                .tail();
+            Ok(FeedTail::from_store(
+                FeedSeq::new(self.feed_retained_from.load(Ordering::Acquire).max(1)),
+                tail,
+            ))
+        })
     }
 
     fn list(
         &self,
         _query: crate::SessionQuery,
-    ) -> crate::StoreFuture<'_, crate::Page<crate::SessionSummary>> {
+    ) -> StoreFuture<'_, crate::Page<crate::SessionSummary>> {
         Self::unsupported()
     }
 
     fn reclaim(
         &self,
         _mode: crate::session::StoreReclaimMode,
-    ) -> crate::StoreFuture<'_, crate::session::StoreReclaimReport> {
+    ) -> StoreFuture<'_, crate::session::StoreReclaimReport> {
         Box::pin(async move { Ok(crate::session::StoreReclaimReport::default()) })
     }
 
-    fn usage(&self) -> crate::StoreFuture<'_, crate::StoreUsage> {
-        if !self.ordinary_is_exhausted() {
-            return Self::unsupported();
-        }
-        Box::pin(async {
-            Ok(crate::StoreUsage::new(
-                (StoreAdmission::Ordinary.threshold(64), 64),
-                (0, 64),
-                (0, 64),
-            ))
-        })
-    }
-
-    fn archive(
-        &self,
-        _request: crate::ArchiveSession,
-    ) -> crate::StoreFuture<'_, crate::ArchiveReceipt> {
+    fn usage(&self) -> StoreFuture<'_, crate::StoreUsage> {
         Self::unsupported()
     }
 
-    fn delete(
-        &self,
-        _request: crate::DeleteSession,
-    ) -> crate::StoreFuture<'_, crate::DeleteReceipt> {
+    fn archive(&self, _request: crate::ArchiveSession) -> StoreFuture<'_, crate::ArchiveReceipt> {
         Self::unsupported()
     }
 
-    fn recover_delete(
-        &self,
-        _request: crate::DeleteSession,
-    ) -> crate::StoreFuture<'_, crate::DeleteReceipt> {
+    fn delete(&self, _request: crate::DeleteSession) -> StoreFuture<'_, crate::DeleteReceipt> {
         Self::unsupported()
     }
 
     fn read_feed(
         &self,
-        _session_id: SessionId,
-        after: crate::feed::FeedSeq,
+        session_id: SessionId,
+        after: FeedSeq,
         max_records: std::num::NonZeroUsize,
-    ) -> crate::StoreFuture<'_, crate::feed::FeedPage> {
+    ) -> StoreFuture<'_, FeedRows> {
         lock_mutex(&self.feed_read_budgets).push(max_records.get());
         lock_mutex(&self.feed_read_ranges).push((after.get(), max_records.get()));
         Box::pin(async move {
+            let state = lock_mutex(&self.state);
+            let head = state.session(session_id)?.session.head;
             let records = lock_mutex(&self.feed_records);
             let tail = records
                 .last()
-                .map_or(crate::feed::FeedSeq::new(1), |record| record.header().seq);
+                .map_or(FeedSeq::new(1), |record| record.header().seq);
             let retained_from = self.feed_retained_from.load(Ordering::Acquire).max(1);
-            let window =
-                crate::feed::FeedTail::from_store(crate::feed::FeedSeq::new(retained_from), tail);
+            let window = FeedTail::from_store(FeedSeq::new(retained_from), tail);
             if after.get() < retained_from - 1 {
-                return Ok(crate::feed::FeedPage::BehindRetention {
-                    window,
-                    heads: Vec::new(),
-                });
+                return Ok(FeedRows::BehindRetention { window, head });
             }
-            Ok(crate::feed::FeedPage::Records {
+            Ok(FeedRows::Records {
                 records: records
                     .iter()
                     .filter(|record| {
@@ -1028,57 +918,7 @@ impl SessionStore for TestCreateStore {
         })
     }
 
-    fn feed_tail(&self, _session_id: SessionId) -> crate::StoreFuture<'_, crate::feed::FeedTail> {
-        Self::unsupported()
-    }
-
-    fn branch_line(&self, session: SessionRef) -> crate::StoreFuture<'_, plakous_model::LineId> {
-        Box::pin(async move {
-            let state = lock_mutex(&self.state);
-            let loaded = state.loaded.as_ref().ok_or(SessionStoreError::NotFound)?;
-            if loaded.head().session() != session {
-                return Err(SessionStoreError::NotFound);
-            }
-            Ok(loaded.checkpoint().checkpoint().manifest().topology().line)
-        })
-    }
-
-    fn load_line(
-        &self,
-        line: plakous_model::LineId,
-    ) -> crate::StoreFuture<'_, crate::session::LineRecord> {
-        // One branch: the current head is its line's only head.
-        Box::pin(async move {
-            let state = lock_mutex(&self.state);
-            let loaded = state.loaded.as_ref().ok_or(SessionStoreError::NotFound)?;
-            let topology = loaded.checkpoint().checkpoint().manifest().topology();
-            if topology.line != line {
-                return Err(SessionStoreError::NotFound);
-            }
-            Ok(crate::session::LineRecord::from_store(
-                line,
-                loaded.head().session(),
-                topology.line_generation,
-                crate::session::LineOrigin::Created,
-            ))
-        })
-    }
-
-    fn line_job_terminals(
-        &self,
-        _line: plakous_model::LineId,
-    ) -> crate::StoreFuture<'_, Vec<crate::manifest::LineJobTerminal>> {
-        Box::pin(async { Ok(lock_mutex(&self.line_terminals).clone()) })
-    }
-
-    fn record_line_job_terminals(
-        &self,
-        _request: crate::session::RecordLineJobTerminals,
-    ) -> crate::StoreFuture<'_, crate::session::LineTerminalsReceipt> {
-        Self::unsupported()
-    }
-
-    fn flush(&self) -> crate::StoreFuture<'_, crate::DurabilityReport> {
+    fn flush(&self) -> StoreFuture<'_, crate::DurabilityReport> {
         self.flushes.fetch_add(1, Ordering::AcqRel);
         Box::pin(async move {
             Ok(crate::DurabilityReport::from_store(
@@ -1089,7 +929,7 @@ impl SessionStore for TestCreateStore {
         })
     }
 
-    fn shutdown(&self) -> crate::StoreFuture<'_, crate::DurabilityReport> {
+    fn shutdown(&self) -> StoreFuture<'_, crate::DurabilityReport> {
         Box::pin(async move {
             if self.hang_shutdown.load(Ordering::Acquire) {
                 std::future::pending::<()>().await;
@@ -1102,7 +942,7 @@ impl SessionStore for TestCreateStore {
         })
     }
 
-    fn prune(&self, request: crate::PruneBranch) -> crate::StoreFuture<'_, crate::PruneReceipt> {
+    fn prune(&self, request: PruneSession) -> StoreFuture<'_, PruneReceipt> {
         Box::pin(async move {
             self.prune_calls.fetch_add(1, Ordering::AcqRel);
             self.prune_started.notify_one();
@@ -1112,27 +952,66 @@ impl SessionStore for TestCreateStore {
             if self.fail_prune.load(Ordering::Acquire) {
                 return Err(SessionStoreError::BackendUnavailable);
             }
-            let candidate = BranchRevision::from_store(request.horizon_revision().unwrap_or(0));
-            let pruning = self.simulate_prune.load(Ordering::Acquire);
-            let pruned = if pruning {
-                self.simulated_prune(&request, candidate)?
-            } else {
-                0
+            let mut state = lock_mutex(&self.state);
+            let session = &state.session(request.session)?.session;
+            let head = session.head;
+            if head != request.expected {
+                return Err(SessionStoreError::Conflict);
+            }
+            let below = request.below.min(session.feed.tail());
+            state.pruned_epoch = session.history_epoch;
+            let closed: BTreeSet<_> = state
+                .changes
+                .iter()
+                .take_while(|(seq, ..)| *seq < below)
+                .flat_map(|(_, _, rows)| rows)
+                .filter_map(|change| match change {
+                    RowDelta::CloseRoot { root, .. } => Some(*root),
+                    _ => None,
+                })
+                .collect();
+            let mut receipt = PruneReceipt {
+                head,
+                below,
+                items: 0,
+                calls: 0,
+                attempts: 0,
             };
-            // A simulated no-op keeps the previous horizon, as the stores do,
-            // so the owner retries. An inert prune still reports the candidate
-            // horizon: idle tests count on one call advancing it.
-            let horizon = if pruned == 0 && pruning {
-                lock_mutex(&self.horizon).unwrap_or(BranchRevision::INITIAL)
-            } else {
-                candidate
-            };
-            *lock_mutex(&self.horizon) = Some(horizon);
-            Ok(crate::PruneReceipt::from_store(
-                request.expected(),
-                horizon,
-                pruned,
-            ))
+            for (_, _, changes) in &mut state.changes {
+                changes.retain(|row| match row {
+                    RowDelta::Call(call) if closed.contains(&call.root) => {
+                        receipt.calls += 1;
+                        false
+                    }
+                    RowDelta::Attempt(attempt) if closed.contains(&attempt.root) => {
+                        receipt.attempts += 1;
+                        false
+                    }
+                    _ => true,
+                });
+            }
+            let horizon = state
+                .commits
+                .values()
+                .filter(|commit| commit.seq <= below)
+                .map(|commit| commit.head.revision)
+                .max()
+                .unwrap_or(BranchRevision::INITIAL);
+            let rows = state.live.as_mut().ok_or(SessionStoreError::NotFound)?;
+            rows.session.feed = FeedTail::from_store(
+                rows.session.feed.retained_from(),
+                FeedSeq::new(rows.session.feed.tail().get() + 1),
+            );
+            self.publish(
+                rows,
+                FeedChange::Pruned {
+                    head: head.checkpoint,
+                    horizon,
+                },
+                Vec::new(),
+            );
+            lock_mutex(&self.prune_log).push(request);
+            Ok(receipt)
         })
     }
 }

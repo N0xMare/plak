@@ -1,9 +1,8 @@
 use super::*;
 use plakous_model::{
-    Actor, AttemptId, CallId, ContentBlock, ConversationItem, Digest, DigestDomain, EntryId,
-    FamilyArtifactProducerFacts, FinishDetails, McpServerId, ModelErrorPhase, ModelOperationRoot,
-    NamespaceId, Provenance, RunId, SealedFamilyArtifactCandidate, TextBlock, ToolCallState,
-    ToolCorrelation, ToolExecutionOwner, ToolName, TurnId,
+    Actor, CallId, ContentBlock, ConversationItem, Digest, DigestDomain, EntryId, FinishDetails,
+    McpServerId, ModelErrorPhase, NamespaceId, Provenance, ProviderState, ProviderStateKind,
+    TextBlock, ToolCallState, ToolCorrelation, ToolExecutionOwner, ToolName,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -59,7 +58,7 @@ fn item(calls: Vec<ToolCallBlock>) -> TestResult<ConversationItem> {
 fn response(
     finish: FinishReason,
     calls: Vec<ToolCallBlock>,
-    artifact: bool,
+    with_state: bool,
 ) -> TestResult<ModelResponse> {
     let output = if calls.is_empty() {
         vec![ConversationItem::new(
@@ -71,38 +70,16 @@ fn response(
     } else {
         vec![item(calls)?]
     };
-    let output_count = u32::try_from(output.len())?;
     let plan = digest(DigestDomain::RequestPlan)?;
     let response = ModelResponse::new(output, FinishDetails::new(finish, None), None, None, plan);
-    if !artifact {
+    if !with_state {
         return Ok(response);
     }
-    let producer = FamilyArtifactProducerFacts::new(
-        plan,
-        plan,
-        plan,
-        None,
-        RunId::try_from(uuid::Uuid::from_u128(101))?,
-        ModelOperationRoot::Turn(TurnId::try_from(uuid::Uuid::from_u128(102))?),
-        AttemptId::try_from(uuid::Uuid::from_u128(103))?,
-        digest(DigestDomain::CanonicalItemPrefix)?,
-        0,
-        output_count,
-        digest(DigestDomain::CanonicalItemPrefix)?,
-        output_count,
-        digest(DigestDomain::ProviderOperation)?,
-        Digest::sha256(DigestDomain::ProviderOperation, 1, &[b"terminal"])?,
-    )?;
-    Ok(
-        response.with_family_artifact_candidate(SealedFamilyArtifactCandidate::new(
-            "classifier-fixture",
-            1,
-            1,
-            digest(DigestDomain::ModelBinding)?,
-            producer,
-            vec![1],
-        )?)?,
-    )
+    Ok(response.with_provider_state(ProviderState::new(
+        ProviderStateKind::new("classifier-fixture")?,
+        1,
+        vec![1],
+    )?))
 }
 
 fn classify(
@@ -183,10 +160,10 @@ fn round_classifier_assistant_continuation() -> TestResult {
 }
 
 #[test]
-fn round_classifier_provider_continuation_requires_artifact() -> TestResult {
+fn round_classifier_provider_continuation_requires_state() -> TestResult {
     let missing = response(FinishReason::ProviderContinuation, vec![], false)?;
     let Err(RoundClassificationError::InvalidDisposition(error)) = classify(&missing, false) else {
-        return Err("missing artifact accepted".into());
+        return Err("missing provider state accepted".into());
     };
     assert_eq!(error.kind(), ModelErrorKind::IncompleteResponse);
     let sealed = response(FinishReason::ProviderContinuation, vec![], true)?;

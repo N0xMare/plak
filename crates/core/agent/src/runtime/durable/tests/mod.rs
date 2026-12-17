@@ -25,7 +25,6 @@ mod admitted_round;
 mod artifact_prefix_tests;
 mod cancel_ack;
 mod cancelled_steer;
-mod cleanup_precedence;
 mod clip_budget;
 #[path = "../command_ack_tests.rs"]
 mod command_ack_tests;
@@ -75,9 +74,8 @@ mod capacity_fence;
 mod capacity_replacement;
 mod checkpoint_fixtures;
 mod compaction_admission;
-mod compaction_fallback;
+mod compaction_failure;
 mod compaction_instruction;
-mod compaction_recovery_cases;
 mod continuation_refusal;
 mod continuation_reopen;
 mod credential_wait;
@@ -92,9 +90,9 @@ mod pending_decisions;
 mod placeholders;
 mod provenance;
 mod record_tests;
-mod reopen_and_lease;
+mod reopen;
 mod retired_composition;
-mod seeded_carry;
+mod seeded_history;
 mod segment_pressure;
 mod session_update;
 mod store_fixtures;
@@ -103,7 +101,6 @@ mod terminal_publication;
 mod turn_fence_workflow;
 mod working_prune;
 
-use crate::lease::{LeaseDomain, LeaseInstant};
 use crate::manifest::RuntimeCompactionStrategy;
 use crate::profile::{
     CachePreferenceStrategy, ContinuationPreferenceStrategy, HarnessProfileId,
@@ -117,17 +114,14 @@ use crate::runtime::build::{
     compile_explicit_runtime_profile, resolve_construction_harness_plan,
     validate_reopened_projection,
 };
-use crate::runtime::checkpoint::identity::{
-    CheckpointCommitFacts, checkpoint_commit_identity, deterministic_checkpoint_id,
-};
-use crate::runtime::checkpoint::io::recovered_commit_matches_exact;
-use crate::runtime::compaction::fold::{build_compaction_success_fold, compaction_summary_segment};
+use crate::runtime::checkpoint::identity::deterministic_checkpoint_id;
+use crate::runtime::compaction::DurableCompactionIdentity;
+use crate::runtime::compaction::fold::compaction_summary_segment;
 use crate::runtime::compaction::record::compaction_attempt_id;
 use crate::runtime::compaction::request::{
     compaction_runtime_matches_source_operation, harness_compaction_prefix,
     native_compaction_facet_enrolled,
 };
-use crate::runtime::compaction::{CompactionSuccessFold, DurableCompactionIdentity};
 use crate::runtime::config::{AgentConfig, AgentRequestPolicy};
 use crate::runtime::continuation::{
     RestoredContinuationFrame, decode_await_effect_decision_continuation,
@@ -137,13 +131,11 @@ use crate::runtime::continuation::{
 use crate::runtime::control::run_environment;
 use crate::runtime::durable::DecodedCompactionWorkflow;
 use crate::runtime::durable::bootstrap::{lowercase_hex, prepare_durable_genesis};
-use crate::runtime::durable::branch::operation_run_id;
-use crate::runtime::durable::compaction_recovery::{
+use crate::runtime::durable::workflow_closure::{
     decode_compaction_operations, decode_paid_compaction_operations,
 };
 use crate::runtime::durable::{
-    DurableCompactionReceipt, DurableCompactionRecoveryOutcome, DurableGenesisIdentities,
-    DurableRuntimeOpen, DurableSessionAddress, DurableSessionRuntime,
+    DurableGenesisIdentities, DurableRuntimeOpen, DurableSessionAddress, DurableSessionRuntime,
 };
 use crate::runtime::operation_record::{working_lifecycle, working_lifecycle_for_root};
 use crate::runtime::terminal::{
@@ -159,36 +151,31 @@ use crate::runtime::{
 use crate::session::{StoreAdmission, StoreCapacityBound, StoreInvalidReason};
 use crate::tool_runtime::ToolRuntime;
 use crate::{
-    AcquireBranch, AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentCompactionReason,
-    AgentError, AgentErrorKind, AgentEventKind, AgentSessionEndpointError, BranchHead, BranchLease,
-    BranchRevision, CancellationStatus, CheckpointId, CheckpointObjectRef, CommandAck,
-    CommandAckDisposition, CommandId, CommitCheckpoint, CommitOperation, CommitReceipt,
-    CommittedCheckpoint, CompactionEventOutcome, CompactionEventReason, ControlError,
-    ControlErrorKind, CreateSession, DurabilityAttemptKind, DurabilityAttemptOutcome,
-    DurableCommandDisposition, DurableCommandRecord, DurableOperationKind, DurableOperationRecord,
-    DurableOperationState, DurableOperationTransition, EffectDecisionStatus, ForkBranch,
-    ForkReceipt, RUNTIME_FORMAT_EPOCH, ReconstructiveComponent, RecoverFork, ResumeOutcome,
-    RuntimeCanonicalState, RuntimeCheckpoint, RuntimeCheckpointCodec, RuntimeComponentKind,
-    RuntimeDurability, RuntimeLifecycle, RuntimeManifest, RuntimeObjectAddress, RuntimeObjectKind,
+    AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentCompactionReason, AgentError,
+    AgentErrorKind, AgentEventKind, AgentSessionEndpointError, BranchRevision, CancellationStatus,
+    CheckpointId, CommandAck, CommandAckDisposition, CommandId, CompactionEventOutcome,
+    CompactionEventReason, ControlError, ControlErrorKind, DriverState, DurabilityAttemptKind,
+    DurabilityAttemptOutcome, DurableCommandDisposition, DurableCommandRecord,
+    DurableOperationKind, DurableOperationRecord, DurableOperationState,
+    DurableOperationTransition, EffectDecisionStatus, ReconstructiveComponent, ResumeOutcome,
+    RowStore, RuntimeCanonicalState, RuntimeComponentKind, RuntimeDurability, RuntimeLifecycle,
     RuntimeOperationLedger, RuntimeRehydration, RuntimeRevalidationWitness, RuntimeTopology,
-    RuntimeWorkingRoot, SessionRef, SessionStore, SessionStoreError, StoredCheckpoint,
-    TelemetryEmitter, TelemetryObservation, TelemetryObservationKind, TelemetrySink,
-    TelemetrySinkError, TelemetryTerminalStatus, TurnCommand, TurnEvents, TurnUsage, ViewError,
-    ViewRequest, WorkingRecoveryPhase,
+    RuntimeWorkingRoot, SessionStoreError, TelemetryEmitter, TelemetryObservation,
+    TelemetryObservationKind, TelemetrySink, TelemetrySinkError, TelemetryTerminalStatus,
+    TurnCommand, TurnEvents, TurnUsage, ViewError, ViewRequest, WorkingRecoveryPhase,
 };
 use futures_util::StreamExt;
 use plakous::tools::ProcessSessionTools;
 use plakous_model::{
-    ActiveFamilyArtifact, Actor, AttemptId, BlockStart, BlockStarted, BranchId, CachePolicy,
-    CallId, CancellationToken, CanonicalHistory, Capability, CapabilityConstraints,
-    CapabilityRequirement, CapabilitySet, CapacityCertificate, CapacityRule, CompactionBlock,
-    CompiledProviderConfiguration, ConfiguredLanguageModel, ConfiguredTool, ContentBlock,
-    ContextAdmissionRequirement, ContextContract, ContextEvidenceSource, ConversationItem,
-    ConversationView, CountCertificateKind, CountObservation, CredentialSelectionId, Digest,
-    DigestDomain, EffectiveProviderConfiguration, EffectiveProviderConfigurationId, EntryId,
-    EvidenceFreshness, FactProvenance, FactSource, FamilyArtifactProducerFacts,
-    FamilyPolicyEnvelope, FeatureSupport, FinishDetails, FinishReason, FixedClock,
-    GenerationLimits, HistorySegment, HistorySegmentKind, LanguageModel,
+    Actor, AttemptId, BlockStart, BlockStarted, BranchId, CachePolicy, CallId, CancellationToken,
+    CanonicalHistory, Capability, CapabilityConstraints, CapabilityRequirement, CapabilitySet,
+    CapacityCertificate, CapacityRule, CompactionBlock, CompiledProviderConfiguration,
+    ConfiguredLanguageModel, ConfiguredTool, ContentBlock, ContextAdmissionRequirement,
+    ContextContract, ContextEvidenceSource, ConversationItem, ConversationView,
+    CountCertificateKind, CountObservation, CredentialSelectionId, Digest, DigestDomain,
+    EffectiveProviderConfiguration, EffectiveProviderConfigurationId, EntryId, EvidenceFreshness,
+    FactProvenance, FactSource, FamilyPolicyEnvelope, FeatureSupport, FinishDetails, FinishReason,
+    FixedClock, GenerationLimits, HistorySegment, HistorySegmentKind, LanguageModel,
     LocalDurabilityDisposition, MeasurementCertificate, ModelAdapterProfileId, ModelCacheAffinity,
     ModelCallRecoveryOperation, ModelCallRecoveryRequest, ModelError, ModelErrorKind, ModelEvent,
     ModelFamilyId, ModelId, ModelImplementationIdentity, ModelOperationRoot,
@@ -197,18 +184,18 @@ use plakous_model::{
     OutputPolicy, ParallelToolDisposition, PreparedCacheUse, PreparedCallError, PreparedCallRecord,
     PreparedModelCall, PreparedModelProjection, PreparedOutputLimit, PreparedTokenProjection,
     ProtocolId, Provenance, ProviderAuthorityClassId, ProviderBehaviorConfiguration,
-    ProviderProfileRevisionId, ProviderRouteSelection, ProviderSemanticEvidence,
+    ProviderProfileRevisionId, ProviderRouteSelection, ProviderSemanticEvidence, ProviderState,
     ProviderStorageDisposition, ReasoningBlock, ReasoningEffort, ReasoningEffortDisposition,
     ReasoningIncludeDisposition, ReasoningPolicy, ReasoningSummaryDisposition, ReasoningVisibility,
     ReplayDisposition, RequestMetadata, ResolvedModelDescriptor, ResolvedProviderAuthorityBinding,
     ResponseStarted, ResponseStateDisposition, RetentionDisposition, RouteId, RunId,
     RuntimeModelAuthority, RuntimeModelAuthorityOperation, SafeLimit,
-    SealedFamilyArtifactCandidate, SelectedProviderConfiguration, SessionId, StableRequestPrefix,
-    Support, SystemIdGenerator, TextBlock, TextDelta, Timestamp, ToolCallBlock, ToolCallState,
-    ToolChoice, ToolConcurrency, ToolCorrelation, ToolDefinition, ToolEffect,
-    ToolExecutionDisposition, ToolExecutionOwner, ToolInputContract, ToolName, ToolOutputContract,
-    ToolPresentationMode, ToolResultBlock, ToolResultKind, ToolResultPart, TurnId, TurnPosition,
-    Usage, UsageUpdate, ValidatedRequestPlan, ValidationMode, WorkingProjection,
+    SelectedProviderConfiguration, SessionId, StableRequestPrefix, Support, SystemIdGenerator,
+    TextBlock, TextDelta, Timestamp, ToolCallBlock, ToolCallState, ToolChoice, ToolConcurrency,
+    ToolCorrelation, ToolDefinition, ToolEffect, ToolExecutionDisposition, ToolExecutionOwner,
+    ToolInputContract, ToolName, ToolOutputContract, ToolPresentationMode, ToolResultBlock,
+    ToolResultKind, ToolResultPart, TurnId, TurnPosition, Usage, UsageUpdate, ValidatedRequestPlan,
+    ValidationMode, WorkingProjection,
 };
 use plakous_tools::{
     AlwaysAllowPolicy, EffectDecisionAuditId, EffectDecisionPrompt, ExecutionEnvironment,
@@ -222,7 +209,7 @@ use plakous_tools::{
 };
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -237,8 +224,7 @@ use model_fixtures::*;
 use pending_decisions::*;
 use placeholders::*;
 use provenance::*;
-use record_tests::*;
-use reopen_and_lease::*;
+use reopen::*;
 use session_update::*;
 
 pub(in crate::runtime) fn execution_value_fixture(
@@ -271,12 +257,6 @@ use store_fixtures::*;
 use telemetry::*;
 
 pub(super) use session_update::SessionUpdateFixtureMode;
-
-const TEST_LEASE_DOMAIN: LeaseDomain = LeaseDomain::new([1; 16], [2; 32]);
-
-fn lease_instant(seconds: u64, nanoseconds: u32) -> Result<LeaseInstant, SessionStoreError> {
-    LeaseInstant::new(TEST_LEASE_DOMAIN, seconds, nanoseconds)
-}
 
 /// The unified coding surface's projection over `registry` for `target`.
 fn coding_projection(

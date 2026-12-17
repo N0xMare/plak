@@ -156,13 +156,316 @@ fn settled_root(operation_id: u64, turn_id: TurnId) -> TestResult<DurableOperati
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+pub(super) fn candidate(
+    prior: &DriverState,
+    ledger: RuntimeOperationLedger,
+    checkpoint_id: CheckpointId,
+) -> Result<(), AgentError> {
+    use crate::runtime::checkpoint::candidate::SuccessorFacts;
+    use crate::runtime::checkpoint::io::DurabilityCommitTelemetry;
+    use crate::runtime::checkpoint::owner::PreparedCheckpoint;
+    use crate::{StoreAdmission, TelemetryContext, TelemetryEmitter};
+    use plakous_model::{DriverInstanceId, RunId, SystemClock};
+    use std::sync::Arc;
+
+    let id = prior.id().as_uuid();
+    let telemetry = DurabilityCommitTelemetry {
+        emitter: Arc::new(TelemetryEmitter::disabled()),
+        clock: Arc::new(SystemClock),
+        context: TelemetryContext::new(
+            DriverInstanceId::try_from(id).map_err(|error| AgentError::from_identity(&error))?,
+            prior.topology().session_id,
+            prior.topology().branch_id,
+            RunId::try_from(id).map_err(|error| AgentError::from_identity(&error))?,
+        ),
+    };
+    let mut owner = PreparedCheckpoint::new(Arc::new(prior.clone()), None)?.start();
+    futures::executor::block_on(owner.publish(
+        SuccessorFacts {
+            checkpoint_id,
+            lifecycle: prior.lifecycle().clone(),
+            history: prior.canonical().history().clone(),
+            ledger,
+            jobs: prior.jobs().clone(),
+            named_state: prior.named_state().clone(),
+            context: prior.canonical().context().retained_for_exact_resume(),
+            family: prior.provider_state().cloned(),
+        },
+        &telemetry,
+        StoreAdmission::Ordinary,
+    ))
+    .map(|_| ())
+}
+
+fn row_round_trip(
+    ledger: &RuntimeOperationLedger,
+    lifecycle: RuntimeLifecycle,
+) -> TestResult<RuntimeOperationLedger> {
+    use crate::feed::{FeedSeq, FeedTail};
+    use crate::session::rows::{
+        Head, OpenRoot, OpenedRows, RootRow, RowDelta, SessionRow, SessionState,
+    };
+    use crate::session::{BranchRevision, LineOrigin, SessionRevision};
+    use crate::state_fixture::fixture_with_history_and_ledger;
+    let prior = fixture_with_history_and_ledger(
+        plakous_model::CanonicalHistory::default(),
+        0,
+        false,
+        Some(RuntimeOperationLedger::new(vec![], vec![])?),
+        None,
+    )?;
+    let state = fixture_with_history_and_ledger(
+        plakous_model::CanonicalHistory::default(),
+        1,
+        false,
+        Some(ledger.clone()),
+        Some(lifecycle),
+    )?;
+    let topology = state.topology();
+    let mut opened = OpenedRows {
+        session: SessionRow {
+            session: topology.session_id,
+            state: SessionState::Live,
+            durability: state.durability(),
+            created_at: plakous_model::Timestamp::new(10, 0)?,
+            branch: topology.branch_id,
+            line: topology.line,
+            line_generation: topology.line_generation,
+            origin: LineOrigin::Created,
+            head: Head {
+                revision: BranchRevision::from_store(topology.branch_revision),
+                checkpoint: state.id(),
+            },
+            topology: SessionRevision::INITIAL,
+            feed: FeedTail::from_store(FeedSeq::new(1), FeedSeq::new(2)),
+            history_epoch: state.history_epoch(),
+            next_op: ledger.next_op(),
+            binding: state.binding_bytes()?,
+            context: state.context_bytes()?,
+        },
+        open_root: None,
+        history: vec![],
+        provider_state: vec![],
+        commands: vec![],
+        jobs: vec![],
+        named_state: vec![],
+    };
+    for delta in operation_rows(&prior, &state)? {
+        match delta {
+            RowDelta::Command(row) => opened.commands.push(row),
+            RowDelta::AdmitRoot { root, command } => {
+                opened.open_root = Some(OpenRoot {
+                    root: RootRow {
+                        root,
+                        command,
+                        admitted: FeedSeq::new(2),
+                    },
+                    frame: None,
+                    calls: vec![],
+                    attempts: vec![],
+                });
+            }
+            RowDelta::Call(row) => opened
+                .open_root
+                .as_mut()
+                .ok_or("missing admission")?
+                .calls
+                .push(row),
+            RowDelta::SetFrame { frame, .. } => {
+                opened.open_root.as_mut().ok_or("missing admission")?.frame = frame;
+            }
+            _ => return Err("unexpected operation delta".into()),
+        }
+    }
+    let restored = DriverState::from_rows(&opened)?;
+    assert_eq!(operation_rows(&restored, &state)?, []);
+    Ok(restored.ledger().clone())
+}
+
 #[test]
-fn retired_attempt_counter_is_root_bound_authenticated_and_reconstructive() -> TestResult {
+fn a_pending_frame_and_a_queued_turn_preserve_settled_and_folded_effects() -> TestResult {
+    let turn = TurnId::try_from(uuid::Uuid::from_u128(101))?;
+    let queued = TurnId::try_from(uuid::Uuid::from_u128(102))?;
+    let attempt = AttemptId::try_from(uuid::Uuid::from_u128(103))?;
+    let commands = vec![root_command(1, turn)?, root_command(2, queued)?];
+    let mut operations = vec![];
+    for command in &commands {
+        let mut transitions = vec![DurableOperationTransition::new(
+            checkpoint(1)?,
+            DurableOperationState::Prepared,
+        )];
+        if command.turn_id() == Some(turn) {
+            transitions.push(DurableOperationTransition::new(
+                checkpoint(2)?,
+                DurableOperationState::Dispatched,
+            ));
+        }
+        operations.push(DurableOperationRecord::new(
+            command.sequence(),
+            DurableOperationKind::Command {
+                turn_id: command.turn_id(),
+            },
+            runtime_component(
+                RuntimeComponentKind::Operation,
+                command.command_component().bytes().to_vec(),
+            )?,
+            transitions,
+        )?);
+    }
+    let evidence = runtime_component(RuntimeComponentKind::Operation, b"evidence".to_vec())?;
+    operations.push(DurableOperationRecord::new(
+        3,
+        DurableOperationKind::ToolBatchContinuation {
+            turn_id: turn,
+            attempt_id: attempt,
+        },
+        evidence.clone(),
+        vec![DurableOperationTransition::new(
+            checkpoint(3)?,
+            DurableOperationState::ContinuationRequired(evidence.clone()),
+        )],
+    )?);
+    for id in [4, 5] {
+        let mut transitions = vec![
+            DurableOperationTransition::new(checkpoint(4)?, DurableOperationState::Prepared),
+            DurableOperationTransition::new(checkpoint(5)?, DurableOperationState::Dispatched),
+            DurableOperationTransition::new(
+                checkpoint(6)?,
+                DurableOperationState::Completed(evidence.clone()),
+            ),
+        ];
+        if id == 5 {
+            transitions.push(DurableOperationTransition::new(
+                checkpoint(7)?,
+                DurableOperationState::Finalized(evidence.clone()),
+            ));
+        }
+        operations.push(DurableOperationRecord::new(
+            id,
+            DurableOperationKind::Effect {
+                turn_id: turn,
+                attempt_id: attempt,
+                call_id: crate::CallId::try_from(uuid::Uuid::from_u128(u128::from(id)))?,
+                source_index: u32::try_from(id)?,
+            },
+            evidence.clone(),
+            transitions,
+        )?);
+    }
+    let ledger = RuntimeOperationLedger::new(commands, operations)?;
+    let restored = row_round_trip(&ledger, working_lifecycle(turn, &ledger)?)?;
+    assert_eq!(restored, ledger);
+    Ok(())
+}
+
+#[test]
+fn closing_a_turn_writes_its_exact_result_and_usage_only_once() -> TestResult {
+    use crate::runtime::terminal::{
+        DurableTerminalOutcome, DurableTerminalResultRecord, TERMINAL_RESULT_RECORD_VERSION,
+        cancelled_error, encode_terminal_result_record,
+    };
+    use crate::session::rows::{OpenRoot, RootRow, RowDelta};
+    use crate::state_fixture::fixture_with_history_and_ledger;
+    let turn = TurnId::try_from(uuid::Uuid::from_u128(111))?;
+    let command = root_command(1, turn)?;
+    let root = ModelOperationRoot::Turn(turn);
+    let open = OpenRoot {
+        root: RootRow {
+            root,
+            command: CommandId::new(command.command_id())?,
+            admitted: crate::feed::FeedSeq::new(2),
+        },
+        frame: None,
+        calls: vec![],
+        attempts: vec![],
+    };
+    let operation = DurableOperationRecord::new(
+        1,
+        DurableOperationKind::Command {
+            turn_id: Some(turn),
+        },
+        runtime_component(
+            RuntimeComponentKind::Operation,
+            command.command_component().bytes().to_vec(),
+        )?,
+        vec![
+            DurableOperationTransition::new(checkpoint(1)?, DurableOperationState::Prepared),
+            DurableOperationTransition::new(checkpoint(2)?, DurableOperationState::Dispatched),
+        ],
+    )?;
+    let history = plakous_model::CanonicalHistory::default();
+    let mut usage = crate::TurnUsage::default();
+    usage.record_model_operation(None)?;
+    let result = encode_terminal_result_record(&DurableTerminalResultRecord {
+        remedy: None,
+        abandonment: None,
+        version: TERMINAL_RESULT_RECORD_VERSION,
+        command_id: command.command_id().to_owned(),
+        turn_id: turn,
+        operation_id: OperationId(1),
+        checkpoint_id: checkpoint(3)?,
+        conversation_identity: history.identity(),
+        outcome: DurableTerminalOutcome::Cancelled(DurableAgentError::from_error(
+            &cancelled_error(),
+        )?),
+        usage,
+    })?;
+    let ledger = RuntimeOperationLedger::new(vec![command], vec![operation])?;
+    let prior = fixture_with_history_and_ledger(
+        history.clone(),
+        1,
+        true,
+        Some(ledger.clone()),
+        Some(working_lifecycle(turn, &ledger)?),
+    )?
+    .with_open_root(Some(open));
+    let finished = ledger.transition_operation(
+        1,
+        DurableOperationTransition::new(
+            checkpoint(3)?,
+            DurableOperationState::Finalized(runtime_component(
+                RuntimeComponentKind::Operation,
+                result.clone(),
+            )?),
+        ),
+    )?;
+    let next = fixture_with_history_and_ledger(history, 2, false, Some(finished), None)?;
+    let rows = operation_rows(&prior, &next)?;
+    let [
+        RowDelta::Command(_),
+        RowDelta::CloseRoot {
+            root: closed,
+            terminal,
+            usage: stored,
+        },
+    ] = rows.as_slice()
+    else {
+        return Err("expected one command update and one closure".into());
+    };
+    assert_eq!(*closed, root);
+    assert_eq!(terminal, &result);
+    assert_eq!(stored, &serde_json::to_vec(&usage)?);
+    assert_eq!(operation_rows(&next, &next)?, []);
+    Ok(())
+}
+
+#[test]
+fn retired_attempt_counter_is_root_bound_and_reconstructive() -> TestResult {
     let turn = TurnId::try_from(uuid::Uuid::from_u128(0x29))?;
     let foreign = TurnId::try_from(uuid::Uuid::from_u128(0x2a))?;
-    let ledger =
-        RuntimeOperationLedger::new(vec![root_command(1, turn)?], vec![settled_root(1, turn)?])?;
-    let source_identity = ledger.authority_identity()?;
+    let command = root_command(1, turn)?;
+    let root = DurableOperationRecord::new(
+        1,
+        DurableOperationKind::Command {
+            turn_id: Some(turn),
+        },
+        runtime_component(
+            RuntimeComponentKind::Operation,
+            command.command_component().bytes().to_vec(),
+        )?,
+        settled_root(1, turn)?.transitions().to_vec(),
+    )?;
+    let ledger = RuntimeOperationLedger::new(vec![command], vec![root])?;
     assert!(
         ledger
             .clone()
@@ -176,29 +479,13 @@ fn retired_attempt_counter_is_root_bound_authenticated_and_reconstructive() -> T
             .is_err()
     );
     let ledger = ledger.with_retired_attempts(Some((turn, 5_100)))?;
-    assert_ne!(source_identity, ledger.authority_identity()?);
     assert_eq!(ledger.retired_attempts(turn), 5_100);
     assert_eq!(ledger.retired_attempts(foreign), 0);
     let ledger = retain_quiescent_ledger(&ledger, &BTreeSet::new())?;
-    let source = crate::checkpoint_bundle::tests::fixture_with_history_and_ledger(
-        plakous_model::CanonicalHistory::default(),
-        1,
-        false,
-        Some(ledger),
-        None,
-    )?;
-    let bundle = crate::RuntimeCheckpointCodec::bundle(&source, None)?;
-    let restored = crate::RuntimeCheckpointCodec::materialize(&bundle)?;
-    assert_eq!(restored.manifest().ledger().retired_attempts(turn), 5_100);
-    assert_eq!(restored.integrity(), source.integrity());
-    assert_eq!(restored.manifest().ledger(), source.manifest().ledger());
+    let restored = row_round_trip(&ledger, RuntimeLifecycle::Quiescent)?;
+    assert_eq!(restored, ledger);
     assert_eq!(
-        restored
-            .manifest()
-            .ledger()
-            .clone()
-            .with_retired_attempts(None)?
-            .retired_attempts(turn),
+        restored.with_retired_attempts(None)?.retired_attempts(turn),
         0
     );
     Ok(())
@@ -206,7 +493,6 @@ fn retired_attempt_counter_is_root_bound_authenticated_and_reconstructive() -> T
 
 #[test]
 fn publication_rejects_unexplained_retired_counter_changes() -> TestResult {
-    use crate::runtime::checkpoint::candidate::{SuccessorFacts, successor_candidate};
     let turn = TurnId::try_from(uuid::Uuid::from_u128(0x2b))?;
     let operation = DurableOperationRecord::new(
         1,
@@ -222,36 +508,19 @@ fn publication_rejects_unexplained_retired_counter_changes() -> TestResult {
     let ledger = RuntimeOperationLedger::new(vec![root_command(1, turn)?], vec![operation])?
         .with_retired_attempts(Some((turn, 7)))?;
     let lifecycle = working_lifecycle(turn, &ledger)?;
-    let source = crate::checkpoint_bundle::tests::fixture_with_history_and_ledger(
+    let source = crate::state_fixture::fixture_with_history_and_ledger(
         plakous_model::CanonicalHistory::default(),
         1,
         true,
         Some(ledger),
         Some(lifecycle),
     )?;
-    let bundle = crate::RuntimeCheckpointCodec::bundle(&source, None)?;
-    let manifest = source.manifest();
     for count in [None, Some(6), Some(7), Some(8)] {
-        let ledger = manifest
+        let ledger = source
             .ledger()
             .clone()
             .with_retired_attempts(count.map(|n| (turn, n)))?;
-        let result = successor_candidate(
-            &source,
-            &bundle,
-            SuccessorFacts {
-                checkpoint_id: checkpoint(0x2e)?,
-                lifecycle: manifest.lifecycle().clone(),
-                history: manifest.canonical().history().clone(),
-                ledger,
-                jobs: manifest.jobs().clone(),
-                named_state: manifest.named_state().clone(),
-                context: manifest.canonical().context().retained_for_exact_resume(),
-                family: manifest.family_artifact().cloned(),
-            },
-            1,
-            None,
-        );
+        let result = candidate(&source, ledger, checkpoint(0x2e)?);
         if count == Some(7) {
             assert!(result.is_ok());
         } else {
@@ -286,35 +555,21 @@ fn retention_keeps_counter_root_beyond_the_command_window() -> TestResult {
 
 #[test]
 fn quiescent_publication_cannot_discard_the_preceding_root_counter() -> TestResult {
-    use crate::runtime::checkpoint::candidate::{SuccessorFacts, successor_candidate};
     let turn = TurnId::try_from(uuid::Uuid::from_u128(0x700))?;
     let ledger =
         RuntimeOperationLedger::new(vec![root_command(1, turn)?], vec![settled_root(1, turn)?])?
             .with_retired_attempts(Some((turn, 7)))?;
-    let source = crate::checkpoint_bundle::tests::fixture_with_history_and_ledger(
+    let source = crate::state_fixture::fixture_with_history_and_ledger(
         plakous_model::CanonicalHistory::default(),
         1,
         true,
         Some(ledger),
         Some(RuntimeLifecycle::Quiescent),
     )?;
-    let bundle = crate::RuntimeCheckpointCodec::bundle(&source, None)?;
-    let manifest = source.manifest();
-    let candidate = successor_candidate(
+    let candidate = candidate(
         &source,
-        &bundle,
-        SuccessorFacts {
-            checkpoint_id: checkpoint(0x701)?,
-            lifecycle: RuntimeLifecycle::Quiescent,
-            history: manifest.canonical().history().clone(),
-            ledger: manifest.ledger().clone().with_retired_attempts(None)?,
-            jobs: manifest.jobs().clone(),
-            named_state: manifest.named_state().clone(),
-            context: manifest.canonical().context().retained_for_exact_resume(),
-            family: manifest.family_artifact().cloned(),
-        },
-        1,
-        None,
+        source.ledger().clone().with_retired_attempts(None)?,
+        checkpoint(0x701)?,
     );
     assert_eq!(
         candidate
@@ -352,7 +607,7 @@ fn a_working_turn_cannot_inherit_another_roots_retired_counter() -> TestResult {
     for counter in [Some((old, 7)), None] {
         let ledger = ledger.clone().with_retired_attempts(counter)?;
         let lifecycle = working_lifecycle(next, &ledger)?;
-        let result = crate::checkpoint_bundle::tests::fixture_with_history_and_ledger(
+        let result = crate::state_fixture::fixture_with_history_and_ledger(
             plakous_model::CanonicalHistory::default(),
             3,
             true,
@@ -494,21 +749,19 @@ fn retention_requires_an_actual_strictly_newer_sequence_anchor() -> TestResult {
 
 #[test]
 fn every_publication_refuses_cold_rebuilt_high_water_regression() -> TestResult {
-    use crate::runtime::checkpoint::candidate::{SuccessorFacts, successor_candidate};
     let turn = TurnId::try_from(uuid::Uuid::from_u128(0x3a))?;
     let ledger = RuntimeOperationLedger::new(
         vec![root_command(1, turn)?, rejected_command(2)?],
         vec![settled_root(1, turn)?, settled_root(2, turn)?],
     )?;
-    let source = crate::checkpoint_bundle::tests::fixture_with_history_and_ledger(
+    let source = crate::state_fixture::fixture_with_history_and_ledger(
         plakous_model::CanonicalHistory::default(),
         1,
         false,
         Some(ledger),
         None,
     )?;
-    let bundle = crate::RuntimeCheckpointCodec::bundle(&source, None)?;
-    let manifest = source.manifest();
+    let manifest = &source;
     for (commands, operations) in [(1, 2), (2, 1), (2, 2)] {
         // Deliberately use the public cold constructor, not retention: the
         // publication boundary must catch regressions from every producer.
@@ -524,22 +777,7 @@ fn every_publication_refuses_cold_rebuilt_high_water_regression() -> TestResult 
                 .cloned()
                 .collect(),
         )?;
-        let result = successor_candidate(
-            &source,
-            &bundle,
-            SuccessorFacts {
-                checkpoint_id: checkpoint(0x3b)?,
-                lifecycle: RuntimeLifecycle::Quiescent,
-                history: manifest.canonical().history().clone(),
-                ledger,
-                jobs: manifest.jobs().clone(),
-                named_state: manifest.named_state().clone(),
-                context: manifest.canonical().context().retained_for_exact_resume(),
-                family: manifest.family_artifact().cloned(),
-            },
-            1,
-            None,
-        );
+        let result = candidate(&source, ledger, checkpoint(0x3b)?);
         if commands == 2 && operations == 2 {
             assert!(result.is_ok(), "equal high-water marks remain publishable");
         } else {

@@ -2,9 +2,8 @@
 
 use super::{
     AgentError, AgentErrorKind, COMMAND_RETENTION_WINDOW, DurableOperationKind,
-    DurableOperationRecord, DurableOperationState, ModelOperationRoot, RuntimeLifecycle,
-    RuntimeOperationLedger, RuntimeWorkingRoot, TurnId, composition_group, is_accepted_root,
-    operation_turn_id, recorded_provider_response,
+    DurableOperationRecord, DurableOperationState, ModelOperationRoot, RuntimeOperationLedger,
+    TurnId, composition_group, is_accepted_root, operation_turn_id, recorded_provider_response,
 };
 use crate::manifest::RetentionAnchor;
 use crate::runtime::compaction::record::compaction_checkpoint_id;
@@ -252,23 +251,6 @@ fn preserves_command_readers(
                 || requests.contains(command.command_component().bytes())
         })
         .all(|command| kept.contains(&command.sequence()))
-}
-
-pub(in crate::runtime) fn ledger_matches_retirement(
-    staged: &RuntimeOperationLedger,
-    published: &RuntimeOperationLedger,
-    lifecycle: &RuntimeLifecycle,
-) -> bool {
-    if staged == published {
-        return true;
-    }
-    match lifecycle {
-        RuntimeLifecycle::Working {
-            root: RuntimeWorkingRoot::Turn { turn_id, .. },
-            ..
-        } => validate_live_retirement(staged, published, *turn_id).is_ok(),
-        _ => false,
-    }
 }
 
 fn frontier(

@@ -18,7 +18,6 @@ async fn cancel_a_turn_that_stops_its_actor(
     let runtime = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = runtime
         .create(
@@ -94,7 +93,6 @@ async fn agent_with_a_held_turn(
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let descriptor = durable_test_descriptor("test.route")?;
     let model = Arc::new(

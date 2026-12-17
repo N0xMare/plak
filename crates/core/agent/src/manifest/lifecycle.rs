@@ -38,8 +38,6 @@ pub enum RecoveryObligationKind {
     Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize,
 )]
 pub enum RecoveryAction {
-    /// Load/reconcile the exact commit operation identity.
-    CommitRecovery,
     /// Obtain exact provider-owned attempt evidence.
     ProviderEvidenceRequired,
     /// Obtain exact executor/external effect evidence.
@@ -147,8 +145,6 @@ pub enum WorkingRecoveryPhase {
     EffectDecision,
     /// Restore a closed provider-hosted round continuation frame.
     HostedContinuation,
-    /// Recover an ambiguous exact checkpoint commit.
-    CommitRecovery,
     /// Fold already proven outcomes into a terminal checkpoint.
     Finalization,
 }
@@ -172,10 +168,10 @@ pub enum RuntimeLifecycle {
 impl RuntimeLifecycle {
     /// Returns the checkpoint compatibility kind.
     #[must_use]
-    pub const fn checkpoint_kind(&self) -> RuntimeCheckpointKind {
+    pub const fn checkpoint_kind(&self) -> HeadKind {
         match self {
-            Self::Quiescent => RuntimeCheckpointKind::Quiescent,
-            Self::Working { .. } => RuntimeCheckpointKind::Working,
+            Self::Quiescent => HeadKind::Quiescent,
+            Self::Working { .. } => HeadKind::Working,
         }
     }
 
@@ -201,7 +197,7 @@ impl RuntimeLifecycle {
 pub(super) fn validate_operation_transitions(
     kind: &DurableOperationKind,
     transitions: &[DurableOperationTransition],
-) -> Result<(), RuntimeManifestError> {
+) -> Result<(), StateError> {
     let continuation_kind = matches!(
         kind,
         DurableOperationKind::ToolBatchContinuation { .. }
@@ -216,7 +212,7 @@ pub(super) fn validate_operation_transitions(
             )
         })
     {
-        return Err(RuntimeManifestError::InvalidLedger);
+        return Err(StateError::InvalidLedger);
     }
     // One transition straight to Finalized is the shape of an operation that
     // was decided and published in the same commit: an atomically finalized
@@ -241,7 +237,7 @@ pub(super) fn validate_operation_transitions(
         && !continuation_starts_restorable
         && !matches!(transitions[0].state, DurableOperationState::Prepared)
     {
-        return Err(RuntimeManifestError::InvalidLedger);
+        return Err(StateError::InvalidLedger);
     }
     let mut checkpoints = BTreeSet::new();
     let mut dispatched = false;
@@ -264,22 +260,26 @@ pub(super) fn validate_operation_transitions(
                     DurableOperationState::OutcomeUnknown(unknown),
                     DurableOperationState::Finalized(finalized),
                 ) => unknown == finalized,
-                // A control command's dispatch, evidence and finalization are
-                // one commit (spec 01 §3.5 item 9).
+                // A control or a recovered effect claim can supply dispatch
+                // and completion together. A live executor still needs its
+                // separately committed dispatch before it starts.
                 (DurableOperationState::Dispatched, DurableOperationState::Completed(_)) => {
-                    matches!(kind, DurableOperationKind::Command { .. })
+                    matches!(
+                        kind,
+                        DurableOperationKind::Command { .. } | DurableOperationKind::Effect { .. }
+                    )
                 }
                 _ => false,
             };
         if !checkpoints.insert(transition.checkpoint_id) && !atomic_recovery_finalization {
-            return Err(RuntimeManifestError::InvalidLedger);
+            return Err(StateError::InvalidLedger);
         }
         match &transition.state {
             DurableOperationState::DecisionRequired(pending) => {
                 if !matches!(kind, DurableOperationKind::EffectDecision { .. })
                     || pending.dispatch_capability_minted()
                 {
-                    return Err(RuntimeManifestError::InvalidLedger);
+                    return Err(StateError::InvalidLedger);
                 }
             }
             DurableOperationState::ContinuationRequired(component) => {
@@ -288,13 +288,13 @@ pub(super) fn validate_operation_transitions(
                     DurableOperationKind::ToolBatchContinuation { .. }
                         | DurableOperationKind::ServerPauseContinuation { .. }
                 ) {
-                    return Err(RuntimeManifestError::InvalidLedger);
+                    return Err(StateError::InvalidLedger);
                 }
                 expect_component(component, RuntimeComponentKind::Operation)?;
             }
             DurableOperationState::Claimed(component) => {
                 if !matches!(kind, DurableOperationKind::Effect { .. }) {
-                    return Err(RuntimeManifestError::InvalidLedger);
+                    return Err(StateError::InvalidLedger);
                 }
                 expect_component(component, RuntimeComponentKind::Operation)?;
             }
@@ -305,7 +305,7 @@ pub(super) fn validate_operation_transitions(
                     std::mem::replace(&mut locator_before_dispatch, true)
                 };
                 if duplicate {
-                    return Err(RuntimeManifestError::InvalidLedger);
+                    return Err(StateError::InvalidLedger);
                 }
                 expect_component(component, RuntimeComponentKind::Operation)?;
             }
@@ -321,7 +321,7 @@ pub(super) fn validate_operation_transitions(
                         DurableOperationState::LocatorBound(_)
                     )
                 {
-                    return Err(RuntimeManifestError::InvalidLedger);
+                    return Err(StateError::InvalidLedger);
                 }
                 expect_component(component, RuntimeComponentKind::Operation)?;
             }
@@ -329,7 +329,7 @@ pub(super) fn validate_operation_transitions(
                 if dispatched != transition.relay_retry().is_some()
                     || (dispatched && transition.relay_transmission().is_none())
                 {
-                    return Err(RuntimeManifestError::InvalidLedger);
+                    return Err(StateError::InvalidLedger);
                 }
                 if let Some(locator) = transition.relay_transmission() {
                     if !matches!(
@@ -339,7 +339,7 @@ pub(super) fn validate_operation_transitions(
                             ..
                         }
                     ) {
-                        return Err(RuntimeManifestError::InvalidLedger);
+                        return Err(StateError::InvalidLedger);
                     }
                     expect_component(locator, RuntimeComponentKind::Operation)?;
                 }
@@ -347,10 +347,10 @@ pub(super) fn validate_operation_transitions(
             }
             DurableOperationState::Prepared => {}
         }
-        if transition.relay_retry().is_some()
+        if (transition.relay_retry().is_some() || transition.relay_transmission().is_some())
             && !matches!(transition.state, DurableOperationState::Dispatched)
         {
-            return Err(RuntimeManifestError::InvalidLedger);
+            return Err(StateError::InvalidLedger);
         }
     }
     for pair in transitions.windows(2) {
@@ -361,7 +361,7 @@ pub(super) fn validate_operation_transitions(
                 && locator.bytes() != b"null"
                 && pair[0].relay_transmission() == Some(locator)
             {
-                return Err(RuntimeManifestError::InvalidLedger);
+                return Err(StateError::InvalidLedger);
             }
             continue;
         }
@@ -459,7 +459,7 @@ pub(super) fn validate_operation_transitions(
             _ => false,
         };
         if !valid && !enrichment {
-            return Err(RuntimeManifestError::InvalidLedger);
+            return Err(StateError::InvalidLedger);
         }
     }
     if matches!(kind, DurableOperationKind::ProcessSession { .. }) {
@@ -496,7 +496,7 @@ pub(super) fn validate_operation_transitions(
                 ]
         );
         if !valid {
-            return Err(RuntimeManifestError::InvalidLedger);
+            return Err(StateError::InvalidLedger);
         }
     }
     Ok(())
@@ -523,7 +523,7 @@ pub(super) fn validate_lifecycle(
     lifecycle: &RuntimeLifecycle,
     canonical: &RuntimeCanonicalState,
     ledger: &RuntimeOperationLedger,
-) -> Result<(), RuntimeManifestError> {
+) -> Result<(), StateError> {
     validate_lifecycle_shape(lifecycle)?;
     if let (
         Some((counter_root, _)),
@@ -534,13 +534,13 @@ pub(super) fn validate_lifecycle(
     ) = (ledger.retired_counter(), lifecycle)
         && counter_root != *turn_id
     {
-        return Err(RuntimeManifestError::InvalidLedger);
+        return Err(StateError::InvalidLedger);
     }
     match lifecycle {
         RuntimeLifecycle::Quiescent => {
             if !canonical.working.segments().is_empty() || ledger.unresolved_operation_count() != 0
             {
-                return Err(RuntimeManifestError::InvalidLifecycle);
+                return Err(StateError::InvalidLifecycle);
             }
         }
         RuntimeLifecycle::Working {
@@ -549,12 +549,12 @@ pub(super) fn validate_lifecycle(
             obligations,
         } => {
             if ledger.unresolved_operation_count() != obligations.len() {
-                return Err(RuntimeManifestError::InvalidLifecycle);
+                return Err(StateError::InvalidLifecycle);
             }
             for obligation in obligations {
-                let record =
-                    operation_map_get(ledger.operation_root.as_deref(), obligation.operation_id)
-                        .ok_or(RuntimeManifestError::InvalidLifecycle)?;
+                let record = ledger
+                    .operation(obligation.operation_id)
+                    .ok_or(StateError::InvalidLifecycle)?;
                 let root_mismatch = record.kind.operation_root().is_some_and(|record_root| {
                     record_root != root.operation_root()
                         && !compaction_workflow_may_join_turn(root.operation_root(), &record.kind)
@@ -571,7 +571,7 @@ pub(super) fn validate_lifecycle(
                     || !recovery_phase_matches(*recovery_phase, *obligation)
                     || !recovery_action_matches(record, *obligation)
                 {
-                    return Err(RuntimeManifestError::InvalidLifecycle);
+                    return Err(StateError::InvalidLifecycle);
                 }
             }
         }
@@ -579,9 +579,7 @@ pub(super) fn validate_lifecycle(
     Ok(())
 }
 
-pub(super) fn validate_lifecycle_shape(
-    lifecycle: &RuntimeLifecycle,
-) -> Result<(), RuntimeManifestError> {
+pub(super) fn validate_lifecycle_shape(lifecycle: &RuntimeLifecycle) -> Result<(), StateError> {
     let RuntimeLifecycle::Working {
         root, obligations, ..
     } = lifecycle
@@ -592,14 +590,14 @@ pub(super) fn validate_lifecycle_shape(
         || obligations.is_empty()
         || obligations.len() > MAX_RUNTIME_RECORDS
     {
-        return Err(RuntimeManifestError::InvalidLifecycle);
+        return Err(StateError::InvalidLifecycle);
     }
     let operation_ids = obligations
         .iter()
         .map(|obligation| obligation.operation_id)
         .collect::<BTreeSet<_>>();
     if operation_ids.len() != obligations.len() || operation_ids.contains(&0) {
-        return Err(RuntimeManifestError::InvalidLifecycle);
+        return Err(StateError::InvalidLifecycle);
     }
     Ok(())
 }
@@ -624,9 +622,6 @@ fn recovery_phase_matches(phase: WorkingRecoveryPhase, obligation: RecoveryOblig
                 | RecoveryAction::ProviderEvidenceRequired
                 | RecoveryAction::ProvenNotDispatched
                 | RecoveryAction::FinalizationRequired
-        ) | (
-            WorkingRecoveryPhase::CommitRecovery,
-            RecoveryAction::CommitRecovery | RecoveryAction::FinalizationRequired
         ) | (
             WorkingRecoveryPhase::Finalization,
             RecoveryAction::FinalizationRequired
@@ -677,10 +672,6 @@ fn recovery_action_matches(
                 record.state(),
                 DurableOperationState::ContinuationRequired(_)
             )
-        }
-        RecoveryAction::CommitRecovery => {
-            matches!(record.kind, DurableOperationKind::Commit { .. })
-                && !matches!(record.state(), DurableOperationState::Finalized(_))
         }
         RecoveryAction::ProviderEvidenceRequired => {
             matches!(

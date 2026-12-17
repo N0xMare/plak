@@ -5,8 +5,8 @@ use super::{
     MAX_DURABLE_OPERATION_TRANSITIONS, MAX_ID_BYTES, NonZeroU64, OperationStateClass,
     PROCESS_SESSION_ID_BYTES, PendingEffectDecisionState, ProcessSessionId,
     ProcessSessionOwnerGeneration, ReconstructiveComponent, RecoveryObligationKind,
-    RuntimeComponentKind, RuntimeManifestError, RuntimeOperationLedger, RuntimeOperationRoot,
-    RuntimeWorkingRoot, TurnId, composition_child_call_id, decode_exact_composition_request,
+    RuntimeComponentKind, RuntimeOperationLedger, RuntimeOperationRoot, RuntimeWorkingRoot,
+    StateError, TurnId, composition_child_call_id, decode_exact_composition_request,
     expect_component, fmt, portable_id, validate_operation_transitions,
 };
 
@@ -20,16 +20,16 @@ impl DurableCommandRecord {
         command: ReconstructiveComponent,
         disposition: DurableCommandDisposition,
         rejection_code: Option<String>,
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         if sequence == 0 {
-            return Err(RuntimeManifestError::InvalidLedger);
+            return Err(StateError::InvalidLedger);
         }
         expect_component(&command, RuntimeComponentKind::Command)?;
         let rejection_code = rejection_code
             .map(|code| portable_id(code, "command rejection code"))
             .transpose()?;
         if matches!(disposition, DurableCommandDisposition::Accepted) != rejection_code.is_none() {
-            return Err(RuntimeManifestError::InvalidLedger);
+            return Err(StateError::InvalidLedger);
         }
         Ok(Self {
             command_id: portable_id(command_id.into(), "command identity")?,
@@ -84,7 +84,7 @@ impl DurableCommandRecord {
 }
 
 impl TryFrom<[u8; PROCESS_SESSION_ID_BYTES]> for ProcessSessionId {
-    type Error = RuntimeManifestError;
+    type Error = StateError;
     fn try_from(bytes: [u8; PROCESS_SESSION_ID_BYTES]) -> Result<Self, Self::Error> {
         Self::new(bytes)
     }
@@ -92,9 +92,9 @@ impl TryFrom<[u8; PROCESS_SESSION_ID_BYTES]> for ProcessSessionId {
 
 impl ProcessSessionId {
     /// Creates one nonzero opaque identity.
-    pub fn new(bytes: [u8; PROCESS_SESSION_ID_BYTES]) -> Result<Self, RuntimeManifestError> {
+    pub fn new(bytes: [u8; PROCESS_SESSION_ID_BYTES]) -> Result<Self, StateError> {
         if bytes == [0; PROCESS_SESSION_ID_BYTES] {
-            return Err(RuntimeManifestError::InvalidLedger);
+            return Err(StateError::InvalidLedger);
         }
         Ok(Self(bytes))
     }
@@ -114,10 +114,10 @@ impl fmt::Debug for ProcessSessionId {
 
 impl ProcessSessionOwnerGeneration {
     /// Creates one nonzero owner generation.
-    pub fn new(value: u64) -> Result<Self, RuntimeManifestError> {
+    pub fn new(value: u64) -> Result<Self, StateError> {
         NonZeroU64::new(value)
             .map(Self)
-            .ok_or(RuntimeManifestError::InvalidLedger)
+            .ok_or(StateError::InvalidLedger)
     }
 
     /// Returns the exact canonical generation.
@@ -206,9 +206,9 @@ impl DurableOperationState {
 
 impl PendingEffectDecisionState {
     /// Captures one exact request while proving that no dispatch capability exists.
-    pub fn new(request: ReconstructiveComponent) -> Result<Self, RuntimeManifestError> {
+    pub fn new(request: ReconstructiveComponent) -> Result<Self, StateError> {
         if request.kind() != RuntimeComponentKind::Operation {
-            return Err(RuntimeManifestError::InvalidLedger);
+            return Err(StateError::InvalidLedger);
         }
         Ok(Self {
             request,
@@ -287,7 +287,7 @@ impl DurableOperationRecord {
         kind: DurableOperationKind,
         request: ReconstructiveComponent,
         transitions: Vec<DurableOperationTransition>,
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         let limit = if transitions
             .iter()
             .any(|transition| transition.relay_retry().is_some())
@@ -297,7 +297,7 @@ impl DurableOperationRecord {
             super::MAX_ORDINARY_OPERATION_TRANSITIONS
         };
         if operation_id == 0 || transitions.is_empty() || transitions.len() > limit {
-            return Err(RuntimeManifestError::InvalidLedger);
+            return Err(StateError::InvalidLedger);
         }
         expect_component(&request, RuntimeComponentKind::Operation)?;
         validate_operation_kind(&kind)?;
@@ -309,7 +309,7 @@ impl DurableOperationRecord {
                     if pending.request() != &request
             )
         }) {
-            return Err(RuntimeManifestError::InvalidLedger);
+            return Err(StateError::InvalidLedger);
         }
         if transitions
             .iter()
@@ -321,7 +321,7 @@ impl DurableOperationRecord {
                     | DurableOperationKind::CompositionEvaluation { .. }
             )
         {
-            return Err(RuntimeManifestError::InvalidLedger);
+            return Err(StateError::InvalidLedger);
         }
         Ok(Self {
             operation_id,
@@ -335,7 +335,7 @@ impl DurableOperationRecord {
     pub fn append_transitions(
         &self,
         appended: impl IntoIterator<Item = DurableOperationTransition>,
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         let mut transitions = self.transitions.clone();
         transitions.extend(appended);
         Self::new(
@@ -350,7 +350,7 @@ impl DurableOperationRecord {
     pub fn append_transition(
         &self,
         transition: DurableOperationTransition,
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         let mut transitions = self.transitions.clone();
         transitions.push(transition);
         Self::new(
@@ -418,7 +418,7 @@ impl DurableOperationRecord {
     }
 }
 
-fn validate_operation_kind(kind: &DurableOperationKind) -> Result<(), RuntimeManifestError> {
+fn validate_operation_kind(kind: &DurableOperationKind) -> Result<(), StateError> {
     if let DurableOperationKind::CompositionChild {
         evaluation_operation_id,
         interpreter_generation,
@@ -432,14 +432,14 @@ fn validate_operation_kind(kind: &DurableOperationKind) -> Result<(), RuntimeMan
             || cell_id.len() > MAX_ID_BYTES
             || *request_sequence == 0)
     {
-        return Err(RuntimeManifestError::InvalidLedger);
+        return Err(StateError::InvalidLedger);
     }
     Ok(())
 }
 
 pub(super) fn validate_composition_graph(
     ledger: &RuntimeOperationLedger,
-) -> Result<(), RuntimeManifestError> {
+) -> Result<(), StateError> {
     struct Evaluation {
         turn_id: TurnId,
         descriptor_identity: Digest,
@@ -460,7 +460,7 @@ pub(super) fn validate_composition_graph(
             "plakous-local-composition-evaluation-v2",
         )?;
         if request.version != 2 || request.call.call_id() != *call_id {
-            return Err(RuntimeManifestError::InvalidLedger);
+            return Err(StateError::InvalidLedger);
         }
         evaluations.insert(
             record.operation_id(),
@@ -481,7 +481,7 @@ pub(super) fn validate_composition_graph(
             DurableOperationKind::CompositionEvaluation { attempt_id, .. } => {
                 evaluation_attempts
                     .get_mut(&record.operation_id())
-                    .ok_or(RuntimeManifestError::InvalidLedger)?
+                    .ok_or(StateError::InvalidLedger)?
                     .insert(*attempt_id);
             }
             DurableOperationKind::CompositionContinuation {
@@ -491,7 +491,7 @@ pub(super) fn validate_composition_graph(
             } if evaluations.contains_key(evaluation_operation_id) => {
                 evaluation_attempts
                     .get_mut(evaluation_operation_id)
-                    .ok_or(RuntimeManifestError::InvalidLedger)?
+                    .ok_or(StateError::InvalidLedger)?
                     .insert(*attempt_id);
             }
             _ => {}
@@ -509,7 +509,7 @@ pub(super) fn validate_composition_graph(
             } => {
                 let parent = evaluations
                     .get(evaluation_operation_id)
-                    .ok_or(RuntimeManifestError::InvalidLedger)?;
+                    .ok_or(StateError::InvalidLedger)?;
                 let request: CompositionContinuationRequest = decode_exact_composition_request(
                     record.request().bytes(),
                     "plakous-local-composition-continuation-v1",
@@ -521,7 +521,7 @@ pub(super) fn validate_composition_graph(
                     || request.descriptor_identity != parent.descriptor_identity
                     || request.host_identity != parent.host_identity
                 {
-                    return Err(RuntimeManifestError::InvalidLedger);
+                    return Err(StateError::InvalidLedger);
                 }
             }
             DurableOperationKind::CompositionChild {
@@ -535,10 +535,10 @@ pub(super) fn validate_composition_graph(
             } => {
                 let parent = evaluations
                     .get(evaluation_operation_id)
-                    .ok_or(RuntimeManifestError::InvalidLedger)?;
+                    .ok_or(StateError::InvalidLedger)?;
                 let edge: (String, u64, u64, String, u32, Digest, Vec<u8>) =
                     serde_json::from_slice(record.request().bytes())
-                        .map_err(|_| RuntimeManifestError::InvalidLedger)?;
+                        .map_err(|_| StateError::InvalidLedger)?;
                 let canonical = serde_json::to_vec(&(
                     edge.0.as_str(),
                     edge.1,
@@ -548,22 +548,21 @@ pub(super) fn validate_composition_graph(
                     edge.5,
                     &edge.6,
                 ))
-                .map_err(|_| RuntimeManifestError::InvalidLedger)?;
+                .map_err(|_| StateError::InvalidLedger)?;
                 let request_digest = Digest::sha256(
                     DigestDomain::ProviderOperation,
                     3,
                     &[b"plakous-agent/local-composition-child-request-v1", &edge.6],
                 )
-                .map_err(|_| RuntimeManifestError::InvalidLedger)?;
+                .map_err(|_| StateError::InvalidLedger)?;
                 let binding = Digest::sha256(
                     DigestDomain::ProviderOperation,
                     4,
                     &[b"plakous-agent/local-composition-child-edge-v2", &canonical],
                 )
-                .map_err(|_| RuntimeManifestError::InvalidLedger)?;
+                .map_err(|_| StateError::InvalidLedger)?;
                 let nested: (String, String, String, String, Option<serde_json::Value>) =
-                    serde_json::from_slice(&edge.6)
-                        .map_err(|_| RuntimeManifestError::InvalidLedger)?;
+                    serde_json::from_slice(&edge.6).map_err(|_| StateError::InvalidLedger)?;
                 if canonical != record.request().bytes()
                     || edge.0 != "plakous-local-composition-child-edge-v2"
                     || edge.1 != *evaluation_operation_id
@@ -580,7 +579,7 @@ pub(super) fn validate_composition_graph(
                         nested.3.as_str(),
                         &nested.4,
                     ))
-                    .map_err(|_| RuntimeManifestError::InvalidLedger)?
+                    .map_err(|_| StateError::InvalidLedger)?
                         != edge.6
                     || composition_child_call_id(binding)? != *call_id
                     || parent.turn_id != *turn_id
@@ -588,7 +587,7 @@ pub(super) fn validate_composition_graph(
                         .get(evaluation_operation_id)
                         .is_some_and(|attempts| attempts.contains(attempt_id))
                 {
-                    return Err(RuntimeManifestError::InvalidLedger);
+                    return Err(StateError::InvalidLedger);
                 }
                 let lineage = child_lineage
                     .entry(*evaluation_operation_id)
@@ -597,7 +596,7 @@ pub(super) fn validate_composition_graph(
                     || lineage.1 != *cell_id
                     || !lineage.2.insert(*request_sequence)
                 {
-                    return Err(RuntimeManifestError::InvalidLedger);
+                    return Err(StateError::InvalidLedger);
                 }
             }
             _ => {}
@@ -609,7 +608,7 @@ pub(super) fn validate_composition_graph(
             .copied()
             .ne(1..=u32::try_from(sequences.len()).unwrap_or(u32::MAX))
     }) {
-        return Err(RuntimeManifestError::InvalidLedger);
+        return Err(StateError::InvalidLedger);
     }
     Ok(())
 }

@@ -21,7 +21,6 @@ async fn fold_once(
     )?;
     if !agent
         .checkpoint()
-        .manifest()
         .canonical()
         .stable_prefix()
         .tools()
@@ -58,7 +57,7 @@ async fn fold_once(
         "one dispatch per fold"
     );
     let checkpoint = agent.checkpoint();
-    let ledger = checkpoint.manifest().ledger();
+    let ledger = checkpoint.ledger();
     let operations = decode_paid_compaction_operations(&checkpoint, identity)?;
     let last = operations
         .request
@@ -97,7 +96,6 @@ async fn response_free_tight_failure_keeps_length_selection_across_reopen_and_re
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
     )?;
     let (agent, _) = seeded_compaction_source(
         &sessions,
@@ -157,7 +155,7 @@ async fn response_free_tight_failure_keeps_length_selection_across_reopen_and_re
         TurnResultOutcome::Completed(_)
     ));
     let retained = crate::runtime::operation_record::retain_quiescent_ledger(
-        agent.checkpoint().manifest().ledger(),
+        agent.checkpoint().ledger(),
         &BTreeSet::new(),
     )?;
     assert_eq!(

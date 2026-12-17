@@ -1,8 +1,6 @@
 //! What the repository gate's build reports that a production build drops
 //! silently (`test-hooks`, never in `default`).
 
-pub mod commit_classes;
-
 pub(crate) fn take_process_cleanup_cut(session: impl FnOnce() -> plakous_model::SessionId) -> bool {
     std::env::var_os("PLAK_TEST_PROCESS_CLEANUP_CUT").is_some_and(|directory| {
         std::fs::remove_file(std::path::Path::new(&directory).join(session().to_string())).is_ok()
@@ -17,34 +15,6 @@ pub(crate) fn final_runner_probe() {
         }
     }
 }
-
-mod publication_renewal {
-    use plakous_model::SessionId;
-    use std::collections::BTreeSet;
-    use std::sync::Mutex;
-
-    static EXPIRE: Mutex<BTreeSet<SessionId>> = Mutex::new(BTreeSet::new());
-
-    /// Refuse the next checkpoint publication renewal of this exact test
-    /// session with `LeaseExpired`. The heartbeat and other sessions are
-    /// unaffected, so the runtime can publish its own terminal on retry.
-    pub fn expire_next_publication_renewal(session: SessionId) {
-        EXPIRE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(session);
-    }
-
-    pub(crate) fn expires(session: SessionId) -> bool {
-        EXPIRE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&session)
-    }
-}
-
-pub use publication_renewal::expire_next_publication_renewal;
-pub(crate) use publication_renewal::expires as publication_renewal_expires;
 
 /// A credential-wait clear the event hub refused: the host keeps showing the
 /// wait, so a gate run names the refusal on stderr.

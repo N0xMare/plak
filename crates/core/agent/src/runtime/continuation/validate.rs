@@ -1,14 +1,13 @@
 use super::{
     Actor, AgentError, AgentErrorKind, AttemptId, AwaitToolBatchV2, BTreeMap, BTreeSet,
     CompiledProviderConfiguration, ContinuationBindingReference, ContinuationRoot,
-    ContinuationToolSlot, Digest, DurableCommandDisposition, DurableOperationKind,
-    DurableOperationState, EntryId, FamilyArtifact, ModelOperationRoot, ModelRequest,
-    ModelResponse, OperationId, PreparedCallRecord, Provenance, ProviderOutcome,
-    ReconstructiveComponent, RestoredObservationClip, RoundDecision, RuntimeCheckpoint,
-    RuntimeLifecycle, RuntimeManifest, RuntimeModelAuthority, RuntimeOperationLedger,
-    RuntimeWorkingRoot, SessionStoreError, ToolCallBlock, ToolExecutionResult,
-    ValidatedRequestPlan, ValidationMode, WorkingProjection, canonicalize_observed_tool_execution,
-    collect_local_calls, recorded_provider_response, runtime_manifest_error,
+    ContinuationToolSlot, Digest, DriverState, DurableCommandDisposition, DurableOperationKind,
+    DurableOperationState, EntryId, ModelOperationRoot, ModelRequest, ModelResponse, OperationId,
+    PreparedCallRecord, Provenance, ProviderOutcome, ReconstructiveComponent,
+    RestoredObservationClip, RoundDecision, RuntimeLifecycle, RuntimeModelAuthority,
+    RuntimeOperationLedger, RuntimeWorkingRoot, SessionStoreError, ToolCallBlock,
+    ToolExecutionResult, ValidatedRequestPlan, ValidationMode, WorkingProjection,
+    canonicalize_observed_tool_execution, collect_local_calls, recorded_provider_response,
 };
 
 /// Rebuilds the plan a continuation frame's provider response was validated
@@ -26,7 +25,7 @@ use super::{
 /// authority, and the descriptor's semantic axes and capability decisions.
 pub(in crate::runtime) fn restore_frame_plan(
     configuration: &CompiledProviderConfiguration,
-    manifest: &RuntimeManifest,
+    manifest: &DriverState,
     provider_operation: OperationId,
     provider_request: &ModelRequest,
     provider_plan_digest: Digest,
@@ -66,7 +65,7 @@ pub(in crate::runtime) fn restore_frame_plan(
 }
 
 pub(super) fn validate_hosted_frame(
-    checkpoint: &RuntimeCheckpoint,
+    manifest: &DriverState,
     root: &ContinuationRoot,
     provider_request: &ModelRequest,
     provider_plan_digest: Digest,
@@ -78,7 +77,6 @@ pub(super) fn validate_hosted_frame(
     model_admission_reference: &ContinuationBindingReference,
     policy_reference: &ContinuationBindingReference,
 ) -> Result<bool, AgentError> {
-    let manifest = checkpoint.manifest();
     let RuntimeLifecycle::Working {
         root: RuntimeWorkingRoot::Turn { turn_id, .. },
         ..
@@ -87,6 +85,7 @@ pub(super) fn validate_hosted_frame(
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     };
     if root.turn_id != *turn_id
+        || provider_response.provider_state().is_none()
         || provider_response.plan_digest() != provider_plan_digest
         || working != &WorkingProjection::default()
         || *model_admission_reference
@@ -159,35 +158,23 @@ pub(super) fn validate_hosted_frame(
         if end > committed.len()
             || committed
                 .iter()
+                .take(start)
+                .ne(plan.request().input().items().iter())
+            || committed
+                .iter()
                 .skip(start)
                 .take(provider_response.output().len())
                 .ne(provider_response.output())
+            || manifest.provider_state() != provider_response.provider_state()
         {
             return Err(AgentError::from_store(SessionStoreError::corrupt()));
-        }
-        match provider_response.family_artifact_candidate() {
-            Some(candidate) => {
-                let covered = projection
-                    .canonical_item_prefix_identity(end)
-                    .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
-                candidate
-                    .validate_for_commit(&plan, covered, provider_response.output().len())
-                    .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
-                let expected =
-                    FamilyArtifact::from_candidate(candidate).map_err(runtime_manifest_error)?;
-                if manifest.family_artifact() != Some(&expected) {
-                    return Err(AgentError::from_store(SessionStoreError::corrupt()));
-                }
-            }
-            None if manifest.family_artifact().is_none() => {}
-            None => return Err(AgentError::from_store(SessionStoreError::corrupt())),
         }
     }
     Ok(promoted)
 }
 
 pub(super) fn reconcile_hosted_tool_slots(
-    checkpoint: &RuntimeCheckpoint,
+    manifest: &DriverState,
     mut frame: AwaitToolBatchV2,
     promoted: bool,
 ) -> Result<
@@ -199,7 +186,6 @@ pub(super) fn reconcile_hosted_tool_slots(
     ),
     AgentError,
 > {
-    let manifest = checkpoint.manifest();
     let canonical = manifest.canonical().projection();
     let prior = if promoted {
         frame.provider_request.input()

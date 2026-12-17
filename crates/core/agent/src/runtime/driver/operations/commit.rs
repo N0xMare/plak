@@ -1,8 +1,7 @@
 use super::{
-    AgentError, AgentErrorKind, Arc, ArtifactTransition, BTreeSet, CommitPlan, ConversationView,
-    Driver, DurableOperationKind, DurableOperationState, DurableOperationTransition, OperationId,
-    PreparedCallRecord, RuntimeCheckpoint, SessionStoreError, TurnId, operation_turn_id,
-    runtime_manifest_error, settled_turn_operations, working_lifecycle,
+    AgentError, AgentErrorKind, Arc, ArtifactTransition, BTreeSet, CommitPlan, Driver, DriverState,
+    DurableOperationKind, DurableOperationState, DurableOperationTransition, TurnId,
+    operation_turn_id, runtime_manifest_error, settled_turn_operations, working_lifecycle,
 };
 
 impl Driver {
@@ -28,7 +27,7 @@ impl Driver {
         &mut self,
         turn_id: TurnId,
         plan: CommitPlan,
-    ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
+    ) -> Result<Arc<DriverState>, AgentError> {
         let CommitPlan {
             checkpoint_id,
             transitions,
@@ -43,8 +42,7 @@ impl Driver {
         let mut required = finalize;
         let edits_ledger = !transitions.is_empty() || !appended.is_empty();
         let (history, mut ledger, context, prior_family) = {
-            let authority = self.authority.checkpoint();
-            let manifest = authority.manifest();
+            let manifest = self.authority.checkpoint();
             let rejected = || {
                 AgentError::new(
                     AgentErrorKind::Internal,
@@ -72,7 +70,7 @@ impl Driver {
                 history,
                 ledger,
                 manifest.canonical().context().retained_for_exact_resume(),
-                manifest.family_artifact().cloned(),
+                manifest.provider_state().cloned(),
             )
         };
         if finalize_turn {
@@ -110,56 +108,7 @@ impl Driver {
         let family = match artifact_transition {
             ArtifactTransition::Preserve => prior_family,
             ArtifactTransition::Clear => None,
-            ArtifactTransition::Replace {
-                candidate,
-                plan,
-                response_output_items,
-            } => {
-                let covered_items = plan
-                    .request()
-                    .input()
-                    .items()
-                    .len()
-                    .checked_add(response_output_items)
-                    .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-                let covered = ConversationView::from_shared(
-                    history.clone(),
-                    plakous_model::WorkingProjection::default(),
-                )
-                .canonical_item_prefix_identity(covered_items)
-                .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
-                candidate
-                    .validate_for_commit(&plan, covered, response_output_items)
-                    .map_err(|_| {
-                        AgentError::new(
-                            AgentErrorKind::Model,
-                            "family artifact does not match the committed provider response",
-                        )
-                    })?;
-                let prepared = ledger
-                    .operations()
-                    .into_iter()
-                    .filter(|record| {
-                        required.contains(&OperationId(record.operation_id()))
-                            && matches!(record.kind(), DurableOperationKind::Provider { .. })
-                    })
-                    .map(|record| {
-                        serde_json::from_slice::<PreparedCallRecord>(record.request().bytes())
-                            .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into_iter()
-                    .find(|prepared| prepared.projection().plan() == plan.digest())
-                    .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-                Some(crate::runtime::family_artifact::promote_family_artifact(
-                    &candidate,
-                    &prepared,
-                    &history,
-                    &context,
-                    plan.request().input().items().len(),
-                    response_output_items,
-                )?)
-            }
+            ArtifactTransition::Replace(state) => Some(state),
         };
         let finalizing = !required.is_empty();
         for operation_id in required {

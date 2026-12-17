@@ -25,7 +25,6 @@ fn assert_repeated_pause_result(model: &ArtifactModel, result: &TurnResult) {
     assert!(model.observed()[2].is_some());
     let pauses = result
         .checkpoint()
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -52,7 +51,7 @@ fn assert_repeated_pause_result(model: &ArtifactModel, result: &TurnResult) {
             && matches!(transitions[1].state(), DurableOperationState::Finalized(_))
     }));
     assert!(matches!(
-        result.checkpoint().manifest().lifecycle(),
+        result.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
 }
@@ -74,12 +73,8 @@ async fn durable_driver_repeats_provider_server_pause_without_terminalizing() ->
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let model = repeated_pause_model(9_100)?;
-    let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let store = Arc::new(TestCreateStore::recording_snapshots());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:repeated-server-pause",
@@ -88,19 +83,22 @@ async fn durable_driver_repeats_provider_server_pause_without_terminalizing() ->
         .await?;
     let result = agent.prompt("repeat server pause").await?.result().await?;
     assert_repeated_pause_result(model.as_ref(), &result);
-    let promoted = lock_mutex(&store.state)
-        .stored_commits
-        .values()
-        .filter_map(|stored| stored.bundle().validated_checkpoint().ok())
+    let promoted = lock_mutex(&store.accepted_commits)
+        .iter()
+        .map(|(driver, _)| driver.clone())
         .find(|checkpoint| {
-            matches!(checkpoint.manifest().lifecycle(), RuntimeLifecycle::Working {
+            matches!(checkpoint.lifecycle(), RuntimeLifecycle::Working {
                     recovery_phase: WorkingRecoveryPhase::HostedContinuation,
                     obligations,
                     ..
                 } if obligations.len() == 2)
         })
         .ok_or("durable run omitted its promoted hosted baton")?;
-    crate::recovery_scope::require_recoverable(&promoted)?;
+    assert!(
+        promoted
+            .open_root()
+            .is_some_and(|root| root.frame.is_some())
+    );
     assert!(matches!(
         decode_hosted_continuation(&promoted)?,
         RestoredContinuationFrame::ServerPause(frame) if frame.promoted
@@ -126,11 +124,7 @@ async fn durable_promoted_server_pause_reopens_and_completes_without_replay() ->
     );
     let store = Arc::new(TestCreateStore::default());
     store.block_after_promoted_hosted();
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let original = sessions
         .create(
             "create:promoted-server-pause",
@@ -150,7 +144,7 @@ async fn durable_promoted_server_pause_reopens_and_completes_without_replay() ->
         let checkpoint = original.checkpoint();
         if store.commits_blocked.load(Ordering::Acquire)
             && matches!(
-                checkpoint.manifest().lifecycle(),
+                checkpoint.lifecycle(),
                 RuntimeLifecycle::Working {
                     recovery_phase: WorkingRecoveryPhase::HostedContinuation,
                     obligations,
@@ -170,7 +164,6 @@ async fn durable_promoted_server_pause_reopens_and_completes_without_replay() ->
     original.abort_driver_for_test();
     tokio::task::yield_now().await;
     store.resume_commits();
-    store.expire_active_lease();
     let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
         .open(
             "open:promoted-server-pause",
@@ -187,10 +180,9 @@ async fn durable_promoted_server_pause_reopens_and_completes_without_replay() ->
         "promoted server-pause reopen failed: {:?}; calls={}; lifecycle={:?}; operations={:?}",
         result.outcome(),
         model.calls.load(Ordering::Acquire),
-        result.checkpoint().manifest().lifecycle(),
+        result.checkpoint().lifecycle(),
         result
             .checkpoint()
-            .manifest()
             .ledger()
             .operations()
             .into_iter()
@@ -199,7 +191,7 @@ async fn durable_promoted_server_pause_reopens_and_completes_without_replay() ->
     );
     assert_eq!(model.calls.load(Ordering::Acquire), 2);
     assert!(matches!(
-        result.checkpoint().manifest().lifecycle(),
+        result.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
     let duplicate = agent
@@ -241,11 +233,7 @@ async fn a_restored_server_pause_resumes_with_the_frame_anchor() -> TestResult {
     );
     let store = Arc::new(TestCreateStore::default());
     store.block_after_promoted_hosted();
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let original = sessions
         .create(
             "create:anchored-server-pause",
@@ -257,7 +245,7 @@ async fn a_restored_server_pause_resumes_with_the_frame_anchor() -> TestResult {
         let checkpoint = original.checkpoint();
         if store.commits_blocked.load(Ordering::Acquire)
             && matches!(
-                checkpoint.manifest().lifecycle(),
+                checkpoint.lifecycle(),
                 RuntimeLifecycle::Working {
                     recovery_phase: WorkingRecoveryPhase::HostedContinuation,
                     obligations,
@@ -299,7 +287,7 @@ async fn a_restored_server_pause_resumes_with_the_frame_anchor() -> TestResult {
         .ok_or("the parked frame must carry the round's anchor")?;
     assert_eq!(frame_anchor.provider_input_tokens(), 5);
     assert_eq!(
-        parked.manifest().canonical().context().occupancy_anchor(),
+        parked.canonical().context().occupancy_anchor(),
         Some(frame_anchor),
         "the parked checkpoint publishes the anchor its frame carries"
     );
@@ -308,7 +296,6 @@ async fn a_restored_server_pause_resumes_with_the_frame_anchor() -> TestResult {
     original.abort_driver_for_test();
     tokio::task::yield_now().await;
     store.resume_commits();
-    store.expire_active_lease();
     let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
         .open(
             "open:anchored-server-pause",
@@ -323,12 +310,7 @@ async fn a_restored_server_pause_resumes_with_the_frame_anchor() -> TestResult {
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     assert_eq!(model.calls.load(Ordering::Acquire), 2);
     assert_eq!(
-        result
-            .checkpoint()
-            .manifest()
-            .canonical()
-            .context()
-            .occupancy_anchor(),
+        result.checkpoint().canonical().context().occupancy_anchor(),
         Some(frame_anchor)
     );
     agent.shutdown().await?;
@@ -355,11 +337,7 @@ async fn durable_promoted_programmatic_tool_batch_reopens_and_completes_without_
     let registry = one_mutating_tool_registry()?;
     let store = Arc::new(TestCreateStore::default());
     store.block_after_promoted_hosted();
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let original = sessions
         .create(
             "create:promoted-programmatic-tool",
@@ -374,7 +352,7 @@ async fn durable_promoted_programmatic_tool_batch_reopens_and_completes_without_
         let checkpoint = original.checkpoint();
         if store.commits_blocked.load(Ordering::Acquire)
             && matches!(
-                checkpoint.manifest().lifecycle(),
+                checkpoint.lifecycle(),
                 RuntimeLifecycle::Working {
                     recovery_phase: WorkingRecoveryPhase::HostedContinuation,
                     obligations,
@@ -394,7 +372,6 @@ async fn durable_promoted_programmatic_tool_batch_reopens_and_completes_without_
     original.abort_driver_for_test();
     tokio::task::yield_now().await;
     store.resume_commits();
-    store.expire_active_lease();
     let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
         .open(
             "open:promoted-programmatic-tool",
@@ -414,7 +391,7 @@ async fn durable_promoted_programmatic_tool_batch_reopens_and_completes_without_
     );
     assert_eq!(model.calls.load(Ordering::Acquire), 2);
     assert!(matches!(
-        result.checkpoint().manifest().lifecycle(),
+        result.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
     agent.shutdown().await?;
@@ -449,11 +426,7 @@ async fn reopen_hosted_tool_batch_after_completed_prefix(
     };
     let store = Arc::new(TestCreateStore::default());
     store.block_after_hosted_effect_count(completed_prefix);
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let original = sessions
         .create(
             if two_calls {
@@ -480,7 +453,6 @@ async fn reopen_hosted_tool_batch_after_completed_prefix(
     original.abort_driver_for_test();
     tokio::task::yield_now().await;
     store.resume_commits();
-    store.expire_active_lease();
     let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
         .open(
             if two_calls {
@@ -504,7 +476,7 @@ async fn reopen_hosted_tool_batch_after_completed_prefix(
     );
     assert_eq!(model.calls.load(Ordering::Acquire), 2);
     assert!(matches!(
-        result.checkpoint().manifest().lifecycle(),
+        result.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
     agent.shutdown().await?;
@@ -538,11 +510,7 @@ async fn assistant_continuation_commits_intermediate_history_usage_and_reopens_w
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
     let descriptor = durable_test_descriptor("test.route")?;
     let authority = artifact_authority(&descriptor, 1)?;
     let model = Arc::new(
@@ -565,7 +533,7 @@ async fn assistant_continuation_commits_intermediate_history_usage_and_reopens_w
     let result = turn.result().await?;
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     assert_exact_terminal_result(&result, &command_id)?;
-    assert_eq!(result.checkpoint().manifest().ledger().commands().len(), 1);
+    assert_eq!(result.checkpoint().ledger().commands().len(), 1);
     assert_eq!(model.calls.load(Ordering::Acquire), 2);
     assert_eq!(result.model_rounds(), 2);
     assert_eq!(model.observed_request_texts().len(), 2);
@@ -595,7 +563,7 @@ async fn assistant_continuation_commits_intermediate_history_usage_and_reopens_w
         ["artifact response 0", "artifact response 1"]
     );
     assert!(matches!(
-        result.checkpoint().manifest().lifecycle(),
+        result.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
     let address = DurableSessionAddress::new(
@@ -660,11 +628,7 @@ async fn interrupted_assistant_continuation_keeps_committed_history_and_fences_r
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let descriptor = durable_test_descriptor("test.route")?;
     let authority = artifact_authority(&descriptor, 1)?;
     let model = Arc::new(
@@ -688,13 +652,13 @@ async fn interrupted_assistant_continuation_keeps_committed_history_and_fences_r
     tokio::time::timeout(Duration::from_secs(30), model.held_call_started.notified()).await?;
     let checkpoint = original.checkpoint();
     assert!(matches!(
-        checkpoint.manifest().lifecycle(),
+        checkpoint.lifecycle(),
         RuntimeLifecycle::Working {
             recovery_phase: WorkingRecoveryPhase::DispatchEvidence,
             ..
         }
     ));
-    let committed = checkpoint.manifest().canonical().projection();
+    let committed = checkpoint.canonical().projection();
     assert!(committed.items().iter().any(|item| {
         item.actor() == Actor::Assistant
             && item.blocks().iter().any(|block| {
@@ -705,7 +669,6 @@ async fn interrupted_assistant_continuation_keeps_committed_history_and_fences_r
         DurableSessionAddress::new(original.session_id(), original.branch_id(), checkpoint.id());
     original.abort_driver_for_test();
     tokio::task::yield_now().await;
-    store.expire_active_lease();
     let reopened = tokio::time::timeout(
         Duration::from_secs(5),
         sessions.open(
@@ -729,10 +692,10 @@ async fn interrupted_assistant_continuation_keeps_committed_history_and_fences_r
         "the turn was abandoned after its model request's outcome became uncertain"
     );
     assert!(matches!(
-        agent.checkpoint().manifest().lifecycle(),
+        agent.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
-    assert_eq!(agent.checkpoint().manifest().ledger().commands().len(), 1);
+    assert_eq!(agent.checkpoint().ledger().commands().len(), 1);
     let assistant_texts = agent
         .conversation()
         .items()
@@ -818,7 +781,6 @@ async fn completed_tool_turn_keeps_artifact_and_prefix_after_reopen() -> TestRes
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let descriptor = durable_test_descriptor("test.route")?;
     let producer = Arc::new(
@@ -862,8 +824,8 @@ async fn completed_tool_turn_keeps_artifact_and_prefix_after_reopen() -> TestRes
         .await?;
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     assert_eq!(result.tool_calls(), 1);
-    let manifest = result.checkpoint().manifest();
-    let artifact = manifest.family_artifact().ok_or("artifact")?.clone();
+    let manifest = result.checkpoint();
+    let artifact = manifest.provider_state().ok_or("artifact")?.clone();
     let before = manifest.canonical().projection();
     let covered_count = before.items().len();
     let prefix = before.canonical_item_prefix_identity(covered_count)?;
@@ -896,10 +858,9 @@ async fn completed_tool_turn_keeps_artifact_and_prefix_after_reopen() -> TestRes
     };
     let next = opened.prompt("follow up").await?.result().await?;
     assert!(matches!(next.outcome(), TurnResultOutcome::Completed(_)));
-    assert_eq!(consumer.observed()[0], Some(artifact.to_active()?));
+    assert_eq!(consumer.observed()[0], Some(artifact));
     assert_eq!(
         next.checkpoint()
-            .manifest()
             .canonical()
             .projection()
             .canonical_item_prefix_identity(covered_count)?,
@@ -938,9 +899,7 @@ fn committed_tool_owners<'a>(
 
 /// The frozen registry's owner class is stamped onto the landed call and its
 /// result before the round commits, whatever owner the provider emitted, and
-/// committed history keeps both across reopen. The producing round carries no
-/// family artifact: an artifact binds the owner the provider emitted (see
-/// `protocol_owner_matching_the_registry_keeps_the_family_artifact`).
+/// committed history keeps both across reopen without provider state.
 #[tokio::test]
 async fn mcp_owned_registration_commits_mcp_calls_and_results_that_survive_reopen() -> TestResult {
     let directory = tempfile::tempdir()?;
@@ -948,7 +907,6 @@ async fn mcp_owned_registration_commits_mcp_calls_and_results_that_survive_reope
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let descriptor = durable_test_descriptor("test.route")?;
     let producer = Arc::new(
@@ -994,7 +952,7 @@ async fn mcp_owned_registration_commits_mcp_calls_and_results_that_survive_reope
         .await?;
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     assert_eq!(result.tool_calls(), 1);
-    let committed = result.checkpoint().manifest().canonical().projection();
+    let committed = result.checkpoint().canonical().projection();
     let expected = vec![("call", mcp.clone()), ("result", mcp.clone())];
     assert_eq!(committed_tool_owners(committed.items().iter()), expected);
     let covered_count = committed.items().len();
@@ -1014,7 +972,7 @@ async fn mcp_owned_registration_commits_mcp_calls_and_results_that_survive_reope
     };
     let next = opened.prompt("follow up").await?.result().await?;
     assert!(matches!(next.outcome(), TurnResultOutcome::Completed(_)));
-    let reopened = next.checkpoint().manifest().canonical().projection();
+    let reopened = next.checkpoint().canonical().projection();
     assert_eq!(
         committed_tool_owners(reopened.items().iter().take(covered_count)),
         expected
@@ -1023,11 +981,10 @@ async fn mcp_owned_registration_commits_mcp_calls_and_results_that_survive_reope
     Ok(())
 }
 
-/// A protocol configured with the registry's owner emits it at parse time, so
-/// landing changes nothing the family artifact's covered projection binds and
-/// the artifact round commits with MCP-owned history.
+/// A protocol configured with the registry's owner emits it at parse time.
+/// The round commits provider state alongside MCP-owned history.
 #[tokio::test]
-async fn protocol_owner_matching_the_registry_keeps_the_family_artifact() -> TestResult {
+async fn protocol_owner_matching_the_registry_keeps_the_provider_state() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let owner = plakous_tools::ToolOwnerClass::Mcp(plakous_tools::McpServerName::new("github")?);
@@ -1072,8 +1029,8 @@ async fn protocol_owner_matching_the_registry_keeps_the_family_artifact() -> Tes
         "unexpected outcome: {:?}",
         result.outcome()
     );
-    let manifest = result.checkpoint().manifest();
-    assert!(manifest.family_artifact().is_some());
+    let manifest = result.checkpoint();
+    assert!(manifest.provider_state().is_some());
     assert_eq!(
         committed_tool_owners(manifest.canonical().projection().items().iter()),
         vec![
@@ -1091,11 +1048,7 @@ async fn durable_reopen_accepts_only_monotonic_credential_refresh() -> TestResul
         let directory = tempfile::tempdir()?;
         let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
         let store = Arc::new(TestCreateStore::default());
-        let sessions = DurableSessionRuntime::current(
-            store.clone(),
-            RuntimeDurability::Required,
-            NonZeroU64::new(30).ok_or("nonzero lease")?,
-        )?;
+        let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
         let descriptor = durable_test_descriptor("test.route")?;
         let original_model = Arc::new(ArtifactModel::new(
             descriptor.clone(),
@@ -1171,7 +1124,6 @@ async fn durable_reopen_rejects_refreshed_foreign_authority_and_stale_evidence()
         let sessions = DurableSessionRuntime::current(
             Arc::new(TestCreateStore::default()),
             RuntimeDurability::Required,
-            NonZeroU64::new(30).ok_or("nonzero lease")?,
         )?;
         let original = sessions
             .create(
@@ -1241,12 +1193,8 @@ async fn durable_duplicate_reopens_exact_historical_terminal_without_redispatch(
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let semantic_store: Arc<dyn SessionStore> = store.clone();
-    let sessions = DurableSessionRuntime::current(
-        semantic_store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let semantic_store: Arc<dyn RowStore> = store.clone();
+    let sessions = DurableSessionRuntime::current(semantic_store, RuntimeDurability::Required)?;
     let producing_model = artifact_test_model(2, 30_000)?;
     let agent = sessions
         .create(
@@ -1346,16 +1294,12 @@ async fn durable_duplicate_reopens_exact_historical_terminal_without_redispatch(
 }
 
 #[tokio::test]
-async fn maintained_model_caller_envelope_promotes_and_reopens_exact_family_artifact() -> TestResult
+async fn maintained_model_caller_envelope_promotes_and_reopens_exact_provider_state() -> TestResult
 {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store: Arc<dyn SessionStore> = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let store: Arc<dyn RowStore> = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
     let caller = custom_artifact_test_descriptor("test.route")?;
     let descriptor = ResolvedModelDescriptor::new(
         &plakous_model::StandardIntegrationAuthority::release_owned(),
@@ -1405,15 +1349,13 @@ async fn maintained_model_caller_envelope_promotes_and_reopens_exact_family_arti
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     let artifact = result
         .checkpoint()
-        .manifest()
-        .family_artifact()
+        .provider_state()
         .cloned()
         .ok_or("managed artifact was not promoted")?;
     assert_eq!(producing.observed(), vec![None]);
     assert_eq!(producing.calls.load(Ordering::Acquire), 1);
     let affinity = result
         .checkpoint()
-        .manifest()
         .canonical()
         .context()
         .affinity()
@@ -1446,15 +1388,14 @@ async fn maintained_model_caller_envelope_promotes_and_reopens_exact_family_arti
         .first()
         .and_then(Option::as_ref)
         .ok_or("reopen omitted exact active artifact")?;
-    assert_eq!(active.binding(), artifact.binding());
-    assert_eq!(active.bytes(), artifact.bytes());
+    assert_eq!(active, &artifact);
     assert_eq!(
         reopening.observed_affinities()[0]
             .as_ref()
             .map(ModelCacheAffinity::identity),
         Some(affinity)
     );
-    assert!(result.checkpoint().manifest().family_artifact().is_some());
+    assert!(result.checkpoint().provider_state().is_some());
     assert_eq!(reopening.calls.load(Ordering::Acquire), 1);
     reopened.shutdown().await?;
     Ok(())
@@ -1536,8 +1477,7 @@ async fn stale_or_unowned_model_authority_fails_closed_and_is_redacted() -> Test
 }
 
 #[tokio::test]
-async fn custom_model_artifact_candidate_rejects_without_promotion_or_continuation_reuse()
--> TestResult {
+async fn custom_model_provider_state_is_opaque_and_reusable() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let descriptor = custom_artifact_test_descriptor("test.custom-route")?;
@@ -1570,34 +1510,35 @@ async fn custom_model_artifact_candidate_rejects_without_promotion_or_continuati
         )
         .build()?;
 
-    let rejected = agent
-        .prompt("reject custom artifact")
+    let first = agent
+        .prompt("produce provider state")
         .await?
         .result()
         .await?;
-    let TurnResultOutcome::Failed(error) = rejected.outcome() else {
-        return Err("custom family artifact unexpectedly committed".into());
-    };
-    assert_eq!(error.kind(), AgentErrorKind::Model);
-    assert!(rejected.checkpoint().manifest().family_artifact().is_none());
+    assert!(matches!(first.outcome(), TurnResultOutcome::Completed(_)));
+    let state = first
+        .checkpoint()
+        .provider_state()
+        .cloned()
+        .ok_or("missing state")?;
     assert_eq!(model.observed(), vec![None]);
 
     let next = agent
-        .prompt("continue without rejected artifact")
+        .prompt("continue with provider state")
         .await?
         .result()
         .await?;
     assert!(matches!(next.outcome(), TurnResultOutcome::Completed(_)));
-    assert!(next.checkpoint().manifest().family_artifact().is_none());
+    assert!(next.checkpoint().provider_state().is_none());
     assert_eq!(model.prepares.load(Ordering::Acquire), 2);
     assert_eq!(model.calls.load(Ordering::Acquire), 2);
-    assert_eq!(model.observed(), vec![None, None]);
+    assert_eq!(model.observed(), vec![None, Some(state)]);
     agent.shutdown().await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn foreign_family_artifact_candidate_rejects_without_promotion() -> TestResult {
+async fn invalid_provider_state_version_fails_before_promotion() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let descriptor = durable_test_descriptor("test.route")?;
@@ -1609,17 +1550,21 @@ async fn foreign_family_artifact_candidate_rejects_without_promotion() -> TestRe
         true,
     ));
     let agent = artifact_test_builder(workspace, Arc::clone(&model)).build()?;
-    let result = agent.prompt("foreign coverage").await?.result().await?;
+    let result = agent
+        .prompt("invalid state version")
+        .await?
+        .result()
+        .await?;
     let TurnResultOutcome::Failed(error) = result.outcome() else {
-        return Err("foreign family artifact unexpectedly committed".into());
+        return Err("invalid provider state unexpectedly committed".into());
     };
     assert_eq!(error.kind(), AgentErrorKind::Model);
     assert!(
-        error.message().contains("family artifact"),
+        error.message().contains("provider state"),
         "{}",
         error.message()
     );
-    assert!(result.checkpoint().manifest().family_artifact().is_none());
+    assert!(result.checkpoint().provider_state().is_none());
     agent.shutdown().await?;
     Ok(())
 }

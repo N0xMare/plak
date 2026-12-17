@@ -8,7 +8,7 @@ async fn recompiling_fork_keeps_v1_alias_and_description_with_a_new_plan() -> Te
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = memory_store()?;
     let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store),
+        store,
         RuntimeDurability::Disabled,
     ))?;
     let registry = one_tool_registry()?;
@@ -113,17 +113,14 @@ async fn recompiling_fork_keeps_v1_alias_and_description_with_a_new_plan() -> Te
     };
     let before = sessions.load_exact(source, "test").await?.checkpoint;
     let after = sessions.load_exact(target, "test").await?.checkpoint;
+    assert_eq!(before.tools().exposure(), after.tools().exposure());
     assert_eq!(
-        before.manifest().tools().exposure(),
-        after.manifest().tools().exposure()
-    );
-    assert_eq!(
-        before.manifest().provider_configuration(),
-        after.manifest().provider_configuration()
+        before.provider_configuration(),
+        after.provider_configuration()
     );
     assert_ne!(
-        before.manifest().harness_plan_component(),
-        after.manifest().harness_plan_component()
+        before.harness_plan_component(),
+        after.harness_plan_component()
     );
     Ok(())
 }

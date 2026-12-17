@@ -2,22 +2,18 @@
 //! head checkpoint. The live open, the read-only `SQLite` inspection and the
 //! rehearsal differ only in where they load the evidence from.
 
-use super::{DecisionBarrier, RootClosure, newest_root_turn_closure};
+use super::{DecisionBarrier, RootClosure, newest_root_turn_closure, root_turn_command};
 use crate::runtime::continuation::decode_restored_continuation;
 use crate::runtime::durable::workflow_closure::{WorkflowClosure, workflow_compaction_closure};
-use crate::{
-    AgentError, AgentErrorKind, RuntimeCheckpoint, RuntimeLifecycle, WorkingRecoveryPhase,
-};
+use crate::session::rows::OpenRoot;
+use crate::{AgentError, AgentErrorKind, DriverState, RuntimeLifecycle, WorkingRecoveryPhase};
+use plakous_model::ModelOperationRoot;
 
 /// What a newly opened owner does with a head, and what every read-only caller
 /// predicts it does.
 pub(in crate::runtime) enum RecoveryVerdict {
     Quiescent,
-    /// An ambiguous exact commit is recovered before anything else.
-    RecoverCommit,
-    /// A restorable frame (effect decision, hosted server pause or tool
-    /// batch), or a release-owned working scope an explicit facade workflow
-    /// names. Not a closure.
+    /// A restorable effect decision, hosted server pause or tool batch.
     Restore(WorkingRecoveryPhase),
     /// The closure-table row this head matches, published by the open.
     Close(Box<RootClosure>),
@@ -41,31 +37,62 @@ impl RecoveryVerdict {
         match self {
             Self::Close(closure) => Ok(Some(*closure)),
             Self::Refuse(refusal) => Err(refusal),
-            Self::Quiescent | Self::RecoverCommit | Self::Restore(_) | Self::SettleWorkflow(_) => {
-                Ok(None)
-            }
+            Self::Quiescent | Self::Restore(_) | Self::SettleWorkflow(_) => Ok(None),
         }
     }
 }
 
-/// The single production recovery decision.
+/// The ledger and lifecycle are the validated projection of the open rows.
+/// Only an admitted root may close, and it must close its own command.
 pub(in crate::runtime) fn recovery_verdict(
-    head: &RuntimeCheckpoint,
+    open: Option<&OpenRoot>,
+    head: &DriverState,
     barrier: DecisionBarrier,
 ) -> RecoveryVerdict {
-    let RuntimeLifecycle::Working { recovery_phase, .. } = head.manifest().lifecycle() else {
-        return RecoveryVerdict::Quiescent;
+    let mismatch = || {
+        RecoveryVerdict::Refuse(AgentError::new(
+            AgentErrorKind::Session,
+            "the open root and working state disagree",
+        ))
     };
-    if *recovery_phase == WorkingRecoveryPhase::CommitRecovery {
-        return RecoveryVerdict::RecoverCommit;
+    let (open, root, recovery_phase) = match (open, head.lifecycle()) {
+        (None, RuntimeLifecycle::Quiescent) => return RecoveryVerdict::Quiescent,
+        (
+            Some(open),
+            RuntimeLifecycle::Working {
+                root,
+                recovery_phase,
+                ..
+            },
+        ) => (open, root.operation_root(), *recovery_phase),
+        _ => return mismatch(),
+    };
+    if let ModelOperationRoot::Turn(turn_id) = open.root.root {
+        if !root_turn_command(head.ledger(), turn_id)
+            .is_ok_and(|command| command.command_id() == open.root.command.as_str())
+        {
+            return mismatch();
+        }
+    } else if open.root.root != root {
+        return mismatch();
     }
     match workflow_compaction_closure(head) {
+        Ok(Some(_)) if open.root.root != root => return mismatch(),
         Ok(Some(closure)) => return RecoveryVerdict::SettleWorkflow(Box::new(closure)),
         Ok(None) => {}
         Err(error) => return RecoveryVerdict::Refuse(error),
     }
     let refusal = match newest_root_turn_closure(head, barrier) {
-        Ok(Some(closure)) => return RecoveryVerdict::Close(Box::new(closure)),
+        Ok(Some(closure)) => {
+            // A fenced in-turn compaction may be the only outstanding work
+            // after the root already delivered RecoveryRequired.
+            if matches!(open.root.root, ModelOperationRoot::Turn(_))
+                && closure.command_id() != &open.root.command
+            {
+                return mismatch();
+            }
+            return RecoveryVerdict::Close(Box::new(closure));
+        }
         Ok(None) => {
             return RecoveryVerdict::Refuse(AgentError::new(
                 AgentErrorKind::Internal,
@@ -75,8 +102,8 @@ pub(in crate::runtime) fn recovery_verdict(
         Err(error) if error.kind() == AgentErrorKind::OutcomeUnknown => error,
         Err(error) => return RecoveryVerdict::Refuse(error),
     };
-    if decode_restored_continuation(head).is_ok() {
-        return RecoveryVerdict::Restore(*recovery_phase);
+    if root == open.root.root && decode_restored_continuation(head).is_ok() {
+        return RecoveryVerdict::Restore(recovery_phase);
     }
     RecoveryVerdict::Refuse(refusal)
 }
@@ -87,8 +114,7 @@ pub(in crate::runtime) fn recovery_verdict(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CheckpointRecoveryVerdict {
     Quiescent,
-    RecoverCommit,
-    /// A restorable frame or a release-owned working scope; not a closure.
+    /// A restorable frame; not a closure.
     Restore(WorkingRecoveryPhase),
     /// A closure that finishes the turn from its recorded terminal.
     Finish,
@@ -103,10 +129,9 @@ pub enum CheckpointRecoveryVerdict {
 /// Classifies the head through the one recovery predicate.
 #[doc(hidden)]
 #[must_use]
-pub fn checkpoint_recovery_verdict(checkpoint: &RuntimeCheckpoint) -> CheckpointRecoveryVerdict {
-    match recovery_verdict(checkpoint, DecisionBarrier::Restore) {
+pub fn checkpoint_recovery_verdict(checkpoint: &DriverState) -> CheckpointRecoveryVerdict {
+    match recovery_verdict(checkpoint.open_root(), checkpoint, DecisionBarrier::Restore) {
         RecoveryVerdict::Quiescent => CheckpointRecoveryVerdict::Quiescent,
-        RecoveryVerdict::RecoverCommit => CheckpointRecoveryVerdict::RecoverCommit,
         RecoveryVerdict::Restore(phase) => CheckpointRecoveryVerdict::Restore(phase),
         RecoveryVerdict::Close(closure) => match *closure {
             RootClosure::Abandon { .. } => CheckpointRecoveryVerdict::Abandon,

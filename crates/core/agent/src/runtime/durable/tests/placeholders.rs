@@ -129,8 +129,8 @@ pub(super) fn placeholder_fixture(
     )
 }
 
-/// [`placeholder_fixture`] whose first `candidate_calls` responses publish an
-/// active family artifact, so what a later call attaches is observable.
+/// [`placeholder_fixture`] whose first `candidate_calls` responses publish
+/// provider state, so what a later call attaches is observable.
 pub(super) fn placeholder_fixture_producing_artifacts(
     workspace: Arc<WorkspacePolicy>,
     entry_base: u128,
@@ -322,7 +322,7 @@ async fn proactive_compaction_retains_the_fresh_tool_batch() -> TestResult {
         result.outcome()
     );
     let checkpoint = agent.checkpoint();
-    let manifest = checkpoint.manifest();
+    let manifest = checkpoint;
     let history = manifest.canonical().history();
     let placeholders = placeholder_bodies(history);
     assert!(
@@ -406,7 +406,7 @@ async fn the_native_facet_still_wins_over_the_placeholder_rung() -> TestResult {
         TurnResultOutcome::Completed(_) | TurnResultOutcome::Failed(_)
     ));
     let checkpoint = agent.checkpoint();
-    let manifest = checkpoint.manifest();
+    let manifest = checkpoint;
     assert!(
         placeholder_bodies(manifest.canonical().history()).is_empty(),
         "the native facet compacts this route; the placeholder rung must not run"
@@ -469,7 +469,7 @@ async fn the_refusal_survives_when_even_full_placeholders_cannot_fit() -> TestRe
         Some(crate::ContextOverflowRemedy::Compact | crate::ContextOverflowRemedy::ClearOrFork)
     ));
     let checkpoint = agent.checkpoint();
-    let manifest = checkpoint.manifest();
+    let manifest = checkpoint;
     assert!(
         manifest
             .canonical()
@@ -631,7 +631,7 @@ async fn the_fold_still_wins_when_an_older_intent_group_is_eligible() -> TestRes
     let second = agent.prompt("read the big file").await?.result().await?;
     assert!(matches!(second.outcome(), TurnResultOutcome::Completed(_)));
     let checkpoint = agent.checkpoint();
-    let manifest = checkpoint.manifest();
+    let manifest = checkpoint;
     let history = manifest.canonical().history();
     assert!(
         placeholder_bodies(history).is_empty(),
@@ -656,16 +656,8 @@ async fn the_fold_still_wins_when_an_older_intent_group_is_eligible() -> TestRes
     Ok(())
 }
 
-/// The harness summary prepares fresh: no artifact, no response continuation.
-///
-/// A harness summary's input is the sealed cut, a strict subset of the history the
-/// live turn's response and its active family artifact cover. Attaching either
-/// asks the route to reuse state that does not match this request's canonical
-/// coverage. On the Responses wire `from_active_artifact` refuses that outright
-/// on a coverage mismatch, which is how the live Grok and Codex growth turns of
-/// 2026-09-18 lost every compaction they attempted. The previous-response
-/// continuation is a second, separate attachment with only Messages readers; it
-/// is pinned here too so neither can be re-attached by a future caller.
+/// A harness summary receives only the sealed cut, not the full history.
+/// Neither the live provider state nor the previous response matches that input.
 #[tokio::test]
 async fn the_prepared_harness_summary_attaches_no_artifact_and_no_continuation() -> TestResult {
     let directory = tempfile::tempdir()?;
@@ -701,7 +693,7 @@ async fn the_prepared_harness_summary_attaches_no_artifact_and_no_continuation()
     );
     for context in &compaction_contexts {
         assert!(
-            context.active_family_artifact().is_none(),
+            context.provider_state().is_none(),
             "a harness summary must prepare fresh, never against the live turn's artifact"
         );
         assert!(

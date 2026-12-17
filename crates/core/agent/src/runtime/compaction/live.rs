@@ -84,7 +84,7 @@ impl LiveCompaction {
         }
     }
 
-    /// Consumed synchronously by Driver under its final lease admission guard.
+    /// Consumed synchronously by Driver at final admission.
     pub(in super::super) fn take_prepared(&mut self) -> Result<PreparedModelCall, AgentError> {
         if self.deadline.is_none() {
             return Err(AgentError::new(
@@ -169,7 +169,7 @@ impl LiveCompaction {
     }
 
     /// Seal the call budget at Driver's existing run-entry boundary, before
-    /// waiting on provider or lease admission. Later polls cannot restart it.
+    /// waiting on provider admission. Later polls cannot restart it.
     pub(in super::super) fn begin_call(
         &mut self,
     ) -> Result<(Instant, ModelCallContext), AgentError> {

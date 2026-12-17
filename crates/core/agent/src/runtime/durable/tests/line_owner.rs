@@ -2,13 +2,13 @@
 
 use super::*;
 
-fn owner_of(agent: &Agent, fence: u64) -> plakous_tools::LineOwner {
-    let topology = agent.checkpoint().manifest().topology();
+fn owner_of(agent: &Agent) -> plakous_tools::LineOwner {
+    let topology = agent.checkpoint().topology();
     plakous_tools::LineOwner::new(
         topology.line,
         topology.line_generation,
         agent.branch_id(),
-        fence,
+        topology.branch_revision.saturating_add(1),
     )
 }
 
@@ -40,16 +40,12 @@ async fn an_ephemeral_agent_owns_its_own_line_at_generation_one_without_a_fence(
 }
 
 #[tokio::test]
-async fn a_durable_agent_owns_its_line_head_under_the_lease_it_holds() -> TestResult {
+async fn a_durable_agent_owns_its_line_head_across_reopen() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let semantic_store: Arc<dyn SessionStore> = store.clone();
-    let sessions = DurableSessionRuntime::current(
-        semantic_store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let semantic_store: Arc<dyn RowStore> = store.clone();
+    let sessions = DurableSessionRuntime::current(semantic_store, RuntimeDurability::Required)?;
     let builder = || {
         durable_test_builder(
             Arc::clone(&workspace),
@@ -60,15 +56,7 @@ async fn a_durable_agent_owns_its_line_head_under_the_lease_it_holds() -> TestRe
         )
     };
     let created = sessions.create("create:line-owner", builder()?).await?;
-    let created_fence = store
-        .active_lease()
-        .ok_or("create holds a lease")?
-        .fence()
-        .get();
-    assert_eq!(
-        created.line_owner_for_test(),
-        Some(owner_of(&created, created_fence))
-    );
+    assert_eq!(created.line_owner_for_test(), Some(owner_of(&created)));
     created.shutdown().await?;
     let address = DurableSessionAddress::new(
         created.session_id(),
@@ -82,19 +70,10 @@ async fn a_durable_agent_owns_its_line_head_under_the_lease_it_holds() -> TestRe
     else {
         return Err("quiescent session unexpectedly required recovery".into());
     };
-    let reopened_fence = store
-        .active_lease()
-        .ok_or("open holds a lease")?
-        .fence()
-        .get();
-    assert!(reopened_fence > created_fence, "a reopen holds a new lease");
+    assert_eq!(reopened.line_owner_for_test(), Some(owner_of(&reopened)));
     assert_eq!(
-        reopened.line_owner_for_test(),
-        Some(owner_of(&reopened, reopened_fence))
-    );
-    assert_eq!(
-        reopened.checkpoint().manifest().topology().line,
-        created.checkpoint().manifest().topology().line
+        reopened.checkpoint().topology().line,
+        created.checkpoint().topology().line
     );
     reopened.shutdown().await?;
     Ok(())

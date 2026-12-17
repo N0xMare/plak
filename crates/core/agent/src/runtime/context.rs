@@ -1,17 +1,17 @@
 //! Context-status projection and stable request identities.
 
 use crate::input::UserInput;
-use crate::{AgentSessionEndpointError, CheckpointId, RuntimeCheckpoint};
+use crate::{AgentSessionEndpointError, CheckpointId, DriverState};
 use plakous_model::{
     Actor, AttemptId, ConversationItem, ConversationView, Digest, DigestDomain, EntryId,
     HistorySegment, HistorySegmentKind, Provenance, TurnId,
 };
 pub(super) fn context_status_projection(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     pending_user_input: Option<&UserInput>,
     notice: Option<HistorySegment>,
 ) -> Result<ConversationView, AgentSessionEndpointError> {
-    let canonical = checkpoint.manifest().canonical();
+    let canonical = checkpoint.canonical();
     let Some(input) = pending_user_input else {
         return Ok(canonical.projection());
     };
@@ -37,7 +37,7 @@ pub(super) fn context_status_projection(
 /// its text and images, so the measured request counts each image by the
 /// dialect's per-image bound.
 pub(super) fn pending_user_segment(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     input: &UserInput,
 ) -> Result<HistorySegment, AgentSessionEndpointError> {
     input

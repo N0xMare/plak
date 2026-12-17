@@ -56,22 +56,6 @@ async fn a_timeout_yields_the_output_or_elapses_on_the_runtime_clock() {
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn an_interval_ticks_at_once_then_skips_missed_ticks_onto_its_grid() {
-    let executor = Executor::new(Arc::new(TokioRuntime::new()));
-    let start = executor.now();
-    let mut interval = executor.interval(Duration::from_millis(100));
-    interval.tick().await;
-    assert_eq!(executor.now(), start);
-    interval.tick().await;
-    assert_eq!(executor.now(), start + Duration::from_millis(100));
-    executor.sleep(Duration::from_millis(250)).await;
-    interval.tick().await;
-    assert_eq!(executor.now(), start + Duration::from_millis(350));
-    interval.tick().await;
-    assert_eq!(executor.now(), start + Duration::from_millis(400));
-}
-
 #[tokio::test]
 async fn spawned_work_runs_on_the_runtime_in_scope_and_reports_its_output() {
     let runtime = Arc::new(Counting::default());
@@ -99,7 +83,7 @@ async fn an_aborted_task_reports_cancelled_once_its_future_is_dropped() {
         std::future::pending::<()>().await;
         drop(sender);
     });
-    task.abort();
+    task.abort_handle().abort();
     assert_eq!(task.await, Err(Cancelled));
     assert!(
         receiver.await.is_err(),
@@ -142,7 +126,7 @@ async fn aborted_blocking_work_that_has_not_started_never_runs() {
         let ran = Arc::clone(&ran);
         move || ran.fetch_add(1, Ordering::Relaxed)
     });
-    task.abort();
+    task.abort_handle().abort();
     let held = std::mem::take(&mut *runtime.blocking.lock().unwrap());
     for work in held {
         work();

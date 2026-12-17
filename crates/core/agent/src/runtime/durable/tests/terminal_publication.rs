@@ -36,12 +36,8 @@ async fn mutating_tool_uses_one_durable_operation_from_intent_through_finalizati
             Arc::new(FixedClock::new(Timestamp::new(10, 0)?)),
             Arc::new(SystemIdGenerator),
         );
-    let semantic_store: Arc<dyn SessionStore> = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        semantic_store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let semantic_store: Arc<dyn RowStore> = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(semantic_store, RuntimeDurability::Required)?;
     let agent = sessions
         .create("create:one-effect-operation", builder)
         .await?;
@@ -53,7 +49,6 @@ async fn mutating_tool_uses_one_durable_operation_from_intent_through_finalizati
     );
     let effects = result
         .checkpoint()
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -97,12 +92,8 @@ async fn process_session_active_is_working_then_terminal_cleanup_finalizes_and_q
         .with_tool_first(),
     );
     let (registry, tool) = session_update_registry(SessionUpdateFixtureMode::Active)?;
-    let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let store = Arc::new(TestCreateStore::recording_snapshots());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:process-session-cleanup",
@@ -116,12 +107,11 @@ async fn process_session_active_is_working_then_terminal_cleanup_finalizes_and_q
         result.outcome()
     );
     assert!(matches!(
-        result.checkpoint().manifest().lifecycle(),
+        result.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
     let lifetimes = result
         .checkpoint()
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -138,12 +128,10 @@ async fn process_session_active_is_working_then_terminal_cleanup_finalizes_and_q
             .is_some_and(plakous_tools::JoinedProcessSessions::is_drained)
     );
     let (effect_report_revision, active_sideband_revision) = {
-        let stored = lock_mutex(&store.state);
+        let stored = lock_mutex(&store.accepted_commits);
         let effect_report_revision = stored
-            .stored_commits
-            .values()
-            .filter_map(|stored| {
-                let manifest = stored.checkpoint().manifest();
+            .iter()
+            .filter_map(|(manifest, _)| {
                 manifest
                     .ledger()
                     .operations()
@@ -161,10 +149,8 @@ async fn process_session_active_is_working_then_terminal_cleanup_finalizes_and_q
             .min()
             .ok_or("definite effect report never became durable")?;
         let active_sideband_revision = stored
-            .stored_commits
-            .values()
-            .filter_map(|stored| {
-                let manifest = stored.checkpoint().manifest();
+            .iter()
+            .filter_map(|(manifest, _)| {
                 manifest
                     .ledger()
                     .operations()
@@ -213,7 +199,6 @@ async fn sequential_process_sessions_cross_cap_without_losing_cleanup_proof() ->
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
     )?;
     let agent = sessions
         .create(
@@ -234,12 +219,11 @@ async fn sequential_process_sessions_cross_cap_without_losing_cleanup_proof() ->
         result.outcome()
     );
     assert!(matches!(
-        result.checkpoint().manifest().lifecycle(),
+        result.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
     let lifetimes = result
         .checkpoint()
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -285,7 +269,6 @@ async fn exited_process_with_four_output_pages_remains_correlatable() -> TestRes
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
     )?;
     let agent = sessions
         .create(
@@ -304,7 +287,6 @@ async fn exited_process_with_four_output_pages_remains_correlatable() -> TestRes
     );
     let lifetimes = result
         .checkpoint()
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -349,7 +331,6 @@ async fn foreground_joins_preserve_an_earlier_active_lifetime_past_the_cap() -> 
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
     )?;
     let agent = sessions
         .create(
@@ -371,7 +352,6 @@ async fn foreground_joins_preserve_an_earlier_active_lifetime_past_the_cap() -> 
     );
     let lifetimes = result
         .checkpoint()
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -411,7 +391,6 @@ async fn stale_active_after_joined_proof_eviction_keeps_lifetime_finalized() -> 
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
     )?;
     let agent = sessions
         .create(
@@ -433,7 +412,6 @@ async fn stale_active_after_joined_proof_eviction_keeps_lifetime_finalized() -> 
     );
     let lifetimes = result
         .checkpoint()
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -467,7 +445,6 @@ async fn process_session_foreground_join_without_prior_lifetime_is_quiescent() -
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
     )?;
     let agent = sessions
         .create(
@@ -482,13 +459,12 @@ async fn process_session_foreground_join_without_prior_lifetime_is_quiescent() -
         .await?;
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     assert!(matches!(
-        result.checkpoint().manifest().lifecycle(),
+        result.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
     assert!(
         result
             .checkpoint()
-            .manifest()
             .ledger()
             .operations()
             .into_iter()
@@ -521,12 +497,8 @@ async fn process_session_sideband_is_committed_before_concurrent_boundary_error(
     );
     let (registry, tool) =
         session_update_registry(SessionUpdateFixtureMode::ActiveAfterCancellation)?;
-    let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let store = Arc::new(TestCreateStore::recording_snapshots());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:process-session-boundary-race",
@@ -550,13 +522,12 @@ async fn process_session_sideband_is_committed_before_concurrent_boundary_error(
     let result = tokio::time::timeout(Duration::from_secs(30), turn.result()).await??;
     assert!(matches!(result.outcome(), TurnResultOutcome::Cancelled(_)));
     assert!(matches!(
-        result.checkpoint().manifest().lifecycle(),
+        result.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
     assert!(
         result
             .checkpoint()
-            .manifest()
             .ledger()
             .operations()
             .into_iter()
@@ -565,31 +536,23 @@ async fn process_session_sideband_is_committed_before_concurrent_boundary_error(
                     && matches!(record.state(), DurableOperationState::Finalized(_))
             })
     );
-    let correlated = lock_mutex(&store.state)
-        .stored_commits
-        .values()
-        .any(|stored| {
-            stored
-                .checkpoint()
-                .manifest()
-                .ledger()
-                .operations()
-                .into_iter()
-                .any(|record| {
-                    matches!(record.kind(), DurableOperationKind::ProcessSession { .. })
-                        && matches!(record.state(), DurableOperationState::Dispatched)
-                })
+    let correlated = lock_mutex(&store.accepted_commits)
+        .iter()
+        .any(|(stored, _)| {
+            stored.ledger().operations().into_iter().any(|record| {
+                matches!(record.kind(), DurableOperationKind::ProcessSession { .. })
+                    && matches!(record.state(), DurableOperationState::Dispatched)
+            })
         });
     assert!(
         correlated,
         "boundary race omitted the durable process correlation"
     );
     let effect_report_precedes_sideband =
-        lock_mutex(&store.state)
-            .stored_commits
-            .values()
-            .any(|stored| {
-                let operations = stored.checkpoint().manifest().ledger().operations();
+        lock_mutex(&store.accepted_commits)
+            .iter()
+            .any(|(stored, _)| {
+                let operations = stored.ledger().operations();
                 operations.iter().any(|record| {
                     matches!(record.kind(), DurableOperationKind::Effect { .. })
                         && matches!(
@@ -636,7 +599,6 @@ async fn process_session_post_start_pre_sideband_error_drains_and_requires_recov
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
     )?;
     let agent = sessions
         .create(
@@ -656,7 +618,6 @@ async fn process_session_post_start_pre_sideband_error_drains_and_requires_recov
     assert!(
         result
             .checkpoint()
-            .manifest()
             .ledger()
             .operations()
             .into_iter()
@@ -690,11 +651,7 @@ async fn process_session_working_reopen_abandons_and_never_redispatches() -> Tes
     );
     let (registry, _) = session_update_registry(SessionUpdateFixtureMode::Active)?;
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:active-process-reopen",
@@ -705,16 +662,10 @@ async fn process_session_working_reopen_abandons_and_never_redispatches() -> Tes
     let checkpoint = tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             let checkpoint = agent.checkpoint();
-            if checkpoint
-                .manifest()
-                .ledger()
-                .operations()
-                .into_iter()
-                .any(|record| {
-                    matches!(record.kind(), DurableOperationKind::ProcessSession { .. })
-                        && matches!(record.state(), DurableOperationState::Dispatched)
-                })
-                && model.calls.load(Ordering::Acquire) >= 2
+            if checkpoint.ledger().operations().into_iter().any(|record| {
+                matches!(record.kind(), DurableOperationKind::ProcessSession { .. })
+                    && matches!(record.state(), DurableOperationState::Dispatched)
+            }) && model.calls.load(Ordering::Acquire) >= 2
             {
                 break checkpoint;
             }
@@ -723,14 +674,13 @@ async fn process_session_working_reopen_abandons_and_never_redispatches() -> Tes
     })
     .await?;
     assert!(matches!(
-        checkpoint.manifest().lifecycle(),
+        checkpoint.lifecycle(),
         RuntimeLifecycle::Working {
             recovery_phase: WorkingRecoveryPhase::EffectReconciliation,
             ..
         }
     ));
     let source = DurableSessionAddress::new(agent.session_id(), agent.branch_id(), checkpoint.id());
-    store.expire_active_lease();
     let reopening_model = Arc::new(ArtifactModel::new(
         descriptor.clone(),
         artifact_authority(&descriptor, 1)?,
@@ -759,13 +709,12 @@ async fn process_session_working_reopen_abandons_and_never_redispatches() -> Tes
     assert_eq!(report.claim(), crate::AbandonedTurnClaim::RunningTool);
     assert_eq!(report.cause(), crate::AbandonmentCause::ProcessLost);
     assert!(matches!(
-        reopened.checkpoint().manifest().lifecycle(),
+        reopened.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
     assert!(
         reopened
             .checkpoint()
-            .manifest()
             .ledger()
             .operations()
             .into_iter()
@@ -849,7 +798,7 @@ async fn cancellation_joins_the_single_started_prepared_call_exactly_once() -> T
     })
     .await?;
     let checkpoint = agent.checkpoint();
-    let topology = checkpoint.manifest().topology();
+    let topology = checkpoint.topology();
     let inspection = tokio::time::timeout(
         Duration::from_millis(100),
         agent.session_endpoint().context_status(
@@ -876,12 +825,8 @@ async fn request_cancel_returns_before_the_turn_settles() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let semantic_store: Arc<dyn SessionStore> = store.clone();
-    let sessions = DurableSessionRuntime::current(
-        semantic_store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let semantic_store: Arc<dyn RowStore> = store.clone();
+    let sessions = DurableSessionRuntime::current(semantic_store, RuntimeDurability::Required)?;
     let descriptor = durable_test_descriptor("test.route")?;
     let model = Arc::new(
         ArtifactModel::new(
@@ -930,12 +875,8 @@ async fn queued_cancel_is_one_atomic_publication_and_duplicate_safe() -> TestRes
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let semantic_store: Arc<dyn SessionStore> = store.clone();
-    let sessions = DurableSessionRuntime::current(
-        semantic_store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let semantic_store: Arc<dyn RowStore> = store.clone();
+    let sessions = DurableSessionRuntime::current(semantic_store, RuntimeDurability::Required)?;
     let descriptor = durable_test_descriptor("test.route")?;
     let joined = Arc::new(AtomicBool::new(false));
     let model = Arc::new(
@@ -1019,7 +960,6 @@ async fn queued_cancel_is_one_atomic_publication_and_duplicate_safe() -> TestRes
     assert!(matches!(result.outcome(), TurnResultOutcome::Cancelled(_)));
     let checkpoint = result.checkpoint();
     let root = checkpoint
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -1046,7 +986,6 @@ async fn queued_cancel_is_one_atomic_publication_and_duplicate_safe() -> TestRes
         DurableTerminalOutcome::Cancelled(_)
     ));
     let cancel_operation = checkpoint
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -1087,12 +1026,8 @@ async fn terminal_checkpoint_failure_returns_exact_recovery_required_authority()
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let semantic_store: Arc<dyn SessionStore> = store.clone();
-    let sessions = DurableSessionRuntime::current(
-        semantic_store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let semantic_store: Arc<dyn RowStore> = store.clone();
+    let sessions = DurableSessionRuntime::current(semantic_store, RuntimeDurability::Required)?;
     let model = artifact_test_model(0, 9_800)?;
     let agent = sessions
         .create(
@@ -1113,12 +1048,11 @@ async fn terminal_checkpoint_failure_returns_exact_recovery_required_authority()
     let checkpoint = agent.checkpoint();
     assert_eq!(result.checkpoint_id(), checkpoint.id());
     assert!(matches!(
-        checkpoint.manifest().lifecycle(),
+        checkpoint.lifecycle(),
         RuntimeLifecycle::Working { .. }
     ));
     assert!(
         checkpoint
-            .manifest()
             .ledger()
             .operations()
             .into_iter()
@@ -1134,11 +1068,7 @@ async fn required_durable_refusal_discards_proposed_tool_and_reopens_for_next_tu
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let mut model = artifact_test_model(0, 98_750)?;
     let fixture = Arc::get_mut(&mut model).ok_or("exclusive fixture")?;
     fixture.empty_refusal = true;
@@ -1171,19 +1101,10 @@ async fn required_durable_refusal_discards_proposed_tool_and_reopens_for_next_tu
         agent.branch_id(),
         agent.checkpoint().id(),
     );
-    assert_eq!(
-        agent
-            .checkpoint()
-            .manifest()
-            .canonical()
-            .history()
-            .item_count(),
-        1
-    );
+    assert_eq!(agent.checkpoint().canonical().history().item_count(), 1);
     assert!(
         agent
             .checkpoint()
-            .manifest()
             .canonical()
             .history()
             .segments()
@@ -1220,8 +1141,8 @@ async fn required_durable_refusal_discards_proposed_tool_and_reopens_for_next_tu
     assert_exact_terminal_result(&restored, &command)?;
     assert_eq!(reopened_model.calls.load(Ordering::Acquire), 0);
     assert_eq!(
-        opened.checkpoint().manifest().canonical().history(),
-        result.checkpoint().manifest().canonical().history()
+        opened.checkpoint().canonical().history(),
+        result.checkpoint().canonical().history()
     );
     let next = opened
         .prompt("new explicit request")
@@ -1237,7 +1158,6 @@ async fn required_durable_refusal_discards_proposed_tool_and_reopens_for_next_tu
     );
     assert!(
         next.checkpoint()
-            .manifest()
             .canonical()
             .history()
             .segments()
@@ -1261,16 +1181,12 @@ async fn terminal_publication_recovery_folds_once_recovers_lost_ack_and_restores
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let semantic_store: Arc<dyn SessionStore> = store.clone();
+    let semantic_store: Arc<dyn RowStore> = store.clone();
     let sink = Arc::new(RecordingTelemetrySink {
         observations: Mutex::new(Vec::new()),
     });
     let telemetry = Arc::new(TelemetryEmitter::enabled(sink.clone()));
-    let sessions = DurableSessionRuntime::current(
-        semantic_store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(semantic_store, RuntimeDurability::Required)?;
     let command_id = CommandId::new("terminal-recovery:root")?;
     let model = artifact_test_model(0, 9_850)?;
     let agent = sessions
@@ -1297,7 +1213,7 @@ async fn terminal_publication_recovery_folds_once_recovers_lost_ack_and_restores
     assert_eq!(recovery_required.checkpoint_id(), checkpoint.id());
     let source = DurableSessionAddress::new(agent.session_id(), agent.branch_id(), checkpoint.id());
     assert!(matches!(
-        checkpoint.manifest().lifecycle(),
+        checkpoint.lifecycle(),
         RuntimeLifecycle::Working {
             recovery_phase: WorkingRecoveryPhase::Finalization,
             ..
@@ -1308,6 +1224,7 @@ async fn terminal_publication_recovery_folds_once_recovers_lost_ack_and_restores
     lock_mutex(&sink.observations).clear();
 
     let commits_before_recovery = store.commit_calls.load(Ordering::Acquire);
+    let accepted_before_recovery = lock_mutex(&store.state).changes.len();
     let invalid = sessions
         .open(
             "open:terminal-recovery-invalid-runtime",
@@ -1361,19 +1278,14 @@ async fn terminal_publication_recovery_folds_once_recovers_lost_ack_and_restores
         );
     }
     assert!(matches!(
-        opened.checkpoint().manifest().lifecycle(),
+        opened.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
     assert_eq!(
-        opened
-            .checkpoint()
-            .manifest()
-            .topology()
-            .parent_checkpoint_id,
+        opened.checkpoint().topology().parent_checkpoint_id,
         Some(source.checkpoint_id())
     );
     assert_eq!(store.lost_commit_acks.load(Ordering::Acquire), 1);
-    assert!(store.recover_commit_calls.load(Ordering::Acquire) >= 1);
     assert_eq!(reopening_model.calls.load(Ordering::Acquire), 0);
 
     for _ in 0..2 {
@@ -1396,7 +1308,12 @@ async fn terminal_publication_recovery_folds_once_recovers_lost_ack_and_restores
     assert_eq!(reopening_model.calls.load(Ordering::Acquire), 0);
     assert_eq!(
         store.commit_calls.load(Ordering::Acquire),
-        commits_before_recovery.saturating_add(1),
+        commits_before_recovery + 2,
+        "the lost acknowledgement requires one idempotent retry"
+    );
+    assert_eq!(
+        lock_mutex(&store.state).changes.len(),
+        accepted_before_recovery + 1,
         "terminal restoration or duplicate lookup published more than one successor"
     );
     opened.shutdown().await?;
@@ -1407,12 +1324,8 @@ async fn terminal_publication_recovery_folds_once_recovers_lost_ack_and_restores
 async fn active_dependency_panic_without_terminal_commit_reports_error() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store: Arc<dyn SessionStore> = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let store: Arc<dyn RowStore> = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
     let descriptor = durable_test_descriptor("test.route")?;
     let model = Arc::new(
         ArtifactModel::new(
@@ -1454,12 +1367,8 @@ async fn shutdown_publication_faults_retry_the_exact_committed_terminal_once() -
     for fault in 1..=3 {
         let directory = tempfile::tempdir()?;
         let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-        let store: Arc<dyn SessionStore> = Arc::new(TestCreateStore::default());
-        let sessions = DurableSessionRuntime::current(
-            store,
-            RuntimeDurability::Required,
-            NonZeroU64::new(30).ok_or("nonzero lease")?,
-        )?;
+        let store: Arc<dyn RowStore> = Arc::new(TestCreateStore::default());
+        let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
         let descriptor = durable_test_descriptor("test.route")?;
         let model = Arc::new(
             ArtifactModel::new(

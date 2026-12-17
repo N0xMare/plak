@@ -5,22 +5,20 @@ mod tests;
 
 use super::{
     AgentBuilder, AgentError, AgentErrorKind, Arc, BindingReference, BranchId, CanonicalHistory,
-    CheckpointId, CommandId, CompiledProviderConfiguration, ContinuationToolSlot, Digest,
-    DigestDomain, DurableRuntimeBootstrap, FrozenToolExposureDescriptor,
-    FrozenToolProjectionDescriptorV2, HarnessPlanComponentEnvelope, LanguageModel,
-    ModelRouteBinding, PreparedCheckpoint, ProducerProvenance, ReconstructiveComponent,
-    ResolvedHarnessPlan, RestoredContinuationFrame, RestoredEffectDecision, RestoredStartup, RunId,
-    RuntimeCanonicalState, RuntimeCheckpoint, RuntimeCheckpointCodec, RuntimeComponentKind,
-    RuntimeContextState, RuntimeDurability, RuntimeLifecycle, RuntimeManifest,
-    RuntimeOperationLedger, RuntimeRehydration, RuntimeTopology, SessionId, SessionStoreError,
-    StableRequestPrefix, TOOL_EXPOSURE_DESCRIPTOR_CODEC_REVISION,
-    TOOL_EXPOSURE_DESCRIPTOR_V2_CODEC_REVISION, TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION,
-    TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION, Timestamp, ToolInvocationRequest, ToolPresentation,
-    ToolRuntime, ToolRuntimeManifest, WorkingProjection, WorkspacePolicy, checkpoint_bundle_error,
-    control_agent_error, live_job_config, queued_turn_machine, refreshed_reopen_admission,
-    runtime_component, runtime_component_revision, runtime_manifest_error,
-    runtime_rehydration_error, runtime_revalidation_witness, stable_runtime_environment_component,
-    tool_descriptor_error,
+    CheckpointId, CommandId, CompiledProviderConfiguration, ContinuationToolSlot, DriverState,
+    DurableRuntimeBootstrap, FrozenToolExposureDescriptor, FrozenToolProjectionDescriptorV2,
+    HarnessPlanComponentEnvelope, LanguageModel, ModelRouteBinding, PreparedCheckpoint,
+    ProducerProvenance, ReconstructiveComponent, ResolvedHarnessPlan, RestoredContinuationFrame,
+    RestoredEffectDecision, RestoredStartup, RunId, RuntimeCanonicalState, RuntimeComponentKind,
+    RuntimeContextState, RuntimeDurability, RuntimeLifecycle, RuntimeOperationLedger,
+    RuntimeRehydration, RuntimeTopology, SessionId, SessionStoreError, StableRequestPrefix,
+    TOOL_EXPOSURE_DESCRIPTOR_CODEC_REVISION, TOOL_EXPOSURE_DESCRIPTOR_V2_CODEC_REVISION,
+    TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION, TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION, Timestamp,
+    ToolBindings, ToolInvocationRequest, ToolPresentation, ToolRuntime, WorkingProjection,
+    WorkspacePolicy, control_agent_error, live_job_config, queued_turn_machine,
+    refreshed_reopen_admission, runtime_component, runtime_component_revision,
+    runtime_manifest_error, runtime_rehydration_error, runtime_revalidation_witness,
+    stable_runtime_environment_component, tool_descriptor_error,
 };
 
 /// Admits a reopened checkpoint as the authority after checking that this
@@ -33,7 +31,7 @@ pub(super) fn reopened_checkpoint_authority(
     tool_presentation: &ToolPresentation,
     restores_working: bool,
 ) -> Result<PreparedCheckpoint, AgentError> {
-    let manifest = bootstrap.checkpoint.manifest();
+    let manifest = &bootstrap.checkpoint;
     // A different model is the caller's binding failing revalidation;
     // the same model with a different prefix is this build drifting.
     if manifest.binding().model_binding()
@@ -89,12 +87,10 @@ pub(super) fn reopened_checkpoint_authority(
             ));
         }
     }
-    Ok(PreparedCheckpoint::new(
-        bootstrap.checkpoint,
-        bootstrap.bundle,
-        Some(bootstrap.branch),
+    Ok(
+        PreparedCheckpoint::new(bootstrap.checkpoint, Some(bootstrap.branch))?
+            .with_line_terminals(bootstrap.line_terminals),
     )
-    .with_line_terminals(bootstrap.line_terminals))
 }
 
 /// The membership of a branch that starts its own line: the line is named
@@ -134,9 +130,7 @@ pub(super) fn fresh_checkpoint_authority(
         crate::manifest::JobLedger::new(builder.job_counter_seed, Vec::new())
             .map_err(runtime_manifest_error)?,
     )?;
-    let bundle =
-        RuntimeCheckpointCodec::bundle(&checkpoint, None).map_err(checkpoint_bundle_error)?;
-    Ok(PreparedCheckpoint::new(Arc::new(checkpoint), bundle, None))
+    PreparedCheckpoint::new(Arc::new(checkpoint), None)
 }
 
 /// Re-arms a restored continuation frame, including a still-pending effect
@@ -236,7 +230,7 @@ pub(in crate::runtime) fn runtime_manifest_binding_and_tools(
     workspace: &WorkspacePolicy,
     observed_at: Timestamp,
     fresh_admission: Option<crate::RevalidationFact>,
-) -> Result<(ModelRouteBinding, ToolRuntimeManifest), AgentError> {
+) -> Result<(ModelRouteBinding, ToolBindings), AgentError> {
     let descriptor = provider_configuration.effective().descriptor();
     let descriptor_bytes = serde_json::to_vec(descriptor).map_err(|_| {
         AgentError::new(
@@ -335,7 +329,7 @@ pub(in crate::runtime) fn runtime_manifest_binding_and_tools(
         )
         .into_bytes(),
     )?;
-    let tool_manifest = ToolRuntimeManifest::new(
+    let tool_manifest = ToolBindings::new(
         registry,
         exposure_component,
         environment,
@@ -369,7 +363,7 @@ pub(in crate::runtime) fn initial_memory_checkpoint(
     history: CanonicalHistory,
     named_state: crate::manifest::NamedState,
     jobs: crate::manifest::JobLedger,
-) -> Result<RuntimeCheckpoint, AgentError> {
+) -> Result<DriverState, AgentError> {
     let (binding, tool_manifest) = runtime_manifest_binding_and_tools(
         model,
         provider_configuration,
@@ -396,18 +390,7 @@ pub(in crate::runtime) fn initial_memory_checkpoint(
         context,
     )
     .map_err(runtime_manifest_error)?;
-    let commit_identity = Digest::sha256(
-        DigestDomain::ProviderOperation,
-        2,
-        &[
-            b"plakous-agent/genesis-checkpoint-v1",
-            session_id.as_uuid().as_bytes(),
-            branch_id.as_uuid().as_bytes(),
-            checkpoint_id.as_uuid().as_bytes(),
-        ],
-    )
-    .map_err(|_| AgentError::new(AgentErrorKind::Internal, "genesis identity failed"))?;
-    let manifest = RuntimeManifest::new(
+    DriverState::new(
         ProducerProvenance::new("plakous-agent", env!("CARGO_PKG_VERSION"), "runtime")
             .map_err(runtime_manifest_error)?,
         RuntimeTopology {
@@ -419,8 +402,6 @@ pub(in crate::runtime) fn initial_memory_checkpoint(
             fork: None,
             line,
             line_generation,
-            lease_fence: 1,
-            commit_identity,
         },
         RuntimeLifecycle::Quiescent,
         harness,
@@ -435,8 +416,7 @@ pub(in crate::runtime) fn initial_memory_checkpoint(
         named_state,
         durability,
     )
-    .map_err(runtime_manifest_error)?;
-    RuntimeCheckpoint::new(manifest).map_err(runtime_manifest_error)
+    .map_err(runtime_manifest_error)
 }
 
 /// The reopen's stable-prefix mismatch, naming the differing fields when any

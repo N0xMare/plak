@@ -22,7 +22,6 @@ impl Driver {
         let numbers = self
             .authority
             .checkpoint()
-            .manifest()
             .jobs()
             .rows()
             .iter()
@@ -71,7 +70,6 @@ impl Driver {
         let jobs = self
             .authority
             .checkpoint()
-            .manifest()
             .jobs()
             .rows()
             .iter()
@@ -124,8 +122,7 @@ impl Driver {
     }
 
     fn named_state_note(&self) -> String {
-        let checkpoint = self.authority.checkpoint();
-        let manifest = checkpoint.manifest();
+        let manifest = self.authority.checkpoint();
         if manifest.named_state().values().is_empty() {
             return String::new();
         }

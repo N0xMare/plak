@@ -10,17 +10,17 @@ use plakous_model::{
 use uuid::Uuid;
 
 use super::{commit_facts, genesis_facts};
-use crate::checkpoint_bundle::tests::{fixture_with_history_and_ledger, history_segment};
 use crate::feed::{
     FeedCallerLineage, FeedCommandKind, FeedCompactReason, FeedFact, FeedOperationKind,
     FeedOperationState, FeedWorkflowKind, FeedWorkflowOutcome,
 };
 use crate::manifest::RuntimeOperationRoot;
+use crate::state_fixture::{fixture_with_history_and_ledger, history_segment};
 use crate::{
-    CheckpointId, CommandId, ControlErrorKind, DurableCommandDisposition, DurableCommandRecord,
-    DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, ReconstructiveComponent, RuntimeCheckpoint, RuntimeComponentKind,
-    RuntimeLifecycle, RuntimeOperationLedger, SessionWorkflowId,
+    CheckpointId, CommandId, ControlErrorKind, DriverState, DurableCommandDisposition,
+    DurableCommandRecord, DurableOperationKind, DurableOperationRecord, DurableOperationState,
+    DurableOperationTransition, ReconstructiveComponent, RuntimeComponentKind, RuntimeLifecycle,
+    RuntimeOperationLedger, SessionWorkflowId,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -44,7 +44,7 @@ fn pair(
     parent_history: CanonicalHistory,
     successor_history: CanonicalHistory,
     successor_ledger: RuntimeOperationLedger,
-) -> TestResult<(RuntimeCheckpoint, Arc<RuntimeCheckpoint>)> {
+) -> TestResult<(DriverState, Arc<DriverState>)> {
     let empty = RuntimeOperationLedger::new(Vec::new(), Vec::new())?;
     let parent = fixture_with_history_and_ledger(
         parent_history,

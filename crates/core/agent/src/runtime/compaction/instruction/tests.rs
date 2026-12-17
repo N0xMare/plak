@@ -10,13 +10,9 @@ use uuid::Uuid;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn request(workflow_id: SessionWorkflowId) -> TestResult<DurableCompactionRequestRecord> {
-    let checkpoint = crate::checkpoint_bundle::tests::fixture_with_history(
-        CanonicalHistory::new(Vec::new())?,
-        10,
-        false,
-    )?;
-    let manifest = checkpoint.manifest();
-    let topology = manifest.topology();
+    let checkpoint =
+        crate::state_fixture::fixture_with_history(CanonicalHistory::new(Vec::new())?, 10, false)?;
+    let topology = checkpoint.topology();
     let digest = Digest::sha256(DigestDomain::RequestPlan, 1, &[b"instruction-selection"])?;
     Ok(DurableCompactionRequestRecord {
         version: 2,
@@ -26,11 +22,11 @@ fn request(workflow_id: SessionWorkflowId) -> TestResult<DurableCompactionReques
         source_session: topology.session_id,
         source_branch: topology.branch_id,
         source_checkpoint: checkpoint.id(),
-        source_history: manifest.canonical().history().identity(),
+        source_history: checkpoint.canonical().history().identity(),
         cut: digest,
         request: ModelRequest::from_parts(
-            manifest.canonical().stable_prefix().clone(),
-            manifest.canonical().projection(),
+            checkpoint.canonical().stable_prefix().clone(),
+            checkpoint.canonical().projection(),
             RequestMetadata::for_session_workflow(
                 RunId::try_from(Uuid::from_u128(11))?,
                 workflow_id,
@@ -38,7 +34,7 @@ fn request(workflow_id: SessionWorkflowId) -> TestResult<DurableCompactionReques
                 Timestamp::new(1, 0)?,
             ),
         )?,
-        provider_configuration: manifest.provider_configuration().clone(),
+        provider_configuration: checkpoint.provider_configuration().clone(),
         source_harness_plan: digest,
         before_measurement: digest,
         before_status: digest,

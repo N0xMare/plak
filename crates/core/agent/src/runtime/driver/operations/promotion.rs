@@ -1,10 +1,9 @@
 use super::{
-    ActiveFamilyArtifact, AdmittedRound, AgentError, AgentErrorKind, AgentEventKind, Arc,
-    ArtifactTransition, AttemptId, ConversationItem, ConversationView, Driver, EventContext,
-    FamilyArtifact, HistorySegment, HistorySegmentKind, ModelCacheAffinity, ModelError,
-    ModelErrorKind, ModelErrorPhase, ModelRequest, OperationId, PromptCommand, RequestMetadata,
-    RuntimeCheckpoint, TurnId, history_segment_kind, retained_tool_exchange_failure,
-    runtime_manifest_error, shrink_tool_exchange_observations, tool_exchange_shrink_budget,
+    AdmittedRound, AgentError, AgentErrorKind, AgentEventKind, Arc, ArtifactTransition, AttemptId,
+    ConversationItem, ConversationView, Driver, DriverState, EventContext, HistorySegment,
+    HistorySegmentKind, ModelError, ModelErrorKind, ModelErrorPhase, ModelRequest, OperationId,
+    PromptCommand, RequestMetadata, TurnId, history_segment_kind, retained_tool_exchange_failure,
+    shrink_tool_exchange_observations, tool_exchange_shrink_budget,
 };
 
 impl Driver {
@@ -131,18 +130,24 @@ impl Driver {
         })?;
         let descriptor = self.provider_configuration.effective().descriptor().clone();
         let plan = self.validate_round_request(&descriptor, request)?;
-        let (active_family_artifact, cache_affinity) =
-            self.pending_model_preparation_state(artifact_transition)?;
+        // The next request uses the state covering the pending response, not
+        // the previous round's still-committed state.
+        let (current, cache_affinity) = self.active_model_preparation_state();
+        let provider_state = match artifact_transition {
+            ArtifactTransition::Preserve => current,
+            ArtifactTransition::Clear => None,
+            ArtifactTransition::Replace(state) => Some(state.clone()),
+        };
         let (prepared, prepared_at) = self
             .prepare_round_call(
                 &descriptor,
                 &plan,
                 prepared_at,
-                active_family_artifact.clone(),
+                provider_state.clone(),
                 cache_affinity.clone(),
             )
             .await?;
-        // The next round reads the same history, artifact and ledger once the
+        // The next round reads the same history, state and ledger once the
         // exchange is promoted; it dispatches this request unless one changed.
         self.admitted_round = Some(Box::new(AdmittedRound {
             turn_id: command.turn_id,
@@ -151,39 +156,12 @@ impl Driver {
             prepared: std::sync::Mutex::new(prepared),
             prepared_at,
             provider_configuration: Arc::clone(&self.provider_configuration),
-            operation_count: self
-                .authority
-                .checkpoint()
-                .manifest()
-                .ledger()
-                .operation_count(),
+            operation_count: self.authority.checkpoint().ledger().operation_count(),
             request_anchor: self.request_anchor.clone(),
-            family_artifact: active_family_artifact,
+            provider_state,
             cache_affinity,
         }));
         Ok(())
-    }
-
-    /// Artifact the next model round will see after this tool-exchange promote.
-    ///
-    /// Peek must not use the still-current checkpoint artifact: that envelope
-    /// covers the previous round and treats this round's encrypted output as an
-    /// unauthorized replay tail.
-    pub(super) fn pending_model_preparation_state(
-        &self,
-        transition: &ArtifactTransition,
-    ) -> Result<(Option<ActiveFamilyArtifact>, ModelCacheAffinity), AgentError> {
-        let (current, cache_affinity) = self.active_model_preparation_state()?;
-        let artifact = match transition {
-            ArtifactTransition::Preserve => current,
-            ArtifactTransition::Clear => None,
-            ArtifactTransition::Replace { candidate, .. } => Some(
-                FamilyArtifact::from_candidate(candidate)
-                    .and_then(|artifact| artifact.to_active())
-                    .map_err(runtime_manifest_error)?,
-            ),
-        };
-        Ok((artifact, cache_affinity))
     }
 
     pub(in crate::runtime::driver) async fn promote_completed_operations_with_history<I, O>(
@@ -193,7 +171,7 @@ impl Driver {
         items: I,
         required: O,
         artifact_transition: ArtifactTransition,
-    ) -> Result<Arc<RuntimeCheckpoint>, AgentError>
+    ) -> Result<Arc<DriverState>, AgentError>
     where
         I: IntoIterator<Item = ConversationItem>,
         O: IntoIterator<Item = OperationId>,

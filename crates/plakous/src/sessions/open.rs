@@ -26,7 +26,7 @@ impl AgentSessions {
     }
 
     /// Derives the exact genesis locator a create operation will use.
-    /// No store, clock or lease is read; this is not evidence of admission.
+    /// No store or clock is read; this is not evidence of admission.
     ///
     /// # Errors
     /// Returns a typed identity derivation failure.
@@ -46,7 +46,7 @@ impl AgentSessions {
     /// # Errors
     ///
     /// Returns typed validation, revalidation, identity, ownership, or backend
-    /// failure. Any failed attachment releases its acquired lease.
+    /// failure.
     pub async fn create(
         &self,
         request: CreateSessionRequest,
@@ -93,10 +93,23 @@ impl AgentSessions {
             }
             None => plakous_model::CanonicalHistory::default(),
         };
+        let genesis = Self::genesis_locator_for(&operation_id)?;
         let _reservation = self.drivers.reserve(&operation_id)?;
-        // Last before the create: a carry holds its source head's lease from
-        // here until the create settles.
-        runtime.builder = Box::pin(self.line_builder(&operation_id, runtime.builder, line)).await?;
+        let _session = self.drivers.reserve_session(genesis.session_id)?;
+        if let Some(provenance) = line {
+            let origin =
+                plakous_agent::internal::LineOrigin::imported(provenance).ok_or_else(|| {
+                    AgentSessionsError::new(
+                        AgentSessionsErrorKind::InvalidInput,
+                        "line provenance must be 1 to 256 bytes on one line",
+                    )
+                })?;
+            runtime.builder =
+                plakous_agent::internal::facade_support::agent_builder_with_line_origin(
+                    runtime.builder,
+                    origin,
+                );
+        }
         match Box::pin(self.runtime.create_seeded(
             operation_id.as_str(),
             plakous_agent::internal::facade_support::agent_builder_with_named_state(
@@ -135,7 +148,6 @@ impl AgentSessions {
             locator,
             runtime,
         } = request;
-        let _reservation = self.drivers.reserve(&operation_id)?;
         let exact = self.load_exact(locator, "reopen").await?;
         // Use the runtime's exact closure scope: saved terminal evidence and
         // certified abandonment both recover here without redispatch.
@@ -149,6 +161,10 @@ impl AgentSessions {
                 retry_after_seconds: None,
             });
         }
+        // Open may publish recovery before the driver registers. Exclude
+        // another open of the same session even with a different operation ID.
+        let _reservation = self.drivers.reserve(&operation_id)?;
+        let _session = self.drivers.reserve_session(locator.session_id)?;
         let address = DurableSessionAddress::new(
             locator.session_id,
             locator.branch_id,
@@ -199,11 +215,7 @@ impl AgentSessions {
                 if error.kind() == AgentErrorKind::Session && agent_store_origin(&error).is_none() {
                     self.load_exact(locator, "reopen").await?;
                 }
-                let line = exact.checkpoint.manifest().topology().line;
-                Err(self
-                    .line_refusal(line, runtime_error(&error))
-                    .await
-                    .for_session(locator.session_id))
+                Err(runtime_error(&error).for_session(locator.session_id))
             }
         }
     }
@@ -213,7 +225,7 @@ impl AgentSessions {
     ///
     /// The same exact-head validation, runtime admission and runtime
     /// construction run as for an open; the constructed runtime is dropped.
-    /// It takes no lease, registers no driver, starts no turn, publishes no
+    /// It registers no driver, starts no turn, publishes no
     /// recovery and writes nothing, so it may run while another process owns
     /// the session. A head with unsettled work answers
     /// [`OpenVerification::UnsettledWork`] without construction.
@@ -248,11 +260,7 @@ impl AgentSessions {
                 if error.kind() == AgentErrorKind::Session && agent_store_origin(&error).is_none() {
                     self.load_exact(locator, "verify_reopen").await?;
                 }
-                let line = exact.checkpoint.manifest().topology().line;
-                Err(self
-                    .line_refusal(line, runtime_error(&error))
-                    .await
-                    .for_session(locator.session_id))
+                Err(runtime_error(&error).for_session(locator.session_id))
             }
         }
     }

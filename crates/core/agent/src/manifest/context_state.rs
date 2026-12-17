@@ -38,17 +38,17 @@ checked_record! {
         source_session: SessionId,
         source_branch: BranchId,
         source_checkpoint: CheckpointId,
-        #[serde(with = "binary::digest")]
+        #[serde(with = "codec::digest")]
         source_context: Digest,
-        #[serde(with = "binary::digest")]
+        #[serde(with = "codec::digest")]
         source_affinity: Digest,
         source_epoch: u64,
         target_session: SessionId,
         target_branch: BranchId,
-        #[serde(with = "binary::digest")]
+        #[serde(with = "codec::digest")]
         target_affinity: Digest,
         target_epoch: u64,
-        #[serde(with = "binary::digest")]
+        #[serde(with = "codec::digest")]
         identity: Digest,
     } => sealed
 }
@@ -61,9 +61,9 @@ checked_record! {
     /// observed semantic input-token count.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     pub struct ContextEvaluationAudit {
-        #[serde(with = "binary::digest")]
+        #[serde(with = "codec::digest")]
         measurement: Digest,
-        #[serde(with = "binary::digest")]
+        #[serde(with = "codec::digest")]
         status: Digest,
         input_tokens: u64,
     } => new
@@ -109,10 +109,10 @@ const NATIVE_COMPACTION_STRATEGY_REVISION: u32 = 2;
 /// Exact invalidation and cache-affinity proof published with compaction.
 #[derive(Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CompactionInvalidation {
-    #[serde(with = "binary::digest")]
+    #[serde(with = "codec::digest")]
     pub(super) source_affinity: Digest,
     pub(super) source_epoch: u64,
-    #[serde(with = "binary::digest")]
+    #[serde(with = "codec::digest")]
     pub(super) target_affinity: Digest,
     pub(super) target_epoch: u64,
 }
@@ -139,46 +139,46 @@ checked_record! {
     #[derive(Clone, Eq, PartialEq)]
     pub struct CompactionProvenance {
         source_checkpoint: CheckpointId,
-        #[serde(with = "binary::digest")]
+        #[serde(with = "codec::digest")]
         source_history: Digest,
-        #[serde(with = "binary::digest")]
+        #[serde(with = "codec::digest")]
         operation: Digest,
-        #[serde(with = "binary::digest")]
+        #[serde(with = "codec::digest")]
         route_binding: Digest,
-        #[serde(with = "binary::digest")]
+        #[serde(with = "codec::digest")]
         model_binding: Digest,
-        #[serde(with = "binary::digest")]
+        #[serde(with = "codec::digest")]
         harness_plan: Digest,
-        #[serde(with = "binary::digest")]
+        #[serde(with = "codec::digest")]
         selection_plan: Digest,
         pub(super) strategy: RuntimeCompactionStrategy,
         strategy_revision: u32,
-        #[serde(with = "binary::digest")]
+        #[serde(with = "codec::digest")]
         source_projection: Digest,
         selected_start: u32,
         selected_end: u32,
         pub(super) selected_group_count: u32,
         selected_segment_count: u32,
-        #[serde(with = "binary::digest")]
+        #[serde(with = "codec::digest")]
         selected_identity: Digest,
         retained_segment_count: u32,
         /// Retained segments after the summary: a native successor's protected
         /// current-round tail. Zero for every other strategy.
         pub(super) trailing_segment_count: u32,
-        #[serde(with = "binary::digest")]
+        #[serde(with = "codec::digest")]
         retained_tail_identity: Digest,
-        #[serde(with = "binary::digest")]
+        #[serde(with = "codec::digest")]
         target_history: Digest,
         target_segment_count: u32,
-        #[serde(with = "binary::digest")]
+        #[serde(with = "codec::digest")]
         target_projection: Digest,
         before: ContextEvaluationAudit,
         after: ContextEvaluationAudit,
-        #[serde(with = "binary::digest")]
+        #[serde(with = "codec::digest")]
         summary_segment: Digest,
         usage: Option<Usage>,
         pub(super) invalidation: CompactionInvalidation,
-        #[serde(with = "binary::digest")]
+        #[serde(with = "codec::digest")]
         pub(super) identity: Digest,
     } => sealed
 }
@@ -196,7 +196,7 @@ checked_record! {
         transition: Option<RuntimeContextTransition>,
         compaction: Option<CompactionProvenance>,
         imported_compaction: Option<Box<ImportedCompactionSelection>>,
-        #[serde(with = "binary::digest")]
+        #[serde(with = "codec::digest")]
         pub(super) identity: Digest,
     } => sealed
 }

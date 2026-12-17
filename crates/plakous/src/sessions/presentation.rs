@@ -75,21 +75,11 @@ impl FrozenSessionPresentation {
     }
 
     pub(super) fn from_checkpoint(
-        checkpoint: &super::RuntimeCheckpoint,
+        checkpoint: &super::DriverState,
     ) -> Result<Self, AgentSessionsError> {
-        let manifest = checkpoint.manifest();
-        Self::from_binding(
-            manifest.provider_configuration().clone(),
-            manifest.tools(),
-            manifest.harness_plan_component(),
-        )
-    }
-
-    pub(super) fn from_binding(
-        configuration: CompiledProviderConfiguration,
-        tools: &plakous_agent::internal::ToolRuntimeManifest,
-        harness: &plakous_agent::internal::ReconstructiveComponent,
-    ) -> Result<Self, AgentSessionsError> {
+        let configuration = checkpoint.provider_configuration().clone();
+        let tools = checkpoint.tools();
+        let harness = checkpoint.harness_plan_component();
         let component = tools.registry();
         let registry = match component.codec_revision() {
             plakous_tools::TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION => {

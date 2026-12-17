@@ -32,11 +32,11 @@ use plakous::sessions::{
     AgentSessions, AgentSessionsErrorKind, CompactReason, CompactSessionOutcome,
     CompactSessionRequest, ContextQuery, ContextStatusRequest, CreateSessionOutcome,
     CreateSessionRequest, ForkSessionOutcome, ForkSessionRequest, OpenSessionOutcome,
-    OpenSessionRequest, RebindSessionOutcome, RebindSessionRequest, RecoverSessionOutcome,
-    RecoverSessionRequest, RecoveryRequiredReport, SessionBackend, SessionContextStatusKind,
-    SessionLocator, SessionOperationId, SessionRecoveryAction, SessionRecoveryPhase,
-    SessionRuntimeBinding, SessionWorkflowUnavailable,
+    OpenSessionRequest, RebindSessionOutcome, RebindSessionRequest, RecoveryRequiredReport,
+    SessionBackend, SessionContextStatusKind, SessionLocator, SessionOperationId,
+    SessionRecoveryAction, SessionRecoveryPhase, SessionRuntimeBinding,
 };
+use plakous_offline_crash_harness::commit_trace::{KILL_ENV, TRACE_ENV};
 use plakous_offline_crash_harness::evidence::{EvidenceKind, EvidenceRecord, read_evidence};
 use plakous_offline_crash_harness::protocol::CrashBoundary;
 use plakous_offline_crash_harness::script::ScriptPlan;
@@ -685,7 +685,7 @@ async fn probe_child(command: &ChildCommand) -> ChildResult<ChildReply> {
     Err("stale locator retry did not reach the current exact head".into())
 }
 
-/// Recovery, context status, compaction, fork and rebind must all return the
+/// Context status, compaction, fork and rebind must all return the
 /// same recovery authority rather than bypass it, and none may dispatch.
 async fn bypass_workflows_stay_blocked(
     command: &ChildCommand,
@@ -693,22 +693,6 @@ async fn bypass_workflows_stay_blocked(
     recovery: &RecoveryRequiredReport,
     cursor: &Arc<AtomicU64>,
 ) -> ChildResult<bool> {
-    let recover_operation = SessionOperationId::new("crash-matrix-routes:probe-recover")?;
-    let outcome = Box::pin(sessions.recover(RecoverSessionRequest::new(
-        recover_operation.clone(),
-        recovery.locator(),
-        main_binding(command, CrashBoundary::None, cursor)?,
-    )))
-    .await?;
-    let recover_blocked = matches!(
-        &outcome,
-        RecoverSessionOutcome::Unavailable {
-            operation_id,
-            recovery: still_required,
-            reason: SessionWorkflowUnavailable::WorkingRecovery,
-        } if operation_id == &recover_operation && still_required == recovery
-    );
-
     let context_operation = SessionOperationId::new("crash-matrix-routes:probe-context")?;
     let context = sessions
         .context_status(ContextStatusRequest::new(
@@ -786,12 +770,7 @@ async fn bypass_workflows_stay_blocked(
         OpenSessionOutcome::RecoveryRequired { recovery: still_required, .. }
             if still_required == *recovery
     );
-    Ok(recover_blocked
-        && context_blocked
-        && compact_blocked
-        && fork_blocked
-        && rebind_blocked
-        && reopen_blocked)
+    Ok(context_blocked && compact_blocked && fork_blocked && rebind_blocked && reopen_blocked)
 }
 
 fn recovery_report(
@@ -802,7 +781,6 @@ fn recovery_report(
     let phase = match recovery.phase() {
         SessionRecoveryPhase::DispatchEvidence => "dispatch_evidence",
         SessionRecoveryPhase::EffectReconciliation => "effect_reconciliation",
-        SessionRecoveryPhase::CommitRecovery => "commit_recovery",
         SessionRecoveryPhase::Finalization => "finalization",
         _ => "unknown",
     };
@@ -811,7 +789,6 @@ fn recovery_report(
         .iter()
         .map(|obligation| {
             let action = match obligation.action() {
-                SessionRecoveryAction::CommitRecovery => "commit_recovery",
                 SessionRecoveryAction::ProviderEvidenceRequired => "provider_evidence_required",
                 SessionRecoveryAction::EffectEvidenceRequired => "effect_evidence_required",
                 SessionRecoveryAction::ProvenNotDispatched => "proven_not_dispatched",
@@ -898,9 +875,9 @@ impl CrashChild {
         std::fs::write(&command_file, serde_json::to_vec(&command)?)?;
         let mut child = Command::new(std::env::current_exe()?);
         if let Some((path, kill)) = trace {
-            child.env("PLAK_TEST_COMMIT_TRACE", path);
+            child.env(TRACE_ENV, path);
             if let Some(ordinal) = kill {
-                child.env("PLAK_TEST_COMMIT_KILL", format!("runtime:{ordinal}"));
+                child.env(KILL_ENV, format!("runtime:{ordinal}"));
             }
         }
         let child = child

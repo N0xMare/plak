@@ -157,7 +157,7 @@ impl Driver {
                 &job_records_result
             },
         );
-        let [heartbeat_result, store_result] = self
+        let [release_result, flush_result] = self
             .authority
             .retire(self.config.model_cleanup_timeout, Some(&telemetry))
             .await;
@@ -170,8 +170,8 @@ impl Driver {
             tool_result,
             jobs_result,
             job_records_result,
-            heartbeat_result,
-            store_result,
+            release_result,
+            flush_result,
             events_result,
         ])
     }
@@ -203,7 +203,6 @@ impl Driver {
                 if self
                     .authority
                     .checkpoint()
-                    .manifest()
                     .jobs()
                     .rows()
                     .iter()
@@ -284,7 +283,6 @@ impl Driver {
         let existing = {
             let authority = self.authority.checkpoint();
             authority
-                .manifest()
                 .ledger()
                 .operations()
                 .into_iter()
@@ -431,7 +429,6 @@ impl Driver {
         let unresolved = {
             let authority = self.authority.checkpoint();
             authority
-                .manifest()
                 .ledger()
                 .operations()
                 .into_iter()
@@ -482,7 +479,7 @@ impl Driver {
 
     async fn cleanup_joined_process_sessions(&mut self, turn_id: TurnId) -> Result<(), AgentError> {
         if crate::test_hooks::take_process_cleanup_cut(|| {
-            self.authority.checkpoint().manifest().topology().session_id
+            self.authority.checkpoint().topology().session_id
         }) {
             self.process_session_cleanup_uncertainty = Some(turn_id);
             return Err(AgentError::new(
@@ -500,7 +497,6 @@ impl Driver {
         let active = {
             let authority = self.authority.checkpoint();
             authority
-                .manifest()
                 .ledger()
                 .operations()
                 .into_iter()

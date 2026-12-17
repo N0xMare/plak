@@ -2,7 +2,6 @@
 
 use crate::compaction_verdict::input_headroom_tokens;
 use crate::runtime::AgentBuilder;
-use crate::runtime::admission::sealed_runtime_admission;
 use crate::runtime::compaction::fold::compact_diagnostic;
 use crate::runtime::compaction::instruction::CompactionInstruction;
 use crate::runtime::compaction::record::compaction_uuid;
@@ -13,17 +12,16 @@ use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::durable::branch::validate_durable_builder;
 use crate::{
     AgentError, AgentErrorKind, AgentSessionEndpointError, CompactionMeasure, CompactionVerdict,
-    ContextEvaluationAudit, MeasuredFit, RuntimeCheckpoint, RuntimeDurability, RuntimeManifest,
-    SessionWorkflowId,
+    ContextEvaluationAudit, DriverState, MeasuredFit, RuntimeDurability, SessionWorkflowId,
 };
 use plakous_model::{
     Actor, CapacityRule, CompiledProviderConfiguration, ContentBlock, ContextAdmissionRequirement,
     ContextAnchor, ContextStatus, ContextStatusKind, ConversationItem, ConversationView, Digest,
     DigestDomain, EffectiveProviderConfigurationId, EntryId, GenerationLimits, HistorySegment,
     HistorySegmentKind, LocalDurabilityDisposition, NamespaceId, NativeOptions, Provenance,
-    ReasoningPolicy, RunId, SelectedProviderConfigurationId, SemanticCompactionCut,
-    StableRequestPrefix, Support, TextBlock, ToolChoice, WorkingProjection,
-    context_occupancy_tokens, semantic_compaction_output_bound,
+    ReasoningPolicy, SelectedProviderConfigurationId, SemanticCompactionCut, StableRequestPrefix,
+    Support, TextBlock, ToolChoice, WorkingProjection, context_occupancy_tokens,
+    semantic_compaction_output_bound,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -192,10 +190,10 @@ pub(in crate::runtime) fn harness_compaction_prefix(
     selected: SelectedProviderConfigurationId,
     effective: EffectiveProviderConfigurationId,
 ) -> Result<StableRequestPrefix, AgentError> {
-    harness_compaction_prefix_for_receipt(source, selected, effective, false)
+    harness_compaction_prefix_for_policy(source, selected, effective, false)
 }
 
-pub(super) fn harness_compaction_prefix_for_receipt(
+pub(super) fn harness_compaction_prefix_for_policy(
     source: &StableRequestPrefix,
     selected: SelectedProviderConfigurationId,
     effective: EffectiveProviderConfigurationId,
@@ -403,19 +401,9 @@ fn compact_runtime_endpoint_reason(reason: String) -> AgentSessionEndpointError 
     }
 }
 
-pub(in crate::runtime) async fn exact_compaction_runtime(
-    builder: AgentBuilder,
-    checkpoint: &RuntimeCheckpoint,
-    _run_id: RunId,
-) -> Result<ExactCompactionRuntime, AgentError> {
-    validate_durable_builder(&builder)?;
-    let _admission = sealed_runtime_admission(&builder).await?;
-    admitted_compaction_runtime(builder, checkpoint)
-}
-
 pub(in crate::runtime) fn admitted_compaction_runtime(
     builder: AgentBuilder,
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
 ) -> Result<ExactCompactionRuntime, AgentError> {
     validate_compaction_builder(&builder, checkpoint)?;
     Ok(ExactCompactionRuntime {
@@ -428,18 +416,17 @@ pub(in crate::runtime) fn admitted_compaction_runtime(
 
 pub(in crate::runtime) fn validate_compaction_builder(
     builder: &AgentBuilder,
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
 ) -> Result<(), AgentError> {
     validate_durable_builder(builder)?;
-    let manifest = checkpoint.manifest();
     validate_compaction_provider_configuration(
         &builder.provider_configuration,
-        manifest,
+        checkpoint,
         builder.provider_configuration.effective().descriptor(),
     )?;
     if native_compaction_facet_enrolled(&builder.provider_configuration) {
         let descriptor = builder.provider_configuration.effective().descriptor();
-        let binding = manifest.binding();
+        let binding = checkpoint.binding();
         if builder.instructions.len() > 256
             || binding.protocol() != descriptor.protocol()
             || binding.route() != descriptor.route()
@@ -451,7 +438,7 @@ pub(in crate::runtime) fn validate_compaction_builder(
             ));
         }
     } else {
-        let source = manifest.canonical().stable_prefix();
+        let source = checkpoint.canonical().stable_prefix();
         let compact_limits =
             compaction_generation_limits(source.limits(), source.reasoning(), false)?;
         if builder
@@ -460,11 +447,11 @@ pub(in crate::runtime) fn validate_compaction_builder(
             .max_output_tokens()
             != compact_limits.max_output_tokens()
             || builder.request_policy.context_admission_requirement()
-                != manifest
+                != checkpoint
                     .canonical()
                     .stable_prefix()
                     .context_admission_requirement()
-            || manifest.binding().model_binding()
+            || checkpoint.binding().model_binding()
                 != builder
                     .provider_configuration
                     .effective()
@@ -480,7 +467,7 @@ pub(in crate::runtime) fn validate_compaction_builder(
             ));
         }
     }
-    crate::recovery_scope::require_recoverable(checkpoint).map_err(|_| {
+    crate::manifest::require_recoverable(checkpoint).map_err(|_| {
         AgentError::new(
             AgentErrorKind::Session,
             "compaction source scope is not recoverable by this build",
@@ -525,7 +512,7 @@ pub(in crate::runtime) fn unmeasured_native_compact_audit(
 
 pub(super) fn validate_compaction_provider_configuration(
     configuration: &CompiledProviderConfiguration,
-    source: &RuntimeManifest,
+    source: &DriverState,
     descriptor: &plakous_model::ResolvedModelDescriptor,
 ) -> Result<(), AgentError> {
     if configuration.effective().descriptor() != descriptor {

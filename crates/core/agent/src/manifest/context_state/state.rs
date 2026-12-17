@@ -6,9 +6,9 @@ impl RuntimeContextState {
         session: SessionId,
         branch: BranchId,
         entropy: [u8; 32],
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         let affinity = ModelCacheAffinity::from_runtime_entropy(session, branch, 0, entropy)
-            .map_err(|_| RuntimeManifestError::InvalidContextState)?;
+            .map_err(|_| StateError::InvalidContextState)?;
         Self::from_parts(affinity, None, None, None)
     }
 
@@ -22,7 +22,7 @@ impl RuntimeContextState {
     pub fn with_occupancy_anchor(
         &self,
         occupancy_anchor: Option<ContextAnchor>,
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         let mut state = self.clone();
         state.occupancy_anchor = occupancy_anchor;
         state.validate_shape()?;
@@ -34,7 +34,7 @@ impl RuntimeContextState {
     pub fn with_request_anchor(
         &self,
         request_anchor: Option<plakous_model::ContextRequestAnchor>,
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         let mut state = self.clone();
         state.request_anchor = request_anchor;
         state.identity = runtime_context_state_identity(&state)?;
@@ -54,7 +54,7 @@ impl RuntimeContextState {
         target_session: SessionId,
         target_branch: BranchId,
         entropy: [u8; 32],
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         self.branch_transition(
             RuntimeContextTransitionKind::OrdinaryFork,
             source_checkpoint,
@@ -74,7 +74,7 @@ impl RuntimeContextState {
         target_session: SessionId,
         target_branch: BranchId,
         entropy: [u8; 32],
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         self.branch_transition(
             RuntimeContextTransitionKind::Rebind,
             source_checkpoint,
@@ -99,7 +99,7 @@ impl RuntimeContextState {
         source_projection: Digest,
         entropy: [u8; 32],
         source_segment_count: usize,
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         let successor_segments = successor_history.segments();
         let mut compactions = successor_segments
             .iter()
@@ -107,19 +107,19 @@ impl RuntimeContextState {
             .filter(|(_, segment)| segment.kind() == HistorySegmentKind::Compaction);
         let (summary_index, summary) = compactions
             .next()
-            .ok_or(RuntimeManifestError::InvalidCompactionProvenance)?;
+            .ok_or(StateError::InvalidCompactionProvenance)?;
         if compactions.next().is_some()
             || summary_segment.kind() != HistorySegmentKind::Compaction
             || summary.identity() != summary_segment.identity()
         {
-            return Err(RuntimeManifestError::InvalidCompactionProvenance);
+            return Err(StateError::InvalidCompactionProvenance);
         }
         let trailing = successor_segments
             .iter()
             .skip(summary_index + 1)
             .collect::<Vec<_>>();
         let selected_end = u32::try_from(source_segment_count.max(1))
-            .map_err(|_| RuntimeManifestError::InvalidCompactionProvenance)?;
+            .map_err(|_| StateError::InvalidCompactionProvenance)?;
         let affinity = self.compaction_affinity(entropy)?;
         let transition = RuntimeContextTransition::new(
             RuntimeContextTransitionKind::SuccessfulCompaction,
@@ -131,22 +131,22 @@ impl RuntimeContextState {
         let target_projection =
             ConversationView::from_shared(successor_history.clone(), WorkingProjection::default());
         let retained_segment_count = u32::try_from(successor_segments.len() - 1)
-            .map_err(|_| RuntimeManifestError::InvalidCompactionProvenance)?;
-        let trailing_segment_count = u32::try_from(trailing.len())
-            .map_err(|_| RuntimeManifestError::InvalidCompactionProvenance)?;
+            .map_err(|_| StateError::InvalidCompactionProvenance)?;
+        let trailing_segment_count =
+            u32::try_from(trailing.len()).map_err(|_| StateError::InvalidCompactionProvenance)?;
         let target_segment_count = u32::try_from(successor_segments.len())
-            .map_err(|_| RuntimeManifestError::InvalidCompactionProvenance)?;
+            .map_err(|_| StateError::InvalidCompactionProvenance)?;
         let retained_tail_identity = if retained_segment_count == 0 {
             Digest::sha256(
                 DigestDomain::ContextPlan,
                 2,
                 &[b"plakous-agent/native-compaction-empty-tail-v1"],
             )
-            .map_err(|_| RuntimeManifestError::InvalidDigest)?
+            .map_err(|_| StateError::InvalidDigest)?
         } else {
             let prefix = successor_history
                 .segment_prefix_identity(summary_index)
-                .map_err(|_| RuntimeManifestError::InvalidCompactionProvenance)?;
+                .map_err(|_| StateError::InvalidCompactionProvenance)?;
             let trailing_identities = trailing
                 .iter()
                 .flat_map(|segment| segment.identity().bytes().to_vec())
@@ -161,7 +161,7 @@ impl RuntimeContextState {
                     &trailing_identities,
                 ],
             )
-            .map_err(|_| RuntimeManifestError::InvalidDigest)?
+            .map_err(|_| StateError::InvalidDigest)?
         };
         let selection_plan = Digest::sha256(
             DigestDomain::ContextPlan,
@@ -171,7 +171,7 @@ impl RuntimeContextState {
                 source_history.bytes(),
             ],
         )
-        .map_err(|_| RuntimeManifestError::InvalidDigest)?;
+        .map_err(|_| StateError::InvalidDigest)?;
         let mut provenance = CompactionProvenance {
             source_checkpoint: publication.source_checkpoint,
             source_history,
@@ -225,7 +225,7 @@ impl RuntimeContextState {
         selected_end: u32,
         replaced_result_count: u32,
         source_segment_count: u32,
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         let successor_segments = successor_history.segments();
         let retained_segment_count = successor_segments.len().saturating_sub(1);
         // The notice is the history's sole compaction segment: merged into an
@@ -237,22 +237,22 @@ impl RuntimeContextState {
                 continue;
             }
             if notice_position.is_some() {
-                return Err(RuntimeManifestError::InvalidCompactionProvenance);
+                return Err(StateError::InvalidCompactionProvenance);
             }
             notice_position = Some(index);
         }
         let notice = notice_position
             .and_then(|index| successor_segments.get(index))
-            .ok_or(RuntimeManifestError::InvalidCompactionProvenance)?;
+            .ok_or(StateError::InvalidCompactionProvenance)?;
         if notice_segment.kind() != HistorySegmentKind::Compaction
             || notice.identity() != notice_segment.identity()
             || selected_start >= selected_end
             || selected_end > source_segment_count
         {
-            return Err(RuntimeManifestError::InvalidCompactionProvenance);
+            return Err(StateError::InvalidCompactionProvenance);
         }
         let retained_segment_count = u32::try_from(retained_segment_count)
-            .map_err(|_| RuntimeManifestError::InvalidCompactionProvenance)?;
+            .map_err(|_| StateError::InvalidCompactionProvenance)?;
         let affinity = self.affinity.clone();
         let transition = RuntimeContextTransition::new(
             RuntimeContextTransitionKind::SuccessfulCompaction,
@@ -264,18 +264,18 @@ impl RuntimeContextState {
         let target_projection =
             ConversationView::from_shared(successor_history.clone(), WorkingProjection::default());
         let target_segment_count = u32::try_from(successor_segments.len())
-            .map_err(|_| RuntimeManifestError::InvalidCompactionProvenance)?;
+            .map_err(|_| StateError::InvalidCompactionProvenance)?;
         let retained_tail_identity = if retained_segment_count == 0 {
             Digest::sha256(
                 DigestDomain::ContextPlan,
                 2,
                 &[b"plakous-agent/tool-result-placeholders-empty-tail-v1"],
             )
-            .map_err(|_| RuntimeManifestError::InvalidDigest)?
+            .map_err(|_| StateError::InvalidDigest)?
         } else {
             let prefix = successor_history
                 .segment_prefix_identity(retained_segment_count as usize)
-                .map_err(|_| RuntimeManifestError::InvalidCompactionProvenance)?;
+                .map_err(|_| StateError::InvalidCompactionProvenance)?;
             Digest::sha256(
                 DigestDomain::ContextPlan,
                 2,
@@ -284,7 +284,7 @@ impl RuntimeContextState {
                     prefix.bytes(),
                 ],
             )
-            .map_err(|_| RuntimeManifestError::InvalidDigest)?
+            .map_err(|_| StateError::InvalidDigest)?
         };
         let selection_plan = Digest::sha256(
             DigestDomain::ContextPlan,
@@ -297,7 +297,7 @@ impl RuntimeContextState {
                 &replaced_result_count.to_be_bytes(),
             ],
         )
-        .map_err(|_| RuntimeManifestError::InvalidDigest)?;
+        .map_err(|_| StateError::InvalidDigest)?;
         let mut provenance = CompactionProvenance {
             source_checkpoint: publication.source_checkpoint,
             source_history,
@@ -342,9 +342,9 @@ impl RuntimeContextState {
         notice: &HistorySegment,
         successor: &CanonicalHistory,
         selection: ResidencySelectionAudit,
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         if selection.images == 0 {
-            return Err(RuntimeManifestError::InvalidCompactionProvenance);
+            return Err(StateError::InvalidCompactionProvenance);
         }
         validate_digest(selection.identity, DigestDomain::ContextPlan)?;
         let mut context = self.successful_tool_result_placeholders(
@@ -361,7 +361,7 @@ impl RuntimeContextState {
         let provenance = context
             .compaction
             .as_mut()
-            .ok_or(RuntimeManifestError::InvalidCompactionProvenance)?;
+            .ok_or(StateError::InvalidCompactionProvenance)?;
         provenance.strategy = RuntimeCompactionStrategy::ResidencyPlaceholdersV1;
         provenance.selection_plan = selection.identity;
         provenance.selected_identity = selection.identity;
@@ -389,7 +389,7 @@ impl RuntimeContextState {
         summary_segment: &HistorySegment,
         successor_history: &CanonicalHistory,
         entropy: [u8; 32],
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         if summary_segment.kind() != HistorySegmentKind::Compaction
             || successor_history
                 .segments()
@@ -397,11 +397,11 @@ impl RuntimeContextState {
                 .map(HistorySegment::identity)
                 != Some(summary_segment.identity())
         {
-            return Err(RuntimeManifestError::InvalidCompactionProvenance);
+            return Err(StateError::InvalidCompactionProvenance);
         }
         let sealed_successor = cut
             .build_successor(summary_segment)
-            .map_err(|_| RuntimeManifestError::InvalidCompactionProvenance)?;
+            .map_err(|_| StateError::InvalidCompactionProvenance)?;
         if sealed_successor.identity() != successor_history.identity()
             || sealed_successor
                 .segments()
@@ -412,19 +412,19 @@ impl RuntimeContextState {
                     .iter()
                     .map(HistorySegment::identity))
         {
-            return Err(RuntimeManifestError::InvalidCompactionProvenance);
+            return Err(StateError::InvalidCompactionProvenance);
         }
         let selected = cut.selected_segment_evidence();
         let selected_start = selected
             .first()
-            .ok_or(RuntimeManifestError::InvalidCompactionProvenance)?
+            .ok_or(StateError::InvalidCompactionProvenance)?
             .position();
         let selected_end = selected
             .last()
-            .ok_or(RuntimeManifestError::InvalidCompactionProvenance)?
+            .ok_or(StateError::InvalidCompactionProvenance)?
             .position()
             .checked_add(1)
-            .ok_or(RuntimeManifestError::InvalidCompactionProvenance)?;
+            .ok_or(StateError::InvalidCompactionProvenance)?;
         let affinity = self.compaction_affinity(entropy)?;
         let transition = RuntimeContextTransition::new(
             RuntimeContextTransitionKind::SuccessfulCompaction,
@@ -440,7 +440,7 @@ impl RuntimeContextState {
         // and a rewritten segment keeps a new identity.
         let (retained_tail_identity, retained_segment_count) = cut
             .published_retained_tail(&sealed_successor)
-            .map_err(|_| RuntimeManifestError::InvalidCompactionProvenance)?;
+            .map_err(|_| StateError::InvalidCompactionProvenance)?;
         let mut provenance = CompactionProvenance {
             source_checkpoint: publication.source_checkpoint,
             source_history: cut.source_history_identity(),
@@ -455,16 +455,16 @@ impl RuntimeContextState {
             selected_start,
             selected_end,
             selected_group_count: u32::try_from(cut.selected_intent_groups().len())
-                .map_err(|_| RuntimeManifestError::InvalidCompactionProvenance)?,
+                .map_err(|_| StateError::InvalidCompactionProvenance)?,
             selected_segment_count: u32::try_from(selected.len())
-                .map_err(|_| RuntimeManifestError::InvalidCompactionProvenance)?,
+                .map_err(|_| StateError::InvalidCompactionProvenance)?,
             selected_identity: cut.selection_identity(),
             retained_segment_count,
             trailing_segment_count: 0,
             retained_tail_identity,
             target_history: successor_history.identity(),
             target_segment_count: u32::try_from(successor_history.segments().len())
-                .map_err(|_| RuntimeManifestError::InvalidCompactionProvenance)?,
+                .map_err(|_| StateError::InvalidCompactionProvenance)?,
             target_projection: target_projection.identity(),
             before: publication.before,
             after: publication.after,
@@ -478,37 +478,6 @@ impl RuntimeContextState {
         Self::from_parts(affinity, None, Some(transition), Some(provenance))
     }
 
-    /// Reseals this state around a retained tail the receipt already recorded.
-    ///
-    /// Semantic publication records the post-omission digest. A receipt from
-    /// the previous build recorded the planner's pre-omission digest and the
-    /// post-omission count. Receipt validation compares that recorded pair
-    /// instead of recomputing the digest, which would refuse a same-key upgrade.
-    pub(crate) fn with_recorded_retained_tail(
-        &self,
-        retained_tail_identity: Digest,
-        retained_segment_count: u32,
-    ) -> Result<Self, RuntimeManifestError> {
-        validate_digest(retained_tail_identity, DigestDomain::ContextPlan)?;
-        let mut state = self.clone();
-        let provenance = state
-            .compaction
-            .as_mut()
-            .ok_or(RuntimeManifestError::InvalidCompactionProvenance)?;
-        if provenance.strategy != RuntimeCompactionStrategy::SemanticSummaryPrefixV1 {
-            return Err(RuntimeManifestError::InvalidCompactionProvenance);
-        }
-        provenance.retained_tail_identity = retained_tail_identity;
-        provenance.retained_segment_count = retained_segment_count;
-        provenance.target_segment_count = retained_segment_count
-            .checked_add(1)
-            .ok_or(RuntimeManifestError::InvalidCompactionProvenance)?;
-        provenance.identity = compaction_provenance_identity(provenance)?;
-        state.validate_shape()?;
-        state.identity = runtime_context_state_identity(&state)?;
-        Ok(state)
-    }
-
     pub(super) fn branch_transition(
         &self,
         kind: RuntimeContextTransitionKind,
@@ -516,16 +485,16 @@ impl RuntimeContextState {
         target_session: SessionId,
         target_branch: BranchId,
         entropy: [u8; 32],
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         if !matches!(
             kind,
             RuntimeContextTransitionKind::OrdinaryFork | RuntimeContextTransitionKind::Rebind
         ) {
-            return Err(RuntimeManifestError::InvalidContextTransition);
+            return Err(StateError::InvalidContextTransition);
         }
         let affinity =
             ModelCacheAffinity::from_runtime_entropy(target_session, target_branch, 0, entropy)
-                .map_err(|_| RuntimeManifestError::InvalidContextState)?;
+                .map_err(|_| StateError::InvalidContextState)?;
         let transition = RuntimeContextTransition::new(kind, self, source_checkpoint, &affinity)?;
         let mut state =
             Self::from_parts(affinity, None, Some(transition), self.compaction.clone())?;
@@ -541,7 +510,7 @@ impl RuntimeContextState {
         occupancy_anchor: Option<ContextAnchor>,
         transition: Option<RuntimeContextTransition>,
         compaction: Option<CompactionProvenance>,
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         let mut state = Self {
             affinity,
             occupancy_anchor,
@@ -550,17 +519,17 @@ impl RuntimeContextState {
             compaction,
             imported_compaction: None,
             identity: Digest::sha256(DigestDomain::ContextBudget, 1, &[b"initial"])
-                .map_err(|_| RuntimeManifestError::InvalidDigest)?,
+                .map_err(|_| StateError::InvalidDigest)?,
         };
         state.validate_shape()?;
         state.identity = runtime_context_state_identity(&state)?;
         Ok(state)
     }
 
-    pub(super) fn check_identity(self) -> Result<Self, RuntimeManifestError> {
+    pub(super) fn check_identity(self) -> Result<Self, StateError> {
         self.validate_shape()?;
         if runtime_context_state_identity(&self)? != self.identity {
-            return Err(RuntimeManifestError::IntegrityMismatch);
+            return Err(StateError::IntegrityMismatch);
         }
         Ok(self)
     }
@@ -568,7 +537,7 @@ impl RuntimeContextState {
     pub(crate) fn compaction_affinity(
         &self,
         recorded_entropy: [u8; 32],
-    ) -> Result<ModelCacheAffinity, RuntimeManifestError> {
+    ) -> Result<ModelCacheAffinity, StateError> {
         // New paid folds preserve the key. Nonzero entropy reconstructs a
         // historical rotation exactly when measuring or validating its receipt.
         if recorded_entropy == [0; 32] {
@@ -578,19 +547,19 @@ impl RuntimeContextState {
             .affinity
             .epoch()
             .checked_add(1)
-            .ok_or(RuntimeManifestError::InvalidContextTransition)?;
+            .ok_or(StateError::InvalidContextTransition)?;
         ModelCacheAffinity::from_runtime_entropy(
             self.affinity.session(),
             self.affinity.branch(),
             next_epoch,
             recorded_entropy,
         )
-        .map_err(|_| RuntimeManifestError::InvalidContextState)
+        .map_err(|_| StateError::InvalidContextState)
     }
 
-    pub(super) fn validate_shape(&self) -> Result<(), RuntimeManifestError> {
+    pub(super) fn validate_shape(&self) -> Result<(), StateError> {
         if self.compaction.is_some() && self.imported_compaction.is_some() {
-            return Err(RuntimeManifestError::InvalidCompactionProvenance);
+            return Err(StateError::InvalidCompactionProvenance);
         }
         if let Some(imported) = &self.imported_compaction {
             imported.validate()?;
@@ -603,7 +572,7 @@ impl RuntimeContextState {
                 || transition.target_epoch != self.affinity.epoch()
                 || transition.target_affinity != self.affinity.identity()
             {
-                return Err(RuntimeManifestError::InvalidContextTransition);
+                return Err(StateError::InvalidContextTransition);
             }
         }
         if let Some(provenance) = &self.compaction {
@@ -619,7 +588,7 @@ impl RuntimeContextState {
                         || provenance.invalidation.target_epoch != transition.target_epoch
                 })
         }) {
-            return Err(RuntimeManifestError::InvalidCompactionProvenance);
+            return Err(StateError::InvalidCompactionProvenance);
         }
         Ok(())
     }
@@ -627,7 +596,7 @@ impl RuntimeContextState {
     pub(in crate::manifest) fn validate_history(
         &self,
         history: &CanonicalHistory,
-    ) -> Result<(), RuntimeManifestError> {
+    ) -> Result<(), StateError> {
         if let Some(provenance) = &self.compaction {
             provenance.validate_history_prefix(history)?;
         }
@@ -638,14 +607,10 @@ impl RuntimeContextState {
     }
 
     /// Verifies exact binding to one manifest topology.
-    pub fn validate_binding(
-        &self,
-        session: SessionId,
-        branch: BranchId,
-    ) -> Result<(), RuntimeManifestError> {
+    pub fn validate_binding(&self, session: SessionId, branch: BranchId) -> Result<(), StateError> {
         self.validate_shape()?;
         if self.affinity.session() != session || self.affinity.branch() != branch {
-            return Err(RuntimeManifestError::InvalidContextState);
+            return Err(StateError::InvalidContextState);
         }
         Ok(())
     }
@@ -656,7 +621,7 @@ impl RuntimeContextState {
         source: &Self,
         source_checkpoint: CheckpointId,
         expected: RuntimeContextTransitionKind,
-    ) -> Result<(), RuntimeManifestError> {
+    ) -> Result<(), StateError> {
         if !matches!(
             expected,
             RuntimeContextTransitionKind::OrdinaryFork | RuntimeContextTransitionKind::Rebind
@@ -665,12 +630,12 @@ impl RuntimeContextState {
             || self.occupancy_anchor.is_some()
             || self.request_anchor.is_some()
         {
-            return Err(RuntimeManifestError::InvalidContextTransition);
+            return Err(StateError::InvalidContextTransition);
         }
         let proof = self
             .transition
             .as_ref()
-            .ok_or(RuntimeManifestError::InvalidContextTransition)?;
+            .ok_or(StateError::InvalidContextTransition)?;
         if proof.kind != expected
             || proof.source_session != source.affinity.session()
             || proof.source_branch != source.affinity.branch()
@@ -684,7 +649,7 @@ impl RuntimeContextState {
             || proof.target_epoch != self.affinity.epoch()
             || proof.source_affinity == proof.target_affinity
         {
-            return Err(RuntimeManifestError::InvalidContextTransition);
+            return Err(StateError::InvalidContextTransition);
         }
         Ok(())
     }
@@ -720,12 +685,12 @@ impl RuntimeContextState {
     }
 
     /// Encodes this typed state with its bounded canonical codec.
-    pub fn encode(&self) -> Result<Vec<u8>, RuntimeManifestError> {
+    pub fn encode(&self) -> Result<Vec<u8>, StateError> {
         encode_runtime_context_state(self)
     }
 
     /// Decodes and fully revalidates this typed state.
-    pub fn decode(bytes: &[u8]) -> Result<Self, RuntimeManifestError> {
+    pub fn decode(bytes: &[u8]) -> Result<Self, StateError> {
         decode_runtime_context_state(bytes)
     }
 }

@@ -14,7 +14,6 @@ enum Cut {
     Retry,
     Oversized,
     Interrupted,
-    LeaseInterrupted,
     Shutdown,
     Expired,
 }
@@ -120,7 +119,7 @@ impl LanguageModel for JournalModel {
                     ),
                     None,
                 ),
-                Cut::Interrupted | Cut::LeaseInterrupted => {
+                Cut::Interrupted => {
                     cancellation.cancelled().await;
                     ModelJournalRecovery::Unknown
                 }
@@ -157,7 +156,6 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
         Cut::Retry,
         Cut::Oversized,
         Cut::Interrupted,
-        Cut::LeaseInterrupted,
         Cut::Shutdown,
         Cut::Expired,
     ] {
@@ -203,16 +201,7 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
             )
         };
         let store = Arc::new(TestCreateStore::default());
-        let sessions = DurableSessionRuntime::current(
-            store.clone(),
-            RuntimeDurability::Required,
-            NonZeroU64::new(if matches!(cut, Cut::LeaseInterrupted) {
-                3
-            } else {
-                30
-            })
-            .ok_or("lease")?,
-        )?;
+        let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
         let agent = sessions.create("create:relay", make_builder()?).await?;
         let turn = agent.prompt("answer once").await?;
         tokio::time::timeout(Duration::from_secs(15), model.ready.notified()).await?;
@@ -220,7 +209,6 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
         let feed = lock_mutex(&store.feed_records).clone();
         let checkpoint = agent.checkpoint();
         let provider = checkpoint
-            .manifest()
             .ledger()
             .operations()
             .into_iter()
@@ -239,12 +227,10 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
             !matches!(cut, Cut::Oversized),
         );
         assert_eq!(
-            RuntimeCheckpointCodec::bundle(&checkpoint, None)?
-                .root()
-                .codec_revision(),
-            41
+            DriverState::from_rows(state.live.as_ref().ok_or("missing rows")?)?.id(),
+            checkpoint.id()
         );
-        let position = checkpoint.manifest().topology();
+        let position = checkpoint.topology();
         let source =
             DurableSessionAddress::new(position.session_id, position.branch_id, checkpoint.id());
         agent.shutdown().await?;
@@ -252,8 +238,6 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
         {
             let mut restored = lock_mutex(&store.state);
             *restored = state;
-            restored.active_lease = None;
-            restored.released_lease = None;
         }
         *lock_mutex(&store.feed_records) = feed;
         let interrupt = CancellationToken::new();
@@ -266,7 +250,7 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
         let mut open = Box::pin(sessions.open("open:relay", source, builder));
         if matches!(cut, Cut::AfterPublication) {
             store.halt_after_accepted_commit.store(
-                lock_mutex(&store.accepted_commits).len() + 1,
+                lock_mutex(&store.state).changes.len() + 1,
                 Ordering::Release,
             );
             let settled = tokio::time::timeout(Duration::from_secs(10), async {
@@ -283,25 +267,20 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
                 },
             }
             drop(open);
-            let checkpoint = lock_mutex(&store.accepted_commits)
-                .last()
-                .ok_or("published P")?
-                .0
-                .clone();
+            let checkpoint = DriverState::from_rows(
+                lock_mutex(&store.state)
+                    .live
+                    .as_ref()
+                    .ok_or("published P")?,
+            )?;
             assert!(matches!(
                 checkpoint
-                    .manifest()
                     .ledger()
                     .operation(provider.operation_id())
                     .ok_or("provider")?
                     .state(),
                 DurableOperationState::Completed(_)
             ));
-            {
-                let mut state = lock_mutex(&store.state);
-                state.active_lease = None;
-                state.released_lease = None;
-            }
             store.resume_commits();
             open = Box::pin(sessions.open(
                 "open:relay:published",
@@ -313,15 +292,11 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
                 make_builder()?,
             ));
         }
-        if matches!(cut, Cut::Interrupted | Cut::LeaseInterrupted) {
+        if matches!(cut, Cut::Interrupted) {
             tokio::select! {
                 result = &mut open => panic!("recovery ended early: {}", result.is_ok()),
                 () = model.reattached.notified() => {
-                    if matches!(cut, Cut::Interrupted) {
-                        interrupt.cancel();
-                    } else {
-                        store.reject_renewal.store(true, Ordering::Release);
-                    }
+                    interrupt.cancel();
                 },
             }
         }
@@ -336,11 +311,8 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
                 Cut::BeforeSend | Cut::ToolBatch | Cut::Continue | Cut::Overflow | Cut::Retry =>
                     Some(crate::AbandonedTurnClaim::NothingStarted),
                 Cut::AfterEnd | Cut::AfterPublication | Cut::Replacement | Cut::Failure => None,
-                Cut::Interrupted
-                | Cut::LeaseInterrupted
-                | Cut::Expired
-                | Cut::Shutdown
-                | Cut::Oversized => Some(crate::AbandonedTurnClaim::ModelRequest),
+                Cut::Interrupted | Cut::Expired | Cut::Shutdown | Cut::Oversized =>
+                    Some(crate::AbandonedTurnClaim::ModelRequest),
             }
         );
         assert_eq!(
@@ -376,12 +348,8 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
             1,
         );
         let head = reopened.checkpoint();
-        assert!(matches!(
-            head.manifest().lifecycle(),
-            RuntimeLifecycle::Quiescent
-        ));
+        assert!(matches!(head.lifecycle(), RuntimeLifecycle::Quiescent));
         let record = head
-            .manifest()
             .ledger()
             .operation(provider.operation_id())
             .ok_or("closed provider")?;
@@ -418,8 +386,7 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
                 } else {
                     for output in response.as_ref().ok_or("journal response")?.output() {
                         assert_eq!(
-                            head.manifest()
-                                .canonical()
+                            head.canonical()
                                 .history()
                                 .segments()
                                 .iter()
@@ -442,16 +409,11 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
                         | (Cut::Retry, RoundDecision::RetryOutputLimit)
                 ));
             }
-            Cut::Interrupted
-            | Cut::LeaseInterrupted
-            | Cut::Expired
-            | Cut::Shutdown
-            | Cut::Oversized => assert!(matches!(
+            Cut::Interrupted | Cut::Expired | Cut::Shutdown | Cut::Oversized => assert!(matches!(
                 landed,
                 Some(DurableOperationState::OutcomeUnknown(_))
             )),
         }
-        store.reject_renewal.store(false, Ordering::Release);
         reopened.shutdown().await?;
     }
     Ok(())

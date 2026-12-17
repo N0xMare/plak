@@ -1,6 +1,8 @@
 //! Exact branch and rebind preparation.
 
-use crate::recovery_scope::require_recoverable;
+use crate::feed::{FeedChange, FeedFact, FeedHeadKind, FeedSeq};
+use crate::manifest::require_recoverable;
+use crate::runtime::AgentBuilder;
 use crate::runtime::admission::{recorded_admission_authority, sealed_runtime_admission};
 use crate::runtime::build::{
     caller_instructions_match, construction_tool_presentation, harness_plan_component,
@@ -8,38 +10,34 @@ use crate::runtime::build::{
     stable_prefix_from_effective_configuration, stable_workspace_environment_bytes,
     tool_registry_descriptor,
 };
-use crate::runtime::checkpoint::io::{StoreCallError, StorePhase, capacity_store_call, store_call};
-use crate::runtime::continuation::{
-    checkpoint_bundle_error, runtime_manifest_error, tool_descriptor_error,
-};
+use crate::runtime::checkpoint::io::{StoreCallError, StorePhase, store_call};
+use crate::runtime::continuation::{runtime_manifest_error, tool_descriptor_error};
 use crate::runtime::control::run_environment;
-use crate::runtime::durable::bootstrap::release_store_lease;
-use crate::runtime::durable::turn_recovery::{
-    checkpoint_requires_closed_recovery, validate_historical_address, validate_loaded_address,
-};
+use crate::runtime::durable::turn_recovery::checkpoint_requires_closed_recovery;
 use crate::runtime::durable::{
     DurableBranchMaterial, DurableBranchPublication, DurableBranchRequest,
     DurableBranchRequestIdentity, DurableRebindRequest, DurableRebindToolTransition,
     DurableRuntimeBranchOutcome, DurableSessionAddress, DurableSessionRuntime,
     DurableTargetSelectors, PreparedRebindTarget,
 };
-use crate::runtime::{AgentBuilder, RuntimeInstanceNonce};
+use crate::session::row_store::{Commit, FeedRows, ForkSession};
+use crate::session::rows::RowDelta;
 use crate::tool_runtime::ToolRuntime;
 use crate::{
-    AcquireBranch, AgentError, AgentErrorKind, BranchHead, BranchLease, BranchTransitionMode,
-    CheckpointId, ForkBranch, ForkLineage, ForkReceipt, ModelRouteBinding, ProducerProvenance,
-    RecoverFork, RuntimeCanonicalState, RuntimeCheckpoint, RuntimeCheckpointCodec,
-    RuntimeLifecycle, RuntimeManifest, RuntimeTopology, SessionStoreError, SessionWorkflowId,
-    StoredCheckpoint,
+    AgentError, AgentErrorKind, BranchTransitionMode, CheckpointId, DriverState, ForkLineage,
+    ModelRouteBinding, ProducerProvenance, RuntimeCanonicalState, RuntimeLifecycle,
+    RuntimeTopology, SessionStoreError, SessionWorkflowId,
 };
 use plakous_model::{
-    BranchId, Digest, DigestDomain, EffectiveProviderConfigurationId, ModelId, RunId,
-    SelectedProviderConfigurationId,
+    BranchId, Clock, Digest, DigestDomain, EffectiveProviderConfigurationId, ModelId, RunId,
+    SelectedProviderConfigurationId, SessionId, SystemClock,
 };
 use plakous_tools::{AlwaysAllowPolicy, ReadOnlyToolPolicy, ToolPolicy};
 use std::any::{Any, TypeId};
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
+
 impl DurableSessionRuntime {
     /// Creates or exactly recovers one source-preserving ordinary fork.
     #[doc(hidden)]
@@ -118,30 +116,76 @@ impl DurableSessionRuntime {
         request: DurableBranchRequest,
     ) -> Result<DurableRuntimeBranchOutcome, AgentError> {
         validate_session_operation_id(operation_id)?;
-        let historical = store_call(
-            StorePhase::LoadCheckpoint,
-            self.store_timeouts.operation,
-            self.store.load_checkpoint(source.checkpoint_id()),
-        )
-        .await
-        .map_err(StoreCallError::into_agent)?;
-        let historical_source = validate_historical_address(&historical, source, self.durability)?;
-        let historical_checkpoint = historical.checkpoint();
-        if checkpoint_requires_closed_recovery(historical_checkpoint) {
+        let own;
+        let (advances_line, selectors) = match &request {
+            DurableBranchRequest::Rebind(rebind) => (!rebind.new_line, Some(&rebind.target)),
+            DurableBranchRequest::OrdinaryFork => (false, None),
+            DurableBranchRequest::RecompilingFork(builder) => {
+                own = own_target_selectors(builder);
+                (false, Some(&own))
+            }
+        };
+        let identity =
+            DurableBranchRequestIdentity::new(operation_id, source, advances_line, selectors)?;
+        let material = DurableBranchMaterial::new(operation_id)?;
+        let target = DurableSessionAddress::new(
+            identity.target_session,
+            identity.target_branch,
+            material.checkpoint_id,
+        );
+        // The source's feed names the exact publication even after either
+        // head advances. Do not compile or reauthenticate an accepted retry.
+        if let Some(seq) = self.branch_sequence(source, target, FeedSeq::ZERO).await? {
+            let stored = store_call(
+                StorePhase::LoadBranch,
+                self.store_timeouts.operation,
+                self.store.open(target.session_id),
+            )
+            .await
+            .map_err(StoreCallError::into_agent)?;
+            if stored.session.state != crate::session::rows::SessionState::Live
+                || stored.session.session != target.session_id
+                || stored.session.branch != target.branch_id
+                || stored.session.durability != self.durability
+            {
+                return Err(AgentError::from_store(SessionStoreError::IdentityConflict));
+            }
+            let checkpoint = DriverState::from_rows(&stored)?;
+            if let Some(expected) = selectors {
+                let mut observed = source_target_selectors(&checkpoint)?;
+                observed.tool_transition = expected.tool_transition;
+                if &observed != expected {
+                    return Err(AgentError::from_store(SessionStoreError::IdentityConflict));
+                }
+            }
+            return Ok(DurableRuntimeBranchOutcome::Published(Box::new(
+                DurableBranchPublication {
+                    source,
+                    target,
+                    binding: checkpoint.binding().clone(),
+                    feed_seq: Some(seq),
+                },
+            )));
+        }
+        let loaded = self.load_exact(source).await?;
+        let source_checkpoint = &loaded.checkpoint;
+        if checkpoint_requires_closed_recovery(source_checkpoint) {
             return Ok(DurableRuntimeBranchOutcome::RecoveryRequired { address: source });
         }
-        let target = request.publication_target(historical_checkpoint)?;
-        // A head advance hands every job row to the target; a process only
-        // a JobHost holds can follow it. The branch publishes only while
-        // this checkpoint is the source head, so its ledger is the one
-        // handed over.
+        require_recoverable(source_checkpoint).map_err(|_| {
+            AgentError::new(
+                AgentErrorKind::IncompatibleSession,
+                "fork source scope is not recoverable by this build",
+            )
+        })?;
         if let DurableBranchRequest::Rebind(rebind) = &request
-            && !rebind.new_line
+            && advances_line
             && !rebind.builder.has_job_host()
         {
-            let running = historical_checkpoint
-                .manifest()
+            let running = source_checkpoint
                 .jobs()
+                .with_line_terminals(&loaded.line_terminals)
+                .map_err(runtime_manifest_error)?
                 .rows()
                 .iter()
                 .filter(|row| row.terminal.is_none())
@@ -150,330 +194,182 @@ impl DurableSessionRuntime {
                 return Ok(DurableRuntimeBranchOutcome::RunningJobsWithoutJobHost { running });
             }
         }
-
-        let owner = operation_run_id(&self.instance_nonce, operation_id)?;
-        let source_lease = capacity_store_call(
-            StorePhase::Acquire,
-            self.store_timeouts.operation,
-            || {
-                self.store.acquire(AcquireBranch::new(
-                    source.session(),
-                    owner,
-                    self.lease_seconds,
-                ))
-            },
-            || self.store.storage_wait_cancelled(),
-        )
-        .await
-        .map_err(StoreCallError::into_agent)?;
-
-        let receipt = self
-            .branch_receipt(
-                operation_id,
-                source,
-                historical_source,
-                &historical,
-                &source_lease,
-                request,
-            )
-            .await;
-        let target_lease = receipt.as_ref().ok().map(|receipt| receipt.lease().clone());
-        let publication = match receipt {
-            Ok(receipt) => {
-                self.branch_publication(source, &receipt, target.as_ref())
-                    .await
-            }
-            Err(error) => Err(error),
-        };
-        let target_cleanup = match target_lease {
-            Some(lease) => {
-                release_store_lease(Arc::clone(&self.store), lease, self.store_timeouts.cleanup)
-                    .await
-            }
-            None => Ok(()),
-        };
-        let source_cleanup = release_store_lease(
-            Arc::clone(&self.store),
-            source_lease,
-            self.store_timeouts.cleanup,
-        )
-        .await;
-        // A failed branch keeps its own cause; a release failure is reported
-        // only for an otherwise published branch.
-        let publication = publication?;
-        target_cleanup?;
-        source_cleanup?;
-        Ok(DurableRuntimeBranchOutcome::Published(Box::new(
-            publication,
-        )))
-    }
-
-    /// Recovers the receipt published under one exact request identity.
-    async fn recover_branch_receipt(
-        &self,
-        operation_id: &str,
-        source: DurableSessionAddress,
-        historical_source: BranchHead,
-        source_lease: &BranchLease,
-        transition: BranchTransitionMode,
-        selectors: Option<&DurableTargetSelectors>,
-    ) -> Result<Result<ForkReceipt, StoreCallError>, AgentError> {
-        let identity =
-            DurableBranchRequestIdentity::new(operation_id, source, transition, selectors)?;
-        let recovery = RecoverFork::new(
-            identity.workflow_id,
-            identity.semantic_request,
-            source_lease.clone(),
-            historical_source,
-            identity.target_branch,
-        )
-        .with_transition(transition);
-        Ok(store_call(
-            StorePhase::RecoverFork,
-            self.store_timeouts.operation,
-            self.store.recover_fork(recovery),
-        )
-        .await)
-    }
-
-    pub(super) async fn branch_receipt(
-        &self,
-        operation_id: &str,
-        source: DurableSessionAddress,
-        historical_source: BranchHead,
-        historical: &StoredCheckpoint,
-        source_lease: &BranchLease,
-        request: DurableBranchRequest,
-    ) -> Result<ForkReceipt, AgentError> {
-        let source_checkpoint = historical.checkpoint();
-
-        // A recompiling fork publishes as an ordinary fork when its
-        // compilation is the source's exactly, otherwise as a rebind onto the
-        // source's own target, so either receipt may already exist. Every
-        // candidate shares one workflow id, so another request under this
-        // operation conflicts with all of them.
-        let candidates = request.receipt_candidates(source_checkpoint)?;
-        let mut conflict = None;
-        for (transition, selectors) in &candidates {
-            match self
-                .recover_branch_receipt(
-                    operation_id,
-                    source,
-                    historical_source,
-                    source_lease,
-                    *transition,
-                    selectors.as_ref(),
-                )
-                .await?
-            {
-                Ok(receipt) => return Ok(receipt),
-                Err(error) if error.is(SessionStoreError::NotFound) => {}
-                Err(error) if error.is(SessionStoreError::IdentityConflict) => {
-                    conflict = Some(error);
-                }
-                Err(error) => return Err(error.into_agent()),
-            }
-        }
-        if let Some(conflict) = conflict {
-            return Err(conflict.into_agent());
-        }
-
-        // A rebind advances the source's line; every fork starts a new one.
-        let advances_line =
-            matches!(&request, DurableBranchRequest::Rebind(rebind) if !rebind.new_line);
-        let (transition, target_selectors, prepared_target) = match request {
-            DurableBranchRequest::OrdinaryFork => (BranchTransitionMode::OrdinaryFork, None, None),
+        let run_id = RunId::try_from(session_operation_uuid(operation_id, b"branch-run")?)
+            .map_err(|error| AgentError::from_identity(&error))?;
+        let prepared_target = match request {
+            DurableBranchRequest::OrdinaryFork => None,
             DurableBranchRequest::RecompilingFork(builder) => {
                 let own = source_target_selectors(source_checkpoint)?;
-                match Box::pin(prepare_fork_target(
+                Box::pin(prepare_fork_target(
                     source_checkpoint,
                     *builder,
-                    own.clone(),
-                    source_lease.owner(),
+                    own,
+                    run_id,
                 ))
                 .await?
-                {
-                    None => (BranchTransitionMode::OrdinaryFork, None, None),
-                    Some(target) => (BranchTransitionMode::Rebind, Some(own), Some(target)),
-                }
             }
             DurableBranchRequest::Rebind(request) => {
-                let selectors = request.target.clone();
-                let target = Box::pin(prepare_rebind_target(
-                    source_checkpoint,
-                    *request,
-                    source_lease.owner(),
-                ))
-                .await?;
-                (BranchTransitionMode::Rebind, Some(selectors), Some(target))
+                Some(Box::pin(prepare_rebind_target(source_checkpoint, *request, run_id)).await?)
             }
         };
-        let identity = DurableBranchRequestIdentity::new(
-            operation_id,
-            source,
-            transition,
-            target_selectors.as_ref(),
-        )?;
-        let recovery = RecoverFork::new(
-            identity.workflow_id,
-            identity.semantic_request,
-            source_lease.clone(),
-            historical_source,
-            identity.target_branch,
-        )
-        .with_transition(transition);
-        // The chosen transition and selectors are one of the candidates
-        // probed above, and the held source lease keeps anyone else from
-        // publishing this workflow since: `recovery` serves only an
-        // ambiguous fork acknowledgement below.
-        let loaded = store_call(
-            StorePhase::LoadBranch,
-            self.store_timeouts.operation,
-            self.store.load_branch(source.session(), "fork"),
-        )
-        .await
-        .map_err(StoreCallError::into_agent)?;
-        validate_loaded_address(&loaded, source, self.durability)?;
-        if loaded.head() != historical_source {
-            return Err(AgentError::new(
-                AgentErrorKind::Session,
-                "fork source changed before exact publication",
-            ));
-        }
-
-        // The head's pending line terminals move with it: folded into the
-        // handed-off ledger and removed by the publication itself. The held
-        // source lease keeps every recorder off them meanwhile.
-        let source_topology = source_checkpoint.manifest().topology();
-        let pending = if advances_line {
-            store_call(
-                StorePhase::LoadBranch,
-                self.store_timeouts.operation,
-                self.store.line_job_terminals(source_topology.line),
-            )
-            .await
-            .map_err(StoreCallError::into_agent)?
+        let transition = if prepared_target.is_some() {
+            BranchTransitionMode::Rebind
         } else {
-            Vec::new()
+            BranchTransitionMode::OrdinaryFork
         };
-        let consumed = pending
-            .iter()
-            .map(|terminal| terminal.number)
-            .collect::<Vec<_>>();
-        let material = DurableBranchMaterial::new(operation_id)?;
         let target_checkpoint = prepare_branch_checkpoint(
             source_checkpoint,
             &identity,
             material,
             transition,
             prepared_target,
-            advances_line.then_some(pending.as_slice()),
+            advances_line.then_some(loaded.line_terminals.as_slice()),
         )?;
+        require_recoverable(&target_checkpoint).map_err(|_| {
+            AgentError::new(
+                AgentErrorKind::IncompatibleSession,
+                "fork target scope is not recoverable by this build",
+            )
+        })?;
         let mut facts = crate::feed::facts::branch_facts(
             identity.workflow_id,
             operation_id,
             transition,
             &target_checkpoint,
         );
-        if !consumed.is_empty() {
-            facts.push(crate::feed::FeedFact::LineJobTerminalsConsumed {
-                line: source_topology.line,
-                generation: source_topology.line_generation,
-                jobs: consumed.clone(),
-            });
-        }
-        let target_bundle =
-            RuntimeCheckpointCodec::advance(&target_checkpoint, loaded.checkpoint().bundle())
-                .map_err(checkpoint_bundle_error)?;
-        let fork = ForkBranch::new(
-            identity.workflow_id,
-            identity.semantic_request,
-            source_lease.clone(),
-            loaded.session().revision(),
-            loaded.head(),
-            identity.target_branch,
-            source_lease.owner(),
-            self.lease_seconds,
-            target_bundle,
-        )
-        .with_transition(transition)
-        .with_feed_facts(facts)
-        .with_consumed_line_terminals(consumed);
-        match capacity_store_call(
-            StorePhase::Fork,
-            self.store_timeouts.operation,
-            || self.store.fork(fork.clone()),
-            || self.store.storage_wait_cancelled(),
-        )
-        .await
-        {
-            Ok(receipt) => Ok(receipt),
-            Err(error) if error.is_retryable() || error.is(SessionStoreError::IdentityConflict) => {
-                match store_call(
-                    StorePhase::RecoverFork,
-                    self.store_timeouts.operation,
-                    self.store.recover_fork(recovery),
-                )
-                .await
-                {
-                    Ok(receipt) => Ok(receipt),
-                    Err(recovered) if recovered.is(SessionStoreError::NotFound) => {
-                        Err(error.into_ambiguous_agent())
-                    }
-                    Err(recovered) => Err(recovered.into_agent()),
-                }
+        let binding = target_checkpoint.binding_bytes()?;
+        let context = target_checkpoint.context_bytes()?;
+        let seq = if advances_line {
+            if !loaded.line_terminals.is_empty() {
+                facts.push(FeedFact::LineJobTerminalsConsumed {
+                    line: source_checkpoint.topology().line,
+                    generation: source_checkpoint.topology().line_generation,
+                    jobs: loaded.line_terminals.iter().map(|row| row.number).collect(),
+                });
             }
-            Err(error) => Err(error.into_agent()),
-        }
+            let mut rows = target_checkpoint.auxiliary_rows(Some(source_checkpoint))?;
+            rows.push(RowDelta::Context(context));
+            rows.push(RowDelta::Binding {
+                binding,
+                branch: target.branch_id,
+                line_generation: target_checkpoint.topology().line_generation,
+            });
+            let commit = Commit {
+                session: source.session_id,
+                expected: loaded.head,
+                id: target.checkpoint_id,
+                head_kind: FeedHeadKind::Quiescent,
+                next_op: source_checkpoint.ledger().next_op(),
+                rows,
+                facts,
+            };
+            self.publish_rows(
+                StorePhase::Commit,
+                || self.store.commit(commit.clone()),
+                target,
+            )
+            .await?
+        } else {
+            // History and named state are copied in the store. The target
+            // context must replace the source's session-bound affinity in
+            // that same transaction, even for an unchanged binding.
+            let mut rows = target_checkpoint.auxiliary_rows(None)?;
+            rows.retain(|row| matches!(row, RowDelta::Job(_)));
+            let fork = ForkSession {
+                source: source.session_id,
+                expected: loaded.head,
+                target: target.session_id,
+                branch: target.branch_id,
+                genesis: target.checkpoint_id,
+                created_at: SystemClock.now(),
+                continue_line: false,
+                binding: Some(binding),
+                context: Some(context),
+                rows,
+                facts,
+            };
+            self.publish_rows(StorePhase::Fork, || self.store.fork(fork.clone()), target)
+                .await?;
+            // The fork receipt names the new session's genesis. Callers
+            // consume the Branched record on the source's feed instead.
+            self.branch_sequence(source, target, loaded.tail)
+                .await?
+                .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?
+        };
+        Ok(DurableRuntimeBranchOutcome::Published(Box::new(
+            DurableBranchPublication {
+                source,
+                target,
+                binding: target_checkpoint.binding().clone(),
+                feed_seq: Some(seq),
+            },
+        )))
     }
 
-    pub(super) async fn branch_publication(
+    async fn branch_sequence(
         &self,
         source: DurableSessionAddress,
-        receipt: &ForkReceipt,
-        target: Option<&DurableTargetSelectors>,
-    ) -> Result<DurableBranchPublication, AgentError> {
-        let stored = store_call(
-            StorePhase::LoadCheckpoint,
-            self.store_timeouts.operation,
-            self.store
-                .load_checkpoint(receipt.operation().checkpoint().checkpoint_id()),
-        )
-        .await
-        .map_err(StoreCallError::into_agent)?;
-        if stored.reference() != receipt.operation().checkpoint()
-            || receipt.source().session() != source.session()
-            || receipt.source().checkpoint().checkpoint_id() != source.checkpoint_id()
-            || receipt.target().checkpoint() != stored.reference()
-        {
-            return Err(AgentError::from_store(SessionStoreError::corrupt()));
-        }
-        let checkpoint = stored.checkpoint();
-        require_recoverable(checkpoint).map_err(|_| {
-            AgentError::new(
-                AgentErrorKind::Session,
-                "fork target scope is not recoverable by this build",
+        target: DurableSessionAddress,
+        mut after: FeedSeq,
+    ) -> Result<Option<FeedSeq>, AgentError> {
+        loop {
+            let page = store_call(
+                StorePhase::ReadFeed,
+                self.store_timeouts.operation,
+                self.store.read_feed(
+                    source.session_id,
+                    after,
+                    NonZeroUsize::new(128).unwrap_or(NonZeroUsize::MIN),
+                ),
             )
-        })?;
-        if target.is_some_and(|target| {
-            let binding = checkpoint.manifest().binding();
-            binding.protocol() != &target.protocol
-                || binding.route() != &target.route
-                || binding.requested_model() != &target.model
-        }) {
-            return Err(AgentError::from_store(SessionStoreError::corrupt()));
+            .await
+            .map_err(StoreCallError::into_agent)?;
+            match page {
+                FeedRows::BehindRetention { window, .. } => {
+                    let cursor = FeedSeq::new(window.retained_from().get().saturating_sub(1));
+                    if cursor <= after {
+                        return Err(AgentError::from_store(SessionStoreError::corrupt()));
+                    }
+                    after = cursor;
+                }
+                FeedRows::Records { records, window } => {
+                    if records.is_empty() && after < window.tail() {
+                        return Err(AgentError::from_store(SessionStoreError::corrupt()));
+                    }
+                    for record in records {
+                        let header = record.header();
+                        if after.checked_next() != Some(header.seq)
+                            || header.session_id != source.session_id
+                        {
+                            return Err(AgentError::from_store(SessionStoreError::corrupt()));
+                        }
+                        after = header.seq;
+                        if let FeedChange::Branched {
+                            source: from,
+                            target: id,
+                            new_head,
+                            ..
+                        } = header.change
+                            && id == target.checkpoint_id
+                        {
+                            if from.session_id != source.session_id
+                                || from.branch_id != source.branch_id
+                                || from.checkpoint_id != source.checkpoint_id
+                                || new_head != (target.session_id == source.session_id)
+                            {
+                                return Err(AgentError::from_store(
+                                    SessionStoreError::IdentityConflict,
+                                ));
+                            }
+                            return Ok(Some(after));
+                        }
+                    }
+                    if after >= window.tail() {
+                        return Ok(None);
+                    }
+                }
+            }
         }
-        let target = DurableSessionAddress::new(
-            receipt.target().session().session_id(),
-            receipt.target().session().branch_id(),
-            receipt.target().checkpoint().checkpoint_id(),
-        );
-        Ok(DurableBranchPublication {
-            source,
-            target,
-            binding: checkpoint.manifest().binding().clone(),
-            feed_seq: Some(receipt.feed_seq()),
-        })
     }
 }
 
@@ -500,7 +396,7 @@ impl DurableBranchPublication {
     /// Returns the sequence of the `Branched` record that published the
     /// target, when the store keeps a feed.
     #[must_use]
-    pub const fn feed_seq(&self) -> Option<crate::feed::FeedSeq> {
+    pub const fn feed_seq(&self) -> Option<FeedSeq> {
         self.feed_seq
     }
 
@@ -523,47 +419,11 @@ impl DurableBranchPublication {
     }
 }
 
-impl DurableBranchRequest {
-    /// Every request identity this request may have published under. A
-    /// recompiling fork's rebind identity comes from its source alone, so a
-    /// lookup without a runtime derives the same one.
-    fn receipt_candidates(
-        &self,
-        source: &RuntimeCheckpoint,
-    ) -> Result<Vec<(BranchTransitionMode, Option<DurableTargetSelectors>)>, AgentError> {
-        Ok(match self {
-            Self::OrdinaryFork => vec![(BranchTransitionMode::OrdinaryFork, None)],
-            Self::RecompilingFork(_) => vec![
-                (BranchTransitionMode::OrdinaryFork, None),
-                (
-                    BranchTransitionMode::Rebind,
-                    Some(source_target_selectors(source)?),
-                ),
-            ],
-            Self::Rebind(request) => {
-                vec![(BranchTransitionMode::Rebind, Some(request.target.clone()))]
-            }
-        })
-    }
-
-    /// The target a published receipt's manifest must name.
-    fn publication_target(
-        &self,
-        source: &RuntimeCheckpoint,
-    ) -> Result<Option<DurableTargetSelectors>, AgentError> {
-        match self {
-            Self::OrdinaryFork => Ok(None),
-            Self::RecompilingFork(_) => source_target_selectors(source).map(Some),
-            Self::Rebind(request) => Ok(Some(request.target.clone())),
-        }
-    }
-}
-
 impl DurableBranchRequestIdentity {
     pub(in crate::runtime) fn new(
         operation_id: &str,
         source: DurableSessionAddress,
-        transition: BranchTransitionMode,
+        advances_line: bool,
         target: Option<&DurableTargetSelectors>,
     ) -> Result<Self, AgentError> {
         let workflow = Digest::sha256(
@@ -581,9 +441,9 @@ impl DurableBranchRequestIdentity {
                 "fork workflow identity was reserved",
             )
         })?;
-        let transition_label = match transition {
-            BranchTransitionMode::OrdinaryFork => b"ordinary-fork".as_slice(),
-            BranchTransitionMode::Rebind => b"rebind".as_slice(),
+        let transition_label = match target {
+            None => b"ordinary-fork".as_slice(),
+            Some(_) => b"rebind".as_slice(),
         };
         let target_protocol = target.map_or(&[][..], |target| target.protocol.as_str().as_bytes());
         let target_route = target.map_or(&[][..], |target| target.route.as_str().as_bytes());
@@ -625,14 +485,21 @@ impl DurableBranchRequestIdentity {
             ],
         )
         .map_err(|_| AgentError::new(AgentErrorKind::Identity, "fork request identity failed"))?;
+        // The checkpoint identifies the operation. The branch binds that
+        // operation to the exact source and requested target, so a changed
+        // request cannot claim an earlier publication.
         Ok(Self {
             workflow_id,
-            target_branch: BranchId::try_from(session_operation_uuid(
-                operation_id,
-                b"target-branch",
-            )?)
+            target_branch: BranchId::try_from(uuid::Uuid::from_bytes(crate::derived_id::bytes(
+                semantic_request,
+            )))
             .map_err(|error| AgentError::from_identity(&error))?,
-            semantic_request,
+            target_session: if advances_line {
+                source.session_id
+            } else {
+                SessionId::try_from(session_operation_uuid(operation_id, b"target-session")?)
+                    .map_err(|error| AgentError::from_identity(&error))?
+            },
         })
     }
 }
@@ -651,20 +518,9 @@ impl DurableBranchMaterial {
         let checkpoint_id =
             CheckpointId::try_from(session_operation_uuid(operation_id, b"target-checkpoint")?)
                 .map_err(|error| AgentError::from_identity(&error))?;
-        let commit_identity = Digest::sha256(
-            DigestDomain::ProviderOperation,
-            5,
-            &[
-                b"plakous-agent/session-branch-checkpoint-commit-v1",
-                operation_id.as_bytes(),
-                checkpoint_id.as_uuid().as_bytes(),
-            ],
-        )
-        .map_err(|_| AgentError::new(AgentErrorKind::Identity, "fork commit identity failed"))?;
         Ok(Self {
             checkpoint_id,
             context_entropy: *entropy.bytes(),
-            commit_identity,
         })
     }
 }
@@ -681,7 +537,7 @@ struct CompiledBranchTarget {
 }
 
 async fn prepare_rebind_target(
-    source: &RuntimeCheckpoint,
+    source: &DriverState,
     request: DurableRebindRequest,
     run_id: RunId,
 ) -> Result<PreparedRebindTarget, AgentError> {
@@ -715,7 +571,7 @@ fn own_target_selectors(builder: &AgentBuilder) -> DurableTargetSelectors {
 /// otherwise the store records the change as a rebind onto that same target,
 /// because an ordinary fork never changes the runtime configuration.
 async fn prepare_fork_target(
-    source: &RuntimeCheckpoint,
+    source: &DriverState,
     builder: AgentBuilder,
     source_target: DurableTargetSelectors,
     run_id: RunId,
@@ -755,10 +611,8 @@ async fn prepare_fork_target(
 }
 
 /// The source's own target, read from its checkpoint manifest alone.
-fn source_target_selectors(
-    source: &RuntimeCheckpoint,
-) -> Result<DurableTargetSelectors, AgentError> {
-    let manifest = source.manifest();
+fn source_target_selectors(source: &DriverState) -> Result<DurableTargetSelectors, AgentError> {
+    let manifest = source;
     let binding = manifest.binding();
     let configuration = manifest.provider_configuration();
     let admission =
@@ -781,7 +635,7 @@ fn source_target_selectors(
 
 /// `transition` names the caller's transition in a continuity refusal.
 async fn compile_branch_target(
-    source: &RuntimeCheckpoint,
+    source: &DriverState,
     request: DurableRebindRequest,
     run_id: RunId,
     transition: &str,
@@ -814,6 +668,20 @@ async fn compile_branch_target(
         ));
     }
     let admission = sealed_runtime_admission(&request.builder).await?;
+    let authority =
+        recorded_admission_authority(&admission.fact, &request.builder.provider_configuration)
+            .map_err(|_| {
+                AgentError::new(
+                    AgentErrorKind::InvalidInput,
+                    "invalid rebind admission evidence",
+                )
+            })?;
+    if authority.runtime().account_binding() != request.target.account_binding {
+        return Err(AgentError::new(
+            AgentErrorKind::InvalidInput,
+            "fresh rebind authority disagrees with the requested account",
+        ));
+    }
     let environment = run_environment(
         request.builder.workspace.as_ref(),
         run_id,
@@ -847,7 +715,7 @@ async fn compile_branch_target(
         observed_at,
         Some(admission.fact),
     )?;
-    let source_manifest = source.manifest();
+    let source_manifest = source;
     let source_plan = source_manifest
         .rehydrate_harness_plan()
         .map_err(runtime_manifest_error)?;
@@ -964,18 +832,18 @@ async fn compile_branch_target(
 /// `advance` carries the line's pending job terminals when the target
 /// becomes the source line's next head; `None` starts a new line.
 fn prepare_branch_checkpoint(
-    source: &RuntimeCheckpoint,
+    source: &DriverState,
     identity: &DurableBranchRequestIdentity,
     material: DurableBranchMaterial,
     transition: BranchTransitionMode,
     rebind: Option<PreparedRebindTarget>,
     advance: Option<&[crate::manifest::LineJobTerminal]>,
-) -> Result<RuntimeCheckpoint, AgentError> {
-    let source_manifest = source.manifest();
+) -> Result<DriverState, AgentError> {
+    let source_manifest = source;
     let source_topology = source_manifest.topology();
-    let target_session = source_topology.session_id;
+    let target_session = identity.target_session;
     let (line, line_generation, jobs) =
-        target_line_and_jobs(source_manifest, identity.target_branch, advance)?;
+        target_line_and_jobs(source_manifest, identity, transition, advance)?;
     let context = match transition {
         BranchTransitionMode::OrdinaryFork => source_manifest.canonical().context().ordinary_fork(
             source_topology.checkpoint_id,
@@ -1025,7 +893,7 @@ fn prepare_branch_checkpoint(
         context,
     )
     .map_err(runtime_manifest_error)?;
-    let manifest = RuntimeManifest::new(
+    DriverState::new(
         provenance,
         RuntimeTopology {
             session_id: target_session,
@@ -1041,8 +909,6 @@ fn prepare_branch_checkpoint(
             }),
             line,
             line_generation,
-            lease_fence: 1,
-            commit_identity: material.commit_identity,
         },
         RuntimeLifecycle::Quiescent,
         harness,
@@ -1050,37 +916,46 @@ fn prepare_branch_checkpoint(
         canonical,
         binding,
         tools,
-        source_manifest.ledger().clone(),
+        if advance.is_some() {
+            source_manifest.ledger().clone()
+        } else {
+            crate::RuntimeOperationLedger::new(Vec::new(), Vec::new())
+                .map_err(runtime_manifest_error)?
+        },
         None,
         None,
         jobs,
         source_manifest.named_state().clone(),
         source_manifest.durability(),
     )
-    .map_err(runtime_manifest_error)?;
-    RuntimeCheckpoint::new(manifest).map_err(runtime_manifest_error)
+    .map_err(runtime_manifest_error)
 }
 
 /// The target's line membership and job ledger. A head-advancing target
 /// becomes the line's next head: every job row, running or awaiting its
 /// notice, continues under it, with the pending line terminals folded in. A
-/// new line continues the job numbers and the notices of exited jobs, never
-/// the source line's running processes.
+/// fork copies only job numbering; a new-line rebind also keeps notices of
+/// exited jobs. Neither takes the source's running processes.
 fn target_line_and_jobs(
-    source_manifest: &RuntimeManifest,
-    target_branch: BranchId,
+    source_manifest: &DriverState,
+    identity: &DurableBranchRequestIdentity,
+    transition: BranchTransitionMode,
     advance: Option<&[crate::manifest::LineJobTerminal]>,
 ) -> Result<(plakous_model::LineId, u64, crate::manifest::JobLedger), AgentError> {
     let source_topology = source_manifest.topology();
+    let target_branch = identity.target_branch;
     let Some(pending) = advance else {
         let line = plakous_model::LineId::started_by(target_branch);
+        if transition == BranchTransitionMode::OrdinaryFork {
+            return Ok((line, 1, source_manifest.jobs().cleared()));
+        }
         return Ok((
             line,
             1,
             source_manifest.jobs().forked(plakous_tools::JobOwner {
                 line,
                 generation: 1,
-                session_id: source_topology.session_id,
+                session_id: identity.target_session,
                 branch_id: target_branch,
                 fence: 1,
             }),
@@ -1172,30 +1047,6 @@ pub(super) fn session_operation_uuid(
     Ok(uuid::Uuid::from_bytes(bytes))
 }
 
-pub(super) fn operation_run_id(
-    instance_nonce: &RuntimeInstanceNonce,
-    operation_id: &str,
-) -> Result<RunId, AgentError> {
-    let digest = Digest::sha256(
-        DigestDomain::ProviderOperation,
-        4,
-        &[
-            b"plakous-agent/runtime-instance-lease-owner-v1",
-            &instance_nonce.0,
-            operation_id.as_bytes(),
-        ],
-    )
-    .map_err(|_| {
-        AgentError::new(
-            AgentErrorKind::Identity,
-            "runtime lease owner identity could not be derived",
-        )
-    })?;
-    let bytes = crate::derived_id::bytes(digest);
-    RunId::try_from(uuid::Uuid::from_bytes(bytes))
-        .map_err(|error| AgentError::from_identity(&error))
-}
-
 #[cfg(test)]
 mod jobs_carry_tests {
     use super::*;
@@ -1204,10 +1055,11 @@ mod jobs_carry_tests {
     async fn fork_starts_a_new_line_and_rebind_hands_the_jobs_to_the_next_head()
     -> Result<(), Box<dyn std::error::Error>> {
         let source = crate::runtime::durable::tests::jobs_carry_fixture::checkpoint().await?;
-        let prior = source.manifest();
-        for transition in [
-            BranchTransitionMode::OrdinaryFork,
-            BranchTransitionMode::Rebind,
+        let prior = &source;
+        for (transition, advance) in [
+            (BranchTransitionMode::OrdinaryFork, false),
+            (BranchTransitionMode::Rebind, false),
+            (BranchTransitionMode::Rebind, true),
         ] {
             let operation = if transition == BranchTransitionMode::OrdinaryFork {
                 "fork:jobs-carry"
@@ -1221,7 +1073,7 @@ mod jobs_carry_tests {
                     prior.topology().branch_id,
                     source.id(),
                 ),
-                transition,
+                advance,
                 None,
             )?;
             let target =
@@ -1238,20 +1090,28 @@ mod jobs_carry_tests {
                 DurableBranchMaterial::new(operation)?,
                 transition,
                 target,
-                (transition == BranchTransitionMode::Rebind).then_some(&[][..]),
+                advance.then_some(&[][..]),
             )?;
-            let topology = seeded.manifest().topology();
+            let topology = seeded.topology();
             assert_ne!(topology.branch_id, prior.topology().branch_id);
-            assert_eq!(seeded.manifest().jobs().next_id(), prior.jobs().next_id());
-            if transition == BranchTransitionMode::Rebind {
+            assert_eq!(seeded.jobs().next_id(), prior.jobs().next_id());
+            assert_eq!(topology.branch_revision, 0);
+            assert_eq!(topology.session_id == prior.topology().session_id, advance);
+            assert_ne!(
+                seeded.canonical().context().affinity(),
+                prior.canonical().context().affinity()
+            );
+            assert!(seeded.provider_state().is_none());
+            assert_eq!(seeded.canonical().history(), prior.canonical().history());
+            if advance {
                 // The same line one generation on, owning every row.
                 assert_eq!(topology.line, prior.topology().line);
                 assert_eq!(
                     topology.line_generation,
                     prior.topology().line_generation + 1
                 );
-                assert_eq!(seeded.manifest().jobs().rows().len(), 1);
-                let row = &seeded.manifest().jobs().rows()[0];
+                assert_eq!(seeded.jobs().rows().len(), 1);
+                let row = &seeded.jobs().rows()[0];
                 assert_eq!(row.terminal, prior.jobs().rows()[0].terminal);
                 assert_eq!(
                     row.owner,
@@ -1263,27 +1123,33 @@ mod jobs_carry_tests {
                         fence: 1,
                     }
                 );
-            } else {
-                // A new line named by its own branch: it keeps the exited
-                // job's pending notice under its own owner.
+            } else if transition == BranchTransitionMode::Rebind {
                 assert_eq!(
                     topology.line,
                     plakous_model::LineId::started_by(topology.branch_id)
                 );
                 assert_eq!(topology.line_generation, 1);
                 assert!(prior.jobs().rows()[0].terminal.is_some());
-                assert_eq!(seeded.manifest().jobs().rows().len(), 1);
-                let row = &seeded.manifest().jobs().rows()[0];
+                assert_eq!(seeded.jobs().rows().len(), 1);
+                let row = &seeded.jobs().rows()[0];
                 assert_eq!(row.terminal, prior.jobs().rows()[0].terminal);
                 assert_eq!(row.owner.line, topology.line);
                 assert_eq!(row.owner.branch_id, topology.branch_id);
+                assert_eq!(row.owner.session_id, topology.session_id);
+            } else {
+                assert_eq!(
+                    topology.line,
+                    plakous_model::LineId::started_by(topology.branch_id)
+                );
+                assert_eq!(seeded.jobs().rows(), []);
             }
-            assert_eq!(seeded.manifest().named_state(), prior.named_state());
-            let bundle = RuntimeCheckpointCodec::bundle(&seeded, None)?;
-            assert_eq!(
-                bundle.validated_checkpoint()?.manifest().named_state(),
-                prior.named_state()
-            );
+            assert_eq!(seeded.named_state(), prior.named_state());
+            let rows = seeded.auxiliary_rows(None)?;
+            assert!(rows.iter().any(|row| {
+                matches!(row, RowDelta::NamedState(crate::session::rows::NamedStateWrite::Put {
+                    key, ..
+                }) if key == "branch_saved")
+            }));
             assert_eq!(
                 prior.named_state().get("branch_saved")?,
                 Some(serde_json::json!({"exact": [1, 2, 3]}))

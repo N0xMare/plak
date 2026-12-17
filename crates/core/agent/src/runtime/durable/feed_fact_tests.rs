@@ -52,11 +52,7 @@ async fn live_recovery_required_settles_queued_steer_in_exactly_one_terminal_fac
     ))?;
     let registry = registry.freeze();
     let store = Arc::new(TestCreateStore::default());
-    let runtime = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let runtime = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = runtime
         .create(
             "create:rr-steer",
@@ -93,7 +89,6 @@ async fn live_recovery_required_settles_queued_steer_in_exactly_one_terminal_fac
         agent.checkpoint().id(),
     );
     let _ = agent.shutdown().await;
-    store.expire_active_lease();
     let calls = model.calls.load(Ordering::Acquire);
     let DurableRuntimeOpen::Opened(reopened) = runtime
         .open(
@@ -133,11 +128,7 @@ async fn a_completed_turn_states_its_admission_attempt_history_and_terminal() ->
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let runtime = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let runtime = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let model = artifact_test_model(0, 46_000)?;
     let agent = runtime
         .create(
@@ -280,11 +271,7 @@ async fn endpoint_compaction_settlement(
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let (agent, source) = seeded_compaction_source(
         &sessions,
         Arc::clone(&workspace),
@@ -408,11 +395,7 @@ async fn an_abandoned_compaction_closure_states_its_summary_unsent() -> TestResu
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let (agent, source) = seeded_compaction_source(
         &sessions,
         Arc::clone(&workspace),
@@ -451,15 +434,26 @@ async fn an_abandoned_compaction_closure_states_its_summary_unsent() -> TestResu
     assert_eq!(model.starts.load(Ordering::Acquire), 0);
     let _ = agent.shutdown().await;
     store.resume_commits();
-    store.expire_active_lease();
     assert_eq!(
         compaction_settlements(&store, operation_id),
         [] as [crate::feed::FeedWorkflowOutcome; 0]
     );
-    assert!(matches!(
-        sessions.abandon_compaction(operation_id, source).await?,
-        DurableCompactionRecoveryOutcome::Abandoned { .. }
-    ));
+    let address = DurableSessionAddress::new(
+        source.session_id,
+        source.branch_id,
+        identity.prepared_checkpoint,
+    );
+    let DurableRuntimeOpen::Opened(reopened) = sessions
+        .open(
+            "open:feed-abandoned",
+            address,
+            durable_artifact_test_builder(workspace, artifact_test_model(0, 92410)?),
+        )
+        .await?
+    else {
+        return Err("closure refused".into());
+    };
+    reopened.shutdown().await?;
     assert_eq!(
         compaction_settlements(&store, operation_id),
         [crate::feed::FeedWorkflowOutcome::Abandoned {

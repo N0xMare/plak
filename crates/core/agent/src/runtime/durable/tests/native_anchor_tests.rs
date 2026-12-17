@@ -30,7 +30,7 @@ async fn native_paid_dispatch_keeps_the_active_head_artifact_but_no_continuation
     assert!(
         contexts
             .iter()
-            .all(|context| context.active_family_artifact().is_some())
+            .all(|context| context.provider_state().is_some())
     );
     assert!(
         contexts
@@ -40,7 +40,6 @@ async fn native_paid_dispatch_keeps_the_active_head_artifact_but_no_continuation
     assert_eq!(
         agent
             .checkpoint()
-            .manifest()
             .canonical()
             .context()
             .compaction_provenance()

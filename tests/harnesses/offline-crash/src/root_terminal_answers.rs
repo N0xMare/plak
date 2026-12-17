@@ -1,9 +1,8 @@
 //! Read-only completed root evidence, independent of scripted answer markers.
 
 use plakous::sessions::SessionLocator;
-use plakous::sessions::test_support::SqliteSessionStore;
 use plakous_agent::internal::{
-    DurableCommandDisposition, DurableOperationKind, DurableOperationState, SessionRef,
+    DurableCommandDisposition, DurableOperationKind, DurableOperationState,
 };
 use plakous_model::ModelResponse;
 use serde_json::Value;
@@ -18,19 +17,15 @@ pub fn inspect_root_lifecycles(
     head: SessionLocator,
 ) -> Result<(Option<String>, Vec<Value>), plakous_agent::internal::SessionStoreError> {
     use plakous_agent::internal::{RuntimeLifecycle, RuntimeWorkingRoot};
-    let loaded = SqliteSessionStore::inspect_branch(
-        database,
-        SessionRef::new(head.session_id(), head.branch_id()),
-    )?;
-    let manifest = loaded.checkpoint().checkpoint().manifest();
-    let head_turn = match manifest.lifecycle() {
+    let state = super::inspect_branch_checkpoint(database, head)?;
+    let head_turn = match state.lifecycle() {
         RuntimeLifecycle::Working {
             root: RuntimeWorkingRoot::Turn { turn_id, .. },
             ..
         } => Some(turn_id.to_string()),
         _ => None,
     };
-    let ledger = manifest.ledger();
+    let ledger = state.ledger();
     let operations = ledger.operations();
     let mut roots = Vec::new();
     for command in ledger.commands() {
@@ -105,11 +100,8 @@ pub fn inspect_completed_root_answers(
     database: &Path,
     head: SessionLocator,
 ) -> Result<Vec<(String, String)>, Box<dyn std::error::Error>> {
-    let loaded = SqliteSessionStore::inspect_branch(
-        database,
-        SessionRef::new(head.session_id(), head.branch_id()),
-    )?;
-    let ledger = loaded.checkpoint().checkpoint().manifest().ledger();
+    let state = super::inspect_branch_checkpoint(database, head)?;
+    let ledger = state.ledger();
     let mut answers = Vec::new();
     for operation in ledger.operations() {
         let (

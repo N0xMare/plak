@@ -12,7 +12,7 @@ use plakous_agent::internal::{
 };
 use plakous_model::{HistorySegment, HistorySegmentKind, SessionId};
 
-use crate::sessions::store::sqlite::sql::{
+use crate::sessions::store::sql::{
     self, Bindings, MAX_SAFE_INTEGER, OptionalExtension, Row, Sql, SqlError, bind, bound_row_fits,
     exact_bindings, within_limits,
 };
@@ -80,8 +80,14 @@ pub(super) fn exec<C: Sql>(c: &C, statement: &str, bindings: Bindings<'_>) -> Re
             sql::MAX_VALUE as u64,
         ));
     }
-    c.run(&exact_bindings(statement, bindings), bindings)
-        .map_err(map)
+    let changed = c
+        .run(&exact_bindings(statement, bindings), bindings)
+        .map_err(map)?;
+    #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+    if changed != 0 {
+        super::trace::changed(statement);
+    }
+    Ok(changed)
 }
 
 /// Reads at most one row.

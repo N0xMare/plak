@@ -1,17 +1,16 @@
 use super::{
     AgentError, AgentErrorKind, AwaitEffectDecisionV1, ContinuationBindingReference,
-    ContinuationToolSlot, DurableCommandDisposition, DurableOperationKind, DurableOperationState,
-    FinishReason, ModelOperationRoot, OperationId, RecoveryAction, RestoredContinuationFrame,
-    RestoredHostedFrame, RoundDecision, RuntimeCheckpoint, RuntimeContinuation, RuntimeLifecycle,
-    RuntimeWorkingRoot, SessionStoreError, WorkingProjection, WorkingRecoveryPhase,
-    collect_local_calls, provider_outcome, reconcile_hosted_tool_slots, restore_frame_plan,
-    validate_hosted_frame,
+    ContinuationToolSlot, DriverState, DurableCommandDisposition, DurableOperationKind,
+    DurableOperationState, FinishReason, ModelOperationRoot, OperationId, RecoveryAction,
+    RestoredContinuationFrame, RestoredHostedFrame, RoundDecision, RuntimeContinuation,
+    RuntimeLifecycle, RuntimeWorkingRoot, SessionStoreError, WorkingProjection,
+    WorkingRecoveryPhase, collect_local_calls, provider_outcome, reconcile_hosted_tool_slots,
+    restore_frame_plan, validate_hosted_frame,
 };
 
 pub(in crate::runtime) fn decode_await_effect_decision_continuation(
-    checkpoint: &RuntimeCheckpoint,
+    manifest: &DriverState,
 ) -> Result<AwaitEffectDecisionV1, AgentError> {
-    let manifest = checkpoint.manifest();
     let RuntimeLifecycle::Working {
         root: RuntimeWorkingRoot::Turn { turn_id, .. },
         recovery_phase: WorkingRecoveryPhase::EffectDecision,
@@ -177,6 +176,9 @@ pub(in crate::runtime) fn decode_await_effect_decision_continuation(
         }
     }
     if let Some(operation) = frame.hosted_continuation_operation {
+        if frame.provider_response.provider_state().is_none() {
+            return Err(AgentError::from_store(SessionStoreError::corrupt()));
+        }
         let hosted = manifest
             .ledger()
             .operation(operation.0)
@@ -200,9 +202,9 @@ pub(in crate::runtime) fn decode_await_effect_decision_continuation(
 }
 
 pub(in crate::runtime) fn decode_restored_continuation(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
 ) -> Result<RestoredContinuationFrame, AgentError> {
-    let RuntimeLifecycle::Working { recovery_phase, .. } = checkpoint.manifest().lifecycle() else {
+    let RuntimeLifecycle::Working { recovery_phase, .. } = checkpoint.lifecycle() else {
         return Err(AgentError::new(
             AgentErrorKind::OutcomeUnknown,
             "checkpoint is not a working continuation barrier",
@@ -223,9 +225,8 @@ pub(in crate::runtime) fn decode_restored_continuation(
 }
 
 pub(in crate::runtime) fn decode_hosted_continuation(
-    checkpoint: &RuntimeCheckpoint,
+    manifest: &DriverState,
 ) -> Result<RestoredContinuationFrame, AgentError> {
-    let manifest = checkpoint.manifest();
     let RuntimeLifecycle::Working {
         root: RuntimeWorkingRoot::Turn { turn_id, .. },
         recovery_phase: WorkingRecoveryPhase::HostedContinuation,
@@ -278,7 +279,7 @@ pub(in crate::runtime) fn decode_hosted_continuation(
             RuntimeContinuation::AwaitServerPauseV1(frame),
         ) if operation_turn == turn_id && *attempt_id == frame.attempt_id => {
             let promoted = validate_hosted_frame(
-                checkpoint,
+                manifest,
                 &frame.root,
                 &frame.provider_request,
                 frame.provider_plan_digest,
@@ -291,10 +292,6 @@ pub(in crate::runtime) fn decode_hosted_continuation(
                 &frame.policy_reference,
             )?;
             if frame.provider_response.finish().reason() != FinishReason::ProviderContinuation
-                || frame
-                    .provider_response
-                    .family_artifact_candidate()
-                    .is_none()
                 || !collect_local_calls(
                     &frame.provider_response,
                     &manifest.canonical().projection(),
@@ -325,7 +322,7 @@ pub(in crate::runtime) fn decode_hosted_continuation(
             RuntimeContinuation::AwaitToolBatchV2(frame),
         ) if operation_turn == turn_id && *attempt_id == frame.attempt_id => {
             let promoted = validate_hosted_frame(
-                checkpoint,
+                manifest,
                 &frame.root,
                 &frame.provider_request,
                 frame.provider_plan_digest,
@@ -338,7 +335,7 @@ pub(in crate::runtime) fn decode_hosted_continuation(
                 &frame.policy_reference,
             )?;
             let (frame, remaining_observation_budget, recovered_dispatched, observation_clips) =
-                reconcile_hosted_tool_slots(checkpoint, *frame, promoted)?;
+                reconcile_hosted_tool_slots(manifest, *frame, promoted)?;
             Ok(RestoredContinuationFrame::ToolBatch(Box::new(
                 RestoredHostedFrame {
                     frame,

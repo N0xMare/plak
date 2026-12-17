@@ -1,38 +1,10 @@
 //! Semantic session-store contract owned by the agent runtime.
 //!
-//! Backends publish immutable [`RuntimeCheckpoint`] object bundles under exact
-//! branch CAS and lease fencing. They never interpret canonical history,
-//! operation-ledger, family-artifact, event, transcript, or presentation state.
-
-mod store;
-pub use store::StoreFuture;
-pub use store::{SessionStore, SpawnGenesis};
-mod lease;
-pub use lease::AcquireBranch;
-pub use lease::BranchLease;
-mod create;
-pub use create::CreateOperation;
-pub use create::CreateReceipt;
-pub use create::CreateSession;
-pub use create::LineContinuation;
 mod fork;
-pub use fork::BranchTransitionMode;
-pub use fork::ForkBranch;
-pub use fork::ForkOperation;
-pub use fork::ForkReceipt;
-pub use fork::RecoverFork;
-mod commit;
-pub use commit::CommitCheckpoint;
-pub use commit::CommitOperation;
-pub use commit::CommitReceipt;
-pub use commit::CommittedCheckpoint;
 mod line;
+pub use fork::BranchTransitionMode;
 pub use line::LineOrigin;
-pub use line::LineRecord;
-pub use line::LineStep;
-pub use line::LineTerminalsReceipt;
 pub use line::MAX_LINE_PROVENANCE_BYTES;
-pub use line::RecordLineJobTerminals;
 mod errors;
 pub(crate) mod row_store;
 pub(crate) mod rows;
@@ -45,22 +17,19 @@ pub use errors::StoreIntegrityReason;
 pub use errors::StoreInvalidReason;
 pub use errors::StoreUsage;
 
-use std::collections::BTreeSet;
 use std::fmt;
 use std::future::Future;
-use std::num::{NonZeroU64, NonZeroUsize};
+use std::num::NonZeroUsize;
 use std::pin::Pin;
-use std::sync::Arc;
 
-use crate::lease::LeaseInstant;
-use plakous_model::{BranchId, CheckpointId, Digest, RunId, SessionId, Timestamp};
+use plakous_model::{BranchId, CheckpointId, SessionId, Timestamp};
 use thiserror::Error;
 
-use crate::feed::{FeedFact, FeedPage, FeedSeq, FeedTail};
-use crate::{
-    CheckpointBundleError, CheckpointObjectBundle, RuntimeCheckpoint, RuntimeDurability,
-    RuntimeObjectAddress,
-};
+use crate::RuntimeDurability;
+
+/// Boxed future returned by object-safe store operations.
+pub type StoreFuture<'a, T> =
+    Pin<Box<dyn Future<Output = Result<T, SessionStoreError>> + Send + 'a>>;
 
 /// Fixed byte width of the one canonical session-workflow root identity.
 /// The one canonical caller-stable workflow/root identity used by model calls,
@@ -163,92 +132,6 @@ impl BranchRevision {
     }
 }
 
-/// Stable semantic reference to one immutable checkpoint object graph.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct CheckpointObjectRef {
-    checkpoint_id: CheckpointId,
-    root: RuntimeObjectAddress,
-    integrity: Digest,
-}
-
-impl CheckpointObjectRef {
-    /// Creates a reference validated by a store backend.
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn from_store(
-        checkpoint_id: CheckpointId,
-        root: RuntimeObjectAddress,
-        integrity: Digest,
-    ) -> Self {
-        Self {
-            checkpoint_id,
-            root,
-            integrity,
-        }
-    }
-
-    /// Returns the commit operation identity.
-    #[must_use]
-    pub const fn checkpoint_id(self) -> CheckpointId {
-        self.checkpoint_id
-    }
-
-    /// Returns the exact content-addressed root.
-    #[must_use]
-    pub const fn root(self) -> RuntimeObjectAddress {
-        self.root
-    }
-
-    /// Returns checkpoint-integrity evidence.
-    #[must_use]
-    pub const fn integrity(self) -> Digest {
-        self.integrity
-    }
-}
-
-/// One exact immutable branch head.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct BranchHead {
-    session: SessionRef,
-    revision: BranchRevision,
-    checkpoint: CheckpointObjectRef,
-}
-
-impl BranchHead {
-    /// Creates a backend-returned exact branch head.
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn from_store(
-        session: SessionRef,
-        revision: BranchRevision,
-        checkpoint: CheckpointObjectRef,
-    ) -> Self {
-        Self {
-            session,
-            revision,
-            checkpoint,
-        }
-    }
-
-    /// Returns the selected branch.
-    #[must_use]
-    pub const fn session(self) -> SessionRef {
-        self.session
-    }
-
-    /// Returns its exact independent revision.
-    #[must_use]
-    pub const fn revision(self) -> BranchRevision {
-        self.revision
-    }
-
-    /// Returns its exact checkpoint object root.
-    #[must_use]
-    pub const fn checkpoint(self) -> CheckpointObjectRef {
-        self.checkpoint
-    }
-}
-
 /// Current session metadata and topology revision.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SessionHead {
@@ -316,128 +199,6 @@ impl SessionHead {
     #[must_use]
     pub const fn is_archived(self) -> bool {
         self.archived
-    }
-}
-
-/// Materialized immutable checkpoint returned by a backend.
-#[derive(Clone, Debug)]
-pub struct StoredCheckpoint {
-    reference: CheckpointObjectRef,
-    checkpoint: Arc<RuntimeCheckpoint>,
-    bundle: CheckpointObjectBundle,
-}
-
-impl StoredCheckpoint {
-    /// Creates a backend-returned exact checkpoint.
-    #[doc(hidden)]
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the verified bundle does not exactly match the
-    /// backend's checkpoint reference.
-    pub fn from_store(
-        reference: CheckpointObjectRef,
-        bundle: CheckpointObjectBundle,
-    ) -> Result<Self, CheckpointBundleError> {
-        let checkpoint = bundle.validated_checkpoint()?;
-        if bundle.checkpoint_id() != reference.checkpoint_id()
-            || bundle.checkpoint_integrity() != reference.integrity()
-            || bundle.root() != reference.root()
-            || checkpoint.manifest().topology().checkpoint_id != reference.checkpoint_id()
-            || checkpoint.integrity() != reference.integrity()
-        {
-            return Err(CheckpointBundleError::SemanticDisagreement);
-        }
-        Ok(Self {
-            reference,
-            checkpoint,
-            bundle,
-        })
-    }
-
-    /// Returns its exact object reference.
-    #[must_use]
-    pub const fn reference(&self) -> CheckpointObjectRef {
-        self.reference
-    }
-
-    /// Returns the sole semantic checkpoint authority.
-    #[must_use]
-    pub fn checkpoint(&self) -> &Arc<RuntimeCheckpoint> {
-        &self.checkpoint
-    }
-
-    /// Returns the verified object graph retained by the loading backend.
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn bundle(&self) -> &CheckpointObjectBundle {
-        &self.bundle
-    }
-}
-
-impl PartialEq for StoredCheckpoint {
-    fn eq(&self, other: &Self) -> bool {
-        self.reference == other.reference && self.checkpoint == other.checkpoint
-    }
-}
-
-/// Exact materialized view of one current branch.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LoadedBranch {
-    session: SessionHead,
-    head: BranchHead,
-    checkpoint: StoredCheckpoint,
-    horizon: Option<BranchRevision>,
-}
-
-impl LoadedBranch {
-    /// Creates a backend-returned branch view.
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn from_store(
-        session: SessionHead,
-        head: BranchHead,
-        checkpoint: StoredCheckpoint,
-    ) -> Self {
-        Self {
-            session,
-            head,
-            checkpoint,
-            horizon: None,
-        }
-    }
-
-    /// Attaches the branch history horizon the backend has persisted.
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn with_horizon(mut self, horizon: BranchRevision) -> Self {
-        self.horizon = Some(horizon);
-        self
-    }
-
-    /// Returns current session metadata.
-    #[must_use]
-    pub const fn session(&self) -> SessionHead {
-        self.session
-    }
-
-    /// Returns the exact current branch head.
-    #[must_use]
-    pub const fn head(&self) -> BranchHead {
-        self.head
-    }
-
-    /// Returns the materialized head checkpoint.
-    #[must_use]
-    pub const fn checkpoint(&self) -> &StoredCheckpoint {
-        &self.checkpoint
-    }
-
-    /// Returns the branch history horizon of its last acknowledged prune, or
-    /// `None` when retention never ran on this branch.
-    #[must_use]
-    pub const fn horizon(&self) -> Option<BranchRevision> {
-        self.horizon
     }
 }
 
@@ -701,208 +462,6 @@ impl DeleteReceipt {
     #[must_use]
     pub const fn reclaimed_checkpoints(self) -> u64 {
         self.reclaimed_checkpoints
-    }
-}
-
-/// Exact request to reclaim superseded checkpoint history of one branch.
-///
-/// Only the live owner may prune, at its exact head: a Quiescent head, or a
-/// Working head only through [`Self::at_working_head`]. The store
-/// keeps the head, its parent, every create and fork checkpoint, every
-/// checkpoint another branch depends on, and every checkpoint in `retain`.
-/// A Working-head prune also keeps the head and the
-/// [`Self::WORKING_RECENCY_MARGIN`] checkpoints before it. Everything else
-/// below the horizon is
-/// removed with its commit receipt and queues objects no retained checkpoint
-/// reaches for deferred reclamation.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PruneBranch {
-    lease: BranchLease,
-    expected: BranchHead,
-    retain: BTreeSet<CheckpointId>,
-    minimum: u64,
-    working_head: bool,
-    /// Newest checkpoints kept above the ordinary parent horizon. Zero for an
-    /// ordinary prune; [`Self::WORKING_RECENCY_MARGIN`] for a Working head.
-    recency_margin: u64,
-}
-
-impl PruneBranch {
-    /// Checkpoints before the head that a Working-head prune never removes:
-    /// the head and the 64 checkpoints before it. The horizon is the lower of
-    /// the head's parent and this many revisions before the head, so a reader
-    /// that lags by no more than this still loads the checkpoint it names.
-    pub const WORKING_RECENCY_MARGIN: u64 = 64;
-
-    /// Binds one prune to the owner's lease and exact Quiescent head. Nothing
-    /// is removed unless at least `minimum` checkpoints would be.
-    #[must_use]
-    pub const fn new(
-        lease: BranchLease,
-        expected: BranchHead,
-        retain: BTreeSet<CheckpointId>,
-        minimum: u64,
-    ) -> Self {
-        Self {
-            lease,
-            expected,
-            retain,
-            minimum,
-            working_head: false,
-            recency_margin: 0,
-        }
-    }
-
-    /// Binds one prune to a live owner's exact Working head, mid-turn. The
-    /// owner asserts that its turn's recovery reads nothing the store would
-    /// remove beyond `retain` and the recency margin; a released Working head
-    /// is left for recovery.
-    #[must_use]
-    pub const fn at_working_head(
-        lease: BranchLease,
-        expected: BranchHead,
-        retain: BTreeSet<CheckpointId>,
-        minimum: u64,
-    ) -> Self {
-        Self {
-            lease,
-            expected,
-            retain,
-            minimum,
-            working_head: true,
-            recency_margin: Self::WORKING_RECENCY_MARGIN,
-        }
-    }
-
-    /// Replaces the recency margin. The live owner passes the test-hooks value;
-    /// [`Self::at_working_head`] itself stays at [`Self::WORKING_RECENCY_MARGIN`].
-    #[must_use]
-    pub(crate) const fn with_recency_margin(mut self, recency_margin: u64) -> Self {
-        self.recency_margin = recency_margin;
-        self
-    }
-
-    /// Working-head prune with an explicit recency margin. Production uses
-    /// [`Self::at_working_head`]; tests pass `0` to show what a prune that
-    /// ignores the margin does to a reader.
-    #[cfg(test)]
-    #[must_use]
-    pub const fn at_working_head_with_margin(
-        lease: BranchLease,
-        expected: BranchHead,
-        retain: BTreeSet<CheckpointId>,
-        minimum: u64,
-        recency_margin: u64,
-    ) -> Self {
-        Self {
-            lease,
-            expected,
-            retain,
-            minimum,
-            working_head: true,
-            recency_margin,
-        }
-    }
-
-    /// Whether the owner admits a Working head ([`Self::at_working_head`]).
-    #[must_use]
-    pub const fn admits_working_head(&self) -> bool {
-        self.working_head
-    }
-
-    /// Revisions before the head this prune keeps, besides the head. Zero
-    /// unless the request is [`Self::at_working_head`].
-    #[must_use]
-    pub const fn recency_margin(&self) -> u64 {
-        self.recency_margin
-    }
-
-    /// Revision at and below which this prune reclaims receipts, and strictly
-    /// below which checkpoints are superseded. `None` when the head has no
-    /// parent. A Working-head request lowers it to keep
-    /// the head and the [`Self::WORKING_RECENCY_MARGIN`] checkpoints before it.
-    #[must_use]
-    pub const fn horizon_revision(&self) -> Option<u64> {
-        let head = self.expected.revision().get();
-        let Some(parent) = head.checked_sub(1) else {
-            return None;
-        };
-        let lowered = head.saturating_sub(self.recency_margin);
-        if parent < lowered {
-            Some(parent)
-        } else {
-            Some(lowered)
-        }
-    }
-
-    /// Returns the exact live owner lease.
-    #[must_use]
-    pub const fn lease(&self) -> &BranchLease {
-        &self.lease
-    }
-
-    /// Returns the exact expected head.
-    #[must_use]
-    pub const fn expected(&self) -> BranchHead {
-        self.expected
-    }
-
-    /// Returns checkpoints the runtime still names and must keep.
-    #[must_use]
-    pub const fn retain(&self) -> &BTreeSet<CheckpointId> {
-        &self.retain
-    }
-
-    /// Returns the least number of checkpoints worth one prune.
-    #[must_use]
-    pub const fn minimum(&self) -> u64 {
-        self.minimum
-    }
-}
-
-/// Checkpoint removals acknowledged by one prune. Object reclaim is separate.
-/// Repeating a prune at the same head removes
-/// nothing more and reports zeros.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PruneReceipt {
-    head: BranchHead,
-    horizon: BranchRevision,
-    pruned_checkpoints: u64,
-}
-
-impl PruneReceipt {
-    /// Creates a backend-returned prune receipt.
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn from_store(
-        head: BranchHead,
-        horizon: BranchRevision,
-        pruned_checkpoints: u64,
-    ) -> Self {
-        Self {
-            head,
-            horizon,
-            pruned_checkpoints,
-        }
-    }
-
-    /// Returns the unchanged head the prune ran at.
-    #[must_use]
-    pub const fn head(self) -> BranchHead {
-        self.head
-    }
-
-    /// Returns the branch history horizon: no commit receipt is retained at
-    /// or below it, and no checkpoint below it except retained ones.
-    #[must_use]
-    pub const fn horizon(self) -> BranchRevision {
-        self.horizon
-    }
-
-    /// Returns removed checkpoints.
-    #[must_use]
-    pub const fn pruned_checkpoints(self) -> u64 {
-        self.pruned_checkpoints
     }
 }
 

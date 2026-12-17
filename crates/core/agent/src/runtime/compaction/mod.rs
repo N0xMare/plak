@@ -22,7 +22,7 @@ pub(in crate::runtime) mod continuation;
 pub(in crate::runtime) mod fold;
 
 pub(in crate::runtime) mod placeholder;
-pub(super) mod placeholder_receipt;
+mod placeholder_publication;
 pub(in crate::runtime) mod residency;
 
 #[cfg(test)]

@@ -6,7 +6,7 @@ impl RuntimeContextTransition {
         source: &RuntimeContextState,
         source_checkpoint: CheckpointId,
         target: &ModelCacheAffinity,
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         let mut transition = Self {
             kind,
             source_session: source.affinity.session(),
@@ -26,15 +26,15 @@ impl RuntimeContextTransition {
         Ok(transition)
     }
 
-    pub(super) fn check_identity(self) -> Result<Self, RuntimeManifestError> {
+    pub(super) fn check_identity(self) -> Result<Self, StateError> {
         self.validate()?;
         if runtime_context_transition_identity(&self)? != self.identity {
-            return Err(RuntimeManifestError::IntegrityMismatch);
+            return Err(StateError::IntegrityMismatch);
         }
         Ok(self)
     }
 
-    pub(super) fn validate(&self) -> Result<(), RuntimeManifestError> {
+    pub(super) fn validate(&self) -> Result<(), StateError> {
         validate_digest(self.source_context, DigestDomain::ContextBudget)?;
         validate_digest(self.source_affinity, DigestDomain::CacheAffinity)?;
         validate_digest(self.target_affinity, DigestDomain::CacheAffinity)?;
@@ -45,7 +45,7 @@ impl RuntimeContextTransition {
                     || (self.source_session == self.target_session
                         && self.source_branch == self.target_branch)
                 {
-                    return Err(RuntimeManifestError::InvalidContextTransition);
+                    return Err(StateError::InvalidContextTransition);
                 }
             }
             RuntimeContextTransitionKind::SuccessfulCompaction => {
@@ -57,7 +57,7 @@ impl RuntimeContextTransition {
                         self.source_epoch.checked_add(1) != Some(self.target_epoch)
                     }
                 {
-                    return Err(RuntimeManifestError::InvalidContextTransition);
+                    return Err(StateError::InvalidContextTransition);
                 }
             }
         }
@@ -156,11 +156,7 @@ impl fmt::Debug for RuntimeContextTransition {
 
 impl ContextEvaluationAudit {
     /// Captures bounded audit facts from one complete prepared projection.
-    pub fn new(
-        measurement: Digest,
-        status: Digest,
-        input_tokens: u64,
-    ) -> Result<Self, RuntimeManifestError> {
+    pub fn new(measurement: Digest, status: Digest, input_tokens: u64) -> Result<Self, StateError> {
         validate_digest(measurement, DigestDomain::TokenMeasurement)?;
         validate_digest(status, DigestDomain::ContextAdmission)?;
         Ok(Self {
@@ -193,7 +189,7 @@ impl CompactionInvalidation {
     pub(super) fn new(
         source: &ModelCacheAffinity,
         target: &ModelCacheAffinity,
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         let invalidation = Self {
             source_affinity: source.identity(),
             source_epoch: source.epoch(),
@@ -204,7 +200,7 @@ impl CompactionInvalidation {
         Ok(invalidation)
     }
 
-    pub(super) fn validate(&self) -> Result<(), RuntimeManifestError> {
+    pub(super) fn validate(&self) -> Result<(), StateError> {
         validate_digest(self.source_affinity, DigestDomain::CacheAffinity)?;
         validate_digest(self.target_affinity, DigestDomain::CacheAffinity)?;
         let preserved =
@@ -212,7 +208,7 @@ impl CompactionInvalidation {
         let rotated = self.source_affinity != self.target_affinity
             && self.source_epoch.checked_add(1) == Some(self.target_epoch);
         if !preserved && !rotated {
-            return Err(RuntimeManifestError::InvalidCompactionProvenance);
+            return Err(StateError::InvalidCompactionProvenance);
         }
         Ok(())
     }
@@ -265,7 +261,7 @@ impl SemanticCompactionPublication {
         before: ContextEvaluationAudit,
         after: ContextEvaluationAudit,
         usage: Option<Usage>,
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         validate_digest(operation, DigestDomain::ProviderOperation)?;
         validate_digest(route_binding, DigestDomain::ModelBinding)?;
         validate_digest(model_binding, DigestDomain::ModelBinding)?;
@@ -284,15 +280,15 @@ impl SemanticCompactionPublication {
 }
 
 impl CompactionProvenance {
-    pub(super) fn check_identity(self) -> Result<Self, RuntimeManifestError> {
+    pub(super) fn check_identity(self) -> Result<Self, StateError> {
         self.validate()?;
         if compaction_provenance_identity(&self)? != self.identity {
-            return Err(RuntimeManifestError::IntegrityMismatch);
+            return Err(StateError::IntegrityMismatch);
         }
         Ok(self)
     }
 
-    pub(in crate::manifest) fn validate(&self) -> Result<(), RuntimeManifestError> {
+    pub(in crate::manifest) fn validate(&self) -> Result<(), StateError> {
         for (digest, domain) in [
             (self.source_history, DigestDomain::CanonicalHistory),
             (self.operation, DigestDomain::ProviderOperation),
@@ -325,7 +321,7 @@ impl CompactionProvenance {
             || (self.strategy != RuntimeCompactionStrategy::NativeResponsesTriggerV1
                 && self.trailing_segment_count != 0)
         {
-            return Err(RuntimeManifestError::InvalidCompactionProvenance);
+            return Err(StateError::InvalidCompactionProvenance);
         }
         self.invalidation.validate()
     }
@@ -333,19 +329,19 @@ impl CompactionProvenance {
     pub(in crate::manifest) fn validate_history_prefix(
         &self,
         history: &CanonicalHistory,
-    ) -> Result<(), RuntimeManifestError> {
+    ) -> Result<(), StateError> {
         let segments = history.segments();
         let target_len = usize::try_from(self.target_segment_count)
-            .map_err(|_| RuntimeManifestError::InvalidCompactionProvenance)?;
+            .map_err(|_| StateError::InvalidCompactionProvenance)?;
         if segments.len() < target_len {
-            return Err(RuntimeManifestError::InvalidCompactionProvenance);
+            return Err(StateError::InvalidCompactionProvenance);
         }
         let summary_index = match self.strategy {
             RuntimeCompactionStrategy::NativeResponsesTriggerV1 => self
                 .retained_segment_count
                 .checked_sub(self.trailing_segment_count)
                 .and_then(|index| usize::try_from(index).ok())
-                .ok_or(RuntimeManifestError::InvalidCompactionProvenance)?,
+                .ok_or(StateError::InvalidCompactionProvenance)?,
             RuntimeCompactionStrategy::SemanticSummaryPrefixV1 => 0,
             // A placeholder pass merges into whichever compaction segment the source
             // already had, so its position is whatever the published prefix
@@ -359,26 +355,26 @@ impl CompactionProvenance {
                         continue;
                     }
                     if found.is_some() {
-                        return Err(RuntimeManifestError::InvalidCompactionProvenance);
+                        return Err(StateError::InvalidCompactionProvenance);
                     }
                     found = Some(index);
                 }
-                found.ok_or(RuntimeManifestError::InvalidCompactionProvenance)?
+                found.ok_or(StateError::InvalidCompactionProvenance)?
             }
         };
         let summary = segments
             .get(summary_index)
-            .ok_or(RuntimeManifestError::InvalidCompactionProvenance)?;
+            .ok_or(StateError::InvalidCompactionProvenance)?;
         if summary.kind() != HistorySegmentKind::Compaction
             || summary.identity() != self.summary_segment
         {
-            return Err(RuntimeManifestError::InvalidCompactionProvenance);
+            return Err(StateError::InvalidCompactionProvenance);
         }
         let prefix = history
             .segment_prefix_identity(target_len)
-            .map_err(|_| RuntimeManifestError::InvalidCompactionProvenance)?;
+            .map_err(|_| StateError::InvalidCompactionProvenance)?;
         if prefix != self.target_history {
-            return Err(RuntimeManifestError::InvalidCompactionProvenance);
+            return Err(StateError::InvalidCompactionProvenance);
         }
         Ok(())
     }

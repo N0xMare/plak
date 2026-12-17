@@ -13,13 +13,8 @@ async fn the_owner_never_prunes_while_a_paid_fold_awaits_its_receipt() -> TestRe
         900_000,
         LocalDurabilityDisposition::DurableRequired,
     )?;
-    let store = Arc::new(TestCreateStore::default());
-    store.simulate_prune.store(true, Ordering::Release);
-    let runtime = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let store = Arc::new(TestCreateStore::recording_snapshots());
+    let runtime = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = runtime.create("create:prune-window", builder).await?;
     for prompt in ["older replaceable intent", "latest protected intent"] {
         let result = agent.prompt(prompt).await?.result().await?;
@@ -34,20 +29,11 @@ async fn the_owner_never_prunes_while_a_paid_fold_awaits_its_receipt() -> TestRe
     tokio::time::timeout(Duration::from_secs(5), model.held_call_started.notified()).await?;
 
     let head = agent.checkpoint();
-    assert!(matches!(
-        head.manifest().lifecycle(),
-        RuntimeLifecycle::Working { .. }
-    ));
-    assert!(
-        head.manifest()
-            .ledger()
-            .operations()
-            .into_iter()
-            .any(|record| {
-                matches!(record.kind(), DurableOperationKind::Compaction { .. })
-                    && !matches!(record.state(), DurableOperationState::Finalized(_))
-            })
-    );
+    assert!(matches!(head.lifecycle(), RuntimeLifecycle::Working { .. }));
+    assert!(head.ledger().operations().into_iter().any(|record| {
+        matches!(record.kind(), DurableOperationKind::Compaction { .. })
+            && !matches!(record.state(), DurableOperationState::Finalized(_))
+    }));
     assert!(!crate::runtime::history_prunable_at(&head));
     let prunes = lock_mutex(&store.prune_log).len();
 
@@ -64,8 +50,10 @@ async fn the_owner_never_prunes_while_a_paid_fold_awaits_its_receipt() -> TestRe
     assert!(
         lock_mutex(&store.prune_log)[prunes..]
             .iter()
-            .all(|prune| !prune.working_head
-                || crate::runtime::history_prunable_at(&accepted[prune.accepted - 1].0)),
+            .all(|prune| accepted
+                .iter()
+                .any(|(driver, _)| driver.id() == prune.expected.checkpoint
+                    && crate::runtime::history_prunable_at(driver))),
         "a mid-turn prune ran while a session workflow was unfinalized"
     );
     assert!(crate::runtime::history_prunable_at(&agent.checkpoint()));
@@ -90,13 +78,8 @@ async fn mid_turn_prunes_keep_exactly_the_four_latest_terminal_checkpoints() -> 
         false,
         LocalDurabilityDisposition::DurableRequired,
     )?;
-    let store = Arc::new(TestCreateStore::default());
-    store.simulate_prune.store(true, Ordering::Release);
-    let runtime = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let store = Arc::new(TestCreateStore::recording_snapshots());
+    let runtime = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = runtime
         .create(
             "create:prune-terminal-window",
@@ -130,14 +113,26 @@ async fn mid_turn_prunes_keep_exactly_the_four_latest_terminal_checkpoints() -> 
     );
     assert_eq!(result.model_rounds(), TOOL_ROUNDS + 1);
     let log = lock_mutex(&store.prune_log).clone();
-    let working = log
-        .iter()
-        .filter(|prune| prune.working_head)
-        .collect::<Vec<_>>();
-    assert!(!working.is_empty(), "the long turn pruned between rounds");
-    for prune in working {
-        assert_eq!(prune.retained, window);
-        assert!(prune.removed.is_disjoint(&window));
+    let accepted = lock_mutex(&store.accepted_commits).clone();
+    assert!(
+        log.iter().any(|prune| accepted
+            .iter()
+            .any(|(driver, _)| driver.id() == prune.expected.checkpoint
+                && driver.open_root().is_some())),
+        "the long turn pruned between rounds"
+    );
+    for id in window {
+        let seq = lock_mutex(&store.state).commits[&id].seq;
+        assert!(
+            lock_mutex(&store.state)
+                .changes
+                .iter()
+                .any(|(at, _, rows)| *at == seq
+                    && rows.iter().any(|row| matches!(
+                        row,
+                        crate::session::rows::RowDelta::CloseRoot { .. }
+                    )))
+        );
     }
     agent.shutdown().await?;
     Ok(())

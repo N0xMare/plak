@@ -3,14 +3,13 @@ use std::time::Duration;
 
 use plakous_model::{
     CancellationToken, Clock, LanguageModel, ModelErrorKind, ModelJournalRecovery,
-    PreparedCallRecord, WorkingProjection,
+    PreparedCallRecord, PreparedRoundRecord, WorkingProjection,
 };
 
-use super::{AbandonedRoot, DecisionBarrier, RootClosure, replay};
-use crate::runtime::checkpoint::identity::deterministic_checkpoint_id;
-use crate::runtime::checkpoint::io::{StorePhase, store_call};
+use super::{AbandonedRoot, DecisionBarrier, RootClosure, recovery_telemetry, replay};
+use crate::runtime::checkpoint::candidate::SuccessorFacts;
+use crate::runtime::checkpoint::owner::CheckpointOwner;
 use crate::runtime::continuation::{runtime_component, runtime_manifest_error};
-use crate::runtime::durable::RecoveryPublicationOwner;
 use crate::runtime::operation_record::{
     FailTurnShape, ProviderAttemptResult, ProviderOutcome, RoundDecision, recorded_relay_locator,
     working_lifecycle,
@@ -25,13 +24,13 @@ use crate::runtime::{
 };
 use crate::{
     AgentError, DurableOperationKind, DurableOperationState, DurableOperationTransition,
-    RuntimeComponentKind, SessionStoreError,
+    RuntimeComponentKind, SessionStoreError, StoreAdmission,
 };
 
 pub(super) const UNCLAIMED: &[u8] = br#"["plakous-agent/relay-consumed-unclaimed-v1",null]"#;
 
 pub(in crate::runtime) async fn recover_relay_round(
-    owner: &mut RecoveryPublicationOwner<'_>,
+    owner: &mut CheckpointOwner,
     closure: &RootClosure,
     model: Arc<dyn LanguageModel>,
     clock: &dyn Clock,
@@ -48,9 +47,8 @@ pub(in crate::runtime) async fn recover_relay_round(
     if !matches!(fold.root, AbandonedRoot::Dispatched) {
         return Ok(false);
     }
-    let checkpoint = Arc::clone(&owner.checkpoint);
-    let manifest = checkpoint.manifest();
-    let ledger = manifest.ledger();
+    let checkpoint = owner.checkpoint();
+    let ledger = checkpoint.ledger();
     let Some(record) = replay::newest_round(ledger, fold.turn_id)
         .filter(|record| matches!(record.state(), DurableOperationState::Dispatched))
     else {
@@ -99,44 +97,24 @@ pub(in crate::runtime) async fn recover_relay_round(
     }
     let prepared: PreparedCallRecord = serde_json::from_slice(record.request().bytes())
         .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
-    let projection = prepared.projection().clone();
-    if !matches!(record.kind(), DurableOperationKind::Provider { root, attempt_id }
+    let projection: PreparedRoundRecord = prepared.round_record();
+    if projection.route() != checkpoint.binding().route()
+        || projection.dialect() != checkpoint.binding().protocol()
+        || !matches!(record.kind(), DurableOperationKind::Provider { root, attempt_id }
         if *root == projection.operation_root() && *attempt_id == projection.attempt_id())
     {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     }
     let content_retry = model.content_filter_retry_instruction().is_some();
     let cancellation = CancellationToken::new();
-    let deadline = crate::executor::sleep(remaining);
-    tokio::pin!(deadline);
+    // Only the model adapter needs the full prepared record. Reattachment
+    // never constructs a model request or obtains dispatch authority.
     let mut recovery = model.recover_round(prepared, locator, cancellation.clone());
-    // Keep the same branch fence during the attachment. Renew instead of
-    // waiting through the original owner's stale lease deadline.
-    let interval = Duration::from_secs(owner.lease.lease_seconds().get()) / 3;
-    let recovered = loop {
-        let renewal = store_call(
-            StorePhase::Renew,
-            owner.store_timeout,
-            owner.store.renew(owner.lease.clone()),
-        );
-        let lease = tokio::select! {
-            biased;
-            () = interrupt.cancelled() => break ModelJournalRecovery::Unknown,
-            () = &mut deadline => break ModelJournalRecovery::Unknown,
-            result = renewal => match result {
-                Ok(lease) => lease,
-                Err(_) => break ModelJournalRecovery::Unknown,
-            },
-        };
-        *owner.lease = lease;
-        let ready = tokio::select! {
-            biased;
-            () = interrupt.cancelled() => ModelJournalRecovery::Unknown,
-            () = &mut deadline => ModelJournalRecovery::Unknown,
-            () = crate::executor::sleep(interval) => continue,
-            result = &mut recovery => result,
-        };
-        break ready;
+    let recovered = tokio::select! {
+        biased;
+        () = interrupt.cancelled() => ModelJournalRecovery::Unknown,
+        () = crate::executor::sleep(remaining) => ModelJournalRecovery::Unknown,
+        result = &mut recovery => result,
     };
     cancellation.cancel();
     drop(recovery);
@@ -194,22 +172,22 @@ pub(in crate::runtime) async fn recover_relay_round(
             if response.plan_digest() != projection.plan()
                 || response.validate_for_commit().is_err()
                 || response
-                    .validate_output_format(manifest.canonical().stable_prefix().output().format())
+                    .validate_output_format(
+                        checkpoint.canonical().stable_prefix().output().format(),
+                    )
                     .is_err()
             {
                 return Ok(false);
             }
             let history = plakous_model::ConversationView::from_shared(
-                manifest.canonical().history().clone(),
+                checkpoint.canonical().history().clone(),
                 WorkingProjection::default(),
             );
             let classification = classify_round(RoundClassificationInput {
                 response: &response,
                 history: &history,
                 over_budget,
-                wire_output_limit: projection
-                    .output_limit()
-                    .map(plakous_model::PreparedOutputLimit::tokens),
+                wire_output_limit: projection.output_limit(),
             });
             let (decision, result) = match classification {
                 Ok(HostedRoundDisposition::CustomerToolsRequested(_)) => (
@@ -274,7 +252,7 @@ pub(in crate::runtime) async fn recover_relay_round(
         }
         ModelJournalRecovery::Failure(mut error, usage) => {
             if let Some(limit) = projection.output_limit() {
-                error.fill_missing_wire_output_limit(limit.tokens());
+                error.fill_missing_wire_output_limit(limit);
             }
             let error = AgentError::from_model(*error);
             if error.kind() == crate::AgentErrorKind::OutcomeUnknown {
@@ -303,7 +281,7 @@ pub(in crate::runtime) async fn recover_relay_round(
             )
         }
     };
-    let checkpoint_id = deterministic_checkpoint_id(owner.lease.owner(), 1)?;
+    let checkpoint_id = owner.recovery_id()?;
     let ledger = ledger
         .transition_operation(
             record.operation_id(),
@@ -313,12 +291,18 @@ pub(in crate::runtime) async fn recover_relay_round(
     let lifecycle = working_lifecycle(fold.turn_id, &ledger)?;
     owner
         .publish(
-            checkpoint_id,
-            lifecycle,
-            manifest.canonical().history().clone(),
-            ledger,
-            manifest.canonical().context().retained_for_exact_resume(),
-            manifest.family_artifact().cloned(),
+            SuccessorFacts {
+                checkpoint_id,
+                lifecycle,
+                history: checkpoint.canonical().history().clone(),
+                ledger,
+                jobs: checkpoint.jobs().clone(),
+                named_state: checkpoint.named_state().clone(),
+                context: checkpoint.canonical().context().retained_for_exact_resume(),
+                family: checkpoint.provider_state().cloned(),
+            },
+            &recovery_telemetry(&checkpoint)?,
+            StoreAdmission::Recovery,
         )
         .await?;
     Ok(true)

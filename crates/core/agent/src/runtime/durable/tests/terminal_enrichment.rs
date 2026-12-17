@@ -12,7 +12,6 @@ async fn completed_with_block(
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let builder = session_update_builder(workspace, artifact_test_model(0, 88_400)?, registry)?;
     let agent = sessions.create("create:terminal-text", builder).await?;
@@ -71,7 +70,6 @@ async fn historical_terminal_replay_refuses_non_enrichment_usage_changes() -> Te
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = sessions.create("create:historical-usage", make()?).await?;
     let command = CommandId::new("root:historical-usage")?;
@@ -135,7 +133,7 @@ async fn historical_terminal_replay_refuses_non_enrichment_usage_changes() -> Te
 }
 
 fn historical_reader(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     mut prepared: crate::runtime::PreparedAgent,
     command: &CommandId,
     tamper: bool,
@@ -145,8 +143,7 @@ fn historical_reader(
 
     // Keep the historical checkpoint intact. Only the retained command
     // index differs, as when replay reads a later terminal record.
-    let bundle = RuntimeCheckpointCodec::bundle(checkpoint, None)?;
-    prepared.authority = PreparedCheckpoint::new(Arc::new(checkpoint.clone()), bundle, None);
+    prepared.authority = PreparedCheckpoint::new(Arc::new(checkpoint.clone()), None)?;
     let (mut commands, next_command, next_operation) =
         rehydrate_runtime_indexes(checkpoint, &BTreeMap::new(), false)?;
     if tamper {
@@ -177,7 +174,6 @@ async fn recovery_required_enrichment_replays_the_original_command() -> TestResu
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = sessions.create("create:enrichment-replay", make()?).await?;
     let command = CommandId::new("root:enrichment-replay")?;
@@ -200,8 +196,8 @@ async fn recovery_required_enrichment_replays_the_original_command() -> TestResu
         .open(
             "open:enrichment-replay",
             DurableSessionAddress {
-                session_id: checkpoint.manifest().topology().session_id,
-                branch_id: checkpoint.manifest().topology().branch_id,
+                session_id: checkpoint.topology().session_id,
+                branch_id: checkpoint.topology().branch_id,
                 checkpoint_id: checkpoint.id(),
             },
             make()?,
@@ -226,7 +222,7 @@ async fn recovery_required_enrichment_replays_the_original_command() -> TestResu
         TurnResultOutcome::RecoveryRequired(_)
     ));
     assert_eq!(duplicate.checkpoint().id(), checkpoint.id());
-    assert_eq!(duplicate.checkpoint().manifest(), checkpoint.manifest());
+    assert_eq!(duplicate.checkpoint().canonical(), checkpoint.canonical());
     assert_eq!(duplicate.usage(), original.usage());
     let refused = reopened
         .command(TurnCommand::Start {
@@ -269,7 +265,6 @@ async fn a_terminal_result_reads_the_recorded_remedy_not_the_conversation() -> T
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = sessions
         .create(
@@ -284,7 +279,6 @@ async fn a_terminal_result_reads_the_recorded_remedy_not_the_conversation() -> T
     );
     let mut terminal = result
         .checkpoint()
-        .manifest()
         .ledger()
         .operations()
         .into_iter()

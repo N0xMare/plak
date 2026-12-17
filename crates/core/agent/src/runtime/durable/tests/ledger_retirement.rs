@@ -62,7 +62,7 @@ async fn top_level_headroom_refusal_is_definite_source_ordered_and_prejournal() 
         LocalDurabilityDisposition::DurableRequired,
         ContextAdmissionRequirement::AnyBounded,
     )?;
-    let store = Arc::new(TestCreateStore::default());
+    let store = Arc::new(TestCreateStore::recording_snapshots());
     let decisions = Arc::new(AtomicUsize::new(0));
     let policy: Arc<dyn ToolPolicy> =
         if std::env::var("PLAK_TEST_HEADROOM_LAST_DECISION").as_deref() == Ok("1") {
@@ -70,11 +70,7 @@ async fn top_level_headroom_refusal_is_definite_source_ordered_and_prejournal() 
         } else {
             Arc::new(AlwaysAllowPolicy)
         };
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:headroom",
@@ -212,11 +208,7 @@ async fn grouped_tool_preparation_and_mutation_settlement_keep_source_order() ->
         let directory = tempfile::tempdir()?;
         let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
         let store = Arc::new(TestCreateStore::default());
-        let sessions = DurableSessionRuntime::current(
-            store.clone(),
-            RuntimeDurability::Required,
-            NonZeroU64::new(30).ok_or("lease")?,
-        )?;
+        let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
         let descriptor = durable_test_descriptor("test.route")?;
         let authority = artifact_authority(&descriptor, 1)?;
         let model = batch_model(&descriptor, &authority, [CALLS])?;
@@ -284,7 +276,7 @@ async fn grouped_tool_preparation_and_mutation_settlement_keep_source_order() ->
             })
             .collect::<Result<Vec<_>, _>>()?;
         assert_eq!(texts, ["6000", "6001", "6002"]);
-        let operations = result.checkpoint().manifest().ledger().operations();
+        let operations = result.checkpoint().ledger().operations();
         let prepared = operations
             .iter()
             .filter(|record| matches!(record.kind(), DurableOperationKind::Effect { .. }))
@@ -306,18 +298,8 @@ async fn grouped_tool_preparation_and_mutation_settlement_keep_source_order() ->
             return Err("settled tool group did not reopen exactly".into());
         };
         assert_eq!(
-            reopened
-                .checkpoint()
-                .manifest()
-                .canonical()
-                .history()
-                .identity(),
-            result
-                .checkpoint()
-                .manifest()
-                .canonical()
-                .history()
-                .identity(),
+            reopened.checkpoint().canonical().history().identity(),
+            result.checkpoint().canonical().history().identity(),
         );
         assert_eq!(old_executor.0.load(Ordering::Acquire), 0);
         reopened.shutdown().await?;
@@ -369,7 +351,6 @@ async fn check_steered_mutation_group(before_flush: bool) -> TestResult {
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let descriptor = durable_test_descriptor("test.route")?;
     let authority = artifact_authority(&descriptor, 1)?;
@@ -435,7 +416,7 @@ async fn check_steered_mutation_group(before_flush: bool) -> TestResult {
         probe.started.load(Ordering::Acquire),
         usize::from(!before_flush)
     );
-    let operations = result.checkpoint().manifest().ledger().operations();
+    let operations = result.checkpoint().ledger().operations();
     let effects = operations
         .iter()
         .filter(|record| matches!(record.kind(), DurableOperationKind::Effect { .. }))
@@ -484,11 +465,7 @@ async fn unknown_group_member_remains_uncertain_while_its_siblings_settle() -> T
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let descriptor = durable_test_descriptor("test.route")?;
     let authority = artifact_authority(&descriptor, 1)?;
     let probe = Arc::new(OrderedDispatchProbe {
@@ -537,7 +514,7 @@ async fn unknown_group_member_remains_uncertain_while_its_siblings_settle() -> T
     );
     assert_eq!(probe.started.load(Ordering::Acquire), 3);
     let checkpoint = result.checkpoint();
-    let operations = checkpoint.manifest().ledger().operations();
+    let operations = checkpoint.ledger().operations();
     let effects = operations
         .iter()
         .filter(|record| matches!(record.kind(), DurableOperationKind::Effect { .. }))
@@ -578,7 +555,7 @@ async fn unknown_group_member_remains_uncertain_while_its_siblings_settle() -> T
     );
     assert_eq!(duplicate.turn_id(), result.turn_id());
     assert_eq!(duplicate.checkpoint_id(), checkpoint.id());
-    assert_eq!(duplicate.checkpoint().integrity(), checkpoint.integrity());
+    assert_eq!(duplicate.checkpoint().id(), checkpoint.id());
     assert_eq!(
         probe.started.load(Ordering::Acquire),
         3,
@@ -697,7 +674,6 @@ fn assert_headroom_result(result: &TurnResult, store: &TestCreateStore) -> TestR
         .iter()
         .flat_map(|(checkpoint, _)| {
             checkpoint
-                .manifest()
                 .ledger()
                 .operations()
                 .into_iter()
@@ -792,8 +768,7 @@ async fn direct_batch_case(
         LocalDurabilityDisposition::DurableRequired,
         ContextAdmissionRequirement::AnyBounded,
     )?;
-    let store = Arc::new(TestCreateStore::default());
-    store.simulate_prune.store(true, Ordering::Release);
+    let store = Arc::new(TestCreateStore::recording_snapshots());
     let rejected = matches!(fault, Some(DirectBatchFault::BeforeCas(_)));
     match fault {
         Some(DirectBatchFault::AckLoss(call)) => store.lose_commit_ack_on(call),
@@ -802,11 +777,7 @@ async fn direct_batch_case(
         }
         None => {}
     }
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:long-direct-batches",
@@ -854,12 +825,12 @@ async fn direct_batch_case(
     );
     assert_eq!(model.captured_plans().len(), batches + 1);
     let checkpoint = agent.checkpoint();
-    let ledger = checkpoint.manifest().ledger();
+    let ledger = checkpoint.ledger();
     assert!(ledger.retired_attempts(result.turn_id()) > 0);
     assert!(
         lock_mutex(&store.accepted_commits)
             .iter()
-            .all(|(checkpoint, _)| { checkpoint.manifest().ledger().operation_count() < 2_104 })
+            .all(|(checkpoint, _)| { checkpoint.ledger().operation_count() < 2_104 })
     );
     agent.shutdown().await?;
     Ok(store)
@@ -868,58 +839,38 @@ async fn direct_batch_case(
 fn assert_refused_retirement(
     store: &TestCreateStore,
     probe: &CountingProbe,
-    installed: &RuntimeCheckpoint,
+    installed: &DriverState,
 ) -> TestResult {
     let candidate = lock_mutex(&store.refused_retirement)
         .clone()
         .ok_or("retirement was not refused")?;
-    let ledger = candidate.manifest().ledger();
+    let ledger = candidate.ledger();
     let (root, count) = ledger.retired_counter().ok_or("candidate counter")?;
     let retained = ledger.operations().into_iter().filter(|record| matches!(record.kind(), DurableOperationKind::Effect { turn_id, .. } if *turn_id == root) && record.transitions().iter().any(|transition| matches!(transition.state(), DurableOperationState::Dispatched))).count();
     assert_eq!(
         u64::try_from(probe.0.load(Ordering::Acquire))?,
         count + u64::try_from(retained)?
     );
-    assert!(installed.manifest().ledger().retired_counter().is_none());
+    assert!(installed.ledger().retired_counter().is_none());
     assert!(
         lock_mutex(&store.accepted_commits)
             .iter()
-            .all(|(checkpoint, _)| checkpoint.manifest().ledger().retired_counter().is_none())
+            .all(|(checkpoint, _)| checkpoint.ledger().retired_counter().is_none())
     );
     let state = lock_mutex(&store.state);
-    let stored = state
-        .stored
-        .as_ref()
-        .ok_or("old head")?
-        .checkpoint()
-        .clone();
+    let stored = DriverState::from_rows(state.live.as_ref().ok_or("head")?)?;
     assert_ne!(stored.id(), candidate.id());
-    assert!(
-        RuntimeCheckpointCodec::bundle(&stored, None)?
-            .validated_checkpoint()?
-            .manifest()
-            .ledger()
-            .retired_counter()
-            .is_none()
-    );
-    let bundle = RuntimeCheckpointCodec::bundle(&candidate, None)?;
-    let old = RuntimeCheckpointCodec::bundle(&stored, None)?;
-    assert!(bundle.objects().iter().any(|object| {
-        state.persisted_objects.contains(&object.address())
-            && !old
-                .objects()
-                .iter()
-                .any(|prior| prior.address() == object.address())
-    }));
+    assert!(stored.ledger().retired_counter().is_none());
+    assert!(!state.commits.contains_key(&candidate.id()));
     Ok(())
 }
 
 #[tokio::test]
-async fn retirement_objects_before_rejected_or_fenced_cas_do_not_install_authority() -> TestResult {
+async fn rejected_or_fenced_retirement_does_not_install_rows() -> TestResult {
     if std::env::var_os("PLAK_TEST_LEDGER_REJECT_CHILD").is_none() {
         let name = concat!(
             module_path!(),
-            "::retirement_objects_before_rejected_or_fenced_cas_do_not_install_authority"
+            "::rejected_or_fenced_retirement_does_not_install_rows"
         )
         .strip_prefix("plakous_agent::")
         .ok_or("test name")?;
@@ -973,7 +924,6 @@ async fn retirement_commit_ack_loss_recovers_the_counter_once() -> TestResult {
             .iter()
             .map(|(checkpoint, _)| {
                 checkpoint
-                    .manifest()
                     .ledger()
                     .retired_counter()
                     .map_or(0, |(_, count)| count)
@@ -988,18 +938,16 @@ async fn retirement_commit_ack_loss_recovers_the_counter_once() -> TestResult {
     let recovered =
         direct_batch_case(8, 1, Some(DirectBatchFault::AckLoss(retirement + 1))).await?;
     assert_eq!(recovered.lost_commit_acks.load(Ordering::Acquire), 1);
-    assert!(recovered.recover_commit_calls.load(Ordering::Acquire) > 0);
     assert_eq!(counters(&recovered), before);
-    let checkpoint = lock_mutex(&recovered.state)
-        .stored
-        .as_ref()
-        .ok_or("head")?
-        .checkpoint()
+    let checkpoint = lock_mutex(&recovered.accepted_commits)
+        .last()
+        .ok_or("accepted")?
+        .0
         .clone();
-    let cold = RuntimeCheckpointCodec::bundle(&checkpoint, None)?.validated_checkpoint()?;
+    let cold = DriverState::from_rows(lock_mutex(&recovered.state).live.as_ref().ok_or("head")?)?;
     assert_eq!(
-        cold.manifest().ledger().retired_counter(),
-        checkpoint.manifest().ledger().retired_counter()
+        cold.ledger().retired_counter(),
+        checkpoint.ledger().retired_counter()
     );
     Ok(())
 }
@@ -1069,11 +1017,7 @@ async fn interrupted_batch_after_retirement_closes_exact_slots_and_usage() -> Te
         ContextAdmissionRequirement::AnyBounded,
     )?;
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:interrupted-retired-batch",
@@ -1092,7 +1036,7 @@ async fn interrupted_batch_after_retirement_closes_exact_slots_and_usage() -> Te
     let turn = agent.prompt("interrupt only the last batch").await?;
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
-            if probe.0.load(Ordering::Acquire) == 8 && agent.checkpoint().manifest().ledger().operations().iter().any(|record| {
+            if probe.0.load(Ordering::Acquire) == 8 && agent.checkpoint().ledger().operations().iter().any(|record| {
                 matches!(record.kind(), DurableOperationKind::Effect { call_id, .. } if *call_id == CallId::try_from(uuid::Uuid::from_u128(0x6006)).expect("call"))
                     && matches!(record.state(), DurableOperationState::Completed(_))
             }) { break; }
@@ -1108,16 +1052,13 @@ async fn interrupted_batch_after_retirement_closes_exact_slots_and_usage() -> Te
     Ok(())
 }
 
-fn assert_interrupted_retired_batch(
-    result: &TurnResult,
-    checkpoint: &RuntimeCheckpoint,
-) -> TestResult {
+fn assert_interrupted_retired_batch(result: &TurnResult, checkpoint: &DriverState) -> TestResult {
     assert!(
         matches!(result.outcome(), TurnResultOutcome::Cancelled(error) if error.kind() == AgentErrorKind::Cancelled)
     );
     assert!(result.recovery_operation().is_none());
     assert_eq!(result.usage().local_tool_attempts(), 8);
-    let ledger = checkpoint.manifest().ledger();
+    let ledger = checkpoint.ledger();
     assert!(ledger.retired_attempts(result.turn_id()) > 0);
     for (index, kind) in [(0, ToolResultKind::Success), (1, ToolResultKind::Failure)] {
         let call = CallId::try_from(uuid::Uuid::from_u128(0x6006 + u128::from(index)))?;

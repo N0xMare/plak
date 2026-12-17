@@ -19,9 +19,9 @@ use crate::runtime::terminal::{
 };
 use crate::runtime::{AbandonedTurnClaim, AbandonmentCause, OperationId};
 use crate::{
-    AgentError, AgentErrorKind, CheckpointId, DurableOperationKind, DurableOperationRecord,
-    DurableOperationState, DurableOperationTransition, RecoveryAction, RecoveryObligation,
-    RecoveryObligationKind, RuntimeCheckpoint, RuntimeComponentKind, RuntimeOperationLedger,
+    AgentError, AgentErrorKind, CheckpointId, DriverState, DurableOperationKind,
+    DurableOperationRecord, DurableOperationState, DurableOperationTransition, RecoveryAction,
+    RecoveryObligation, RecoveryObligationKind, RuntimeComponentKind, RuntimeOperationLedger,
     SessionStoreError,
 };
 use plakous_model::{Digest, HistorySegment, TurnId};
@@ -146,7 +146,7 @@ fn asking_round_completed(facts: &TurnFoldFacts<'_>, effect: &DurableOperationRe
 
 /// What a closure knows about the abandonment it writes.
 pub(super) struct ClosureFacts<'a> {
-    pub(super) source: &'a RuntimeCheckpoint,
+    pub(super) source: &'a DriverState,
     pub(super) fold: &'a AbandonedTurnRecoveryFold,
     pub(super) claim: AbandonedTurnClaim,
     pub(super) cause: AbandonmentCause,
@@ -175,15 +175,10 @@ pub(super) fn abandonment_segment(facts: &ClosureFacts<'_>) -> Result<HistorySeg
         );
     }
     if claim == AbandonedTurnClaim::CompactionNotApplied
-        && source
-            .manifest()
-            .ledger()
-            .operations()
-            .into_iter()
-            .any(|record| {
-                operation_turn_id(record) == Some(turn_id)
-                    && replay::retained_round(record).is_ok_and(|retained| retained)
-            })
+        && source.ledger().operations().into_iter().any(|record| {
+            operation_turn_id(record) == Some(turn_id)
+                && replay::retained_round(record).is_ok_and(|retained| retained)
+        })
     {
         return abandoned_turn_segment_with_note(
             turn_id,
@@ -240,7 +235,7 @@ pub(super) fn abandonment_segment(facts: &ClosureFacts<'_>) -> Result<HistorySeg
         );
     }
     if claim == AbandonedTurnClaim::NothingStarted
-        && root_is_only_turn_operation(source.manifest().ledger(), turn_id, fold.root_operation)
+        && root_is_only_turn_operation(source.ledger(), turn_id, fold.root_operation)
     {
         return abandoned_turn_segment_with_note(
             turn_id,
@@ -280,7 +275,7 @@ pub(super) fn close_uncertain_operations(
 /// strengthens the note.
 pub(super) fn finalize_retained_operations(
     mut ledger: RuntimeOperationLedger,
-    source: &RuntimeCheckpoint,
+    source: &DriverState,
     fold: &AbandonedTurnRecoveryFold,
     checkpoint_id: CheckpointId,
     history_identity: Digest,
@@ -367,7 +362,7 @@ pub(super) fn finalize_retained_operations(
 /// finalized.
 fn close_unmade_decision(
     ledger: &RuntimeOperationLedger,
-    source: &RuntimeCheckpoint,
+    source: &DriverState,
     operation: u64,
     checkpoint_id: CheckpointId,
 ) -> Result<RuntimeOperationLedger, AgentError> {
@@ -448,7 +443,7 @@ fn cancel_dispatched_root(
         turn_id: fold.turn_id,
         operation_id: fold.root_operation,
         outcome: DurableTerminalOutcome::Cancelled(cancelled),
-        usage: terminal_turn_usage(facts.source.manifest().ledger(), fold.turn_id)?,
+        usage: terminal_turn_usage(facts.source.ledger(), fold.turn_id)?,
     })
     .map_err(|_| {
         AgentError::new(
@@ -529,12 +524,7 @@ fn dispatched_root_cancellation(facts: &ClosureFacts<'_>) -> &'static str {
                 "the turn was interrupted after its tool round completed, before the next model request"
             }
         }
-        _ if root_is_only_turn_operation(
-            source.manifest().ledger(),
-            fold.turn_id,
-            fold.root_operation,
-        ) =>
-        {
+        _ if root_is_only_turn_operation(source.ledger(), fold.turn_id, fold.root_operation) => {
             "the turn was abandoned after the process was lost, before any work started"
         }
         _ => {

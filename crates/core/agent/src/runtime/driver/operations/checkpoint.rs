@@ -1,17 +1,15 @@
 use super::{
-    AgentError, AgentEventKind, Arc, BTreeSet, CanonicalHistory, CheckpointId, Driver,
-    DurabilityCommitTelemetry, DurableOperationState, EventContext, FamilyArtifact,
-    HistorySegmentKind, RuntimeCheckpoint, RuntimeContextState, RuntimeLifecycle,
-    RuntimeOperationLedger, StoreAdmission, SuccessorFacts, ledger_needs_retention,
-    retain_quiescent_ledger, runtime_manifest_error,
+    AgentError, AgentEventKind, Arc, BTreeSet, CanonicalHistory, CheckpointId, Driver, DriverState,
+    DurabilityCommitTelemetry, DurableOperationState, EventContext, HistorySegmentKind,
+    ProviderState, RuntimeContextState, RuntimeLifecycle, RuntimeOperationLedger, StoreAdmission,
+    SuccessorFacts, ledger_needs_retention, retain_quiescent_ledger, runtime_manifest_error,
 };
 
 impl Driver {
     pub(in crate::runtime::driver) async fn record_job_terminals(
         &mut self,
     ) -> Result<bool, AgentError> {
-        let prior = self.authority.checkpoint();
-        let manifest = prior.manifest();
+        let manifest = self.authority.checkpoint();
         if manifest.lifecycle() != &RuntimeLifecycle::Quiescent {
             return Ok(false);
         }
@@ -31,7 +29,7 @@ impl Driver {
         &mut self,
     ) -> Result<(), AgentError> {
         let prior = self.authority.checkpoint();
-        if prior.manifest().lifecycle() != &RuntimeLifecycle::Quiescent {
+        if prior.lifecycle() != &RuntimeLifecycle::Quiescent {
             return Ok(());
         }
         let checkpoint_id = self.checkpoint_id()?;
@@ -39,22 +37,21 @@ impl Driver {
             StoreAdmission::Settlement,
             checkpoint_id,
             RuntimeLifecycle::Quiescent,
-            prior.manifest().ledger().clone(),
+            prior.ledger().clone(),
         )
         .await?;
         Ok(())
     }
 
-    /// Ledger-only transitions preserve the exact replay context and artifact.
+    /// Ledger-only transitions preserve the exact replay context and provider state.
     pub(in crate::runtime::driver) async fn publish_ledger(
         &mut self,
         admission: StoreAdmission,
         checkpoint_id: CheckpointId,
         lifecycle: RuntimeLifecycle,
         ledger: RuntimeOperationLedger,
-    ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
-        let source = self.authority.checkpoint();
-        let manifest = source.manifest();
+    ) -> Result<Arc<DriverState>, AgentError> {
+        let manifest = self.authority.checkpoint();
         self.publish_checkpoint(
             admission,
             checkpoint_id,
@@ -62,7 +59,7 @@ impl Driver {
             manifest.canonical().history().clone(),
             ledger,
             manifest.canonical().context().retained_for_exact_resume(),
-            manifest.family_artifact().cloned(),
+            manifest.provider_state().cloned(),
         )
         .await
     }
@@ -75,8 +72,8 @@ impl Driver {
         history: CanonicalHistory,
         ledger: RuntimeOperationLedger,
         context: RuntimeContextState,
-        family_artifact: Option<FamilyArtifact>,
-    ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
+        provider_state: Option<ProviderState>,
+    ) -> Result<Arc<DriverState>, AgentError> {
         Box::pin(self.publish_checkpoint_consuming_jobs(
             admission,
             checkpoint_id,
@@ -84,7 +81,7 @@ impl Driver {
             history,
             ledger,
             context,
-            family_artifact,
+            provider_state,
             &[],
         ))
         .await
@@ -98,9 +95,9 @@ impl Driver {
         history: CanonicalHistory,
         ledger: RuntimeOperationLedger,
         context: RuntimeContextState,
-        family_artifact: Option<FamilyArtifact>,
+        provider_state: Option<ProviderState>,
         notice_consumptions: &[u32],
-    ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
+    ) -> Result<Arc<DriverState>, AgentError> {
         // Both anchors ride every publication, so a recovered finish of a
         // turn's decision commit restores the measure its live terminal had.
         let context = context
@@ -117,8 +114,7 @@ impl Driver {
         };
         // Keep the owner's large publication future out of the nested driver
         // frame; embedding both frames exceeds the existing test stack budget.
-        let carries_job_results = history
-            != *self.authority.checkpoint().manifest().canonical().history()
+        let carries_job_results = history != *self.authority.checkpoint().canonical().history()
             && history
                 .segments()
                 .into_iter()
@@ -139,10 +135,7 @@ impl Driver {
                     matches!(record.state(), DurableOperationState::Completed(_))
                 })
             })
-            .map_or_else(
-                || prior.manifest().named_state().clone(),
-                |(_, state)| state.clone(),
-            );
+            .map_or_else(|| prior.named_state().clone(), |(_, state)| state.clone());
         let storage_pause = self.active_root.as_ref().map_or_else(
             || crate::runtime::checkpoint::storage_pause::StoragePause::new(self.shutdown.clone()),
             |root| root.shared.storage_pause.clone(),
@@ -156,7 +149,7 @@ impl Driver {
                 jobs,
                 named_state,
                 context,
-                family: family_artifact,
+                family: provider_state,
             },
             &telemetry,
             admission,
@@ -185,10 +178,7 @@ impl Driver {
             .collect();
         let prior = self.authority.checkpoint();
         let ledger = if lifecycle != &RuntimeLifecycle::Quiescent
-            && crate::runtime::operation_record::has_retirement_boundary(
-                prior.manifest().ledger(),
-                &ledger,
-            )
+            && crate::runtime::operation_record::has_retirement_boundary(prior.ledger(), &ledger)
             && let Some(root) = &self.active_root
         {
             crate::runtime::operation_record::retire_live_ledger(
@@ -213,11 +203,10 @@ impl Driver {
         &self,
         carries_job_results: bool,
         consumed: &[u32],
-    ) -> Result<(crate::manifest::JobLedger, Vec<u32>, Arc<RuntimeCheckpoint>), AgentError> {
+    ) -> Result<(crate::manifest::JobLedger, Vec<u32>, Arc<DriverState>), AgentError> {
         let jobs = self
             .authority
             .checkpoint()
-            .manifest()
             .jobs()
             .updated(
                 plakous_tools::internal::next_job_number(&self.job_sessions),
@@ -237,7 +226,6 @@ impl Driver {
             .filter(|row| {
                 row.terminal.is_some()
                     && prior
-                        .manifest()
                         .jobs()
                         .rows()
                         .iter()
@@ -251,7 +239,7 @@ impl Driver {
 
     fn settle_checkpoint_publication(
         &mut self,
-        published: &RuntimeCheckpoint,
+        published: &DriverState,
         consumed: &[u32],
         newly_finished: Vec<u32>,
         carries_job_results: bool,
@@ -298,9 +286,8 @@ impl Driver {
         }
     }
 
-    pub(super) fn retain_command_index(&mut self, published: &RuntimeCheckpoint) {
+    pub(super) fn retain_command_index(&mut self, published: &DriverState) {
         let kept = published
-            .manifest()
             .ledger()
             .commands()
             .into_iter()

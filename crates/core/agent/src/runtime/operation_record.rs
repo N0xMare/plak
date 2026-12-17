@@ -8,11 +8,11 @@ use crate::runtime::{
     TurnRecoveryOperationId,
 };
 use crate::{
-    AgentError, AgentErrorKind, DurableCommandDisposition, DurableCommandRecord,
+    AgentError, AgentErrorKind, DriverState, DurableCommandDisposition, DurableCommandRecord,
     DurableOperationKind, DurableOperationRecord, DurableOperationState, ReconstructiveComponent,
     RecoveryAction, RecoveryHandlerSignature, RecoveryObligation, RecoveryObligationKind,
-    RuntimeCheckpoint, RuntimeComponentKind, RuntimeLifecycle, RuntimeOperationLedger,
-    RuntimeWorkingRoot, WorkingRecoveryPhase,
+    RuntimeComponentKind, RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot,
+    WorkingRecoveryPhase,
 };
 use plakous_model::{
     AttemptId, ContentBlock, ConversationView, Digest, DigestDomain, EntryId, ModelError,
@@ -24,9 +24,11 @@ use std::collections::BTreeSet;
 
 mod headroom;
 mod provider_outcome;
+mod rows;
 pub(super) use headroom::{
     BATCH_HEADROOM_REFUSAL, TOOL_REQUEST_RECORD_RESERVATION, has_operation_headroom,
 };
+pub(crate) use rows::operation_rows;
 mod retirement;
 
 pub(in crate::runtime) fn relay_locator_component(
@@ -82,8 +84,7 @@ pub(in crate::runtime) use provider_outcome::{
     TurnBudgets, provider_outcome, recorded_provider_response,
 };
 pub(super) use retirement::{
-    has_retirement_boundary, ledger_matches_retirement, retire_live_ledger,
-    validate_live_retirement,
+    has_retirement_boundary, retire_live_ledger, validate_live_retirement,
 };
 
 impl TurnRecoveryOperationId {
@@ -243,27 +244,6 @@ pub(super) fn compaction_success_lifecycle(
     }
 }
 
-pub(super) const fn compaction_receipt_lifecycle_ok(
-    source: &RuntimeLifecycle,
-    target: &RuntimeLifecycle,
-    successful: bool,
-) -> bool {
-    matches!(
-        (source, target, successful),
-        (RuntimeLifecycle::Quiescent, RuntimeLifecycle::Quiescent, _)
-            | (
-                RuntimeLifecycle::Working { .. },
-                RuntimeLifecycle::Working { .. },
-                _
-            )
-            | (
-                RuntimeLifecycle::Working { .. },
-                RuntimeLifecycle::Quiescent,
-                false
-            )
-    )
-}
-
 /// Prefer the turn root when a Dispatched Command shares the ledger with a
 /// compaction `SessionWorkflow` (tool-group boundary). Idle compact remains
 /// `SessionWorkflow`-only.
@@ -286,7 +266,7 @@ fn coalesce_working_roots(
     }
 }
 
-pub(super) fn working_lifecycle_for_root(
+pub(crate) fn working_lifecycle_for_root(
     default_root: ModelOperationRoot,
     ledger: &RuntimeOperationLedger,
 ) -> Result<RuntimeLifecycle, AgentError> {
@@ -313,7 +293,49 @@ pub(super) fn working_lifecycle_for_root(
             None => record_root,
         });
     }
-    let operation_root = active_root.unwrap_or(default_root);
+    // When the dispatched turn has just finished, a queued root becomes
+    // the next open turn. A prepared control is never a turn admission.
+    // A predecessor's retired attempts stay bound until the next dispatch
+    // clears that counter, so defer the handoff in that case.
+    let operation_root = active_root
+        .or_else(|| {
+            ledger
+                .retired_counter()
+                .map(|(turn, _)| ModelOperationRoot::Turn(turn))
+        })
+        .or_else(|| {
+            // Match the driver's queue: follow-ups first, FIFO within each
+            // class. Once admitted, the store cannot swap an unfinished root.
+            ledger
+                .operations()
+                .into_iter()
+                .filter_map(|record| {
+                    let DurableOperationKind::Command {
+                        turn_id: Some(turn),
+                    } = record.kind()
+                    else {
+                        return None;
+                    };
+                    if !matches!(record.state(), DurableOperationState::Prepared)
+                        || !ledger.commands().into_iter().any(|command| {
+                            command.turn_id() == Some(*turn)
+                                && is_accepted_root(command)
+                                && command.command_component().bytes() == record.request().bytes()
+                        })
+                    {
+                        return None;
+                    }
+                    let envelope: DurableCommandEnvelope =
+                        serde_json::from_slice(record.request().bytes()).ok()?;
+                    let follow_up =
+                        super::feed_views::command_frame(&mut envelope.canonical_input.as_slice())?
+                            == b"follow-up";
+                    Some((follow_up, ModelOperationRoot::Turn(*turn)))
+                })
+                .min_by_key(|(follow_up, _)| !follow_up)
+                .map(|(_, root)| root)
+        })
+        .unwrap_or(default_root);
     let mut obligations = Vec::new();
     let mut phase = WorkingRecoveryPhase::Finalization;
     for record in ledger.operations() {
@@ -375,10 +397,6 @@ pub(super) fn working_lifecycle_for_root(
             ) => (
                 RecoveryObligationKind::CodeCell,
                 RecoveryAction::ProvenNotDispatched,
-            ),
-            (DurableOperationKind::Commit { .. }, _) => (
-                RecoveryObligationKind::Commit,
-                RecoveryAction::CommitRecovery,
             ),
             (DurableOperationKind::Command { .. }, DurableOperationState::Prepared) => (
                 RecoveryObligationKind::Command,
@@ -458,7 +476,6 @@ pub(super) fn working_lifecycle_for_root(
                     phase
                 }
             }
-            RecoveryAction::CommitRecovery => WorkingRecoveryPhase::CommitRecovery,
             RecoveryAction::EffectEvidenceRequired
             | RecoveryAction::EvaluationAbandonmentRequired => {
                 WorkingRecoveryPhase::EffectReconciliation
@@ -696,35 +713,30 @@ pub(in crate::runtime) fn is_accepted_root(command: &DurableCommandRecord) -> bo
 
 /// Whether an operation is the accepted steer queued for `turn_id`.
 pub(in crate::runtime) fn pending_steering(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     record: &DurableOperationRecord,
     turn_id: TurnId,
 ) -> bool {
     operation_turn_id(record) == Some(turn_id)
-        && checkpoint
-            .manifest()
-            .ledger()
-            .commands()
-            .into_iter()
-            .any(|command| {
-                command.turn_id() == Some(turn_id)
-                    && command.disposition() == DurableCommandDisposition::Accepted
-                    && command.command_component().bytes() == record.request().bytes()
-                    && serde_json::from_slice::<DurableCommandEnvelope>(
-                        command.command_component().bytes(),
+        && checkpoint.ledger().commands().into_iter().any(|command| {
+            command.turn_id() == Some(turn_id)
+                && command.disposition() == DurableCommandDisposition::Accepted
+                && command.command_component().bytes() == record.request().bytes()
+                && serde_json::from_slice::<DurableCommandEnvelope>(
+                    command.command_component().bytes(),
+                )
+                .is_ok_and(|envelope| {
+                    matches!(
+                        envelope.effect,
+                        DurableActorCommandEffect::SteerQueued { .. }
                     )
-                    .is_ok_and(|envelope| {
-                        matches!(
-                            envelope.effect,
-                            DurableActorCommandEffect::SteerQueued { .. }
-                        )
-                    })
-            })
+                })
+        })
 }
 
 /// Whether a prepared command operation is a root queued behind `active_turn`.
 pub(in crate::runtime) fn queued_root(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     record: &DurableOperationRecord,
     active_turn: TurnId,
 ) -> bool {
@@ -736,16 +748,11 @@ pub(in crate::runtime) fn queued_root(
     };
     *turn_id != active_turn
         && matches!(record.state(), DurableOperationState::Prepared)
-        && checkpoint
-            .manifest()
-            .ledger()
-            .commands()
-            .into_iter()
-            .any(|command| {
-                command.turn_id() == Some(*turn_id)
-                    && is_accepted_root(command)
-                    && record.request().bytes() == command.command_component().bytes()
-            })
+        && checkpoint.ledger().commands().into_iter().any(|command| {
+            command.turn_id() == Some(*turn_id)
+                && is_accepted_root(command)
+                && record.request().bytes() == command.command_component().bytes()
+        })
 }
 
 pub(super) fn operation_turn_id(record: &DurableOperationRecord) -> Option<TurnId> {
@@ -798,11 +805,10 @@ pub(super) const fn operation_kind_turn_id(kind: &DurableOperationKind) -> Optio
 }
 
 pub(super) fn effect_operation_intent_digest(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     operation_id: OperationId,
 ) -> Result<Digest, AgentError> {
     let record = checkpoint
-        .manifest()
         .ledger()
         .operation(operation_id.0)
         .ok_or_else(|| {

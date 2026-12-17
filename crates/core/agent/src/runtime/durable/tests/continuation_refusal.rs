@@ -25,7 +25,6 @@ fn sessions(store: &Arc<TestCreateStore>) -> TestResult<DurableSessionRuntime> {
     Ok(DurableSessionRuntime::current(
         store.clone(),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?)
 }
 
@@ -45,11 +44,10 @@ fn assert_capacity_refusal_finalized(
     );
     let checkpoint = result.checkpoint();
     assert!(matches!(
-        checkpoint.manifest().lifecycle(),
+        checkpoint.lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
     let continuations = checkpoint
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -135,7 +133,6 @@ async fn restored_programmatic_tool_batch_capacity_refusal_finalizes_its_continu
     original.abort_driver_for_test();
     tokio::task::yield_now().await;
     store.resume_commits();
-    store.expire_active_lease();
     let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
         .open("open:restored-batch-capacity-refusal", address, builder()?)
         .await?
@@ -174,7 +171,7 @@ async fn restored_programmatic_decision_capacity_refusal_finalizes_its_continuat
     let address = loop {
         let checkpoint = original.checkpoint();
         if matches!(
-            checkpoint.manifest().lifecycle(),
+            checkpoint.lifecycle(),
             RuntimeLifecycle::Working {
                 recovery_phase: WorkingRecoveryPhase::EffectDecision,
                 ..
@@ -188,7 +185,6 @@ async fn restored_programmatic_decision_capacity_refusal_finalizes_its_continuat
         }
         tokio::task::yield_now().await;
     };
-    store.expire_active_lease();
     let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
         .open(
             "open:restored-decision-capacity-refusal",

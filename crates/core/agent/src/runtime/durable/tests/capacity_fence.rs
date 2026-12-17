@@ -5,11 +5,7 @@ async fn abandon_and_release_stops_admission_without_a_receipt_or_flush() -> Tes
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:abandon",
@@ -26,12 +22,9 @@ async fn abandon_and_release_stops_admission_without_a_receipt_or_flush() -> Tes
     let commits = store.commit_calls.load(Ordering::Acquire);
     let flushes = store.flushes.load(Ordering::Acquire);
     agent.begin_abandon();
-    assert!(
-        lock_mutex(&store.state).active_lease.is_some(),
-        "handoff save retains the lease"
-    );
+    assert_eq!(store.releases.load(Ordering::Acquire), 0);
     agent.abandon_and_release().await?;
-    assert!(lock_mutex(&store.state).active_lease.is_none());
+    assert_eq!(store.releases.load(Ordering::Acquire), 1);
     assert!(
         agent
             .start(CommandId::new("abandoned:start")?, "must not dispatch")
@@ -74,7 +67,6 @@ async fn oversized_single_result_is_canonically_clipped_with_ample_token_headroo
     );
     let checkpoint = agent.checkpoint();
     let text = checkpoint
-        .manifest()
         .canonical()
         .projection()
         .items()
@@ -132,7 +124,6 @@ async fn anchored_headroom_clips_between_one_and_four_times_before_next_admissio
     );
     let checkpoint = agent.checkpoint();
     let text = checkpoint
-        .manifest()
         .canonical()
         .history()
         .segments()
@@ -159,11 +150,7 @@ async fn native_compaction_admits_anchored_input_when_whole_wire_exceeds_ceiling
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
     let (builder, model) = placeholder_fixture(
         workspace.clone(),
         94_000,
@@ -197,7 +184,6 @@ async fn native_compaction_admits_anchored_input_when_whole_wire_exceeds_ceiling
     assert!(
         agent
             .checkpoint()
-            .manifest()
             .canonical()
             .context()
             .request_anchor()
@@ -240,7 +226,6 @@ async fn native_compaction_admits_anchored_input_when_whole_wire_exceeds_ceiling
     assert_eq!(
         agent
             .checkpoint()
-            .manifest()
             .canonical()
             .context()
             .compaction_provenance()
@@ -284,7 +269,6 @@ async fn live_approval_after_steer_is_superseded() -> TestResult {
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = sessions
         .create(
@@ -322,7 +306,6 @@ async fn live_approval_after_steer_is_superseded() -> TestResult {
             matches!(part, ToolResultPart::Text(text) if text.text() == "not run: superseded by your message")))));
     let effects = result
         .checkpoint()
-        .manifest()
         .ledger()
         .operations()
         .into_iter()

@@ -42,9 +42,8 @@ use plakous::sessions::{
     CompactSessionOutcome, CompactSessionRequest, ContextQuery, ContextStatusRequest,
     CreateSessionOutcome, CreateSessionRequest, ForkSessionOutcome, ForkSessionRequest,
     OpenSessionOutcome, OpenSessionRequest, RebindSessionOutcome, RebindSessionRequest,
-    RecoverSessionOutcome, RecoverSessionRequest, RecoveryRequiredReport, SessionBackend,
-    SessionContextStatusKind, SessionLocator, SessionOperationId, SessionRecoveryAction,
-    SessionRecoveryPhase, SessionRuntimeBinding, SessionWorkflowUnavailable,
+    RecoveryRequiredReport, SessionBackend, SessionContextStatusKind, SessionLocator,
+    SessionOperationId, SessionRecoveryAction, SessionRecoveryPhase, SessionRuntimeBinding,
 };
 use plakous::tools::{
     AlwaysAllowPolicy, EffectDecisionPrompt, ProcessSessionTools, RegisteredToolId, ToolContext,

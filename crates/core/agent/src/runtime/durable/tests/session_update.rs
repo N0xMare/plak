@@ -589,7 +589,6 @@ async fn steer_reaches_top_level_tool_without_cancelling_the_process() -> TestRe
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
     )?;
     let agent = sessions
         .create(
@@ -623,7 +622,7 @@ async fn steer_reaches_top_level_tool_without_cancelling_the_process() -> TestRe
         2,
         "second batch in the steered turn was not dispatched"
     );
-    assert_eq!(checkpoint.manifest().jobs().rows().len(), 1);
+    assert_eq!(checkpoint.jobs().rows().len(), 1);
     tool.check_preempt_reset.store(true, Ordering::Release);
     let next = agent.prompt("continue").await?.result().await?;
     agent.shutdown().await?;
@@ -661,7 +660,6 @@ async fn background_reaches_only_in_flight_top_level_dispatches() -> TestResult 
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
     )?;
     let agent = sessions
         .create(
@@ -681,7 +679,7 @@ async fn background_reaches_only_in_flight_top_level_dispatches() -> TestResult 
         2,
         "background suppressed or preempted a later dispatch"
     );
-    assert_eq!(checkpoint.manifest().jobs().rows().len(), 1);
+    assert_eq!(checkpoint.jobs().rows().len(), 1);
     tool.check_preempt_reset.store(true, Ordering::Release);
     let next = agent.prompt("continue").await?.result().await?;
     agent.shutdown().await?;
@@ -721,7 +719,6 @@ async fn mid_response_steer_supersedes_the_whole_undispatched_batch() -> TestRes
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
     )?;
     let agent = sessions
         .create(
@@ -757,7 +754,6 @@ async fn mid_response_steer_supersedes_the_whole_undispatched_batch() -> TestRes
     );
     let effects = result
         .checkpoint()
-        .manifest()
         .ledger()
         .operations()
         .into_iter()

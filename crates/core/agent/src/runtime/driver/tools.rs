@@ -148,7 +148,6 @@ impl Driver {
             let charged = self
                 .authority
                 .checkpoint()
-                .manifest()
                 .ledger()
                 .operation_count()
                 .saturating_add(self.reserved_top_level_operations);
@@ -1270,10 +1269,6 @@ impl Driver {
         while !executions.is_empty() {
             tokio::select! {
                 biased;
-                () = self.authority.lease_lost(), if boundary_error.is_none() => {
-                    command.cancellation.cancel();
-                    boundary_error = Some(self.authority.heartbeat_failure());
-                }
                 () = command.cancellation.cancelled(), if boundary_error.is_none() => {
                     command.cancellation.cancel();
                     boundary_error = Some(cancelled_error());

@@ -54,14 +54,12 @@ impl Driver {
         audit_identity: &ToolAuditIdentity,
         result_entry_id: EntryId,
     ) -> Result<MutatingExecution, AgentError> {
-        self.authority.check_heartbeat()?;
         self.transition_operation(
             command.turn_id,
             operation_id,
             DurableOperationState::Dispatched,
         )
         .await?;
-        self.authority.check_heartbeat()?;
         let call_id = call.call_id();
         let lineage =
             ToolCallerLineageView::from_lineage(call.correlation().caller_lineage(), None);
@@ -119,10 +117,6 @@ impl Driver {
         let report = loop {
             tokio::select! {
                 biased;
-                () = self.authority.lease_lost(), if boundary_error.is_none() => {
-                    command.cancellation.cancel();
-                    boundary_error = Some(self.authority.heartbeat_failure());
-                }
                 () = command.cancellation.cancelled(), if boundary_error.is_none() => {
                     boundary_error = Some(cancelled_error());
                 }
@@ -281,10 +275,6 @@ impl Driver {
         let mut authorization = Box::pin(tools.authorize(invocation));
         let authorization = loop {
             tokio::select! {
-                () = self.authority.lease_lost() => {
-                    command.cancellation.cancel();
-                    return Err(self.authority.heartbeat_failure());
-                }
                 () = command.cancellation.cancelled() => return Err(cancelled_error()),
                 () = self.shutdown.cancelled() => {
                     command.cancellation.cancel();
@@ -349,8 +339,7 @@ impl Driver {
         // tool exchange is intentionally not smuggled in as a history segment.
         let working = WorkingProjection::default();
         let (model_admission_reference, policy_reference) = {
-            let authority = self.authority.checkpoint();
-            let manifest = authority.manifest();
+            let manifest = self.authority.checkpoint();
             (
                 ContinuationBindingReference::from(manifest.binding().admission().reference()),
                 ContinuationBindingReference::from(manifest.tools().policy()),
@@ -472,7 +461,6 @@ impl Driver {
     ) -> Result<Option<OperationId>, AgentError> {
         let authority = self.authority.checkpoint();
         let matches = authority
-            .manifest()
             .ledger()
             .operations()
             .into_iter()
@@ -634,13 +622,6 @@ impl Driver {
         loop {
             tokio::select! {
                 biased;
-                () = self.authority.lease_lost() => {
-                    command.cancellation.cancel();
-                    drop(pending.take());
-                    self.finish_effect_decision_operation(command.turn_id, operation_id, binding_digest, EffectDecisionResolution::Invalidated, false).await?;
-                    self.resolve_effect_decision_event(command, decision_ref, audit_identity, EffectDecisionResolution::Invalidated);
-                    return Err(self.authority.heartbeat_failure());
-                }
                 () = self.shutdown.cancelled() => {
                     command.cancellation.cancel();
                     drop(pending.take());

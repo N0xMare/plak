@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::checkpoint::candidate::{SuccessorFacts, successor_candidate};
+use crate::runtime::operation_record::tests::candidate;
 
 fn rebuilt_without(
     source: &RuntimeOperationLedger,
@@ -23,31 +23,14 @@ fn refuses(
     message: &str,
 ) -> TestResult {
     let lifecycle = crate::runtime::operation_record::working_lifecycle(turn, &parent)?;
-    let prior = crate::checkpoint_bundle::tests::fixture_with_history_and_ledger(
+    let prior = crate::state_fixture::fixture_with_history_and_ledger(
         plakous_model::CanonicalHistory::default(),
         3,
         true,
         Some(parent),
-        Some(lifecycle.clone()),
+        Some(lifecycle),
     )?;
-    let bundle = crate::RuntimeCheckpointCodec::bundle(&prior, None)?;
-    let manifest = prior.manifest();
-    let result = successor_candidate(
-        &prior,
-        &bundle,
-        SuccessorFacts {
-            checkpoint_id: checkpoint(0x902)?,
-            lifecycle,
-            history: manifest.canonical().history().clone(),
-            ledger: successor,
-            jobs: manifest.jobs().clone(),
-            named_state: manifest.named_state().clone(),
-            context: manifest.canonical().context().retained_for_exact_resume(),
-            family: manifest.family_artifact().cloned(),
-        },
-        1,
-        None,
-    );
+    let result = candidate(&prior, successor, checkpoint(0x902)?);
     let error = result.err().ok_or("illegal successor published")?;
     assert_eq!(error.kind(), AgentErrorKind::Internal);
     assert_eq!(error.message(), message);

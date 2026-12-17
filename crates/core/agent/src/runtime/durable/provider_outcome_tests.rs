@@ -9,12 +9,8 @@ use plakous_model::{ResponseStarted, UsageUpdate};
 use plakous_test_support::{ExpectedRequest, ModelScenario, ScenarioStart, ScenarioStep};
 
 /// The outcome records of `turn_id`'s round providers, oldest first.
-fn round_outcomes(
-    checkpoint: &RuntimeCheckpoint,
-    turn_id: TurnId,
-) -> TestResult<Vec<ProviderOutcome>> {
+fn round_outcomes(checkpoint: &DriverState, turn_id: TurnId) -> TestResult<Vec<ProviderOutcome>> {
     let mut records = checkpoint
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -158,7 +154,6 @@ async fn scripted_agent(
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
     )?;
     Ok((sessions.create(create, builder).await?, model))
 }
@@ -391,7 +386,6 @@ async fn completed_rounds_record_tool_batch_continue_and_terminal_at_stream_end(
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
     )?;
     let agent = sessions
         .create(
@@ -448,11 +442,7 @@ async fn a_restored_frame_resumes_with_the_budgets_its_decision_recorded() -> Te
     );
     let store = Arc::new(TestCreateStore::default());
     store.block_after_promoted_hosted();
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let original = sessions
         .create(
             "create:provider-outcome-frame",
@@ -465,7 +455,7 @@ async fn a_restored_frame_resumes_with_the_budgets_its_decision_recorded() -> Te
         let checkpoint = original.checkpoint();
         if store.commits_blocked.load(Ordering::Acquire)
             && matches!(
-                checkpoint.manifest().lifecycle(),
+                checkpoint.lifecycle(),
                 RuntimeLifecycle::Working {
                     recovery_phase: WorkingRecoveryPhase::HostedContinuation,
                     ..
@@ -488,7 +478,6 @@ async fn a_restored_frame_resumes_with_the_budgets_its_decision_recorded() -> Te
     original.abort_driver_for_test();
     tokio::task::yield_now().await;
     store.resume_commits();
-    store.expire_active_lease();
     let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
         .open(
             "open:provider-outcome-frame",

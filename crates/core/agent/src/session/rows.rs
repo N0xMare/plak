@@ -290,12 +290,20 @@ pub struct AttemptPhaseRow {
 /// One recorded command and the reply a redelivery gets.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CommandRow {
-    /// Caller command identity.
-    pub command: CommandId,
+    /// A portable caller command ID or a private operation progress key.
+    pub command: String,
     /// Operation the command recorded, when any.
     pub op: Option<u64>,
     /// Encoded durable command record.
     pub record: Vec<u8>,
+}
+
+impl CommandRow {
+    /// A progress key must never collide with an admissible caller command.
+    #[must_use]
+    pub fn progress_key(op: u64) -> String {
+        format!("@{op}")
+    }
 }
 
 /// One provider-owned continuation value.
@@ -402,8 +410,10 @@ pub enum RowDelta {
     Call(CallPhaseRow),
     /// Records one attempt phase.
     Attempt(AttemptPhaseRow),
-    /// Records one command.
+    /// Records a command or updates its progress for the same operation.
     Command(CommandRow),
+    /// Releases an expired command identity as part of ledger retirement.
+    ForgetCommand(CommandId),
     /// Changes provider state.
     ProviderState(ProviderStateWrite),
     /// Replaces the encoded runtime context state.
@@ -448,6 +458,10 @@ pub struct OpenedRows {
     pub history: Vec<HistorySegment>,
     /// Provider state rows.
     pub provider_state: Vec<ProviderStateRow>,
+    /// Latest command records in admission order, then by command ID.
+    pub commands: Vec<CommandRow>,
     /// Job rows.
     pub jobs: Vec<JobRow>,
+    /// Session-owned values in key order.
+    pub named_state: Vec<(String, Vec<u8>)>,
 }

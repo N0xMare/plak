@@ -4,8 +4,9 @@
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::num::NonZeroUsize;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use plakous_agent::internal::rows::{
@@ -18,13 +19,15 @@ use plakous_agent::internal::{
     StoreFuture, StoreReclaimMode, StoreReclaimReport, StoreUsage,
 };
 use plakous_model::HistorySegment;
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
+use rustix::fs::OFlags;
 
 use super::MemoryStoreLimits;
 use super::rows::{self, Meta};
+use super::sql::map_error as sqlite;
 
 /// `application_id` of an epoch-42 store ("PLK6").
-const APPLICATION_ID: i64 = 0x504c_4b36;
+pub(super) const APPLICATION_ID: i64 = 0x504c_4b36;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// One process's handle to an epoch-42 store. Opening takes the next writer
@@ -33,7 +36,6 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct SqliteRowStore {
     connection: Mutex<Connection>,
     meta: Meta,
-    durability: RuntimeDurability,
     _lock: Option<File>,
 }
 
@@ -46,8 +48,15 @@ impl std::fmt::Debug for SqliteRowStore {
     }
 }
 
-fn sqlite(error: rusqlite::Error) -> SessionStoreError {
-    super::sqlite::sql::map_error(error)
+fn io_error(error: std::io::Error) -> SessionStoreError {
+    let kind = error.kind();
+    drop(error);
+    match kind {
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
+            SessionStoreError::StorageFull
+        }
+        _ => SessionStoreError::BackendUnavailable,
+    }
 }
 
 /// `runtime.sqlite3` locks `runtime.sqlite3.lock` beside it.
@@ -57,14 +66,25 @@ fn lock_path(database: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn take_lock(database: &Path) -> Result<File, SessionStoreError> {
+fn regular_file(path: &Path) -> Result<File, SessionStoreError> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(lock_path(database))
-        .map_err(|_| SessionStoreError::BackendUnavailable)?;
+        .mode(0o600)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits().cast_signed())
+        .open(path)
+        .map_err(io_error)?;
+    let metadata = file.metadata().map_err(io_error)?;
+    if !metadata.is_file() || metadata.nlink() != 1 {
+        return Err(SessionStoreError::BackendUnavailable);
+    }
+    Ok(file)
+}
+
+fn take_lock(database: &Path) -> Result<File, SessionStoreError> {
+    let file = regular_file(&lock_path(database))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => Err(SessionStoreError::StoreOwned),
@@ -80,19 +100,44 @@ impl SqliteRowStore {
     /// `StoreOwned` while another handle holds the lock, `UnsupportedSchema`
     /// for another format, or a backend failure.
     pub fn open(path: &Path, limits: MemoryStoreLimits) -> Result<Self, SessionStoreError> {
+        if path == Path::new(":memory:")
+            || path.as_os_str().is_empty()
+            || path.ancestors().any(Path::is_symlink)
+        {
+            return Err(SessionStoreError::BackendUnavailable);
+        }
         let lock = take_lock(path)?;
-        let mut connection = Connection::open(path).map_err(sqlite)?;
+        let database = regular_file(path)?;
+        let mut connection = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(sqlite)?;
         let app: i64 = connection
             .pragma_query_value(None, "application_id", |row| row.get(0))
             .map_err(sqlite)?;
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(sqlite)?;
-        if (app != 0 && app != APPLICATION_ID)
-            || (version != 0 && version != i64::from(ROW_SCHEMA_REVISION))
-        {
+        let fresh: bool = connection
+            .query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(sqlite)?;
+        let identity = if fresh {
+            (0, 0)
+        } else {
+            (APPLICATION_ID, i64::from(ROW_SCHEMA_REVISION))
+        };
+        if (app, version) != identity {
             return Err(SessionStoreError::UnsupportedSchema);
         }
+        if database.metadata().map_err(io_error)?.mode() & 0o077 != 0 {
+            return Err(SessionStoreError::BackendUnavailable);
+        }
+        drop(database);
         connection.busy_timeout(BUSY_TIMEOUT).map_err(sqlite)?;
         connection
             .execute_batch(
@@ -102,15 +147,11 @@ impl SqliteRowStore {
             )
             .map_err(sqlite)?;
         let (generation, _) = rows::bootstrap(&mut connection, None)?;
-        connection
-            .execute_batch(&format!(
-                "PRAGMA application_id = {APPLICATION_ID}; PRAGMA user_version = {ROW_SCHEMA_REVISION};"
-            ))
-            .map_err(sqlite)?;
+        #[cfg(feature = "test-support")]
+        rows::trace::install(&mut connection, "runtime").map_err(sqlite)?;
         Ok(Self {
             connection: Mutex::new(connection),
-            meta: Meta::new(generation, limits),
-            durability: RuntimeDurability::Required,
+            meta: Meta::new(generation, limits, RuntimeDurability::Required),
             _lock: Some(lock),
         })
     }
@@ -127,45 +168,27 @@ impl SqliteRowStore {
         let (generation, _) = rows::bootstrap(&mut connection, None)?;
         Ok(Self {
             connection: Mutex::new(connection),
-            meta: Meta::new(generation, limits),
-            durability: RuntimeDurability::Disabled,
+            meta: Meta::new(generation, limits, RuntimeDurability::Disabled),
             _lock: None,
         })
     }
 
     /// The writer generation this handle holds.
     #[must_use]
+    #[cfg(feature = "test-support")]
     pub const fn generation(&self) -> u64 {
         self.meta.generation
     }
 
-    fn connection(&self) -> Result<MutexGuard<'_, Connection>, SessionStoreError> {
-        self.connection
-            .lock()
-            .map_err(|_| SessionStoreError::BackendUnavailable)
-    }
-
-    fn report(&self) -> DurabilityReport {
-        DurabilityReport::from_store(self.durability, 0, None)
-    }
-}
-
-impl SqliteRowStore {
     fn with<T>(
         &self,
         operation: impl FnOnce(&mut Connection, &Meta) -> Result<T, SessionStoreError>,
     ) -> Result<T, SessionStoreError> {
-        operation(&mut *self.connection()?, &self.meta)
-    }
-
-    const fn meta(&self) -> &Meta {
-        &self.meta
-    }
-
-    fn vacuum(&self) -> Result<(), SessionStoreError> {
-        self.connection()?
-            .execute_batch("PRAGMA incremental_vacuum;")
-            .map_err(sqlite)
+        let mut connection = self
+            .connection
+            .lock()
+            .map_err(|_| SessionStoreError::BackendUnavailable)?;
+        operation(&mut connection, &self.meta)
     }
 }
 

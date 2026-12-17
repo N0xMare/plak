@@ -50,7 +50,7 @@ impl Driver {
 
     fn resident_images_fit(&self) -> bool {
         crate::runtime::compaction::residency::image_totals(
-            self.authority.checkpoint().manifest().canonical().history(),
+            self.authority.checkpoint().canonical().history(),
             ImageTotals::ZERO,
         )
         .fits(ResidentImageBudget::default())
@@ -62,13 +62,7 @@ impl Driver {
         admission: bool,
     ) -> Result<(), AgentError> {
         let checkpoint = self.authority.checkpoint();
-        if !checkpoint
-            .manifest()
-            .canonical()
-            .working()
-            .segments()
-            .is_empty()
-        {
+        if !checkpoint.canonical().working().segments().is_empty() {
             return Ok(());
         }
         let mut incoming = ImageTotals::ZERO;
@@ -85,7 +79,7 @@ impl Driver {
             }
         }
         let Some(plan) = evaluate(
-            checkpoint.manifest().canonical().history(),
+            checkpoint.canonical().history(),
             incoming,
             ResidentImageBudget::default(),
         )?
@@ -104,8 +98,8 @@ impl Driver {
     ) -> Result<(), AgentError> {
         let source = self.authority.checkpoint();
         let address = DurableSessionAddress::new(
-            source.manifest().topology().session_id,
-            source.manifest().topology().branch_id,
+            source.topology().session_id,
+            source.topology().branch_id,
             source.id(),
         );
         // A deferred pass can inspect the same checkpoint again. Each fresh
@@ -116,11 +110,8 @@ impl Driver {
             .map_err(|error| AgentError::from_identity(&error))?;
         let operation_id = format!("residency:{}:{uuid}", command.turn_id);
         let identity = DurableCompactionIdentity::new(&operation_id, address)?;
-        let successor = residency_successor(
-            source.manifest().canonical().history(),
-            &plan,
-            identity.workflow_id,
-        )?;
+        let successor =
+            residency_successor(source.canonical().history(), &plan, identity.workflow_id)?;
         let runtime = ExactCompactionRuntime {
             model: Arc::clone(&self.model),
             provider_configuration: Arc::clone(&self.provider_configuration),
@@ -161,10 +152,9 @@ impl Driver {
             source_session: address.session_id,
             source_branch: address.branch_id,
             source_checkpoint: source.id(),
-            source_history: source.manifest().canonical().history().identity(),
-            source_projection: source.manifest().canonical().projection().identity(),
+            source_history: source.canonical().history().identity(),
+            source_projection: source.canonical().projection().identity(),
             source_harness_plan: source
-                .manifest()
                 .canonical()
                 .stable_prefix()
                 .resolved_harness_plan_identity()
@@ -216,7 +206,6 @@ impl Driver {
     ) -> Result<(), AgentError> {
         let source = self.authority.checkpoint();
         let context = source
-            .manifest()
             .canonical()
             .context()
             .retained_for_exact_resume()
@@ -225,7 +214,7 @@ impl Driver {
                 &successor.notice,
                 &successor.history,
                 request.selection_audit(crate::runtime::compaction::residency::checked_count(
-                    source.manifest().canonical().history().segments().len(),
+                    source.canonical().history().segments().len(),
                 )?)?,
             )
             .map_err(runtime_manifest_error)?;
@@ -234,7 +223,7 @@ impl Driver {
         self.publish_compacted_history(
             crate::StoreAdmission::Ordinary,
             identity,
-            source.manifest().lifecycle().clone(),
+            source.lifecycle().clone(),
             successor.history,
             ledger,
             context,
@@ -277,7 +266,7 @@ impl Driver {
 }
 
 fn measurement_histories(
-    source: &crate::RuntimeCheckpoint,
+    source: &crate::DriverState,
     successor: &plakous_model::CanonicalHistory,
     incoming: Option<&crate::input::UserInput>,
 ) -> Result<
@@ -287,7 +276,7 @@ fn measurement_histories(
     ),
     AgentError,
 > {
-    let before = source.manifest().canonical().history().clone();
+    let before = source.canonical().history().clone();
     let Some(input) = incoming.filter(|input| !input.parts().is_empty()) else {
         return Ok((before, successor.clone()));
     };

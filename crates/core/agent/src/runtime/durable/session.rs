@@ -1,29 +1,26 @@
 //! Create, open and shut down exact durable sessions.
 
+use crate::feed::{FeedChange, FeedFact, FeedSeq};
 use crate::runtime::admission::sealed_runtime_admission;
+use crate::runtime::checkpoint::candidate::segments;
 use crate::runtime::checkpoint::io::{StoreCallError, StorePhase, capacity_store_call, store_call};
-use crate::runtime::continuation::{
-    RestoredContinuationFrame, checkpoint_bundle_error, decode_restored_continuation,
-};
-use crate::runtime::durable::bootstrap::{
-    self, prepare_durable_genesis, recover_or_create, release_store_lease,
-};
-use crate::runtime::durable::branch::{
-    operation_run_id, validate_durable_builder, validate_session_operation_id,
-};
+use crate::runtime::continuation::{RestoredContinuationFrame, decode_restored_continuation};
+use crate::runtime::durable::bootstrap::prepare_durable_genesis;
+use crate::runtime::durable::branch::{validate_durable_builder, validate_session_operation_id};
 use crate::runtime::durable::turn_recovery::{
-    checkpoint_requires_closed_recovery, reopen_closes_working_turn_at, validate_loaded_address,
+    checkpoint_requires_closed_recovery, reopen_closes_working_turn_at,
 };
 use crate::runtime::durable::{
     DurableGenesisIdentities, DurableOpenVerification, DurableRuntimeOpen, DurableSessionAddress,
     DurableSessionRuntime,
 };
-use crate::runtime::{Agent, AgentBuilder, DurableRuntimeBootstrap};
-use crate::{
-    AcquireBranch, AgentError, AgentErrorKind, CreateSession, RuntimeCheckpointCodec, SessionRef,
-};
+use crate::runtime::{Agent, AgentBuilder};
+use crate::session::row_store::{Committed, FeedRows, NewSession};
+use crate::{AgentError, AgentErrorKind, BranchRevision, SessionStoreError};
 use plakous_model::CanonicalHistory;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
+
 // Lower retained replay with fresh destination authority before any store write.
 // Prepared calls are dropped, never dispatched; no carried tool becomes work.
 pub(crate) async fn validate_seed_replay(
@@ -94,7 +91,7 @@ pub(crate) async fn validate_seed_replay(
             builder.clock.now(),
         );
         let request = ModelRequest::from_parts(
-            checkpoint.manifest().canonical().stable_prefix().clone(),
+            checkpoint.canonical().stable_prefix().clone(),
             ConversationView::from_shared(
                 CanonicalHistory::new(vec![segment.clone()])
                     .map_err(|e| AgentError::new(AgentErrorKind::InvalidInput, e.to_string()))?,
@@ -115,14 +112,7 @@ pub(crate) async fn validate_seed_replay(
                 builder.initial_model_authority.clone(),
                 builder.clock.now(),
             )
-            .with_cache_affinity(
-                checkpoint
-                    .manifest()
-                    .canonical()
-                    .context()
-                    .affinity()
-                    .clone(),
-            ),
+            .with_cache_affinity(checkpoint.canonical().context().affinity().clone()),
         );
         prepared.map_err(|e| {
             AgentError::new(
@@ -159,27 +149,74 @@ impl DurableSessionRuntime {
         &self,
         operation_id: &str,
     ) -> Result<Option<DurableSessionAddress>, AgentError> {
-        validate_session_operation_id(operation_id)?;
-        let identities = DurableGenesisIdentities::new(operation_id)?;
-        let session = SessionRef::new(identities.session_id, identities.branch_id);
-        if bootstrap::recover_persisted_create(
-            Arc::clone(&self.store),
-            session,
-            identities.run_id,
-            self.lease_seconds,
-            identities.checkpoint_id,
+        let address = Self::genesis_address_for(operation_id)?;
+        let page = match store_call(
+            StorePhase::ReadFeed,
             self.store_timeouts.operation,
+            self.store
+                .read_feed(address.session_id, FeedSeq::ZERO, NonZeroUsize::MIN),
         )
-        .await?
-        .is_none()
+        .await
         {
-            return Ok(None);
+            Ok(page) => page,
+            Err(error) if error.is(SessionStoreError::NotFound) => return Ok(None),
+            Err(error) => return Err(error.into_agent()),
+        };
+        if let FeedRows::Records { records, .. } = page
+            && let Some(record) = records.first()
+            && record.header().session_id == address.session_id
+            && record.header().branch_id == address.branch_id
+            && record.header().seq == FeedSeq::new(1)
+            && matches!(record.header().change, FeedChange::Created { genesis, revision, .. }
+                if genesis == address.checkpoint_id && revision == BranchRevision::INITIAL)
+            && record.facts().iter().any(|fact| {
+                matches!(fact,
+                FeedFact::SessionCreated { operation_id: id, .. } if id == operation_id)
+            })
+        {
+            return Ok(Some(address));
         }
-        Ok(Some(DurableSessionAddress::new(
-            identities.session_id,
-            identities.branch_id,
-            identities.checkpoint_id,
-        )))
+        Err(AgentError::from_store(SessionStoreError::IdentityConflict))
+    }
+
+    /// A second submission with the same checkpoint id returns the first
+    /// publication, even when its acknowledgement was lost.
+    pub(super) async fn publish_rows<F>(
+        &self,
+        phase: StorePhase,
+        mut write: impl FnMut() -> F,
+        expected: DurableSessionAddress,
+    ) -> Result<FeedSeq, AgentError>
+    where
+        F: Future<Output = Result<Committed, SessionStoreError>>,
+    {
+        let mut result =
+            capacity_store_call(phase, self.store_timeouts.operation, &mut write, || {
+                self.store.storage_wait_cancelled()
+            })
+            .await;
+        if result.as_ref().is_err_and(StoreCallError::is_retryable) {
+            result = capacity_store_call(phase, self.store_timeouts.operation, write, || {
+                self.store.storage_wait_cancelled()
+            })
+            .await;
+        }
+        let committed = result.map_err(|error| {
+            if error.is_retryable() {
+                error.into_ambiguous_agent()
+            } else {
+                error.into_agent()
+            }
+        })?;
+        if committed.session != expected.session_id
+            || committed.branch != expected.branch_id
+            || committed.head.checkpoint != expected.checkpoint_id
+            || committed.head.revision != BranchRevision::INITIAL
+            || committed.seq == FeedSeq::ZERO
+        {
+            return Err(AgentError::from_store(SessionStoreError::corrupt()));
+        }
+        Ok(committed.seq)
     }
 
     /// Atomically creates an exact genesis checkpoint and attaches its driver.
@@ -192,8 +229,7 @@ impl DurableSessionRuntime {
     /// # Errors
     ///
     /// Returns a typed validation, fresh-authority, identity, store, or driver
-    /// construction error. Any acquired lease is released on validation/build
-    /// failure.
+    /// construction error.
     pub async fn create(
         &self,
         operation_id: &str,
@@ -219,24 +255,6 @@ impl DurableSessionRuntime {
         builder: AgentBuilder,
         history: CanonicalHistory,
     ) -> Result<Agent, AgentError> {
-        // A carry's source lease ends once its create settles: the store
-        // moved the head away from it, or the carry failed.
-        let held = builder.line_carry.as_ref().map(|carry| carry.held_lease());
-        let created = Box::pin(self.create_genesis(operation_id, builder, history)).await;
-        if let Some(lease) = held {
-            let _unreleased =
-                release_store_lease(Arc::clone(&self.store), lease, self.store_timeouts.cleanup)
-                    .await;
-        }
-        created
-    }
-
-    async fn create_genesis(
-        &self,
-        operation_id: &str,
-        builder: AgentBuilder,
-        history: CanonicalHistory,
-    ) -> Result<Agent, AgentError> {
         validate_session_operation_id(operation_id)?;
         validate_durable_builder(&builder)?;
         let admission = sealed_runtime_admission(&builder).await?;
@@ -248,76 +266,40 @@ impl DurableSessionRuntime {
             self.durability,
             history,
         )?;
-        let bundle =
-            RuntimeCheckpointCodec::bundle(&checkpoint, None).map_err(checkpoint_bundle_error)?;
-        let request = CreateSession::new(
-            SessionRef::new(identities.session_id, identities.branch_id),
-            admission.fact.observed_at(),
-            identities.run_id,
-            self.lease_seconds,
-            bundle,
-        )
-        .with_line_origin(builder.line_origin.clone());
-        let mut facts = crate::feed::facts::genesis_facts(operation_id, &checkpoint);
-        let request = match builder
-            .line_carry
-            .as_ref()
-            .map(|carry| carry.continuation())
-        {
-            Some((continuation, line, generation)) => {
-                if !continuation.consumed_terminals().is_empty() {
-                    facts.push(crate::feed::FeedFact::LineJobTerminalsConsumed {
-                        line,
-                        generation,
-                        jobs: continuation.consumed_terminals().to_vec(),
-                    });
-                }
-                request.continuing_line(continuation)
-            }
-            None => request,
-        }
-        .with_feed_facts(facts);
-        let receipt = recover_or_create(
-            Arc::clone(&self.store),
-            request,
-            self.store_timeouts.operation,
-        )
-        .await?;
-        release_store_lease(
-            Arc::clone(&self.store),
-            receipt.lease().clone(),
-            self.store_timeouts.operation,
-        )
-        .await?;
-        let owner = operation_run_id(&self.instance_nonce, operation_id)?;
-        let lease = capacity_store_call(
-            StorePhase::Acquire,
-            self.store_timeouts.operation,
-            || {
-                self.store.acquire(AcquireBranch::new(
-                    receipt.branch().session(),
-                    owner,
-                    self.lease_seconds,
-                ))
-            },
-            || self.store.storage_wait_cancelled(),
-        )
-        .await
-        .map_err(StoreCallError::into_agent)?;
+        let request = NewSession {
+            session: identities.session_id,
+            branch: identities.branch_id,
+            genesis: identities.checkpoint_id,
+            durability: self.durability,
+            created_at: admission.fact.observed_at(),
+            origin: builder.line_origin.clone(),
+            binding: checkpoint.binding_bytes()?,
+            context: checkpoint.context_bytes()?,
+            items: segments(checkpoint.canonical().history(), None),
+            rows: checkpoint.auxiliary_rows(None)?,
+            facts: crate::feed::facts::genesis_facts(operation_id, &checkpoint),
+        };
         let address = DurableSessionAddress::new(
             identities.session_id,
             identities.branch_id,
             identities.checkpoint_id,
         );
-        let bootstrap = DurableRuntimeBootstrap::open(
-            Arc::clone(&self.store),
-            lease,
+        self.publish_rows(
+            StorePhase::Create,
+            || self.store.create(request.clone()),
             address,
-            self.durability,
-            admission,
-            self.store_timeouts,
         )
         .await?;
+        // Even a successful retry must use the stored affinity and genesis,
+        // not the fresh candidate prepared by this call.
+        let loaded = self.load_exact(address).await?;
+        if loaded.checkpoint.canonical().history() != checkpoint.canonical().history()
+            || loaded.checkpoint.named_state() != checkpoint.named_state()
+            || loaded.checkpoint.jobs() != checkpoint.jobs()
+        {
+            return Err(AgentError::from_store(SessionStoreError::IdentityConflict));
+        }
+        let bootstrap = self.bootstrap(loaded, admission, false)?;
         Box::pin(builder.build_durable(bootstrap)).await
     }
 
@@ -325,7 +307,7 @@ impl DurableSessionRuntime {
     ///
     /// # Errors
     ///
-    /// Returns a typed stale-address, fresh-authority, compatibility, lease,
+    /// Returns a typed stale-address, fresh-authority, compatibility,
     /// store, or driver-construction error. It never opens the latest head by
     /// substitution.
     pub async fn open(
@@ -336,87 +318,29 @@ impl DurableSessionRuntime {
     ) -> Result<DurableRuntimeOpen, AgentError> {
         validate_session_operation_id(operation_id)?;
         validate_durable_builder(&builder)?;
-        let loaded = store_call(
-            StorePhase::LoadBranch,
-            self.store_timeouts.operation,
-            self.store.load_branch(address.session(), "reopen"),
-        )
-        .await
-        .map_err(StoreCallError::into_agent)?;
-        validate_loaded_address(&loaded, address, self.durability)?;
+        let loaded = self.load_exact(address).await?;
         // An unfinished turn this open closes itself is not recovery-only:
         // opening it is how it recovers (spec 01 §13.1). Everything else
         // outstanding still is.
-        let abandonable = reopen_closes_working_turn_at(
-            loaded.checkpoint().checkpoint(),
-            builder.decision_barrier,
-        );
-        let restored = decode_restored_continuation(loaded.checkpoint().checkpoint());
-        if checkpoint_requires_closed_recovery(loaded.checkpoint().checkpoint())
-            && !abandonable
-            && restored.is_err()
+        if checkpoint_requires_closed_recovery(&loaded.checkpoint)
+            && !reopen_closes_working_turn_at(&loaded.checkpoint, builder.decision_barrier)
         {
-            return Ok(DurableRuntimeOpen::RecoveryRequired {
-                address,
-                retry_after_seconds: None,
-            });
-        }
-        // A barrier this open closes is not restored, so its expiry is moot.
-        if !abandonable
-            && let Ok(frame) = restored
-            && matches!(
-                &frame,
-                RestoredContinuationFrame::EffectDecision(effect)
-                    if builder.clock.now() >= effect.decision_expires_at
-            )
-        {
-            return Ok(DurableRuntimeOpen::RecoveryRequired {
-                address,
-                retry_after_seconds: None,
-            });
-        }
-        let admission = sealed_runtime_admission(&builder).await?;
-        let owner = operation_run_id(&self.instance_nonce, operation_id)?;
-        let lease = match capacity_store_call(
-            StorePhase::Acquire,
-            self.store_timeouts.operation,
-            || {
-                self.store.acquire(AcquireBranch::new(
-                    address.session(),
-                    owner,
-                    self.lease_seconds,
-                ))
-            },
-            || self.store.storage_wait_cancelled(),
-        )
-        .await
-        {
-            Ok(lease) => lease,
-            // The branch is still leased, which after a process loss means the
-            // dead holder's lease has not expired yet. Abandoning its turn is
-            // this open's to do once it can hold the branch, and until then the
-            // session is recovery-only exactly as it was before this open
-            // learned it could abandon anything. Every other acquisition
-            // failure keeps its own error.
-            Err(error) if abandonable && error.is(crate::SessionStoreError::LeaseHeld) => {
+            let restorable = match decode_restored_continuation(&loaded.checkpoint) {
+                Ok(RestoredContinuationFrame::EffectDecision(effect)) => {
+                    builder.clock.now() < effect.decision_expires_at
+                }
+                Ok(_) => true,
+                Err(_) => false,
+            };
+            if !restorable {
                 return Ok(DurableRuntimeOpen::RecoveryRequired {
                     address,
-                    // The holder renews for at most this long, so a lease left
-                    // behind by a dead process is gone by then at the latest.
-                    retry_after_seconds: Some(self.lease_seconds.get()),
+                    retry_after_seconds: None,
                 });
             }
-            Err(error) => return Err(error.into_agent()),
-        };
-        let bootstrap = DurableRuntimeBootstrap::open(
-            Arc::clone(&self.store),
-            lease,
-            address,
-            self.durability,
-            admission,
-            self.store_timeouts,
-        )
-        .await?;
+        }
+        let admission = sealed_runtime_admission(&builder).await?;
+        let bootstrap = self.bootstrap(loaded, admission, false)?;
         let agent = Box::pin(builder.build_durable(bootstrap)).await?;
         if let Some(turn) = agent.recovered_turn() {
             return Ok(DurableRuntimeOpen::RestoredWorking { agent, turn });
@@ -436,7 +360,7 @@ impl DurableSessionRuntime {
     /// It loads the branch, runs the same runtime admission and the same
     /// construction (persisted plan, tools, presentation, environment and
     /// request-prefix comparisons) an open runs, then drops the constructed
-    /// runtime. It acquires no lease, starts no driver, publishes no recovery
+    /// runtime. It starts no driver, publishes no recovery
     /// and writes nothing. A head with unsettled work is not verified.
     ///
     /// # Errors
@@ -449,35 +373,12 @@ impl DurableSessionRuntime {
         builder: AgentBuilder,
     ) -> Result<DurableOpenVerification, AgentError> {
         validate_durable_builder(&builder)?;
-        let loaded = store_call(
-            StorePhase::LoadBranch,
-            self.store_timeouts.operation,
-            self.store.load_branch(address.session(), "verify_reopen"),
-        )
-        .await
-        .map_err(StoreCallError::into_agent)?;
-        validate_loaded_address(&loaded, address, self.durability)?;
-        let topology = loaded.checkpoint().checkpoint().manifest().topology();
-        super::line_head::require_line_head(
-            &self.store,
-            self.store_timeouts,
-            address.session(),
-            topology.line,
-            topology.line_generation,
-        )
-        .await?;
-        if checkpoint_requires_closed_recovery(loaded.checkpoint().checkpoint()) {
+        let loaded = self.load_exact(address).await?;
+        if checkpoint_requires_closed_recovery(&loaded.checkpoint) {
             return Ok(DurableOpenVerification::UnsettledWork);
         }
         let admission = sealed_runtime_admission(&builder).await?;
-        let bootstrap = DurableRuntimeBootstrap::inspect(
-            Arc::clone(&self.store),
-            &loaded,
-            address,
-            self.durability,
-            admission,
-            self.store_timeouts,
-        )?;
+        let bootstrap = self.bootstrap(loaded, admission, true)?;
         drop(crate::runtime::PreparedAgent::new_durable(
             builder, bootstrap,
         )?);

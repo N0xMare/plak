@@ -26,9 +26,9 @@ use crate::feed::{
 };
 use crate::internal::JobRow;
 use crate::{
-    AgentError, AgentErrorKind, CommandId, ContextOverflowRemedy, ControlErrorKind,
+    AgentError, AgentErrorKind, CommandId, ContextOverflowRemedy, ControlErrorKind, DriverState,
     DurableCommandDisposition, DurableCommandRecord, DurableOperationRecord, DurableOperationState,
-    RuntimeCheckpoint, TurnUsage,
+    TurnUsage,
 };
 
 /// What one command record says about itself.
@@ -48,7 +48,7 @@ pub(crate) fn command_view(record: &DurableCommandRecord) -> Result<CommandView,
     Ok(CommandView { kind, rejection })
 }
 
-fn command_frame<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
+pub(super) fn command_frame<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
     let (length, tail) = rest.split_first_chunk::<8>()?;
     let length = usize::try_from(u64::from_be_bytes(*length)).ok()?;
     let (frame, tail) = tail.split_at_checked(length)?;
@@ -127,11 +127,10 @@ fn call_view(call: &ToolCallBlock) -> EffectView {
 
 /// The command operation the ledger recorded for an accepted command.
 pub(crate) fn command_operation_id(
-    successor: &RuntimeCheckpoint,
+    successor: &DriverState,
     command: &DurableCommandRecord,
 ) -> Option<u64> {
     successor
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -252,15 +251,15 @@ pub(crate) fn compaction_failure(
     let DurableOperationState::Finalized(evidence) = record.state() else {
         return Err(integrity("compaction failure is not finalized"));
     };
-    super::durable::compaction_recovery::decode_compaction_failure_evidence(evidence)
+    decode_compaction_failure_evidence(evidence)
 }
 
 /// Whether the closure record names this operation among those it abandoned.
 pub(crate) fn operation_abandoned_at(
-    successor: &RuntimeCheckpoint,
+    successor: &DriverState,
     operation_id: u64,
 ) -> Result<bool, AgentError> {
-    for record in successor.manifest().ledger().operations() {
+    for record in successor.ledger().operations() {
         let crate::DurableOperationKind::Command {
             turn_id: Some(turn_id),
         } = record.kind()
@@ -303,8 +302,8 @@ pub(crate) enum CommandOperation {
 }
 
 pub(crate) fn command_operation(
-    _parent: &RuntimeCheckpoint,
-    successor: &Arc<RuntimeCheckpoint>,
+    _parent: &DriverState,
+    successor: &Arc<DriverState>,
     record: &DurableOperationRecord,
 ) -> Result<CommandOperation, AgentError> {
     let crate::DurableOperationKind::Command {
@@ -313,7 +312,7 @@ pub(crate) fn command_operation(
     else {
         return Ok(CommandOperation::Other);
     };
-    let commands = successor.manifest().ledger().commands();
+    let commands = successor.ledger().commands();
     let Some(command) = commands.into_iter().find(|command| {
         command.turn_id() == Some(*turn_id)
             && command.disposition() == DurableCommandDisposition::Accepted
@@ -439,13 +438,20 @@ pub enum FeedOperationCall {
 ///
 /// Returns an integrity failure for a record this build cannot read.
 pub fn checkpoint_operation_call(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     operation_id: u64,
 ) -> Result<Option<FeedOperationCall>, AgentError> {
-    let ledger = checkpoint.manifest().ledger();
+    let ledger = checkpoint.ledger();
     let Some(record) = ledger.operation(operation_id) else {
         return Ok(None);
     };
+    operation_call(record, Some(checkpoint))
+}
+
+fn operation_call(
+    record: &DurableOperationRecord,
+    checkpoint: Option<&DriverState>,
+) -> Result<Option<FeedOperationCall>, AgentError> {
     Ok(match record.kind() {
         crate::DurableOperationKind::Effect { call_id, .. } => match decode_effect_call(record) {
             Ok(requested) => Some(FeedOperationCall::Effect {
@@ -467,31 +473,34 @@ pub fn checkpoint_operation_call(
             })
         }
         crate::DurableOperationKind::ProcessSession { session_id, .. } => {
-            Some(FeedOperationCall::Job(
-                checkpoint
-                    .manifest()
+            Some(FeedOperationCall::Job(checkpoint.and_then(|state| {
+                state
                     .jobs()
                     .rows()
                     .iter()
                     .find(|row| row.session_id == *session_id)
-                    .cloned(),
-            ))
+                    .cloned()
+            })))
         }
-        crate::DurableOperationKind::Command { turn_id: Some(_) } => ledger
-            .commands()
-            .into_iter()
-            .find(|command| command.command_component().bytes() == record.request().bytes())
-            .map(command_envelope)
-            .transpose()?
-            .filter(|envelope| {
-                matches!(
-                    envelope.effect,
-                    DurableActorCommandEffect::SteerQueued { .. }
-                )
-            })
-            .map(|envelope| steer_text(&envelope.canonical_input))
-            .transpose()?
-            .map(FeedOperationCall::Steer),
+        crate::DurableOperationKind::Command { turn_id: Some(_) } => {
+            checkpoint
+                .and_then(|state| {
+                    state.ledger().commands().into_iter().find(|command| {
+                        command.command_component().bytes() == record.request().bytes()
+                    })
+                })
+                .map(command_envelope)
+                .transpose()?
+                .filter(|envelope| {
+                    matches!(
+                        envelope.effect,
+                        DurableActorCommandEffect::SteerQueued { .. }
+                    )
+                })
+                .map(|envelope| steer_text(&envelope.canonical_input))
+                .transpose()?
+                .map(FeedOperationCall::Steer)
+        }
         _ => None,
     })
 }
@@ -552,7 +561,7 @@ fn steer_text(mut rest: &[u8]) -> Result<String, AgentError> {
     reason = "the pure read carries only the terminal and its interruption report"
 )]
 pub fn checkpoint_turn_terminal(
-    checkpoint: &Arc<RuntimeCheckpoint>,
+    checkpoint: &Arc<DriverState>,
     turn_id: TurnId,
 ) -> Result<Option<(crate::TurnResult, Option<crate::AbandonedTurnReport>)>, AgentError> {
     read_checkpoint_turn_terminal(checkpoint, turn_id, false)
@@ -568,7 +577,7 @@ pub fn checkpoint_turn_terminal(
     reason = "the pure read carries the terminal and interruption report"
 )]
 pub fn checkpoint_retained_turn_terminal(
-    checkpoint: &Arc<RuntimeCheckpoint>,
+    checkpoint: &Arc<DriverState>,
     turn_id: TurnId,
 ) -> Result<Option<(crate::TurnResult, Option<crate::AbandonedTurnReport>)>, AgentError> {
     read_checkpoint_turn_terminal(checkpoint, turn_id, true)
@@ -580,10 +589,10 @@ pub fn checkpoint_retained_turn_terminal(
 /// # Errors
 /// Returns an integrity error when the admitted command cannot be decoded.
 pub fn checkpoint_completed_terminal_source(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     turn_id: TurnId,
 ) -> Result<Option<CheckpointId>, AgentError> {
-    for command in checkpoint.manifest().ledger().commands() {
+    for command in checkpoint.ledger().commands() {
         if command.turn_id() != Some(turn_id)
             || command.disposition() != DurableCommandDisposition::Accepted
             || !matches!(
@@ -612,12 +621,12 @@ pub fn checkpoint_completed_terminal_source(
     reason = "the pure read carries the terminal and interruption report"
 )]
 fn read_checkpoint_turn_terminal(
-    checkpoint: &Arc<RuntimeCheckpoint>,
+    checkpoint: &Arc<DriverState>,
     turn_id: TurnId,
     retained_lookup: bool,
 ) -> Result<Option<(crate::TurnResult, Option<crate::AbandonedTurnReport>)>, AgentError> {
     let mut root = None;
-    for command in checkpoint.manifest().ledger().commands() {
+    for command in checkpoint.ledger().commands() {
         if command.turn_id() == Some(turn_id)
             && command.disposition() == DurableCommandDisposition::Accepted
             && matches!(
@@ -635,10 +644,7 @@ fn read_checkpoint_turn_terminal(
     let Some(command_id) = root else {
         return Ok(None);
     };
-    if !matches!(
-        checkpoint.manifest().lifecycle(),
-        crate::RuntimeLifecycle::Quiescent
-    ) {
+    if !matches!(checkpoint.lifecycle(), crate::RuntimeLifecycle::Quiescent) {
         let Ok(terminal) =
             super::continuation::terminal_record_at_checkpoint(checkpoint, &command_id)
         else {
@@ -654,27 +660,111 @@ fn read_checkpoint_turn_terminal(
     };
     if terminal.checkpoint_id != checkpoint.id() && !retained_lookup {
         let enriched_here = terminal.abandonment.is_some()
-            && checkpoint
-                .manifest()
-                .ledger()
-                .operations()
-                .into_iter()
-                .any(|record| {
-                    record.operation_id() == terminal.operation_id.0
-                        && record
-                            .transitions()
-                            .last()
-                            .is_some_and(|transition| transition.checkpoint_id() == checkpoint.id())
-                });
+            && checkpoint.ledger().operations().into_iter().any(|record| {
+                record.operation_id() == terminal.operation_id.0
+                    && record
+                        .transitions()
+                        .last()
+                        .is_some_and(|transition| transition.checkpoint_id() == checkpoint.id())
+            });
         if !enriched_here {
             return Ok(None);
         }
     }
     if matches!(terminal.outcome, DurableTerminalOutcome::Completed(_))
-        && terminal.conversation_identity != checkpoint.manifest().canonical().history().identity()
+        && terminal.conversation_identity != checkpoint.canonical().history().identity()
     {
         return Err(integrity("terminal conversation identity is inconsistent"));
     }
     let report = terminal.abandonment.clone();
     terminal_turn_result(&terminal, Arc::clone(checkpoint)).map(|result| Some((result, report)))
+}
+pub(in crate::runtime) fn decode_compaction_failure_evidence(
+    evidence: &crate::ReconstructiveComponent,
+) -> Result<AgentError, AgentError> {
+    let (disposition, durable): (String, super::terminal::DurableAgentError) =
+        serde_json::from_slice(evidence.bytes())
+            .map_err(|_| integrity("compaction failure evidence is not reconstructive"))?;
+    if disposition != "failed" {
+        return Err(integrity(
+            "compaction failure evidence has a contradictory disposition",
+        ));
+    }
+    let error = durable.into_error()?;
+    if error.kind() == AgentErrorKind::OutcomeUnknown
+        || super::operation_record::operation_result_component::<()>(&Err(error.clone()))?
+            != *evidence
+    {
+        return Err(integrity(
+            "compaction failure evidence is ambiguous or non-canonical",
+        ));
+    }
+    Ok(error)
+}
+
+/// Projects the call phases visible at the requested feed position.
+///
+/// # Errors
+/// Returns an integrity error for inconsistent phase evidence.
+pub fn row_operation_call(
+    rows: &[crate::internal::rows::CallPhaseRow],
+) -> Result<Option<FeedOperationCall>, AgentError> {
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let record = crate::RuntimeOperationLedger::call_from_rows(rows)?;
+    operation_call(&record, None)
+}
+
+/// Reads an original effect result at a placeholder pass's source when the
+/// superseded history has already been pruned.
+///
+/// # Errors
+/// Returns an integrity error if the call and result disagree.
+pub fn row_completed_effect(
+    rows: &[crate::internal::rows::CallPhaseRow],
+    id: CallId,
+) -> Result<Option<(ToolCallBlock, plakous_model::ToolResultBlock)>, AgentError> {
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let record = crate::RuntimeOperationLedger::call_from_rows(rows)?;
+    let DurableOperationState::Completed(evidence) = record.state() else {
+        return Ok(None);
+    };
+    let Ok(("completed-tool-outcome-v1", _, execution)) =
+        serde_json::from_slice::<(&str, plakous_model::EntryId, super::ToolExecutionResult)>(
+            evidence.bytes(),
+        )
+    else {
+        return Ok(None);
+    };
+    let call = decode_effect_call(&record)?.into_call();
+    if call.call_id() != id || execution.result.call_id() != id {
+        return Err(integrity("retained effect has a different call identity"));
+    }
+    Ok(Some((call, execution.result)))
+}
+
+/// Projects a closed turn against its exact as-of history.
+///
+/// # Errors
+/// Returns an integrity error for a malformed terminal or the wrong history.
+#[allow(
+    clippy::type_complexity,
+    reason = "the result and its optional abandonment report travel together"
+)]
+pub fn row_turn_terminal(
+    bytes: &[u8],
+    state: &Arc<DriverState>,
+) -> Result<Option<(crate::TurnResult, Option<crate::AbandonedTurnReport>)>, AgentError> {
+    let terminal =
+        read_terminal_result_record(bytes).map_err(|_| integrity("invalid turn terminal"))?;
+    if matches!(terminal.outcome, DurableTerminalOutcome::Completed(_))
+        && terminal.conversation_identity != state.canonical().history().identity()
+    {
+        return Err(integrity("terminal conversation identity is inconsistent"));
+    }
+    let result = terminal_turn_result(&terminal, Arc::clone(state))?;
+    Ok(Some((result, terminal.abandonment)))
 }

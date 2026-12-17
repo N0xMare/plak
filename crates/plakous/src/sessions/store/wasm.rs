@@ -20,7 +20,7 @@ use plakous_model::HistorySegment;
 
 use super::MemoryStoreLimits;
 use super::rows::{self, Meta};
-use super::sqlite::sql::Connection;
+use super::sql::Connection;
 
 /// One activation's handle to its object's row store.
 pub(in crate::sessions) struct WasmRowStore {
@@ -47,7 +47,7 @@ pub(in crate::sessions) fn open_wasm_rows(
     Ok((
         WasmRowStore {
             connection,
-            meta: Meta::new(generation, limits),
+            meta: Meta::new(generation, limits, RuntimeDurability::Required),
         },
         seed,
     ))
@@ -61,25 +61,6 @@ impl WasmRowStore {
         // The connection is a handle to the isolate's host function; a clone
         // names the same storage.
         operation(&mut self.connection.clone(), &self.meta)
-    }
-
-    const fn meta(&self) -> &Meta {
-        &self.meta
-    }
-
-    #[allow(clippy::unused_self, reason = "matches the native backend's report")]
-    const fn report(&self) -> DurabilityReport {
-        DurabilityReport::from_store(RuntimeDurability::Required, 0, None)
-    }
-
-    /// The platform reclaims object storage itself.
-    #[allow(
-        clippy::unused_self,
-        clippy::unnecessary_wraps,
-        reason = "matches the native backend's maintenance step"
-    )]
-    const fn vacuum(&self) -> Result<(), SessionStoreError> {
-        Ok(())
     }
 }
 

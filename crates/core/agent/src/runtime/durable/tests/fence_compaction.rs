@@ -1,8 +1,7 @@
 use super::*;
 
-pub(super) fn compaction_workflow_count(checkpoint: &RuntimeCheckpoint) -> usize {
+pub(super) fn compaction_workflow_count(checkpoint: &DriverState) -> usize {
     checkpoint
-        .manifest()
         .ledger()
         .operations()
         .iter()
@@ -164,7 +163,7 @@ async fn compact_session_from_endpoint_during_in_flight_model_is_busy() -> TestR
     })
     .await?;
     let checkpoint = agent.checkpoint();
-    let topology = checkpoint.manifest().topology();
+    let topology = checkpoint.topology();
     let (builder, _) = recovery_compaction_fixture(
         workspace,
         plakous_test_support::ScriptedRecoveryState::new(),
@@ -223,14 +222,13 @@ async fn scheduled_tool_group_fence_compacts_then_continues_turn() -> TestResult
         "tool turn continued after the scheduled-compaction fence path"
     );
     assert!(matches!(
-        result.checkpoint().manifest().lifecycle(),
+        result.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
     // The fold reset the anchor mid-turn, so the turn terminal records the
     // anchor of a round sent after it, never the pre-compaction one.
     let anchor = result
         .checkpoint()
-        .manifest()
         .canonical()
         .context()
         .occupancy_anchor()
@@ -306,9 +304,8 @@ pub(super) fn provider_overflow_agent(
     Ok((agent, model))
 }
 
-fn steering_notes(checkpoint: &RuntimeCheckpoint) -> Vec<String> {
+fn steering_notes(checkpoint: &DriverState) -> Vec<String> {
     checkpoint
-        .manifest()
         .canonical()
         .history()
         .segments()
@@ -325,9 +322,8 @@ fn steering_notes(checkpoint: &RuntimeCheckpoint) -> Vec<String> {
         .collect()
 }
 
-fn user_items_with_text(checkpoint: &RuntimeCheckpoint, text: &str) -> usize {
+fn user_items_with_text(checkpoint: &DriverState, text: &str) -> usize {
     checkpoint
-        .manifest()
         .canonical()
         .history()
         .segments()
@@ -405,11 +401,7 @@ async fn an_idle_compaction_note_opens_the_next_turn_once() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
     let descriptor = durable_test_descriptor("test.route")?;
     let model = Arc::new(
         ArtifactModel::new(
@@ -436,13 +428,12 @@ async fn an_idle_compaction_note_opens_the_next_turn_once() -> TestResult {
     assert!(
         agent
             .checkpoint()
-            .manifest()
             .canonical()
             .context()
             .request_anchor()
             .is_some()
     );
-    let topology = agent.checkpoint().manifest().topology();
+    let topology = agent.checkpoint().topology();
     let (builder, _) = recovery_compaction_fixture(
         Arc::clone(&workspace),
         plakous_test_support::ScriptedRecoveryState::new(),
@@ -472,7 +463,6 @@ async fn an_idle_compaction_note_opens_the_next_turn_once() -> TestResult {
     assert!(
         agent
             .checkpoint()
-            .manifest()
             .canonical()
             .context()
             .request_anchor()
@@ -481,7 +471,6 @@ async fn an_idle_compaction_note_opens_the_next_turn_once() -> TestResult {
     assert!(
         agent
             .checkpoint()
-            .manifest()
             .canonical()
             .context()
             .occupancy_anchor()
@@ -544,7 +533,6 @@ async fn an_idle_compaction_note_opens_the_next_turn_once() -> TestResult {
         vec!["restored plan: idle".to_owned()]
     );
     let texts = checkpoint
-        .manifest()
         .canonical()
         .history()
         .segments()
@@ -595,7 +583,7 @@ async fn a_second_provider_overflow_in_one_turn_fails_it() -> TestResult {
     assert_eq!(compaction_workflow_count(result.checkpoint()), 1);
     assert_eq!(model.calls.load(Ordering::Acquire), 5);
     assert!(matches!(
-        result.checkpoint().manifest().lifecycle(),
+        result.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
     agent.shutdown().await?;
@@ -658,7 +646,7 @@ async fn scheduled_compaction_skips_when_occupancy_below_threshold() -> TestResu
     );
     assert!(model.calls.load(Ordering::Acquire) >= 3);
     assert!(matches!(
-        result.checkpoint().manifest().lifecycle(),
+        result.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
     agent.shutdown().await?;

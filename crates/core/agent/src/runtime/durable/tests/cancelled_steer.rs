@@ -43,11 +43,7 @@ async fn live_cancel_settles_a_queued_steer_as_unapplied() -> TestResult {
     let tool = Arc::new(HeldTool::default());
     let registry = held_probe_registry(tool.clone())?;
     let store = Arc::new(TestCreateStore::default());
-    let runtime = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let runtime = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = runtime
         .create(
             "create:cancel-steer",

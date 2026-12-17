@@ -2,12 +2,11 @@
 
 use super::{
     Actor, AgentSessionsError, BranchId, CallId, CheckpointId, CompactionSummary, ContextStatus,
-    Digest, DurableSessionAddress, EffectiveProviderConfigurationId, EntryId, FromStr,
-    MAX_OPERATION_ID_BYTES, ModelAdapterProfileId, ModelFamilyId, ModelId, ModelRouteBinding,
-    OpenedSession, ProtocolId, Provenance, RecoveredTurnHandle, RecoveryAction, RecoveryObligation,
-    RouteId, RuntimeCheckpoint, RuntimeLifecycle, SelectedProviderConfigurationId, SessionId,
-    SessionRef, SessionRuntimeBinding, Timestamp, ToolExecutorId, ToolName, ToolOutcome,
-    WorkingRecoveryPhase, fmt,
+    Digest, DriverState, DurableSessionAddress, EffectiveProviderConfigurationId, EntryId, FromStr,
+    MAX_OPERATION_ID_BYTES, ModelAdapterProfileId, ModelFamilyId, ModelId, OpenedSession,
+    ProtocolId, Provenance, RecoveredTurnHandle, RecoveryAction, RecoveryObligation, RouteId,
+    RuntimeLifecycle, SelectedProviderConfigurationId, SessionId, SessionRuntimeBinding, Timestamp,
+    ToolExecutorId, ToolName, ToolOutcome, WorkingRecoveryPhase, fmt,
 };
 use plakous_agent::UserInput;
 mod binding;
@@ -36,10 +35,6 @@ pub struct SessionLocator {
 }
 
 impl SessionLocator {
-    pub(super) const fn session_ref(self) -> SessionRef {
-        SessionRef::new(self.session_id, self.branch_id)
-    }
-
     pub(super) const fn from_durable(address: DurableSessionAddress) -> Self {
         Self::new(
             address.session_id(),
@@ -75,47 +70,16 @@ pub struct CreateSessionRequest {
     pub(super) operation_id: SessionOperationId,
     pub(super) runtime: SessionRuntimeBinding,
     pub(super) history: Option<super::PortableSessionHistory>,
-    pub(super) line: Option<CreateLine>,
-}
-
-/// Which line a new session's genesis joins.
-#[derive(Clone, Debug)]
-pub(super) enum CreateLine {
-    /// Become the next head of the line `source` heads (a same-store carry).
-    Continue(SessionLocator),
-    /// Start a new line recording where its history came from.
-    Imported(String),
+    pub(super) line: Option<String>,
 }
 
 impl CreateSessionRequest {
-    /// Makes the new session the next head of the agent line whose head is
-    /// `source`'s branch (a same-store carry), fenced like a rebind: the
-    /// create takes the head's lease, reads its job ledger and folds the
-    /// line's pending job terminals, and its transaction moves the head only
-    /// if that exact head is still current, so the branch becomes read-only
-    /// history with every job row and notice handed over exactly once. A
-    /// branch that is already superseded has no line to continue, and the
-    /// new session starts a new line naming the branch it was carried from.
-    ///
-    /// The create is refused with [`AgentSessionsErrorKind::Ownership`]
-    /// while another owner, including a lease-only holder, holds the head;
-    /// [`AgentSessionsErrorKind::NotQuiescent`] while the head has an
-    /// unfinished turn or workflow; and
-    /// [`AgentSessionsErrorKind::UnsettledProcesses`] when the head has
-    /// running jobs and `runtime` installs no `JobHost`. Without this, a new
-    /// session starts a new line.
-    #[must_use]
-    pub fn continuing_line(mut self, source: SessionLocator) -> Self {
-        self.line = Some(CreateLine::Continue(source));
-        self
-    }
-
     /// Records where an imported history came from on the new line it
     /// starts: 1 to 256 bytes of single-line provenance text, which names
     /// nothing this store resolves. Invalid text is refused at create.
     #[must_use]
     pub fn with_line_provenance(mut self, provenance: impl Into<String>) -> Self {
-        self.line = Some(CreateLine::Imported(provenance.into()));
+        self.line = Some(provenance.into());
         self
     }
 
@@ -137,27 +101,6 @@ pub struct OpenSessionRequest {
     pub(super) operation_id: SessionOperationId,
     pub(super) locator: SessionLocator,
     pub(super) runtime: SessionRuntimeBinding,
-}
-
-/// Request to reconcile only the obligations descended from one exact source.
-///
-/// `locator` is the original quiescent source bound into the operation
-/// identity, not the later recovery-only Working head.
-#[derive(Debug)]
-pub struct RecoverSessionRequest {
-    pub(super) operation_id: SessionOperationId,
-    pub(super) locator: SessionLocator,
-    pub(super) runtime: SessionRuntimeBinding,
-}
-
-/// Explicit caller resolution for one exact ambiguous compaction operation.
-///
-/// This never authorizes provider lookup or redispatch. A later compaction is
-/// a new operation and therefore requires a different [`SessionOperationId`].
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AbandonCompactionRequest {
-    pub(super) operation_id: SessionOperationId,
-    pub(super) locator: SessionLocator,
 }
 
 /// Original claim/dispatch evidence for one Working effect recovery.
@@ -479,20 +422,9 @@ pub struct SessionBindingReport {
 }
 
 impl SessionBindingReport {
-    pub(super) fn from_checkpoint(checkpoint: &RuntimeCheckpoint) -> Self {
-        let manifest = checkpoint.manifest();
-        Self::from_binding(
-            manifest.binding(),
-            manifest.provider_configuration().selected_identity(),
-            manifest.provider_configuration().effective_identity(),
-        )
-    }
-
-    pub(super) fn from_binding(
-        binding: &ModelRouteBinding,
-        selected_provider_configuration: SelectedProviderConfigurationId,
-        effective_provider_configuration: EffectiveProviderConfigurationId,
-    ) -> Self {
+    pub(super) fn from_checkpoint(checkpoint: &DriverState) -> Self {
+        let binding = checkpoint.binding();
+        let configuration = checkpoint.provider_configuration();
         Self {
             protocol: binding.protocol().clone(),
             route: binding.route().clone(),
@@ -501,8 +433,8 @@ impl SessionBindingReport {
             model_family: binding.model_family().cloned(),
             adapter: binding.adapter().clone(),
             binding: binding.model_binding(),
-            selected_provider_configuration,
-            effective_provider_configuration,
+            selected_provider_configuration: configuration.selected_identity(),
+            effective_provider_configuration: configuration.effective_identity(),
             descriptor_evidence: binding.descriptor().integrity(),
             account_authority: binding.account().authority().to_owned(),
             account_reference: binding.account().subject().to_owned(),
@@ -525,8 +457,6 @@ pub enum SessionRecoveryPhase {
     DispatchEvidence,
     /// Approval/tool effect evidence is unresolved.
     EffectReconciliation,
-    /// Exact checkpoint commit acknowledgement is unresolved.
-    CommitRecovery,
     /// Proven outcomes await terminal folding.
     Finalization,
     /// A proven pre-dispatch effect decision can be restored exactly.
@@ -539,8 +469,6 @@ pub enum SessionRecoveryPhase {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum SessionRecoveryAction {
-    /// Reconcile one exact commit operation.
-    CommitRecovery,
     /// Obtain provider-owned evidence for the exact attempt.
     ProviderEvidenceRequired,
     /// Obtain executor-owned evidence for the exact effect.
@@ -576,46 +504,11 @@ pub struct RecoveryRequiredReport {
 }
 
 impl RecoveryRequiredReport {
-    pub(super) fn from_metadata(
-        locator: SessionLocator,
-        metadata: plakous_agent::internal::RuntimeCheckpointInspection,
-    ) -> Result<Option<Self>, AgentSessionsError> {
-        let RuntimeLifecycle::Working {
-            recovery_phase,
-            obligations,
-            ..
-        } = metadata.lifecycle
-        else {
-            return Ok(None);
-        };
-        let obligations = obligations
-            .into_iter()
-            .map(|obligation| {
-                metadata
-                    .requests
-                    .iter()
-                    .find(|(id, _)| *id == obligation.operation_id())
-                    .map(|(_, identity)| obligation_report(obligation, *identity))
-                    .ok_or_else(|| {
-                        AgentSessionsError::new(
-                            AgentSessionsErrorKind::Integrity,
-                            "working checkpoint lost its exact recovery obligations",
-                        )
-                    })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Some(Self {
-            locator,
-            phase: recovery_phase_report(recovery_phase),
-            obligations,
-        }))
-    }
-
     pub(super) fn from_checkpoint(
         locator: SessionLocator,
-        checkpoint: &RuntimeCheckpoint,
+        checkpoint: &DriverState,
     ) -> Option<Self> {
-        let lifecycle = checkpoint.manifest().lifecycle();
+        let lifecycle = checkpoint.lifecycle();
         let RuntimeLifecycle::Working {
             recovery_phase,
             obligations,
@@ -629,7 +522,6 @@ impl RecoveryRequiredReport {
             .copied()
             .map(|obligation| {
                 checkpoint
-                    .manifest()
                     .ledger()
                     .operations()
                     .into_iter()
@@ -649,7 +541,6 @@ pub(super) fn recovery_phase_report(phase: WorkingRecoveryPhase) -> SessionRecov
     match phase {
         WorkingRecoveryPhase::DispatchEvidence => SessionRecoveryPhase::DispatchEvidence,
         WorkingRecoveryPhase::EffectReconciliation => SessionRecoveryPhase::EffectReconciliation,
-        WorkingRecoveryPhase::CommitRecovery => SessionRecoveryPhase::CommitRecovery,
         WorkingRecoveryPhase::Finalization => SessionRecoveryPhase::Finalization,
         WorkingRecoveryPhase::EffectDecision => SessionRecoveryPhase::EffectDecision,
         WorkingRecoveryPhase::HostedContinuation => SessionRecoveryPhase::HostedContinuation,
@@ -661,7 +552,6 @@ pub(super) fn obligation_report(
     request_identity: Digest,
 ) -> RecoveryObligationReport {
     let action = match obligation.action() {
-        RecoveryAction::CommitRecovery => SessionRecoveryAction::CommitRecovery,
         RecoveryAction::ProviderEvidenceRequired => SessionRecoveryAction::ProviderEvidenceRequired,
         RecoveryAction::EffectEvidenceRequired => SessionRecoveryAction::EffectEvidenceRequired,
         RecoveryAction::EvaluationAbandonmentRequired => {
@@ -684,8 +574,6 @@ pub(super) fn obligation_report(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum SessionWorkflowUnavailable {
-    /// No certified working recovery handler is available.
-    WorkingRecovery,
     /// The driver cannot yet build and measure an exact candidate projection.
     ContextStatus,
     /// The private driver has no versioned no-tools compaction command.
@@ -735,110 +623,8 @@ pub enum OpenSessionOutcome {
         operation_id: SessionOperationId,
         /// Persisted recovery-only authority.
         recovery: RecoveryRequiredReport,
-        /// How long until this branch could be acquired, when the only thing
-        /// standing in the way is another process's lease.
-        ///
-        /// A process that died mid-turn keeps its lease until it expires, so
-        /// its session is recovery-only for that long and ordinarily openable
-        /// afterwards. `None` when waiting will not help.
+        /// Delay before a retry may help, or `None` when waiting will not help.
         retry_after_seconds: Option<u64>,
-    },
-}
-
-/// Typed result of explicit recovery.
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum RecoverSessionOutcome {
-    /// The source was already quiescent; no mutation occurred.
-    NotRequired {
-        /// Exact caller workflow identity.
-        operation_id: SessionOperationId,
-        /// Exact unchanged source.
-        source: SessionLocator,
-    },
-    /// The exact compaction successor was recovered or found finalized.
-    Compacted {
-        /// Exact caller workflow identity.
-        operation_id: SessionOperationId,
-        /// Exact unchanged semantic source.
-        source: SessionLocator,
-        /// Exact quiescent successor.
-        target: SessionLocator,
-    },
-    /// The exact compaction operation was terminalized without a summary.
-    Failed {
-        /// Exact caller workflow identity.
-        operation_id: SessionOperationId,
-        /// Exact unchanged semantic source.
-        source: SessionLocator,
-        /// Quiescent failure descendant.
-        target: SessionLocator,
-    },
-    /// The exact ambiguous operation was deliberately abandoned.
-    Abandoned {
-        /// Exact caller workflow identity.
-        operation_id: SessionOperationId,
-        /// Exact unchanged semantic source.
-        source: SessionLocator,
-        /// Quiescent abandonment descendant.
-        target: SessionLocator,
-    },
-    /// Exact obligations remain, but no certified handler guessed or
-    /// redispatched their outcomes.
-    Unavailable {
-        /// Exact caller workflow identity.
-        operation_id: SessionOperationId,
-        /// Persisted recovery-only authority.
-        recovery: RecoveryRequiredReport,
-        /// Missing handler authority.
-        reason: SessionWorkflowUnavailable,
-    },
-}
-
-/// Result of deliberately terminalizing an exact ambiguous compaction.
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum AbandonCompactionOutcome {
-    /// The operation was not admitted and the source remains unchanged.
-    NotRequired {
-        /// Exact operation identity.
-        operation_id: SessionOperationId,
-        /// Exact unchanged source.
-        source: SessionLocator,
-    },
-    /// Success had already atomically won before abandonment.
-    Compacted {
-        /// Exact operation identity.
-        operation_id: SessionOperationId,
-        /// Exact unchanged source.
-        source: SessionLocator,
-        /// Exact compacted successor.
-        target: SessionLocator,
-    },
-    /// Failure had already atomically won before abandonment.
-    Failed {
-        /// Exact operation identity.
-        operation_id: SessionOperationId,
-        /// Exact unchanged source.
-        source: SessionLocator,
-        /// Exact quiescent failure descendant.
-        target: SessionLocator,
-    },
-    /// Ambiguity was explicitly abandoned in a quiescent source-preserving descendant.
-    Abandoned {
-        /// Exact operation identity.
-        operation_id: SessionOperationId,
-        /// Exact unchanged semantic source.
-        source: SessionLocator,
-        /// Exact quiescent abandonment descendant.
-        target: SessionLocator,
-    },
-    /// The selected working state could not be safely abandoned.
-    RecoveryRequired {
-        /// Exact operation identity.
-        operation_id: SessionOperationId,
-        /// Persisted recovery-only authority.
-        recovery: RecoveryRequiredReport,
     },
 }
 
@@ -1044,15 +830,12 @@ pub enum AgentSessionsErrorKind {
     IdentityConflict,
     /// Session ownership or optimistic concurrency was lost.
     Ownership,
-    /// The source head has an unfinished admitted turn or workflow. Open it
-    /// so it recovers, then retry.
+    /// The requested operation requires a settled head.
     NotQuiescent,
-    /// The branch is not its agent line's head: a rebind or carry moved the
-    /// line on, so the branch is read-only history. View, export or fork it;
+    /// A rebind moved the line's head, so the branch is read-only history. View, export or fork it;
     /// continue work on the line's head.
     NotLineHead,
-    /// The branch's agent line ended when the session holding its head was
-    /// deleted: the branch is read-only history. View, export or fork it.
+    /// The owning host ended this line.
     LineEnded,
     /// A workflow reply was lost or its admitted outcome is unknown. A model
     /// call or commit may have occurred; the change feed remains authoritative.
@@ -1119,31 +902,26 @@ pub enum PruneHistoryOutcome {
     /// The head is an unfinished turn; recover it first, since recovery may
     /// still read older checkpoints.
     RecoveryRequired,
-    /// The branch is a predecessor of a live agent line (a rebind or carry
-    /// moved the line's head on): it is kept whole as read-only history until
-    /// it, or its line, is deleted explicitly.
-    Superseded,
-    /// The branch is a predecessor of an agent line that ended when the
-    /// session holding its head was deleted: it stays whole as read-only
-    /// history until it is deleted explicitly.
-    LineEnded,
 }
 
 /// Redaction-safe account of one history prune.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PruneHistoryReport {
     locator: SessionLocator,
-    pruned_checkpoints: u64,
+    pruned_rows: u64,
 }
 
 impl PruneHistoryReport {
     pub(super) fn from_receipt(
         locator: SessionLocator,
-        receipt: plakous_agent::internal::PruneReceipt,
+        receipt: plakous_agent::internal::rows::PruneReceipt,
     ) -> Self {
         Self {
             locator,
-            pruned_checkpoints: receipt.pruned_checkpoints(),
+            pruned_rows: receipt
+                .items
+                .saturating_add(receipt.calls)
+                .saturating_add(receipt.attempts),
         }
     }
 }

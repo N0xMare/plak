@@ -32,13 +32,11 @@ use crate::runtime::admission::{
     attribute_account_change, refreshed_reopen_admission, reopen_account_changed,
     validate_configuration_runtime_authority,
 };
-use crate::runtime::checkpoint::io::{
-    DurabilityCommitTelemetry, StoreCallError, StorePhase, store_call,
-};
+use crate::runtime::checkpoint::io::DurabilityCommitTelemetry;
 use crate::runtime::checkpoint::owner::PreparedCheckpoint;
 use crate::runtime::config::{AgentConfig, AgentRequestPolicy};
 use crate::runtime::continuation::{
-    ContinuationToolSlot, DurableAgentConfig, RestoredContinuationFrame, checkpoint_bundle_error,
+    ContinuationToolSlot, DurableAgentConfig, RestoredContinuationFrame,
     decode_restored_continuation, profile_construction_error, reconstruct_persisted_tools,
     rehydrate_runtime_indexes, runtime_component, runtime_component_revision,
     runtime_manifest_error, runtime_rehydration_error, runtime_revalidation_witness,
@@ -56,13 +54,12 @@ use crate::runtime::{
 };
 use crate::tool_runtime::{ToolRuntime, ToolRuntimeConfig, ToolScheduler};
 use crate::{
-    AgentError, AgentErrorKind, BindingReference, CheckpointId, CommandId, EventHub,
+    AgentError, AgentErrorKind, BindingReference, CheckpointId, CommandId, DriverState, EventHub,
     EventHubLimits, HarnessPlanComponentEnvelope, HarnessProfileSpec, ModelRouteBinding,
     ProducerProvenance, ProfileError, ReconstructiveComponent, ResolvedContextSourceFact,
-    ResolvedHarnessPlan, RuntimeCanonicalState, RuntimeCheckpoint, RuntimeCheckpointCodec,
-    RuntimeComponentKind, RuntimeDurability, RuntimeLifecycle, RuntimeManifest,
-    RuntimeOperationLedger, RuntimeRehydration, RuntimeTopology, SessionStoreError,
-    TelemetryContext, TelemetryEmitter, ToolRuntimeManifest, ViewError,
+    ResolvedHarnessPlan, RuntimeCanonicalState, RuntimeComponentKind, RuntimeDurability,
+    RuntimeLifecycle, RuntimeOperationLedger, RuntimeRehydration, RuntimeTopology,
+    SessionStoreError, TelemetryContext, TelemetryEmitter, ToolBindings, ViewError,
     compiler_model_facts_from_model,
 };
 use plakous_model::{
@@ -179,11 +176,6 @@ impl AgentBuilder {
         self.initial_named_state = state;
         self
     }
-    /// Makes the durable genesis take over a carry source's line head.
-    pub(crate) fn carry_head(mut self, head: Box<super::DurableCarryHead>) -> Self {
-        self.line_carry = Some(head);
-        self
-    }
     pub(crate) fn with_line_origin(mut self, origin: crate::session::LineOrigin) -> Self {
         self.line_origin = origin;
         self
@@ -273,7 +265,6 @@ impl AgentBuilder {
         let initial_model_authority = configured_model.initial_authority().clone();
         Self {
             initial_named_state: crate::manifest::NamedState::default(),
-            line_carry: None,
             line_origin: crate::session::LineOrigin::Created,
             model,
             provider_configuration,
@@ -749,39 +740,14 @@ impl AgentBuilder {
         self,
         bootstrap: DurableRuntimeBootstrap,
     ) -> Result<Agent, AgentError> {
-        let store = Arc::clone(bootstrap.branch.store());
-        let lease = bootstrap.branch.lease().clone();
-        let cleanup_timeout = bootstrap.branch.store_timeouts().cleanup;
         let folds_line_terminals = !bootstrap.line_terminals.is_empty();
-        match PreparedAgent::new_durable(self, bootstrap) {
-            Ok(mut prepared) => match prepared.restore_and_publish().await {
-                Ok(()) => {
-                    let agent = prepared.spawn();
-                    if folds_line_terminals {
-                        // Fold recorded line terminals now on a Quiescent
-                        // head; otherwise the next publication folds them.
-                        let _deferred = agent.record_job_terminals().await;
-                    }
-                    Ok(agent)
-                }
-                Err(error) => {
-                    let lease = prepared
-                        .authority
-                        .durable_facts()
-                        .map_or(lease, |branch| branch.lease().clone());
-                    store_call(StorePhase::Release, cleanup_timeout, store.release(lease))
-                        .await
-                        .map_err(StoreCallError::into_agent)?;
-                    Err(error)
-                }
-            },
-            Err(error) => {
-                store_call(StorePhase::Release, cleanup_timeout, store.release(lease))
-                    .await
-                    .map_err(StoreCallError::into_agent)?;
-                Err(error)
-            }
+        let mut prepared = PreparedAgent::new_durable(self, bootstrap)?;
+        prepared.restore_and_publish().await?;
+        let agent = prepared.spawn();
+        if folds_line_terminals {
+            let _deferred = agent.record_job_terminals().await;
         }
+        Ok(agent)
     }
 }
 
@@ -807,10 +773,7 @@ impl PreparedAgent {
         bootstrap: Option<DurableRuntimeBootstrap>,
     ) -> Result<Self, AgentError> {
         let account_changed = bootstrap.as_ref().is_some_and(|bootstrap| {
-            reopen_account_changed(
-                bootstrap.checkpoint.manifest(),
-                &builder.initial_model_authority,
-            )
+            reopen_account_changed(&bootstrap.checkpoint, &builder.initial_model_authority)
         });
         Self::new_bound_checked(builder, bootstrap)
             .map_err(|error| attribute_account_change(error, account_changed))
@@ -829,8 +792,7 @@ impl PreparedAgent {
         let restored_frame = bootstrap
             .as_ref()
             .filter(|bootstrap| {
-                !local_terminal_recovery
-                    && bootstrap.checkpoint.kind() == crate::RuntimeCheckpointKind::Working
+                !local_terminal_recovery && bootstrap.checkpoint.kind() == crate::HeadKind::Working
             })
             .map(|bootstrap| decode_restored_continuation(&bootstrap.checkpoint))
             .transpose()?;
@@ -849,7 +811,7 @@ impl PreparedAgent {
         // the operator both hear about it; it is never applied silently.
         let output_bound_rederived = bootstrap
             .as_ref()
-            .and_then(|bootstrap| bootstrap.checkpoint.manifest().output_bound_rederived());
+            .and_then(|bootstrap| bootstrap.checkpoint.output_bound_rederived());
         adopt_persisted_tool_semantics(&mut builder, bootstrap.as_ref())?;
         let model_error_target = validate_construction_inputs(&builder, bootstrap.as_ref())?;
 
@@ -1042,7 +1004,6 @@ fn adopt_persisted_tool_semantics(
     if let Some(bootstrap) = bootstrap {
         let persisted_plan = bootstrap
             .checkpoint
-            .manifest()
             .rehydrate_harness_plan()
             .map_err(runtime_manifest_error)?;
         if builder
@@ -1056,16 +1017,9 @@ fn adopt_persisted_tool_semantics(
             ));
         }
         builder.harness_plan = Some(persisted_plan);
-        builder.job_config = stored_job_config(
-            bootstrap
-                .checkpoint
-                .manifest()
-                .tools()
-                .environment()
-                .bytes(),
-        )?;
+        builder.job_config = stored_job_config(bootstrap.checkpoint.tools().environment().bytes())?;
         let (registry, presentation) =
-            reconstruct_persisted_tools(bootstrap.checkpoint.manifest(), &builder.tool_bindings)?;
+            reconstruct_persisted_tools(&bootstrap.checkpoint, &builder.tool_bindings)?;
         validate_reopened_projection(builder.tool_projection.as_ref(), &presentation)?;
         builder.tools = registry;
         builder.tool_projection = match &presentation {
@@ -1083,7 +1037,7 @@ fn validate_construction_inputs(
     bootstrap: Option<&DurableRuntimeBootstrap>,
 ) -> Result<ModelErrorTarget, AgentError> {
     let runtime_durability = bootstrap.map_or(RuntimeDurability::Disabled, |bootstrap| {
-        bootstrap.checkpoint.manifest().durability()
+        bootstrap.checkpoint.durability()
     });
     validate_configuration_runtime_authority(
         &builder.provider_configuration,
@@ -1151,13 +1105,15 @@ fn construction_identities(
     let agent_id = DriverInstanceId::generate(builder.clock.as_ref(), builder.ids.as_ref())
         .map_err(|error| AgentError::from_identity(&error))?;
     let (session_id, branch_id, run_id) = if let Some(bootstrap) = bootstrap {
-        let session = bootstrap.branch.head().session();
+        let topology = bootstrap.checkpoint.topology();
         (
-            session.session_id(),
-            session.branch_id(),
-            restored_frame.map_or(bootstrap.branch.lease().owner(), |frame| {
-                frame.provider_request().metadata().run_id()
-            }),
+            topology.session_id,
+            topology.branch_id,
+            match restored_frame {
+                Some(frame) => frame.provider_request().metadata().run_id(),
+                None => RunId::generate(builder.clock.as_ref(), builder.ids.as_ref())
+                    .map_err(|err| AgentError::from_identity(&err))?,
+            },
         )
     } else {
         (
@@ -1204,7 +1160,7 @@ fn install_visual_read(
 /// Builds the run environment and joins it to the job host, restoring the
 /// persisted job counter and terminal job rows of a reopened session.
 /// The line head this construction owns processes as: a durable branch's
-/// line, generation and lease fence; an ephemeral agent's own line.
+/// line, generation and writer fence; an ephemeral agent's own line.
 fn job_owner_for(
     bootstrap: Option<&DurableRuntimeBootstrap>,
     session_id: SessionId,
@@ -1212,13 +1168,16 @@ fn job_owner_for(
 ) -> plakous_tools::JobOwner {
     match bootstrap {
         Some(bootstrap) => {
-            let topology = bootstrap.checkpoint.manifest().topology();
+            let topology = bootstrap.checkpoint.topology();
             plakous_tools::JobOwner {
                 line: topology.line,
                 generation: topology.line_generation,
                 session_id,
                 branch_id,
-                fence: bootstrap.branch.lease().fence().get(),
+                // A driver can reopen after a turn on the same store handle.
+                // Both counters increase within one line generation and are
+                // bounded by the store's exact integer range.
+                fence: bootstrap.branch.store().writer_generation() + topology.branch_revision,
             }
         }
         None => plakous_tools::JobOwner {
@@ -1305,7 +1264,6 @@ fn attach_job_environment(
         // folds them into the ledger.
         let views = bootstrap
             .checkpoint
-            .manifest()
             .jobs()
             .with_line_terminals(&bootstrap.line_terminals)
             .map_err(runtime_manifest_error)?
@@ -1315,8 +1273,8 @@ fn attach_job_environment(
             .collect();
         Some(JobRestore {
             port: port.clone(),
-            next_id: bootstrap.checkpoint.manifest().jobs().next_id(),
-            rows: bootstrap.checkpoint.manifest().jobs().rows().to_vec(),
+            next_id: bootstrap.checkpoint.jobs().next_id(),
+            rows: bootstrap.checkpoint.jobs().rows().to_vec(),
             views,
         })
     } else {

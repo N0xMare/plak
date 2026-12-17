@@ -136,7 +136,6 @@ impl Driver {
         }
         tokio::select! {
             slot = slots.take() => Ok(Some(slot)),
-            () = self.authority.lease_lost() => Err(self.authority.heartbeat_failure()),
             () = cancellation.cancelled() => Err(cancelled_error()),
             () = self.shutdown.cancelled() => Err(cancelled_error()),
         }
@@ -205,7 +204,6 @@ impl Driver {
             if crate::executor::now() >= deadline_at {
                 return Err(self.model_timeout_error());
             }
-            self.authority.check_heartbeat()?;
             let dispatch_checked_at = self.clock.now();
             let dispatch_authority = match Arc::clone(&model)
                 .revalidate_runtime_authority(dispatch_checked_at)
@@ -245,7 +243,7 @@ impl Driver {
                 DurableOperationState::Dispatched,
             )
             .await?;
-            let _lease_guard = self.start_authority().admit().await?;
+            self.start_authority().admit().await?;
             if self.shutdown.is_cancelled() || cancellation.is_cancelled() {
                 return Err(cancelled_error());
             }
@@ -269,11 +267,6 @@ impl Driver {
             ModelStartAdmission::Ready(result) => result.map_err(AgentError::from_model)?,
             ModelStartAdmission::Pending(mut start) => loop {
                 tokio::select! {
-                    () = self.authority.lease_lost() => {
-                        cancellation.cancel();
-                        let _ = join_cancelled_control_start(start, self.config.model_cleanup_timeout).await;
-                        return Err(ambiguous_compaction_error("branch lease was lost after compaction dispatch"));
-                    }
                     () = cancellation.cancelled() => {
                         let _ = join_cancelled_control_start(start, self.config.model_cleanup_timeout).await;
                         return Err(abandoned_compaction_error(AgentErrorKind::Cancelled, "compaction was abandoned after dispatch because the turn was cancelled; it was not applied and may have been billed"));
@@ -302,11 +295,6 @@ impl Driver {
         };
         loop {
             let next = tokio::select! {
-                () = self.authority.lease_lost() => {
-                    cancellation.cancel();
-                    let _ = join_cancelled_control_stream(&mut stream, self.config.model_cleanup_timeout).await;
-                    return Err(ambiguous_compaction_error("branch lease was lost after compaction dispatch"));
-                }
                 () = cancellation.cancelled() => {
                     let _ = join_cancelled_control_stream(&mut stream, self.config.model_cleanup_timeout).await;
                     return Err(abandoned_compaction_error(AgentErrorKind::Cancelled, "compaction was abandoned after dispatch because the turn was cancelled; it was not applied and may have been billed"));
@@ -411,7 +399,7 @@ impl Driver {
                 admission = StoreAdmission::Settlement;
             }
         }
-        let mut ledger = self.authority.checkpoint().manifest().ledger().clone();
+        let mut ledger = self.authority.checkpoint().ledger().clone();
         for operation in [compaction_operation, provider_operation] {
             ledger = ledger
                 .transition_operation(

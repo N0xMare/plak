@@ -4,7 +4,7 @@ use plakous_agent::internal::SessionStoreError;
 use plakous_agent::internal::rows::{ROW_FORMAT_EPOCH, ROW_SCHEMA_REVISION};
 
 use super::codec::{Result, exactly_one, exec, one, unsigned};
-use crate::sessions::store::sqlite::sql::{Sql, bind};
+use crate::sessions::store::sql::{Sql, bind};
 
 /// Eleven `STRICT` tables, six secondary indexes, no triggers.
 pub(in crate::sessions::store) const SCHEMA: &str = r"
@@ -204,6 +204,12 @@ pub(in crate::sessions::store) fn bootstrap<C: Sql>(
         )?;
         if present != Some(true) {
             c.batch(SCHEMA).map_err(super::codec::map)?;
+            // A native file's identity must survive or roll back with its DDL.
+            #[cfg(not(target_arch = "wasm32"))]
+            c.batch(&format!(
+                "PRAGMA application_id = {}; PRAGMA user_version = {ROW_SCHEMA_REVISION};",
+                crate::sessions::store::native::APPLICATION_ID,
+            )).map_err(super::codec::map)?;
         }
         let format = one(
             c,

@@ -71,7 +71,6 @@ fn terminal_records(
 ) -> Vec<crate::runtime::terminal::DurableTerminalResultRecord> {
     result
         .checkpoint()
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -124,11 +123,7 @@ async fn restored_batch_ended(
     };
     let store = Arc::new(TestCreateStore::default());
     store.block_after_hosted_effect_count(0);
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let original = sessions
         .create("create:restored-batch-abandon", builder(registry.clone())?)
         .await?;
@@ -146,7 +141,6 @@ async fn restored_batch_ended(
     original.abort_driver_for_test();
     tokio::task::yield_now().await;
     store.resume_commits();
-    store.expire_active_lease();
     let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
         .open("open:restored-batch-abandon", address, builder(registry)?)
         .await?
@@ -178,16 +172,12 @@ async fn restored_batch_ended(
 
 fn assert_one_finalized_baton(result: &TurnResult) {
     assert!(
-        matches!(
-            result.checkpoint().manifest().lifecycle(),
-            RuntimeLifecycle::Quiescent
-        ),
+        matches!(result.checkpoint().lifecycle(), RuntimeLifecycle::Quiescent),
         "abandoned hosted batch left {:?}",
-        result.checkpoint().manifest().lifecycle()
+        result.checkpoint().lifecycle()
     );
     let continuations = result
         .checkpoint()
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -303,7 +293,7 @@ async fn a_restored_tool_batch_abandoned_before_it_starts_closes_with_one_termin
 async fn hosted_batch_cut(
     completed: usize,
     two_calls: bool,
-) -> TestResult<(RuntimeCheckpoint, TurnId, OperationId)> {
+) -> TestResult<(DriverState, TurnId, OperationId)> {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let descriptor = durable_test_descriptor("test.route")?;
@@ -328,11 +318,7 @@ async fn hosted_batch_cut(
     };
     let store = Arc::new(TestCreateStore::default());
     store.block_after_hosted_effect_count(completed);
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let original = sessions
         .create(
             "create:hosted-batch-cut",
@@ -350,7 +336,6 @@ async fn hosted_batch_cut(
     };
     original.abort_driver_for_test();
     let baton = checkpoint
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -420,7 +405,7 @@ async fn a_live_report_names_a_completed_tool_round() -> TestResult {
     let RuntimeLifecycle::Working {
         root: RuntimeWorkingRoot::Turn { turn_id, .. },
         ..
-    } = cut.manifest().lifecycle()
+    } = cut.lifecycle()
     else {
         return Err("a working turn".into());
     };
@@ -456,11 +441,7 @@ async fn an_abandoned_open_model_request_reports_a_model_request() -> TestResult
         .with_block_call_after(0),
     );
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:abandon-model-request",
@@ -513,11 +494,7 @@ async fn an_abandoned_queued_root_reports_nothing_started() -> TestResult {
         .with_block_call_after(0),
     );
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:abandon-queued-root",
@@ -578,11 +555,7 @@ async fn an_abandon_whose_report_cannot_be_built_still_cancels() -> TestResult {
         .with_block_call_after(0),
     );
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:abandon-report-failure",
@@ -648,11 +621,7 @@ async fn an_abandon_after_an_operator_cancel_keeps_the_operator_note() -> TestRe
         started: AtomicBool::new(false),
     });
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:abandon-after-cancel",
@@ -716,11 +685,7 @@ async fn the_first_of_two_concurrent_abandons_keeps_its_cause() -> TestResult {
         started: AtomicBool::new(false),
     });
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:two-abandons",
@@ -776,11 +741,7 @@ async fn a_cause_then_normal_completion_ends_completed_without_a_report() -> Tes
         .with_ttft_probe(Duration::from_millis(200)),
     );
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:abandon-after-completion",
@@ -818,9 +779,8 @@ async fn a_cause_then_normal_completion_ends_completed_without_a_report() -> Tes
 }
 
 /// How many transitions the head's tool-batch baton has, if it has one.
-fn baton_transitions(checkpoint: &RuntimeCheckpoint) -> Option<usize> {
+fn baton_transitions(checkpoint: &DriverState) -> Option<usize> {
     checkpoint
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -856,11 +816,7 @@ async fn a_live_cancel_after_a_restored_turn_leaves_the_restored_baton_alone() -
     let registry = one_mutating_tool_registry()?;
     let store = Arc::new(TestCreateStore::default());
     store.block_after_promoted_hosted();
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let builder = |registry: FrozenToolRegistry| -> TestResult<AgentBuilder> {
         Ok(
             durable_decision_builder(Arc::clone(&workspace), Arc::clone(&model), registry)?
@@ -875,7 +831,7 @@ async fn a_live_cancel_after_a_restored_turn_leaves_the_restored_baton_alone() -
         let checkpoint = original.checkpoint();
         if store.commits_blocked.load(Ordering::Acquire)
             && matches!(
-                checkpoint.manifest().lifecycle(),
+                checkpoint.lifecycle(),
                 RuntimeLifecycle::Working {
                     recovery_phase: WorkingRecoveryPhase::HostedContinuation,
                     ..
@@ -893,7 +849,6 @@ async fn a_live_cancel_after_a_restored_turn_leaves_the_restored_baton_alone() -
     original.abort_driver_for_test();
     tokio::task::yield_now().await;
     store.resume_commits();
-    store.expire_active_lease();
     let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
         .open("open:restored-then-live", address, builder(registry)?)
         .await?
@@ -920,7 +875,7 @@ async fn a_live_cancel_after_a_restored_turn_leaves_the_restored_baton_alone() -
         return Err(format!("expected a cancelled turn, got {:?}", result.outcome()).into());
     };
     assert!(matches!(
-        result.checkpoint().manifest().lifecycle(),
+        result.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
     assert_eq!(

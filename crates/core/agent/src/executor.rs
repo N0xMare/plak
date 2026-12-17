@@ -122,13 +122,6 @@ pub(crate) struct JoinHandle<T> {
 pub(crate) struct Cancelled;
 
 impl<T> JoinHandle<T> {
-    /// Requests that the task stop at its next poll. Awaiting the handle
-    /// afterwards completes once the task's future has been dropped or has
-    /// finished.
-    pub(crate) fn abort(&self) {
-        self.abort.abort();
-    }
-
     /// A handle that aborts the task without holding its output.
     pub(crate) fn abort_handle(&self) -> AbortHandle {
         self.abort.clone()
@@ -287,35 +280,6 @@ impl Executor {
             }
         })));
         JoinHandle { abort, output }
-    }
-
-    /// Ticks every `period`, the first tick at once; a missed tick is skipped
-    /// and the next lands on the period's grid, as Tokio's `Skip` does.
-    pub(crate) fn interval(&self, period: Duration) -> Interval {
-        Interval {
-            executor: self.clone(),
-            next: self.now(),
-            period,
-        }
-    }
-}
-
-/// See [`Executor::interval`].
-pub(crate) struct Interval {
-    executor: Executor,
-    next: Instant,
-    period: Duration,
-}
-
-impl Interval {
-    /// Completes at the next tick. Cancel-safe: dropping it keeps the tick.
-    pub(crate) async fn tick(&mut self) {
-        self.executor.sleep_until(self.next).await;
-        let now = self.executor.now();
-        let late = now.saturating_duration_since(self.next).as_nanos();
-        let into_period = late % self.period.as_nanos().max(1);
-        let into_period = Duration::from_nanos(u64::try_from(into_period).unwrap_or(0));
-        self.next = now + self.period.saturating_sub(into_period);
     }
 }
 

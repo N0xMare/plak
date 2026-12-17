@@ -1,13 +1,11 @@
 //! Durable session storage and private recovery publication state.
 
 use crate::runtime::compaction::DurableCompactionRequestRecord;
-use crate::runtime::{
-    Agent, AgentBuilder, OperationId, RecoveredTurnHandle, RuntimeInstanceNonce, StoreTimeouts,
-};
+use crate::runtime::{Agent, AgentBuilder, OperationId, RecoveredTurnHandle, StoreTimeouts};
 use crate::{
     AgentError, AgentErrorKind, CheckpointId, CommandId, ModelRouteBinding,
-    ReconstructiveComponent, RuntimeDurability, RuntimeLifecycle, RuntimeOperationLedger,
-    SessionStore, SessionWorkflowId, ToolRuntimeManifest,
+    ReconstructiveComponent, RowStore, RuntimeDurability, RuntimeLifecycle, RuntimeOperationLedger,
+    SessionWorkflowId, ToolBindings,
 };
 use plakous_model::{
     BranchId, CanonicalHistory, CompiledProviderConfiguration, ConversationItem, Digest,
@@ -16,72 +14,44 @@ use plakous_model::{
 };
 use plakous_tools::{ToolExecutorId, ToolOutcome};
 use std::fmt;
-use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::Duration;
 pub(in crate::runtime) mod branch;
-pub(in crate::runtime) mod carry;
-pub(in crate::runtime) mod compaction_fallback;
-pub(in crate::runtime) mod compaction_recovery;
 pub(in crate::runtime) mod effect_recovery;
-pub use carry::{DurableCarryHead, DurableCarrySource};
-mod line_head;
-pub use line_head::{DurableBranchHold, DurableLineHead};
-mod recovery_publication;
-pub(in crate::runtime) use recovery_publication::RecoveryPublicationOwner;
-mod retention;
 pub(super) mod session;
 pub(in crate::runtime) mod turn_recovery;
 pub(in crate::runtime) mod workflow_closure;
 
-/// Component-internal high-level create/open owner over one semantic store.
+/// Creates and opens durable sessions over one row store.
 ///
-/// This value keeps store rows, object graphs, leases, fences, and recovery
-/// receipts below the facade. Create and open derive fresh authority from the
-/// actual selected model object plus builder-owned plan/tool/workspace/policy
-/// facts; callers cannot submit a historical [`crate::RevalidationFact`].
+/// Fresh authority comes from the selected model and builder-owned plan,
+/// tools, workspace and policy, never a historical [`crate::RevalidationFact`].
 pub struct DurableSessionRuntime {
-    store: Arc<dyn SessionStore>,
+    store: Arc<dyn RowStore>,
     durability: RuntimeDurability,
-    lease_seconds: NonZeroU64,
-    instance_nonce: RuntimeInstanceNonce,
     store_timeouts: StoreTimeouts,
 }
 impl DurableSessionRuntime {
-    /// Creates the current release-owned high-level runtime seam.
-    ///
-    /// This constructor is intended for facade composition. The resulting
-    /// create/open methods expose no store record or lease.
-    ///
-    /// # Errors
-    ///
-    /// Returns a typed error if the runtime instance nonce cannot be generated.
+    /// Creates the runtime over one row store with the default deadlines.
     #[doc(hidden)]
     pub fn current(
-        store: Arc<dyn SessionStore>,
+        store: Arc<dyn RowStore>,
         durability: RuntimeDurability,
-        lease_seconds: NonZeroU64,
     ) -> Result<Self, AgentError> {
-        let instance_nonce = RuntimeInstanceNonce::generate()?;
         Ok(Self {
             store,
             durability,
-            lease_seconds,
-            instance_nonce,
             store_timeouts: StoreTimeouts::default(),
         })
     }
 
-    /// This runtime over `store`, keeping its instance and deadlines: a
-    /// handle of the same backend with its own storage-wait interrupt.
+    /// Uses a handle of the same backend with its own storage-wait interrupt.
     #[doc(hidden)]
     #[must_use]
-    pub fn with_store(&self, store: Arc<dyn SessionStore>) -> Self {
+    pub fn with_store(&self, store: Arc<dyn RowStore>) -> Self {
         Self {
             store,
             durability: self.durability,
-            lease_seconds: self.lease_seconds,
-            instance_nonce: self.instance_nonce.clone(),
             store_timeouts: self.store_timeouts,
         }
     }
@@ -118,8 +88,6 @@ impl fmt::Debug for DurableSessionRuntime {
             .debug_struct("DurableSessionRuntime")
             .field("store", &"<semantic session store>")
             .field("durability", &self.durability)
-            .field("lease_seconds", &self.lease_seconds)
-            .field("instance_nonce", &"<redacted>")
             .field("store_timeouts", &self.store_timeouts)
             .finish_non_exhaustive()
     }
@@ -167,78 +135,9 @@ pub enum DurableRuntimeOpen {
     RecoveryRequired {
         /// Exact unchanged recovery-only checkpoint address.
         address: DurableSessionAddress,
-        /// How long until this branch could be acquired, when the only thing
-        /// standing in the way is another process's lease.
-        ///
-        /// A process that died mid-turn keeps its lease until it expires, so
-        /// its session is recovery-only for that long and ordinarily openable
-        /// afterwards. Saying so is the difference between a user reading
-        /// "broken" and reading "wait". `None` when recovery is required for a
-        /// reason waiting will not fix.
+        /// Retry delay when waiting could allow an open to succeed.
         retry_after_seconds: Option<u64>,
     },
-}
-
-/// Receipt-first classification for one exact deterministic compaction operation.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DurableCompactionReceipt {
-    /// No finalized publication receipt exists.
-    NotFound,
-    /// The exact semantic successor was committed.
-    Compacted {
-        /// Exact source named by the operation.
-        source: DurableSessionAddress,
-        /// Exact committed successor.
-        target: DurableSessionAddress,
-    },
-    /// A quiescent failure descendant was committed over unchanged semantics.
-    Failed {
-        /// Exact source named by the operation.
-        source: DurableSessionAddress,
-        /// Exact committed failure descendant.
-        target: DurableSessionAddress,
-    },
-    /// Explicit abandonment committed a source-preserving descendant.
-    Abandoned {
-        /// Exact source named by the operation.
-        source: DurableSessionAddress,
-        /// Exact committed abandonment descendant.
-        target: DurableSessionAddress,
-    },
-    /// The branch remains recovery-only for this exact operation.
-    RecoveryRequired(DurableSessionAddress),
-}
-
-/// Result of certified restart reconciliation for one compaction workflow.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DurableCompactionRecoveryOutcome {
-    /// No matching operation was admitted.
-    NotRequired(DurableSessionAddress),
-    /// The exact semantic successor was recovered or finalized.
-    Compacted {
-        /// Exact unchanged source.
-        source: DurableSessionAddress,
-        /// Exact committed successor.
-        target: DurableSessionAddress,
-    },
-    /// The exact operation was definitively terminalized without a summary.
-    Failed {
-        /// Exact unchanged semantic source.
-        source: DurableSessionAddress,
-        /// Quiescent failure descendant.
-        target: DurableSessionAddress,
-    },
-    /// The exact ambiguous operation was deliberately abandoned.
-    Abandoned {
-        /// Exact unchanged semantic source.
-        source: DurableSessionAddress,
-        /// Quiescent abandonment descendant.
-        target: DurableSessionAddress,
-    },
-    /// Evidence is absent, ambiguous, unavailable, or unsupported.
-    RecoveryRequired(DurableSessionAddress),
 }
 
 /// Exact caller-authorized finalization of one Working effect without re-execution.
@@ -276,12 +175,12 @@ pub enum DurableEffectEvidenceRecoveryOutcome {
 pub enum DurableRuntimeBranchOutcome {
     /// One exact target checkpoint was already present or atomically published.
     Published(Box<DurableBranchPublication>),
-    /// The exact source is recovery-only and no lease or target was created.
+    /// The exact source is recovery-only and no target was created.
     RecoveryRequired {
         /// Exact unchanged recovery-only source.
         address: DurableSessionAddress,
     },
-    /// A head-advancing rebind was refused before it took a lease: the
+    /// A head-advancing rebind was refused before publication: the
     /// source's ledger has job rows without terminal evidence and the target
     /// builder installs no `JobHost` to take the processes over.
     RunningJobsWithoutJobHost {
@@ -367,14 +266,13 @@ pub(in crate::runtime) enum EffectEvidencePreparation {
 pub(in crate::runtime) struct DurableBranchRequestIdentity {
     workflow_id: SessionWorkflowId,
     target_branch: BranchId,
-    semantic_request: Digest,
+    target_session: SessionId,
 }
 
 #[derive(Clone, Copy)]
 pub(in crate::runtime) struct DurableBranchMaterial {
     checkpoint_id: CheckpointId,
     context_entropy: [u8; 32],
-    commit_identity: Digest,
 }
 
 pub(in crate::runtime) struct PreparedRebindTarget {
@@ -382,7 +280,7 @@ pub(in crate::runtime) struct PreparedRebindTarget {
     provider_configuration: CompiledProviderConfiguration,
     stable_prefix: StableRequestPrefix,
     binding: ModelRouteBinding,
-    tools: ToolRuntimeManifest,
+    tools: ToolBindings,
 }
 
 /// One working root turn a newly opened owner may abandon.
@@ -393,8 +291,7 @@ pub(in crate::runtime) struct PreparedRebindTarget {
 /// other outstanding obligation is one this fold knows how to close without
 /// acting on it: a provider attempt, a tool effect, a joined process session,
 /// or a compaction whose response was never applied. A pending effect decision
-/// or hosted continuation is restorable instead, and a commit obligation is
-/// resolved by commit recovery first.
+/// or hosted continuation is restorable instead.
 pub(in crate::runtime) struct AbandonedTurnRecoveryFold {
     pub(in crate::runtime) turn_id: TurnId,
     pub(in crate::runtime) command_id: CommandId,
@@ -460,7 +357,7 @@ pub(in crate::runtime) struct LocalTerminalRecoveryFold {
     withhold_prompt: bool,
     /// The note a failed finish row appends, as the live terminal commit does.
     tail: Option<HistorySegment>,
-    family_artifact: Option<crate::FamilyArtifact>,
+    provider_state: Option<plakous_model::ProviderState>,
 }
 
 /// What a checkpoint's ledger holds for one compaction workflow identity.

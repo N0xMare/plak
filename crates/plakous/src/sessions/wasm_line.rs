@@ -27,10 +27,7 @@ impl AgentSessions {
     ) -> Result<(LineId, PortableSessionHistory), AgentSessionsError> {
         let exact = self.load_exact(source, "export_wasm_line").await?;
         require_exportable(&exact)?;
-        Ok((
-            exact.checkpoint.manifest().topology().line,
-            portable_history(&exact),
-        ))
+        Ok((exact.checkpoint.topology().line, portable_history(&exact)))
     }
 
     /// Seeds a separately stored hosted fork or new-line rebind. The supplied

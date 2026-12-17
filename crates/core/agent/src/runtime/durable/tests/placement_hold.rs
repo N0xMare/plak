@@ -113,7 +113,6 @@ async fn held_agent(
     let runtime = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = runtime.create(&format!("create:{label}"), builder).await?;
     Ok((agent, services, directory))
@@ -384,7 +383,6 @@ async fn held_batch(label: &str, base: u128) -> TestResult<HeldBatch> {
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = sessions.create(&format!("create:{label}"), builder).await?;
     let turn = agent.prompt("run it on the runner").await?;
@@ -455,7 +453,6 @@ async fn a_parked_driver_leaves_the_sole_request_slot_to_another_agent() -> Test
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let held = sessions
         .create(
@@ -476,7 +473,6 @@ async fn a_parked_driver_leaves_the_sole_request_slot_to_another_agent() -> Test
     let other_sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let other = other_sessions
         .create(
@@ -514,7 +510,6 @@ async fn an_idle_compaction_parked_on_its_placement_observes_interruption() -> T
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = sessions
         .create(
@@ -631,7 +626,6 @@ async fn transfer_shutdown_lets_an_unheld_mutating_tool_finish() -> TestResult {
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = sessions
         .create("create:placement-hold-transfer", builder)

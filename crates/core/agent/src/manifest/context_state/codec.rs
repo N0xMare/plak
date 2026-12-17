@@ -1,21 +1,53 @@
 use super::*;
+use serde::Deserialize;
+use serde_json::value::RawValue;
+
+// Context identities have a fixed-width byte representation independent of
+// the model's public JSON representation of a digest.
+pub(super) mod digest {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use plakous_model::{Digest, DigestDomain};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
+
+    pub(crate) fn serialize<S: Serializer>(
+        value: &Digest,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        (
+            value.domain(),
+            value.version(),
+            STANDARD.encode(value.bytes()),
+        )
+            .serialize(serializer)
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(decoder: D) -> Result<Digest, D::Error> {
+        let (domain, version, data) = <(DigestDomain, u32, &str)>::deserialize(decoder)?;
+        let bytes = STANDARD
+            .decode(data)
+            .map_err(D::Error::custom)?
+            .try_into()
+            .map_err(|_| D::Error::custom("invalid SHA-256 length"))?;
+        Digest::from_sha256_bytes(domain, version, bytes).map_err(D::Error::custom)
+    }
+}
 
 fn identity(
     tag: &[u8],
     revision: u32,
     fields: &impl serde::Serialize,
-) -> Result<Digest, RuntimeManifestError> {
+) -> Result<Digest, StateError> {
     Digest::sha256(
         DigestDomain::ContextBudget,
         revision,
         &[tag, &json(fields)?],
     )
-    .map_err(|_| RuntimeManifestError::InvalidDigest)
+    .map_err(|_| StateError::InvalidDigest)
 }
 
 pub(super) fn runtime_context_transition_identity(
     t: &RuntimeContextTransition,
-) -> Result<Digest, RuntimeManifestError> {
+) -> Result<Digest, StateError> {
     identity(
         b"plakous-agent/runtime-context-transition-v3",
         3,
@@ -37,7 +69,7 @@ pub(super) fn runtime_context_transition_identity(
 
 pub(in crate::manifest) fn compaction_provenance_identity(
     p: &CompactionProvenance,
-) -> Result<Digest, RuntimeManifestError> {
+) -> Result<Digest, StateError> {
     identity(
         b"plakous-agent/runtime-compaction-provenance-v3",
         3,
@@ -80,7 +112,7 @@ pub(in crate::manifest) fn compaction_provenance_identity(
 
 pub(super) fn runtime_context_state_identity(
     state: &RuntimeContextState,
-) -> Result<Digest, RuntimeManifestError> {
+) -> Result<Digest, StateError> {
     identity(
         b"plakous-agent/runtime-context-state-v5",
         5,
@@ -97,31 +129,44 @@ pub(super) fn runtime_context_state_identity(
 
 pub(super) fn encode_runtime_context_state(
     state: &RuntimeContextState,
-) -> Result<Vec<u8>, RuntimeManifestError> {
+) -> Result<Vec<u8>, StateError> {
     state.validate_shape()?;
     let body = json(state)?;
-    encode_envelope(
+    let bytes = json(&(
         CONTEXT_STATE_MAGIC,
         RUNTIME_CONTEXT_STATE_CODEC_REVISION,
-        &body,
+        state,
         root_integrity(b"runtime-context-state", &body)?,
-        MAX_RUNTIME_CONTEXT_STATE_BYTES,
-    )
+    ))?;
+    if bytes.len() > MAX_RUNTIME_CONTEXT_STATE_BYTES {
+        return Err(StateError::EnvelopeSize);
+    }
+    Ok(bytes)
 }
 
 pub(super) fn decode_runtime_context_state(
     bytes: &[u8],
-) -> Result<RuntimeContextState, RuntimeManifestError> {
-    let body = decode_envelope(
-        bytes,
-        CONTEXT_STATE_MAGIC,
-        RUNTIME_CONTEXT_STATE_CODEC_REVISION,
-        MAX_RUNTIME_CONTEXT_STATE_BYTES,
-        b"runtime-context-state",
-    )?;
-    let state = parse(body).map_err(|_| RuntimeManifestError::IntegrityMismatch)?;
-    if json(&state)? != body {
-        return Err(RuntimeManifestError::InvalidContextState);
+) -> Result<RuntimeContextState, StateError> {
+    if bytes.len() > MAX_RUNTIME_CONTEXT_STATE_BYTES {
+        return Err(StateError::EnvelopeSize);
+    }
+    let mut decoder = serde_json::Deserializer::from_slice(bytes);
+    let (marker, found, raw, integrity): ([u8; 8], u32, &RawValue, Digest) =
+        Deserialize::deserialize(&mut decoder).map_err(|_| StateError::Malformed)?;
+    decoder.end().map_err(|_| StateError::TrailingBytes)?;
+    if marker != CONTEXT_STATE_MAGIC {
+        return Err(StateError::InvalidMagic);
+    }
+    if found != RUNTIME_CONTEXT_STATE_CODEC_REVISION {
+        return Err(StateError::UnsupportedVersion { found });
+    }
+    let body = raw.get().as_bytes();
+    if root_integrity(b"runtime-context-state", body)? != integrity {
+        return Err(StateError::IntegrityMismatch);
+    }
+    let state = parse(body).map_err(|_| StateError::IntegrityMismatch)?;
+    if json(&(marker, found, &state, integrity))? != bytes {
+        return Err(StateError::InvalidContextState);
     }
     Ok(state)
 }

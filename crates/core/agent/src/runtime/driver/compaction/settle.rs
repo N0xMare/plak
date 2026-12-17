@@ -85,7 +85,6 @@ impl Driver {
                 || self
                     .authority
                     .checkpoint()
-                    .manifest()
                     .ledger()
                     .operation(provider.0)
                     .is_some_and(super::possibly_billed);
@@ -120,7 +119,7 @@ impl Driver {
         committed_detail: &mut CompactionDetail,
     ) -> Result<AgentCompactSessionOutcome, AgentSessionEndpointError> {
         let head = self.authority.checkpoint();
-        let topology = head.manifest().topology();
+        let topology = head.topology();
         let current = DurableSessionAddress::new(
             topology.session_id,
             topology.branch_id,

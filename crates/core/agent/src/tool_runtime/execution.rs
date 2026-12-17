@@ -49,7 +49,7 @@ pub(crate) type RemoteRevalidationFuture<'a> =
 
 pub(crate) trait DurableToolDispatchObserver: ToolDispatchObserver {
     /// Admits a remote tool start with a live environment check. The check
-    /// may wait on runner I/O; a durable observer must not hold its lease
+    /// may wait on runner I/O; a durable observer must not hold its publication
     /// gate across it.
     fn dispatch_started_remote<'a>(
         &'a self,

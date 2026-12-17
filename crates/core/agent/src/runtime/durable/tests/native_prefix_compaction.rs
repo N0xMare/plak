@@ -9,11 +9,7 @@ async fn native_prefix_case() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
     let fixture = |base| {
         placeholder_fixture(
             workspace.clone(),
@@ -131,7 +127,7 @@ async fn native_prefix_case() -> TestResult {
         1
     );
     let checkpoint = agent.checkpoint();
-    let history = checkpoint.manifest().canonical().history();
+    let history = checkpoint.canonical().history();
     assert_eq!(
         history
             .segments()
@@ -143,7 +139,6 @@ async fn native_prefix_case() -> TestResult {
     assert_eq!(&history.segments().to_vec()[1..=prefix.len()], prefix);
     assert_eq!(
         checkpoint
-            .manifest()
             .canonical()
             .context()
             .compaction_provenance()
@@ -161,10 +156,7 @@ async fn native_prefix_case() -> TestResult {
     else {
         return Err("native prefix did not reopen".into());
     };
-    assert_eq!(
-        reopened.checkpoint().manifest().canonical().history(),
-        history
-    );
+    assert_eq!(reopened.checkpoint().canonical().history(), history);
     assert_eq!(
         reopened_model.paid_compaction_calls.load(Ordering::Acquire),
         0

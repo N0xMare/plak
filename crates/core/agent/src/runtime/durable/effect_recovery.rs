@@ -1,13 +1,16 @@
 //! Operator effect evidence for one durable obligation.
 
-use crate::recovery_scope::require_recoverable;
+use crate::manifest::require_recoverable;
 use crate::runtime::ToolExecutionResult;
+use crate::runtime::checkpoint::candidate::SuccessorFacts;
 use crate::runtime::checkpoint::identity::history_segment_kind;
 use crate::runtime::checkpoint::io::{StoreCallError, StorePhase, store_call};
+use crate::runtime::checkpoint::owner::{CheckpointOwner, DurableBranchFacts};
 use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::driver::execution::canonicalize_tool_execution;
 use crate::runtime::driver::{DurableEffectIntentEnvelope, DurableUndispatchedToolRequest};
 use crate::runtime::durable::branch::validate_session_operation_id;
+use crate::runtime::durable::turn_recovery::recovery_telemetry;
 use crate::runtime::durable::{
     DurableEffectEvidenceIdentity, DurableEffectEvidenceRecoveryOutcome,
     DurableEffectEvidenceRecoveryRequest, DurableSessionAddress, DurableSessionRuntime,
@@ -17,10 +20,13 @@ use crate::runtime::operation_record::{
     completed_tool_outcome_component, operation_kind_turn_id, working_lifecycle,
 };
 use crate::runtime::terminal::finalized_operation_evidence;
+use crate::session::row_store::{RowTarget, RowsAt, RowsRead};
+use crate::session::rows::SessionState;
 use crate::{
-    AgentError, AgentErrorKind, CheckpointId, DurableOperationKind, DurableOperationRecord,
-    DurableOperationState, DurableOperationTransition, RecoveryAction, RuntimeCheckpoint,
-    RuntimeLifecycle, RuntimeManifest, RuntimeWorkingRoot, SessionStoreError,
+    AgentError, AgentErrorKind, CheckpointId, DriverState, DurableOperationKind,
+    DurableOperationRecord, DurableOperationState, DurableOperationTransition, RecoveryAction,
+    RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot, SessionStoreError,
+    StoreAdmission,
 };
 use plakous_model::{
     Digest, DigestDomain, EntryId, HistorySegment, ToolCallBlock, ToolResultBlock, ToolResultKind,
@@ -29,6 +35,8 @@ use plakous_tools::{
     FrozenToolRegistryDescriptor, TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION,
     TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION, ToolExecutorId, ToolOutcome, ToolOutcomeKind,
 };
+use std::sync::Arc;
+
 impl DurableSessionRuntime {
     /// Finalizes one exact Working effect from caller-supplied terminal evidence.
     ///
@@ -43,137 +51,100 @@ impl DurableSessionRuntime {
         request: DurableEffectEvidenceRecoveryRequest,
     ) -> Result<DurableEffectEvidenceRecoveryOutcome, AgentError> {
         let identity = DurableEffectEvidenceIdentity::new(&request)?;
-        if let Some(outcome) = self.effect_evidence_receipt(identity, &request).await? {
-            return Ok(outcome);
-        }
-        let mut lease = self
-            .acquire_recovery_lease(request.operation_id(), identity.source)
-            .await?;
-        let recovery = async {
-            if let Some(outcome) = self.effect_evidence_receipt(identity, &request).await? {
-                return Ok(outcome);
-            }
-            let mut owner = self
-                .load_recovery_owner(&mut lease, identity.source)
-                .await?;
-            if owner.checkpoint.id() != identity.source.checkpoint_id {
-                return Err(AgentError::from_store(SessionStoreError::IdentityConflict));
-            }
-            require_recoverable(&owner.checkpoint).map_err(|_| {
-                AgentError::new(
-                    AgentErrorKind::Session,
-                    "effect-evidence recovery scope is not recoverable by this build",
-                )
-            })?;
-            let context = owner
-                .checkpoint
-                .manifest()
-                .canonical()
-                .context()
-                .retained_for_exact_resume();
-            let family = owner.checkpoint.manifest().family_artifact().cloned();
-            match prepare_effect_evidence_publication(&owner.checkpoint, identity, &request)? {
-                EffectEvidencePreparation::NotRequired => Ok(
-                    DurableEffectEvidenceRecoveryOutcome::NotRequired(identity.source),
-                ),
-                EffectEvidencePreparation::Conflict => Ok(
-                    DurableEffectEvidenceRecoveryOutcome::RecoveryRequired(identity.source),
-                ),
-                EffectEvidencePreparation::Publish {
-                    history,
-                    ledger,
-                    lifecycle,
-                } => {
-                    owner
-                        .publish(
-                            identity.evidence_checkpoint,
-                            lifecycle,
-                            history,
-                            ledger,
-                            context,
-                            family,
-                        )
-                        .await?;
-                    Ok(DurableEffectEvidenceRecoveryOutcome::Finalized {
-                        source: identity.source,
-                        target: DurableSessionAddress::new(
-                            identity.source.session_id,
-                            identity.source.branch_id,
-                            identity.evidence_checkpoint,
-                        ),
-                    })
-                }
-            }
-        }
-        .await;
-        self.release_recovery_lease(lease, recovery).await
-    }
-
-    pub(super) async fn effect_evidence_receipt(
-        &self,
-        identity: DurableEffectEvidenceIdentity,
-        request: &DurableEffectEvidenceRecoveryRequest,
-    ) -> Result<Option<DurableEffectEvidenceRecoveryOutcome>, AgentError> {
-        match store_call(
-            StorePhase::RecoverCommit,
-            self.store_timeouts.operation,
-            self.store.recover_commit(identity.evidence_checkpoint),
-        )
-        .await
-        {
-            Ok(_) => {
-                let stored = store_call(
-                    StorePhase::LoadCheckpoint,
-                    self.store_timeouts.operation,
-                    self.store.load_checkpoint(identity.evidence_checkpoint),
-                )
-                .await
-                .map_err(StoreCallError::into_agent)?;
-                validate_effect_evidence_checkpoint(stored.checkpoint(), identity, request)?;
-                return Ok(Some(DurableEffectEvidenceRecoveryOutcome::Finalized {
-                    source: identity.source,
-                    target: DurableSessionAddress::new(
-                        identity.source.session_id,
-                        identity.source.branch_id,
-                        identity.evidence_checkpoint,
-                    ),
-                }));
-            }
-            Err(error) if error.is(SessionStoreError::NotFound) => {}
-            Err(error) => return Err(error.into_agent()),
-        }
-        let loaded = store_call(
+        let source = identity.source;
+        let target = DurableSessionAddress::new(
+            source.session_id,
+            source.branch_id,
+            identity.evidence_checkpoint,
+        );
+        let rows = store_call(
             StorePhase::LoadBranch,
             self.store_timeouts.operation,
-            self.store
-                .load_branch(identity.source.session(), "effect_recovery"),
+            self.store.open(source.session_id),
         )
         .await
         .map_err(StoreCallError::into_agent)?;
-        let checkpoint = loaded.checkpoint().checkpoint();
-        if checkpoint.id() == identity.source.checkpoint_id {
-            if matches!(
-                checkpoint.manifest().lifecycle(),
-                RuntimeLifecycle::Quiescent
-            ) {
-                return Ok(Some(DurableEffectEvidenceRecoveryOutcome::NotRequired(
-                    identity.source,
-                )));
+        if rows.session.session != source.session_id
+            || rows.session.durability != self.durability
+            || rows.session.state != SessionState::Live
+        {
+            return Err(AgentError::from_store(SessionStoreError::IdentityConflict));
+        }
+        if rows.session.head.checkpoint != source.checkpoint_id {
+            // The derived target binds the exact source, including the branch
+            // and operation. A retry can read it even after the root closed.
+            let retained = store_call(
+                StorePhase::LoadBranch,
+                self.store_timeouts.operation,
+                self.store.rows_at(RowsRead {
+                    session: source.session_id,
+                    at: identity.evidence_checkpoint,
+                    target: RowTarget::Call(identity.recovery_operation),
+                }),
+            )
+            .await;
+            match retained {
+                Ok(RowsAt::Call(phases)) => {
+                    let record = RuntimeOperationLedger::call_from_rows(&phases)?;
+                    validate_retained_effect(&record, identity, &request)?;
+                }
+                Ok(RowsAt::Terminal(_)) => {
+                    return Err(AgentError::from_store(SessionStoreError::corrupt()));
+                }
+                Err(StoreCallError::Store(SessionStoreError::NotFound)) => {
+                    return Err(AgentError::from_store(SessionStoreError::IdentityConflict));
+                }
+                Err(error) => return Err(error.into_agent()),
             }
-            return Ok(None);
+            return Ok(DurableEffectEvidenceRecoveryOutcome::Finalized { source, target });
         }
-        if checkpoint.id() == identity.evidence_checkpoint {
-            validate_effect_evidence_checkpoint(checkpoint, identity, request)?;
-            return Ok(Some(DurableEffectEvidenceRecoveryOutcome::Finalized {
-                source: identity.source,
-                target: DurableSessionAddress::new(
-                    identity.source.session_id,
-                    identity.source.branch_id,
-                    identity.evidence_checkpoint,
-                ),
-            }));
+        if rows.session.branch != source.branch_id {
+            return Err(AgentError::from_store(SessionStoreError::IdentityConflict));
         }
-        Err(AgentError::from_store(SessionStoreError::IdentityConflict))
+        let checkpoint = Arc::new(DriverState::from_rows(&rows)?);
+        require_recoverable(&checkpoint).map_err(|_| {
+            AgentError::new(
+                AgentErrorKind::Session,
+                "effect-evidence recovery scope is not recoverable by this build",
+            )
+        })?;
+        match prepare_effect_evidence_publication(&checkpoint, identity, &request)? {
+            EffectEvidencePreparation::NotRequired => {
+                Ok(DurableEffectEvidenceRecoveryOutcome::NotRequired(source))
+            }
+            EffectEvidencePreparation::Conflict => Ok(
+                DurableEffectEvidenceRecoveryOutcome::RecoveryRequired(source),
+            ),
+            EffectEvidencePreparation::Publish {
+                history,
+                ledger,
+                lifecycle,
+            } => {
+                let branch = DurableBranchFacts::new(
+                    Arc::clone(&self.store),
+                    rows.session.head,
+                    self.store_timeouts,
+                );
+                let mut owner = CheckpointOwner::for_recovery(Arc::clone(&checkpoint), branch);
+                owner
+                    .publish(
+                        SuccessorFacts {
+                            checkpoint_id: identity.evidence_checkpoint,
+                            lifecycle,
+                            history,
+                            ledger,
+                            jobs: checkpoint.jobs().clone(),
+                            named_state: checkpoint.named_state().clone(),
+                            context: checkpoint.canonical().context().retained_for_exact_resume(),
+                            family: checkpoint.provider_state().cloned(),
+                        },
+                        &recovery_telemetry(&checkpoint)?,
+                        StoreAdmission::Recovery,
+                    )
+                    .await?;
+                Ok(DurableEffectEvidenceRecoveryOutcome::Finalized { source, target })
+            }
+        }
     }
 }
 
@@ -311,23 +282,18 @@ fn derived_uuid_checkpoint(digest: Digest) -> Result<CheckpointId, AgentError> {
 }
 
 fn prepare_effect_evidence_publication(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     identity: DurableEffectEvidenceIdentity,
     request: &DurableEffectEvidenceRecoveryRequest,
 ) -> Result<EffectEvidencePreparation, AgentError> {
-    let manifest = checkpoint.manifest();
     let RuntimeLifecycle::Working {
         root: RuntimeWorkingRoot::Turn { turn_id, .. },
         ..
-    } = manifest.lifecycle()
+    } = checkpoint.lifecycle()
     else {
         return Ok(EffectEvidencePreparation::NotRequired);
     };
-    let Some(record) = manifest
-        .ledger()
-        .operation(identity.recovery_operation)
-        .cloned()
-    else {
+    let Some(record) = checkpoint.ledger().operation(identity.recovery_operation) else {
         return Ok(EffectEvidencePreparation::Conflict);
     };
     if !matches!(record.kind(), DurableOperationKind::Effect { .. }) {
@@ -343,18 +309,19 @@ fn prepare_effect_evidence_publication(
         | DurableOperationState::OutcomeUnknown(_) => {}
         _ => return Ok(EffectEvidencePreparation::Conflict),
     }
-    if !effect_obligation_is_evidence_required(manifest.lifecycle(), identity.recovery_operation) {
+    if !effect_obligation_is_evidence_required(checkpoint.lifecycle(), identity.recovery_operation)
+    {
         return Ok(EffectEvidencePreparation::Conflict);
     }
-    if !effect_evidence_matches_ledger(&record, request.claim_digest, request.dispatched) {
+    if !effect_evidence_matches_ledger(record, request.claim_digest, request.dispatched) {
         return Ok(EffectEvidencePreparation::Conflict);
     }
-    let decoded = decode_effect_call(&record)?;
+    let decoded = decode_effect_call(record)?;
     if matches!(decoded, EffectRequest::Undispatched(_)) {
         return Ok(EffectEvidencePreparation::Conflict);
     }
     let call = decoded.call();
-    if !effect_executor_matches(manifest, call, &request.executor)? {
+    if !effect_executor_matches(checkpoint, call, &request.executor)? {
         return Ok(EffectEvidencePreparation::Conflict);
     }
     if matches!(request.outcome.kind(), ToolOutcomeKind::Success) && !request.dispatched {
@@ -369,7 +336,7 @@ fn prepare_effect_evidence_publication(
         &mut crate::runtime::observation::budget::ObservationBudget::default(),
     )?;
     let kind = history_segment_kind(std::slice::from_ref(&item));
-    let history = manifest
+    let history = checkpoint
         .canonical()
         .history()
         .append(HistorySegment::new(kind, vec![item]).map_err(|_| {
@@ -384,7 +351,7 @@ fn prepare_effect_evidence_publication(
                 "canonical history rejected recovered tool evidence",
             )
         })?;
-    let mut ledger = manifest.ledger().clone();
+    let mut ledger = checkpoint.ledger().clone();
     let checkpoint_id = identity.evidence_checkpoint;
     if matches!(
         record.state(),
@@ -437,18 +404,22 @@ fn effect_obligation_is_evidence_required(lifecycle: &RuntimeLifecycle, operatio
     })
 }
 
-fn effect_evidence_matches_ledger(
-    record: &DurableOperationRecord,
-    claim_digest: Option<Digest>,
-    dispatched: bool,
-) -> bool {
-    let prior_claim = record.transitions().iter().rev().find_map(|transition| {
+fn recorded_claim(record: &DurableOperationRecord) -> Option<Digest> {
+    record.transitions().iter().rev().find_map(|transition| {
         if let DurableOperationState::Claimed(evidence) = transition.state() {
             Some(evidence.integrity())
         } else {
             None
         }
-    });
+    })
+}
+
+fn effect_evidence_matches_ledger(
+    record: &DurableOperationRecord,
+    claim_digest: Option<Digest>,
+    dispatched: bool,
+) -> bool {
+    let prior_claim = recorded_claim(record);
     match record.state() {
         DurableOperationState::Prepared => claim_digest.is_none() && prior_claim.is_none(),
         DurableOperationState::Claimed(evidence) => Some(evidence.integrity()) == claim_digest,
@@ -510,7 +481,7 @@ pub(in crate::runtime) fn decode_effect_call(
 }
 
 fn effect_executor_matches(
-    manifest: &RuntimeManifest,
+    manifest: &DriverState,
     call: &ToolCallBlock,
     executor: &ToolExecutorId,
 ) -> Result<bool, AgentError> {
@@ -566,40 +537,40 @@ fn terminal_tool_execution(
         .with_presentation_subject(request.outcome.presentation_subject().map(str::to_owned)))
 }
 
-fn validate_effect_evidence_checkpoint(
-    checkpoint: &RuntimeCheckpoint,
+fn validate_retained_effect(
+    record: &DurableOperationRecord,
     identity: DurableEffectEvidenceIdentity,
     request: &DurableEffectEvidenceRecoveryRequest,
 ) -> Result<(), AgentError> {
-    let manifest = checkpoint.manifest();
-    if !effect_evidence_topology_matches(&manifest.topology(), identity) {
+    if !matches!(record.kind(), DurableOperationKind::Effect { .. })
+        || record.operation_id() != identity.recovery_operation
+        || record
+            .transitions()
+            .last()
+            .is_none_or(|last| last.checkpoint_id() != identity.evidence_checkpoint)
+    {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     }
-    let record = manifest
-        .ledger()
-        .operation(identity.recovery_operation)
-        .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-    if !matches!(record.kind(), DurableOperationKind::Effect { .. }) {
+    // The settlement is immutable. Folding it into history is separate
+    // progress metadata, not a sixth call phase.
+    let (DurableOperationState::Completed(evidence)
+    | DurableOperationState::ProvenNotDispatched(evidence)) = record.state()
+    else {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
-    }
-    #[allow(
-        clippy::manual_let_else,
-        reason = "state() yields a reference; let-else over owned variants would copy ReconstructiveComponent"
-    )]
-    let evidence = match record.state() {
-        DurableOperationState::Completed(evidence)
-        | DurableOperationState::ProvenNotDispatched(evidence)
-        | DurableOperationState::Finalized(evidence) => evidence,
-        _ => return Err(AgentError::from_store(SessionStoreError::corrupt())),
     };
     let decoded = decode_effect_call(record)?;
-    if matches!(decoded, EffectRequest::Undispatched(_)) {
+    if matches!(decoded, EffectRequest::Undispatched(_))
+        || recorded_claim(record) != request.claim_digest
+    {
         return Err(AgentError::from_store(SessionStoreError::IdentityConflict));
     }
     let expected = terminal_tool_execution(decoded.call(), request)?;
-    let (tag, _, execution): (String, EntryId, ToolExecutionResult) =
+    let (tag, entry, execution): (String, EntryId, ToolExecutionResult) =
         serde_json::from_slice(evidence.bytes())
             .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
+    if entry != effect_evidence_entry_id(identity.workflow)? {
+        return Err(AgentError::from_store(SessionStoreError::corrupt()));
+    }
     if !retained_evidence_matches(&tag, &execution, &expected) {
         return Err(AgentError::from_store(SessionStoreError::IdentityConflict));
     }
@@ -608,21 +579,6 @@ fn validate_effect_evidence_checkpoint(
 
 /// The tag a completed tool outcome is retained under.
 const COMPLETED_TOOL_OUTCOME_TAG: &str = "completed-tool-outcome-v1";
-
-/// Whether one stored checkpoint is the exact evidence successor `identity` names.
-///
-/// A checkpoint that is not that successor cannot answer for this recovery, and
-/// the difference is a corrupt store rather than conflicting evidence: the
-/// caller asked for one identity and the store returned another.
-fn effect_evidence_topology_matches(
-    topology: &crate::RuntimeTopology,
-    identity: DurableEffectEvidenceIdentity,
-) -> bool {
-    topology.checkpoint_id == identity.evidence_checkpoint
-        && topology.parent_checkpoint_id == Some(identity.source.checkpoint_id)
-        && (topology.session_id, topology.branch_id)
-            == (identity.source.session_id, identity.source.branch_id)
-}
 
 /// Whether the evidence a prior commit retained is the outcome now presented.
 ///

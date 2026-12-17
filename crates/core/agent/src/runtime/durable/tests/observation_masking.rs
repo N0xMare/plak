@@ -129,7 +129,7 @@ async fn a_long_tool_turn_masks_cold_results_once_mid_turn_without_a_paid_fold()
     assert_eq!(masked, 4);
     assert!(before > 33_600 && after <= 25_200, "{before} -> {after}");
     let checkpoint = agent.checkpoint();
-    let history = checkpoint.manifest().canonical().history();
+    let history = checkpoint.canonical().history();
     assert_oldest_masked(history, &bodies, masked as usize);
     assert!(
         placeholder_harness_notes(history).is_empty(),
@@ -164,7 +164,7 @@ async fn quiescent_head_below_the_trigger(
         assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     }
     let checkpoint = agent.checkpoint();
-    let history = checkpoint.manifest().canonical().history();
+    let history = checkpoint.canonical().history();
     // Masking is batched at the trigger: every result above the 1 KiB floor
     // and outside the hot tail is eligible, yet nothing is masked per call.
     assert_eq!(
@@ -195,7 +195,6 @@ fn durable_sessions() -> TestResult<DurableSessionRuntime> {
     Ok(DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?)
 }
 
@@ -237,19 +236,13 @@ async fn scheduled_compaction_commits_stage_one_without_a_paid_call() -> TestRes
     );
     assert!(compact_model.observed_compaction_contexts().is_empty());
     let checkpoint = agent.checkpoint();
-    let history = checkpoint.manifest().canonical().history();
+    let history = checkpoint.canonical().history();
     assert_oldest_masked(history, &bodies, STAGE_ONE_MASKED);
     assert_eq!(
         summary_text(history).as_deref(),
         Some(plakous_model::PLACEHOLDER_NOTICE_LINE)
     );
-    assert_eq!(
-        sessions.compaction_receipt(operation, source).await?,
-        DurableCompactionReceipt::Compacted {
-            source,
-            target: DurableSessionAddress::new(source.session_id, source.branch_id, target),
-        }
-    );
+    assert_eq!(checkpoint.id(), target);
     agent.shutdown().await?;
     Ok(())
 }
@@ -268,7 +261,7 @@ async fn manual_and_below_trigger_compaction_run_the_paid_fold_directly() -> Tes
         let sessions = durable_sessions()?;
         let (agent, _, _) = quiescent_head_below_the_trigger(&sessions, workspace.clone()).await?;
         let source = agent.checkpoint();
-        let topology = source.manifest().topology();
+        let topology = source.topology();
         let (builder, compact_model) = compaction_builder(workspace)?;
         let outcome = agent
             .session_endpoint()
@@ -292,7 +285,7 @@ async fn manual_and_below_trigger_compaction_run_the_paid_fold_directly() -> Tes
             "{reason:?}"
         );
         let checkpoint = agent.checkpoint();
-        let history = checkpoint.manifest().canonical().history();
+        let history = checkpoint.canonical().history();
         assert!(
             placeholder_bodies(history).is_empty(),
             "{reason:?} masks nothing"
@@ -330,7 +323,7 @@ async fn provider_overflow_skips_stage_one_for_the_paid_fold() -> TestResult {
     );
     assert_eq!(model.paid_compaction_calls.load(Ordering::Acquire), 1);
     let checkpoint = agent.checkpoint();
-    let history = checkpoint.manifest().canonical().history();
+    let history = checkpoint.canonical().history();
     assert!(
         placeholder_bodies(history).is_empty(),
         "the overflow recovery skips Stage 1"
@@ -369,7 +362,7 @@ async fn prose_heavy_history_escalates_to_the_paid_fold() -> TestResult {
     }
     assert_eq!(model.paid_compaction_calls.load(Ordering::Acquire), 1);
     let checkpoint = agent.checkpoint();
-    let history = checkpoint.manifest().canonical().history();
+    let history = checkpoint.canonical().history();
     assert!(
         placeholder_bodies(history).is_empty(),
         "Stage 1 publishes nothing it cannot land"

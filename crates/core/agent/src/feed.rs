@@ -1,6 +1,6 @@
 //! The per-session change feed (spec 01 §5.11).
 //!
-//! Every mutation a `SessionStore` accepts for a runtime session appends one
+//! Every mutation a `RowStore` accepts for a runtime session appends one
 //! [`FeedRecord`] in the same atomic publication. The store assigns the
 //! sequence and stamps `committed_at_ms`; the runtime supplies the facts, which
 //! one pure function derives from the parent and successor checkpoints
@@ -16,7 +16,7 @@ use plakous_model::{
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::session::{BranchHead, BranchRevision, SessionRevision, SessionWorkflowId};
+use crate::session::{BranchRevision, SessionRevision, SessionWorkflowId};
 use crate::{
     AbandonedTurnClaim, AbandonmentCause, AgentErrorKind, CommandId, ContextOverflowRemedy,
     ControlErrorKind, TurnUsage,
@@ -159,11 +159,11 @@ pub enum FeedChange {
         /// The target's line generation.
         generation: u64,
     },
-    /// A lease release or abandonment released this branch.
+    /// The driver released this branch. The feed retains its original tag.
     LeaseReleased {
         /// The branch head at release.
         head: CheckpointId,
-        /// The released fence.
+        /// The writer generation that released the branch.
         fence: u64,
     },
     /// History pruning reclaimed checkpoints of this branch.
@@ -174,8 +174,7 @@ pub enum FeedChange {
         #[serde(with = "branch_revision")]
         horizon: BranchRevision,
     },
-    /// A lease-only holder of this line head recorded job terminals into
-    /// the line's terminal table; the facts name the jobs.
+    /// The line recorded job terminals; the facts name the jobs.
     LineJobTerminals {
         /// The head checkpoint the evidence was recorded against.
         head: CheckpointId,
@@ -574,8 +573,8 @@ pub enum FeedFact {
         /// Workflow class.
         kind: FeedWorkflowKind,
     },
-    /// A lease-only open of a line head recorded one job's terminal into
-    /// the line's terminal table.
+    /// An out-of-turn commit recorded a job terminal for
+    /// the line.
     LineJobTerminalRecorded {
         /// The line.
         line: LineId,
@@ -585,7 +584,7 @@ pub enum FeedFact {
         job: u32,
     },
     /// This commit folded recorded line job terminals into its job ledger
-    /// and removed them from the line's terminal table.
+    /// and removed them from the line.
     LineJobTerminalsConsumed {
         /// The line.
         line: LineId,
@@ -786,26 +785,6 @@ impl FeedTail {
     pub const fn tail(self) -> FeedSeq {
         self.tail
     }
-}
-
-/// One bounded read of a session's feed.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum FeedPage {
-    /// Records after the cursor, oldest first, with the window observed in the
-    /// same read. Empty at the tail.
-    Records {
-        /// The records.
-        records: Vec<FeedRecord>,
-        /// The window when the page was read.
-        window: FeedTail,
-    },
-    /// The cursor is below the retained window; nothing older is recoverable.
-    BehindRetention {
-        /// The window when the page was read.
-        window: FeedTail,
-        /// The session's current branch heads.
-        heads: Vec<BranchHead>,
-    },
 }
 
 mod branch_revision {

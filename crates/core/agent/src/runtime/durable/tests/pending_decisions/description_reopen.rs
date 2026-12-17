@@ -65,11 +65,7 @@ async fn base_sealed_file_descriptors_refuse_new_descriptions_without_rewriting_
     ));
     let registry = base_registry()?;
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let original = sessions
         .create(
             "create:base-files",
@@ -80,7 +76,7 @@ async fn base_sealed_file_descriptors_refuse_new_descriptions_without_rewriting_
     let checkpoint = original.checkpoint();
     let address =
         DurableSessionAddress::new(original.session_id(), original.branch_id(), checkpoint.id());
-    let head = store.load_branch(address.session(), "test").await?.head();
+    let head = store.open(address.session_id).await?.session.head;
     let record_count = lock_mutex(&store.feed_records).len();
     let result = sessions
         .open(
@@ -94,10 +90,7 @@ async fn base_sealed_file_descriptors_refuse_new_descriptions_without_rewriting_
         error.message(),
         "builder harness plan disagrees with durable semantics"
     );
-    assert_eq!(
-        store.load_branch(address.session(), "test").await?.head(),
-        head
-    );
+    assert_eq!(store.open(address.session_id).await?.session.head, head);
     assert_eq!(lock_mutex(&store.feed_records).len(), record_count);
     let DurableRuntimeOpen::Opened(reopened) = sessions
         .open(
@@ -110,10 +103,7 @@ async fn base_sealed_file_descriptors_refuse_new_descriptions_without_rewriting_
         return Err("sealed session no longer opens exactly".into());
     };
     assert_eq!(reopened.checkpoint().id(), checkpoint.id());
-    assert_eq!(
-        reopened.checkpoint().manifest().tools(),
-        checkpoint.manifest().tools()
-    );
+    assert_eq!(reopened.checkpoint().tools(), checkpoint.tools());
     reopened.shutdown().await?;
     assert_eq!(model.calls.load(Ordering::Acquire), 0);
     Ok(())

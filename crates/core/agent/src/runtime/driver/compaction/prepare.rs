@@ -44,7 +44,7 @@ impl Driver {
         committed_detail: &mut CompactionDetail,
     ) -> Result<CompactionPhase, AgentSessionEndpointError> {
         let identity = attempt.identity;
-        let prefix = measured.checkpoint.manifest().canonical().stable_prefix();
+        let prefix = measured.checkpoint.canonical().stable_prefix();
         let (prefix, input, cut_identity) = if measured.native {
             let prefix = native_compaction_dispatch_prefix(prefix)
                 .map_err(|error| compact_runtime_endpoint_error(&error))?;
@@ -69,8 +69,7 @@ impl Driver {
                 runtime.provider_configuration.effective_identity(),
             )
             .map_err(|error| compact_runtime_endpoint_error(&error))?;
-            let instruction =
-                CompactionInstruction::for_ledger(measured.checkpoint.manifest().ledger());
+            let instruction = CompactionInstruction::for_ledger(measured.checkpoint.ledger());
             let input =
                 harness_compaction_input(&cut, identity.workflow_id, instruction, !measured.fits)
                     .map_err(|error| compact_runtime_endpoint_error(&error))?;
@@ -139,7 +138,7 @@ impl Driver {
             && self
                 .retained_tail_cannot_fit(
                     runtime,
-                    measured.checkpoint.manifest().canonical().stable_prefix(),
+                    measured.checkpoint.canonical().stable_prefix(),
                     &cut,
                     pending_segment,
                     identity,
@@ -259,13 +258,8 @@ impl Driver {
             .with_request_anchor(self.request_anchor.clone())
             .with_cache_affinity(cache_affinity);
         let mut preparation = self.with_completed_history_prefix(validated, preparation);
-        if native {
-            let (artifact, _) = self
-                .active_model_preparation_state()
-                .map_err(|error| compact_runtime_endpoint_error(&error))?;
-            if let Some(artifact) = artifact {
-                preparation = preparation.with_active_family_artifact(artifact);
-            }
+        if native && let Some(state) = self.authority.checkpoint().provider_state() {
+            preparation = preparation.with_provider_state(state.clone());
         }
         Ok(preparation)
     }
@@ -322,7 +316,7 @@ impl Driver {
         let provider_operation = self.take_operation_id()?;
         let compaction_request = compaction_operation_component(request_record)?;
         let provider_request = compaction_operation_component(prepared_record)?;
-        let mut ledger = self.authority.checkpoint().manifest().ledger().clone();
+        let mut ledger = self.authority.checkpoint().ledger().clone();
         for record in [
             DurableOperationRecord::new(
                 compaction_operation.0,
@@ -383,8 +377,7 @@ impl Driver {
             ));
         }
         let (admission, ledger) = {
-            let authority = self.authority.checkpoint();
-            let manifest = authority.manifest();
+            let manifest = self.authority.checkpoint();
             let provider = manifest
                 .ledger()
                 .operation(provider_operation.0)

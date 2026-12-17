@@ -50,7 +50,6 @@ impl Driver {
         let pending_steering = self
             .authority
             .checkpoint()
-            .manifest()
             .ledger()
             .operations()
             .into_iter()
@@ -80,7 +79,6 @@ impl Driver {
         self.request_anchor = frame.request_anchor().and_then(|identity| {
             self.authority
                 .checkpoint()
-                .manifest()
                 .canonical()
                 .context()
                 .request_anchor()

@@ -1,16 +1,12 @@
-//! Managed, sealed final responses for the actual-host finalization crash cut.
-
-use std::sync::Arc;
+//! Managed final responses with provider state for the finalization crash cut.
 
 use plakous::model::{
     CapacityCertificate, CapacityRule, ContentBlock, ContextContract, ContextEvidenceSource,
-    CountCertificateKind, Digest, DigestDomain, EvidenceFreshness, MeasurementCertificate,
-    ModelResponse, OpaqueBlock, OpaqueFallback, ReplayEnvelope, ReplayKindId, ReplayScope,
-    ResolvedModelDescriptor, ValidatedRequestPlan,
+    CountCertificateKind, EvidenceFreshness, MeasurementCertificate, ModelResponse, OpaqueBlock,
+    OpaqueFallback, ReplayEnvelope, ReplayKindId, ReplayScope, ResolvedModelDescriptor,
+    ValidatedRequestPlan,
 };
-use plakous_model::{
-    FamilyArtifactProducerFacts, SealedFamilyArtifactCandidate, StandardIntegrationAuthority,
-};
+use plakous_model::{ProviderState, ProviderStateKind, StandardIntegrationAuthority};
 
 use crate::fixture::{HarnessResult, descriptor_with_projected_input, fixture_time};
 
@@ -65,9 +61,8 @@ pub(super) fn artifact_fixture_descriptor(
 pub(super) fn seal_fixture_artifact(
     plan: &ValidatedRequestPlan,
     response: &ModelResponse,
-    cache_affinity: Option<Digest>,
 ) -> Result<ModelResponse, plakous::model::ModelError> {
-    seal(plan, response, cache_affinity).map_err(|error| {
+    seal(plan, response).map_err(|error| {
         plakous::model::ModelError::new(
             plakous::model::ModelErrorKind::InvalidEvent,
             error.to_string(),
@@ -75,11 +70,7 @@ pub(super) fn seal_fixture_artifact(
     })
 }
 
-fn seal(
-    plan: &ValidatedRequestPlan,
-    response: &ModelResponse,
-    cache_affinity: Option<Digest>,
-) -> HarnessResult<ModelResponse> {
+fn seal(plan: &ValidatedRequestPlan, response: &ModelResponse) -> HarnessResult<ModelResponse> {
     let mut output = response.output().to_vec();
     let first = output.first().ok_or("missing final output")?;
     let native_text = ReplayEnvelope::new(
@@ -137,54 +128,10 @@ fn seal(
         response.plan_digest(),
     )
     .with_metadata(response.metadata().clone());
-    let request = plan.request();
-    let metadata = request.metadata();
-    let source = request
-        .input()
-        .canonical_item_prefix_identity(request.input().items().len())?;
-    let covered = request
-        .input()
-        .staged_canonical_item_prefix_identity(response.output())?;
-    let producer = FamilyArtifactProducerFacts::new(
-        request.identity(),
-        request.model_input_identity(),
-        plan.digest(),
-        cache_affinity,
-        metadata.run_id(),
-        metadata.root(),
-        metadata.attempt_id(),
-        source.identity(),
-        u32::try_from(source.item_count())?,
-        u32::try_from(response.output().len())?,
-        covered.identity(),
-        u32::try_from(covered.item_count())?,
-        Digest::sha256(
-            DigestDomain::ProviderOperation,
-            1,
-            &[
-                b"fixture physical",
-                metadata.attempt_id().as_uuid().as_bytes(),
-            ],
-        )?,
-        Digest::sha256(
-            DigestDomain::ProviderOperation,
-            1,
-            &[
-                b"fixture terminal",
-                metadata.attempt_id().as_uuid().as_bytes(),
-            ],
-        )?,
-    )?;
-    Ok(
-        response.with_family_artifact_candidate(SealedFamilyArtifactCandidate::new(
-            "responses",
-            plakous_agent::internal::RESPONSES_FAMILY_ARTIFACT_SCHEMA_REVISION,
-            plakous_agent::internal::RESPONSES_FAMILY_ARTIFACT_CODEC_REVISION,
-            plan.binding_digest(),
-            producer,
-            Arc::<[u8]>::from(
-                format!("fixture-encrypted-native-{}", metadata.attempt_id()).into_bytes(),
-            ),
-        )?)?,
-    )
+    let attempt = plan.request().metadata().attempt_id();
+    Ok(response.with_provider_state(ProviderState::new(
+        ProviderStateKind::new("responses")?,
+        1,
+        format!("fixture-encrypted-native-{attempt}").into_bytes(),
+    )?))
 }

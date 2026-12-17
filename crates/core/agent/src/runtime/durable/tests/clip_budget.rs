@@ -68,7 +68,6 @@ async fn byte_measured_read_fixture(
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     Ok((
         directory,

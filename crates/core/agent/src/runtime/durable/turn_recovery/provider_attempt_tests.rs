@@ -1,18 +1,12 @@
 use super::super::super::tests::landed_round_abandonment::{ExtraCall, cut_text_turn};
 use super::*;
 use crate::runtime::terminal::decode_terminal_result_record;
-use plakous_model::{AttemptId, ModelError, ModelErrorKind, Usage};
+use plakous_model::{AttemptId, ModelError, ModelErrorKind, ModelResponse, Usage};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-fn records(source: &RuntimeCheckpoint) -> Vec<DurableOperationRecord> {
-    source
-        .manifest()
-        .ledger()
-        .operations()
-        .into_iter()
-        .cloned()
-        .collect()
+fn records(source: &DriverState) -> Vec<DurableOperationRecord> {
+    source.ledger().operations().into_iter().cloned().collect()
 }
 
 #[tokio::test]
@@ -105,7 +99,7 @@ async fn recovery_terminal_counts_failed_and_retried_attempts_once() -> TestResu
             let changed = checkpoint_with_review_state(
                 &cut,
                 changed,
-                cut.manifest().canonical().history().clone(),
+                cut.canonical().history().clone(),
                 false,
             )?;
             let changed = if control_transition_count == 0 {

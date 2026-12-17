@@ -238,7 +238,6 @@ impl Durable {
         let sessions = DurableSessionRuntime::current(
             Arc::new(TestCreateStore::default()),
             RuntimeDurability::Required,
-            NonZeroU64::new(30).ok_or("nonzero lease")?,
         )?;
         Ok(Self {
             _directory: directory,
@@ -296,7 +295,7 @@ impl Durable {
         let DurableRuntimeOpen::Opened(reopened) = reopened else {
             return Err("the session did not reopen exactly after the swap".into());
         };
-        let binding = reopened.checkpoint().manifest().binding().clone();
+        let binding = reopened.checkpoint().binding().clone();
         reopened.shutdown().await?;
         Ok(binding)
     }
@@ -336,12 +335,8 @@ async fn a_root_turn_past_the_window_reresolves_once_and_continues_on_the_fresh_
             durable.builder(&current, Some(Arc::clone(&reresolver)))?,
         )
         .await?;
-    let created_binding = agent.checkpoint().manifest().binding().clone();
-    let created_configuration = agent
-        .checkpoint()
-        .manifest()
-        .provider_configuration()
-        .clone();
+    let created_binding = agent.checkpoint().binding().clone();
+    let created_configuration = agent.checkpoint().provider_configuration().clone();
 
     let turn = agent.prompt("use the probe while children run").await?;
     current.held_call_started.notified().await;
@@ -370,7 +365,7 @@ async fn a_root_turn_past_the_window_reresolves_once_and_continues_on_the_fresh_
     );
     assert_eq!(reresolutions(&durable.sink), [true]);
     // Canonical history and the durable binding are untouched by the swap.
-    let manifest = agent.checkpoint().manifest().clone();
+    let manifest = agent.checkpoint().clone();
     assert_eq!(manifest.binding(), &created_binding);
     assert_eq!(manifest.provider_configuration(), &created_configuration);
     agent.shutdown().await?;
@@ -407,7 +402,7 @@ async fn a_new_turn_past_the_window_reresolves_before_its_first_dispatch() -> Te
             durable.builder(&current, Some(Arc::clone(&reresolver)))?,
         )
         .await?;
-    let created_binding = agent.checkpoint().manifest().binding().clone();
+    let created_binding = agent.checkpoint().binding().clone();
     let first = agent.prompt("first assignment").await?.result().await?;
     assert!(matches!(first.outcome(), TurnResultOutcome::Completed(_)));
     assert_eq!(
@@ -415,7 +410,7 @@ async fn a_new_turn_past_the_window_reresolves_before_its_first_dispatch() -> Te
         0,
         "inside the window nothing re-resolves"
     );
-    let history_before = agent.checkpoint().manifest().canonical().history().clone();
+    let history_before = agent.checkpoint().canonical().history().clone();
 
     durable.clock.set(PAST_WINDOW);
     let second = agent.prompt("follow-up assignment").await?.result().await?;
@@ -427,7 +422,7 @@ async fn a_new_turn_past_the_window_reresolves_before_its_first_dispatch() -> Te
     assert_eq!(reresolver.calls(), 1);
     assert_eq!(current.calls.load(Ordering::Acquire), 1);
     assert_eq!(fresh.calls.load(Ordering::Acquire), 1);
-    let history_after = agent.checkpoint().manifest().canonical().history().clone();
+    let history_after = agent.checkpoint().canonical().history().clone();
     assert!(
         history_after
             .segments()
@@ -610,7 +605,6 @@ async fn inside_the_window_a_reresolver_changes_nothing() -> TestResult {
             // Entry ids come from a random source; the rest is the history.
             agent
                 .checkpoint()
-                .manifest()
                 .canonical()
                 .history()
                 .segments()
@@ -763,7 +757,7 @@ async fn wait_for_decision(agent: &Agent) -> DurableSessionAddress {
     loop {
         let checkpoint = agent.checkpoint();
         if matches!(
-            checkpoint.manifest().lifecycle(),
+            checkpoint.lifecycle(),
             RuntimeLifecycle::Working {
                 recovery_phase: WorkingRecoveryPhase::EffectDecision,
                 ..
@@ -825,7 +819,6 @@ struct SwappedDecision {
     workspace: Arc<WorkspacePolicy>,
     registry: FrozenToolRegistry,
     clock: Arc<SettableClock>,
-    store: Arc<TestCreateStore>,
     sessions: DurableSessionRuntime,
     fresh: Arc<ArtifactModel>,
     original: Agent,
@@ -857,11 +850,9 @@ async fn swapped_decision(entry_base: u128) -> TestResult<SwappedDecision> {
         LocalDurabilityDisposition::DurableRequired,
         100,
     )?)]);
-    let store = Arc::new(TestCreateStore::default());
     let sessions = DurableSessionRuntime::current(
-        store.clone(),
+        Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
     )?;
     let original = sessions
         .create(
@@ -881,7 +872,6 @@ async fn swapped_decision(entry_base: u128) -> TestResult<SwappedDecision> {
         workspace,
         registry,
         clock,
-        store,
         sessions,
         fresh,
         original,
@@ -894,7 +884,6 @@ async fn swapped_decision(entry_base: u128) -> TestResult<SwappedDecision> {
 #[tokio::test]
 async fn an_approval_suspended_turn_after_a_swap_reopens_and_completes() -> TestResult {
     let swapped = swapped_decision(84_000).await?;
-    swapped.store.expire_active_lease();
     restore_and_allow(
         &swapped.sessions,
         "open:swap-decision",
@@ -931,11 +920,7 @@ async fn an_approval_suspended_turn_after_a_fresh_reopen_restores_and_completes(
     let fresh =
         Arc::new(windowed_model(25, 25, 100, 2, b"artifact-account", 85_500)?.with_tool_first());
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let created = sessions
         .create(
             "create:fresh-reopen-decision",
@@ -962,7 +947,6 @@ async fn an_approval_suspended_turn_after_a_fresh_reopen_restores_and_completes(
     };
     let _turn = reopened.prompt("mutate after a fresh reopen").await?;
     let address = wait_for_decision(&reopened).await;
-    store.expire_active_lease();
     restore_and_allow(
         &sessions,
         "open:fresh-reopen-decision-2",
@@ -990,7 +974,7 @@ async fn a_server_pause_after_a_swap_reopens_and_completes() -> TestResult {
         b"artifact-account",
         86_000,
     )?);
-    // A server pause carries the family artifact its continuation resumes.
+    // A server pause carries the provider state its continuation resumes.
     let mut fresh = windowed_model(25, 25, 100, 2, b"artifact-account", 86_500)?;
     fresh.candidate_calls = 1;
     let fresh = Arc::new(fresh.with_provider_pauses([0]));
@@ -1002,11 +986,7 @@ async fn a_server_pause_after_a_swap_reopens_and_completes() -> TestResult {
     )?)]);
     let store = Arc::new(TestCreateStore::default());
     store.block_after_promoted_hosted();
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("nonzero lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let builder = |model: &Arc<ArtifactModel>| -> TestResult<AgentBuilder> {
         durable_builder(
             &workspace,
@@ -1032,7 +1012,7 @@ async fn a_server_pause_after_a_swap_reopens_and_completes() -> TestResult {
         let checkpoint = original.checkpoint();
         if store.commits_blocked.load(Ordering::Acquire)
             && matches!(
-                checkpoint.manifest().lifecycle(),
+                checkpoint.lifecycle(),
                 RuntimeLifecycle::Working {
                     recovery_phase: WorkingRecoveryPhase::HostedContinuation,
                     ..
@@ -1052,7 +1032,6 @@ async fn a_server_pause_after_a_swap_reopens_and_completes() -> TestResult {
     original.abort_driver_for_test();
     tokio::task::yield_now().await;
     store.resume_commits();
-    store.expire_active_lease();
     let opened = sessions
         .open("open:swap-server-pause", address, builder(&fresh)?)
         .await?;
@@ -1081,7 +1060,7 @@ async fn a_server_pause_after_a_swap_reopens_and_completes() -> TestResult {
 async fn a_restored_frame_refuses_a_foreign_model_account_plan_or_operation() -> TestResult {
     let swapped = swapped_decision(87_000).await?;
     let checkpoint = swapped.original.checkpoint();
-    let manifest = checkpoint.manifest();
+    let manifest = checkpoint.as_ref();
     let frame = decode_await_effect_decision_continuation(&checkpoint)
         .map_err(|error| format!("{:?} {}", error.kind(), error.message()))?;
     let restore =
@@ -1201,7 +1180,7 @@ async fn a_published_refusal_keeps_its_live_reresolution_error() -> TestResult {
     );
     let checkpoint = agent.checkpoint();
     let command_id = {
-        let commands = checkpoint.manifest().ledger().commands();
+        let commands = checkpoint.ledger().commands();
         let command = commands
             .into_iter()
             .next_back()

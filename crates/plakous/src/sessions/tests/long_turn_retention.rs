@@ -1,15 +1,10 @@
-//! One long Working turn keeps its superseded checkpoints bounded: the owner
-//! prunes between rounds, not only after the turn's terminal.
+//! One long turn appends history parts instead of copying every prior round.
 
 use super::*;
 use crate::faux::{self, FauxModel, FauxReply};
-use plakous_agent::{AgentConfig, AgentEventKind};
+use plakous_agent::AgentConfig;
 
 const ROUNDS: usize = 200;
-/// One automatic prune's minimum, the 64 checkpoints a Working-head prune
-/// never removes, and what a few rounds commit before the next round boundary
-/// reaches it.
-const CHECKPOINT_BOUND: u64 = 160;
 
 /// A session runtime whose model calls `probe` for `ROUNDS` rounds, then answers.
 fn tool_loop_binding(
@@ -40,7 +35,7 @@ fn tool_loop_binding(
 }
 
 #[tokio::test]
-async fn a_long_working_turn_prunes_superseded_checkpoints_between_rounds() -> TestResult {
+async fn a_long_working_turn_retains_linear_item_rows() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = memory_store()?;
@@ -56,21 +51,12 @@ async fn a_long_working_turn_prunes_superseded_checkpoints_between_rounds() -> T
             tool_loop_binding(Arc::clone(&workspace), &model)?,
         ))
         .await?;
-    let mut turn = session.agent().prompt("probe until done").await?;
-    let mut events = turn.take_events()?;
-    // Store occupancy sampled as each round starts streaming.
-    let observed = store.clone();
-    let occupancy = tokio::spawn(async move {
-        let mut samples = Vec::new();
-        while let Ok(event) = events.recv().await {
-            if matches!(event.kind(), AgentEventKind::ModelDispatchStarted) {
-                let stats = observed.stats().await.map_err(|error| error.to_string())?;
-                samples.push(stats.checkpoints());
-            }
-        }
-        Ok::<_, String>(samples)
-    });
-    let result = turn.result().await?;
+    let result = session
+        .agent()
+        .prompt("probe until done")
+        .await?
+        .result()
+        .await?;
     assert!(
         matches!(result.outcome(), TurnResultOutcome::Completed(_)),
         "{:?}",
@@ -78,13 +64,18 @@ async fn a_long_working_turn_prunes_superseded_checkpoints_between_rounds() -> T
     );
     assert_eq!(result.model_rounds(), ROUNDS + 1);
     assert_eq!(model.requests().len(), ROUNDS + 1);
-    let samples = occupancy.await??;
-    assert_eq!(samples.len(), ROUNDS + 1);
-    let peak = samples.iter().copied().max().unwrap_or(0);
-    assert!(
-        peak <= CHECKPOINT_BOUND,
-        "the Working turn let {peak} checkpoints accumulate over {ROUNDS} rounds"
+    let head = session.release().await?;
+    let rows = store.open(head.session_id()).await?;
+    assert!(rows.open_root.is_none());
+    assert_eq!(
+        sessions.export_history(head).await?.segments(),
+        rows.history
     );
-    session.release().await?;
+    let parts = store.usage().await?.bounds()[1].used();
+    assert!(parts >= u64::try_from(ROUNDS)?);
+    assert!(
+        parts <= u64::try_from(ROUNDS * 8)?,
+        "{parts} parts for {ROUNDS} rounds"
+    );
     Ok(())
 }

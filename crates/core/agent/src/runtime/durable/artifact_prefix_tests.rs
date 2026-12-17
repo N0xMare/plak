@@ -2,8 +2,8 @@ use super::*;
 use plakous_model::{StableRequestPrefixDrift, StableRequestPrefixField};
 
 /// The operation-budget wrap-up withdraws tool selection, so its stable prefix
-/// differs from the round that produced the live family artifact; the next
-/// turn, back on the live prefix, differs from the wrap-up's artifact the same
+/// differs from the round that produced the live provider state; the next
+/// turn, back on the live prefix, differs from the wrap-up's prefix the same
 /// way. Both rounds proceed and name only `tool-choice`.
 #[tokio::test]
 async fn wrap_up_round_names_its_artifact_prefix_drift_and_completes() -> TestResult {
@@ -69,8 +69,7 @@ async fn wrap_up_round_names_its_artifact_prefix_drift_and_completes() -> TestRe
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     assert_eq!(model.calls.load(Ordering::Acquire), 3);
     assert_eq!(drifts(), vec![tool_choice, tool_choice]);
-    // Every later round still offered the route its live artifact; dropping
-    // it is the route's decision, made on the binding alone.
+    // Each later round still offers the route its live provider state.
     assert!(lock_mutex(&model.observed)[1..].iter().all(Option::is_some));
     agent.shutdown().await?;
     Ok(())

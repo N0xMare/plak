@@ -4,8 +4,8 @@ use crate::AgentError;
 use crate::runtime::admission::validate_configuration_runtime_authority;
 use crate::runtime::driver::Driver;
 use plakous_model::{
-    ActiveFamilyArtifact, AttemptId, CompiledProviderConfiguration, ContextRequestAnchor,
-    ModelCacheAffinity, PreparedModelCall, ResolvedModelDescriptor, Timestamp, TurnId,
+    AttemptId, CompiledProviderConfiguration, ContextRequestAnchor, ModelCacheAffinity,
+    PreparedModelCall, ProviderState, ResolvedModelDescriptor, Timestamp, TurnId,
     ValidatedRequestPlan,
 };
 use std::sync::{Arc, Mutex, PoisonError};
@@ -24,7 +24,7 @@ pub(super) struct AdmittedRound {
     pub(super) provider_configuration: Arc<CompiledProviderConfiguration>,
     pub(super) operation_count: usize,
     pub(super) request_anchor: Option<ContextRequestAnchor>,
-    pub(super) family_artifact: Option<ActiveFamilyArtifact>,
+    pub(super) provider_state: Option<ProviderState>,
     pub(super) cache_affinity: ModelCacheAffinity,
 }
 
@@ -33,16 +33,14 @@ impl Driver {
     /// prepare exactly it: the same turn and stable prefix (no wrap-up), the
     /// same conversation (no fold, steer, notice or note since), the same
     /// provider configuration, ledger length and request anchor (no fold
-    /// attempt or reresolution since), and the same artifact and cache
+    /// attempt or reresolution since), and the same provider state and cache
     /// affinity. Anything else prepares the round afresh.
     pub(super) fn take_admitted_round(
         &mut self,
         turn_id: TurnId,
         tools_disabled: bool,
-    ) -> Result<Option<Box<AdmittedRound>>, AgentError> {
-        let Some(round) = self.admitted_round.take() else {
-            return Ok(None);
-        };
+    ) -> Option<Box<AdmittedRound>> {
+        let round = self.admitted_round.take()?;
         let checkpoint = self.authority.checkpoint();
         let request = round.plan.request();
         let current = round.turn_id == turn_id
@@ -50,16 +48,11 @@ impl Driver {
             && request.stable_prefix().identity() == self.stable_request_prefix.identity()
             && request.input().identity() == self.conversation().identity()
             && Arc::ptr_eq(&round.provider_configuration, &self.provider_configuration)
-            && round.operation_count == checkpoint.manifest().ledger().operation_count()
-            && round.request_anchor == self.request_anchor;
-        if !current {
-            return Ok(None);
-        }
-        let (family_artifact, cache_affinity) = self.active_model_preparation_state()?;
-        Ok(
-            (round.family_artifact == family_artifact && round.cache_affinity == cache_affinity)
-                .then_some(round),
-        )
+            && round.operation_count == checkpoint.ledger().operation_count()
+            && round.request_anchor == self.request_anchor
+            && round.provider_state.as_ref() == checkpoint.provider_state()
+            && &round.cache_affinity == checkpoint.canonical().context().affinity();
+        current.then_some(round)
     }
 
     /// Whether the runtime authority the admission prepared under still

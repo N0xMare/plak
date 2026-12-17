@@ -8,8 +8,8 @@ use plakous_agent::internal::rows::{
 };
 use plakous_agent::internal::{
     BranchRevision, FeedBranchTransition, FeedChange, FeedFact, FeedHeader, FeedLocator,
-    FeedRecord, FeedSeq, FeedTail, LineOrigin, SessionId, SessionRef, SessionRevision,
-    SessionStoreError, StoreCapacityBound,
+    FeedRecord, FeedSeq, FeedTail, LineOrigin, RuntimeDurability, SessionId, SessionRef,
+    SessionRevision, SessionStoreError, StoreCapacityBound, StoreInvalidReason,
 };
 use plakous_model::{BranchId, CheckpointId, LineId};
 
@@ -22,7 +22,7 @@ use super::codec::{
 };
 use super::schema::require_writer_epoch;
 use crate::sessions::store::limits::encode_feed_record;
-use crate::sessions::store::sqlite::sql::{Sql, bind, wall_clock_ms};
+use crate::sessions::store::sql::{Sql, bind, wall_clock_ms};
 
 /// Opens a write: the store is still ours and not shut down.
 pub(super) fn fenced<C: Sql>(c: &C, meta: &Meta) -> Result<()> {
@@ -152,11 +152,23 @@ pub(super) fn require_session_capacity<C: Sql>(c: &C, meta: &Meta) -> Result<()>
     Ok(())
 }
 
+pub(super) fn seed_rows<C: Sql>(c: &C, session: &SessionRow, rows: &[RowDelta]) -> Result<()> {
+    for delta in rows {
+        if !matches!(delta, RowDelta::Job(_) | RowDelta::NamedState(_)) {
+            return Err(topology());
+        }
+        apply(c, session, 1, delta)?;
+    }
+    Ok(())
+}
+
 pub(in crate::sessions::store) fn create<C: Sql>(
     c: &mut C,
     meta: &Meta,
     request: &NewSession,
 ) -> Result<Committed> {
+    #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+    let _trace = super::trace::label("create");
     c.write(|c| {
         fenced(c, meta)?;
         if let Some((record, receipt)) = receipt_of(c, request.session, request.genesis)? {
@@ -167,6 +179,13 @@ pub(in crate::sessions::store) fn create<C: Sql>(
         }
         if load_session(c, request.session, false)?.is_some() {
             return Err(SessionStoreError::IdentityConflict);
+        }
+        if request.durability == RuntimeDurability::Disabled
+            && meta.durability != RuntimeDurability::Disabled
+        {
+            return Err(SessionStoreError::Invalid(
+                StoreInvalidReason::DisabledDurabilityRequiresMemoryStore,
+            ));
         }
         require_session_capacity(c, meta)?;
         contiguous(0, &request.items)?;
@@ -195,6 +214,7 @@ pub(in crate::sessions::store) fn create<C: Sql>(
         for item in &request.items {
             insert_segment(c, request.session, 0, 0, 1, item)?;
         }
+        seed_rows(c, &row, &request.rows)?;
         append_feed(
             c,
             &row,
@@ -235,6 +255,8 @@ pub(in crate::sessions::store) fn commit<C: Sql>(
     meta: &Meta,
     request: &Commit,
 ) -> Result<Committed> {
+    #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+    let _trace = super::trace::label("commit");
     c.write(|c| {
         fenced(c, meta)?;
         if let Some((record, receipt)) = receipt_of(c, request.session, request.id)? {
@@ -474,21 +496,21 @@ fn apply<C: Sql>(
         }
         RowDelta::Call(row) => insert_call(c, session.session, seq, row)?,
         RowDelta::Attempt(row) => insert_attempt(c, session.session, seq, row)?,
+        RowDelta::ForgetCommand(command) => exactly_one(exec(
+            c,
+            "DELETE FROM commands WHERE session_id = ?1 AND command_id = ?2",
+            bind![id, command.as_str()],
+        )?)?,
         RowDelta::Command(row) => {
             body_fits(row.record.len())?;
-            let exists = one(
-                c,
-                "SELECT EXISTS(SELECT 1 FROM commands WHERE session_id = ?1 AND command_id = ?2)",
-                bind![id, row.command.as_str()],
-                |r| r.get::<_, bool>(0),
-            )?;
-            if exists == Some(true) {
-                return Err(SessionStoreError::Conflict);
-            }
-            exactly_one(exec(
+            // Keep the admission sequence and identity fixed. A command
+            // without an operation has no further progress to publish.
+            let changed = exec(
                 c,
                 "INSERT INTO commands (session_id, command_id, seq, op_id, record)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (session_id, command_id) DO UPDATE SET record = excluded.record
+                 WHERE commands.op_id = excluded.op_id",
                 bind![
                     id,
                     row.command.as_str(),
@@ -496,7 +518,10 @@ fn apply<C: Sql>(
                     row.op.map(int).transpose()?,
                     row.record.as_slice()
                 ],
-            )?)?;
+            )?;
+            if changed != 1 {
+                return Err(SessionStoreError::Conflict);
+            }
         }
         RowDelta::ProviderState(write) => match write {
             ProviderStateWrite::Put(state) => {
@@ -665,22 +690,22 @@ fn insert_call<C: Sql>(c: &C, session: SessionId, seq: u64, row: &CallPhaseRow) 
     if exists == Some(true) {
         return Err(SessionStoreError::Conflict);
     }
-    if !matches!(row.phase, CallPhase::Prepared(_)) {
-        // Identity sits on phase 1 only, so a later phase needs it.
-        let prepared = one(
+    // Identity sits on phase 1 only, so a later phase needs it.
+    let (kind, intent) = if let CallPhase::Prepared(intent) = row.phase {
+        (intent.kind, Some(intent))
+    } else {
+        let kind = one(
             c,
-            "SELECT root_id FROM tool_calls WHERE session_id = ?1 AND op_id = ?2 AND phase = 1",
-            bind![id, op],
-            |r| r.get::<_, String>(0),
-        )?;
-        if prepared.as_deref() != Some(root.as_str()) {
-            return Err(topology());
-        }
-    }
-    let intent = match row.phase {
-        CallPhase::Prepared(intent) => Some(intent),
-        _ => None,
+            "SELECT kind FROM tool_calls WHERE session_id = ?1 AND op_id = ?2
+             AND phase = 1 AND root_id = ?3",
+            bind![id, op, root],
+            |r| r.get::<_, i64>(0),
+        )?
+        .ok_or_else(topology)?;
+        (super::codec::call_kind(kind)?, None)
     };
+    #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+    super::trace::call(kind, row.phase);
     let outcome = match row.phase {
         CallPhase::Settled(outcome) => Some(call_outcome_code(outcome)),
         _ => None,
@@ -699,7 +724,7 @@ fn insert_call<C: Sql>(c: &C, session: SessionId, seq: u64, row: &CallPhaseRow) 
             intent.map(|intent| intent.attempt.to_string()),
             intent.map(|intent| intent.call.to_string()),
             intent.and_then(|intent| intent.source_index).map(i64::from),
-            intent.map(|intent| call_kind_code(intent.kind)),
+            intent.map(|_| call_kind_code(kind)),
             intent.map(|intent| intent.mutating),
             intent
                 .and_then(|intent| intent.parent)
@@ -801,6 +826,8 @@ pub(in crate::sessions::store) fn release<C: Sql>(
     session: SessionId,
     head: Head,
 ) -> Result<()> {
+    #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+    let _trace = super::trace::label("release");
     c.write(|c| {
         fenced(c, meta)?;
         let row = match load_session(c, session, false)? {

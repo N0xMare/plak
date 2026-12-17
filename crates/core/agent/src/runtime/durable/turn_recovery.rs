@@ -5,7 +5,6 @@ mod abandonment_rows;
 pub(in crate::runtime) mod controls;
 mod in_turn_compaction;
 mod live_cancel;
-mod publication;
 mod relay;
 mod replay;
 #[cfg(test)]
@@ -15,7 +14,6 @@ mod terminal;
 mod terminal_siblings;
 mod verdict;
 
-pub(in crate::runtime) use publication::recover_root_turn_publication;
 pub(in crate::runtime) use relay::recover_relay_round;
 
 use terminal::{local_terminal_from_ledger, terminal_evidence_fold, terminal_turn_usage};
@@ -36,13 +34,15 @@ use abandonment_rows::{ClosureFacts, TurnFoldFacts, TurnRow};
 pub use verdict::{CheckpointRecoveryVerdict, checkpoint_recovery_verdict};
 pub(in crate::runtime) use verdict::{RecoveryVerdict, recovery_verdict};
 
+use crate::runtime::checkpoint::candidate::SuccessorFacts;
 use crate::runtime::checkpoint::identity::history_segment_kind;
 use crate::runtime::checkpoint::io::DurabilityCommitTelemetry;
+use crate::runtime::checkpoint::owner::{CheckpointOwner, root_closure_report};
 use crate::runtime::continuation::{
     runtime_component, runtime_manifest_error, terminal_record_for_command,
 };
 use crate::runtime::durable::{
-    AbandonedRoot, AbandonedTurnRecoveryFold, DurableSessionAddress, LocalTerminalRecoveryFold,
+    AbandonedRoot, AbandonedTurnRecoveryFold, LocalTerminalRecoveryFold,
 };
 use crate::runtime::operation_record::{
     RoundDecision, is_accepted_root, operation_turn_id, pending_steering, provider_outcome,
@@ -55,85 +55,40 @@ use crate::runtime::terminal::{
 };
 use crate::runtime::{AbandonedTurnClaim, AbandonmentCause, OperationId};
 use crate::{
-    AgentError, AgentErrorKind, BranchHead, BranchRevision, CheckpointId, CommandId,
-    DurableCommandDisposition, DurableCommandRecord, DurableOperationKind, DurableOperationRecord,
-    DurableOperationState, DurableOperationTransition, ReconstructiveComponent, RecoveryAction,
-    RecoveryObligation, RecoveryObligationKind, RuntimeCheckpoint, RuntimeComponentKind,
-    RuntimeDurability, RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot,
-    SessionStoreError, StoredCheckpoint, TurnUsage, WorkingRecoveryPhase,
+    AgentError, AgentErrorKind, CheckpointId, CommandId, DriverState, DurableCommandDisposition,
+    DurableCommandRecord, DurableOperationKind, DurableOperationRecord, DurableOperationState,
+    DurableOperationTransition, ReconstructiveComponent, RecoveryAction, RecoveryObligation,
+    RecoveryObligationKind, RuntimeComponentKind, RuntimeLifecycle, RuntimeOperationLedger,
+    RuntimeWorkingRoot, SessionStoreError, StoreAdmission, TelemetryContext, TelemetryEmitter,
+    TurnUsage, WorkingRecoveryPhase,
 };
 use plakous_model::{
-    Actor, ContentBlock, ConversationItem, Digest, DigestDomain, EntryId, HistorySegment,
-    HistorySegmentKind, ModelOperationRoot, ModelResponse, PreparedCallRecord, Provenance,
-    TextBlock, TurnId, WorkingProjection,
+    Actor, ContentBlock, ConversationItem, Digest, DigestDomain, DriverInstanceId, EntryId,
+    HistorySegment, HistorySegmentKind, ModelOperationRoot, Provenance, ProviderState, RunId,
+    SystemClock, TextBlock, TurnId,
 };
+use std::sync::Arc;
 
-pub(super) fn validate_loaded_address(
-    loaded: &crate::LoadedBranch,
-    expected: DurableSessionAddress,
-    durability: RuntimeDurability,
-) -> Result<(), AgentError> {
-    let session = loaded.session();
-    let head = loaded.head();
-    let stored = loaded.checkpoint();
-    let reference = stored.reference();
-    let checkpoint = stored.checkpoint();
-    let topology = checkpoint.manifest().topology();
-    if session.is_archived()
-        || session.session_id() != expected.session_id
-        || session.durability() != durability
-        || head.session() != expected.session()
-        || reference != head.checkpoint()
-        || reference.checkpoint_id() != expected.checkpoint_id
-        || topology.session_id != expected.session_id
-        || topology.branch_id != expected.branch_id
-        || topology.checkpoint_id != expected.checkpoint_id
-        || topology.branch_revision != head.revision().get()
-        || checkpoint.integrity() != reference.integrity()
-        || checkpoint.manifest().durability() != durability
-    {
-        return Err(AgentError::new(
-            AgentErrorKind::Session,
-            "durable session address does not name the exact current checkpoint",
-        ));
-    }
-    Ok(())
+/// Recovery outside a live driver has no telemetry subscriber.
+pub(super) fn recovery_telemetry(
+    source: &DriverState,
+) -> Result<DurabilityCommitTelemetry, AgentError> {
+    let topology = source.topology();
+    let id = source.id().as_uuid();
+    Ok(DurabilityCommitTelemetry {
+        emitter: Arc::new(TelemetryEmitter::disabled()),
+        clock: Arc::new(SystemClock),
+        context: TelemetryContext::new(
+            DriverInstanceId::try_from(id).map_err(|error| AgentError::from_identity(&error))?,
+            topology.session_id,
+            topology.branch_id,
+            RunId::try_from(id).map_err(|error| AgentError::from_identity(&error))?,
+        ),
+    })
 }
 
-pub(super) fn validate_historical_address(
-    stored: &StoredCheckpoint,
-    expected: DurableSessionAddress,
-    durability: RuntimeDurability,
-) -> Result<BranchHead, AgentError> {
-    let reference = stored.reference();
-    let checkpoint = stored.checkpoint();
-    let topology = checkpoint.manifest().topology();
-    if reference.checkpoint_id() != expected.checkpoint_id
-        || topology.session_id != expected.session_id
-        || topology.branch_id != expected.branch_id
-        || topology.checkpoint_id != expected.checkpoint_id
-        || checkpoint.integrity() != reference.integrity()
-        || checkpoint.manifest().durability() != durability
-    {
-        return Err(AgentError::new(
-            AgentErrorKind::Session,
-            "durable session address does not name its exact historical checkpoint",
-        ));
-    }
-    Ok(BranchHead::from_store(
-        expected.session(),
-        BranchRevision::from_store(topology.branch_revision),
-        reference,
-    ))
-}
-
-pub(in crate::runtime) fn checkpoint_requires_closed_recovery(
-    checkpoint: &RuntimeCheckpoint,
-) -> bool {
-    matches!(
-        checkpoint.manifest().lifecycle(),
-        RuntimeLifecycle::Working { .. }
-    )
+pub(in crate::runtime) fn checkpoint_requires_closed_recovery(checkpoint: &DriverState) -> bool {
+    matches!(checkpoint.lifecycle(), RuntimeLifecycle::Working { .. })
 }
 
 /// What an open does with a head whose turn waits at an effect decision.
@@ -172,7 +127,7 @@ impl RootClosure {
 /// Pure decision over the exact durable cut. The guards retain the current
 /// closure scope; the classifier is not authority to widen that scope.
 fn newest_root_turn_closure(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     barrier: DecisionBarrier,
 ) -> Result<Option<RootClosure>, AgentError> {
     if !checkpoint_requires_closed_recovery(checkpoint) {
@@ -199,8 +154,8 @@ fn newest_root_turn_closure(
             // before widening a previously refused recorded-terminal cut.
             match local_terminal_from_ledger(
                 checkpoint,
-                checkpoint.manifest().ledger(),
-                checkpoint.manifest().lifecycle(),
+                checkpoint.ledger(),
+                checkpoint.lifecycle(),
                 true,
             ) {
                 Ok(terminal) => Ok(Some(RootClosure::FinalizeRecorded { terminal })),
@@ -214,7 +169,7 @@ fn newest_root_turn_closure(
 
 #[cfg(test)]
 pub(in crate::runtime) fn local_terminal_recovery_fold(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
 ) -> Result<LocalTerminalRecoveryFold, AgentError> {
     match newest_root_turn_closure(checkpoint, DecisionBarrier::Restore)? {
         Some(RootClosure::FinalizeRecorded { terminal, .. } | RootClosure::Complete(terminal)) => {
@@ -229,7 +184,7 @@ pub(in crate::runtime) fn local_terminal_recovery_fold(
 
 #[cfg(test)]
 pub(in crate::runtime) fn abandoned_turn_recovery_fold(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
 ) -> Result<AbandonedTurnRecoveryFold, AgentError> {
     match newest_root_turn_closure(checkpoint, DecisionBarrier::Restore) {
         Ok(Some(RootClosure::Abandon { fold, .. })) => Ok(fold),
@@ -240,14 +195,14 @@ pub(in crate::runtime) fn abandoned_turn_recovery_fold(
 /// The closure a test cut's open would publish, read through the predicate.
 #[cfg(test)]
 pub(in crate::runtime) fn root_turn_closure_for_test(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
 ) -> Result<Option<RootClosure>, AgentError> {
     newest_root_turn_closure(checkpoint, DecisionBarrier::Restore)
 }
 
 #[cfg(test)]
 pub(in crate::runtime::durable) fn close_root_turn_for_test(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
 ) -> Result<(plakous_model::CanonicalHistory, RuntimeOperationLedger), AgentError> {
     let Some(RootClosure::Abandon { fold, claim }) =
         newest_root_turn_closure(checkpoint, DecisionBarrier::Restore)?
@@ -268,7 +223,7 @@ pub(in crate::runtime::durable) fn close_root_turn_for_test(
 /// store.
 #[cfg(test)]
 pub(in crate::runtime::durable) fn closure_for_test(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
 ) -> Result<
     (
         plakous_model::CanonicalHistory,
@@ -278,7 +233,7 @@ pub(in crate::runtime::durable) fn closure_for_test(
 > {
     let closure = newest_root_turn_closure(checkpoint, DecisionBarrier::Restore)?
         .ok_or_else(|| AgentError::new(AgentErrorKind::Session, "test cut has no closure"))?;
-    let report = crate::runtime::checkpoint::owner::root_closure_report(checkpoint, &closure)?;
+    let report = root_closure_report(checkpoint, &closure)?;
     let target = CheckpointId::try_from(uuid::Uuid::from_u128(0xA2_FFFE))
         .map_err(|error| AgentError::from_identity(&error))?;
     let closed = match closure {
@@ -294,36 +249,36 @@ pub(in crate::runtime::durable) fn closure_for_test(
 
 /// Whether a newly opened owner closes this working head itself. Such a head
 /// is not recovery-only; opening it is how it recovers.
-pub(crate) fn reopen_closes_working_turn(checkpoint: &RuntimeCheckpoint) -> bool {
+pub(crate) fn reopen_closes_working_turn(checkpoint: &DriverState) -> bool {
     reopen_closes_working_turn_at(checkpoint, DecisionBarrier::Restore)
 }
 
 /// [`reopen_closes_working_turn`] for an open that treats an effect-decision
 /// barrier as `barrier` says.
 pub(crate) fn reopen_closes_working_turn_at(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     barrier: DecisionBarrier,
 ) -> bool {
-    recovery_verdict(checkpoint, barrier).closes()
+    recovery_verdict(checkpoint.open_root(), checkpoint, barrier).closes()
 }
 
 pub(in crate::runtime) fn verdict_closure_at(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     barrier: DecisionBarrier,
 ) -> Result<Option<RootClosure>, AgentError> {
-    recovery_verdict(checkpoint, barrier).into_closure()
+    recovery_verdict(checkpoint.open_root(), checkpoint, barrier).into_closure()
 }
 
 /// Whether the one predicate refuses this head as typed integrity.
-pub(crate) fn recovery_verdict_refuses(checkpoint: &RuntimeCheckpoint) -> bool {
-    recovery_verdict(checkpoint, DecisionBarrier::Restore).refuses()
+pub(crate) fn recovery_verdict_refuses(checkpoint: &DriverState) -> bool {
+    recovery_verdict(checkpoint.open_root(), checkpoint, DecisionBarrier::Restore).refuses()
 }
 
 /// Whether a newly opened owner abandons this head's unfinished turn, which
 /// carries no definite result a record could have missed.
 #[cfg(test)]
-pub(in crate::runtime) fn reopen_abandons_working_turn(checkpoint: &RuntimeCheckpoint) -> bool {
-    match recovery_verdict(checkpoint, DecisionBarrier::Restore) {
+pub(in crate::runtime) fn reopen_abandons_working_turn(checkpoint: &DriverState) -> bool {
+    match recovery_verdict(checkpoint.open_root(), checkpoint, DecisionBarrier::Restore) {
         RecoveryVerdict::Close(closure) => matches!(*closure, RootClosure::Abandon { .. }),
         _ => false,
     }
@@ -332,11 +287,11 @@ pub(in crate::runtime) fn reopen_abandons_working_turn(checkpoint: &RuntimeCheck
 /// Whether the turn's dispatched root rests on a promoted assistant
 /// continuation (`Continue`), for the model-round wording.
 pub(in crate::runtime) fn model_round_boundary(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     fold: &AbandonedTurnRecoveryFold,
 ) -> bool {
     replay::closing_round_boundary(
-        checkpoint.manifest().ledger(),
+        checkpoint.ledger(),
         fold.turn_id,
         fold.root_operation,
         fold.closed_continuation,
@@ -347,11 +302,11 @@ pub(in crate::runtime) fn model_round_boundary(
 /// The decided retry or overflow fold the turn's dispatched root rests on,
 /// for the note that says it was not sent.
 fn unsent_decision(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     turn_id: TurnId,
     root: OperationId,
 ) -> Option<replay::UnsentDecision> {
-    replay::unsent_decision(checkpoint.manifest().ledger(), turn_id, root)
+    replay::unsent_decision(checkpoint.ledger(), turn_id, root)
         .ok()
         .flatten()
 }
@@ -412,7 +367,7 @@ const fn uncertain_process_state(state: &DurableOperationState) -> bool {
 /// note a recovery closure writes, and the one a live abandonment's
 /// cancelled terminal writes after the prompt.
 fn closure_facts<'a>(
-    source: &'a RuntimeCheckpoint,
+    source: &'a DriverState,
     fold: &'a AbandonedTurnRecoveryFold,
     claim: AbandonedTurnClaim,
     cause: AbandonmentCause,
@@ -426,7 +381,7 @@ fn closure_facts<'a>(
             claim,
             AbandonedTurnClaim::NothingStarted | AbandonedTurnClaim::ToolRoundCompleted
         ) && in_turn_compaction::committed_since_round(
-            source.manifest().ledger(),
+            source.ledger(),
             fold.turn_id,
             fold.root_operation,
         ),
@@ -440,13 +395,12 @@ fn closure_facts<'a>(
 /// no billing warning where nothing reached a provider, and no workspace
 /// warning where no command could have run.
 fn abandonment_closure_state(
-    source: &RuntimeCheckpoint,
+    source: &DriverState,
     fold: AbandonedTurnRecoveryFold,
     claim: AbandonedTurnClaim,
     checkpoint_id: CheckpointId,
 ) -> Result<RootClosureState, AgentError> {
-    let source_manifest = source.manifest();
-    let mut ledger = source_manifest.ledger().clone();
+    let mut ledger = source.ledger().clone();
     for operation in &fold.settled_operations {
         let record = ledger
             .operation(operation.0)
@@ -456,7 +410,7 @@ fn abandonment_closure_state(
         }
     }
     let facts = closure_facts(source, &fold, claim, abandonment_cause(&fold));
-    let history = source_manifest
+    let history = source
         .canonical()
         .history()
         .clone()
@@ -476,7 +430,7 @@ fn abandonment_closure_state(
         ledger,
         turn_id: fold.turn_id,
         command_id: fold.command_id,
-        family_artifact: None,
+        provider_state: None,
     })
 }
 
@@ -511,7 +465,7 @@ fn abandonment_note(
 /// commit, so it applies that row too: the same note, claim and report a reopen
 /// of the live consequence commit publishes.
 pub(in crate::runtime) fn recovery_required_fold(
-    source: &RuntimeCheckpoint,
+    source: &DriverState,
     terminal: &LocalTerminalRecoveryFold,
 ) -> Result<Option<AbandonedTurnRecoveryFold>, AgentError> {
     let Some((root, evidence)) = &terminal.synthesized else {
@@ -522,7 +476,7 @@ pub(in crate::runtime) fn recovery_required_fold(
     if !matches!(pending.outcome, DurableTerminalOutcome::RecoveryRequired(_)) {
         return Ok(None);
     }
-    let ledger = source.manifest().ledger();
+    let ledger = source.ledger();
     let mut provider_operations = Vec::new();
     let mut process_operations = Vec::new();
     let mut settled_operations = Vec::new();
@@ -568,7 +522,7 @@ pub(in crate::runtime) fn recovery_required_fold(
 /// The note a finish's `Finalized RecoveryRequired` fold appends, worded as
 /// the abandonment closure words it over a ledger whose controls settled.
 fn recovery_required_note(
-    source: &RuntimeCheckpoint,
+    source: &DriverState,
     ledger: &RuntimeOperationLedger,
     fold: &AbandonedTurnRecoveryFold,
 ) -> Result<HistorySegment, AgentError> {
@@ -582,14 +536,13 @@ fn recovery_required_note(
 }
 
 fn terminal_closure_state(
-    source: &RuntimeCheckpoint,
+    source: &DriverState,
     fold: LocalTerminalRecoveryFold,
     checkpoint_id: CheckpointId,
 ) -> Result<RootClosureState, AgentError> {
     let abandoned = recovery_required_fold(source, &fold)?;
-    let source_manifest = source.manifest();
-    let mut history = source_manifest.canonical().history().clone();
-    let ledger = source_manifest.ledger().clone();
+    let mut history = source.canonical().history().clone();
+    let ledger = source.ledger().clone();
     if fold.withhold_prompt {
         let mut retained = history.segments().to_vec();
         retained.pop();
@@ -671,7 +624,7 @@ fn terminal_closure_state(
         ledger,
         turn_id: fold.turn_id,
         command_id: fold.command_id,
-        family_artifact: fold.family_artifact,
+        provider_state: fold.provider_state,
     })
 }
 
@@ -699,7 +652,107 @@ struct RootClosureState {
     ledger: RuntimeOperationLedger,
     turn_id: TurnId,
     command_id: CommandId,
-    family_artifact: Option<crate::FamilyArtifact>,
+    provider_state: Option<ProviderState>,
+}
+
+pub(in crate::runtime) async fn recover_root_turn_publication(
+    owner: &mut CheckpointOwner,
+    closure: RootClosure,
+    checkpoint_id: CheckpointId,
+    telemetry: &DurabilityCommitTelemetry,
+) -> Result<(), AgentError> {
+    let source = owner.checkpoint();
+    let report = root_closure_report(&source, &closure)?;
+    let RootClosureState {
+        history,
+        mut ledger,
+        turn_id,
+        command_id,
+        provider_state,
+    } = match closure {
+        RootClosure::Abandon { fold, claim } => {
+            abandonment_closure_state(&source, fold, claim, checkpoint_id)?
+        }
+        RootClosure::FinalizeRecorded { terminal } | RootClosure::Complete(terminal) => {
+            terminal_closure_state(&source, terminal, checkpoint_id)?
+        }
+    };
+    let command = root_turn_command(&ledger, turn_id)?;
+    if command.command_id() != command_id.as_str() {
+        return Err(AgentError::from_store(SessionStoreError::corrupt()));
+    }
+    let mut terminal = terminal_record_for_command(&ledger, command)?;
+    if let Some(report) = report {
+        // Attach the report to the one terminal, including when its outcome
+        // was already delivered and only sibling work remained outstanding.
+        terminal.abandonment = Some(report);
+        let evidence = runtime_component(
+            RuntimeComponentKind::Operation,
+            crate::runtime::terminal::encode_terminal_result_record(&terminal)
+                .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?,
+        )?;
+        let record = ledger
+            .operation(terminal.operation_id.0)
+            .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
+        let mut transitions = record.transitions().to_vec();
+        if transitions
+            .last()
+            .is_some_and(|last| last.checkpoint_id() == checkpoint_id)
+        {
+            transitions.pop();
+        }
+        transitions.push(DurableOperationTransition::new(
+            checkpoint_id,
+            DurableOperationState::Finalized(evidence),
+        ));
+        let updated = DurableOperationRecord::new(
+            record.operation_id(),
+            record.kind().clone(),
+            record.request().clone(),
+            transitions,
+        )
+        .map_err(runtime_manifest_error)?;
+        let commands = ledger.commands().into_iter().cloned().collect();
+        let records = ledger
+            .operations()
+            .into_iter()
+            .map(|record| {
+                if record.operation_id() == updated.operation_id() {
+                    &updated
+                } else {
+                    record
+                }
+            })
+            .cloned()
+            .collect();
+        let counter = ledger.retired_counter();
+        let next_op = ledger.next_op();
+        ledger = RuntimeOperationLedger::new(commands, records)
+            .and_then(|ledger| ledger.with_next_op(next_op))
+            .and_then(|ledger| ledger.with_retired_attempts(counter))
+            .map_err(runtime_manifest_error)?;
+    }
+    let lifecycle = working_lifecycle(turn_id, &ledger)?;
+    if !matches!(lifecycle, RuntimeLifecycle::Quiescent) {
+        return Err(AgentError::from_store(SessionStoreError::corrupt()));
+    }
+    owner
+        .publish(
+            SuccessorFacts {
+                checkpoint_id,
+                lifecycle,
+                history,
+                ledger,
+                jobs: source.jobs().clone(),
+                named_state: source.named_state().clone(),
+                context: source.canonical().context().retained_for_exact_resume(),
+                family: provider_state,
+            },
+            telemetry,
+            StoreAdmission::Recovery,
+        )
+        .await?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -1,20 +1,14 @@
-//! Single checkpoint publication, lease admission and joined heartbeat owner.
+//! Single owner of the live row cursor, publication and storage waits.
 
 use crate::feed::FeedSeq;
-use crate::recovery_scope::require_recoverable;
-use crate::runtime::checkpoint::candidate::{
-    CheckpointCandidate, SuccessorFacts, successor_candidate,
-};
-use crate::runtime::checkpoint::identity::deterministic_checkpoint_id;
+use crate::internal::rows::{FeedRows, Head, ItemsRead, PruneReceipt, PruneSession};
+use crate::runtime::StoreTimeouts;
+use crate::runtime::checkpoint::candidate::{SuccessorFacts, successor_candidate};
 use crate::runtime::checkpoint::io::{
-    DurabilityCommitTelemetry, StoreCallError, StorePhase, capacity_store_call, cleanup_store_call,
-    commit_with_acknowledgement_recovery, store_call,
+    DurabilityCommitTelemetry, StoreCallError, StorePhase, cleanup_store_call, commit_rows,
+    store_call,
 };
-use crate::runtime::checkpoint::owner::heartbeat::{
-    LeaseHeartbeat, renew_for_publication, renew_shared_durable_lease_under_gate,
-};
-use crate::runtime::cleanup::{combine_cleanup_results, contain_cleanup_panic};
-use crate::runtime::continuation::checkpoint_bundle_error;
+use crate::runtime::cleanup::contain_cleanup_panic;
 use crate::runtime::durable::turn_recovery::{
     DecisionBarrier, RecoveryVerdict, RootClosure, abandoned_turn_claim, abandonment_cause,
     recover_relay_round, recover_root_turn_publication, recovery_required_fold, recovery_verdict,
@@ -22,12 +16,10 @@ use crate::runtime::durable::turn_recovery::{
 };
 use crate::runtime::durable::workflow_closure::{WorkflowClosureRuntime, publish_workflow_closure};
 use crate::runtime::terminal::{cancelled_error, lock_mutex};
-use crate::runtime::{DEFAULT_STORE_OPERATION_TIMEOUT, StoreTimeouts};
 use crate::{
-    AgentError, AgentErrorKind, BranchHead, BranchLease, BranchRevision, CheckpointId,
-    CheckpointObjectBundle, CommitCheckpoint, DurabilityAttemptKind, PruneBranch, PruneReceipt,
-    RuntimeCheckpoint, RuntimeCheckpointKind, RuntimeDurability, SessionStore,
-    SessionStoreCapacity, SessionStoreError, StoreAdmission, StoreBoundUsage,
+    AgentError, AgentErrorKind, BranchRevision, CheckpointId, DriverState, DurabilityAttemptKind,
+    RowStore, RuntimeDurability, SessionStoreCapacity, SessionStoreError, StoreAdmission,
+    StoreBoundUsage,
 };
 use plakous_model::{
     CallId, CancellationToken, ContentBlock, ConversationView, Digest, ToolName, TurnId,
@@ -36,70 +28,64 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
-pub(in crate::runtime) mod heartbeat;
 
 #[derive(Clone)]
 pub(in crate::runtime) struct DurableBranchFacts {
-    store: Arc<dyn SessionStore>,
-    head: BranchHead,
-    lease: BranchLease,
+    store: Arc<dyn RowStore>,
+    head: Head,
     store_timeouts: StoreTimeouts,
-    pruned_horizon: u64,
 }
 
-#[derive(Clone)]
-struct DurableBranchContext {
-    store: Arc<dyn SessionStore>,
-    head: BranchHead,
-    lease: BranchLease,
-    lease_gate: Arc<AsyncMutex<()>>,
-    store_timeouts: StoreTimeouts,
+impl DurableBranchFacts {
+    pub(in crate::runtime) fn new(
+        store: Arc<dyn RowStore>,
+        head: Head,
+        store_timeouts: StoreTimeouts,
+    ) -> Self {
+        Self {
+            store,
+            head,
+            store_timeouts,
+        }
+    }
+    pub(in crate::runtime) fn store(&self) -> &Arc<dyn RowStore> {
+        &self.store
+    }
+    pub(in crate::runtime) fn store_timeouts(&self) -> StoreTimeouts {
+        self.store_timeouts
+    }
 }
 
 struct CheckpointAuthority {
     storage_interrupt: super::storage_pause::StorageInterruptSlot,
     storage_pause: super::storage_pause::StoragePause,
-    checkpoint: Arc<RuntimeCheckpoint>,
-    bundle: CheckpointObjectBundle,
-    /// The feed record of the newest commit this owner published, keyed by
-    /// the checkpoint it published so a later publication cannot misattribute it.
+    checkpoint: Arc<DriverState>,
     published_feed_seq: Option<(CheckpointId, FeedSeq)>,
-    durable: Option<DurableBranchContext>,
-    /// The branch horizon the last prune receipt reported. Nothing at or below
-    /// it can be superseded again, so it bounds what a prune could reclaim
-    /// without asking the store.
+    durable: Option<DurableBranchFacts>,
     pruned_horizon: u64,
     abandoned: bool,
     released: bool,
-    /// Job terminals a lease-only holder recorded for this head, folded into
-    /// and consumed by this owner's next publication.
     pending_line_terminals: Vec<crate::manifest::LineJobTerminal>,
 }
-
 impl CheckpointAuthority {
     fn conversation(&self) -> ConversationView {
-        self.checkpoint.manifest().canonical().projection()
+        self.checkpoint.canonical().projection()
     }
 
-    fn checkpoint(&self) -> Arc<RuntimeCheckpoint> {
+    fn checkpoint(&self) -> Arc<DriverState> {
         Arc::clone(&self.checkpoint)
     }
 }
-
-// Admission uses the store's clock after the final wait. A receipt is a
-// historical fact; acknowledging it never refreshes the granted interval.
 #[derive(Clone)]
 pub(in crate::runtime) struct StartAuthority {
     checkpoint: Arc<Mutex<CheckpointAuthority>>,
-    lost: CancellationToken,
-    failure: Arc<Mutex<Option<AgentError>>>,
     shutdown: CancellationToken,
 }
 
 impl StartAuthority {
     /// Admits one start before anything is dispatched. A refusal here is
     /// definite: nothing has started, so it never leaves an unknown outcome.
-    pub(in crate::runtime) async fn admit(&self) -> Result<StartAdmission, AgentError> {
+    pub(in crate::runtime) async fn admit(&self) -> Result<(), AgentError> {
         let branch = lock_mutex(&self.checkpoint).durable.clone();
         if let Some(branch) = &branch {
             let pause = super::storage_pause::StoragePause::current();
@@ -113,8 +99,7 @@ impl StartAuthority {
                 }
                 let recovered = tokio::select! {
                     () = self.shutdown.cancelled() => return Err(cancelled_error()),
-                    () = self.lost.cancelled() => return Err(self.authority_failure()),
-                    result = store_call(StorePhase::Renew, branch.store_timeouts.operation, branch.store.recover_storage()) => result,
+                    result = store_call(StorePhase::RecoverStorage, branch.store_timeouts.operation, branch.store.recover_storage()) => result,
                 };
                 match recovered {
                     Ok(()) if !branch.store.storage_unavailable() => break,
@@ -127,192 +112,58 @@ impl StartAuthority {
                 if !pause
                     .retry(&|| {
                         self.shutdown.is_cancelled()
-                            || self.lost.is_cancelled()
                             || super::storage_pause::interrupted(&interrupt)
                     })
                     .await
                 {
-                    return Err(if self.lost.is_cancelled() {
-                        self.authority_failure()
-                    } else {
-                        cancelled_error()
-                    });
+                    return Err(cancelled_error());
                 }
             }
         }
-        let guard = if let Some(branch) = branch {
-            Some(
-                crate::executor::timeout(
-                    branch.store_timeouts.operation,
-                    branch.lease_gate.lock_owned(),
-                )
-                .await
-                .map_err(|_| lease_lost_before_dispatch())?,
-            )
-        } else {
-            None
-        };
-        // The runtime's timers do not count a suspended machine, so the first
-        // start after a wake can arrive before the heartbeat notices the
-        // lease ran out. Revive it here, under the gate this admission holds.
-        if self.lease_expired() && !self.lost.is_cancelled() && !self.shutdown.is_cancelled() {
-            renew_shared_durable_lease_under_gate(&self.checkpoint)
-                .await
-                .map_err(|_| lease_lost_before_dispatch())?;
-        }
-        self.check_before_dispatch()?;
-        Ok(StartAdmission { _guard: guard })
+        self.check()?;
+        Ok(())
     }
 
-    /// Waits for durable authority, checks the remote environment without
-    /// holding the gate, and takes the final guard without another wait.
     pub(in crate::runtime) async fn admit_after<E, F>(
         &self,
         revalidate: impl Fn() -> F,
         refuse: impl Fn(AgentError) -> E,
-    ) -> Result<StartAdmission, E>
+    ) -> Result<(), E>
     where
         F: Future<Output = Result<(), E>>,
     {
         loop {
-            drop(self.admit().await.map_err(&refuse)?);
+            self.admit().await.map_err(&refuse)?;
             revalidate().await?;
-            if let Some(guard) = self.try_admit().map_err(&refuse)? {
-                return Ok(guard);
-            }
-        }
-    }
-
-    fn try_admit(&self) -> Result<Option<StartAdmission>, AgentError> {
-        let branch = lock_mutex(&self.checkpoint).durable.clone();
-        let guard = if let Some(branch) = branch {
-            if branch.store.storage_unavailable() {
-                return Ok(None);
-            }
-            let Ok(guard) = branch.lease_gate.try_lock_owned() else {
-                return Ok(None);
-            };
-            Some(guard)
-        } else {
-            None
-        };
-        if self.lease_expired() && !self.lost.is_cancelled() && !self.shutdown.is_cancelled() {
-            return Ok(None);
-        }
-        self.check_before_dispatch()?;
-        Ok(Some(StartAdmission { _guard: guard }))
-    }
-
-    fn check_before_dispatch(&self) -> Result<(), AgentError> {
-        self.check().map_err(|error| {
-            if error.kind() == AgentErrorKind::OutcomeUnknown {
-                lease_lost_before_dispatch()
-            } else {
-                error
-            }
-        })
-    }
-
-    fn lease_expired(&self) -> bool {
-        let authority = lock_mutex(&self.checkpoint);
-        authority.durable.as_ref().is_some_and(|branch| {
-            branch.store.lease_now().is_ok_and(|now| {
-                now.same_domain_cmp(branch.lease.expires_at())
-                    .is_ok_and(|order| order != std::cmp::Ordering::Less)
-            })
-        })
-    }
-
-    pub(in crate::runtime) fn check(&self) -> Result<(), AgentError> {
-        if self.shutdown.is_cancelled() {
-            return Err(cancelled_error());
-        }
-        if self.lost.is_cancelled() {
-            return Err(self.authority_failure());
-        }
-        let authority = lock_mutex(&self.checkpoint);
-        if let Some(branch) = &authority.durable {
-            let now = branch
-                .store
-                .lease_now()
-                .map_err(|_| lease_clock_unreadable())?;
-            if now
-                .same_domain_cmp(branch.lease.expires_at())
-                .map_err(|_| lease_clock_unreadable())?
-                != std::cmp::Ordering::Less
+            self.check().map_err(&refuse)?;
+            if !lock_mutex(&self.checkpoint)
+                .durable
+                .as_ref()
+                .is_some_and(|branch| branch.store.storage_unavailable())
             {
-                return Err(lease_authority_lost(SessionStoreError::LeaseExpired));
+                return Ok(());
             }
+        }
+    }
+    pub(in crate::runtime) fn check(&self) -> Result<(), AgentError> {
+        if self.shutdown.is_cancelled() || lock_mutex(&self.checkpoint).abandoned {
+            return Err(cancelled_error());
         }
         Ok(())
     }
-
-    fn authority_failure(&self) -> AgentError {
-        lock_mutex(&self.failure)
-            .clone()
-            .unwrap_or_else(unproven_lease_loss)
-    }
-}
-
-fn unproven_lease_loss() -> AgentError {
-    AgentError::new(
-        AgentErrorKind::OutcomeUnknown,
-        crate::error::DURABLE_LEASE_AUTHORITY_LOST,
-    )
-}
-
-fn lease_authority_lost(cause: SessionStoreError) -> AgentError {
-    AgentError::from_canonical_parts(
-        AgentErrorKind::OutcomeUnknown,
-        crate::error::DURABLE_LEASE_AUTHORITY_LOST,
-        None,
-        None,
-        Some(cause),
-    )
-}
-
-fn lease_clock_unreadable() -> AgentError {
-    AgentError::new(
-        AgentErrorKind::OutcomeUnknown,
-        "durable branch lease clock could not establish authority",
-    )
-}
-
-fn lease_lost_before_dispatch() -> AgentError {
-    AgentError::new(
-        AgentErrorKind::Session,
-        "durable branch lease was lost before dispatch; nothing was started",
-    )
-}
-
-fn lease_taken_over() -> AgentError {
-    AgentError::from_canonical_parts(
-        AgentErrorKind::OutcomeUnknown,
-        "durable branch lease expired and could not be revived; another owner may have \
-         opened this session",
-        None,
-        None,
-        Some(SessionStoreError::FenceSuperseded),
-    )
-}
-
-/// A bounded admission lifetime; no mutex or mutation authority escapes.
-pub(in crate::runtime) struct StartAdmission {
-    _guard: Option<tokio::sync::OwnedMutexGuard<()>>,
 }
 
 pub(in crate::runtime) struct CheckpointOwner {
     state: Arc<Mutex<CheckpointAuthority>>,
-    heartbeat: LeaseHeartbeat,
+    // Exit may record terminal job evidence after cancelling a live driver.
+    publication: Arc<AsyncMutex<()>>,
 }
 
 #[derive(Clone)]
 pub(in crate::runtime) struct CheckpointReader {
     state: Arc<Mutex<CheckpointAuthority>>,
-    heartbeat_stop: CancellationToken,
-    heartbeat_lost: CancellationToken,
+    publication: Arc<AsyncMutex<()>>,
 }
-
 impl CheckpointOwner {
     pub(in crate::runtime) async fn admission_reclaimed(
         &self,
@@ -326,27 +177,23 @@ impl CheckpointOwner {
             StorePhase::ReadFeed,
             branch.store_timeouts.operation,
             branch.store.read_feed(
-                branch.head.session().session_id(),
+                self.checkpoint().topology().session_id,
                 FeedSeq::new(seq.get() - 1),
                 std::num::NonZeroUsize::MIN,
             ),
         )
         .await
         .map_err(StoreCallError::into_agent)?;
-        Ok(matches!(
-            page,
-            crate::feed::FeedPage::BehindRetention { .. }
-        ))
+        Ok(matches!(page, FeedRows::BehindRetention { .. }))
     }
 
     pub(in crate::runtime) fn reader(&self) -> CheckpointReader {
         CheckpointReader {
             state: Arc::clone(&self.state),
-            heartbeat_stop: self.heartbeat.stop_token(),
-            heartbeat_lost: self.heartbeat.lost().clone(),
+            publication: Arc::clone(&self.publication),
         }
     }
-    pub(in crate::runtime) fn checkpoint(&self) -> Arc<RuntimeCheckpoint> {
+    pub(in crate::runtime) fn checkpoint(&self) -> Arc<DriverState> {
         lock_mutex(&self.state).checkpoint()
     }
     pub(in crate::runtime) fn conversation(&self) -> ConversationView {
@@ -362,7 +209,7 @@ impl CheckpointOwner {
     /// The feed record of the current head, when this owner committed it.
     pub(in crate::runtime) fn head_feed_seq(&self) -> Option<FeedSeq> {
         let authority = lock_mutex(&self.state);
-        let head = authority.checkpoint.manifest().topology().checkpoint_id;
+        let head = authority.checkpoint.topology().checkpoint_id;
         authority
             .published_feed_seq
             .and_then(|(published, seq)| (published == head).then_some(seq))
@@ -373,19 +220,8 @@ impl CheckpointOwner {
     ) -> StartAuthority {
         StartAuthority {
             checkpoint: Arc::clone(&self.state),
-            lost: self.heartbeat.lost().clone(),
-            failure: self.heartbeat.failure_slot(),
             shutdown,
         }
-    }
-    pub(in crate::runtime) fn check_heartbeat(&self) -> Result<(), AgentError> {
-        self.heartbeat.check()
-    }
-    pub(in crate::runtime) fn heartbeat_failure(&self) -> AgentError {
-        self.heartbeat.failure()
-    }
-    pub(in crate::runtime) async fn lease_lost(&self) {
-        self.heartbeat.lost().cancelled().await;
     }
     pub(in crate::runtime) fn require_durability(&self) -> Result<(), AgentError> {
         let authority = lock_mutex(&self.state);
@@ -395,7 +231,7 @@ impl CheckpointOwner {
                 "mutating tools require a required-durability session store",
             )
         })?;
-        if authority.checkpoint.manifest().durability() != RuntimeDurability::Required {
+        if authority.checkpoint.durability() != RuntimeDurability::Required {
             return Err(AgentError::new(
                 AgentErrorKind::InvalidInput,
                 "mutating tools require the required durability contract",
@@ -437,320 +273,154 @@ impl CheckpointOwner {
         &mut self,
         facts: SuccessorFacts,
         telemetry: &DurabilityCommitTelemetry,
-        admission: StoreAdmission,
-    ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
+        _admission: StoreAdmission,
+    ) -> Result<Arc<DriverState>, AgentError> {
         let pause = super::storage_pause::StoragePause::current();
         let interrupt = lock_mutex(&self.state).storage_interrupt.clone();
         pause.bind_interrupt(Arc::new(move || {
             super::storage_pause::interrupted(&interrupt)
         }));
         lock_mutex(&self.state).storage_pause = pause;
-        let checkpoint_id = facts.checkpoint_id;
-        self.heartbeat.check()?;
-        let gate = lock_mutex(&self.state).durable.as_ref().map(|branch| {
-            (
-                Arc::clone(&branch.lease_gate),
-                branch.store_timeouts.operation,
-            )
-        });
-        let gate_timeout = gate
-            .as_ref()
-            .map_or(DEFAULT_STORE_OPERATION_TIMEOUT, |(_, timeout)| *timeout);
-        let lease_gate = gate.as_ref().map(|(gate, _)| Arc::clone(gate));
-        let _lease_guard = if let Some(gate) = lease_gate.as_ref() {
-            Some(
-                crate::executor::timeout(gate_timeout, gate.lock())
-                    .await
-                    .map_err(|_| {
-                        AgentError::new(
-                            AgentErrorKind::Session,
-                            "checkpoint lease gate exceeded its configured deadline",
-                        )
-                    })?,
-            )
-        } else {
-            None
-        };
-        self.heartbeat.check()?;
-        let (prior, prior_bundle, durable) = {
-            let authority = lock_mutex(&self.state);
-            (
-                authority.checkpoint(),
-                authority.bundle.clone(),
-                authority.durable.clone(),
-            )
-        };
-        let prior_manifest = prior.manifest();
-        let prior_topology = prior_manifest.topology();
-        let pending_line_terminals = lock_mutex(&self.state).pending_line_terminals.clone();
-        let mut facts = facts;
-        if !pending_line_terminals.is_empty() {
-            facts.jobs = facts
-                .jobs
-                .with_line_terminals(&pending_line_terminals)
-                .map_err(crate::runtime::continuation::runtime_manifest_error)?;
+        let _guard = self.publication.lock().await;
+        if lock_mutex(&self.state).abandoned {
+            return Err(cancelled_error());
         }
-        // A stop recorded under this gate must survive a publisher that
-        // snapshotted the ledger before the stop. Consumption still drops rows.
-        facts.jobs = facts
-            .jobs
-            .retaining_recorded_terminals(prior_manifest.jobs())
-            .map_err(crate::runtime::continuation::runtime_manifest_error)?;
-        let consumed_line_terminals = pending_line_terminals
-            .iter()
-            .map(|terminal| terminal.number)
-            .collect::<Vec<_>>();
-        let branch_revision = prior_topology
-            .branch_revision
-            .checked_add(1)
-            .ok_or_else(|| {
-                AgentError::new(
-                    AgentErrorKind::Session,
-                    "branch revision space was exhausted",
-                )
-            })?;
-        if let Some(branch) = &durable
-            && branch_revision != branch.head.revision().get().saturating_add(1)
-        {
-            return Err(AgentError::new(
-                AgentErrorKind::Session,
-                "runtime checkpoint revision disagrees with the durable head",
-            ));
-        }
-        let lease_fence = durable
-            .as_ref()
-            .map_or(prior_topology.lease_fence, |branch| {
-                branch.lease.fence().get()
-            });
-        let CheckpointCandidate {
-            checkpoint,
-            bundle,
-            expected_ref,
-            commit_identity,
-        } = successor_candidate(
-            &prior,
-            &prior_bundle,
-            facts,
-            lease_fence,
-            prior_manifest.interpreter_observation().cloned(),
-        )?;
-        let mut accepted_head = None;
-        if durable.is_some() {
-            // Publication blocks the periodic heartbeat on the same gate. Give
-            // its potentially slow store operation freshly acknowledged lease
-            // authority rather than the remainder of an earlier heartbeat.
-            let mut branch = renew_for_publication(&self.state, prior_topology.session_id).await?;
-            let mut feed_facts = crate::feed::facts::commit_facts(&prior, &checkpoint)?;
-            if !consumed_line_terminals.is_empty() {
-                feed_facts.push(crate::feed::FeedFact::LineJobTerminalsConsumed {
-                    line: prior_topology.line,
-                    generation: prior_topology.line_generation,
-                    jobs: consumed_line_terminals.clone(),
-                });
-            }
-            let request = CommitCheckpoint::new(branch.lease.clone(), branch.head, bundle.clone())
-                .with_admission(admission)
-                .with_feed_facts(feed_facts)
-                .with_consumed_line_terminals(consumed_line_terminals.clone());
-            let committed = Box::pin(commit_with_acknowledgement_recovery(
-                &branch.store,
-                branch.store_timeouts.operation,
-                checkpoint_id,
-                request,
-                branch.head,
-                expected_ref,
-                commit_identity,
-                Some(telemetry),
-                &mut branch.lease,
-            ))
-            .await;
-            if let Some(active) = &mut lock_mutex(&self.state).durable {
-                active.lease = branch.lease.clone();
-            }
-            let receipt = committed.inspect_err(|error| self.fence_if_superseded(error))?;
-            accepted_head = Some((receipt.head(), receipt.feed_seq(), branch.lease));
-        }
-        let mut authority = lock_mutex(&self.state);
-        if authority.checkpoint.manifest().topology().checkpoint_id != prior_topology.checkpoint_id
-        {
-            return Err(AgentError::new(
-                AgentErrorKind::Internal,
-                "checkpoint publication raced the single runtime owner",
-            ));
-        }
-        authority.checkpoint = Arc::clone(&checkpoint);
-        authority
-            .pending_line_terminals
-            .retain(|terminal| !consumed_line_terminals.contains(&terminal.number));
-        // Amortize cache trimming after acknowledged publication. Before a
-        // store sweep, prune_superseded unconditionally discards old membership.
-        authority.bundle = bundle.trimmed().unwrap_or(bundle);
-        if let Some((head, feed_seq, lease)) = accepted_head {
-            authority.published_feed_seq = Some((checkpoint_id, feed_seq));
-            let branch = authority.durable.as_mut().ok_or_else(|| {
-                AgentError::new(
-                    AgentErrorKind::Internal,
-                    "durable branch context disappeared",
-                )
-            })?;
-            branch.head = head;
-            branch.lease = lease;
-        }
-        Ok(checkpoint)
+        publish_rows(&self.state, facts, Some(telemetry), Vec::new()).await
     }
-    /// Reclaims superseded history at the current head when at least
-    /// `minimum` checkpoints would go. Returns `None` without a durable
-    /// branch, or at a head whose in-flight work could still read an older
-    /// checkpoint by name ([`crate::runtime::history_prunable_at`]).
+
+    pub(in crate::runtime) fn has_pending_line_terminals(&self) -> bool {
+        !lock_mutex(&self.state).pending_line_terminals.is_empty()
+    }
+    pub(in crate::runtime) fn recovery_id(&self) -> Result<CheckpointId, AgentError> {
+        let topology = self.checkpoint().topology();
+        let digest = Digest::sha256(
+            plakous_model::DigestDomain::ProviderOperation,
+            1,
+            &[
+                b"plakous-agent/recovery-successor",
+                topology.session_id.as_uuid().as_bytes(),
+                topology.checkpoint_id.as_uuid().as_bytes(),
+            ],
+        )
+        .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
+        CheckpointId::try_from(uuid::Uuid::from_bytes(crate::derived_id::bytes(digest)))
+            .map_err(|e| AgentError::from_identity(&e))
+    }
+
+    pub(in crate::runtime) fn for_recovery(
+        checkpoint: Arc<DriverState>,
+        branch: DurableBranchFacts,
+    ) -> Self {
+        Self::new(checkpoint, Some(branch))
+    }
+    fn new(checkpoint: Arc<DriverState>, durable: Option<DurableBranchFacts>) -> Self {
+        Self {
+            state: Arc::new(Mutex::new(CheckpointAuthority {
+                storage_interrupt: Arc::default(),
+                storage_pause: super::storage_pause::StoragePause::default(),
+                checkpoint,
+                durable,
+                published_feed_seq: None,
+                pruned_horizon: 0,
+                abandoned: false,
+                released: false,
+                pending_line_terminals: Vec::new(),
+            })),
+            publication: Arc::default(),
+        }
+    }
+
     pub(in crate::runtime) async fn prune_superseded(
         &self,
         minimum: u64,
     ) -> Result<Option<PruneReceipt>, AgentError> {
-        self.heartbeat.check()?;
-        let gate = lock_mutex(&self.state).durable.as_ref().map(|branch| {
+        let (branch, session, below) = {
+            let state = lock_mutex(&self.state);
+            let (Some(branch), Some((_, tail))) = (&state.durable, state.published_feed_seq) else {
+                return Ok(None);
+            };
+            let margin = if state.checkpoint.kind() == crate::HeadKind::Working {
+                crate::test_hooks::working_prune_margin(64)
+            } else {
+                minimum
+            };
+            let below = tail.get().saturating_sub(margin);
+            if below.saturating_sub(state.pruned_horizon) < minimum
+                || !crate::runtime::history_prunable_at(&state.checkpoint)
+            {
+                return Ok(None);
+            }
             (
-                Arc::clone(&branch.lease_gate),
-                branch.store_timeouts.operation,
+                branch.clone(),
+                state.checkpoint.topology().session_id,
+                below,
             )
-        });
-        let Some((gate, timeout)) = gate else {
-            return Ok(None);
         };
-        if !self.may_reach_prune_minimum(minimum)
-            || !crate::runtime::history_prunable_at(&lock_mutex(&self.state).checkpoint())
-        {
-            return Ok(None);
-        }
-        // The heartbeat renews under this gate; holding it keeps the lease
-        // this request names the store's current one. The prune it guards
-        // costs what it reclaims (at most about `minimum` checkpoints' closure
-        // once caught up), and the store call is bounded by the operation
-        // deadline.
-        let _guard = crate::executor::timeout(timeout, gate.lock())
-            .await
-            .map_err(|_| {
-                AgentError::new(
-                    AgentErrorKind::Session,
-                    "checkpoint lease gate exceeded its configured deadline",
-                )
-            })?;
-        self.heartbeat.check()?;
-        let (checkpoint, branch) = {
-            let authority = lock_mutex(&self.state);
-            (authority.checkpoint(), authority.durable.clone())
+        let request = PruneSession {
+            session,
+            expected: branch.head,
+            below: FeedSeq::new(below),
         };
-        let Some(branch) = branch else {
-            return Ok(None);
-        };
-        if !crate::runtime::history_prunable_at(&checkpoint) {
-            return Ok(None);
-        }
-        // Pruning may commit even if its acknowledgement is lost. Forget all
-        // ancestral CAS membership before dispatch, or a later reconstruction
-        // of a reclaimed address could be incorrectly omitted from its delta.
-        // A failed closure rebuild must refuse the sweep, not retain the cache.
-        {
-            let mut authority = lock_mutex(&self.state);
-            authority.bundle = authority
-                .bundle
-                .current_root_closure()
-                .map_err(checkpoint_bundle_error)?;
-        }
-        let retain = crate::runtime::checkpoint_retained_history(&checkpoint);
-        let request = if checkpoint.kind() == RuntimeCheckpointKind::Quiescent {
-            PruneBranch::new(branch.lease.clone(), branch.head, retain, minimum)
-        } else {
-            PruneBranch::at_working_head(branch.lease.clone(), branch.head, retain, minimum)
-                .with_recency_margin(crate::test_hooks::working_prune_margin(
-                    PruneBranch::WORKING_RECENCY_MARGIN,
-                ))
-        };
-        let receipt = capacity_store_call(
+        let receipt = store_call(
             StorePhase::Prune,
             branch.store_timeouts.operation,
-            || branch.store.prune(request.clone()),
-            || branch.store.storage_wait_cancelled(),
+            branch.store.prune(request),
         )
         .await
-        .map_err(StoreCallError::into_agent)
-        .inspect_err(|error| self.fence_if_superseded(error))?;
-        let mut authority = lock_mutex(&self.state);
-        authority.pruned_horizon = authority.pruned_horizon.max(receipt.horizon().get());
+        .map_err(StoreCallError::into_agent)?;
+        lock_mutex(&self.state).pruned_horizon = below;
         Ok(Some(receipt))
     }
 
-    /// Whether recorded line job terminals still await this owner's next
-    /// publication.
-    pub(in crate::runtime) fn has_pending_line_terminals(&self) -> bool {
-        !lock_mutex(&self.state).pending_line_terminals.is_empty()
-    }
-
-    /// A store refusal of `NotLineHead` means a rebind or carry moved this
-    /// branch's line on: the branch is read-only, so this owner is fenced.
-    fn fence_if_superseded(&self, error: &AgentError) {
-        if error.store_error() == Some(SessionStoreError::NotLineHead) {
-            self.heartbeat.fence(error);
+    pub(in crate::runtime) async fn load_checkpoint(
+        &self,
+        id: CheckpointId,
+    ) -> Result<Arc<DriverState>, AgentError> {
+        let state = self.checkpoint();
+        if state.id() == id {
+            return Ok(state);
         }
-    }
-
-    /// Whether the checkpoints strictly between the known horizon and this
-    /// head's prune frontier could number `minimum`. The frontier is the
-    /// parent's revision, or for a Working head the lower of that and the
-    /// recency margin. When they cannot, neither the retained set nor a store
-    /// transaction is needed.
-    fn may_reach_prune_minimum(&self, minimum: u64) -> bool {
-        let authority = lock_mutex(&self.state);
-        let Some(branch) = authority.durable.as_ref() else {
-            return false;
-        };
-        let head = branch.head.revision().get();
-        let parent = head.saturating_sub(1);
-        // A Working head keeps the newest checkpoints even when more than
-        // `minimum` sit below its parent. Count only what the store would
-        // actually remove, or a long turn retries a no-op prune every round.
-        let margin = if authority.checkpoint.kind() == RuntimeCheckpointKind::Quiescent {
-            0
-        } else {
-            crate::test_hooks::working_prune_margin(PruneBranch::WORKING_RECENCY_MARGIN)
-        };
-        let frontier = parent.min(head.saturating_sub(margin));
-        frontier.saturating_sub(authority.pruned_horizon) >= minimum
+        let branch = lock_mutex(&self.state)
+            .durable
+            .clone()
+            .ok_or_else(|| AgentError::from_store(SessionStoreError::Pruned))?;
+        let items = store_call(
+            StorePhase::ReadFeed,
+            branch.store_timeouts.operation,
+            branch.store.items(ItemsRead {
+                session: state.topology().session_id,
+                at: Some(id),
+                first_ordinal: 0,
+                count: 9_007_199_254_740_991,
+            }),
+        )
+        .await
+        .map_err(StoreCallError::into_agent)?
+        .ok_or_else(|| AgentError::from_store(SessionStoreError::Pruned))?;
+        let history = plakous_model::CanonicalHistory::new(items)
+            .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
+        Ok(Arc::new(state.at_history(id, history)))
     }
     pub(in crate::runtime) async fn retire(
         &mut self,
-        fallback_timeout: Duration,
+        _fallback_timeout: Duration,
         telemetry: Option<&DurabilityCommitTelemetry>,
     ) -> [Result<(), AgentError>; 2] {
         if lock_mutex(&self.state).abandoned {
             return [Ok(()), Ok(())];
         }
-        let cleanup_timeout = lock_mutex(&self.state)
-            .durable
-            .as_ref()
-            .map_or(fallback_timeout, |branch| branch.store_timeouts.cleanup);
-        // The lease heartbeat must be joined before the branch context is read.
-        // A renewal that lands after the read but before the release would
-        // leave this cleanup holding a superseded lease, and the store refuses
-        // that release fail-closed. Joining first makes the authority's lease
-        // the exact lease the store made active.
-        let heartbeat_started = crate::executor::now();
-        let heartbeat_result =
-            contain_cleanup_panic(self.heartbeat.stop_and_join(cleanup_timeout)).await;
-        if let Some(telemetry) = telemetry {
-            telemetry.emit_cleanup(
-                heartbeat_started.elapsed(),
-                DurabilityAttemptKind::CleanupHeartbeatJoin,
-                &heartbeat_result,
-            );
-        }
         let durable = lock_mutex(&self.state).durable.clone();
-        let store_result = if let Some(branch) = durable {
+        if let Some(branch) = durable {
             let release_started = crate::executor::now();
             let release = contain_cleanup_panic(async {
                 cleanup_store_call(
                     StorePhase::Release,
                     branch.store_timeouts.cleanup,
-                    || branch.store.release(branch.lease.clone()),
+                    || {
+                        branch
+                            .store
+                            .release(self.checkpoint().topology().session_id, branch.head)
+                    },
                     || branch.store.storage_wait_cancelled(),
                 )
                 .await
@@ -760,7 +430,7 @@ impl CheckpointOwner {
             if let Some(telemetry) = telemetry {
                 telemetry.emit_cleanup(
                     release_started.elapsed(),
-                    DurabilityAttemptKind::CleanupLeaseRelease,
+                    DurabilityAttemptKind::CleanupRelease,
                     &release,
                 );
             }
@@ -796,44 +466,74 @@ impl CheckpointOwner {
                     &flush,
                 );
             }
-            combine_cleanup_results([release, flush])
+            [release, flush]
         } else {
             lock_mutex(&self.state).released = true;
-            Ok(())
-        };
-        [heartbeat_result, store_result]
-    }
-    pub(in crate::runtime) async fn load_checkpoint(
-        &self,
-        checkpoint_id: CheckpointId,
-    ) -> Result<Arc<RuntimeCheckpoint>, AgentError> {
-        let branch = lock_mutex(&self.state).durable.clone().ok_or_else(|| {
-            AgentError::new(
-                AgentErrorKind::Session,
-                "historical terminal checkpoint is unavailable from memory-only authority",
-            )
-        })?;
-        let stored = store_call(
-            StorePhase::LoadCheckpoint,
-            branch.store_timeouts.operation,
-            branch.store.load_checkpoint(checkpoint_id),
-        )
-        .await
-        .map_err(StoreCallError::into_agent)?;
-        if stored.reference().checkpoint_id() != checkpoint_id {
-            return Err(AgentError::new(
-                AgentErrorKind::Session,
-                "historical terminal checkpoint reference disagrees with its result record",
-            ));
+            [Ok(()), Ok(())]
         }
-        Ok(Arc::clone(stored.checkpoint()))
     }
-
     pub(in crate::runtime) fn has_store(&self) -> bool {
         lock_mutex(&self.state).durable.is_some()
     }
 }
 
+async fn publish_rows(
+    state: &Mutex<CheckpointAuthority>,
+    mut facts: SuccessorFacts,
+    telemetry: Option<&DurabilityCommitTelemetry>,
+    recorded: Vec<crate::feed::FeedFact>,
+) -> Result<Arc<DriverState>, AgentError> {
+    let (prior, durable, terminals) = {
+        let current = lock_mutex(state);
+        (
+            current.checkpoint(),
+            current.durable.clone(),
+            current.pending_line_terminals.clone(),
+        )
+    };
+    facts.jobs = facts
+        .jobs
+        .with_line_terminals(&terminals)
+        .and_then(|jobs| jobs.retaining_recorded_terminals(prior.jobs()))
+        .map_err(crate::runtime::continuation::runtime_manifest_error)?;
+    let topology = prior.topology();
+    let expected = Head {
+        revision: BranchRevision::from_store(topology.branch_revision),
+        checkpoint: prior.id(),
+    };
+    let (next, mut request) = successor_candidate(&prior, facts, expected)?;
+    request.facts.extend(recorded);
+    if !terminals.is_empty() {
+        request
+            .facts
+            .push(crate::feed::FeedFact::LineJobTerminalsConsumed {
+                line: topology.line,
+                generation: topology.line_generation,
+                jobs: terminals.iter().map(|t| t.number).collect(),
+            });
+    }
+    let receipt = if let Some(branch) = durable {
+        Some(
+            Box::pin(commit_rows(
+                branch.store.as_ref(),
+                branch.store_timeouts.operation,
+                request,
+                telemetry,
+            ))
+            .await?,
+        )
+    } else {
+        None
+    };
+    let mut current = lock_mutex(state);
+    if let (Some(receipt), Some(branch)) = (receipt, &mut current.durable) {
+        branch.head = receipt.head;
+        current.published_feed_seq = Some((next.id(), receipt.seq));
+    }
+    current.pending_line_terminals.clear();
+    current.checkpoint = Arc::clone(&next);
+    Ok(next)
+}
 impl CheckpointReader {
     pub(in crate::runtime) fn cooperative_wait_interrupted(&self) -> bool {
         let probe = lock_mutex(&self.state).storage_interrupt.clone();
@@ -862,15 +562,6 @@ impl CheckpointReader {
                 .is_some_and(|branch| branch.store.storage_unavailable())
     }
 
-    pub(in crate::runtime) fn lease_released(&self) -> bool {
-        lock_mutex(&self.state).released
-    }
-
-    pub(in crate::runtime) fn mark_lease_released(&self) {
-        lock_mutex(&self.state).released = true;
-    }
-    // Exit has fenced the actor and stopped renewal. Publish only terminal
-    // evidence under its lease gate, before the batch releases that lease.
     pub(in crate::runtime) async fn record_abandoned_job_terminals(
         &self,
         views: &[plakous_tools::JobView],
@@ -878,124 +569,72 @@ impl CheckpointReader {
         if views.is_empty() {
             return Ok(());
         }
-        let gate = lock_mutex(&self.state)
-            .durable
-            .as_ref()
-            .map(|branch| Arc::clone(&branch.lease_gate));
-        let _guard = match gate {
-            Some(gate) => Some(gate.lock_owned().await),
-            None => None,
-        };
-        let (prior, bundle, durable) = {
-            let state = lock_mutex(&self.state);
-            if !state.abandoned {
-                return Err(AgentError::new(
-                    AgentErrorKind::Internal,
-                    "exit publication requires abandonment",
-                ));
-            }
-            (
-                state.checkpoint(),
-                state.bundle.clone(),
-                state.durable.clone(),
-            )
-        };
-        let manifest = prior.manifest();
-        // A Quiescent head stays quiescent. A Working head keeps its turn for
-        // recovery and gains only the stop this release just performed.
-        let lifecycle = manifest.lifecycle().clone();
-        let jobs = manifest
+        let _guard = self.publication.lock().await;
+        let prior = self.checkpoint();
+        let jobs = prior
             .jobs()
             .with_terminals(views)
             .map_err(crate::runtime::continuation::runtime_manifest_error)?;
-        if jobs == *manifest.jobs() {
+        if jobs == *prior.jobs() {
             return Ok(());
         }
+        let topology = prior.topology();
+        let recorded = jobs
+            .rows()
+            .iter()
+            .filter(|job| job.terminal.is_some() && !prior.jobs().rows().contains(job))
+            .map(|job| crate::feed::FeedFact::LineJobTerminalRecorded {
+                line: topology.line,
+                generation: topology.line_generation,
+                job: job.number,
+            })
+            .collect();
         let checkpoint_id = CheckpointId::generate(
             &plakous_model::SystemClock,
             &plakous_model::SystemIdGenerator,
         )
         .map_err(|error| AgentError::from_identity(&error))?;
-        let candidate = successor_candidate(
-            &prior,
-            &bundle,
+        publish_rows(
+            &self.state,
             SuccessorFacts {
                 checkpoint_id,
-                lifecycle,
-                history: manifest.canonical().history().clone(),
-                ledger: manifest.ledger().clone(),
+                lifecycle: prior.lifecycle().clone(),
+                history: prior.canonical().history().clone(),
+                ledger: prior.ledger().clone(),
                 jobs,
-                named_state: manifest.named_state().clone(),
-                context: manifest.canonical().context().retained_for_exact_resume(),
-                family: manifest.family_artifact().cloned(),
+                named_state: prior.named_state().clone(),
+                context: prior.canonical().context().retained_for_exact_resume(),
+                family: prior.provider_state().cloned(),
             },
-            durable
-                .as_ref()
-                .map_or(manifest.topology().lease_fence, |branch| {
-                    branch.lease.fence().get()
-                }),
-            manifest.interpreter_observation().cloned(),
-        )?;
-        let head = if let Some(mut branch) = durable {
-            let committed = Box::pin(commit_with_acknowledgement_recovery(
-                &branch.store,
-                branch.store_timeouts.operation,
-                checkpoint_id,
-                CommitCheckpoint::new(branch.lease.clone(), branch.head, candidate.bundle.clone())
-                    .with_admission(StoreAdmission::Settlement)
-                    .with_feed_facts(crate::feed::facts::commit_facts(
-                        &prior,
-                        &candidate.checkpoint,
-                    )?),
-                branch.head,
-                candidate.expected_ref,
-                candidate.commit_identity,
-                None,
-                &mut branch.lease,
-            ))
-            .await;
-            if let Some(active) = &mut lock_mutex(&self.state).durable {
-                active.lease = branch.lease.clone();
-            }
-            Some((committed?, branch.lease))
-        } else {
-            None
-        };
-        let mut state = lock_mutex(&self.state);
-        state.checkpoint = candidate.checkpoint;
-        state.bundle = candidate.bundle;
-        if let Some((receipt, lease)) = head
-            && let Some(branch) = &mut state.durable
-        {
-            branch.head = receipt.head();
-            branch.lease = lease;
-            state.published_feed_seq = Some((checkpoint_id, receipt.feed_seq()));
-        }
+            None,
+            recorded,
+        )
+        .await?;
         Ok(())
     }
-
     pub(in crate::runtime) fn abandon(&self) {
         lock_mutex(&self.state).abandoned = true;
-        self.heartbeat_stop.cancel();
-        self.heartbeat_lost.cancel();
     }
-
-    pub(in crate::runtime) async fn abandoned_lease(
-        &self,
-    ) -> Option<(
-        Arc<dyn SessionStore>,
-        BranchLease,
-        tokio::sync::OwnedMutexGuard<()>,
-    )> {
-        let gate = lock_mutex(&self.state)
-            .durable
-            .as_ref()
-            .map(|branch| Arc::clone(&branch.lease_gate))?;
-        let guard = gate.lock_owned().await;
-        let branch = lock_mutex(&self.state).durable.clone()?;
-        Some((branch.store, branch.lease, guard))
+    pub(in crate::runtime) async fn release_abandoned(&self) -> Result<(), AgentError> {
+        let _guard = self.publication.lock().await;
+        let branch = {
+            let current = lock_mutex(&self.state);
+            if current.released {
+                return Ok(());
+            }
+            current.durable.clone()
+        };
+        if let Some(branch) = branch {
+            branch
+                .store
+                .release(self.checkpoint().topology().session_id, branch.head)
+                .await
+                .map_err(AgentError::from_store)?;
+        }
+        lock_mutex(&self.state).released = true;
+        Ok(())
     }
-    pub(in crate::runtime) fn checkpoint(&self) -> Arc<RuntimeCheckpoint> {
+    pub(in crate::runtime) fn checkpoint(&self) -> Arc<DriverState> {
         lock_mutex(&self.state).checkpoint()
     }
     pub(in crate::runtime) fn conversation(&self) -> ConversationView {
@@ -1014,70 +653,17 @@ impl CheckpointReader {
         R,
     ) {
         let state = lock_mutex(&self.state);
-        let manifest = state.checkpoint.manifest();
+        let manifest = &state.checkpoint;
         let history = manifest.canonical().history().clone();
         let topology = manifest.topology();
         (history, topology, manifest.ledger().clone(), observe())
     }
-    #[cfg(test)]
-    pub(in crate::runtime) fn lease_owner(&self) -> Option<plakous_model::RunId> {
-        lock_mutex(&self.state)
-            .durable
-            .as_ref()
-            .map(|branch| branch.lease.owner())
-    }
-    #[cfg(test)]
-    pub(in crate::runtime) async fn pause_lease(&self) -> Option<StartAdmission> {
-        let branch = lock_mutex(&self.state).durable.clone()?;
-        Some(StartAdmission {
-            _guard: Some(branch.lease_gate.lock_owned().await),
-        })
-    }
 }
-
-impl DurableBranchFacts {
-    pub(in crate::runtime) fn new(
-        store: Arc<dyn SessionStore>,
-        head: BranchHead,
-        lease: BranchLease,
-        store_timeouts: StoreTimeouts,
-    ) -> Self {
-        Self {
-            store,
-            head,
-            lease,
-            store_timeouts,
-            pruned_horizon: 0,
-        }
-    }
-    /// Seeds the retention horizon the store persisted for this branch, so a
-    /// reopened owner does not re-run a prune its predecessor already ran.
-    pub(in crate::runtime) fn with_pruned_horizon(
-        mut self,
-        horizon: Option<BranchRevision>,
-    ) -> Self {
-        self.pruned_horizon = horizon.map_or(0, BranchRevision::get);
-        self
-    }
-    pub(in crate::runtime) fn store(&self) -> &Arc<dyn SessionStore> {
-        &self.store
-    }
-    pub(in crate::runtime) fn head(&self) -> BranchHead {
-        self.head
-    }
-    pub(in crate::runtime) fn lease(&self) -> &BranchLease {
-        &self.lease
-    }
-    pub(in crate::runtime) fn store_timeouts(&self) -> StoreTimeouts {
-        self.store_timeouts
-    }
-}
-
 pub(in crate::runtime) fn uncommitted_tool_calls(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     turn_id: TurnId,
 ) -> Result<Vec<(CallId, ToolName)>, AgentError> {
-    let manifest = checkpoint.manifest();
+    let manifest = checkpoint;
     let mut calls = BTreeMap::new();
     for segment in manifest.canonical().working().segments() {
         for item in segment.items() {
@@ -1146,78 +732,38 @@ pub(in crate::runtime) fn uncommitted_tool_calls(
     Ok(calls.into_iter().collect())
 }
 
-/// Construction ownership before any reader, start capability or heartbeat exists.
-pub(in crate::runtime) struct PreparedCheckpoint {
-    state: CheckpointAuthority,
-}
+pub(in crate::runtime) struct PreparedCheckpoint(CheckpointOwner);
 
 impl PreparedCheckpoint {
-    pub(in crate::runtime) fn durable_facts(&self) -> Option<DurableBranchFacts> {
-        self.state
-            .durable
-            .as_ref()
-            .map(|branch| DurableBranchFacts {
-                store: Arc::clone(&branch.store),
-                head: branch.head,
-                lease: branch.lease.clone(),
-                store_timeouts: branch.store_timeouts,
-                pruned_horizon: self.state.pruned_horizon,
-            })
-    }
-
     pub(in crate::runtime) fn new(
-        checkpoint: Arc<RuntimeCheckpoint>,
-        bundle: CheckpointObjectBundle,
+        checkpoint: Arc<DriverState>,
         durable: Option<DurableBranchFacts>,
-    ) -> Self {
-        let pruned_horizon = durable.as_ref().map_or(0, |facts| facts.pruned_horizon);
-        Self {
-            state: CheckpointAuthority {
-                storage_interrupt: Arc::default(),
-                storage_pause: super::storage_pause::StoragePause::default(),
-                checkpoint,
-                bundle,
-                durable: durable.map(|facts| DurableBranchContext {
-                    store: facts.store,
-                    head: facts.head,
-                    lease: facts.lease,
-                    lease_gate: Arc::new(AsyncMutex::new(())),
-                    store_timeouts: facts.store_timeouts,
-                }),
-                published_feed_seq: None,
-                pruned_horizon,
-                abandoned: false,
-                released: false,
-                pending_line_terminals: Vec::new(),
-            },
+    ) -> Result<Self, AgentError> {
+        if durable.as_ref().is_some_and(|b| {
+            b.head.checkpoint != checkpoint.id()
+                || b.head.revision.get() != checkpoint.topology().branch_revision
+        }) {
+            return Err(AgentError::from_store(SessionStoreError::corrupt()));
         }
+        Ok(Self(CheckpointOwner::new(checkpoint, durable)))
     }
-
-    /// Hands the head's recorded line job terminals to the owner.
+    pub(in crate::runtime) fn durable_facts(&self) -> Option<DurableBranchFacts> {
+        lock_mutex(&self.0.state).durable.clone()
+    }
+    pub(in crate::runtime) fn checkpoint(&self) -> Arc<DriverState> {
+        self.0.checkpoint()
+    }
     pub(in crate::runtime) fn with_line_terminals(
-        mut self,
+        self,
         terminals: Vec<crate::manifest::LineJobTerminal>,
     ) -> Self {
-        self.state.pending_line_terminals = terminals;
+        lock_mutex(&self.0.state).pending_line_terminals = terminals;
         self
     }
-    pub(in crate::runtime) fn checkpoint(&self) -> Arc<RuntimeCheckpoint> {
-        self.state.checkpoint()
-    }
-    #[cfg(test)]
     pub(in crate::runtime) fn start(self) -> CheckpointOwner {
-        self.start_on(&crate::executor::Executor::current())
+        self.0
     }
 
-    pub(in crate::runtime) fn start_on(
-        self,
-        executor: &crate::executor::Executor,
-    ) -> CheckpointOwner {
-        let state = Arc::new(Mutex::new(self.state));
-        let heartbeat = LeaseHeartbeat::start(Arc::clone(&state), executor);
-        CheckpointOwner { state, heartbeat }
-    }
-    /// Publishes one pure closure under the newly opened owner's fenced lease.
     pub(in crate::runtime) async fn publish_root_turn_closure(
         &mut self,
         telemetry: &DurabilityCommitTelemetry,
@@ -1225,90 +771,49 @@ impl PreparedCheckpoint {
         barrier: DecisionBarrier,
         interrupt: &CancellationToken,
     ) -> Result<Option<RootTurnRecovery>, AgentError> {
-        let authority = &mut self.state;
-        let verdict = recovery_verdict(&authority.checkpoint, barrier);
-        if !verdict.closes() {
-            if let RecoveryVerdict::Refuse(error) = verdict
-                && error.kind() != AgentErrorKind::OutcomeUnknown
-            {
-                return Err(error);
-            }
+        let owner = &mut self.0;
+        let checkpoint = owner.checkpoint();
+        let verdict = recovery_verdict(checkpoint.open_root(), &checkpoint, barrier);
+        if let RecoveryVerdict::SettleWorkflow(closure) = verdict {
+            Box::pin(publish_workflow_closure(owner, *closure, workflow)).await?;
+            return Ok(Some(RootTurnRecovery {
+                abandoned_turn: None,
+            }));
+        }
+        let Some(mut closure) = verdict.into_closure()? else {
             return Ok(None);
-        }
-        let branch = authority.durable.as_mut().ok_or_else(|| {
-            AgentError::new(
-                AgentErrorKind::Internal,
-                "recovery lost its durable branch authority",
-            )
-        })?;
-        let mut owner = crate::runtime::durable::RecoveryPublicationOwner {
-            store: Arc::clone(&branch.store),
-            store_timeout: branch.store_timeouts.operation,
-            lease: &mut branch.lease,
-            head: branch.head,
-            checkpoint: Arc::clone(&authority.checkpoint),
-            bundle: authority.bundle.clone(),
         };
-        let result: Result<Option<crate::runtime::AbandonedTurnReport>, AgentError> = async {
-            if let RecoveryVerdict::SettleWorkflow(closure) = verdict {
-                Box::pin(publish_workflow_closure(&mut owner, *closure, workflow)).await?;
-                Ok(None)
-            } else {
-                let mut closure = verdict
-                    .into_closure()?
-                    .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-                let check_scope = |checkpoint: &RuntimeCheckpoint| {
-                    require_recoverable(checkpoint).map_err(|_| {
-                        AgentError::new(
-                            AgentErrorKind::Session,
-                            "checkpoint scope is not recoverable by this build",
-                        )
-                    })
-                };
-                check_scope(&owner.checkpoint)?;
-                let command_id = closure.command_id().clone();
-                if Box::pin(recover_relay_round(
-                    &mut owner,
-                    &closure,
-                    workflow.model,
-                    workflow.clock,
-                    barrier,
-                    interrupt,
-                ))
-                .await?
-                {
-                    closure = verdict_closure_at(&owner.checkpoint, barrier)?
-                        .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-                }
-                let mut checkpoint_id = deterministic_checkpoint_id(owner.lease.owner(), 1)?;
-                if checkpoint_id == owner.checkpoint.id() {
-                    checkpoint_id = deterministic_checkpoint_id(owner.lease.owner(), 2)?;
-                }
-                recover_root_turn_publication(&mut owner, closure, checkpoint_id, Some(telemetry))
-                    .await?;
-                check_scope(&owner.checkpoint)?;
-                Ok(super::super::continuation::terminal_record_at_checkpoint(
-                    &owner.checkpoint,
-                    &command_id,
-                )?
-                .abandonment)
-            }
+        let command_id = closure.command_id().clone();
+        if Box::pin(recover_relay_round(
+            owner,
+            &closure,
+            workflow.model,
+            workflow.clock,
+            barrier,
+            interrupt,
+        ))
+        .await?
+        {
+            closure = verdict_closure_at(&owner.checkpoint(), barrier)?
+                .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
         }
-        .await;
-        authority.checkpoint = owner.checkpoint;
-        authority.bundle = owner.bundle;
-        branch.head = owner.head;
-        let abandoned_turn = result?;
-        Ok(Some(RootTurnRecovery { abandoned_turn }))
+        let id = owner.recovery_id()?;
+        recover_root_turn_publication(owner, closure, id, telemetry).await?;
+        let terminal = super::super::continuation::terminal_record_at_checkpoint(
+            &owner.checkpoint(),
+            &command_id,
+        )?;
+        Ok(Some(RootTurnRecovery {
+            abandoned_turn: terminal.abandonment,
+        }))
     }
 }
-
 pub(in crate::runtime) struct RootTurnRecovery {
     pub(in crate::runtime) abandoned_turn: Option<crate::runtime::AbandonedTurnReport>,
 }
 
 pub(in crate::runtime) fn root_closure_report(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     closure: &RootClosure,
 ) -> Result<Option<crate::runtime::AbandonedTurnReport>, AgentError> {
     let finished;

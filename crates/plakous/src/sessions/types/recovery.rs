@@ -1,36 +1,8 @@
 use super::{
-    AbandonCompactionRequest, Digest, RecoverEffectEvidenceRequest, RecoverSessionRequest,
-    RecoveryObligationReport, RecoveryRequiredReport, SessionEffectEvidence, SessionLocator,
-    SessionOperationId, SessionRecoveryAction, SessionRecoveryPhase, SessionRuntimeBinding,
-    ToolExecutorId, ToolOutcome, fmt,
+    Digest, RecoverEffectEvidenceRequest, RecoveryObligationReport, RecoveryRequiredReport,
+    SessionEffectEvidence, SessionLocator, SessionOperationId, SessionRecoveryAction,
+    SessionRecoveryPhase, ToolExecutorId, ToolOutcome, fmt,
 };
-
-impl RecoverSessionRequest {
-    /// Creates an exact recovery request.
-    #[must_use]
-    pub const fn new(
-        operation_id: SessionOperationId,
-        locator: SessionLocator,
-        runtime: SessionRuntimeBinding,
-    ) -> Self {
-        Self {
-            operation_id,
-            locator,
-            runtime,
-        }
-    }
-}
-
-impl AbandonCompactionRequest {
-    /// Binds abandonment to the original compaction identity and source.
-    #[must_use]
-    pub const fn new(operation_id: SessionOperationId, locator: SessionLocator) -> Self {
-        Self {
-            operation_id,
-            locator,
-        }
-    }
-}
 
 impl SessionEffectEvidence {
     /// Prepared effect that has not been claimed or dispatched.

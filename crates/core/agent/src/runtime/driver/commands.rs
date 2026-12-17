@@ -129,9 +129,6 @@ impl Driver {
     pub(super) async fn wait_recovery_gate(&mut self) -> Result<(), AgentError> {
         loop {
             tokio::select! {
-                () = self.authority.lease_lost() => {
-                    return Err(self.authority.heartbeat_failure());
-                }
                 () = self.shutdown.cancelled() => return Ok(()),
                 control = self.control_receiver.recv() => {
                     let Some(control) = control else {

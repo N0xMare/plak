@@ -3,8 +3,8 @@ use super::{
 };
 use crate::manifest::ResidencySelectionAudit;
 use crate::{
-    AgentError, CheckpointId, ContextEvaluationAudit, RuntimeCheckpoint,
-    SemanticCompactionPublication, SessionWorkflowId,
+    AgentError, CheckpointId, ContextEvaluationAudit, DriverState, SemanticCompactionPublication,
+    SessionWorkflowId,
 };
 use plakous_model::{BranchId, Digest, DigestDomain, SessionId};
 use serde::{Deserialize, Serialize};
@@ -181,7 +181,7 @@ pub(in crate::runtime) fn operation_identity(
 }
 
 pub(in crate::runtime) fn publication(
-    source: &RuntimeCheckpoint,
+    source: &DriverState,
     request: &ResidencyRequest,
     evidence: &ResidencyEvidence,
 ) -> Result<SemanticCompactionPublication, AgentError> {
@@ -189,12 +189,8 @@ pub(in crate::runtime) fn publication(
     SemanticCompactionPublication::new(
         source.id(),
         evidence.operation,
-        source
-            .manifest()
-            .binding()
-            .route_binding_identity()
-            .map_err(convert)?,
-        source.manifest().binding().model_binding(),
+        source.binding().route_binding_identity().map_err(convert)?,
+        source.binding().model_binding(),
         request.source_harness_plan,
         ContextEvaluationAudit::new(
             request.before_measurement,

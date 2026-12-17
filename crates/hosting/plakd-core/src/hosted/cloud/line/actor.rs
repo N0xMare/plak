@@ -873,7 +873,7 @@ impl<H: LineHost> LineActor<H> {
                         let warm = owner.filter(|_| !reopened);
                         let ((), step) = futures_util::future::join(
                             self.prewarm_channel(warm.as_ref()),
-                            self.run_turn(&state, &agent, turn),
+                            Box::pin(self.run_turn(&state, &agent, turn)),
                         )
                         .await;
                         self.channel_busy.set(false);

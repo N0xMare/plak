@@ -10,8 +10,8 @@ use crate::runtime::{
 };
 use crate::{
     AgentError, AgentErrorKind, AgentSessionEndpoint, CheckpointId, CommandAck, CommandId,
-    ControlError, ControlErrorKind, EffectDecisionRef, ResolvedHarnessPlan, ResumeOutcome,
-    RuntimeCheckpoint, RuntimeDurability, TelemetryStatus, TurnCommand, TurnControl, TurnEvents,
+    ControlError, ControlErrorKind, DriverState, EffectDecisionRef, ResolvedHarnessPlan,
+    ResumeOutcome, RuntimeDurability, TelemetryStatus, TurnCommand, TurnControl, TurnEvents,
     TurnUsage, ViewAttachment, ViewError, ViewRequest,
 };
 use plakous_model::{
@@ -108,16 +108,10 @@ pub async fn shutdown_for_transfer(agent: &Agent) -> Result<(), AgentError> {
     wait_for_completion(agent.inner.completion.clone()).await
 }
 
-type LeaseBatch = (
-    Arc<dyn crate::SessionStore>,
-    Vec<crate::BranchLease>,
-    Vec<Agent>,
-);
-
 /// Batch plumbing for the facade; public agent authority remains single-runtime.
 ///
 /// # Errors
-/// Returns a backend failure while releasing the exact captured leases.
+/// Returns a backend failure while recording the release of the captured heads.
 pub async fn abandon_and_release_many(
     agents: &[Agent],
     job_budget: std::time::Duration,
@@ -188,9 +182,7 @@ async fn settle_and_release_many(
             "job stop and terminal recording deadline exceeded",
         )]
     });
-    let mut stores = Vec::<LeaseBatch>::new();
     let mut seen = Vec::<&Agent>::new();
-    let mut guards = Vec::new();
     for agent in agents {
         if seen
             .iter()
@@ -199,46 +191,19 @@ async fn settle_and_release_many(
             continue;
         }
         seen.push(agent);
-        if let Some((store, lease, guard)) = agent.inner.authority.abandoned_lease().await {
-            if let Some((_, leases, owners)) = stores
-                .iter_mut()
-                .find(|(held, _, _)| Arc::ptr_eq(held, &store))
-            {
-                if !leases.contains(&lease) {
-                    leases.push(lease);
-                }
-                owners.push((*agent).clone());
-            } else {
-                stores.push((store, vec![lease], vec![(*agent).clone()]));
-            }
-            guards.push(guard);
-        }
-    }
-    for (store, leases, owners) in stores {
-        match store.release_many(leases).await {
-            Ok(()) => {
-                for agent in owners {
-                    agent.inner.authority.mark_lease_released();
-                }
-            }
-            Err(error) => errors.push(AgentError::from_store(error)),
+        if let Err(error) = agent.inner.authority.release_abandoned().await {
+            errors.push(error);
         }
     }
     crate::runtime::cleanup::combine_cleanup_results(errors.into_iter().map(Err))
 }
 
 /// The line head this agent's environment runs processes for: its line,
-/// generation, head branch and current lease fence. A reopened agent holds a
+/// generation, head branch and writer fence. A reopened store holds a
 /// newer fence than its predecessor, which a runner owner transfer needs.
 #[must_use]
 pub fn line_owner(agent: &Agent) -> Option<plakous_tools::LineOwner> {
     agent.inner.line_owner
-}
-
-/// Whether the exact owner's lease release committed, even if cleanup failed.
-#[must_use]
-pub fn lease_released(agent: &Agent) -> bool {
-    agent.inner.authority.lease_released()
 }
 
 impl fmt::Debug for Agent {
@@ -342,7 +307,7 @@ impl Agent {
     #[must_use]
     pub fn jobs(&self) -> Vec<plakous_tools::JobView> {
         let checkpoint = self.inner.authority.checkpoint();
-        let rows = checkpoint.manifest().jobs().rows();
+        let rows = checkpoint.jobs().rows();
         let mut jobs = self.inner.job_sessions.jobs();
         jobs.retain(|job| {
             job.status == plakous_tools::JobStatus::Running
@@ -377,7 +342,7 @@ impl Agent {
 
     #[cfg(test)]
     pub(super) fn abort_driver_for_test(&self) {
-        self.inner.driver_abort.abort();
+        self.inner.driver_abort.abort_handle().abort();
     }
 
     pub(crate) fn recovered_turn(&self) -> Option<RecoveredTurnHandle> {
@@ -616,12 +581,7 @@ impl Agent {
     /// Returns the current authoritative immutable-checkpoint identity.
     #[must_use]
     pub fn checkpoint_id(&self) -> CheckpointId {
-        self.inner
-            .authority
-            .checkpoint()
-            .manifest()
-            .topology()
-            .checkpoint_id
+        self.inner.authority.checkpoint().topology().checkpoint_id
     }
 
     /// Whether this store is retaining publication through a capacity outage.
@@ -650,7 +610,7 @@ impl Agent {
         self.inner.authority.set_storage_interrupt(probe);
     }
 
-    pub(crate) fn checkpoint(&self) -> Arc<RuntimeCheckpoint> {
+    pub(crate) fn checkpoint(&self) -> Arc<DriverState> {
         self.inner.authority.checkpoint()
     }
 
@@ -792,7 +752,7 @@ impl Agent {
         }));
     }
 
-    /// Starts process-exit abandonment while retaining the lease, so the host
+    /// Starts process-exit abandonment while retaining the writer, so the host
     /// can save its recovery handoff before batched release. The host must
     /// follow with `abandon_and_release` and enforce its process-exit bound.
     pub fn begin_abandon(&self) {
@@ -821,12 +781,12 @@ impl Agent {
         self.inner.shutdown.cancel();
     }
 
-    /// Stops admission, fires cancellation, and releases the lease without joining
+    /// Stops admission, fires cancellation, and records release without joining
     /// the driver or committing a shutdown receipt. Already dispatched work may
     /// overlap the next owner until the exiting process's one-second bound.
     ///
     /// # Errors
-    /// Returns a store failure when the exact lease could not be released.
+    /// Returns a store failure when the release could not be recorded.
     pub async fn abandon_and_release(&self) -> Result<(), AgentError> {
         abandon_and_release_many(
             std::slice::from_ref(self),
@@ -1150,7 +1110,7 @@ impl TurnResult {
     #[must_use]
     pub fn has_unapplied_steering(&self) -> bool {
         super::durable::turn_recovery::controls::has_unapplied_steering(
-            self.checkpoint.manifest().ledger(),
+            self.checkpoint.ledger(),
             self.turn_id,
         )
     }
@@ -1179,7 +1139,7 @@ impl TurnResult {
     /// Returns the local durability disposition bound by the terminal checkpoint.
     #[must_use]
     pub fn durability(&self) -> RuntimeDurability {
-        self.checkpoint.manifest().durability()
+        self.checkpoint.durability()
     }
 
     /// Returns the authoritative immutable-checkpoint identity at terminalization.
@@ -1188,7 +1148,7 @@ impl TurnResult {
         self.checkpoint().id()
     }
 
-    pub(super) fn checkpoint(&self) -> &RuntimeCheckpoint {
+    pub(super) fn checkpoint(&self) -> &DriverState {
         &self.checkpoint
     }
 
@@ -1200,7 +1160,6 @@ impl TurnResult {
         let plan = self.response()?.plan_digest();
         let prepared = self
             .checkpoint
-            .manifest()
             .ledger()
             .operations()
             .into_iter()

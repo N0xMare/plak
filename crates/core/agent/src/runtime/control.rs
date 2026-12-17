@@ -11,7 +11,7 @@ use crate::{
     ControlErrorKind, EffectDecisionChoice, EffectDecisionStatus, SessionStoreError,
     SteeringStatus, SubscriptionLimits, TurnCommand, UsageAggregationError, ViewError,
 };
-use plakous_model::{Digest, DigestDomain, ModelResponse, RunId, ValidatedRequestPlan};
+use plakous_model::{Digest, DigestDomain, ModelResponse, RunId};
 use plakous_tools::internal::runner::RunnerBackend;
 #[cfg(not(target_arch = "wasm32"))]
 use plakous_tools::internal::runner::runner_environment;
@@ -421,17 +421,9 @@ impl PreparedPromptCommand {
     }
 }
 
-pub(super) fn provider_artifact_transition(
-    plan: &ValidatedRequestPlan,
-    response: &ModelResponse,
-) -> ArtifactTransition {
+pub(super) fn provider_artifact_transition(response: &ModelResponse) -> ArtifactTransition {
     response
-        .family_artifact_candidate()
-        .map_or(ArtifactTransition::Clear, |candidate| {
-            ArtifactTransition::Replace {
-                candidate: candidate.clone(),
-                plan: Box::new(plan.clone()),
-                response_output_items: response.output().len(),
-            }
-        })
+        .provider_state()
+        .cloned()
+        .map_or(ArtifactTransition::Clear, ArtifactTransition::Replace)
 }

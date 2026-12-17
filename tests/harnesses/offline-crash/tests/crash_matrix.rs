@@ -118,7 +118,10 @@ fn complete_run_is_one_exact_new_state_and_probe_is_inert() -> TestResult {
 /// is inert, and the sweep reaches the uncut run.
 #[test]
 fn every_runtime_commit_cut_reopens_without_redispatch() -> TestResult {
-    let mut observations = Vec::new();
+    // Opening a writer no longer commits an acquisition. Kill at the public
+    // boundary after the child has fsynced the genesis locator instead.
+    let mut observations = vec![genesis_cut()?];
+    let mut effect_phases = Vec::new();
     for ordinal in 1..=128_u64 {
         let fixture = Fixture::new()?;
         let trace = fixture.state.with_extension("trace.jsonl");
@@ -139,12 +142,12 @@ fn every_runtime_commit_cut_reopens_without_redispatch() -> TestResult {
         let status = child.wait_before(Instant::now() + REPLY_DEADLINE)?;
         if status.success() {
             assert!(ordinal > 1, "the sweep never cut a commit");
-            let expected = EXPECTED_RUNTIME_CUTS
-                .iter()
-                .map(|(cut, outcome)| (*cut, (*outcome).to_owned()))
-                .collect::<Vec<_>>();
             assert_eq!(
-                observations, expected,
+                effect_phases,
+                ["prepared", "claimed", "dispatched", "completed"]
+            );
+            assert_eq!(
+                observations, EXPECTED_RUNTIME_CUTS,
                 "a runtime cut reopened unexpectedly"
             );
             return Ok(());
@@ -154,10 +157,17 @@ fn every_runtime_commit_cut_reopens_without_redispatch() -> TestResult {
             Some(9),
             "commit {ordinal} was not cut by SIGKILL"
         );
+        let line = BufReader::new(std::fs::File::open(trace)?)
+            .lines()
+            .last()
+            .ok_or("missing runtime trace")??;
+        let cut: serde_json::Value = serde_json::from_str(&line)?;
+        assert_eq!(cut["store_ordinal"], ordinal);
         let before = read_evidence(&fixture.evidence)?;
         assert_no_duplicate_dispatch(&before)?;
         if !fixture.state.exists() {
             // Cut before the child recorded any locator: nothing ran.
+            assert!(matches!(cut["label"].as_str(), Some("create" | "release")));
             assert_eq!(count(&before, EvidenceKind::ProviderDispatched), 0);
             continue;
         }
@@ -165,7 +175,19 @@ fn every_runtime_commit_cut_reopens_without_redispatch() -> TestResult {
         let report = probe(&fixture).map_err(|error| format!("commit {ordinal}: {error}"))?;
         let observed = cut_outcome(&report);
         eprintln!("commit {ordinal}: {observed}");
-        observations.push((ordinal, observed));
+        // The final feed release still commits, but a writer acquisition
+        // does not. Count logical head advances, not absolute WAL ordinals.
+        let last = observations.len() + 1 == EXPECTED_RUNTIME_CUTS.len();
+        assert_eq!(cut["label"], if last { "release" } else { "commit" });
+        for class in cut["classes"].as_array().ok_or("missing trace classes")? {
+            if let Some(phase) = class
+                .as_str()
+                .and_then(|name| name.strip_prefix("change:effect:"))
+            {
+                effect_phases.push(phase.to_owned());
+            }
+        }
+        observations.push(observed);
         assert_eq!(
             read_evidence(&fixture.evidence)?,
             before,
@@ -175,42 +197,56 @@ fn every_runtime_commit_cut_reopens_without_redispatch() -> TestResult {
     Err("the loopback turn did not finish within the commit sweep".into())
 }
 
+fn genesis_cut() -> TestResult<String> {
+    let fixture = Fixture::new()?;
+    let mut child = spawn_child(&fixture.run_command(CrashBoundary::GenesisReleased))?;
+    await_started(&mut child)?;
+    let deadline = Instant::now() + REPLY_DEADLINE;
+    match read_reply_before(&mut child, deadline)? {
+        ChildReply::Boundary {
+            boundary: CrashBoundary::GenesisReleased,
+            ..
+        } => {}
+        other => return Err(format!("expected genesis release, got {other:?}").into()),
+    }
+    child.child_mut()?.kill()?;
+    assert_eq!(child.wait_before(deadline)?.signal(), Some(9));
+    let before = read_evidence(&fixture.evidence)?;
+    assert_eq!(count(&before, EvidenceKind::ProviderDispatched), 0);
+    assert_eq!(count(&before, EvidenceKind::EffectDispatched), 0);
+    let report = probe(&fixture)?;
+    assert_eq!(read_evidence(&fixture.evidence)?, before);
+    let observed = cut_outcome(&report);
+    eprintln!("GenesisReleased: {observed}");
+    Ok(observed)
+}
+
 const NOTHING_RAN: &str = "abandoned[]:this turn was abandoned after its process was lost, before any model request or tool started";
 const REQUEST_ONE: &str = "abandoned[2]:the model request for this turn was abandoned after its outcome became uncertain: the process was lost before any response was observed";
 const REQUEST_TWO: &str = "abandoned[4]:the model request for this turn was abandoned after its outcome became uncertain: the process was lost before any response was observed";
 const TOOL_RUNNING: &str =
     "abandoned[3]:this turn was abandoned after the process was lost while a tool was running";
 
-/// The outcome each runtime commit cut of the loopback turn reopens into:
-/// cuts 1-4 precede any recorded locator; 19-21 follow the final round's
-/// decision commit and finish as the live driver would have.
-const EXPECTED_RUNTIME_CUTS: &[(u64, &str)] = &[
-    (5, "old"),
-    (6, NOTHING_RAN),
-    (7, NOTHING_RAN),
-    (8, NOTHING_RAN),
-    (9, REQUEST_ONE),
-    (10, REQUEST_ONE),
-    (
-        11,
-        "abandoned[]:this turn was abandoned after the process was lost",
-    ),
-    (12, TOOL_RUNNING),
-    (13, TOOL_RUNNING),
-    (14, TOOL_RUNNING),
-    (
-        15,
-        "abandoned[3]:this turn was abandoned after a tool finished, but its result was not added to the conversation",
-    ),
-    (
-        16,
-        "abandoned[]:this turn was abandoned after its tool round completed",
-    ),
-    (17, REQUEST_TWO),
-    (18, REQUEST_TWO),
-    (19, "new"),
-    (20, "new"),
-    (21, "new"),
+/// The two released heads bracket every head advance in commit order. The
+/// final provider decision already suffices to finish as the live driver did.
+const EXPECTED_RUNTIME_CUTS: &[&str] = &[
+    "old",
+    NOTHING_RAN, // Command prepared.
+    NOTHING_RAN, // Command dispatched.
+    NOTHING_RAN, // Prompt recorded.
+    REQUEST_ONE,
+    REQUEST_ONE,
+    "abandoned[]:this turn was abandoned after the process was lost",
+    TOOL_RUNNING, // Prepared.
+    TOOL_RUNNING, // Claimed.
+    TOOL_RUNNING, // Dispatched.
+    "abandoned[3]:this turn was abandoned after a tool finished, but its result was not added to the conversation",
+    "abandoned[]:this turn was abandoned after its tool round completed",
+    REQUEST_TWO,
+    REQUEST_TWO,
+    "new", // Provider decision.
+    "new", // Root terminal.
+    "new", // Released checkpoint.
 ];
 
 fn cut_outcome(report: &ProbeReport) -> String {

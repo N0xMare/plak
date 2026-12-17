@@ -11,9 +11,6 @@ impl Driver {
         loop {
             tokio::select! {
                 biased;
-                () = self.authority.lease_lost() => {
-                    return Err(self.authority.heartbeat_failure());
-                }
                 () = self.shutdown.cancelled() => return Ok(None),
                 control = self.control_receiver.recv() => {
                     if let Some(control) = control {

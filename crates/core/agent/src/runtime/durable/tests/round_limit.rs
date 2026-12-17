@@ -15,7 +15,6 @@ async fn round_limit_after_server_pause(durable: bool) -> TestResult {
         let sessions = DurableSessionRuntime::current(
             Arc::new(TestCreateStore::default()),
             RuntimeDurability::Required,
-            NonZeroU64::new(30).ok_or("lease")?,
         )?;
         sessions
             .create(
@@ -37,10 +36,10 @@ async fn round_limit_after_server_pause(durable: bool) -> TestResult {
     assert_eq!(model.calls.load(Ordering::Acquire), 3);
     let checkpoint = result.checkpoint();
     assert!(matches!(
-        checkpoint.manifest().lifecycle(),
+        checkpoint.lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
-    let operations = checkpoint.manifest().ledger().operations();
+    let operations = checkpoint.ledger().operations();
     let pauses = operations
         .iter()
         .filter(|record| {

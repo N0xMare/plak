@@ -37,11 +37,11 @@ use crate::runtime::{
 use crate::tool_runtime::ToolRuntime;
 use crate::{
     ActorCommandEffect, AgentError, AgentErrorKind, BindingReference, CommandAck, CommandId,
-    DurableCommandDisposition, DurableCommandRecord, DurableOperationKind, DurableOperationRecord,
-    DurableOperationState, EffectDecisionRef, FamilyArtifact, ProfileError,
-    ReconstructiveComponent, RecoveryAction, RuntimeCheckpoint, RuntimeComponentKind,
-    RuntimeLifecycle, RuntimeManifest, RuntimeOperationLedger, RuntimeRevalidationWitness,
-    RuntimeWorkingRoot, SessionStoreError, TurnUsage, WorkingRecoveryPhase,
+    DriverState, DurableCommandDisposition, DurableCommandRecord, DurableOperationKind,
+    DurableOperationState, EffectDecisionRef, ProfileError, ReconstructiveComponent,
+    RecoveryAction, RuntimeComponentKind, RuntimeLifecycle, RuntimeOperationLedger,
+    RuntimeRevalidationWitness, RuntimeWorkingRoot, SessionStoreError, TurnUsage,
+    WorkingRecoveryPhase,
 };
 use plakous_model::{
     Actor, AttemptId, CompiledProviderConfiguration, ConversationItem, Digest, DigestDomain,
@@ -117,30 +117,10 @@ pub(super) fn tool_descriptor_error(error: plakous_tools::ToolDescriptorError) -
     clippy::needless_pass_by_value,
     reason = "map_err supplies the owned semantic validation failure"
 )]
-pub(super) fn runtime_manifest_error(error: crate::RuntimeManifestError) -> AgentError {
+pub(super) fn runtime_manifest_error(error: crate::StateError) -> AgentError {
     AgentError::new(
         AgentErrorKind::Internal,
-        format!("runtime manifest construction or validation failed: {error}"),
-    )
-}
-
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "map_err supplies the owned semantic validation failure"
-)]
-pub(super) fn checkpoint_bundle_error(error: crate::CheckpointBundleError) -> AgentError {
-    let kind = if matches!(
-        error,
-        crate::CheckpointBundleError::UnsupportedRevision
-            | crate::CheckpointBundleError::UnsupportedEpoch(_)
-    ) {
-        AgentErrorKind::IncompatibleSession
-    } else {
-        AgentErrorKind::Session
-    };
-    AgentError::new(
-        kind,
-        format!("runtime checkpoint object mapping failed closed: {error}"),
+        format!("runtime state construction or validation failed: {error}"),
     )
 }
 
@@ -155,7 +135,7 @@ pub(super) fn runtime_rehydration_error(error: crate::RuntimeRehydrationError) -
     let mismatch = matches!(
         error,
         crate::RuntimeRehydrationError::Revalidation(
-            crate::recovery_scope::RevalidationError::BindingMismatch,
+            crate::manifest::RevalidationError::BindingMismatch,
         )
     );
     let kind = if mismatch {

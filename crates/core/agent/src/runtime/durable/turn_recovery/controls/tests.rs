@@ -10,11 +10,11 @@ use crate::runtime::{DurableActorCommandEffect, DurableCommandEnvelope};
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 pub(in crate::runtime::durable::turn_recovery) fn with_control(
-    source: &RuntimeCheckpoint,
+    source: &DriverState,
     effect: DurableActorCommandEffect,
     transition_count: usize,
-) -> TestResult<RuntimeCheckpoint> {
-    let turn_id = last_root_turn(source.manifest().ledger())?;
+) -> TestResult<DriverState> {
+    let turn_id = last_root_turn(source.ledger())?;
     let command = TurnCommand::Steer {
         command_id: CommandId::new("controls:steer")?,
         turn_id,
@@ -30,7 +30,6 @@ pub(in crate::runtime::durable::turn_recovery) fn with_control(
         })?,
     )?;
     let mut commands = source
-        .manifest()
         .ledger()
         .commands()
         .into_iter()
@@ -46,7 +45,6 @@ pub(in crate::runtime::durable::turn_recovery) fn with_control(
         None,
     )?);
     let mut records = source
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -94,7 +92,7 @@ pub(in crate::runtime::durable::turn_recovery) fn with_control(
         source,
         commands,
         records,
-        source.manifest().canonical().history().clone(),
+        source.canonical().history().clone(),
         false,
     )
 }
@@ -130,7 +128,6 @@ async fn recovery_controls_do_not_block_root_only_abandonment() -> TestResult {
                 )?;
                 if transition_count == 3 {
                     let prior = cut
-                        .manifest()
                         .ledger()
                         .operations()
                         .into_iter()
@@ -226,7 +223,7 @@ async fn recovery_completed_newest_provider_settles_queued_steer_unapplied() -> 
             false,
         )?;
         let result = crate::runtime::terminal::checkpoint_root_terminal_result(
-            &std::sync::Arc::new(checkpoint),
+            &Arc::new(checkpoint),
             &closed.command_id,
         )?
         .ok_or("terminal result")?;
@@ -240,7 +237,6 @@ async fn recovery_finalized_model_round_with_steer_abandons_at_round_boundary() 
     for transition_count in 1..=4 {
         let source = completed_text_round_cut().await?;
         let response = source
-            .manifest()
             .ledger()
             .operations()
             .into_iter()
@@ -260,18 +256,15 @@ async fn recovery_finalized_model_round_with_steer_abandons_at_round_boundary() 
                 }
             })
             .ok_or("response")?;
-        let history =
-            source
-                .manifest()
-                .canonical()
-                .history()
-                .clone()
-                .append(HistorySegment::new(
-                    history_segment_kind(response.output()),
-                    response.output().to_vec(),
-                )?)?;
+        let history = source
+            .canonical()
+            .history()
+            .clone()
+            .append(HistorySegment::new(
+                history_segment_kind(response.output()),
+                response.output().to_vec(),
+            )?)?;
         let records = source
-            .manifest()
             .ledger()
             .operations()
             .into_iter()

@@ -3,6 +3,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use plakous_agent::internal::{DurabilityReport, RuntimeDurability};
+
 use super::MemoryStoreLimits;
 
 mod codec;
@@ -11,6 +13,8 @@ mod open;
 mod reads;
 mod schema;
 mod topology;
+#[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
+pub mod trace;
 
 pub(super) use commit::{commit, create, release};
 pub(super) use open::open;
@@ -23,16 +27,26 @@ pub(super) struct Meta {
     /// The writer generation this open took; every write checks it.
     pub(super) generation: u64,
     pub(super) limits: MemoryStoreLimits,
+    durability: RuntimeDurability,
     stopped: AtomicBool,
 }
 
 impl Meta {
-    pub(super) const fn new(generation: u64, limits: MemoryStoreLimits) -> Self {
+    pub(super) const fn new(
+        generation: u64,
+        limits: MemoryStoreLimits,
+        durability: RuntimeDurability,
+    ) -> Self {
         Self {
             generation,
             limits,
+            durability,
             stopped: AtomicBool::new(false),
         }
+    }
+
+    pub(super) const fn report(&self) -> DurabilityReport {
+        DurabilityReport::from_store(self.durability, 0, None)
     }
 
     pub(super) fn stopped(&self) -> bool {
@@ -45,12 +59,13 @@ impl Meta {
 }
 
 /// Implements `RowStore` for a backend with
-/// `fn with<T>(&self, op: impl FnOnce(&mut C, &Meta) -> Result<T>) -> Result<T>`,
-/// `fn meta(&self) -> &Meta`, `fn report(&self) -> DurabilityReport` and
-/// `fn vacuum(&self) -> Result<()>`.
+/// `fn with<T>(&self, op: impl FnOnce(&mut C, &Meta) -> Result<T>) -> Result<T>`.
 macro_rules! impl_row_store {
     ($store:ty) => {
         impl RowStore for $store {
+            fn writer_generation(&self) -> u64 {
+                self.meta.generation
+            }
             fn create(&self, request: NewSession) -> StoreFuture<'_, Committed> {
                 Box::pin(async move { self.with(|c, m| rows::create(c, m, &request)) })
             }
@@ -101,19 +116,17 @@ macro_rules! impl_row_store {
                 Box::pin(async move { self.with(|c, m| rows::prune(c, m, &request)) })
             }
             fn reclaim(&self, mode: StoreReclaimMode) -> StoreFuture<'_, StoreReclaimReport> {
-                Box::pin(async move {
-                    let report = self.with(|c, m| rows::trim_feeds(c, m, mode))?;
-                    self.vacuum()?;
-                    Ok(report)
-                })
+                Box::pin(async move { self.with(|c, m| rows::trim_feeds(c, m, mode)) })
             }
             fn flush(&self) -> StoreFuture<'_, DurabilityReport> {
-                Box::pin(async move { Ok(self.report()) })
+                Box::pin(async move { self.with(|_, m| Ok(m.report())) })
             }
             fn shutdown(&self) -> StoreFuture<'_, DurabilityReport> {
                 Box::pin(async move {
-                    self.meta().stop();
-                    Ok(self.report())
+                    self.with(|_, m| {
+                        m.stop();
+                        Ok(m.report())
+                    })
                 })
             }
         }

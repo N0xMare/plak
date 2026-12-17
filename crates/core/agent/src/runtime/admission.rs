@@ -5,7 +5,7 @@ use crate::runtime::continuation::{
     runtime_component, runtime_manifest_error, runtime_rehydration_error,
 };
 use crate::runtime::durable::bootstrap::lowercase_hex;
-use crate::{AgentError, AgentErrorKind, BindingReference, RuntimeComponentKind, RuntimeManifest};
+use crate::{AgentError, AgentErrorKind, BindingReference, DriverState, RuntimeComponentKind};
 use plakous_model::{
     CompiledProviderConfiguration, ConfiguredRuntimeAuthority, Digest,
     EffectiveProviderConfigurationId, ModelPreparationError, ModelPreparationErrorKind,
@@ -92,8 +92,8 @@ pub(super) fn validate_configuration_runtime_authority(
 pub(super) fn recorded_admission_authority(
     fact: &crate::RevalidationFact,
     configuration: &CompiledProviderConfiguration,
-) -> Result<ConfiguredRuntimeAuthority, crate::recovery_scope::RevalidationError> {
-    let mismatch = crate::recovery_scope::RevalidationError::BindingMismatch;
+) -> Result<ConfiguredRuntimeAuthority, crate::manifest::RevalidationError> {
+    let mismatch = crate::manifest::RevalidationError::BindingMismatch;
     if fact.evidence().kind() != RuntimeComponentKind::AdmissionEvidence
         || fact.evidence().codec_revision() != 1
     {
@@ -152,7 +152,7 @@ pub(super) fn recorded_admission_authority(
 /// the one the checkpoint was admitted under. Undecodable evidence answers
 /// no; the ordinary revalidation refuses it.
 pub(super) fn reopen_account_changed(
-    manifest: &RuntimeManifest,
+    manifest: &DriverState,
     current: &RuntimeModelAuthority,
 ) -> bool {
     let fact = manifest.binding().admission();
@@ -181,11 +181,11 @@ pub(super) fn attribute_account_change(error: AgentError, account_changed: bool)
 }
 
 pub(super) fn refreshed_reopen_admission(
-    manifest: &RuntimeManifest,
+    manifest: &DriverState,
     configuration: &CompiledProviderConfiguration,
     fresh: &crate::RevalidationFact,
 ) -> Result<crate::RevalidationFact, AgentError> {
-    let verify = || -> Result<(), crate::recovery_scope::RevalidationError> {
+    let verify = || -> Result<(), crate::manifest::RevalidationError> {
         let historical = recorded_admission_authority(
             manifest.binding().admission(),
             manifest.provider_configuration(),
@@ -198,7 +198,7 @@ pub(super) fn refreshed_reopen_admission(
             || current.runtime().credential_generation()
                 < historical.runtime().credential_generation()
         {
-            return Err(crate::recovery_scope::RevalidationError::BindingMismatch);
+            return Err(crate::manifest::RevalidationError::BindingMismatch);
         }
         Ok(())
     };
@@ -241,7 +241,7 @@ mod tests {
     fn only_a_binding_refusal_under_another_account_names_the_account_change() {
         let mismatch = || {
             runtime_rehydration_error(crate::RuntimeRehydrationError::Revalidation(
-                crate::recovery_scope::RevalidationError::BindingMismatch,
+                crate::manifest::RevalidationError::BindingMismatch,
             ))
         };
         let other_input = || AgentError::new(AgentErrorKind::InvalidInput, "limits invalid");

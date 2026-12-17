@@ -33,7 +33,7 @@ fn unsafe_store_paths_name_the_path_and_the_remedy() {
     drop(SessionBackend::sqlite(&database).expect("private store"));
     std::fs::set_permissions(&database, std::fs::Permissions::from_mode(0o644))
         .expect("world-readable store");
-    let Err(error) = SessionBackend::classify_sqlite(&database) else {
+    let Err(error) = SessionBackend::sqlite(&database) else {
         panic!("a world-readable store must be refused");
     };
     assert_eq!(error.kind(), AgentSessionsErrorKind::UnsafeStorePath);
@@ -56,11 +56,11 @@ fn workflow_unknown_is_not_an_ownership_refusal() {
 }
 
 #[test]
-fn ownership_refusal_names_the_busy_session_and_lease() {
+fn ownership_refusal_names_the_head_and_writer() {
     let error = store_origin_error(SessionStoreOrigin::Ownership);
     assert_eq!(error.kind(), AgentSessionsErrorKind::Ownership);
-    assert!(error.to_string().contains("session is busy"));
-    assert!(error.to_string().contains("lease is held by another owner"));
+    assert!(error.to_string().contains("session head"));
+    assert!(error.to_string().contains("another owner holds the store"));
     assert!(!error.to_string().contains("RecoveryRequired"));
 }
 

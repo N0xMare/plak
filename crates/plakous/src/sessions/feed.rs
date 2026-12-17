@@ -11,21 +11,21 @@ mod notify;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
+use plakous_agent::internal::SessionStoreError;
 use plakous_agent::internal::facade_support::{
-    FeedOperationCall, checkpoint_completed_terminal_source, checkpoint_operation_call,
-    checkpoint_retained_turn_terminal, checkpoint_turn_terminal,
+    FeedOperationCall, checkpoint_operation_call, row_operation_call, row_turn_terminal,
 };
-use plakous_agent::internal::{FeedPage as StoreFeedPage, SessionStoreError, StoredCheckpoint};
+use plakous_agent::internal::rows::{FeedRows, ItemsRead, RootId, RowTarget, RowsAt, RowsRead};
 use plakous_agent::{AbandonedTurnReport, TurnResult};
 use plakous_model::{
-    BranchId, CallId, CheckpointId, ContentBlock, ConversationItem, EntryId, SessionId,
-    ToolCallBlock, ToolResultBlock, TurnId,
+    BranchId, CallId, CanonicalHistory, CheckpointId, ContentBlock, ConversationItem, EntryId,
+    SessionId, ToolCallBlock, ToolResultBlock, TurnId,
 };
 
 use super::transcript::SessionTranscriptItem;
 use super::{
-    AgentSessions, AgentSessionsError, AgentSessionsErrorKind, RuntimeCheckpoint, SessionLocator,
-    SessionStore, runtime_error, store_error, transcript,
+    AgentSessions, AgentSessionsError, AgentSessionsErrorKind, DriverState, RowStore,
+    SessionLocator, runtime_error, store_error, transcript,
 };
 use notify::FeedChanges;
 pub(super) use notify::{FeedNotifier, NotifyingStore};
@@ -35,8 +35,6 @@ pub use plakous_agent::internal::{
     FeedLocator, FeedOperationKind, FeedOperationState, FeedRecord, FeedSeq, FeedTurnOutcome,
     FeedWorkflowKind, FeedWorkflowOutcome, MAX_FEED_PAGE_BYTES, MAX_FEED_RECORDS_PER_SESSION,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use {crate::sessions::store::SqliteSessionStore, std::path::Path};
 
 /// Most records one [`AgentSessions::feed_page`] read returns.
 pub const MAX_FEED_PAGE_RECORDS: usize = 256;
@@ -147,39 +145,13 @@ pub enum FeedPage {
     },
 }
 
-impl FeedPage {
-    fn from_store(page: StoreFeedPage) -> Self {
-        match page {
-            StoreFeedPage::Records { records, window } => Self::Records {
-                records,
-                retained_from: window.retained_from(),
-                tail: window.tail(),
-            },
-            StoreFeedPage::BehindRetention { window, heads } => Self::BehindRetention {
-                retained_from: window.retained_from(),
-                tail: window.tail(),
-                heads: heads
-                    .into_iter()
-                    .map(|head| {
-                        SessionLocator::new(
-                            head.session().session_id(),
-                            head.session().branch_id(),
-                            head.checkpoint().checkpoint_id(),
-                        )
-                    })
-                    .collect(),
-            },
-        }
-    }
-}
-
 /// An in-process, coalescing notification of one session's feed tail.
 ///
 /// It carries no records and never backpressures the runtime: a consumer
 /// reads pages after [`Self::changed`] resolves.
 pub struct FeedSubscription {
     session_id: SessionId,
-    store: Arc<dyn SessionStore>,
+    store: Arc<dyn RowStore>,
     changes: FeedChanges,
     seen: FeedSeq,
 }
@@ -263,14 +235,12 @@ pub struct FeedItemsRequest {
 pub enum FeedItemsOutcome {
     /// The items as transcript presentation parts, oldest first.
     Items {
-        /// The checkpoint they were read at: the named one, or the branch
-        /// head when the named one was pruned.
+        /// The exact checkpoint they were read at.
         checkpoint: CheckpointId,
         /// The items.
         items: Vec<SessionTranscriptItem>,
     },
-    /// The named checkpoint was pruned and a compaction removed the items
-    /// since; nothing is guessed.
+    /// The requested history revision was pruned.
     NotRetained,
 }
 
@@ -361,7 +331,7 @@ pub enum FeedCall {
 pub enum FeedCallOutcome {
     /// The call, read at `checkpoint`.
     Call {
-        /// The named checkpoint, or the branch head when it was pruned.
+        /// The exact checkpoint the call was read at.
         checkpoint: CheckpointId,
         /// The call.
         call: FeedCall,
@@ -381,25 +351,6 @@ pub struct FeedTerminalRequest {
     pub checkpoint: CheckpointId,
     /// The root turn.
     pub turn_id: TurnId,
-}
-
-/// The operation a terminal batch serves, used only in slow-store diagnostics.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FeedTerminalOrigin {
-    /// Projecting terminal evidence from the change feed.
-    TreeProjection,
-    /// Projecting terminal evidence before admitting an automatic wake.
-    WakeAdmission,
-}
-
-impl FeedTerminalOrigin {
-    const fn load_label(self) -> &'static str {
-        match self {
-            Self::TreeProjection => "tree_publication_fallback",
-            Self::WakeAdmission => "wake_admission",
-        }
-    }
 }
 
 /// A root turn's committed terminal record.
@@ -425,7 +376,7 @@ impl FeedTerminal {
     }
 
     /// The abandonment report (claim, cause and closed operations) when the
-    /// terminal closed an abandoned turn and its closure's parent was read.
+    /// terminal closed an abandoned turn.
     #[must_use]
     pub const fn abandoned_turn(&self) -> Option<&AbandonedTurnReport> {
         self.abandoned.as_ref()
@@ -448,102 +399,39 @@ pub enum FeedTerminalOutcome {
     NotRetained,
 }
 
-/// The checkpoint a content read runs at.
-struct FeedSource {
-    checkpoint: Arc<RuntimeCheckpoint>,
-    /// False when the named checkpoint was pruned and this is the head.
-    exact: bool,
-}
-
-impl FeedSource {
-    fn from_stored(
-        stored: &StoredCheckpoint,
-        session: SessionId,
-        branch: BranchId,
-        exact: bool,
-    ) -> Result<Self, AgentSessionsError> {
-        Self::from_checkpoint(Arc::clone(stored.checkpoint()), session, branch, exact)
-    }
-
-    fn from_checkpoint(
-        checkpoint: Arc<RuntimeCheckpoint>,
-        session: SessionId,
-        branch: BranchId,
-        exact: bool,
-    ) -> Result<Self, AgentSessionsError> {
-        let topology = checkpoint.manifest().topology();
-        if topology.session_id != session || topology.branch_id != branch {
-            return Err(AgentSessionsError::new(
-                AgentSessionsErrorKind::InvalidInput,
-                "the feed checkpoint belongs to another session or branch",
-            ));
-        }
-        Ok(Self { checkpoint, exact })
-    }
-
-    fn id(&self) -> CheckpointId {
-        self.checkpoint.manifest().topology().checkpoint_id
-    }
-}
-
 fn not_held(what: &'static str) -> AgentSessionsError {
     AgentSessionsError::new(AgentSessionsErrorKind::InvalidInput, what)
 }
 
-fn read_items(
-    source: &FeedSource,
-    request: &FeedItemsRequest,
-) -> Result<FeedItemsOutcome, AgentSessionsError> {
-    if request.count == 0 || request.count > MAX_FEED_ITEMS {
-        return Err(AgentSessionsError::new(
-            AgentSessionsErrorKind::InvalidInput,
-            "a feed items read names between 1 and 4096 items",
-        ));
+fn invalid_rows() -> AgentSessionsError {
+    AgentSessionsError::new(
+        AgentSessionsErrorKind::Integrity,
+        "inconsistent session feed rows",
+    )
+}
+
+pub(super) fn publication(record: &FeedRecord) -> Option<CheckpointId> {
+    match record.header().change {
+        FeedChange::Created { genesis, .. } => Some(genesis),
+        FeedChange::Advanced { checkpoint, .. } => Some(checkpoint),
+        // A fork record in the source feed advertises the target's genesis,
+        // not a checkpoint of the source session.
+        FeedChange::Branched {
+            target,
+            transition: FeedBranchTransition::Rebind,
+            ..
+        } => Some(target),
+        _ => None,
     }
-    let manifest = source.checkpoint.manifest();
-    let history = manifest.canonical().history();
-    let all: Vec<&ConversationItem> = history
-        .segments()
-        .iter()
-        .flat_map(plakous_model::HistorySegment::items)
-        .collect();
-    let count = usize::try_from(request.count).unwrap_or(usize::MAX);
-    // A pruned checkpoint's fallback head locates the range by its first
-    // entry; a chunk that names none is only ever read at its own checkpoint.
-    let start = match (source.exact, request.first_entry) {
-        (true, _) => usize::try_from(request.first_ordinal).ok(),
-        (false, Some(first)) => all.iter().position(|item| item.id() == first),
-        (false, None) => None,
-    };
-    let range = start.and_then(|start| Some(start..start.checked_add(count)?));
-    let held = range.as_ref().and_then(|range| all.get(range.clone()));
-    let Some(held) = held.filter(|held| {
-        request
-            .first_entry
-            .is_none_or(|first| held.first().map(|item| item.id()) == Some(first))
-            && request
-                .last_entry
-                .is_none_or(|last| held.last().map(|item| item.id()) == Some(last))
-    }) else {
-        if source.exact {
-            return Err(not_held("the feed checkpoint does not hold these items"));
-        }
-        return Ok(FeedItemsOutcome::NotRetained);
-    };
-    let items: Vec<ConversationItem> = held.iter().map(|item| (*item).clone()).collect();
-    Ok(FeedItemsOutcome::Items {
-        checkpoint: source.id(),
-        items: transcript::project_items(&items, manifest.ledger(), request.first_ordinal),
-    })
 }
 
 fn history_call(
-    checkpoint: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
     call_id: CallId,
 ) -> Option<(ToolCallBlock, Option<ToolResultBlock>)> {
     let mut call = None;
     let mut result = None;
-    let history = checkpoint.manifest().canonical().history();
+    let history = checkpoint.canonical().history();
     for block in history
         .segments()
         .iter()
@@ -564,25 +452,18 @@ fn history_call(
 }
 
 fn read_call(
-    source: &FeedSource,
-    target: FeedCallTarget,
+    source: &DriverState,
+    resolved: Option<FeedOperationCall>,
 ) -> Result<FeedCallOutcome, AgentSessionsError> {
-    let resolved = match target {
-        FeedCallTarget::Call(call_id) => Some(FeedOperationCall::Call(call_id)),
-        FeedCallTarget::Operation(operation_id) => {
-            checkpoint_operation_call(&source.checkpoint, operation_id)
-                .map_err(|error| runtime_error(&error))?
-        }
-    };
     let call = match resolved {
         Some(FeedOperationCall::Call(call_id)) => {
-            history_call(&source.checkpoint, call_id).map(|(call, result)| FeedCall::Tool {
+            history_call(source, call_id).map(|(call, result)| FeedCall::Tool {
                 call: Box::new(call),
                 result: result.map(Box::new),
             })
         }
         Some(FeedOperationCall::Effect { call_id, requested }) => {
-            Some(match history_call(&source.checkpoint, call_id) {
+            Some(match history_call(source, call_id) {
                 Some((call, result)) => FeedCall::Tool {
                     call: Box::new(call),
                     result: result.map(Box::new),
@@ -623,51 +504,15 @@ fn read_call(
             checkpoint: source.id(),
             call,
         }),
-        None if source.exact => Err(not_held("the feed checkpoint does not hold this call")),
-        None => Ok(FeedCallOutcome::NotRetained),
+        None => Err(not_held("the feed checkpoint does not hold this call")),
     }
-}
-
-fn read_terminal(
-    source: &FeedSource,
-    turn_id: TurnId,
-) -> Result<FeedTerminalOutcome, AgentSessionsError> {
-    let terminal = if source.exact {
-        checkpoint_turn_terminal(&source.checkpoint, turn_id)
-    } else {
-        checkpoint_retained_turn_terminal(&source.checkpoint, turn_id)
-    }
-    .map_err(|error| runtime_error(&error))?;
-    match terminal {
-        Some((result, abandoned)) => Ok(FeedTerminalOutcome::Terminal(Box::new(FeedTerminal {
-            checkpoint: source.id(),
-            result,
-            abandoned,
-        }))),
-        None if source.exact => Err(not_held(
-            "the feed checkpoint does not hold this turn's terminal",
-        )),
-        None => Ok(FeedTerminalOutcome::NotRetained),
-    }
-}
-
-fn completed_terminal_source(
-    source: &FeedSource,
-    turn: TurnId,
-) -> Result<Option<CheckpointId>, AgentSessionsError> {
-    if source.exact {
-        return Ok(None);
-    }
-    checkpoint_completed_terminal_source(&source.checkpoint, turn)
-        .map(|checkpoint| checkpoint.filter(|id| *id != source.id()))
-        .map_err(|error| runtime_error(&error))
 }
 
 impl AgentSessions {
     /// Reads the records after a cursor, oldest first, at most
     /// [`MAX_FEED_PAGE_RECORDS`] records or [`MAX_FEED_PAGE_BYTES`] encoded
     /// (one record always fits), with the tail observed in the same read.
-    /// Needs no lease, takes no driver and writes nothing; available after
+    /// Takes no driver and writes nothing; available after
     /// archive and shutdown.
     ///
     /// # Errors
@@ -680,11 +525,56 @@ impl AgentSessions {
     ) -> Result<FeedPage, AgentSessionsError> {
         let request = request.validate()?;
         let session = request.cursor.session_id();
-        self.store
+        let page = self
+            .store
             .read_feed(session, request.cursor.applied(), request.max_records)
             .await
-            .map(FeedPage::from_store)
-            .map_err(|error| store_error(error).for_session(session))
+            .map_err(|error| store_error(error).for_session(session))?;
+        Ok(match page {
+            FeedRows::Records { records, window } => FeedPage::Records {
+                records,
+                retained_from: window.retained_from(),
+                tail: window.tail(),
+            },
+            FeedRows::BehindRetention { window, head } => {
+                // Head carries only the CAS pair. Its tail record names the
+                // branch at this snapshot, even after the session is archived.
+                let tail = self
+                    .record_at(session, window.tail())
+                    .await?
+                    .ok_or_else(|| store_error(SessionStoreError::Pruned))?;
+                FeedPage::BehindRetention {
+                    retained_from: window.retained_from(),
+                    tail: window.tail(),
+                    heads: vec![SessionLocator::new(
+                        session,
+                        tail.header().branch_id,
+                        head.checkpoint,
+                    )],
+                }
+            }
+        })
+    }
+
+    async fn record_at(
+        &self,
+        session: SessionId,
+        seq: FeedSeq,
+    ) -> Result<Option<FeedRecord>, AgentSessionsError> {
+        let after = FeedSeq::new(seq.get().checked_sub(1).ok_or_else(invalid_rows)?);
+        match self
+            .store
+            .read_feed(session, after, NonZeroUsize::MIN)
+            .await
+            .map_err(store_error)?
+        {
+            FeedRows::Records { mut records, .. } => records
+                .pop()
+                .filter(|record| record.header().seq == seq)
+                .map(Some)
+                .ok_or_else(invalid_rows),
+            FeedRows::BehindRetention { .. } => Ok(None),
+        }
     }
 
     /// Subscribes to one session's feed tail. The subscription starts at the
@@ -716,343 +606,415 @@ impl AgentSessions {
         })
     }
 
-    /// Reads the items a `HistoryAppended` fact names, as the transcript's
-    /// presentation parts, at the record's checkpoint. Needs no lease, takes
-    /// no driver and writes nothing; a checkpoint other than the head is never
-    /// a stale refusal. When the checkpoint was pruned the read falls back to
-    /// the branch head by entry identity, and items a compaction removed since
-    /// are [`FeedItemsOutcome::NotRetained`].
-    ///
-    /// # Errors
-    ///
-    /// Returns typed lookup, invalid-input (a checkpoint of another branch, or
-    /// one that does not hold the items), integrity or backend failure.
-    pub async fn feed_items(
+    // Limit the scan to the initial tail even if a writer keeps appending.
+    pub(super) async fn find_in_feed<T>(
         &self,
-        request: FeedItemsRequest,
-    ) -> Result<FeedItemsOutcome, AgentSessionsError> {
-        let source = self
-            .feed_source(request.session, request.branch, request.checkpoint)
-            .await?;
-        read_items(&source, &request)
-    }
-
-    /// Reads one call at a record's checkpoint: an effect's or Code Cell's
-    /// committed call block and result, a process session's job, or a steer's
-    /// text, by operation id or, for a call rejected before preparation, by
-    /// call id. The result is returned whole as committed. Pruned checkpoints
-    /// fall back to the branch head as [`Self::feed_items`] does.
-    ///
-    /// # Errors
-    ///
-    /// Returns typed lookup, invalid-input, integrity or backend failure.
-    pub async fn feed_call(
-        &self,
-        request: FeedCallRequest,
-    ) -> Result<FeedCallOutcome, AgentSessionsError> {
-        let source = self
-            .feed_source(request.session, request.branch, request.checkpoint)
-            .await?;
-        read_call(&source, request.call)
-    }
-
-    /// Reads a root turn's committed terminal record at a record's
-    /// checkpoint. Pruned checkpoints fall back to the branch head as
-    /// [`Self::feed_items`] does.
-    ///
-    /// # Errors
-    ///
-    /// Returns typed lookup, invalid-input, integrity or backend failure.
-    pub async fn feed_terminal(
-        &self,
-        request: FeedTerminalRequest,
-    ) -> Result<FeedTerminalOutcome, AgentSessionsError> {
-        let source = self
-            .feed_source(request.session, request.branch, request.checkpoint)
-            .await?;
-        if let Some(checkpoint) = completed_terminal_source(&source, request.turn_id)? {
-            let loaded = match self.store.load_checkpoint(checkpoint).await {
-                Ok(stored) => Arc::clone(stored.checkpoint()),
-                Err(SessionStoreError::Pruned) => return Ok(FeedTerminalOutcome::NotRetained),
-                Err(error) => return Err(store_error(error).for_session(request.session)),
+        session: SessionId,
+        mut find: impl FnMut(&FeedRecord) -> Option<T>,
+    ) -> Result<Option<T>, AgentSessionsError> {
+        let window = self.store.feed_tail(session).await.map_err(store_error)?;
+        let mut after = FeedSeq::new(window.retained_from().get().saturating_sub(1));
+        while after < window.tail() {
+            let limit = FeedPageRequest::after(FeedCursor::new(session, after)).max_records;
+            let FeedRows::Records { records, .. } = self
+                .store
+                .read_feed(session, after, limit)
+                .await
+                .map_err(store_error)?
+            else {
+                return Err(store_error(SessionStoreError::Pruned));
             };
-            return read_terminal(
-                &FeedSource::from_checkpoint(loaded, request.session, request.branch, true)?,
-                request.turn_id,
-            );
+            after = records.last().ok_or_else(invalid_rows)?.header().seq;
+            if let Some(found) = records
+                .iter()
+                .take_while(|record| record.header().seq <= window.tail())
+                .find_map(&mut find)
+            {
+                return Ok(Some(found));
+            }
         }
-        read_terminal(&source, request.turn_id)
+        Ok(None)
     }
 
-    /// Reads terminal evidence in request order, sharing checkpoint and pruned
-    /// branch-head loads within this batch. Each result retains the singleton
-    /// read's typed lookup, invalid-input, integrity or backend refusal.
-    pub async fn feed_terminals(
+    // A rebind changes the branch in place. Only its publishing feed header
+    // can authenticate a historical checkpoint's branch. A steer has no call
+    // phase rows; its acceptance must likewise precede the requested read.
+    async fn check_publication(
         &self,
-        requests: Vec<FeedTerminalRequest>,
-    ) -> Vec<Result<FeedTerminalOutcome, AgentSessionsError>> {
-        self.read_terminal_batch(requests, "feed_terminals_fallback")
-            .await
-    }
-
-    /// Reads a terminal batch with an explicit diagnostic origin.
-    #[doc(hidden)]
-    pub async fn feed_terminals_from(
-        &self,
-        requests: Vec<FeedTerminalRequest>,
-        origin: FeedTerminalOrigin,
-    ) -> Vec<Result<FeedTerminalOutcome, AgentSessionsError>> {
-        self.read_terminal_batch(requests, origin.load_label())
-            .await
-    }
-
-    async fn read_terminal_batch(
-        &self,
-        requests: Vec<FeedTerminalRequest>,
-        operation: &'static str,
-    ) -> Vec<Result<FeedTerminalOutcome, AgentSessionsError>> {
-        use std::collections::BTreeMap;
-        let mut checkpoints = BTreeMap::new();
-        let mut heads = BTreeMap::new();
-        let mut outcomes = Vec::with_capacity(requests.len());
-        for request in requests {
-            let checkpoint = match checkpoints.entry(request.checkpoint) {
-                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    let loaded = if let Some(published) = self
-                        .feed
-                        .published_checkpoint(request.session, request.checkpoint)
-                    {
-                        Ok(Some(published))
-                    } else {
-                        match self.store.load_checkpoint(request.checkpoint).await {
-                            Ok(stored) => Ok(Some(Arc::clone(stored.checkpoint()))),
-                            Err(SessionStoreError::Pruned) => Ok(None),
-                            Err(error) => Err(store_error(error)),
-                        }
-                    };
-                    entry.insert(loaded)
-                }
-            };
-            let source = match checkpoint {
-                Ok(Some(checkpoint)) => FeedSource::from_checkpoint(
-                    Arc::clone(checkpoint),
-                    request.session,
-                    request.branch,
-                    true,
-                ),
-                Ok(None) => {
-                    let head = match heads.entry((request.session, request.branch)) {
-                        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                        std::collections::btree_map::Entry::Vacant(entry) => entry.insert(
-                            self.store
-                                .load_branch(
-                                    plakous_agent::internal::SessionRef::new(
-                                        request.session,
-                                        request.branch,
-                                    ),
-                                    operation,
-                                )
-                                .await
-                                .map(|head| Arc::clone(head.checkpoint().checkpoint()))
-                                .map_err(store_error),
-                        ),
-                    };
-                    match head {
-                        Ok(head) => FeedSource::from_checkpoint(
-                            Arc::clone(head),
-                            request.session,
-                            request.branch,
-                            false,
-                        ),
-                        Err(error) => Err(error.clone()),
-                    }
-                }
-                Err(error) => Err(error.clone()),
-            };
-            let result = match source {
-                Ok(source) => match completed_terminal_source(&source, request.turn_id) {
-                    Ok(Some(id)) => {
-                        let loaded = match checkpoints.entry(id) {
-                            std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                            std::collections::btree_map::Entry::Vacant(entry) => {
-                                entry.insert(match self.store.load_checkpoint(id).await {
-                                    Ok(stored) => Ok(Some(Arc::clone(stored.checkpoint()))),
-                                    Err(SessionStoreError::Pruned) => Ok(None),
-                                    Err(error) => Err(store_error(error)),
-                                })
-                            }
-                        };
-                        match loaded {
-                            Ok(Some(checkpoint)) => FeedSource::from_checkpoint(
-                                Arc::clone(checkpoint),
-                                request.session,
-                                request.branch,
-                                true,
-                            )
-                            .and_then(|terminal| read_terminal(&terminal, request.turn_id)),
-                            Ok(None) => Ok(FeedTerminalOutcome::NotRetained),
-                            Err(error) => Err(error.clone()),
-                        }
-                    }
-                    Ok(None) => read_terminal(&source, request.turn_id),
-                    Err(error) => Err(error),
-                },
-                Err(error) => Err(error),
-            };
-            outcomes.push(result.map_err(|error| error.for_session(request.session)));
+        locator: SessionLocator,
+        steer: Option<u64>,
+    ) -> Result<(), AgentSessionsError> {
+        let mut accepted = steer.is_none();
+        let valid = self.find_in_feed(locator.session_id, |record| {
+            accepted |= record.facts().iter().any(|fact| matches!(fact,
+                FeedFact::CommandAccepted { operation_id, kind: FeedCommandKind::Steer, .. } if *operation_id == steer));
+            (publication(record) == Some(locator.checkpoint_id))
+                .then_some(record.header().branch_id == locator.branch_id && accepted)
+        }).await?;
+        if valid != Some(true) {
+            return Err(not_held(
+                "the feed checkpoint does not match this branch or command",
+            ));
         }
-        outcomes
+        Ok(())
     }
 
     async fn feed_source(
         &self,
-        session: SessionId,
-        branch: BranchId,
-        checkpoint: CheckpointId,
-    ) -> Result<FeedSource, AgentSessionsError> {
-        // The live runtime's newest commits are served from memory; any other
-        // checkpoint is the store's (spec 01 §5.11).
-        if let Some(published) = self.feed.published_checkpoint(session, checkpoint) {
-            return FeedSource::from_checkpoint(published, session, branch, true);
+        locator: SessionLocator,
+    ) -> Result<Option<Arc<DriverState>>, AgentSessionsError> {
+        let rows = self
+            .store
+            .open(locator.session_id)
+            .await
+            .map_err(store_error)?;
+        let head = rows.session.head.checkpoint;
+        if head != locator.checkpoint_id
+            && (rows.session.line_generation > 1
+                || rows.session.topology != plakous_agent::internal::SessionRevision::INITIAL)
+        {
+            self.check_publication(locator, None).await?;
+        } else if rows.session.branch != locator.branch_id {
+            return Err(not_held("the feed checkpoint belongs to another branch"));
         }
-        match self.store.load_checkpoint(checkpoint).await {
-            Ok(stored) => FeedSource::from_stored(&stored, session, branch, true),
-            Err(SessionStoreError::Pruned) => {
-                let head = self
-                    .store
-                    .load_branch(
-                        plakous_agent::internal::SessionRef::new(session, branch),
-                        "publication_fallback",
-                    )
-                    .await
-                    .map_err(|error| store_error(error).for_session(session))?;
-                FeedSource::from_stored(head.checkpoint(), session, branch, false)
+        let state = DriverState::from_rows(&rows).map_err(|error| runtime_error(&error))?;
+        if head == locator.checkpoint_id {
+            return Ok(Some(Arc::new(state)));
+        }
+        // Segment boundaries need not align with the requested item range.
+        // Read the complete epoch, including any segment spanning its start.
+        let segments = self
+            .store
+            .items(ItemsRead {
+                session: locator.session_id,
+                at: Some(locator.checkpoint_id),
+                first_ordinal: 0,
+                count: 9_007_199_254_740_991,
+            })
+            .await;
+        let segments = match segments {
+            Ok(Some(segments)) => segments,
+            Ok(None) | Err(SessionStoreError::Pruned) => return Ok(None),
+            Err(SessionStoreError::NotFound) => {
+                return Err(not_held("the session does not hold this feed checkpoint"));
             }
-            Err(error) => Err(store_error(error).for_session(session)),
-        }
+            Err(error) => return Err(store_error(error)),
+        };
+        let history = CanonicalHistory::new(segments).map_err(|_| invalid_rows())?;
+        Ok(Some(Arc::new(
+            state.at_history(locator.checkpoint_id, history),
+        )))
     }
 
-    /// Read-only SQLite twin of [`Self::feed_page`], over one snapshot, with
-    /// no runtime, lease or write.
+    /// Projects committed items from the exact history at the named checkpoint.
     ///
     /// # Errors
-    ///
-    /// Returns the same typed refusals as [`Self::feed_page`].
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn inspect_feed_sqlite(
-        path: impl AsRef<Path>,
-        request: FeedPageRequest,
-    ) -> Result<FeedPage, AgentSessionsError> {
-        let request = request.validate()?;
-        let session = request.cursor.session_id();
-        inspect_sqlite_feed(
-            path.as_ref(),
-            session,
-            request.cursor.applied(),
-            request.max_records,
-        )
-        .map(FeedPage::from_store)
-        .map_err(|error| store_error(error).for_session(session))
-    }
-
-    /// Read-only SQLite twin of [`Self::feed_items`], over one snapshot.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same typed refusals as [`Self::feed_items`].
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn inspect_feed_items_sqlite(
-        path: impl AsRef<Path>,
-        request: &FeedItemsRequest,
+    /// Refuses a foreign checkpoint, invalid range, mismatched boundary
+    /// identity, corrupt history or unavailable store.
+    pub async fn feed_items(
+        &self,
+        request: FeedItemsRequest,
     ) -> Result<FeedItemsOutcome, AgentSessionsError> {
-        let source = inspect_feed_source(
-            path.as_ref(),
-            request.session,
-            request.branch,
-            request.checkpoint,
-        )?;
-        read_items(&source, request)
+        if !(1..=MAX_FEED_ITEMS).contains(&request.count) {
+            return Err(not_held("a feed items read names between 1 and 4096 items"));
+        }
+        let locator = SessionLocator::new(request.session, request.branch, request.checkpoint);
+        let Some(source) = self.feed_source(locator).await? else {
+            return Ok(FeedItemsOutcome::NotRetained);
+        };
+        let count = usize::try_from(request.count).map_err(|_| invalid_rows())?;
+        let items: Vec<_> = source
+            .canonical()
+            .history()
+            .segments()
+            .iter()
+            .flat_map(plakous_model::HistorySegment::items)
+            .skip(usize::try_from(request.first_ordinal).unwrap_or(usize::MAX))
+            .take(count)
+            .cloned()
+            .collect();
+        if items.len() != count
+            || request
+                .first_entry
+                .is_some_and(|first| items.first().map(ConversationItem::id) != Some(first))
+            || request
+                .last_entry
+                .is_some_and(|last| items.last().map(ConversationItem::id) != Some(last))
+        {
+            return Err(not_held("the feed checkpoint does not hold these items"));
+        }
+        Ok(FeedItemsOutcome::Items {
+            checkpoint: request.checkpoint,
+            items: transcript::project_items(&items, source.ledger(), request.first_ordinal),
+        })
     }
 
-    /// Read-only SQLite twin of [`Self::feed_call`], over one snapshot.
+    /// Reads a committed call and its result, if published by this checkpoint.
     ///
     /// # Errors
-    ///
-    /// Returns the same typed refusals as [`Self::feed_call`].
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn inspect_feed_call_sqlite(
-        path: impl AsRef<Path>,
-        request: &FeedCallRequest,
+    /// Refuses invalid call or checkpoint identities and store or decoding failures.
+    pub async fn feed_call(
+        &self,
+        request: FeedCallRequest,
     ) -> Result<FeedCallOutcome, AgentSessionsError> {
-        let source = inspect_feed_source(
-            path.as_ref(),
-            request.session,
-            request.branch,
-            request.checkpoint,
-        )?;
-        read_call(&source, request.call)
+        let locator = SessionLocator::new(request.session, request.branch, request.checkpoint);
+        let Some(source) = self.feed_source(locator).await? else {
+            if let FeedCallTarget::Call(call) = request.call {
+                return self.mask_source_call(locator, call).await;
+            }
+            return Ok(FeedCallOutcome::NotRetained);
+        };
+        let resolved = match request.call {
+            FeedCallTarget::Call(call_id) => Some(FeedOperationCall::Call(call_id)),
+            FeedCallTarget::Operation(op) => {
+                if op == 0 || op >= source.ledger().next_op() {
+                    return Err(not_held("the feed checkpoint does not hold this call"));
+                }
+                let RowsAt::Call(phases) = self
+                    .store
+                    .rows_at(RowsRead {
+                        session: request.session,
+                        at: request.checkpoint,
+                        target: RowTarget::Call(op),
+                    })
+                    .await
+                    .map_err(store_error)?
+                else {
+                    return Err(invalid_rows());
+                };
+                let call = row_operation_call(&phases).map_err(|error| runtime_error(&error))?;
+                if phases.is_empty() || matches!(call, Some(FeedOperationCall::Job(None))) {
+                    let command = checkpoint_operation_call(&source, op)
+                        .map_err(|error| runtime_error(&error))?;
+                    if matches!(command, Some(FeedOperationCall::Steer(_))) {
+                        self.check_publication(locator, Some(op)).await?;
+                        command
+                    } else {
+                        return self.published_call(locator, &source, op).await;
+                    }
+                } else {
+                    call
+                }
+            }
+        };
+        read_call(&source, resolved)
     }
 
-    /// Read-only SQLite twin of [`Self::feed_terminal`]. A pruned request may
-    /// read its immutable selected terminal checkpoint in a second snapshot.
-    /// Its abandonment report is read from the terminal record itself.
+    // A mask can supersede the entire item epoch. Only the pass source
+    // authenticates an original result, never a later head or an arbitrary
+    // pruned checkpoint. A prior rewrite invalidates that evidence.
+    async fn mask_source_call(
+        &self,
+        locator: SessionLocator,
+        id: CallId,
+    ) -> Result<FeedCallOutcome, AgentSessionsError> {
+        let mut op = None;
+        let mut appended = false;
+        let mut at_source = None;
+        let found = self
+            .find_in_feed(locator.session_id, |record| {
+                for fact in record.facts() {
+                    match fact {
+                        FeedFact::OperationAdvanced {
+                            operation_id,
+                            kind: FeedOperationKind::Effect { call_id, .. },
+                            ..
+                        } if *call_id == id => op = Some(*operation_id),
+                        FeedFact::HistoryAppended { tool_results, .. }
+                            if tool_results.contains(&id) =>
+                        {
+                            appended = true;
+                        }
+                        FeedFact::HistoryRewritten { .. } => appended = false,
+                        FeedFact::WorkflowSettled {
+                            outcome:
+                                FeedWorkflowOutcome::Compacted {
+                                    source,
+                                    pass: FeedCompactPass::Placeholders,
+                                    ..
+                                },
+                            ..
+                        } if source.checkpoint_id == locator.checkpoint_id
+                            && source.branch_id == locator.branch_id =>
+                        {
+                            return Some(at_source);
+                        }
+                        _ => {}
+                    }
+                }
+                if publication(record) == Some(locator.checkpoint_id) && appended {
+                    at_source = op;
+                }
+                None
+            })
+            .await?;
+        let Some(op) = found.flatten() else {
+            return Ok(FeedCallOutcome::NotRetained);
+        };
+        let RowsAt::Call(phases) = self
+            .store
+            .rows_at(RowsRead {
+                session: locator.session_id,
+                at: locator.checkpoint_id,
+                target: RowTarget::Call(op),
+            })
+            .await
+            .map_err(store_error)?
+        else {
+            return Err(invalid_rows());
+        };
+        let Some((call, result)) =
+            plakous_agent::internal::facade_support::row_completed_effect(&phases, id)
+                .map_err(|error| runtime_error(&error))?
+        else {
+            return Ok(FeedCallOutcome::NotRetained);
+        };
+        Ok(FeedCallOutcome::Call {
+            checkpoint: locator.checkpoint_id,
+            call: FeedCall::Tool {
+                call: Box::new(call),
+                result: Some(Box::new(result)),
+            },
+        })
+    }
+
+    // Prune can remove a closed root's phases while its feed and history
+    // survive. Job details are live rows: only show an immutable job number
+    // and terminal once the feed has published them at the requested point.
+    async fn published_call(
+        &self,
+        locator: SessionLocator,
+        source: &DriverState,
+        op: u64,
+    ) -> Result<FeedCallOutcome, AgentSessionsError> {
+        let mut visible = None;
+        let mut completed = false;
+        let found = self
+            .find_in_feed(locator.session_id, |record| {
+                for fact in record.facts() {
+                    if let FeedFact::OperationAdvanced {
+                        operation_id,
+                        kind,
+                        state,
+                        ..
+                    } = fact
+                        && *operation_id == op
+                    {
+                        // A single commit may also finalize the operation.
+                        completed |= *state == FeedOperationState::Completed;
+                        visible = Some(kind.clone());
+                    }
+                }
+                (publication(record) == Some(locator.checkpoint_id)).then_some(())
+            })
+            .await?;
+        let Some(kind) = found.and(visible) else {
+            return Err(not_held("the feed checkpoint does not hold this call"));
+        };
+        match kind {
+            FeedOperationKind::ProcessSession { job_number } => {
+                let mut row = source
+                    .jobs()
+                    .rows()
+                    .iter()
+                    .find(|job| Some(job.number) == job_number)
+                    .cloned();
+                if !completed && let Some(job) = &mut row {
+                    job.terminal = None;
+                }
+                read_call(source, Some(FeedOperationCall::Job(row)))
+            }
+            FeedOperationKind::Effect { call_id, .. }
+            | FeedOperationKind::CodeCell { call_id, .. } => {
+                let Some((call, result)) = history_call(source, call_id) else {
+                    return Ok(FeedCallOutcome::NotRetained);
+                };
+                Ok(FeedCallOutcome::Call {
+                    checkpoint: locator.checkpoint_id,
+                    call: FeedCall::Tool {
+                        call: Box::new(call),
+                        result: result.map(Box::new),
+                    },
+                })
+            }
+            _ => Err(not_held("the feed checkpoint does not hold this call")),
+        }
+    }
+
+    /// Reads the terminal and its abandonment evidence at the checkpoint
+    /// that published them, never from a later turn's conversation.
     ///
     /// # Errors
-    ///
-    /// Returns the same typed refusals as [`Self::feed_terminal`].
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn inspect_feed_terminal_sqlite(
-        path: impl AsRef<Path>,
-        request: &FeedTerminalRequest,
+    /// Refuses a foreign or unrelated checkpoint, a mismatched turn or
+    /// invalid stored evidence.
+    pub async fn feed_terminal(
+        &self,
+        request: FeedTerminalRequest,
     ) -> Result<FeedTerminalOutcome, AgentSessionsError> {
-        let source = inspect_feed_source(
-            path.as_ref(),
-            request.session,
-            request.branch,
-            request.checkpoint,
-        )?;
-        if let Some(checkpoint) = completed_terminal_source(&source, request.turn_id)? {
-            let stored = match SqliteSessionStore::inspect_checkpoint(path.as_ref(), checkpoint) {
-                Ok(stored) => stored,
-                Err(SessionStoreError::Pruned) => return Ok(FeedTerminalOutcome::NotRetained),
-                Err(error) => return Err(store_error(error).for_session(request.session)),
-            };
-            let terminal = FeedSource::from_stored(&stored, request.session, request.branch, true)?;
-            return read_terminal(&terminal, request.turn_id);
+        let RowsAt::Terminal(terminal) = self
+            .store
+            .rows_at(RowsRead {
+                session: request.session,
+                at: request.checkpoint,
+                target: RowTarget::Terminal(RootId::Turn(request.turn_id)),
+            })
+            .await
+            .map_err(store_error)?
+        else {
+            return Err(invalid_rows());
+        };
+        let missing = || not_held("the feed checkpoint does not publish this turn's terminal");
+        let terminal = terminal.ok_or_else(missing)?;
+        // rows_at also returns an earlier root's terminal. Its closing sequence
+        // distinguishes the publication from every later descendant.
+        let Some(record) = self.record_at(request.session, terminal.seq).await? else {
+            return Ok(FeedTerminalOutcome::NotRetained);
+        };
+        if record.header().branch_id != request.branch
+            || publication(&record) != Some(request.checkpoint)
+        {
+            return Err(missing());
         }
-        read_terminal(&source, request.turn_id)
+        let locator = SessionLocator::new(request.session, request.branch, request.checkpoint);
+        let Some(source) = self.feed_source(locator).await? else {
+            return Ok(FeedTerminalOutcome::NotRetained);
+        };
+        let (result, abandoned) = row_turn_terminal(&terminal.terminal, &source)
+            .map_err(|error| runtime_error(&error))?
+            .ok_or_else(invalid_rows)?;
+        if result.turn_id() != request.turn_id || result.checkpoint_id() != request.checkpoint {
+            return Err(invalid_rows());
+        }
+        Ok(FeedTerminalOutcome::Terminal(Box::new(FeedTerminal {
+            checkpoint: request.checkpoint,
+            result,
+            abandoned,
+        })))
     }
-}
 
-/// Reads one feed page from a read-only snapshot of the SQLite store.
-#[cfg(not(target_arch = "wasm32"))]
-fn inspect_sqlite_feed(
-    path: &Path,
-    session: SessionId,
-    after: FeedSeq,
-    max_records: NonZeroUsize,
-) -> Result<StoreFeedPage, SessionStoreError> {
-    SqliteSessionStore::inspect_feed(path, session, after, max_records)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn inspect_feed_source(
-    path: &Path,
-    session: SessionId,
-    branch: BranchId,
-    checkpoint: CheckpointId,
-) -> Result<FeedSource, AgentSessionsError> {
-    // The named checkpoint is loaded directly, exactly as the live
-    // `feed_source` does: one read per call, however long the branch.
-    match SqliteSessionStore::inspect_checkpoint(path, checkpoint) {
-        Ok(stored) => FeedSource::from_stored(&stored, session, branch, true),
-        Err(SessionStoreError::Pruned) => {
-            let selector = plakous_agent::internal::SessionRef::new(session, branch);
-            let head = SqliteSessionStore::inspect_branch(path, selector)
-                .map_err(|error| store_error(error).for_session(session))?;
-            FeedSource::from_stored(head.checkpoint(), session, branch, false)
+    /// Serves terminal reads in order, sharing identical reads and preserving
+    /// per-request lookup and integrity failures.
+    pub async fn feed_terminals(
+        &self,
+        requests: Vec<FeedTerminalRequest>,
+    ) -> Vec<Result<FeedTerminalOutcome, AgentSessionsError>> {
+        let mut reads = std::collections::BTreeMap::new();
+        let mut outcomes = Vec::with_capacity(requests.len());
+        for request in requests {
+            let key = (
+                request.session,
+                request.branch,
+                request.checkpoint,
+                request.turn_id,
+            );
+            let outcome = match reads.entry(key) {
+                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(self.feed_terminal(request).await)
+                }
+            };
+            outcomes.push(outcome.clone());
         }
-        Err(error) => Err(store_error(error).for_session(session)),
+        outcomes
     }
 }

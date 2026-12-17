@@ -140,11 +140,10 @@ async fn exact_reopen(different_account: bool) -> TestResult {
         CLAUDE_OAUTH_INFERENCE_SCOPE,
     )?;
     let runtime = DurableSessionRuntime::current(
-        Arc::new(plakous::sessions::test_support::MemorySessionStore::new(
+        Arc::new(plakous::sessions::test_support::SqliteRowStore::in_memory(
             plakous::sessions::test_support::MemoryStoreLimits::default(),
         )?),
         RuntimeDurability::Disabled,
-        std::num::NonZeroU64::new(60).unwrap(),
     )?;
     let agent = runtime
         .create("auth-binding-create", builder(&manager, temp.path()).await?)

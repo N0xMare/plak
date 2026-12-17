@@ -215,8 +215,6 @@ pub enum RecoveryPhase {
     DispatchEvidence,
     /// Approval/tool-effect evidence is unresolved.
     EffectReconciliation,
-    /// Exact checkpoint commit acknowledgement is unresolved.
-    CommitRecovery,
     /// Proven outcomes await terminal folding.
     Finalization,
 }
@@ -225,8 +223,6 @@ pub enum RecoveryPhase {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlockedWorkingWorkflow {
-    /// Explicit semantic recovery remained recovery-only.
-    Recover,
     /// Context status returned the same recovery report.
     ContextStatus,
     /// Compaction returned the same recovery report.
@@ -250,8 +246,6 @@ pub struct RecoveryFact {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RecoveryAction {
-    /// Reconcile one exact commit operation.
-    CommitRecovery,
     /// Obtain provider-owned evidence for the exact attempt.
     ProviderEvidenceRequired,
     /// Obtain executor-owned evidence for the exact effect.

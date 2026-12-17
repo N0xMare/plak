@@ -6,9 +6,19 @@ mod command_ancestry;
 mod compaction_fallback;
 
 use plakous_agent::internal as store_api;
-use plakous_agent::internal::{RuntimeDurability, SessionStoreError};
+use plakous_agent::internal::rows::{
+    AttemptPhase, AttemptPhaseRow, Commit, Committed, FeedRows, ForkSession, Frame, FrameKind,
+    Head, ItemsRead, NewSession, OpenedRows, ProviderStateRow, ProviderStateWrite, PruneReceipt,
+    PruneSession, RowDelta, RowStore, RowsAt, RowsRead,
+};
+use plakous_agent::internal::{
+    DriverState, RuntimeContextTransition, RuntimeContextTransitionKind, RuntimeDurability,
+    RuntimeLifecycle, SessionStoreError, StoreFuture, WorkingRecoveryPhase,
+};
+mod probe;
+use probe::{Cut, Probe, forward_rows};
 use std::collections::BTreeMap;
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU32;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -33,30 +43,19 @@ fn export_requires_terminal_process_evidence() {
         "background process outcomes are not settled; resume the session and send a prompt to deliver their notices before exporting"
     );
 }
-use crate::sessions::store::{MemoryStoreLimits, SqliteSessionStore};
-use plakous_agent::internal::CreateSession;
-use plakous_agent::internal::{
-    AcquireBranch, CommitCheckpoint, DurableCommandDisposition, DurableCommandRecord,
-    DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, FamilyArtifact, LeaseClock, LeaseDomain, LeaseInstant,
-    RESPONSES_FAMILY_ARTIFACT_CODEC_REVISION, RESPONSES_FAMILY_ARTIFACT_SCHEMA_REVISION,
-    ReconstructiveComponent, RecoveryHandlerSignature, RecoveryObligationKind,
-    RuntimeCheckpointCodec, RuntimeComponentKind, RuntimeContextTransition,
-    RuntimeContextTransitionKind, RuntimeManifest, RuntimeOperationLedger, RuntimeTopology,
-    RuntimeWorkingRoot,
-};
+use crate::sessions::store::{MemoryStoreLimits, SqliteRowStore};
 use plakous_agent::{AgentRequestPolicy, TurnResultOutcome};
 use plakous_model::{
-    Actor, AttemptId, Capability, CapabilityConstraints, CapabilitySet, ContentBlock,
-    ContextStatusKind, ConversationItem, DigestDomain, EntryId, FactProvenance, FactSource,
-    FamilyArtifactProducerFacts, FeatureSupport, FinishDetails, FinishReason, FixedClock,
-    GenerationLimits, LanguageModel, LocalDurabilityDisposition, ModelAdapterProfileId, ModelError,
-    ModelErrorKind, ModelFamilyId, ModelPreparationContext, ModelPreparationError,
-    ModelPreparationErrorKind, ModelResponse, OutputBoundDisposition, PreparedCallRecord,
-    PreparedModelCall, Provenance, ReasoningPolicy, ResolvedModelDescriptor, RunId,
-    RuntimeModelAuthority, RuntimeModelAuthorityOperation, SealedFamilyArtifactCandidate, Support,
-    SystemIdGenerator, TextBlock, Timestamp, ToolConcurrency, ToolDefinition, ToolEffect,
-    ToolInputContract, ToolName, ToolOutputContract, TurnId, ValidatedRequestPlan,
+    Actor, Capability, CapabilityConstraints, CapabilitySet, ContentBlock, ContextStatusKind,
+    ConversationItem, DigestDomain, EntryId, FactProvenance, FactSource, FeatureSupport,
+    FinishDetails, FinishReason, FixedClock, GenerationLimits, LanguageModel,
+    LocalDurabilityDisposition, ModelAdapterProfileId, ModelError, ModelErrorKind, ModelFamilyId,
+    ModelPreparationContext, ModelPreparationError, ModelPreparationErrorKind, ModelResponse,
+    OutputBoundDisposition, PreparedCallRecord, PreparedModelCall, Provenance, ProviderState,
+    ProviderStateKind, ReasoningPolicy, ResolvedModelDescriptor, RuntimeModelAuthority,
+    RuntimeModelAuthorityOperation, Support, SystemIdGenerator, TextBlock, Timestamp,
+    ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
+    TurnId, ValidatedRequestPlan,
 };
 use plakous_model::{
     CountObservation, HistorySegmentKind, ModelCallRecoveryOperation, ModelCallRecoveryRequest,
@@ -76,7 +75,6 @@ mod feed;
 mod lines;
 mod long_turn_retention;
 mod retention;
-mod subordinate;
 
 #[test]
 fn facade_open_admits_only_runtime_restorable_working_phases() {
@@ -89,7 +87,6 @@ fn facade_open_admits_only_runtime_restorable_working_phases() {
     for phase in [
         SessionRecoveryPhase::DispatchEvidence,
         SessionRecoveryPhase::EffectReconciliation,
-        SessionRecoveryPhase::CommitRecovery,
         SessionRecoveryPhase::Finalization,
     ] {
         assert!(!runtime_can_restore_phase(phase));
@@ -119,45 +116,8 @@ impl ToolPolicy for CustomRestorablePolicy {
     }
 }
 
-struct FixedLeaseClock(Timestamp);
-
-impl FixedLeaseClock {
-    fn new(value: Timestamp) -> Self {
-        Self(value)
-    }
-}
-
-impl LeaseClock for FixedLeaseClock {
-    fn now(&self) -> Result<LeaseInstant, SessionStoreError> {
-        LeaseInstant::new(
-            LeaseDomain::new([1; 16], [2; 32]),
-            self.0.seconds(),
-            self.0.nanoseconds(),
-        )
-    }
-}
-
 fn timestamp() -> TestResult<Timestamp> {
     Ok(Timestamp::new(1, 0)?)
-}
-
-/// The fixed test boot's store clock, which a crash fixture can move forward.
-struct SteppedLeaseClock(std::sync::atomic::AtomicU64);
-
-impl SteppedLeaseClock {
-    fn at(seconds: u64) -> Arc<Self> {
-        Arc::new(Self(std::sync::atomic::AtomicU64::new(seconds)))
-    }
-}
-
-impl LeaseClock for SteppedLeaseClock {
-    fn now(&self) -> Result<LeaseInstant, SessionStoreError> {
-        LeaseInstant::new(
-            LeaseDomain::new([1; 16], [2; 32]),
-            self.0.load(Ordering::Acquire),
-            0,
-        )
-    }
 }
 
 fn descriptor_for(route: &str, model: &str) -> TestResult<ResolvedModelDescriptor> {
@@ -299,37 +259,30 @@ fn compaction_runtime_binding_for(
     Ok(SessionRuntimeBinding::new(builder))
 }
 
-/// An in-memory store on the fixed test lease clock.
-fn memory_store() -> TestResult<SqliteSessionStore> {
-    Ok(SqliteSessionStore::in_memory_with_clock(
+fn memory_store() -> TestResult<Arc<SqliteRowStore>> {
+    Ok(Arc::new(SqliteRowStore::in_memory(
         MemoryStoreLimits::default(),
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?)
+    )?))
 }
 
-/// The session facade over a clone of `store`.
-fn sessions_over<S: SessionStore + Clone + 'static>(
-    store: &S,
+fn sessions_over<S: RowStore>(
+    store: &Arc<S>,
     durability: RuntimeDurability,
 ) -> TestResult<AgentSessions> {
     Ok(AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store.clone()),
+        store.clone(),
         durability,
     ))?)
 }
 
 /// Asserts `store` still holds `before` at the head of `locator`'s branch.
 async fn assert_branch_unchanged(
-    store: &SqliteSessionStore,
+    store: &SqliteRowStore,
     locator: SessionLocator,
-    before: &LoadedBranch,
+    before: &OpenedRows,
 ) -> TestResult {
-    let after = store.load_branch(locator.session_ref(), "test").await?;
-    assert_eq!(after.head(), before.head());
-    assert_eq!(
-        after.checkpoint().reference(),
-        before.checkpoint().reference()
-    );
+    let after = store.open(locator.session_id()).await?;
+    assert_eq!(&after, before);
     Ok(())
 }
 
@@ -574,9 +527,6 @@ impl LanguageModel for HostedPauseModel {
         plan: ValidatedRequestPlan,
         context: ModelPreparationContext,
     ) -> Result<PreparedModelCall, ModelPreparationError> {
-        let cache_affinity = context
-            .cache_affinity()
-            .map(plakous_model::ModelCacheAffinity::identity);
         self.scripted
             .clone()
             .prepare_with_start(plan, context, move |_, plan| {
@@ -611,76 +561,12 @@ impl LanguageModel for HostedPauseModel {
                         plan.digest(),
                     );
                     if call == 0 {
-                        let request = plan.request();
-                        let source = request
-                            .input()
-                            .canonical_item_prefix_identity(request.input().items().len())
+                        let state = ProviderStateKind::new("responses")
+                            .and_then(|kind| {
+                                ProviderState::new(kind, 1, b"hosted-pause".as_slice())
+                            })
                             .map_err(|_| hosted_pause_fixture_error())?;
-                        let covered = request
-                            .input()
-                            .staged_canonical_item_prefix_identity(std::slice::from_ref(&output))
-                            .map_err(|_| hosted_pause_fixture_error())?;
-                        let metadata = request.metadata();
-                        let producer = FamilyArtifactProducerFacts::new(
-                            request.identity(),
-                            request.model_input_identity(),
-                            plan.digest(),
-                            cache_affinity,
-                            metadata.run_id(),
-                            metadata.root(),
-                            metadata.attempt_id(),
-                            source.identity(),
-                            u32::try_from(request.input().items().len()).map_err(|_| {
-                                ModelError::new(
-                                    ModelErrorKind::InvalidEvent,
-                                    "hosted pause fixture source count overflowed",
-                                )
-                            })?,
-                            1,
-                            covered.identity(),
-                            u32::try_from(covered.item_count()).map_err(|_| {
-                                ModelError::new(
-                                    ModelErrorKind::InvalidEvent,
-                                    "hosted pause fixture coverage count overflowed",
-                                )
-                            })?,
-                            Digest::sha256(
-                                DigestDomain::ProviderOperation,
-                                3,
-                                &[
-                                    b"facade-hosted-pause-physical",
-                                    metadata.attempt_id().as_uuid().as_bytes(),
-                                ],
-                            )
-                            .map_err(|_| hosted_pause_fixture_error())?,
-                            Digest::sha256(
-                                DigestDomain::ProviderOperation,
-                                3,
-                                &[
-                                    b"facade-hosted-pause-terminal",
-                                    metadata.attempt_id().as_uuid().as_bytes(),
-                                ],
-                            )
-                            .map_err(|_| hosted_pause_fixture_error())?,
-                        )
-                        .map_err(|_| hosted_pause_fixture_error())?;
-                        let candidate = SealedFamilyArtifactCandidate::new(
-                            "responses",
-                            RESPONSES_FAMILY_ARTIFACT_SCHEMA_REVISION,
-                            RESPONSES_FAMILY_ARTIFACT_CODEC_REVISION,
-                            Digest::sha256(
-                                DigestDomain::ModelBinding,
-                                3,
-                                &[b"facade-hosted-pause-binding"],
-                            )
-                            .map_err(|_| hosted_pause_fixture_error())?,
-                            producer,
-                            b"facade-hosted-pause-artifact".as_slice(),
-                        )
-                        .map_err(|_| hosted_pause_fixture_error())?;
-                        response = response
-                            .with_family_artifact_candidate(candidate)
-                            .map_err(|_| hosted_pause_fixture_error())?;
+                        response = response.with_provider_state(state);
                     }
                     Ok(plakous_test_support::single_block_stream(response))
                 })
@@ -904,20 +790,15 @@ async fn clear_runtime_copies_counter_without_job_rows() -> TestResult {
     .with_job_counter(&source)?
     .builder
     .build()?;
-    assert_eq!(agent_checkpoint(&cleared).manifest().jobs().next_id(), 17);
-    assert_eq!(agent_checkpoint(&cleared).manifest().jobs().rows(), []);
+    assert_eq!(agent_checkpoint(&cleared).jobs().next_id(), 17);
+    assert_eq!(agent_checkpoint(&cleared).jobs().rows(), []);
     source.shutdown().await?;
     cleared.shutdown().await?;
     Ok(())
 }
 
 fn sqlite_test_sessions(path: &Path) -> TestResult<AgentSessions> {
-    let store =
-        SqliteSessionStore::open_with_clock(path, Arc::new(FixedLeaseClock::new(timestamp()?)))?;
-    Ok(AgentSessions::new(SessionBackend::from_store(
-        Arc::new(store),
-        RuntimeDurability::Required,
-    ))?)
+    Ok(AgentSessions::new(SessionBackend::sqlite(path)?)?)
 }
 
 fn unauthenticated_runtime_binding(
@@ -984,151 +865,11 @@ fn one_tool_registry() -> TestResult<FrozenToolRegistry> {
     Ok(registry.freeze())
 }
 
-struct LoseForkAckStore {
-    inner: SqliteSessionStore,
-    lose_next_fork_ack: AtomicBool,
-    stop_after_hosted_working: AtomicBool,
-    working_cut_committed: AtomicBool,
-    /// Report every forked target checkpoint as pruned and refuse every
-    /// lease release, so a fork fails both its publication and its cleanup.
-    fail_fork_publication_and_release: AtomicBool,
-    forked_targets: Mutex<Vec<CheckpointId>>,
-}
-
-impl LoseForkAckStore {
-    fn new(inner: SqliteSessionStore) -> Self {
-        Self {
-            inner,
-            lose_next_fork_ack: AtomicBool::new(true),
-            stop_after_hosted_working: AtomicBool::new(false),
-            working_cut_committed: AtomicBool::new(false),
-            fail_fork_publication_and_release: AtomicBool::new(false),
-            forked_targets: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn passing_through(inner: SqliteSessionStore) -> Self {
-        Self {
-            inner,
-            lose_next_fork_ack: AtomicBool::new(false),
-            stop_after_hosted_working: AtomicBool::new(false),
-            working_cut_committed: AtomicBool::new(false),
-            fail_fork_publication_and_release: AtomicBool::new(false),
-            forked_targets: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn fail_fork_publication_and_release(&self) {
-        self.fail_fork_publication_and_release
-            .store(true, Ordering::Release);
-    }
-
-    fn stopping_after_hosted_working(inner: SqliteSessionStore) -> Self {
-        Self {
-            inner,
-            lose_next_fork_ack: AtomicBool::new(false),
-            stop_after_hosted_working: AtomicBool::new(true),
-            working_cut_committed: AtomicBool::new(false),
-            fail_fork_publication_and_release: AtomicBool::new(false),
-            forked_targets: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn resume_commits(&self) {
-        self.stop_after_hosted_working
-            .store(false, Ordering::Release);
-    }
-}
-
-impl SessionStore for LoseForkAckStore {
-    plakous_test_support::session_store_methods! {
-        forward store_api, inner;
-        lease_now, create, recover_create, load_branch, acquire, renew, recover_commit,
-        recover_fork, list, usage, archive, delete, recover_delete, read_feed, feed_tail,
-        branch_line, load_line, line_job_terminals, record_line_job_terminals, flush,
-        shutdown,
-    }
-
-    fn load_checkpoint(
-        &self,
-        checkpoint: CheckpointId,
-    ) -> plakous_agent::internal::StoreFuture<'_, plakous_agent::internal::StoredCheckpoint> {
-        if self
-            .fail_fork_publication_and_release
-            .load(Ordering::Acquire)
-            && test_lock(&self.forked_targets).contains(&checkpoint)
-        {
-            return Box::pin(async { Err(SessionStoreError::Pruned) });
-        }
-        self.inner.load_checkpoint(checkpoint)
-    }
-
-    fn release(
-        &self,
-        lease: plakous_agent::internal::BranchLease,
-    ) -> plakous_agent::internal::StoreFuture<'_, ()> {
-        if self
-            .fail_fork_publication_and_release
-            .load(Ordering::Acquire)
-        {
-            return Box::pin(async { Err(SessionStoreError::BackendUnavailable) });
-        }
-        self.inner.release(lease)
-    }
-
-    fn commit(
-        &self,
-        request: CommitCheckpoint,
-    ) -> plakous_agent::internal::StoreFuture<'_, plakous_agent::internal::CommitReceipt> {
-        Box::pin(async move {
-            if self.stop_after_hosted_working.load(Ordering::Acquire)
-                && self.working_cut_committed.load(Ordering::Acquire)
-            {
-                return Err(SessionStoreError::BackendUnavailable);
-            }
-            let selected_working =
-                request
-                    .checkpoint()
-                    .validated_checkpoint()
-                    .is_ok_and(|checkpoint| {
-                        let lifecycle = checkpoint.manifest().lifecycle();
-                        matches!(
-                            lifecycle,
-                            RuntimeLifecycle::Working {
-                                recovery_phase: WorkingRecoveryPhase::HostedContinuation,
-                                ..
-                            }
-                        ) && self.stop_after_hosted_working.load(Ordering::Acquire)
-                    });
-            let receipt = self.inner.commit(request).await?;
-            if selected_working {
-                self.working_cut_committed.store(true, Ordering::Release);
-            }
-            Ok(receipt)
-        })
-    }
-
-    fn fork(
-        &self,
-        request: plakous_agent::internal::ForkBranch,
-    ) -> plakous_agent::internal::StoreFuture<'_, plakous_agent::internal::ForkReceipt> {
-        Box::pin(async move {
-            let receipt = self.inner.fork(request).await?;
-            test_lock(&self.forked_targets).push(receipt.target().checkpoint().checkpoint_id());
-            if self.lose_next_fork_ack.swap(false, Ordering::AcqRel) {
-                Err(SessionStoreError::BackendUnavailable)
-            } else {
-                Ok(receipt)
-            }
-        })
-    }
-}
-
 async fn seeded_service() -> TestResult<(
     TempDir,
     Arc<WorkspacePolicy>,
     AgentSessions,
-    SqliteSessionStore,
+    Arc<SqliteRowStore>,
     SessionLocator,
 )> {
     let directory = tempfile::tempdir()?;
@@ -1163,68 +904,34 @@ async fn derived_genesis_locator_equals_created_session_without_mutating_store()
     Ok(())
 }
 
-async fn install_family_artifact(
-    store: &dyn SessionStore,
+async fn install_provider_state(
+    store: &dyn RowStore,
     source: SessionLocator,
 ) -> TestResult<SessionLocator> {
-    let loaded = store.load_branch(source.session_ref(), "test").await?;
-    let source_checkpoint = loaded.checkpoint().checkpoint();
-    let source_manifest = source_checkpoint.manifest();
-    let lease = store
-        .acquire(AcquireBranch::new(
-            source.session_ref(),
-            RunId::try_from(Uuid::from_u128(950))?,
-            NonZeroU64::new(30).ok_or("lease duration must be nonzero")?,
-        ))
-        .await?;
-    let checkpoint_id = CheckpointId::try_from(Uuid::from_u128(951))?;
-    let artifact = FamilyArtifact::new(
-        "responses",
-        RESPONSES_FAMILY_ARTIFACT_SCHEMA_REVISION,
-        RESPONSES_FAMILY_ARTIFACT_CODEC_REVISION,
-        source_manifest.binding().model_binding(),
-        b"unproved-family-state".as_slice(),
-    )?;
-    let checkpoint = RuntimeCheckpoint::new(RuntimeManifest::new(
-        source_manifest.provenance().clone(),
-        RuntimeTopology {
-            session_id: source.session_id(),
-            branch_id: source.branch_id(),
-            checkpoint_id,
-            parent_checkpoint_id: Some(source.checkpoint_id()),
-            branch_revision: loaded.head().revision().get() + 1,
-            fork: source_manifest.topology().fork,
-            line: source_manifest.topology().line,
-            line_generation: source_manifest.topology().line_generation,
-            lease_fence: lease.fence().get(),
-            commit_identity: Digest::sha256(
-                DigestDomain::ProviderOperation,
-                1,
-                &[b"family-artifact-fixture"],
-            )?,
-        },
-        RuntimeLifecycle::Quiescent,
-        source_manifest.harness_plan_component().clone(),
-        source_manifest.provider_configuration().clone(),
-        source_manifest.canonical().clone(),
-        source_manifest.binding().clone(),
-        source_manifest.tools().clone(),
-        source_manifest.ledger().clone(),
-        Some(artifact),
-        source_manifest.interpreter_observation().cloned(),
-        plakous_agent::internal::JobLedger::default(),
-        source_manifest.named_state().clone(),
-        source_manifest.durability(),
-    )?)?;
-    let bundle = RuntimeCheckpointCodec::advance(&checkpoint, loaded.checkpoint().bundle())?;
+    let opened = store.open(source.session_id()).await?;
+    assert_eq!(opened.session.head.checkpoint, source.checkpoint_id());
+    let state = ProviderStateRow {
+        kind: "responses".into(),
+        version: 1,
+        epoch: opened.session.history_epoch,
+        covered: opened.history.iter().map(|s| s.items().len() as u64).sum(),
+        state: b"unproved-provider-state".to_vec(),
+    };
     let committed = store
-        .commit(CommitCheckpoint::new(lease.clone(), loaded.head(), bundle))
+        .commit(Commit {
+            session: source.session_id(),
+            expected: opened.session.head,
+            id: CheckpointId::try_from(Uuid::from_u128(951))?,
+            head_kind: store_api::FeedHeadKind::Quiescent,
+            next_op: opened.session.next_op,
+            rows: vec![RowDelta::ProviderState(ProviderStateWrite::Put(state))],
+            facts: Vec::new(),
+        })
         .await?;
-    store.release(lease).await?;
     Ok(SessionLocator::new(
-        source.session_id(),
-        source.branch_id(),
-        committed.checkpoint().checkpoint_id(),
+        committed.session,
+        committed.branch,
+        committed.head.checkpoint,
     ))
 }
 
@@ -1240,10 +947,6 @@ const NO_LOCATOR_RETRY_OPERATION: &str = "compact:sqlite-sigkill-explicit-retry"
 const NO_LOCATOR_CHILD_ENV: &str = "PLAKOUS_NO_LOCATOR_CRASH_CHILD";
 const NO_LOCATOR_ROOT_ENV: &str = "PLAKOUS_NO_LOCATOR_CRASH_ROOT";
 const PAID_COMPACTION_WAIT: Duration = Duration::from_secs(30);
-
-/// Store time the revival cut jumps to once `Dispatched` is durable, far past
-/// any lease the fixture granted at its start time.
-const REVIVAL_CUT_SECONDS: u64 = 10_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum CompactionCrashCut {
@@ -1315,11 +1018,7 @@ enum NoLocatorCrashCut {
     /// Exact SQLite after-commit seam for the one-commit abandonment closure.
     /// There is no working abandonment-evidence head to cut.
     Abandoned,
-    /// A revival after durable `Dispatched`, before the provider start: the
-    /// lease expires untaken, the owner revives it (an unsynced commit; start
-    /// admission in practice, though a heartbeat tick could get there first),
-    /// and the process dies right after.
-    RevivedBeforeStart,
+    BeforeStart,
 }
 
 impl NoLocatorCrashCut {
@@ -1327,7 +1026,7 @@ impl NoLocatorCrashCut {
         Self::PhysicalDispatch,
         Self::OutcomeUnknown,
         Self::Abandoned,
-        Self::RevivedBeforeStart,
+        Self::BeforeStart,
     ];
 
     const fn name(self) -> &'static str {
@@ -1335,7 +1034,7 @@ impl NoLocatorCrashCut {
             Self::PhysicalDispatch => "physical-dispatch",
             Self::OutcomeUnknown => "outcome-unknown",
             Self::Abandoned => "abandoned",
-            Self::RevivedBeforeStart => "revived-before-start",
+            Self::BeforeStart => "dispatched-before-start",
         }
     }
 
@@ -1345,7 +1044,8 @@ impl NoLocatorCrashCut {
 
     const fn target(self) -> Option<CompactionCommitStage> {
         match self {
-            Self::PhysicalDispatch | Self::RevivedBeforeStart => None,
+            Self::PhysicalDispatch => None,
+            Self::BeforeStart => Some(CompactionCommitStage::DispatchedWorking),
             Self::OutcomeUnknown => Some(CompactionCommitStage::OutcomeUnknownWorking),
             Self::Abandoned => Some(CompactionCommitStage::FinalizedSourcePreserving),
         }
@@ -1396,134 +1096,60 @@ fn durable_test_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-fn compaction_commit_stage(
-    request: &CommitCheckpoint,
-) -> Result<Option<CompactionCommitStage>, SessionStoreError> {
-    let checkpoint = request
-        .checkpoint()
-        .validated_checkpoint()
-        .map_err(|_| SessionStoreError::corrupt())?;
-    let manifest = checkpoint.manifest();
-    let compactions = manifest
-        .ledger()
-        .operations()
-        .into_iter()
-        .filter_map(|record| match record.kind() {
-            DurableOperationKind::Compaction { workflow_id } => {
-                Some((*workflow_id, record.state()))
+fn compaction_commit_stage(request: &Commit) -> Option<CompactionCommitStage> {
+    use crate::sessions::feed::{FeedFact, FeedOperationKind, FeedOperationState};
+
+    if request
+        .rows
+        .iter()
+        .any(|delta| matches!(delta, RowDelta::OpenEpoch { .. }))
+    {
+        return Some(CompactionCommitStage::FinalizedSuccess);
+    }
+    if request.rows.iter().any(|delta| {
+        matches!(
+            delta,
+            RowDelta::CloseRoot {
+                root: ModelOperationRoot::SessionWorkflow(_),
+                ..
+            }
+        )
+    }) {
+        return Some(CompactionCommitStage::FinalizedSourcePreserving);
+    }
+    // Provider evidence is reported before the attempt row settles at workflow closure.
+    request.facts.iter().find_map(|fact| match fact {
+        FeedFact::OperationAdvanced {
+            turn_id: None,
+            kind: FeedOperationKind::ProviderAttempt { .. },
+            state,
+            ..
+        } => match state {
+            FeedOperationState::Dispatched => Some(CompactionCommitStage::DispatchedWorking),
+            FeedOperationState::Completed => Some(CompactionCommitStage::ProviderCompletedWorking),
+            FeedOperationState::OutcomeUnknown => {
+                Some(CompactionCommitStage::OutcomeUnknownWorking)
             }
             _ => None,
-        })
-        .collect::<Vec<_>>();
-    let [(workflow_id, compaction_state)] = compactions.as_slice() else {
-        return Ok(None);
-    };
-    let providers = manifest
-        .ledger()
-        .operations()
-        .into_iter()
-        .filter_map(|record| match record.kind() {
-            DurableOperationKind::Provider {
-                root: ModelOperationRoot::SessionWorkflow(candidate),
-                ..
-            } if candidate == workflow_id => Some(record.state()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let [provider_state] = providers.as_slice() else {
-        return Ok(None);
-    };
-    let working = matches!(
-        manifest.lifecycle(),
-        RuntimeLifecycle::Working {
-            root: RuntimeWorkingRoot::SessionWorkflow(candidate),
-            ..
-        } if candidate == workflow_id
-    );
-    if working
-        && matches!(compaction_state, DurableOperationState::Dispatched)
-        && matches!(provider_state, DurableOperationState::Dispatched)
-    {
-        return Ok(Some(CompactionCommitStage::DispatchedWorking));
-    }
-    let both_completed = matches!(compaction_state, DurableOperationState::Completed(_))
-        && matches!(provider_state, DurableOperationState::Completed(_));
-    if both_completed
-        && matches!(
-            manifest.lifecycle(),
-            RuntimeLifecycle::Working {
-                root: RuntimeWorkingRoot::SessionWorkflow(candidate),
-                ..
-            } if candidate == workflow_id
-        )
-    {
-        return Ok(Some(CompactionCommitStage::ProviderCompletedWorking));
-    }
-    let both_unknown = matches!(compaction_state, DurableOperationState::OutcomeUnknown(_))
-        && matches!(provider_state, DurableOperationState::OutcomeUnknown(_));
-    if both_unknown
-        && matches!(
-            manifest.lifecycle(),
-            RuntimeLifecycle::Working {
-                root: RuntimeWorkingRoot::SessionWorkflow(candidate),
-                ..
-            } if candidate == workflow_id
-        )
-    {
-        return Ok(Some(CompactionCommitStage::OutcomeUnknownWorking));
-    }
-    let both_finalized = matches!(compaction_state, DurableOperationState::Finalized(_))
-        && matches!(provider_state, DurableOperationState::Finalized(_));
-    if both_finalized
-        && matches!(
-            manifest.lifecycle(),
-            RuntimeLifecycle::Quiescent | RuntimeLifecycle::Working { .. }
-        )
-        && manifest
-            .canonical()
-            .context()
-            .compaction_provenance()
-            .is_some()
-        && manifest
-            .canonical()
-            .context()
-            .transition()
-            .is_some_and(|transition| {
-                transition.kind() == RuntimeContextTransitionKind::SuccessfulCompaction
-            })
-    {
-        return Ok(Some(CompactionCommitStage::FinalizedSuccess));
-    }
-    if both_finalized
-        && matches!(manifest.lifecycle(), RuntimeLifecycle::Quiescent)
-        && manifest
-            .canonical()
-            .context()
-            .compaction_provenance()
-            .is_none()
-    {
-        return Ok(Some(CompactionCommitStage::FinalizedSourcePreserving));
-    }
-    Ok(None)
+        },
+        _ => None,
+    })
 }
 
-#[derive(Clone)]
 struct CrashCutStore {
-    inner: SqliteSessionStore,
+    inner: SqliteRowStore,
     cut: Option<CompactionCrashCut>,
     no_locator_cut: Option<NoLocatorCrashCut>,
     armed: Arc<AtomicBool>,
     marker: Option<PathBuf>,
     oracle: Option<CrashOracle>,
-    /// The revival cut's clock and the file its revived lease is written to.
-    revival: Option<(Arc<SteppedLeaseClock>, PathBuf)>,
     commits: Arc<AtomicUsize>,
     branch_loads: Arc<AtomicUsize>,
 }
 
 impl CrashCutStore {
     fn armed(
-        inner: SqliteSessionStore,
+        inner: SqliteRowStore,
         cut: CompactionCrashCut,
         marker: PathBuf,
         oracle: CrashOracle,
@@ -1535,13 +1161,12 @@ impl CrashCutStore {
             armed: Arc::new(AtomicBool::new(true)),
             marker: Some(marker),
             oracle: Some(oracle),
-            revival: None,
             commits: Arc::new(AtomicUsize::new(0)),
             branch_loads: Arc::new(AtomicUsize::new(0)),
         }
     }
 
-    fn observing(inner: SqliteSessionStore) -> Self {
+    fn observing(inner: SqliteRowStore) -> Self {
         Self {
             inner,
             cut: None,
@@ -1549,23 +1174,13 @@ impl CrashCutStore {
             armed: Arc::new(AtomicBool::new(false)),
             marker: None,
             oracle: None,
-            revival: None,
             commits: Arc::new(AtomicUsize::new(0)),
             branch_loads: Arc::new(AtomicUsize::new(0)),
         }
     }
 
-    /// Expires the lease once `Dispatched` is durable, so the owner revives it
-    /// before the provider start, and parks right after that revival commits.
-    fn with_revival_cut(self, clock: Arc<SteppedLeaseClock>, lease: PathBuf) -> Self {
-        Self {
-            revival: Some((clock, lease)),
-            ..self
-        }
-    }
-
     fn armed_no_locator(
-        inner: SqliteSessionStore,
+        inner: SqliteRowStore,
         cut: NoLocatorCrashCut,
         marker: PathBuf,
         oracle: CrashOracle,
@@ -1577,7 +1192,6 @@ impl CrashCutStore {
             armed: Arc::new(AtomicBool::new(true)),
             marker: Some(marker),
             oracle: Some(oracle),
-            revival: None,
             commits: Arc::new(AtomicUsize::new(0)),
             branch_loads: Arc::new(AtomicUsize::new(0)),
         }
@@ -1618,52 +1232,20 @@ impl CrashCutStore {
     }
 }
 
-impl SessionStore for CrashCutStore {
-    plakous_test_support::session_store_methods! {
-        forward store_api, inner;
-        lease_now, create, recover_create, load_checkpoint, acquire, renew, release,
-        recover_commit, fork, recover_fork, list, usage, archive, delete, recover_delete,
-        read_feed, feed_tail, branch_line, load_line, line_job_terminals,
-        record_line_job_terminals, flush, shutdown,
-    }
+impl RowStore for CrashCutStore {
+    forward_rows!();
+    forward_rows!(usage);
+    forward_rows!(reads_and_fork);
 
-    fn load_branch(
-        &self,
-        session: SessionRef,
-        operation: &'static str,
-    ) -> plakous_agent::internal::StoreFuture<'_, LoadedBranch> {
+    fn open(&self, session: SessionId) -> StoreFuture<'_, OpenedRows> {
         self.branch_loads.fetch_add(1, Ordering::AcqRel);
-        self.inner.load_branch(session, operation)
+        self.inner.open(session)
     }
 
-    fn revive(
-        &self,
-        lease: plakous_agent::internal::BranchLease,
-    ) -> plakous_agent::internal::StoreFuture<'_, plakous_agent::internal::BranchLease> {
-        Box::pin(async move {
-            let revived = self.inner.revive(lease).await?;
-            if let Some((_, path)) = &self.revival
-                && self
-                    .armed
-                    .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-            {
-                durable_test_write(path, lease_record(&revived).as_bytes())
-                    .map_err(|_| SessionStoreError::BackendUnavailable)?;
-                self.mark_and_park().await?;
-            }
-            Ok(revived)
-        })
-    }
-
-    fn commit(
-        &self,
-        request: CommitCheckpoint,
-    ) -> plakous_agent::internal::StoreFuture<'_, plakous_agent::internal::CommitReceipt> {
+    fn commit(&self, request: Commit) -> StoreFuture<'_, Committed> {
         self.commits.fetch_add(1, Ordering::AcqRel);
         let stage = compaction_commit_stage(&request);
         Box::pin(async move {
-            let stage = stage?;
             if self.should_cut(stage, CommitCutLocation::Before) {
                 self.mark_and_park().await?;
             }
@@ -1671,47 +1253,9 @@ impl SessionStore for CrashCutStore {
             if self.should_cut(stage, CommitCutLocation::After) {
                 self.mark_and_park().await?;
             }
-            if stage == Some(CompactionCommitStage::DispatchedWorking)
-                && let Some((clock, _)) = &self.revival
-            {
-                clock.0.store(REVIVAL_CUT_SECONDS, Ordering::Release);
-            }
             Ok(receipt)
         })
     }
-}
-
-fn lease_record(lease: &plakous_agent::internal::BranchLease) -> String {
-    format!(
-        "{}\n{}\n{}\n{}\n{}\n",
-        lease.owner(),
-        lease.fence(),
-        lease.expires_at().seconds(),
-        lease.expires_at().nanoseconds(),
-        lease.lease_seconds()
-    )
-}
-
-fn read_lease_record(
-    path: &Path,
-    session: SessionRef,
-) -> TestResult<plakous_agent::internal::BranchLease> {
-    let record = std::fs::read_to_string(path)?;
-    let fields = record.lines().collect::<Vec<_>>();
-    let [owner, fence, seconds, nanoseconds, lease_seconds] = fields.as_slice() else {
-        return Err(format!("malformed lease record: {record:?}").into());
-    };
-    Ok(plakous_agent::internal::BranchLease::from_store(
-        session,
-        owner.parse()?,
-        fence.parse()?,
-        LeaseInstant::new(
-            LeaseDomain::new([1; 16], [2; 32]),
-            seconds.parse()?,
-            nanoseconds.parse()?,
-        )?,
-        lease_seconds.parse()?,
-    ))
 }
 
 struct CrashRecoveryModel {
@@ -1913,7 +1457,6 @@ impl LanguageModel for CrashRecoveryModel {
 struct CompactionCrashPaths {
     root: PathBuf,
     database: PathBuf,
-    lease: PathBuf,
     marker: PathBuf,
     oracle: PathBuf,
     physical_starts: PathBuf,
@@ -1924,7 +1467,6 @@ impl CompactionCrashPaths {
     fn new(root: PathBuf) -> Self {
         Self {
             database: root.join("sessions.sqlite3"),
-            lease: root.join("revived-lease"),
             marker: root.join("cut.reached"),
             oracle: root.join("provider-oracle.json"),
             physical_starts: root.join("physical-starts"),
@@ -2011,10 +1553,7 @@ async fn run_paid_compaction_crash_child(
     durable_test_write(&paths.physical_starts, b"0")?;
     let recovery = plakous_test_support::ScriptedRecoveryState::new();
     let starts = Arc::new(AtomicU32::new(0));
-    let sqlite = SqliteSessionStore::open_with_clock(
-        &paths.database,
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
+    let sqlite = SqliteRowStore::open(&paths.database, MemoryStoreLimits::default())?;
     let store = Arc::new(CrashCutStore::armed(
         sqlite,
         cut,
@@ -2045,7 +1584,7 @@ async fn run_paid_compaction_crash_child(
         let result = session.agent().prompt(input).await?.result().await?;
         assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     }
-    let source = install_family_artifact(store.as_ref(), session.release().await?).await?;
+    let source = install_provider_state(store.as_ref(), session.release().await?).await?;
     let OpenSessionOutcome::Opened { session, .. } = sessions
         .open(OpenSessionRequest::new(
             SessionOperationId::new("open:sqlite-sigkill-paid")?,
@@ -2058,7 +1597,7 @@ async fn run_paid_compaction_crash_child(
         ))
         .await?
     else {
-        return Err("family-artifact source did not reopen as an attached driver".into());
+        return Err("provider-state source did not reopen as an attached driver".into());
     };
     durable_test_write(&paths.source, source.to_string().as_bytes())?;
     let model = CrashRecoveryModel::new(
@@ -2087,9 +1626,8 @@ async fn run_no_locator_crash_child(
     durable_test_write(&paths.physical_starts, b"0")?;
     let recovery = plakous_test_support::ScriptedRecoveryState::new();
     let starts = Arc::new(AtomicU32::new(0));
-    let clock = SteppedLeaseClock::at(timestamp()?.seconds());
-    let sqlite = SqliteSessionStore::open_with_clock(&paths.database, clock.clone())?;
-    let store = CrashCutStore::armed_no_locator(
+    let sqlite = SqliteRowStore::open(&paths.database, MemoryStoreLimits::default())?;
+    let store = Arc::new(CrashCutStore::armed_no_locator(
         sqlite,
         cut,
         paths.marker.clone(),
@@ -2099,12 +1637,7 @@ async fn run_no_locator_crash_child(
             oracle_path: paths.oracle.clone(),
             count_path: paths.physical_starts.clone(),
         },
-    );
-    let store = Arc::new(if cut == NoLocatorCrashCut::RevivedBeforeStart {
-        store.with_revival_cut(clock, paths.lease.clone())
-    } else {
-        store
-    });
+    ));
     let sessions = AgentSessions::new(SessionBackend::from_store(
         store.clone(),
         RuntimeDurability::Required,
@@ -2124,7 +1657,7 @@ async fn run_no_locator_crash_child(
         let result = session.agent().prompt(input).await?.result().await?;
         assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     }
-    let source = install_family_artifact(store.as_ref(), session.release().await?).await?;
+    let source = install_provider_state(store.as_ref(), session.release().await?).await?;
     let OpenSessionOutcome::Opened { session, .. } = sessions
         .open(OpenSessionRequest::new(
             SessionOperationId::new("open:sqlite-sigkill-no-locator")?,
@@ -2166,640 +1699,179 @@ async fn run_no_locator_crash_child(
     let released = session.release().await?;
     assert_ne!(released, source);
     if cut == NoLocatorCrashCut::Abandoned {
-        let result = sessions
-            .abandon_compaction(AbandonCompactionRequest::new(
-                SessionOperationId::new(NO_LOCATOR_OPERATION)?,
-                source,
+        sessions
+            .open(OpenSessionRequest::new(
+                SessionOperationId::new("open:close-abandoned")?,
+                released,
+                durable_completing_runtime_binding_for(
+                    workspace,
+                    descriptor()?,
+                    b"sqlite-sigkill-no-locator-account",
+                )?,
             ))
-            .await;
-        return Err(format!("configured no-locator abandonment cut returned: {result:?}").into());
+            .await?;
     }
     Err(format!("configured no-locator compaction cut returned: {compacted:?}").into())
 }
 
-fn compaction_workflow_states(
-    manifest: &RuntimeManifest,
-) -> TestResult<(
-    plakous_model::SessionWorkflowRootId,
-    &DurableOperationState,
-    &DurableOperationState,
-)> {
-    let compactions = manifest
-        .ledger()
-        .operations()
-        .into_iter()
-        .filter_map(|record| match record.kind() {
-            DurableOperationKind::Compaction { workflow_id } => {
-                Some((*workflow_id, record.state()))
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let [(workflow_id, compaction)] = compactions.as_slice() else {
-        return Err("checkpoint does not contain exactly one compaction workflow".into());
-    };
-    let providers = manifest
-        .ledger()
-        .operations()
-        .into_iter()
-        .filter_map(|record| match record.kind() {
-            DurableOperationKind::Provider {
-                root: ModelOperationRoot::SessionWorkflow(candidate),
-                ..
-            } if candidate == workflow_id => Some(record.state()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let [provider] = providers.as_slice() else {
-        return Err("compaction workflow does not contain exactly one provider operation".into());
-    };
-    Ok((*workflow_id, compaction, provider))
-}
-
-fn assert_unpublished_compaction_preserves_source(
-    source: &RuntimeCheckpoint,
-    current: &RuntimeCheckpoint,
-    provider_outcome_recorded: bool,
-) -> TestResult {
-    let (workflow_id, compaction, provider) = compaction_workflow_states(current.manifest())?;
-    assert!(matches!(
-        current.manifest().lifecycle(),
-        RuntimeLifecycle::Working {
-            root: RuntimeWorkingRoot::SessionWorkflow(candidate),
-            ..
-        } if *candidate == workflow_id
-    ));
-    if provider_outcome_recorded {
-        let (
-            DurableOperationState::Completed(compaction_evidence),
-            DurableOperationState::Completed(provider_evidence),
-        ) = (compaction, provider)
-        else {
-            return Err("paid provider completion was not durably exact at the cut".into());
-        };
-        assert_eq!(compaction_evidence, provider_evidence);
-    } else if !matches!(
-        (compaction, provider),
-        (
-            DurableOperationState::Dispatched,
-            DurableOperationState::Dispatched
-        )
-    ) {
-        return Err("pre-publication cut did not retain both dispatched obligations".into());
-    }
-    let source_manifest = source.manifest();
-    let current_manifest = current.manifest();
-    assert_eq!(
-        current_manifest.canonical().stable_prefix(),
-        source_manifest.canonical().stable_prefix()
-    );
-    assert_eq!(
-        current_manifest.canonical().history().identity(),
-        source_manifest.canonical().history().identity()
-    );
-    assert_eq!(
-        current_manifest
-            .canonical()
-            .history()
-            .segments()
-            .iter()
-            .map(plakous_model::HistorySegment::identity)
-            .collect::<Vec<_>>(),
-        source_manifest
-            .canonical()
-            .history()
-            .segments()
-            .iter()
-            .map(plakous_model::HistorySegment::identity)
-            .collect::<Vec<_>>()
-    );
-    assert_eq!(
-        current_manifest.canonical().context(),
-        source_manifest.canonical().context()
-    );
-    assert_eq!(
-        current_manifest.family_artifact(),
-        source_manifest.family_artifact()
-    );
-    assert!(
-        current_manifest
-            .canonical()
-            .context()
-            .compaction_provenance()
-            .is_none()
-    );
-    Ok(())
-}
-
-fn assert_complete_compaction_success(
-    source: &RuntimeCheckpoint,
-    target: &RuntimeCheckpoint,
-) -> TestResult {
-    let source_manifest = source.manifest();
-    let target_manifest = target.manifest();
-    assert!(matches!(
-        target_manifest.lifecycle(),
-        RuntimeLifecycle::Quiescent
-    ));
-    let (_, compaction, provider) = compaction_workflow_states(target_manifest)?;
-    assert!(matches!(compaction, DurableOperationState::Finalized(_)));
-    assert!(matches!(provider, DurableOperationState::Finalized(_)));
-    assert_eq!(
-        target_manifest.canonical().stable_prefix(),
-        source_manifest.canonical().stable_prefix()
-    );
-    assert_eq!(target_manifest.binding(), source_manifest.binding());
-    assert_eq!(target_manifest.tools(), source_manifest.tools());
-    assert_eq!(target_manifest.canonical().working().segments(), []);
-
-    let source_history = source_manifest.canonical().history();
-    let target_history = target_manifest.canonical().history();
-    let summary = target_history
-        .segments()
-        .get(0)
-        .ok_or("compaction successor has no summary segment")?;
-    assert_eq!(summary.kind(), HistorySegmentKind::Compaction);
-    assert_eq!(
-        target_history
-            .segments()
-            .iter()
-            .filter(|segment| segment.kind() == HistorySegmentKind::Compaction)
-            .count(),
-        1
-    );
-    assert!(summary.items().iter().any(|item| {
-        item.blocks()
-            .iter()
-            .any(|block| matches!(block, ContentBlock::Compaction(_)))
-    }));
-
-    let context = target_manifest.canonical().context();
-    let provenance = context
-        .compaction_provenance()
-        .ok_or("compaction successor lacks exact provenance")?;
-    assert_eq!(
-        provenance.source_checkpoint(),
-        source_manifest.topology().checkpoint_id
-    );
-    assert_eq!(
-        provenance.source_history_identity(),
-        source_history.identity()
-    );
-    assert_eq!(provenance.summary_segment_identity(), summary.identity());
-    assert_eq!(provenance.usage(), Some(Usage::new(11, 3, 0, 0, 0)));
-    assert!(provenance.after_audit().input_tokens() > 0);
-    let (selected_start, selected_end, selected_segments) = provenance.selected_range();
-    assert_eq!(selected_start, 0);
-    assert_eq!(selected_end, selected_segments);
-    let (retained_tail, retained_segments) = provenance.retained_tail();
-    assert_eq!(
-        target_history.segments().len(),
-        usize::try_from(retained_segments)?.saturating_add(1)
-    );
-    assert_eq!(
-        target_history
-            .segments()
-            .iter()
-            .skip(1)
-            .map(plakous_model::HistorySegment::identity)
-            .collect::<Vec<_>>(),
-        source_history
-            .segments()
-            .iter()
-            .skip(usize::try_from(selected_segments)?)
-            .map(plakous_model::HistorySegment::identity)
-            .collect::<Vec<_>>()
-    );
-    assert_eq!(retained_tail.domain(), DigestDomain::ContextPlan);
-
-    let source_context = source_manifest.canonical().context();
-    let transition = context
-        .transition()
-        .ok_or("successful compaction lacks its context transition proof")?;
-    assert_eq!(
-        transition.kind(),
-        RuntimeContextTransitionKind::SuccessfulCompaction
-    );
-    assert_eq!(
-        transition.source_session(),
-        source_manifest.topology().session_id
-    );
-    assert_eq!(
-        transition.source_branch(),
-        source_manifest.topology().branch_id
-    );
-    assert_eq!(
-        transition.source_checkpoint(),
-        source_manifest.topology().checkpoint_id
-    );
-    assert_eq!(
-        transition.source_context_identity(),
-        source_context.identity()
-    );
-    assert_eq!(
-        transition.source_affinity_identity(),
-        source_context.affinity().identity()
-    );
-    assert_eq!(transition.source_epoch(), source_context.affinity().epoch());
-    assert_eq!(
-        transition.target_session(),
-        source_manifest.topology().session_id
-    );
-    assert_eq!(
-        transition.target_branch(),
-        source_manifest.topology().branch_id
-    );
-    assert_eq!(
-        transition.target_affinity_identity(),
-        context.affinity().identity()
-    );
-    assert_eq!(transition.target_epoch(), context.affinity().epoch());
-    assert_eq!(context.affinity(), source_context.affinity());
-    assert!(context.occupancy_anchor().is_none());
-    let invalidation = provenance.invalidation();
-    assert_eq!(
-        invalidation.source_epoch(),
-        source_context.affinity().epoch()
-    );
-    assert_eq!(invalidation.target_epoch(), context.affinity().epoch());
-    assert!(invalidation.clears_capacity_observations());
-    assert!(invalidation.clears_continuation_anchor());
-    assert!(source_manifest.family_artifact().is_some());
-    assert!(target_manifest.family_artifact().is_none());
-    Ok(())
-}
-
-async fn verify_paid_compaction_reopen(
-    cut: CompactionCrashCut,
+async fn verify_compaction_reopen(
     paths: &CompactionCrashPaths,
+    paid: Option<CompactionCrashCut>,
+    expected_starts: u32,
 ) -> TestResult {
-    let source: SessionLocator = std::str::from_utf8(&std::fs::read(&paths.source)?)?.parse()?;
+    let source: SessionLocator = std::fs::read_to_string(&paths.source)?.parse()?;
     let physical_starts =
-        std::str::from_utf8(&std::fs::read(&paths.physical_starts)?)?.parse::<u32>()?;
-    assert_eq!(physical_starts, 1);
-    let recovery =
-        plakous_test_support::ScriptedRecoveryState::from_snapshot(&std::fs::read(&paths.oracle)?)?;
-    let starts = Arc::new(AtomicU32::new(physical_starts));
-    let sqlite = SqliteSessionStore::open_with_clock(
+        || -> TestResult<u32> { Ok(std::fs::read_to_string(&paths.physical_starts)?.parse()?) };
+    assert_eq!(physical_starts()?, expected_starts);
+    let starts = Arc::new(AtomicU32::new(expected_starts));
+    let model = if paid.is_some() {
+        CrashRecoveryModel::new(
+            descriptor()?,
+            b"sqlite-sigkill-account",
+            plakous_test_support::ScriptedRecoveryState::from_snapshot(&std::fs::read(
+                &paths.oracle,
+            )?)?,
+            starts,
+            paths.physical_starts.clone(),
+        )?
+    } else {
+        CrashRecoveryModel::no_locator(
+            descriptor()?,
+            b"sqlite-sigkill-no-locator-account",
+            starts,
+            paths.physical_starts.clone(),
+            false,
+            None,
+        )?
+    };
+    let workspace = Arc::new(WorkspacePolicy::host(&paths.root, ".")?);
+    let store = Arc::new(CrashCutStore::observing(SqliteRowStore::open(
         &paths.database,
-        Arc::new(FixedLeaseClock::new(Timestamp::new(100, 0)?)),
-    )?;
-    let store = Arc::new(CrashCutStore::observing(sqlite));
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        store.clone(),
-        RuntimeDurability::Required,
-    ))?;
-    let source_stored = store.load_checkpoint(source.checkpoint_id()).await?;
-    let source_checkpoint = source_stored.checkpoint();
-    assert!(source_checkpoint.manifest().family_artifact().is_some());
-    let before = store.load_branch(source.session_ref(), "test").await?;
-    if cut == CompactionCrashCut::SuccessReceiptLost {
-        assert_complete_compaction_success(source_checkpoint, before.checkpoint().checkpoint())?;
+        MemoryStoreLimits::default(),
+    )?));
+    let sessions = sessions_over(&store, RuntimeDurability::Required)?;
+    let before = store.open(source.session_id()).await?;
+    assert_eq!(
+        before.session.history_epoch,
+        u64::from(paid == Some(CompactionCrashCut::SuccessReceiptLost))
+    );
+    let mut at = SessionLocator::new(
+        source.session_id(),
+        before.session.branch,
+        before.session.head.checkpoint,
+    );
+    let applied = matches!(
+        paid,
+        Some(
+            CompactionCrashCut::CompletedReceiptLost
+                | CompactionCrashCut::SuccessNotCommitted
+                | CompactionCrashCut::SuccessReceiptLost
+        )
+    );
+    let operation = SessionOperationId::new(if paid.is_some() {
+        PAID_COMPACTION_OPERATION
     } else {
-        assert_unpublished_compaction_preserves_source(
-            source_checkpoint,
-            before.checkpoint().checkpoint(),
-            cut != CompactionCrashCut::ProviderOutcomeNotCommitted,
-        )?;
-    }
-
-    let workspace = Arc::new(WorkspacePolicy::host(&paths.root, ".")?);
-    let model = CrashRecoveryModel::new(
-        descriptor()?,
-        b"sqlite-sigkill-account",
-        recovery,
-        starts,
-        paths.physical_starts.clone(),
-    )?;
-    let recovered = Box::pin(sessions.recover(RecoverSessionRequest::new(
-        SessionOperationId::new(PAID_COMPACTION_OPERATION)?,
-        source,
-        crash_recovery_runtime_binding(Arc::clone(&workspace), Arc::clone(&model))?,
-    )))
-    .await?;
-    let target = match recovered {
-        RecoverSessionOutcome::Compacted {
-            source: recovered_source,
-            target,
-            ..
-        } => {
-            assert_eq!(recovered_source, source);
-            target
+        NO_LOCATOR_OPERATION
+    })?;
+    let request = |id, locator| -> TestResult<CompactSessionRequest> {
+        Ok(CompactSessionRequest::new(
+            id,
+            locator,
+            CompactReason::Manual,
+            crash_recovery_runtime_binding(workspace.clone(), model.clone())?,
+        ))
+    };
+    for attempt in 0..2 {
+        let commits = store.commit_count();
+        let work = model.work_counts();
+        let OpenSessionOutcome::Opened { session, .. } = sessions
+            .open(OpenSessionRequest::new(
+                SessionOperationId::new(format!("reopen:compaction:{attempt}"))?,
+                at,
+                crash_recovery_runtime_binding(workspace.clone(), model.clone())?,
+            ))
+            .await?
+        else {
+            return Err("reopen failed to settle interrupted compaction".into());
+        };
+        let settled = session.release().await?;
+        if attempt == 1 {
+            assert_eq!(settled, at);
+            assert_eq!(store.commit_count(), commits);
+            assert_eq!(model.work_counts(), work);
         }
-        other => return Err(format!("compaction did not recover success: {other:?}").into()),
-    };
-    let after = store.load_branch(source.session_ref(), "test").await?;
-    assert_eq!(
-        after.head().checkpoint().checkpoint_id(),
-        target.checkpoint_id()
-    );
-    assert_complete_compaction_success(source_checkpoint, after.checkpoint().checkpoint())?;
-    assert_eq!(
-        std::str::from_utf8(&std::fs::read(&paths.physical_starts)?)?.parse::<u32>()?,
-        1
-    );
-
-    let commits = store.commit_count();
-    let model_work = model.work_counts();
-    let repeated = Box::pin(sessions.recover(RecoverSessionRequest::new(
-        SessionOperationId::new(PAID_COMPACTION_OPERATION)?,
-        source,
-        crash_recovery_runtime_binding(workspace, Arc::clone(&model))?,
-    )))
-    .await?;
-    assert!(matches!(
-        repeated,
-        RecoverSessionOutcome::Compacted {
-            source: repeated_source,
-            target: repeated_target,
-            ..
-        } if repeated_source == source && repeated_target == target
-    ));
-    assert_eq!(store.commit_count(), commits);
-    assert_eq!(model.work_counts(), model_work);
-    assert_eq!(
-        std::str::from_utf8(&std::fs::read(&paths.physical_starts)?)?.parse::<u32>()?,
-        1
-    );
-    Ok(())
-}
-
-async fn verify_no_locator_reopen(
-    cut: NoLocatorCrashCut,
-    paths: &CompactionCrashPaths,
-) -> TestResult {
-    let operation_id = SessionOperationId::new(NO_LOCATOR_OPERATION)?;
-    let source: SessionLocator = std::str::from_utf8(&std::fs::read(&paths.source)?)?.parse()?;
-    let revival = cut == NoLocatorCrashCut::RevivedBeforeStart;
-    // The revival cut dies before the provider start, the others after it.
-    let crashed_starts = u32::from(!revival);
-    assert_eq!(
-        std::str::from_utf8(&std::fs::read(&paths.physical_starts)?)?.parse::<u32>()?,
-        crashed_starts,
-        "the ambiguous operation did not have exactly its physical starts"
-    );
-    let reopened_at = if revival {
-        REVIVAL_CUT_SECONDS + 1
-    } else {
-        100
-    };
-    let sqlite =
-        SqliteSessionStore::open_with_clock(&paths.database, SteppedLeaseClock::at(reopened_at))?;
-    let revived = if revival {
-        let revived = read_lease_record(&paths.lease, source.session_ref())?;
-        // The unsynced revival survived the process crash: it is the live grant.
-        assert_eq!(
-            sqlite
-                .acquire(AcquireBranch::new(
-                    source.session_ref(),
-                    revived.owner(),
-                    revived.lease_seconds(),
-                ))
-                .await?,
-            revived
-        );
-        assert!(revived.expires_at().seconds() > reopened_at);
-        // A store reopened since the revival never revives it again, here seen
-        // at a later moment of the same boot (a read-only refusal).
-        let later = SqliteSessionStore::open_with_clock(
-            &paths.database,
-            SteppedLeaseClock::at(revived.expires_at().seconds() + 1),
-        )?;
-        assert_eq!(
-            later.revive(revived.clone()).await,
-            Err(SessionStoreError::FenceSuperseded)
-        );
-        drop(later);
-        Some(revived)
-    } else {
-        None
-    };
-    let store = Arc::new(CrashCutStore::observing(sqlite));
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        store.clone(),
-        RuntimeDurability::Required,
-    ))?;
-    let source_stored = store.load_checkpoint(source.checkpoint_id()).await?;
-    let source_checkpoint = source_stored.checkpoint();
-    assert!(source_checkpoint.manifest().family_artifact().is_some());
-    let before = store.load_branch(source.session_ref(), "test").await?;
-    assert_eq!(
-        before
-            .checkpoint()
-            .checkpoint()
-            .manifest()
-            .canonical()
-            .history(),
-        source_checkpoint.manifest().canonical().history(),
-        "the crash branch rewrote its immutable source semantics"
-    );
-
-    let workspace = Arc::new(WorkspacePolicy::host(&paths.root, ".")?);
-    let starts = Arc::new(AtomicU32::new(crashed_starts));
-    let recovery_model = CrashRecoveryModel::no_locator(
-        descriptor()?,
-        b"sqlite-sigkill-no-locator-account",
-        Arc::clone(&starts),
-        paths.physical_starts.clone(),
-        false,
-        None,
-    )?;
-    let recovered = Box::pin(sessions.recover(RecoverSessionRequest::new(
-        operation_id.clone(),
-        source,
-        crash_recovery_runtime_binding(Arc::clone(&workspace), Arc::clone(&recovery_model))?,
-    )))
-    .await?;
-    let mut abandoned_target = match recovered {
-        RecoverSessionOutcome::Unavailable {
-            operation_id: recovered_operation,
-            recovery,
-            ..
-        } => {
-            assert_eq!(recovered_operation, operation_id);
-            assert_eq!(recovery.locator().session_ref(), source.session_ref());
-            assert_ne!(recovery.locator(), source);
-            let working = store.load_branch(source.session_ref(), "test").await?;
-            let (_, compaction, provider) =
-                compaction_workflow_states(working.checkpoint().checkpoint().manifest())?;
-            let expected_working_state =
-                matches!(compaction, DurableOperationState::OutcomeUnknown(_))
-                    && matches!(provider, DurableOperationState::OutcomeUnknown(_));
+        assert_eq!(physical_starts()?, expected_starts);
+        let rows = store.open(source.session_id()).await?;
+        assert!(rows.open_root.is_none());
+        assert_eq!(rows.session.head.checkpoint, settled.checkpoint_id());
+        let commits = store.commit_count();
+        // Folding a recorded summary measures the successor locally; no cut
+        // may ask the provider for a recovery or dispatch another call.
+        let measured = model.work_counts();
+        assert_eq!(measured.1, 0);
+        if !applied || paid == Some(CompactionCrashCut::SuccessReceiptLost) {
+            assert_eq!(measured.0, 0);
+        }
+        let receipt = sessions
+            .compact(request(operation.clone(), source)?)
+            .await?;
+        if applied {
+            assert!(matches!(receipt, CompactSessionOutcome::Compacted {
+                operation_id, source: from, target, ..
+            } if operation_id == operation && from == source && target == settled));
+            assert_eq!(rows.session.history_epoch, 1);
+            assert_eq!(rows.provider_state, []);
             assert!(
-                expected_working_state,
-                "{cut:?}: compaction={compaction:?}, provider={provider:?}"
+                rows.history
+                    .iter()
+                    .any(|segment| segment.kind() == HistorySegmentKind::Compaction)
             );
-            assert_eq!(
-                working
-                    .checkpoint()
-                    .checkpoint()
-                    .manifest()
-                    .canonical()
-                    .history(),
-                source_checkpoint.manifest().canonical().history()
-            );
-            None
+        } else {
+            assert!(matches!(receipt, CompactSessionOutcome::Abandoned {
+                operation_id, source: from, target
+            } if operation_id == operation && from == source && target == settled));
+            assert_eq!(rows.session.history_epoch, 0);
+            assert_eq!(rows.history, before.history);
+            assert_eq!(rows.provider_state, before.provider_state);
         }
-        RecoverSessionOutcome::Abandoned {
-            operation_id: recovered_operation,
-            source: recovered_source,
-            target,
-        } if cut == NoLocatorCrashCut::Abandoned => {
-            assert_eq!(recovered_operation, operation_id);
-            assert_eq!(recovered_source, source);
-            Some(target)
-        }
-        other => return Err(format!("unexpected no-locator recovery: {other:?}").into()),
-    };
-    assert_eq!(recovery_model.work_counts(), (0, 0));
-    assert_eq!(starts.load(Ordering::Acquire), crashed_starts);
-    assert_eq!(
-        std::str::from_utf8(&std::fs::read(&paths.physical_starts)?)?.parse::<u32>()?,
-        crashed_starts
-    );
-    if let Some(revived) = &revived {
-        // Recovery took the branch while the revived grant was still live,
-        // which only the dead holder's free lock allows; that grant is over.
-        for refused in [
-            store.renew(revived.clone()).await,
-            store.revive(revived.clone()).await,
-        ] {
-            assert_eq!(refused, Err(SessionStoreError::FenceSuperseded));
-        }
+        assert_eq!(store.commit_count(), commits);
+        assert_eq!(model.work_counts(), measured);
+        assert_eq!(physical_starts()?, expected_starts);
+        at = settled;
     }
-
-    if abandoned_target.is_none() {
-        abandoned_target = Some(
-            match sessions
-                .abandon_compaction(AbandonCompactionRequest::new(operation_id.clone(), source))
-                .await?
-            {
-                AbandonCompactionOutcome::Abandoned {
-                    operation_id: abandoned_operation,
-                    source: abandoned_source,
-                    target,
-                } => {
-                    assert_eq!(abandoned_operation, operation_id);
-                    assert_eq!(abandoned_source, source);
-                    target
-                }
-                other => return Err(format!("unexpected abandonment result: {other:?}").into()),
-            },
-        );
-    }
-    let abandoned_target = abandoned_target.ok_or("abandonment target is missing")?;
-    let target_stored = store
-        .load_checkpoint(abandoned_target.checkpoint_id())
-        .await?;
-    assert!(matches!(
-        target_stored.checkpoint().manifest().lifecycle(),
-        RuntimeLifecycle::Quiescent
-    ));
-    assert_eq!(
-        target_stored.checkpoint().manifest().canonical().history(),
-        source_checkpoint.manifest().canonical().history()
-    );
-    let commits = store.commit_count();
-    let repeated = sessions
-        .abandon_compaction(AbandonCompactionRequest::new(operation_id.clone(), source))
-        .await?;
-    assert!(matches!(
-        repeated,
-        AbandonCompactionOutcome::Abandoned {
-            operation_id: repeated_operation,
-            source: repeated_source,
-            target: repeated_target,
-        } if repeated_operation == operation_id
-            && repeated_source == source
-            && repeated_target == abandoned_target
-    ));
-    assert_eq!(store.commit_count(), commits);
-    assert_eq!(recovery_model.work_counts(), (0, 0));
-
-    let OpenSessionOutcome::Opened { session, .. } = sessions
-        .open(OpenSessionRequest::new(
-            SessionOperationId::new("open:sqlite-sigkill-explicit-retry")?,
-            abandoned_target,
-            durable_completing_runtime_binding_for(
-                Arc::clone(&workspace),
-                descriptor()?,
-                b"sqlite-sigkill-no-locator-account",
-            )?,
-        ))
-        .await?
-    else {
-        return Err("abandonment target did not reopen as quiescent".into());
-    };
-    let retry_model = CrashRecoveryModel::no_locator(
-        descriptor()?,
-        b"sqlite-sigkill-no-locator-account",
-        starts,
-        paths.physical_starts.clone(),
-        false,
-        None,
-    )?;
-    let retry_operation = SessionOperationId::new(NO_LOCATOR_RETRY_OPERATION)?;
-    let retry = sessions
-        .compact(CompactSessionRequest::new(
-            retry_operation.clone(),
-            abandoned_target,
-            CompactReason::Manual,
-            crash_recovery_runtime_binding(workspace, Arc::clone(&retry_model))?,
-        ))
-        .await?;
-    let retry_target = match retry {
-        CompactSessionOutcome::Compacted {
-            operation_id,
-            source: retry_source,
+    if paid.is_none() {
+        let OpenSessionOutcome::Opened { session, .. } = sessions
+            .open(OpenSessionRequest::new(
+                SessionOperationId::new("open:sqlite-sigkill-explicit-retry")?,
+                at,
+                crash_recovery_runtime_binding(workspace.clone(), model.clone())?,
+            ))
+            .await?
+        else {
+            return Err("abandoned compaction did not reopen".into());
+        };
+        let retry = SessionOperationId::new(NO_LOCATOR_RETRY_OPERATION)?;
+        let CompactSessionOutcome::Compacted {
+            source: from,
             target,
             ..
-        } => {
-            assert_eq!(operation_id, retry_operation);
-            assert_eq!(retry_source, abandoned_target);
-            target
-        }
-        other => {
-            return Err(format!("explicit new operation did not execute: {other:?}").into());
-        }
-    };
-    assert_ne!(retry_operation, operation_id);
-    assert_ne!(retry_target, abandoned_target);
-    assert_ne!(retry_target, source);
-    let retry_work = retry_model.work_counts();
-    assert!(retry_work.0 > 0);
-    assert_eq!(retry_work.1, 0);
-    assert_eq!(
-        std::str::from_utf8(&std::fs::read(&paths.physical_starts)?)?.parse::<u32>()?,
-        crashed_starts + 1
-    );
-    let repeat_retry = sessions
-        .compact(CompactSessionRequest::new(
-            retry_operation.clone(),
-            abandoned_target,
-            CompactReason::Manual,
-            crash_recovery_runtime_binding(
-                Arc::new(WorkspacePolicy::host(&paths.root, ".")?),
-                Arc::clone(&retry_model),
-            )?,
-        ))
-        .await?;
-    assert!(matches!(
-        repeat_retry,
-        CompactSessionOutcome::Compacted {
-            operation_id,
-            source: retry_source,
-            target,
-            ..
-        } if operation_id == retry_operation
-            && retry_source == abandoned_target
-            && target == retry_target
-    ));
-    assert_eq!(retry_model.work_counts(), retry_work);
-    assert_eq!(
-        std::str::from_utf8(&std::fs::read(&paths.physical_starts)?)?.parse::<u32>()?,
-        crashed_starts + 1
-    );
-    let _ = session.release().await;
+        } = sessions.compact(request(retry.clone(), at)?).await?
+        else {
+            return Err("explicit new operation did not execute".into());
+        };
+        assert_eq!(from, at);
+        assert_ne!(target, at);
+        assert_eq!(session.release().await?, target);
+        let work = model.work_counts();
+        assert!(work.0 > 0);
+        assert_eq!(work.1, 0);
+        let repeated = sessions.compact(request(retry.clone(), at)?).await?;
+        assert!(matches!(repeated, CompactSessionOutcome::Compacted {
+            operation_id, source, target: to, ..
+        } if operation_id == retry && source == at && to == target));
+        assert_eq!(model.work_counts(), work);
+        assert_eq!(physical_starts()?, expected_starts + 1);
+    }
     Ok(())
 }
 
@@ -2841,7 +1913,7 @@ async fn sqlite_paid_compaction_sigkill_reopens_exactly_once() -> TestResult {
         wait_for_compaction_cut(child.child(), &paths.marker)?;
         let status = child.sigkill()?;
         assert_eq!(status.signal(), Some(9));
-        Box::pin(verify_paid_compaction_reopen(cut, &paths)).await?;
+        Box::pin(verify_compaction_reopen(&paths, Some(cut), 1)).await?;
     }
     Ok(())
 }
@@ -2884,7 +1956,12 @@ async fn sqlite_no_locator_paid_compaction_sigkill_is_never_redispatched() -> Te
         wait_for_compaction_cut(child.child(), &paths.marker)?;
         let status = child.sigkill()?;
         assert_eq!(status.signal(), Some(9));
-        Box::pin(verify_no_locator_reopen(cut, &paths)).await?;
+        Box::pin(verify_compaction_reopen(
+            &paths,
+            None,
+            u32::from(cut != NoLocatorCrashCut::BeforeStart),
+        ))
+        .await?;
     }
     Ok(())
 }
@@ -3198,7 +2275,7 @@ async fn create_repeat_exact_open_and_release_use_one_public_workflow() -> TestR
     assert_eq!(deleted.archived_revision(), archived.archived_revision());
     assert_eq!(
         sessions
-            .recover_delete(archived.session_id(), archived.archived_revision())
+            .delete(archived.session_id(), archived.archived_revision())
             .await?,
         deleted
     );
@@ -3350,10 +2427,10 @@ async fn sqlite_history_inspection_pages_committed_content_without_mutation() ->
     let directory = tempfile::tempdir()?;
     let database = directory.path().join("history-inspect.sqlite3");
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::open_with_clock(
+    let store = Arc::new(SqliteRowStore::open(
         &database,
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
+        MemoryStoreLimits::default(),
+    )?);
     let sessions = sessions_over(&store, RuntimeDurability::Required)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
@@ -3368,15 +2445,14 @@ async fn sqlite_history_inspection_pages_committed_content_without_mutation() ->
         .result()
         .await?;
     let source = session.release().await?;
-    let before = store.stats().await?.retained();
+    let before = store.usage().await?;
     let mut cursor = None;
     let mut first_cursor = None;
     let mut content = Vec::new();
     loop {
-        let page = AgentSessions::inspect_history_page_sqlite(
-            &database,
-            &request(source, SessionHistoryVisibility::Content, cursor),
-        )?;
+        let page = sessions
+            .history_page(request(source, SessionHistoryVisibility::Content, cursor))
+            .await?;
         let SessionHistoryPageOutcome::Page { items, next, .. } = page else {
             return Err("exact inspection requested a resnapshot".into());
         };
@@ -3394,7 +2470,7 @@ async fn sqlite_history_inspection_pages_committed_content_without_mutation() ->
     for _ in 0..content.len() {
         let mut backward = request(source, SessionHistoryVisibility::Content, cursor);
         backward.direction = SessionHistoryDirection::Backward;
-        let page = AgentSessions::inspect_history_page_sqlite(&database, &backward)?;
+        let page = sessions.history_page(backward).await?;
         let SessionHistoryPageOutcome::Page { items, next, .. } = page else {
             return Err("backward inspection requested a resnapshot".into());
         };
@@ -3419,59 +2495,46 @@ async fn sqlite_history_inspection_pages_committed_content_without_mutation() ->
             .iter()
             .any(|item| item.display_text() == Some("read-only committed prompt"))
     );
-    let metadata = AgentSessions::inspect_history_page_sqlite(
-        &database,
-        &request(source, SessionHistoryVisibility::Metadata, None),
-    )?;
+    let metadata = sessions
+        .history_page(request(source, SessionHistoryVisibility::Metadata, None))
+        .await?;
     let SessionHistoryPageOutcome::Page { items, .. } = metadata else {
         return Err("metadata inspection requested a resnapshot".into());
     };
     assert!(items.iter().all(|item| item.display_text().is_none()));
-    let missing = directory.path().join("absent.sqlite3");
-    assert_eq!(
-        AgentSessions::inspect_history_page_sqlite(
-            &missing,
-            &request(source, SessionHistoryVisibility::Content, None),
-        )
-        .expect_err("read-only inspection must not create a missing database")
-        .kind(),
-        AgentSessionsErrorKind::NotFound
+    assert_eq!(store.usage().await?, before);
+    let revision = store.open(source.session_id()).await?.session.head.revision;
+    let current = install_provider_state(store.as_ref(), source).await?;
+    assert!(
+        store
+            .open(current.session_id())
+            .await?
+            .session
+            .head
+            .revision
+            > revision
     );
-    assert!(!missing.exists());
-    assert_eq!(store.stats().await?.retained(), before);
-    let revision = AgentSessions::inspect_branch_revision_sqlite(&database, source)?;
-    let current = install_family_artifact(&store, source).await?;
-    let advanced = AgentSessions::inspect_branch_revision_sqlite(&database, source)?;
-    assert!(advanced > revision);
-    assert_eq!(
-        advanced,
-        AgentSessions::inspect_branch_revision_sqlite(&database, current)?
-    );
-    let absent: SessionLocator =
-        format!("{}/{}/{}", Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()).parse()?;
-    assert_eq!(
-        AgentSessions::inspect_branch_revisions_sqlite(&database, &[source, absent, current])?,
-        [Some(advanced), None, Some(advanced)]
-    );
-    let before = store.stats().await?.retained();
-    let stale = AgentSessions::inspect_history_page_sqlite(
-        &database,
-        &request(source, SessionHistoryVisibility::Content, None),
-    )
-    .expect_err("read-only history inspection must not adopt a stale locator");
+    let before = store.usage().await?;
+    let stale = sessions
+        .history_page(request(source, SessionHistoryVisibility::Content, None))
+        .await
+        .expect_err("read-only history inspection must not adopt a stale locator");
     assert_eq!(stale.kind(), AgentSessionsErrorKind::StaleLocator);
     assert_eq!(stale.current_locator(), Some(current));
     assert_eq!(
-        AgentSessions::inspect_history_page_sqlite(
-            &database,
-            &request(current, SessionHistoryVisibility::Content, first_cursor),
-        )?,
+        sessions
+            .history_page(request(
+                current,
+                SessionHistoryVisibility::Content,
+                first_cursor
+            ))
+            .await?,
         SessionHistoryPageOutcome::Resnapshot {
             locator: current,
             reason: SessionHistoryResnapshot::Checkpoint,
         }
     );
-    assert_eq!(store.stats().await?.retained(), before);
+    assert_eq!(store.usage().await?, before);
     Ok(())
 }
 
@@ -3491,7 +2554,7 @@ async fn facade_open_restores_hosted_working_turn_and_cleans_driver_registration
         calls: AtomicUsize::new(0),
     });
     let memory = memory_store()?;
-    let store = Arc::new(LoseForkAckStore::stopping_after_hosted_working(memory));
+    let store = Probe::new(memory, Cut::HostedPause);
     let sessions = AgentSessions::new(SessionBackend::from_store(
         store.clone(),
         RuntimeDurability::Disabled,
@@ -3518,14 +2581,7 @@ async fn facade_open_restores_hosted_working_turn_and_cleans_driver_registration
     assert_eq!(model.calls.load(Ordering::Acquire), 1);
     let working = session.locator();
     assert!(matches!(
-        store
-            .load_branch(working.session_ref(), "test")
-            .await?
-            .checkpoint()
-            .bundle()
-            .validated_checkpoint()?
-            .manifest()
-            .lifecycle(),
+        DriverState::from_rows(&store.open(working.session_id()).await?)?.lifecycle(),
         RuntimeLifecycle::Working {
             recovery_phase: WorkingRecoveryPhase::HostedContinuation,
             ..
@@ -3711,9 +2767,9 @@ async fn context_status_current_and_pending_are_exact_and_read_only() -> TestRes
         .await?;
     let locator = session.locator();
     let checkpoint = agent_checkpoint(session.agent());
-    let history_identity = checkpoint.manifest().canonical().history().identity();
-    let before = store.load_branch(locator.session_ref(), "test").await?;
-    let before_stats = store.stats().await?.retained();
+    let history_identity = checkpoint.canonical().history().identity();
+    let before = store.open(locator.session_id()).await?;
+    let before_stats = store.usage().await?;
 
     let current = sessions
         .context_status(ContextStatusRequest::new(
@@ -3745,11 +2801,11 @@ async fn context_status_current_and_pending_are_exact_and_read_only() -> TestRes
     let after_checkpoint = agent_checkpoint(session.agent());
     assert_eq!(after_checkpoint.id(), checkpoint.id());
     assert_eq!(
-        after_checkpoint.manifest().canonical().history().identity(),
+        after_checkpoint.canonical().history().identity(),
         history_identity
     );
     assert_branch_unchanged(&store, locator, &before).await?;
-    assert_eq!(store.stats().await?.retained(), before_stats);
+    assert_eq!(store.usage().await?, before_stats);
     session.release().await?;
     Ok(())
 }
@@ -3820,8 +2876,8 @@ async fn context_status_missing_contract_is_available_unavailable_without_start(
         ))
         .await?;
     let locator = session.locator();
-    let before = store.load_branch(locator.session_ref(), "test").await?;
-    let before_stats = store.stats().await?.retained();
+    let before = store.open(locator.session_id()).await?;
+    let before_stats = store.usage().await?;
     let status = sessions
         .context_status(ContextStatusRequest::new(
             SessionOperationId::new("status:missing-contract")?,
@@ -3836,13 +2892,14 @@ async fn context_status_missing_contract_is_available_unavailable_without_start(
     ));
     assert_eq!(model.captured_records(), [] as [PreparedCallRecord; 0]);
     assert_branch_unchanged(&store, locator, &before).await?;
-    assert_eq!(store.stats().await?.retained(), before_stats);
+    assert_eq!(store.usage().await?, before_stats);
     session.release().await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn exact_open_refuses_build_auth_and_model_drift_and_releases_failed_leases() -> TestResult {
+async fn exact_open_refuses_build_auth_and_model_drift_and_releases_failed_reservations()
+-> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let sessions = AgentSessions::new(SessionBackend::memory()?)?;
@@ -3915,7 +2972,7 @@ async fn exact_open_refuses_build_auth_and_model_drift_and_releases_failed_lease
         ))
         .await?;
     let OpenSessionOutcome::Opened { session, .. } = reopened else {
-        return Err("failed attachment retained the branch lease".into());
+        return Err("failed attachment retained the branch reservation".into());
     };
     session.release().await?;
     Ok(())
@@ -3924,8 +2981,8 @@ async fn exact_open_refuses_build_auth_and_model_drift_and_releases_failed_lease
 #[tokio::test]
 async fn unavailable_compaction_leaves_exact_source_unchanged_and_retries_stable() -> TestResult {
     let (_directory, workspace, sessions, store, locator) = Box::pin(seeded_service()).await?;
-    let before = store.load_branch(locator.session_ref(), "test").await?;
-    let before_stats = store.stats().await?.retained();
+    let before = store.open(locator.session_id()).await?;
+    let before_stats = store.usage().await?;
 
     let context = sessions
         .context_status(ContextStatusRequest::new(
@@ -3960,20 +3017,8 @@ async fn unavailable_compaction_leaves_exact_source_unchanged_and_retries_stable
         ));
     }
 
-    let runtime = runtime_binding_for(workspace, descriptor()?, b"account-alpha")?;
-    let recovered = Box::pin(sessions.recover(RecoverSessionRequest::new(
-        SessionOperationId::new("recover:1")?,
-        locator,
-        runtime,
-    )))
-    .await?;
-    assert!(matches!(
-        recovered,
-        RecoverSessionOutcome::NotRequired { source, .. } if source == locator
-    ));
-
     assert_branch_unchanged(&store, locator, &before).await?;
-    assert_eq!(store.stats().await?.retained(), before_stats);
+    assert_eq!(store.usage().await?, before_stats);
     Ok(())
 }
 
@@ -4037,7 +3082,7 @@ async fn attached_compaction_maps_no_dispatch_driver_outcomes() -> TestResult {
 }
 
 #[tokio::test]
-async fn compact_and_recover_return_finalized_receipt_before_source_freshness() -> TestResult {
+async fn compact_returns_finalized_receipt_before_source_freshness() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let sessions = AgentSessions::new(SessionBackend::memory()?)?;
@@ -4105,20 +3150,6 @@ async fn compact_and_recover_return_finalized_receipt_before_source_freshness() 
         } if repeated_source == source && repeated_target == target
     ));
 
-    let recovered = Box::pin(sessions.recover(RecoverSessionRequest::new(
-        operation_id,
-        source,
-        completing_runtime_binding_for(workspace, descriptor()?, b"compact-finalized-account")?,
-    )))
-    .await?;
-    assert!(matches!(
-        recovered,
-        RecoverSessionOutcome::Compacted {
-            source: recovered_source,
-            target: recovered_target,
-            ..
-        } if recovered_source == source && recovered_target == target
-    ));
     session.release().await?;
     Ok(())
 }
@@ -4142,17 +3173,9 @@ async fn ordinary_fork_is_exact_source_preserving_and_clears_unproved_state() ->
         .result()
         .await?;
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
-    let source = install_family_artifact(&store, session.release().await?).await?;
-    let before = store.load_branch(source.session_ref(), "test").await?;
-    let before_stats = store.stats().await?.retained();
-    assert!(
-        before
-            .checkpoint()
-            .checkpoint()
-            .manifest()
-            .family_artifact()
-            .is_some()
-    );
+    let source = install_provider_state(store.as_ref(), session.release().await?).await?;
+    let before = store.open(source.session_id()).await?;
+    let before_stats = store.usage().await?;
 
     let operation = SessionOperationId::new("fork:ordinary:stable")?;
     let ForkSessionOutcome::Forked {
@@ -4171,32 +3194,16 @@ async fn ordinary_fork_is_exact_source_preserving_and_clears_unproved_state() ->
     assert_eq!(reported_source, source);
     assert_eq!(portability, ArtifactPortability::ClearedUnproved);
     assert_ne!(target.branch_id(), source.branch_id());
-    let source_after = store.load_branch(source.session_ref(), "test").await?;
-    assert_eq!(source_after.head(), before.head());
-    assert_eq!(
-        source_after.checkpoint().reference(),
-        before.checkpoint().reference()
-    );
-
-    let target_loaded = store.load_branch(target.session_ref(), "test").await?;
-    let source_checkpoint = before.checkpoint().checkpoint();
-    let target_checkpoint = target_loaded.checkpoint().checkpoint();
-    let source_manifest = source_checkpoint.manifest();
-    let target_manifest = target_checkpoint.manifest();
-    assert_eq!(target_loaded.head().revision().get(), 0);
-    assert_eq!(
-        target_manifest.topology().parent_checkpoint_id,
-        Some(source.checkpoint_id())
-    );
-    assert_eq!(
-        target_manifest.topology().fork,
-        Some(plakous_agent::internal::ForkLineage {
-            session_id: source.session_id(),
-            branch_id: source.branch_id(),
-            checkpoint_id: source.checkpoint_id(),
-            branch_revision: before.head().revision().get(),
-        })
-    );
+    let source_after = store.open(source.session_id()).await?;
+    assert_ne!(target.session_id(), source.session_id());
+    assert_eq!(source_after.session.head, before.session.head);
+    let source_manifest = DriverState::from_rows(&source_after)?;
+    let forked = store.open(target.session_id()).await?;
+    assert_ne!(forked.session.line, source_after.session.line);
+    assert_eq!(forked.commands, []);
+    let target_manifest = DriverState::from_rows(&forked)?;
+    assert!(source_manifest.provider_state().is_some());
+    assert!(target_manifest.provider_state().is_none());
     assert_eq!(
         target_manifest.canonical().history(),
         source_manifest.canonical().history()
@@ -4211,24 +3218,8 @@ async fn ordinary_fork_is_exact_source_preserving_and_clears_unproved_state() ->
     );
     assert_eq!(target_manifest.binding(), source_manifest.binding());
     assert_eq!(target_manifest.tools(), source_manifest.tools());
-    assert_eq!(target_manifest.ledger(), source_manifest.ledger());
-    assert!(target_manifest.family_artifact().is_none());
-    let target_context = target_manifest.canonical().context();
-    assert_ne!(
-        target_context.affinity().identity(),
-        source_manifest.canonical().context().affinity().identity()
-    );
-    assert!(target_context.occupancy_anchor().is_none());
-    assert_eq!(
-        target_context
-            .transition()
-            .map(RuntimeContextTransition::kind),
-        Some(RuntimeContextTransitionKind::OrdinaryFork)
-    );
-    let after_stats = store.stats().await?.retained();
-    assert_eq!(after_stats.sessions(), before_stats.sessions());
-    assert_eq!(after_stats.branches(), before_stats.branches() + 1);
-    assert_eq!(after_stats.checkpoints(), before_stats.checkpoints() + 1);
+    let after_stats = store.usage().await?;
+    assert_ne!(after_stats, before_stats);
 
     let repeated = sessions
         .fork(ForkSessionRequest::new(operation, source))
@@ -4242,7 +3233,7 @@ async fn ordinary_fork_is_exact_source_preserving_and_clears_unproved_state() ->
             ..
         } if exact_source == source && exact_target == target
     ));
-    assert_eq!(store.stats().await?.retained(), after_stats);
+    assert_eq!(store.usage().await?, after_stats);
 
     let opened = sessions
         .open(OpenSessionRequest::new(
@@ -4263,7 +3254,7 @@ async fn ordinary_fork_recovers_an_accepted_lost_ack_without_republication() -> 
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let inner = memory_store()?;
-    let store = Arc::new(LoseForkAckStore::new(inner.clone()));
+    let store = Probe::new(inner.clone(), Cut::ForkAck);
     let sessions = AgentSessions::new(SessionBackend::from_store(
         store,
         RuntimeDurability::Disabled,
@@ -4275,7 +3266,7 @@ async fn ordinary_fork_recovers_an_accepted_lost_ack_without_republication() -> 
         ))
         .await?;
     let source = session.release().await?;
-    let before = inner.stats().await?;
+    let before = inner.usage().await?;
     let ForkSessionOutcome::Forked { target, .. } = sessions
         .fork(ForkSessionRequest::new(
             SessionOperationId::new("fork:lost-ack")?,
@@ -4285,47 +3276,10 @@ async fn ordinary_fork_recovers_an_accepted_lost_ack_without_republication() -> 
     else {
         return Err("accepted fork ack loss was not exactly recovered".into());
     };
-    let after = inner.stats().await?;
+    let after = inner.usage().await?;
+    assert_ne!(before, after);
+    assert_ne!(target.session_id(), source.session_id());
     assert_ne!(target.branch_id(), source.branch_id());
-    assert_eq!(after.branches(), before.branches() + 1);
-    assert_eq!(after.checkpoints(), before.checkpoints() + 1);
-    Ok(())
-}
-
-/// A fork whose publication and lease releases both fail reports the
-/// publication's cause, not the release failure.
-#[tokio::test]
-async fn ordinary_fork_keeps_its_publication_cause_when_releases_fail_too() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let inner = memory_store()?;
-    let store = Arc::new(LoseForkAckStore::passing_through(inner));
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        Arc::clone(&store) as Arc<dyn SessionStore>,
-        RuntimeDurability::Disabled,
-    ))?;
-    let CreateSessionOutcome::Created { session, .. } = sessions
-        .create(CreateSessionRequest::new(
-            SessionOperationId::new("create:fork-cleanup")?,
-            runtime_binding_for(workspace, descriptor()?, b"cleanup-account")?,
-        ))
-        .await?;
-    let source = session.release().await?;
-    store.fail_fork_publication_and_release();
-    let Err(error) = sessions
-        .fork(ForkSessionRequest::new(
-            SessionOperationId::new("fork:cleanup")?,
-            source,
-        ))
-        .await
-    else {
-        return Err("a fork whose target cannot be loaded published".into());
-    };
-    assert_eq!(
-        error.kind(),
-        AgentSessionsErrorKind::Pruned,
-        "the release failure replaced the publication cause: {error}"
-    );
     Ok(())
 }
 
@@ -4376,15 +3330,22 @@ async fn fork_receipt_retry_survives_later_heads_and_conflicting_reuse_fails() -
         .await?;
     assert!(matches!(outcome.outcome(), TurnResultOutcome::Completed(_)));
     let active_source = session.locator();
-    let active_error = sessions
+    let ForkSessionOutcome::Forked { target: copy, .. } = sessions
         .fork(ForkSessionRequest::new(
             SessionOperationId::new("fork:while-attached")?,
             active_source,
         ))
-        .await
-        .expect_err("an attached source published a second branch owner");
-    assert_eq!(active_error.kind(), AgentSessionsErrorKind::Ownership);
+        .await?
+    else {
+        return Err("attached quiescent source did not fork".into());
+    };
+    assert_ne!(copy.session_id(), active_source.session_id());
+    assert_eq!(
+        sessions.export_history(copy).await?,
+        sessions.export_history(active_source).await?
+    );
     let current_source = session.release().await?;
+    assert_eq!(current_source, active_source);
 
     let OpenSessionOutcome::Opened { session, .. } = sessions
         .open(OpenSessionRequest::new(
@@ -4410,7 +3371,7 @@ async fn fork_receipt_retry_survives_later_heads_and_conflicting_reuse_fails() -
     let current_target = session.release().await?;
     assert_ne!(current_source, source);
     assert_ne!(current_target, target);
-    let before_retry = store.stats().await?.retained();
+    let before_retry = store.usage().await?;
 
     let recovered = sessions
         .fork(ForkSessionRequest::new(operation.clone(), source))
@@ -4423,7 +3384,7 @@ async fn fork_receipt_retry_survives_later_heads_and_conflicting_reuse_fails() -
             ..
         } if exact_source == source && exact_target == target
     ));
-    assert_eq!(store.stats().await?.retained(), before_retry);
+    assert_eq!(store.usage().await?, before_retry);
 
     let stale = sessions
         .fork(ForkSessionRequest::new(
@@ -4434,7 +3395,7 @@ async fn fork_receipt_retry_survives_later_heads_and_conflicting_reuse_fails() -
         .expect_err("a new operation published from a stale locator");
     assert_eq!(stale.kind(), AgentSessionsErrorKind::StaleLocator);
     assert_eq!(stale.current_locator(), Some(current_source));
-    assert_eq!(store.stats().await?.retained(), before_retry);
+    assert_eq!(store.usage().await?, before_retry);
 
     let conflicting_runtime = runtime_binding_for(
         workspace,
@@ -4451,7 +3412,7 @@ async fn fork_receipt_retry_survives_later_heads_and_conflicting_reuse_fails() -
     .await
     .expect_err("one operation identity accepted contradictory branch semantics");
     assert_eq!(conflicting.kind(), AgentSessionsErrorKind::IdentityConflict);
-    assert_eq!(store.stats().await?.retained(), before_retry);
+    assert_eq!(store.usage().await?, before_retry);
     Ok(())
 }
 
@@ -4479,9 +3440,8 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
         .await?;
     assert!(matches!(outcome.outcome(), TurnResultOutcome::Completed(_)));
     let source = session.release().await?;
-    let source_loaded = store.load_branch(source.session_ref(), "test").await?;
-    let source_reference = source_loaded.checkpoint().reference();
-    let source_manifest = source_loaded.checkpoint().checkpoint().manifest();
+    let source_loaded = store.open(source.session_id()).await?;
+    let source_manifest = DriverState::from_rows(&source_loaded)?;
     let target_descriptor =
         descriptor_for_adapter("target.route", "target.model", "target.adapter")?;
     let target_runtime = runtime_binding_for(
@@ -4521,12 +3481,8 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
     );
     assert_eq!(binding.profile_reference(), "target.adapter");
 
-    let source_after = store.load_branch(source.session_ref(), "test").await?;
-    assert_eq!(source_after.head(), source_loaded.head());
-    assert_eq!(source_after.checkpoint().reference(), source_reference);
-    let target_loaded = store.load_branch(target.session_ref(), "test").await?;
-    let target_manifest = target_loaded.checkpoint().checkpoint().manifest();
-    assert_eq!(target_loaded.head().revision().get(), 0);
+    assert_eq!(source.session_id(), target.session_id());
+    let target_manifest = DriverState::from_rows(&store.open(target.session_id()).await?)?;
     assert_eq!(
         target_manifest.binding().protocol(),
         target_selector.protocol()
@@ -4558,7 +3514,7 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
         target_manifest.canonical().stable_prefix(),
         source_manifest.canonical().stable_prefix()
     );
-    assert!(target_manifest.family_artifact().is_none());
+    assert!(target_manifest.provider_state().is_none());
     assert!(
         target_manifest
             .canonical()
@@ -4594,7 +3550,7 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
         return Err("fresh rebind target did not reopen with its exact builder".into());
     };
     session.release().await?;
-    // The rebind moved the line's head: the source is read-only history.
+    // The rebind replaced the session head: the old locator is stale.
     let superseded = sessions
         .open(OpenSessionRequest::new(
             SessionOperationId::new("open:rebound-source")?,
@@ -4607,8 +3563,8 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
         ))
         .await
         .expect_err("a rebind source opened for work");
-    assert_eq!(superseded.kind(), AgentSessionsErrorKind::NotLineHead);
-    let accepted_stats = store.stats().await?.retained();
+    assert_eq!(superseded.kind(), AgentSessionsErrorKind::StaleLocator);
+    let accepted_stats = store.usage().await?;
 
     let recovered = Box::pin(sessions.rebind(RebindSessionRequest::new(
         operation.clone(),
@@ -4628,7 +3584,7 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
             && exact_target == target
             && recovered_binding == binding
     ));
-    assert_eq!(store.stats().await?.retained(), accepted_stats);
+    assert_eq!(store.usage().await?, accepted_stats);
 
     let changed_account_runtime = runtime_binding_for(
         Arc::clone(&workspace),
@@ -4648,7 +3604,7 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
         changed_account.kind(),
         AgentSessionsErrorKind::IdentityConflict
     );
-    assert_eq!(store.stats().await?.retained(), accepted_stats);
+    assert_eq!(store.usage().await?, accepted_stats);
 
     let mismatched_selector = SessionTargetBinding::new(
         ProtocolId::new("test.protocol")?,
@@ -4660,7 +3616,7 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
     );
     let selector_error = Box::pin(sessions.rebind(RebindSessionRequest::new(
         SessionOperationId::new("rebind:wrong-selector")?,
-        source,
+        target,
         mismatched_selector,
         runtime_binding_for(
             Arc::clone(&workspace),
@@ -4674,7 +3630,7 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
 
     let auth_error = Box::pin(sessions.rebind(RebindSessionRequest::new(
         SessionOperationId::new("rebind:missing-auth")?,
-        source,
+        target,
         target_selector.clone(),
         unauthenticated_runtime_binding(Arc::clone(&workspace), target_descriptor.clone())?,
     )))
@@ -4686,7 +3642,7 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
     let other_workspace = Arc::new(WorkspacePolicy::host(other_directory.path(), ".")?);
     let workspace_error = Box::pin(sessions.rebind(RebindSessionRequest::new(
         SessionOperationId::new("rebind:workspace-drift")?,
-        source,
+        target,
         target_selector.clone(),
         runtime_binding_for(other_workspace, target_descriptor.clone(), b"account-beta")?,
     )))
@@ -4703,7 +3659,7 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
     let unauthorized_tool_target = unauthorized_tool_runtime.target_binding();
     let tool_error = Box::pin(sessions.rebind(RebindSessionRequest::recompiling_target(
         SessionOperationId::new("rebind:canonical-tool-drift")?,
-        source,
+        target,
         unauthorized_tool_target,
         unauthorized_tool_runtime,
     )))
@@ -4724,14 +3680,14 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
     )))
     .await
     .expect_err("a superseded source rebound a second time");
-    assert_eq!(second_source.kind(), AgentSessionsErrorKind::NotLineHead);
-    let accepted_stats_after_tool_rebind = store.stats().await?.retained();
+    assert_eq!(second_source.kind(), AgentSessionsErrorKind::StaleLocator);
+    let accepted_stats_after_tool_rebind = store.usage().await?;
 
     let policy_binding = runtime_binding_for(workspace, target_descriptor, b"account-beta")?;
     let policy_error = Box::pin(
         sessions.rebind(RebindSessionRequest::new(
             SessionOperationId::new("rebind:policy-drift")?,
-            source,
+            target,
             target_selector,
             SessionRuntimeBinding::new(
                 policy_binding
@@ -4743,10 +3699,7 @@ async fn rebind_requires_fresh_matching_authority_and_recovers_without_reauth() 
     .await
     .expect_err("effect-policy drift published a rebind");
     assert_eq!(policy_error.kind(), AgentSessionsErrorKind::Revalidation);
-    assert_eq!(
-        store.stats().await?.retained(),
-        accepted_stats_after_tool_rebind
-    );
+    assert_eq!(store.usage().await?, accepted_stats_after_tool_rebind);
     Ok(())
 }
 
@@ -4777,10 +3730,7 @@ async fn recompiling_fork_rereads_changed_instruction_sources() -> TestResult {
     let outcome = session.agent().prompt("work").await?.result().await?;
     assert!(matches!(outcome.outcome(), TurnResultOutcome::Completed(_)));
     let source = session.release().await?;
-    let source_head = store
-        .load_branch(source.session_ref(), "test")
-        .await?
-        .head();
+    let source_head = store.open(source.session_id()).await?.session.head;
     let opened_sources = |locator: SessionLocator, operation: &'static str| {
         let sessions = &sessions;
         let workspace = Arc::clone(&workspace);
@@ -4789,7 +3739,6 @@ async fn recompiling_fork_rereads_changed_instruction_sources() -> TestResult {
                 .load_exact(locator, "test")
                 .await?
                 .checkpoint
-                .manifest()
                 .canonical()
                 .history()
                 .identity();
@@ -4819,7 +3768,6 @@ async fn recompiling_fork_rereads_changed_instruction_sources() -> TestResult {
         .load_exact(source, "test")
         .await?
         .checkpoint
-        .manifest()
         .canonical()
         .history()
         .identity();
@@ -4916,10 +3864,7 @@ async fn recompiling_fork_rereads_changed_instruction_sources() -> TestResult {
     assert!(refused.to_string().contains("rebind"), "{refused}");
 
     assert_eq!(
-        store
-            .load_branch(source.session_ref(), "test")
-            .await?
-            .head(),
+        store.open(source.session_id()).await?.session.head,
         source_head,
         "the source branch is never rewritten"
     );
@@ -4933,23 +3878,14 @@ async fn recompiling_fork_rereads_changed_instruction_sources() -> TestResult {
 
 #[tokio::test]
 async fn sqlite_reboot_retries_attach_fresh_runtime_without_republishing_history() -> TestResult {
-    struct BootClock(LeaseInstant);
-    impl LeaseClock for BootClock {
-        fn now(&self) -> Result<LeaseInstant, SessionStoreError> {
-            Ok(self.0)
-        }
-    }
-
     let directory = tempfile::tempdir()?;
     let database = directory.path().join("reboot-workflows.sqlite3");
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let open = |epoch, seconds| -> TestResult<(SqliteSessionStore, AgentSessions)> {
-        let clock = BootClock(LeaseInstant::new(
-            LeaseDomain::new([epoch; 16], [2; 32]),
-            seconds,
-            0,
+    let open_store = || -> TestResult<_> {
+        let store = Arc::new(SqliteRowStore::open(
+            &database,
+            MemoryStoreLimits::default(),
         )?);
-        let store = SqliteSessionStore::open_with_clock(&database, Arc::new(clock))?;
         let sessions = sessions_over(&store, RuntimeDurability::Required)?;
         Ok((store, sessions))
     };
@@ -4957,7 +3893,7 @@ async fn sqlite_reboot_retries_attach_fresh_runtime_without_republishing_history
         || durable_runtime_binding_for(Arc::clone(&workspace), descriptor()?, b"reboot-account");
     let create_operation = SessionOperationId::new("reboot:create")?;
     let fork_operation = SessionOperationId::new("reboot:fork")?;
-    let (store, sessions) = open(1, 100)?;
+    let (store, sessions) = open_store()?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
             create_operation.clone(),
@@ -4971,12 +3907,10 @@ async fn sqlite_reboot_retries_attach_fresh_runtime_without_republishing_history
     else {
         return Err("initial reboot fixture fork did not publish".into());
     };
-    let before = store.stats().await?.retained();
+    let before = store.usage().await?;
     drop((sessions, store));
 
-    // Exact old receipts retain their original boot's grants. These facade
-    // calls must tolerate retired-grant cleanup and acquire fresh authority.
-    let (store, sessions) = open(2, 1)?;
+    let (store, sessions) = open_store()?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(create_operation, binding()?))
         .await?;
@@ -4999,145 +3933,30 @@ async fn sqlite_reboot_retries_attach_fresh_runtime_without_republishing_history
         return Err("recovered target did not attach a runtime".into());
     };
     assert_eq!(session.release().await?, target);
-    let after = store.stats().await?.retained();
-    assert_eq!(after.sessions(), before.sessions());
-    assert_eq!(after.branches(), before.branches());
-    assert_eq!(after.checkpoints(), before.checkpoints());
-    assert_eq!(after.objects(), before.objects());
-    assert_eq!(after.object_bytes(), before.object_bytes());
+    let after = store.usage().await?;
+    assert_eq!(after, before);
     Ok(())
 }
 
-/// Commits a Working head over the released `source`: a turn root with a
-/// dispatched command and a prepared provider attempt, both owed recovery,
-/// then releases its lease the way a crashed driver leaves it. Returns the
-/// head and its running turn.
-async fn commit_working_head(
-    store: &SqliteSessionStore,
-    source: SessionLocator,
+async fn interrupt_prompt(
+    session: OpenedSession,
+    store: &Probe,
 ) -> TestResult<(SessionLocator, TurnId)> {
-    let genesis_loaded = store.load_branch(source.session_ref(), "test").await?;
-    let genesis = Arc::clone(genesis_loaded.checkpoint().checkpoint());
-    let source_topology = genesis.manifest().topology();
-    let lease = store
-        .acquire(AcquireBranch::new(
-            source.session_ref(),
-            RunId::try_from(Uuid::from_u128(0x5111))?,
-            NonZeroU64::new(30).ok_or("lease duration must be nonzero")?,
-        ))
-        .await?;
-    let turn_id = TurnId::try_from(Uuid::from_u128(0x5112))?;
-    let checkpoint_id = CheckpointId::try_from(Uuid::from_u128(0x5113))?;
-    let root = RuntimeWorkingRoot::Turn {
-        turn_id,
-        next_round: 1,
-    };
-    let canonical_input = b"diagnostic-working-root";
-    let command_bytes = serde_json::to_vec(&serde_json::json!({
-        "version": 1,
-        "canonical_input": canonical_input,
-        "effect": "Root",
-        "rejection": null,
-    }))?;
-    let command = DurableCommandRecord::new(
-        "diagnostic-working-root",
-        1,
-        Some(turn_id),
-        Digest::sha256(DigestDomain::Blob, 1, &[canonical_input])?,
-        ReconstructiveComponent::new(RuntimeComponentKind::Command, 1, command_bytes.as_slice())?,
-        DurableCommandDisposition::Accepted,
-        None,
-    )?;
-    let command_operation = DurableOperationRecord::new(
-        1,
-        DurableOperationKind::Command {
-            turn_id: Some(turn_id),
-        },
-        ReconstructiveComponent::new(RuntimeComponentKind::Operation, 1, command_bytes.as_slice())?,
-        vec![
-            DurableOperationTransition::new(
-                source.checkpoint_id(),
-                DurableOperationState::Prepared,
-            ),
-            DurableOperationTransition::new(checkpoint_id, DurableOperationState::Dispatched),
-        ],
-    )?;
-    let provider_operation = DurableOperationRecord::new(
-        2,
-        DurableOperationKind::Provider {
-            root: root.operation_root(),
-            attempt_id: AttemptId::try_from(Uuid::from_u128(0x5114))?,
-        },
-        ReconstructiveComponent::new(RuntimeComponentKind::Operation, 1, [1_u8].as_slice())?,
-        vec![DurableOperationTransition::new(
-            checkpoint_id,
-            DurableOperationState::Prepared,
-        )],
-    )?;
-    let ledger =
-        RuntimeOperationLedger::new(vec![command], vec![command_operation, provider_operation])?;
-    let command_signature = RecoveryHandlerSignature::new(
-        RecoveryObligationKind::Command,
-        RecoveryAction::FinalizationRequired,
+    let turn = session.agent().prompt("interrupted prompt").await?;
+    let turn_id = turn.id();
+    let result = turn.result().await?;
+    assert!(
+        matches!(result.outcome(), TurnResultOutcome::RecoveryRequired(_)),
+        "{:?}",
+        result.outcome()
     );
-    let provider_signature = RecoveryHandlerSignature::new(
-        RecoveryObligationKind::ProviderAttempt,
-        RecoveryAction::ProviderEvidenceRequired,
-    );
-    let manifest = genesis.manifest();
-    let working = Arc::new(RuntimeCheckpoint::new(RuntimeManifest::new(
-        manifest.provenance().clone(),
-        RuntimeTopology {
-            session_id: source_topology.session_id,
-            branch_id: source_topology.branch_id,
-            checkpoint_id,
-            parent_checkpoint_id: Some(source_topology.checkpoint_id),
-            branch_revision: 1,
-            fork: None,
-            line: source_topology.line,
-            line_generation: source_topology.line_generation,
-            lease_fence: lease.fence().get(),
-            commit_identity: Digest::sha256(
-                DigestDomain::ProviderOperation,
-                1,
-                &[b"working-inspection"],
-            )?,
-        },
-        RuntimeLifecycle::Working {
-            root,
-            recovery_phase: WorkingRecoveryPhase::DispatchEvidence,
-            obligations: vec![
-                RecoveryObligation::new(1, command_signature),
-                RecoveryObligation::new(2, provider_signature),
-            ],
-        },
-        manifest.harness_plan_component().clone(),
-        manifest.provider_configuration().clone(),
-        manifest.canonical().clone(),
-        manifest.binding().clone(),
-        manifest.tools().clone(),
-        ledger,
-        manifest.family_artifact().cloned(),
-        manifest.interpreter_observation().cloned(),
-        plakous_agent::internal::JobLedger::default(),
-        manifest.named_state().clone(),
-        manifest.durability(),
-    )?)?);
-    let bundle = RuntimeCheckpointCodec::advance(&working, genesis_loaded.checkpoint().bundle())?;
-    let committed = store
-        .commit(CommitCheckpoint::new(
-            lease.clone(),
-            genesis_loaded.head(),
-            bundle,
-        ))
-        .await?;
-    store.release(lease).await?;
-    let head = SessionLocator::new(
-        committed.head().session().session_id(),
-        committed.head().session().branch_id(),
-        committed.head().checkpoint().checkpoint_id(),
-    );
-    Ok((head, turn_id))
+    let locator = session.locator();
+    let _ = session.release().await;
+    store.resume_commits();
+    let rows = store.open(locator.session_id()).await?;
+    assert_eq!(rows.session.head.checkpoint, locator.checkpoint_id());
+    assert!(rows.open_root.is_some());
+    Ok((locator, turn_id))
 }
 
 #[tokio::test]
@@ -5145,40 +3964,36 @@ async fn sqlite_recovery_inspection_reports_working_obligations_without_mutation
     let directory = tempfile::tempdir()?;
     let database = directory.path().join("working-inspect.sqlite3");
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = SqliteSessionStore::open_with_clock(
-        &database,
-        Arc::new(FixedLeaseClock::new(timestamp()?)),
-    )?;
+    let store = Probe::new(
+        Arc::new(SqliteRowStore::open(
+            &database,
+            MemoryStoreLimits::default(),
+        )?),
+        Cut::Prepared,
+    );
     let sessions = sessions_over(&store, RuntimeDurability::Required)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
             SessionOperationId::new("inspect:working:create")?,
-            durable_runtime_binding_for(workspace, descriptor()?, b"working-inspect-account")?,
+            durable_completing_runtime_binding_for(
+                workspace,
+                descriptor()?,
+                b"working-inspect-account",
+            )?,
         ))
         .await?;
-    let source = session.release().await?;
-    let genesis_loaded = store.load_branch(source.session_ref(), "test").await?;
-    assert_eq!(
-        AgentSessions::inspect_recovery_sqlite(&database, source)?,
-        RecoveryRequiredReport::from_checkpoint(source, genesis_loaded.checkpoint().checkpoint())
-    );
-    let (head, _) = commit_working_head(&store, source).await?;
+    assert!(sessions.head_is_quiescent(session.locator()).await?);
+    let (head, _) = interrupt_prompt(session, &store).await?;
     let wal = PathBuf::from(format!("{}-wal", database.display()));
     assert!(
         wal.metadata()?.len() > 0,
         "working head must remain in a live WAL"
     );
-    let before = store.stats().await?.retained();
-    let report = AgentSessions::inspect_recovery_sqlite(&database, head)?
-        .ok_or("Working head reported quiescent")?;
-    let full = SqliteSessionStore::inspect_branch(&database, head.session_ref())?;
-    assert_eq!(
-        Some(report.clone()),
-        RecoveryRequiredReport::from_checkpoint(head, full.checkpoint().checkpoint())
-    );
-    let page = AgentSessions::inspect_history_page_sqlite(
-        &database,
-        &SessionHistoryPageRequest::new(
+    let before = store.usage().await?;
+    let (inspection, report) = rehearsal::inspect(&sessions, head).await?;
+    let report = report.ok_or("working head reported quiescent")?;
+    let page = sessions
+        .history_page(SessionHistoryPageRequest::new(
             head,
             head.checkpoint_id(),
             SessionHistoryVisibility::Content,
@@ -5187,27 +4002,22 @@ async fn sqlite_recovery_inspection_reports_working_obligations_without_mutation
             32,
             4096,
             None,
-        ),
-    )?;
+        ))
+        .await?;
     let SessionHistoryPageOutcome::Page { items, next, .. } = page else {
         return Err("Working inspection requested a resnapshot".into());
     };
-    assert!(
-        items.is_empty(),
-        "inspection invented uncommitted Working content"
-    );
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].display_text(), Some("interrupted prompt"));
     assert!(next.is_none());
     assert_eq!(report.locator(), head);
     assert_eq!(report.phase(), SessionRecoveryPhase::DispatchEvidence);
     assert_eq!(report.obligations().len(), 2);
-    {
-        let inspection = rehearsal::inspect_sqlite(&database, head)?;
-        assert_eq!(
-            inspection.outcome,
-            rehearsal::OfflineReopenOutcome::RecoversAbandonedTurn
-        );
-        assert!(inspection.job_config_verified);
-    }
+    assert_eq!(
+        inspection.outcome,
+        rehearsal::OfflineReopenOutcome::RecoversAbandonedTurn
+    );
+    assert!(inspection.job_config_verified);
     assert_eq!(report.obligations()[0].operation_id(), 1);
     assert_eq!(
         report.obligations()[0].action(),
@@ -5218,7 +4028,7 @@ async fn sqlite_recovery_inspection_reports_working_obligations_without_mutation
         report.obligations()[1].action(),
         SessionRecoveryAction::ProviderEvidenceRequired
     );
-    assert_eq!(store.stats().await?.retained(), before);
+    assert_eq!(store.usage().await?, before);
     Ok(())
 }
 
@@ -5230,7 +4040,7 @@ async fn exact_open_reports_stale_head_and_never_substitutes_current() -> TestRe
         current.branch_id(),
         CheckpointId::try_from(Uuid::from_u128(999))?,
     );
-    let before = store.load_branch(current.session_ref(), "test").await?;
+    let before = store.open(current.session_id()).await?;
     let status_error = sessions
         .context_status(ContextStatusRequest::new(
             SessionOperationId::new("status:stale")?,
@@ -5273,39 +4083,8 @@ async fn exact_open_reports_stale_head_and_never_substitutes_current() -> TestRe
 async fn scripted_working_checkpoint_is_recovery_only_and_never_mutated() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let descriptor = descriptor()?;
-    let authority = RuntimeModelAuthority::new(
-        &descriptor,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"working-account"])?,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"working-credential"])?,
-        1,
-        timestamp()?,
-        None,
-    )?;
-    let model = Arc::new(
-        plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
-            .with_runtime_authority(authority.clone()),
-    );
-    let registry = ToolRegistryBuilder::default().freeze();
-    let configured = crate::test_model::configured_model(
-        model,
-        descriptor.clone(),
-        authority.clone(),
-        registry.definitions().iter().cloned(),
-        LocalDurabilityDisposition::Ephemeral,
-        OutputBoundDisposition::Enforced(
-            NonZeroU32::new(128).ok_or("nonzero session output bound")?,
-        ),
-    )?;
-    let runtime = SessionRuntimeBinding::new(
-        AgentBuilder::new(configured, registry, Arc::clone(&workspace)).request_policy(
-            AgentRequestPolicy::new(
-                GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
-                ReasoningPolicy::Disabled,
-            ),
-        ),
-    );
-    let store = memory_store()?;
+    let runtime = completing_runtime_binding_for(workspace, descriptor()?, b"working")?;
+    let store = Probe::new(memory_store()?, Cut::Prepared);
     let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
@@ -5313,32 +4092,9 @@ async fn scripted_working_checkpoint_is_recovery_only_and_never_mutated() -> Tes
             runtime,
         ))
         .await?;
-    let source = session.locator();
-    session.release().await?;
-    let (working_locator, _) = commit_working_head(&store, source).await?;
-    let before = store
-        .load_branch(working_locator.session_ref(), "test")
-        .await?;
-    let before_stats = store.stats().await?.retained();
-    let (_, runtime) = runtime_binding()?;
-    // Reopening is the one verb this checkpoint is no longer recovery-only for.
-    // Its outstanding work is the turn's own dispatched command and one provider
-    // attempt, which is exactly what a user reopening the session may abandon
-    // (spec 01 §13.1), so the open no longer turns the caller away; this
-    // fixture's hand-built branch simply has no environment to build on. Every
-    // other verb below still refuses, and nothing is mutated either way.
-    let open = sessions
-        .open(OpenSessionRequest::new(
-            SessionOperationId::new("working:open")?,
-            working_locator,
-            runtime,
-        ))
-        .await;
-    assert!(
-        !matches!(open, Ok(OpenSessionOutcome::RecoveryRequired { .. })),
-        "a reopen may abandon an unfinished model request"
-    );
-
+    let (working_locator, _) = interrupt_prompt(session, &store).await?;
+    let before = store.open(working_locator.session_id()).await?;
+    let before_stats = store.usage().await?;
     let (_directory, compact_runtime) = runtime_binding()?;
     let compact = sessions
         .compact(CompactSessionRequest::new(
@@ -5400,16 +4156,9 @@ async fn scripted_working_checkpoint_is_recovery_only_and_never_mutated() -> Tes
         } if operation_id.as_str() == "working:rebind"
             && recovery.locator() == working_locator
     ));
-    let after = store
-        .load_branch(working_locator.session_ref(), "test")
-        .await?;
-    assert_eq!(after.head(), before.head());
-    assert_eq!(
-        after.checkpoint().reference(),
-        before.checkpoint().reference()
-    );
-    assert_eq!(store.stats().await?.retained(), before_stats);
+    assert_eq!(store.usage().await?, before_stats);
 
+    assert_eq!(before, store.open(working_locator.session_id()).await?);
     assert_eq!(provider_obligation.operation_id(), 2);
 
     Ok(())
@@ -5707,7 +4456,9 @@ mod portable_history {
             seed_and_prompt(directory.path(), "same", carried, descriptor()?, account).await?;
         assert_next_request_history(&seen, &carried_segments()?, true)?;
 
-        let exported = AgentSessions::export_history_sqlite(&database, locator)?;
+        let exported = sqlite_test_sessions(&database)?
+            .export_history(locator)
+            .await?;
         assert_eq!(exported.replay_account(), account_reference(account)?);
         assert_eq!(exported.replay_model().as_str(), "test.model");
         assert_eq!(
@@ -5728,7 +4479,10 @@ mod portable_history {
         .await?;
         assert_next_request_history(&reimported, exported.segments(), true)?;
         assert_eq!(
-            AgentSessions::export_history_sqlite(again_database, again_locator)?.named_state()?,
+            sqlite_test_sessions(&again_database)?
+                .export_history(again_locator)
+                .await?
+                .named_state()?,
             exported.named_state()?
         );
         Ok(())
@@ -5786,7 +4540,7 @@ mod portable_history {
         );
         assert!(test_lock(&captured).is_none());
         let locator = session.release().await?;
-        let exported = AgentSessions::export_history_sqlite(&database, locator)?;
+        let exported = sessions.export_history(locator).await?;
         assert_same_history(exported.segments(), &segments)?;
         Ok(())
     }
@@ -5939,7 +4693,7 @@ async fn recompiling_fork_tool_change_refusal_names_canonical_tool_authority() -
         ))
         .await?;
     let source = session.release().await?;
-    let before = store.stats().await?.retained();
+    let before = store.usage().await?;
     let refused = sessions
         .fork(ForkSessionRequest::recompiling(
             SessionOperationId::new("fork:recompiling-tools")?,
@@ -5964,7 +4718,7 @@ async fn recompiling_fork_tool_change_refusal_names_canonical_tool_authority() -
             .contains("fork changed canonical tool authority"),
         "the tool-change refusal Plak maps for /fork is not what Plakous says: {refused}"
     );
-    assert_eq!(store.stats().await?.retained(), before);
+    assert_eq!(store.usage().await?, before);
     Ok(())
 }
 
@@ -6012,12 +4766,15 @@ async fn recompiling_fork_source_derived_fork_identity_equals_builder_identity()
         target: recorded_target,
         ..
     } = sessions
-        .rebind(RebindSessionRequest::recompiling_target(
-            SessionOperationId::new("fork:recompiling-identity")?,
-            source,
-            builder_target,
-            instructed("instructions after the file was edited")?,
-        ))
+        .rebind(
+            RebindSessionRequest::recompiling_target(
+                SessionOperationId::new("fork:recompiling-identity")?,
+                source,
+                builder_target,
+                instructed("instructions after the file was edited")?,
+            )
+            .starting_line(),
+        )
         .await?
     else {
         return Err("the fork's rebind identity differs from its builder's own target".into());
@@ -6030,9 +4787,10 @@ async fn recompiling_fork_source_derived_fork_identity_equals_builder_identity()
 async fn attached_context_status_uses_driver_authority_without_store_reads() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = CrashCutStore::observing(SqliteSessionStore::open(
-        directory.path().join("context-status.sqlite3"),
-    )?);
+    let store = Arc::new(CrashCutStore::observing(SqliteRowStore::open(
+        &directory.path().join("context-status.sqlite3"),
+        MemoryStoreLimits::default(),
+    )?));
     let sessions = sessions_over(&store, RuntimeDurability::Required)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
@@ -6079,145 +4837,73 @@ async fn attached_context_status_uses_driver_authority_without_store_reads() -> 
 
 #[cfg(all(feature = "codex", feature = "grok", feature = "claude"))]
 #[tokio::test]
-async fn attached_context_status_revives_expired_but_refuses_taken_over_and_archived_owners()
--> TestResult {
-    struct AdvancingClock(std::sync::atomic::AtomicU64);
-    impl LeaseClock for AdvancingClock {
-        fn now(&self) -> Result<LeaseInstant, SessionStoreError> {
-            LeaseInstant::new(
-                LeaseDomain::new([1; 16], [2; 32]),
-                self.0.load(Ordering::Acquire),
-                0,
-            )
-        }
-    }
-    for disposition in ["revive", "takeover", "archive"] {
-        let directory = tempfile::tempdir()?;
-        let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-        let clock = Arc::new(AdvancingClock(std::sync::atomic::AtomicU64::new(1)));
-        let store =
-            SqliteSessionStore::in_memory_with_clock(MemoryStoreLimits::default(), clock.clone())?;
-        let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
-        let CreateSessionOutcome::Created { session, .. } = sessions
-            .create(CreateSessionRequest::new(
-                SessionOperationId::new("create:lost-owner-context")?,
-                runtime_binding_for(
-                    Arc::clone(&workspace),
+async fn attached_context_status_qualifies_scheduled_compaction() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let store = memory_store()?;
+    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
+    let CreateSessionOutcome::Created { session, .. } = sessions
+        .create(CreateSessionRequest::new(
+            SessionOperationId::new("create:lost-owner-context")?,
+            runtime_binding_for(
+                Arc::clone(&workspace),
+                crate::test_model::with_shared_window_context_contract(
+                    descriptor_without_context_contract("test.route", "test.model")?,
+                    timestamp()?,
+                    80,
+                )?,
+                b"lost-owner-context",
+            )?,
+        ))
+        .await?;
+    let locator = session.locator();
+    let status = sessions
+        .context_status(ContextStatusRequest::new(
+            SessionOperationId::new("status:lost-owner-context")?,
+            locator,
+            ContextQuery::Current,
+        ))
+        .await?;
+    assert!(matches!(
+        status.kind(),
+        SessionContextStatusKind::Available(_)
+    ));
+    let pending = "pending after suspend";
+    let preflight = sessions
+        .context_status(ContextStatusRequest::new(
+            SessionOperationId::new("status:pending-after-suspend")?,
+            locator,
+            ContextQuery::WithPendingUserInput(pending.to_owned().into()),
+        ))
+        .await?;
+    assert!(
+        matches!(preflight.kind(), SessionContextStatusKind::Available(status)
+                if matches!(status.kind(), ContextStatusKind::WouldOverflow(_) | ContextStatusKind::ProtectedOverflow(_)))
+    );
+    let outcome = sessions
+        .compact(
+            CompactSessionRequest::new(
+                SessionOperationId::new("compact:after-suspend")?,
+                locator,
+                CompactReason::Scheduled,
+                compaction_runtime_binding_for(
+                    workspace,
                     crate::test_model::with_shared_window_context_contract(
                         descriptor_without_context_contract("test.route", "test.model")?,
                         timestamp()?,
                         80,
                     )?,
                     b"lost-owner-context",
+                    LocalDurabilityDisposition::Ephemeral,
                 )?,
-            ))
-            .await?;
-        let locator = session.locator();
-        let loaded = store.load_branch(locator.session_ref(), "test").await?;
-        clock.0.store(10_000, Ordering::Release);
-        if disposition == "archive" {
-            store
-                .archive(ArchiveSession::new(
-                    locator.session_id(),
-                    loaded.session().revision(),
-                ))
-                .await?;
-        } else if disposition == "takeover" {
-            store
-                .acquire(AcquireBranch::new(
-                    locator.session_ref(),
-                    RunId::try_from(Uuid::from_u128(0x9876))?,
-                    NonZeroU64::new(30).ok_or("lease duration")?,
-                ))
-                .await?;
-        }
-        let status = sessions
-            .context_status(ContextStatusRequest::new(
-                SessionOperationId::new("status:lost-owner-context")?,
-                locator,
-                ContextQuery::Current,
-            ))
-            .await?;
-        if disposition == "revive" {
-            assert!(matches!(
-                status.kind(),
-                SessionContextStatusKind::Available(_)
-            ));
-            let pending = "pending after suspend";
-            let preflight = sessions
-                .context_status(ContextStatusRequest::new(
-                    SessionOperationId::new("status:pending-after-suspend")?,
-                    locator,
-                    ContextQuery::WithPendingUserInput(pending.to_owned().into()),
-                ))
-                .await?;
-            assert!(
-                matches!(preflight.kind(), SessionContextStatusKind::Available(status)
-                if matches!(status.kind(), ContextStatusKind::WouldOverflow(_) | ContextStatusKind::ProtectedOverflow(_)))
-            );
-            let outcome = sessions
-                .compact(
-                    CompactSessionRequest::new(
-                        SessionOperationId::new("compact:after-suspend")?,
-                        locator,
-                        CompactReason::Scheduled,
-                        compaction_runtime_binding_for(
-                            workspace,
-                            crate::test_model::with_shared_window_context_contract(
-                                descriptor_without_context_contract("test.route", "test.model")?,
-                                timestamp()?,
-                                80,
-                            )?,
-                            b"lost-owner-context",
-                            LocalDurabilityDisposition::Ephemeral,
-                        )?,
-                    )
-                    .with_pending_user_input(pending.to_owned().into()),
-                )
-                .await?;
-            assert!(matches!(
-                outcome,
-                CompactSessionOutcome::NoEligibleRange { .. }
-            ));
-            session.release().await?;
-        } else {
-            assert!(matches!(
-                status.kind(),
-                SessionContextStatusKind::Unavailable(_)
-            ));
-            // The old owner cannot release the successor's lease.
-            drop(session);
-        }
-    }
-    Ok(())
-}
-
-#[test]
-fn responses_family_artifact_revisions_match_provider_codec() -> TestResult {
-    use plakous_providers::families::responses::{
-        RESPONSES_ARTIFACT_CODEC_REVISION, RESPONSES_ARTIFACT_SCHEMA_REVISION,
-    };
-
-    assert_eq!(
-        RESPONSES_FAMILY_ARTIFACT_SCHEMA_REVISION,
-        RESPONSES_ARTIFACT_SCHEMA_REVISION
-    );
-    assert_eq!(
-        RESPONSES_FAMILY_ARTIFACT_CODEC_REVISION,
-        RESPONSES_ARTIFACT_CODEC_REVISION
-    );
-    let binding = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"responses-parity"])?;
-    let artifact = FamilyArtifact::new(
-        "responses",
-        RESPONSES_ARTIFACT_SCHEMA_REVISION,
-        RESPONSES_ARTIFACT_CODEC_REVISION,
-        binding,
-        b"responses-artifact-parity".as_slice(),
-    )?;
-    assert_eq!(
-        artifact.schema_revision(),
-        RESPONSES_ARTIFACT_SCHEMA_REVISION
-    );
-    assert_eq!(artifact.codec_revision(), RESPONSES_ARTIFACT_CODEC_REVISION);
+            )
+            .with_pending_user_input(pending.to_owned().into()),
+        )
+        .await?;
+    assert!(matches!(
+        outcome,
+        CompactSessionOutcome::NoEligibleRange { .. }
+    ));
+    session.release().await?;
     Ok(())
 }

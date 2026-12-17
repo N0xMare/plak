@@ -2,7 +2,7 @@
 use super::{
     CanonicalHistory, CheckpointId, Digest, DigestDomain, EntryId, HistorySegment,
     HistorySegmentKind, MAX_RUNTIME_RECORDS, RuntimeCompactionStrategy, RuntimeContextState,
-    RuntimeManifestError, validate_digest,
+    StateError, validate_digest,
 };
 
 /// Semantic facts decoded from a persisted imported compaction selection.
@@ -28,12 +28,11 @@ pub struct ImportedCompactionSelection {
 }
 
 impl ImportedCompactionFacts {
-    fn validate(&self) -> Result<(), RuntimeManifestError> {
+    fn validate(&self) -> Result<(), StateError> {
         if let Some(operation) = self.source_operation {
             validate_digest(operation, DigestDomain::ProviderOperation)?;
         }
-        let bound =
-            u32::try_from(MAX_RUNTIME_RECORDS).map_err(|_| RuntimeManifestError::RecordLimit)?;
+        let bound = u32::try_from(MAX_RUNTIME_RECORDS).map_err(|_| StateError::RecordLimit)?;
         if self.prefix_segments == 0
             || self.prefix_segments > bound
             || self.trailing_segments >= self.prefix_segments
@@ -42,19 +41,16 @@ impl ImportedCompactionFacts {
                 .replaced_segments
                 .is_some_and(|count| count == 0 || count > bound)
         {
-            return Err(RuntimeManifestError::InvalidCompactionProvenance);
+            return Err(StateError::InvalidCompactionProvenance);
         }
         Ok(())
     }
 
-    fn summary<'a>(
-        &self,
-        history: &'a CanonicalHistory,
-    ) -> Result<&'a HistorySegment, RuntimeManifestError> {
+    fn summary<'a>(&self, history: &'a CanonicalHistory) -> Result<&'a HistorySegment, StateError> {
         self.validate()?;
         let prefix_len = self.prefix_segments as usize;
         if history.segments().len() < prefix_len {
-            return Err(RuntimeManifestError::InvalidCompactionProvenance);
+            return Err(StateError::InvalidCompactionProvenance);
         }
         let mut matches = history
             .segments()
@@ -70,9 +66,9 @@ impl ImportedCompactionFacts {
             });
         let (index, summary) = matches
             .next()
-            .ok_or(RuntimeManifestError::InvalidCompactionProvenance)?;
+            .ok_or(StateError::InvalidCompactionProvenance)?;
         if matches.next().is_some() || self.trailing_segments as usize > prefix_len - index - 1 {
-            return Err(RuntimeManifestError::InvalidCompactionProvenance);
+            return Err(StateError::InvalidCompactionProvenance);
         }
         Ok(summary)
     }
@@ -82,11 +78,11 @@ impl ImportedCompactionSelection {
     pub(super) fn new(
         facts: ImportedCompactionFacts,
         history: &CanonicalHistory,
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         let summary = facts.summary(history)?.identity();
         let prefix = history
             .segment_prefix_identity(facts.prefix_segments as usize)
-            .map_err(|_| RuntimeManifestError::InvalidCompactionProvenance)?;
+            .map_err(|_| StateError::InvalidCompactionProvenance)?;
         Ok(Self {
             facts,
             prefix,
@@ -105,18 +101,15 @@ impl ImportedCompactionSelection {
         self.summary
     }
 
-    pub(super) fn validate(&self) -> Result<(), RuntimeManifestError> {
+    pub(super) fn validate(&self) -> Result<(), StateError> {
         self.facts.validate()?;
         validate_digest(self.prefix, DigestDomain::CanonicalHistory)?;
         validate_digest(self.summary, DigestDomain::CanonicalHistorySegment)
     }
 
-    pub(super) fn validate_history(
-        &self,
-        history: &CanonicalHistory,
-    ) -> Result<(), RuntimeManifestError> {
+    pub(super) fn validate_history(&self, history: &CanonicalHistory) -> Result<(), StateError> {
         if Self::new(self.facts.clone(), history)? != *self {
-            return Err(RuntimeManifestError::InvalidCompactionProvenance);
+            return Err(StateError::InvalidCompactionProvenance);
         }
         Ok(())
     }
@@ -129,7 +122,7 @@ impl RuntimeContextState {
         &self,
         source_checkpoint: CheckpointId,
         history: &CanonicalHistory,
-    ) -> Result<Option<ImportedCompactionFacts>, RuntimeManifestError> {
+    ) -> Result<Option<ImportedCompactionFacts>, StateError> {
         self.validate_history(history)?;
         if let Some(imported) = &self.imported_compaction {
             return Ok(Some(imported.facts.clone()));
@@ -142,20 +135,19 @@ impl RuntimeContextState {
             return Ok(None);
         };
         if summaries.next().is_some() {
-            return Err(RuntimeManifestError::InvalidCompactionProvenance);
+            return Err(StateError::InvalidCompactionProvenance);
         }
         let entry = summary
             .items()
             .first()
-            .ok_or(RuntimeManifestError::InvalidCompactionProvenance)?
+            .ok_or(StateError::InvalidCompactionProvenance)?
             .id();
         let (checkpoint, operation, prefix_segments, trailing_segments) =
             self.compaction.as_ref().map_or(
                 (
                     source_checkpoint,
                     None,
-                    u32::try_from(history.segments().len())
-                        .map_err(|_| RuntimeManifestError::RecordLimit)?,
+                    u32::try_from(history.segments().len()).map_err(|_| StateError::RecordLimit)?,
                     0,
                 ),
                 |proof| {
@@ -190,12 +182,12 @@ impl RuntimeContextState {
         &self,
         facts: ImportedCompactionFacts,
         history: &CanonicalHistory,
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         if self.compaction.is_some()
             || self.imported_compaction.is_some()
             || self.transition.is_some()
         {
-            return Err(RuntimeManifestError::InvalidContextState);
+            return Err(StateError::InvalidContextState);
         }
         let mut state = self.clone();
         state.occupancy_anchor = None;

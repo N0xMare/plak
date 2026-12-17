@@ -1,13 +1,5 @@
 use super::*;
 
-pub(super) fn durable_owner(agent: &Agent) -> Result<RunId, &'static str> {
-    agent
-        .inner
-        .authority
-        .lease_owner()
-        .ok_or("agent omitted its durable lease owner")
-}
-
 #[test]
 fn command_identity_is_bounded_and_ack_is_stable() -> TestResult {
     let command_id = CommandId::new("queue-item:42")?;
@@ -285,78 +277,6 @@ fn checkpoint_ids_are_run_scoped_deterministic_uuid_v8_values() -> TestResult {
     assert_ne!(first, second);
     assert_eq!(first.as_uuid().as_bytes()[6] >> 4, 8);
     assert_eq!(first.as_uuid().as_bytes()[8] >> 6, 2);
-    Ok(())
-}
-
-#[test]
-fn lost_ack_recovery_requires_exact_old_new_and_commit_identity() -> TestResult {
-    let session = SessionRef::new(
-        SessionId::try_from(uuid::Uuid::from_u128(90))?,
-        BranchId::try_from(uuid::Uuid::from_u128(91))?,
-    );
-    let owner = RunId::try_from(uuid::Uuid::from_u128(92))?;
-    let lease = BranchLease::from_store(
-        session,
-        owner,
-        NonZeroU64::new(4).unwrap(),
-        lease_instant(100, 0)?,
-        NonZeroU64::new(30).unwrap(),
-    );
-    let address =
-        |label: &'static [u8]| -> Result<RuntimeObjectAddress, Box<dyn std::error::Error>> {
-            Ok(RuntimeObjectAddress::from_store_parts(
-                RuntimeObjectKind::ManifestRoot,
-                RUNTIME_FORMAT_EPOCH,
-                Digest::sha256(DigestDomain::Blob, RUNTIME_FORMAT_EPOCH, &[label])?,
-            )?)
-        };
-    let integrity =
-        |label: &'static [u8]| Digest::sha256(DigestDomain::ProviderOperation, 3, &[label]);
-    let old_ref = CheckpointObjectRef::from_store(
-        CheckpointId::try_from(uuid::Uuid::from_u128(93))?,
-        address(b"old")?,
-        integrity(b"old")?,
-    );
-    let new_ref = CheckpointObjectRef::from_store(
-        CheckpointId::try_from(uuid::Uuid::from_u128(94))?,
-        address(b"new")?,
-        integrity(b"new")?,
-    );
-    let old = BranchHead::from_store(session, BranchRevision::INITIAL, old_ref);
-    let new = BranchHead::from_store(session, BranchRevision::from_store(1), new_ref);
-    let commit_identity = Digest::sha256(DigestDomain::ProviderOperation, 3, &[b"commit"])?;
-    let recovered = CommittedCheckpoint::from_store(
-        CommitOperation::from_store(lease.clone(), old, new_ref, commit_identity),
-        CommitReceipt::from_store(new_ref, old, new, crate::feed::FeedSeq::new(2)),
-    );
-    assert!(recovered_commit_matches_exact(
-        &recovered,
-        &lease,
-        old,
-        new_ref,
-        commit_identity,
-    ));
-    assert!(!recovered_commit_matches_exact(
-        &recovered,
-        &lease,
-        new,
-        new_ref,
-        commit_identity,
-    ));
-    assert!(!recovered_commit_matches_exact(
-        &recovered,
-        &lease,
-        old,
-        old_ref,
-        commit_identity,
-    ));
-    assert!(!recovered_commit_matches_exact(
-        &recovered,
-        &lease,
-        old,
-        new_ref,
-        Digest::sha256(DigestDomain::ProviderOperation, 3, &[b"other-commit"],)?,
-    ));
     Ok(())
 }
 

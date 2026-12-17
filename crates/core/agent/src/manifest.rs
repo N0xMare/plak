@@ -1,9 +1,5 @@
-//! Reconstruction-complete runtime manifests and immutable checkpoints.
-//!
-//! The content-addressed closed object graph is the sole persisted checkpoint
-//! codec. This module owns the semantic values and the small canonical value
-//! encodings used by that graph. Exact bytes from versioned component codecs
-//! remain mandatory reconstruction data; digests never substitute for them.
+//! Validated, in-memory driver state. The store persists individual rows, not
+//! this aggregate. Reopening reconstructs it without executing any operation.
 
 // The persisted fields are the constructor arguments. Only the constructor
 // can admit the decoded values, including when nested in another record.
@@ -32,18 +28,17 @@ macro_rules! checked_record {
     (@admit $constructor:ident, $($field:ident),*) => { Self::$constructor($($field),*) };
 }
 
-pub(crate) mod binary;
-mod bindings;
-mod codec;
+mod canonical;
+mod components;
 mod context_state;
-mod encoding;
+mod hydration;
 mod jobs;
-mod ledger;
 mod lifecycle;
 pub(crate) mod named_state;
 pub use named_state::NamedState;
 mod operations;
-mod state;
+mod records;
+mod revalidation;
 pub(crate) use context_state::ResidencySelectionAudit;
 pub use context_state::{
     CompactionInvalidation, CompactionProvenance, ContextEvaluationAudit,
@@ -51,44 +46,23 @@ pub use context_state::{
     RuntimeContextTransitionKind, SemanticCompactionPublication,
 };
 #[cfg(test)]
-pub(crate) use encoding::encode_bundle_operation_record;
-#[allow(
-    clippy::wildcard_imports,
-    reason = "the encoding split shares the manifest vocabulary"
-)]
-use encoding::*;
-pub(crate) use encoding::{
-    assemble_bundle_manifest, decode_bundle_component, decode_bundle_family_artifact,
-    decode_bundle_history_segment, decode_bundle_metadata, decode_bundle_provider_configuration,
-    decode_bundle_stable_prefix, encode_bundle_component, encode_bundle_family_artifact,
-    encode_bundle_history_segment, encode_bundle_metadata, encode_bundle_metadata_value,
-    encode_bundle_provider_configuration, encode_bundle_stable_prefix,
-};
-#[cfg(test)]
 pub(crate) use jobs::fixture_job_owner;
 pub use jobs::{JobLedger, JobRow, JobTerminal, JobTerminalStatus, LineJobTerminal};
 use operations::validate_composition_graph;
 
-pub use ledger::RuntimeOperationLedger;
-#[allow(
-    clippy::wildcard_imports,
-    reason = "the ledger split shares the manifest vocabulary"
-)]
-use ledger::*;
-pub(crate) use ledger::{OperationLedgerMutationRef, RetentionAnchor};
-#[allow(
-    clippy::wildcard_imports,
-    reason = "the lifecycle split shares the manifest vocabulary"
-)]
-use lifecycle::*;
 pub use lifecycle::{
     RecoveryAction, RecoveryHandlerSignature, RecoveryObligation, RecoveryObligationKind,
     RuntimeLifecycle, WorkingRecoveryPhase,
 };
+use lifecycle::{validate_lifecycle, validate_operation_transitions};
+pub(crate) use records::RetentionAnchor;
+pub use records::RuntimeOperationLedger;
+pub use revalidation::{
+    RevalidationError, RuntimeRehydration, RuntimeRehydrationError, RuntimeRevalidationWitness,
+};
+pub(crate) use revalidation::{holds_retired_composition, require_recoverable};
 
-pub(crate) use codec::{OperationRecordWire, RuntimeLifecycleCodec};
-use codec::{decode_envelope, encode_envelope};
-pub(crate) use codec::{json, parse};
+use crate::session::rows::OpenRoot;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -98,13 +72,13 @@ use std::sync::Arc;
 #[cfg(test)]
 use plakous_model::ContextHistoryPlan;
 use plakous_model::{
-    ActiveFamilyArtifact, AttemptId, BranchId, CallId, CanonicalHistory, CheckpointId,
-    CompiledProviderConfiguration, ContextAnchor, ConversationView, Digest, DigestAlgorithm,
-    DigestDomain, EntryId, HistorySegment, HistorySegmentKind, LineId, LocalDurabilityDisposition,
-    ModelAdapterProfileId, ModelCacheAffinity, ModelFamilyId, ModelId, ModelOperationRoot,
-    ProtocolId, ReasoningEffortDisposition, ReasoningPolicy, RouteId,
-    SealedFamilyArtifactCandidate, SemanticCompactionCut, SessionId, SessionWorkflowRootId,
-    StableRequestPrefix, Timestamp, ToolCallBlock, TurnId, Usage, WorkingProjection,
+    AttemptId, BranchId, CallId, CanonicalHistory, CheckpointId, CompiledProviderConfiguration,
+    ContextAnchor, ConversationView, Digest, DigestAlgorithm, DigestDomain, EntryId,
+    HistorySegment, HistorySegmentKind, LineId, LocalDurabilityDisposition, ModelAdapterProfileId,
+    ModelCacheAffinity, ModelFamilyId, ModelId, ModelOperationRoot, ProtocolId, ProviderState,
+    ReasoningEffortDisposition, ReasoningPolicy, RouteId, SemanticCompactionCut, SessionId,
+    SessionWorkflowRootId, StableRequestPrefix, Timestamp, ToolCallBlock, TurnId, Usage,
+    WorkingProjection,
 };
 use plakous_tools::{
     TOOL_EXPOSURE_DESCRIPTOR_CODEC_REVISION, TOOL_EXPOSURE_DESCRIPTOR_V2_CODEC_REVISION,
@@ -117,24 +91,8 @@ use crate::{HarnessPlanReadiness, ResolvedHarnessPlan, rehydrate_harness_plan};
 
 /// Canonical JSON revision for [`RuntimeContextState`].
 pub(crate) const RUNTIME_CONTEXT_STATE_CODEC_REVISION: u32 = 5;
-/// Canonical JSON revision for [`RuntimeLifecycle`].
-const RUNTIME_LIFECYCLE_CODEC_REVISION: u32 = 4;
-/// Canonical JSON revision for reconstruction-complete provider configuration.
-pub const RUNTIME_PROVIDER_CONFIGURATION_CODEC_REVISION: u32 = 4;
-/// Responses-family artifact schema revision supported by this runtime.
-pub const RESPONSES_FAMILY_ARTIFACT_SCHEMA_REVISION: u32 = 7;
-/// Responses-family artifact codec revision supported by this runtime.
-pub const RESPONSES_FAMILY_ARTIFACT_CODEC_REVISION: u32 = 7;
-/// Messages-family artifact schema revision supported by this runtime.
-pub const MESSAGES_FAMILY_ARTIFACT_SCHEMA_REVISION: u32 = 1;
-/// Messages-family artifact codec revision supported by this runtime.
-pub const MESSAGES_FAMILY_ARTIFACT_CODEC_REVISION: u32 = 1;
-/// Maximum encoded bytes for one complete runtime manifest.
-pub(crate) const MAX_RUNTIME_MANIFEST_BYTES: usize = 16 * 1024 * 1024;
-/// Maximum encoded bytes for one complete runtime checkpoint.
-pub(crate) const MAX_RUNTIME_CHECKPOINT_BYTES: usize = MAX_RUNTIME_MANIFEST_BYTES + 1024;
-/// Maximum encoded bytes for one lifecycle and its bounded obligations.
-const MAX_RUNTIME_LIFECYCLE_BYTES: usize = 128 * 1024;
+/// Upper bound for admitting one message into history.
+pub(crate) const MAX_RUNTIME_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024 + 1024;
 /// Maximum encoded bytes for one complete typed context state.
 pub(crate) const MAX_RUNTIME_CONTEXT_STATE_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum bytes in a non-operation reconstruction component.
@@ -164,12 +122,18 @@ pub const PROCESS_SESSION_ID_BYTES: usize = 16;
 const MAX_DURABLE_OPERATION_TRANSITIONS: usize = 192;
 const MAX_ORDINARY_OPERATION_TRANSITIONS: usize = 8;
 
-const LIFECYCLE_MAGIC: [u8; 8] = *b"PLAKRLC\0";
 const CONTEXT_STATE_MAGIC: [u8; 8] = *b"PLAKRCS\0";
-pub(crate) const PROVIDER_CONFIGURATION_MAGIC: [u8; 8] = *b"PLAKPCF\0";
 const MAX_ID_BYTES: usize = 128;
 const MAX_PROVENANCE_BYTES: usize = 256;
 const INTEGRITY_REVISION: u32 = 1;
+
+pub(crate) fn json(value: &impl serde::Serialize) -> Result<Vec<u8>, StateError> {
+    serde_json::to_vec(value).map_err(|_| StateError::Malformed)
+}
+
+pub(crate) fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, StateError> {
+    serde_json::from_slice(bytes).map_err(|_| StateError::Malformed)
+}
 
 checked_record! {
     /// Non-authoritative producing-build provenance.
@@ -209,8 +173,6 @@ pub enum RuntimeComponentKind {
     Command = 10,
     /// Exact operation request, outcome, or reconciliation evidence.
     Operation = 11,
-    /// Exact binding of a family-native artifact.
-    FamilyBinding = 12,
 }
 
 checked_record! {
@@ -219,7 +181,7 @@ checked_record! {
     pub struct ReconstructiveComponent {
         kind: RuntimeComponentKind,
         codec_revision: u32,
-        #[serde(with = "binary")]
+        #[serde(with = "components")]
         bytes: Arc<[u8]>,
         integrity: Digest,
     } => from_recorded
@@ -267,7 +229,7 @@ checked_record! {
 checked_record! {
     /// Exact tool registry/exposure/environment/effect-policy reconstruction data.
     #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct ToolRuntimeManifest {
+    pub struct ToolBindings {
         registry: ReconstructiveComponent,
         exposure: ReconstructiveComponent,
         environment: ReconstructiveComponent,
@@ -444,7 +406,7 @@ pub enum DurableOperationKind {
 }
 
 /// One exact operation transition, including all terminal evidence bytes.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum DurableOperationState {
     /// Identity and intent are recorded; absence of later state proves nothing.
     Prepared,
@@ -500,14 +462,16 @@ enum OperationStateClass {
 }
 
 /// Reconstruction-complete pre-dispatch effect-decision pause.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PendingEffectDecisionState {
     request: ReconstructiveComponent,
     dispatch_capability_minted: bool,
 }
 
 /// State transition committed at one immutable checkpoint boundary.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DurableOperationTransition {
     checkpoint_id: CheckpointId,
     state: DurableOperationState,
@@ -515,13 +479,15 @@ pub struct DurableOperationTransition {
     relay_retry: Option<plakous_model::ModelDispatchRetry>,
 }
 
-/// Reconstruction-complete provider/tool/commit operation record.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct DurableOperationRecord {
-    operation_id: u64,
-    kind: DurableOperationKind,
-    request: ReconstructiveComponent,
-    transitions: Vec<DurableOperationTransition>,
+checked_record! {
+    /// Validated operation history, including its exact intent and evidence.
+    #[derive(Clone, Debug, Eq, PartialEq)]
+    pub struct DurableOperationRecord {
+        operation_id: u64,
+        kind: DurableOperationKind,
+        request: ReconstructiveComponent,
+        transitions: Vec<DurableOperationTransition>,
+    } => new
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -548,26 +514,22 @@ struct CompositionContinuationRequest {
     result_entry_id: EntryId,
 }
 
-fn composition_child_call_id(binding: Digest) -> Result<CallId, RuntimeManifestError> {
+fn composition_child_call_id(binding: Digest) -> Result<CallId, StateError> {
     let bytes = crate::derived_id::bytes(binding);
-    CallId::try_from(uuid::Uuid::from_bytes(bytes)).map_err(|_| RuntimeManifestError::InvalidLedger)
+    CallId::try_from(uuid::Uuid::from_bytes(bytes)).map_err(|_| StateError::InvalidLedger)
 }
 
-fn decode_exact_composition_request<T>(
-    bytes: &[u8],
-    expected_tag: &str,
-) -> Result<T, RuntimeManifestError>
+fn decode_exact_composition_request<T>(bytes: &[u8], expected_tag: &str) -> Result<T, StateError>
 where
     T: serde::de::DeserializeOwned + serde::Serialize,
 {
     let (tag, request): (String, T) =
-        serde_json::from_slice(bytes).map_err(|_| RuntimeManifestError::InvalidLedger)?;
+        serde_json::from_slice(bytes).map_err(|_| StateError::InvalidLedger)?;
     if tag != expected_tag
-        || serde_json::to_vec(&(tag.as_str(), &request))
-            .map_err(|_| RuntimeManifestError::InvalidLedger)?
+        || serde_json::to_vec(&(tag.as_str(), &request)).map_err(|_| StateError::InvalidLedger)?
             != bytes
     {
-        return Err(RuntimeManifestError::InvalidLedger);
+        return Err(StateError::InvalidLedger);
     }
     Ok(request)
 }
@@ -585,7 +547,7 @@ pub struct ForkLineage {
     pub branch_revision: u64,
 }
 
-/// Immutable topology and commit authority bound by the manifest.
+/// Session, branch and line identities of the current driver head.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RuntimeTopology {
     /// Session identity.
@@ -606,10 +568,6 @@ pub struct RuntimeTopology {
     /// It is 1 for a branch that started its line and increases by one with
     /// every head advance; fixed for the branch's life.
     pub line_generation: u64,
-    /// Lease/fence value under which this checkpoint committed.
-    pub lease_fence: u64,
-    /// Exact commit operation identity.
-    pub commit_identity: Digest,
 }
 
 /// Stable prefix, canonical history, bounded working projection, and context state.
@@ -619,18 +577,6 @@ pub struct RuntimeCanonicalState {
     history: CanonicalHistory,
     working: WorkingProjection,
     context: RuntimeContextState,
-}
-
-/// Exact optional native family artifact retained as mandatory bytes.
-#[derive(Clone, Eq, PartialEq)]
-pub struct FamilyArtifact {
-    family: String,
-    schema_revision: u32,
-    codec_revision: u32,
-    binding: Digest,
-    binding_component: ReconstructiveComponent,
-    bytes: Arc<[u8]>,
-    integrity: Digest,
 }
 
 /// Durability contract selected for the checkpoint.
@@ -712,9 +658,12 @@ pub struct OutputBoundRederived {
     current: Option<std::num::NonZeroU32>,
 }
 
-/// Reconstruction-complete runtime manifest.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RuntimeManifest {
+/// The driver's validated live values at one head.
+#[derive(Clone, PartialEq)]
+pub struct DriverState {
+    history_epoch: u64,
+    open_root: Option<Arc<OpenRoot>>,
+    expired_commands: Vec<crate::CommandId>,
     named_state: NamedState,
     output_bound_rederived: Option<OutputBoundRederived>,
     provenance: ProducerProvenance,
@@ -724,16 +673,28 @@ pub struct RuntimeManifest {
     provider_configuration: CompiledProviderConfiguration,
     canonical: RuntimeCanonicalState,
     binding: ModelRouteBinding,
-    tools: ToolRuntimeManifest,
+    tools: ToolBindings,
     ledger: RuntimeOperationLedger,
-    family_artifact: Option<FamilyArtifact>,
+    provider_state: Option<ProviderState>,
     interpreter_observation: Option<InterpreterObservation>,
     jobs: JobLedger,
     durability: RuntimeDurability,
 }
 
-impl RuntimeManifest {
-    /// Creates and validates the one canonical manifest aggregate.
+impl fmt::Debug for DriverState {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("DriverState")
+            .field("topology", &self.topology)
+            .field("kind", &self.kind())
+            .field("history_epoch", &self.history_epoch)
+            .field("durability", &self.durability)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DriverState {
+    /// Validates the driver values before attaching the store's history epoch and open root.
     pub fn new(
         provenance: ProducerProvenance,
         topology: RuntimeTopology,
@@ -742,18 +703,18 @@ impl RuntimeManifest {
         provider_configuration: CompiledProviderConfiguration,
         canonical: RuntimeCanonicalState,
         binding: ModelRouteBinding,
-        tools: ToolRuntimeManifest,
+        tools: ToolBindings,
         ledger: RuntimeOperationLedger,
-        family_artifact: Option<FamilyArtifact>,
+        provider_state: Option<ProviderState>,
         interpreter_observation: Option<InterpreterObservation>,
         jobs: JobLedger,
         named_state: NamedState,
         durability: RuntimeDurability,
-    ) -> Result<Self, RuntimeManifestError> {
+    ) -> Result<Self, StateError> {
         topology.validate()?;
         expect_component(&harness_plan, RuntimeComponentKind::HarnessPlan)?;
         if harness_plan.codec_revision() != HARNESS_PLAN_COMPONENT_FORMAT_VERSION {
-            return Err(RuntimeManifestError::RevisionDisagreement);
+            return Err(StateError::RevisionDisagreement);
         }
         if !matches!(
             (
@@ -768,7 +729,7 @@ impl RuntimeManifest {
                 TOOL_EXPOSURE_DESCRIPTOR_V2_CODEC_REVISION
             )
         ) {
-            return Err(RuntimeManifestError::RevisionDisagreement);
+            return Err(StateError::RevisionDisagreement);
         }
         let plan = rehydrate_stored_plan(&harness_plan)?;
         let output_bound_rederived = validate_provider_configuration(
@@ -778,21 +739,15 @@ impl RuntimeManifest {
             &plan,
             durability,
         )?;
-        if family_artifact.as_ref().is_some_and(|artifact| {
-            !supported_family_artifact_revision(
-                &artifact.family,
-                artifact.schema_revision,
-                artifact.codec_revision,
-            )
-        }) {
-            return Err(RuntimeManifestError::RevisionDisagreement);
-        }
         canonical
             .context
             .validate_binding(topology.session_id, topology.branch_id)?;
         validate_composition_graph(&ledger)?;
         validate_lifecycle(&lifecycle, &canonical, &ledger)?;
         Ok(Self {
+            history_epoch: 0,
+            open_root: None,
+            expired_commands: Vec::new(),
             named_state,
             output_bound_rederived,
             provenance,
@@ -804,11 +759,59 @@ impl RuntimeManifest {
             binding,
             tools,
             ledger,
-            family_artifact,
+            provider_state,
             interpreter_observation,
             jobs,
             durability,
         })
+    }
+
+    /// Returns the current checkpoint identity.
+    #[must_use]
+    pub const fn id(&self) -> CheckpointId {
+        self.topology.checkpoint_id
+    }
+
+    /// Projects a read-only view for exact feed and duplicate reads. Only the
+    /// checkpoint identity and history are historical; never resume this view.
+    #[must_use]
+    pub fn at_history(&self, id: CheckpointId, history: CanonicalHistory) -> Self {
+        let mut view = self.clone();
+        view.topology.checkpoint_id = id;
+        view.canonical.history = history;
+        view.provider_state = None;
+        view.open_root = None;
+        view
+    }
+
+    /// Returns whether this head is quiescent or recovery-only.
+    #[must_use]
+    pub const fn kind(&self) -> HeadKind {
+        self.lifecycle.checkpoint_kind()
+    }
+
+    /// The live epoch of the canonical history rows.
+    #[must_use]
+    pub const fn history_epoch(&self) -> u64 {
+        self.history_epoch
+    }
+
+    #[must_use]
+    pub(crate) const fn with_history_epoch(mut self, epoch: u64) -> Self {
+        self.history_epoch = epoch;
+        self
+    }
+
+    /// The active root's persisted rows, if a turn or workflow is open.
+    #[must_use]
+    pub fn open_root(&self) -> Option<&OpenRoot> {
+        self.open_root.as_deref()
+    }
+
+    #[must_use]
+    pub(crate) fn with_open_root(mut self, root: Option<OpenRoot>) -> Self {
+        self.open_root = root.map(Arc::new);
+        self
     }
 
     /// Returns the output-bound re-derivation this reopen applied, if any.
@@ -870,7 +873,7 @@ impl RuntimeManifest {
 
     /// Returns exact tool/environment facts.
     #[must_use]
-    pub const fn tools(&self) -> &ToolRuntimeManifest {
+    pub const fn tools(&self) -> &ToolBindings {
         &self.tools
     }
 
@@ -880,10 +883,10 @@ impl RuntimeManifest {
         &self.ledger
     }
 
-    /// Returns exact optional family-native bytes.
+    /// Returns the opaque provider-owned continuation, when present.
     #[must_use]
-    pub const fn family_artifact(&self) -> Option<&FamilyArtifact> {
-        self.family_artifact.as_ref()
+    pub const fn provider_state(&self) -> Option<&ProviderState> {
+        self.provider_state.as_ref()
     }
 
     /// Returns the optional stateful-interpreter semantic observation.
@@ -905,92 +908,39 @@ impl RuntimeManifest {
     }
 
     /// Reconstructs the exact currently implemented harness plan.
-    pub(crate) fn rehydrate_harness_plan(
-        &self,
-    ) -> Result<ResolvedHarnessPlan, RuntimeManifestError> {
+    pub(crate) fn rehydrate_harness_plan(&self) -> Result<ResolvedHarnessPlan, StateError> {
         rehydrate_stored_plan(&self.harness_plan)
     }
 }
 
 pub(crate) fn rehydrate_stored_plan(
     component: &ReconstructiveComponent,
-) -> Result<ResolvedHarnessPlan, RuntimeManifestError> {
+) -> Result<ResolvedHarnessPlan, StateError> {
     match rehydrate_harness_plan(component.bytes(), RUNTIME_POLICY_REVISION)? {
         HarnessPlanReadiness::Exact(plan) => Ok(plan),
-        HarnessPlanReadiness::Mismatch(_) => Err(RuntimeManifestError::UnsupportedComponent),
+        HarnessPlanReadiness::Mismatch(_) => Err(StateError::UnsupportedComponent),
     }
 }
 
 /// Compatibility class of one immutable checkpoint.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum RuntimeCheckpointKind {
+pub enum HeadKind {
     /// Safe ordinary resume/fork/rebind boundary.
     Quiescent,
     /// Recovery-only boundary with unresolved obligations.
     Working,
 }
 
-/// Sole immutable checkpoint authority plus its integrity identity.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RuntimeCheckpoint {
-    manifest: Arc<RuntimeManifest>,
-    integrity: Digest,
-}
-
-impl RuntimeCheckpoint {
-    /// Creates a checkpoint around one complete manifest.
-    pub fn new(manifest: RuntimeManifest) -> Result<Self, RuntimeManifestError> {
-        let integrity = checkpoint_compositional_integrity(&manifest)?;
-        Ok(Self {
-            manifest: Arc::new(manifest),
-            integrity,
-        })
-    }
-
-    /// Returns the complete manifest.
-    #[must_use]
-    pub fn manifest(&self) -> &RuntimeManifest {
-        self.manifest.as_ref()
-    }
-
-    /// Returns the immutable checkpoint identity.
-    #[must_use]
-    pub fn id(&self) -> CheckpointId {
-        self.manifest.topology.checkpoint_id
-    }
-
-    /// Returns quiescent or working compatibility class.
-    #[must_use]
-    pub fn kind(&self) -> RuntimeCheckpointKind {
-        self.manifest.lifecycle.checkpoint_kind()
-    }
-
-    /// Returns checkpoint integrity evidence.
-    #[must_use]
-    pub const fn integrity(&self) -> Digest {
-        self.integrity
-    }
-
-    /// Returns the semantic commit operation identity the store must receipt.
-    #[must_use]
-    pub fn checkpoint_commit_identity(&self) -> Digest {
-        self.manifest.topology.commit_identity
-    }
-}
-
 /// Typed fail-closed manifest/checkpoint error.
 #[derive(Clone, Debug, Eq, Error, PartialEq)]
 #[non_exhaustive]
-pub enum RuntimeManifestError {
+pub enum StateError {
     /// A named key or canonical JSON value exceeds its closed contract.
     #[error("invalid or oversized named state")]
     InvalidNamedState(#[source] Box<named_state::StateError>),
     /// A behavior-bearing revision used reserved zero.
     #[error("runtime semantic revision must be nonzero")]
     ZeroRevision,
-    /// The root codec/digest revision is not implemented by this decoder.
-    #[error("runtime root codec revision is unsupported")]
-    UnsupportedRootRevision,
     /// Related exact revisions disagree.
     #[error("runtime semantic revisions disagree")]
     RevisionDisagreement,
@@ -1051,23 +1001,12 @@ pub enum RuntimeManifestError {
         /// Encoded root version.
         found: u32,
     },
-    /// A closed discriminant is unavailable.
-    #[error("unknown runtime canonical {field} tag {tag}")]
-    UnknownTag {
-        /// Closed field name.
-        field: &'static str,
-        /// Unknown encoded tag.
-        tag: u8,
-    },
     /// Bytes are truncated or carry an impossible length/value.
     #[error("runtime canonical encoding is malformed")]
     Malformed,
     /// Bytes remain after the sole canonical value.
     #[error("runtime canonical encoding has trailing bytes")]
     TrailingBytes,
-    /// Model-owned canonical bytes failed exact reconstruction.
-    #[error("runtime canonical model component is invalid")]
-    InvalidModelComponent,
     /// Persisted provider configuration is malformed or disagrees with bound authority.
     #[error("runtime provider configuration is invalid or disagrees with its bindings")]
     InvalidProviderConfiguration,
@@ -1079,7 +1018,7 @@ pub enum RuntimeManifestError {
     HarnessPlan,
 }
 
-impl From<crate::HarnessManifestCodecError> for RuntimeManifestError {
+impl From<crate::HarnessManifestCodecError> for StateError {
     fn from(_: crate::HarnessManifestCodecError) -> Self {
         Self::HarnessPlan
     }
@@ -1088,11 +1027,11 @@ impl From<crate::HarnessManifestCodecError> for RuntimeManifestError {
 fn expect_component(
     component: &ReconstructiveComponent,
     expected: RuntimeComponentKind,
-) -> Result<(), RuntimeManifestError> {
+) -> Result<(), StateError> {
     if component.kind == expected {
         Ok(())
     } else {
-        Err(RuntimeManifestError::ComponentKind)
+        Err(StateError::ComponentKind)
     }
 }
 
@@ -1100,7 +1039,7 @@ fn component_integrity(
     kind: RuntimeComponentKind,
     revision: u32,
     bytes: &[u8],
-) -> Result<Digest, RuntimeManifestError> {
+) -> Result<Digest, StateError> {
     Digest::sha256(
         DigestDomain::Blob,
         INTEGRITY_REVISION,
@@ -1111,120 +1050,16 @@ fn component_integrity(
             bytes,
         ],
     )
-    .map_err(|_| RuntimeManifestError::InvalidDigest)
+    .map_err(|_| StateError::InvalidDigest)
 }
 
-fn family_binding_component(
-    binding: Digest,
-) -> Result<ReconstructiveComponent, RuntimeManifestError> {
-    validate_digest(binding, DigestDomain::ModelBinding)?;
-    let bytes = serde_json::to_vec(&binding).map_err(|_| RuntimeManifestError::Malformed)?;
-    ReconstructiveComponent::new(RuntimeComponentKind::FamilyBinding, 1, bytes)
-}
-
-fn family_binding_digest(
-    component: &ReconstructiveComponent,
-) -> Result<Digest, RuntimeManifestError> {
-    expect_component(component, RuntimeComponentKind::FamilyBinding)?;
-    if component.codec_revision() != 1 {
-        return Err(RuntimeManifestError::RevisionDisagreement);
-    }
-    let binding: Digest =
-        serde_json::from_slice(component.bytes()).map_err(|_| RuntimeManifestError::Malformed)?;
-    validate_digest(binding, DigestDomain::ModelBinding)?;
-    Ok(binding)
-}
-
-fn family_artifact_integrity(
-    family: &str,
-    schema: u32,
-    codec: u32,
-    binding: &ReconstructiveComponent,
-    bytes: &[u8],
-) -> Result<Digest, RuntimeManifestError> {
-    Digest::sha256(
-        DigestDomain::Blob,
-        INTEGRITY_REVISION,
-        &[
-            b"plakous-agent/family-artifact-v1",
-            family.as_bytes(),
-            &schema.to_be_bytes(),
-            &codec.to_be_bytes(),
-            binding.integrity.bytes(),
-            bytes,
-        ],
-    )
-    .map_err(|_| RuntimeManifestError::InvalidDigest)
-}
-
-fn supported_family_artifact_revision(family: &str, schema: u32, codec: u32) -> bool {
-    matches!(
-        (family, schema, codec),
-        (
-            "responses",
-            RESPONSES_FAMILY_ARTIFACT_SCHEMA_REVISION,
-            RESPONSES_FAMILY_ARTIFACT_CODEC_REVISION
-        ) | (
-            "messages",
-            MESSAGES_FAMILY_ARTIFACT_SCHEMA_REVISION,
-            MESSAGES_FAMILY_ARTIFACT_CODEC_REVISION
-        )
-    )
-}
-
-fn root_integrity(tag: &[u8], bytes: &[u8]) -> Result<Digest, RuntimeManifestError> {
+fn root_integrity(tag: &[u8], bytes: &[u8]) -> Result<Digest, StateError> {
     Digest::sha256(
         DigestDomain::Blob,
         INTEGRITY_REVISION,
         &[b"plakous-agent/runtime-root-v1", tag, bytes],
     )
-    .map_err(|_| RuntimeManifestError::InvalidDigest)
-}
-
-fn checkpoint_compositional_integrity(
-    manifest: &RuntimeManifest,
-) -> Result<Digest, RuntimeManifestError> {
-    let metadata = root_integrity(
-        b"runtime-checkpoint-metadata",
-        &encode_bundle_metadata(manifest)?,
-    )?;
-    let canonical = canonical_group_integrity(&manifest.canonical)?;
-    let binding = binding_group_integrity(&manifest.binding)?;
-    let provider_configuration =
-        provider_configuration_integrity(&manifest.provider_configuration)?;
-    let tools = tool_group_integrity(&manifest.tools)?;
-    let ledger = ledger_group_integrity(&manifest.ledger)?;
-    let family_present = [u8::from(manifest.family_artifact.is_some())];
-    Digest::sha256(
-        DigestDomain::Blob,
-        INTEGRITY_REVISION,
-        &[
-            b"plakous-agent/runtime-checkpoint-composition-v1",
-            metadata.bytes(),
-            manifest.harness_plan.integrity.bytes(),
-            provider_configuration.bytes(),
-            canonical.bytes(),
-            binding.bytes(),
-            tools.bytes(),
-            ledger.bytes(),
-            &manifest.named_state.integrity_bytes(),
-            &family_present,
-            manifest
-                .family_artifact
-                .as_ref()
-                .map_or(&[][..], |artifact| artifact.integrity.bytes()),
-        ],
-    )
-    .map_err(|_| RuntimeManifestError::InvalidDigest)
-}
-
-fn provider_configuration_integrity(
-    configuration: &CompiledProviderConfiguration,
-) -> Result<Digest, RuntimeManifestError> {
-    root_integrity(
-        b"runtime-provider-configuration",
-        &encode_bundle_provider_configuration(configuration)?,
-    )
+    .map_err(|_| StateError::InvalidDigest)
 }
 
 fn validate_provider_configuration(
@@ -1233,12 +1068,12 @@ fn validate_provider_configuration(
     binding: &ModelRouteBinding,
     plan: &ResolvedHarnessPlan,
     durability: RuntimeDurability,
-) -> Result<Option<OutputBoundRederived>, RuntimeManifestError> {
+) -> Result<Option<OutputBoundRederived>, StateError> {
     let prefix = canonical.stable_prefix();
     let descriptor = configuration.effective().descriptor();
     let descriptor_binding = descriptor
         .semantic_binding_digest()
-        .map_err(|_| RuntimeManifestError::InvalidProviderConfiguration)?;
+        .map_err(|_| StateError::InvalidProviderConfiguration)?;
     let behavior = configuration.effective().behavior();
     let reasoning = match behavior.reasoning_effort {
         ReasoningEffortDisposition::Disabled => ReasoningPolicy::Disabled,
@@ -1267,7 +1102,7 @@ fn validate_provider_configuration(
                 prefix.effective_provider_configuration_id(),
             ),
         )
-        .map_err(|_| RuntimeManifestError::InvalidProviderConfiguration)?;
+        .map_err(|_| StateError::InvalidProviderConfiguration)?;
     if prefix.selected_provider_configuration_id() != selected
         || prefix.effective_provider_configuration_id() != effective
         || plan.selected_provider_configuration_id() != selected
@@ -1302,7 +1137,7 @@ fn validate_provider_configuration(
             )
         )
     {
-        return Err(RuntimeManifestError::InvalidProviderConfiguration);
+        return Err(StateError::InvalidProviderConfiguration);
     }
     let persisted_bound = prefix.limits().max_output_tokens();
     Ok(
@@ -1313,37 +1148,7 @@ fn validate_provider_configuration(
     )
 }
 
-fn canonical_group_integrity(
-    canonical: &RuntimeCanonicalState,
-) -> Result<Digest, RuntimeManifestError> {
-    let segments: Vec<_> = canonical
-        .working
-        .segments()
-        .iter()
-        .map(HistorySegment::identity)
-        .collect();
-    if segments.len() > MAX_RUNTIME_RECORDS {
-        return Err(RuntimeManifestError::RecordLimit);
-    }
-    let working = root_integrity(
-        b"runtime-working-projection",
-        &json(&(canonical.working.limits(), segments))?,
-    )?;
-    Digest::sha256(
-        DigestDomain::Blob,
-        INTEGRITY_REVISION,
-        &[
-            b"plakous-agent/runtime-canonical-composition-v1",
-            canonical.stable_prefix.identity().bytes(),
-            canonical.history.identity().bytes(),
-            working.bytes(),
-            canonical.context.identity.bytes(),
-        ],
-    )
-    .map_err(|_| RuntimeManifestError::InvalidDigest)
-}
-
-fn binding_group_integrity(binding: &ModelRouteBinding) -> Result<Digest, RuntimeManifestError> {
+fn binding_group_integrity(binding: &ModelRouteBinding) -> Result<Digest, StateError> {
     root_integrity(
         b"runtime-binding-composition",
         &json(&(
@@ -1365,65 +1170,33 @@ fn binding_group_integrity(binding: &ModelRouteBinding) -> Result<Digest, Runtim
     )
 }
 
-fn tool_group_integrity(tools: &ToolRuntimeManifest) -> Result<Digest, RuntimeManifestError> {
-    root_integrity(
-        b"runtime-tool-composition",
-        &json(&(
-            tools.registry.integrity,
-            tools.exposure.integrity,
-            tools.environment.integrity,
-            tools.effect_policy.integrity,
-            &tools.policy,
-        ))?,
-    )
-}
-
-fn ledger_group_integrity(ledger: &RuntimeOperationLedger) -> Result<Digest, RuntimeManifestError> {
-    root_integrity(
-        b"runtime-ledger-composition",
-        &json(&(
-            ledger.retired_counter(),
-            ledger.command_count,
-            ledger.command_tail.as_ref().map(|node| node.identity),
-            ledger.command_ids.as_ref().map(|node| node.identity),
-            ledger.operation_count,
-            ledger.unresolved_operation_count(),
-            ledger.operation_root.as_ref().map(|node| node.identity),
-        ))?,
-    )
-}
-
-fn validate_digest(digest: Digest, domain: DigestDomain) -> Result<(), RuntimeManifestError> {
+fn validate_digest(digest: Digest, domain: DigestDomain) -> Result<(), StateError> {
     if digest.algorithm() == DigestAlgorithm::Sha256
         && digest.domain() == domain
         && digest.version() != 0
     {
         Ok(())
     } else {
-        Err(RuntimeManifestError::InvalidDigest)
+        Err(StateError::InvalidDigest)
     }
 }
 
-fn portable_id(value: String, field: &'static str) -> Result<String, RuntimeManifestError> {
+fn portable_id(value: String, field: &'static str) -> Result<String, StateError> {
     if value.is_empty()
         || value.len() > MAX_ID_BYTES
         || !value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':' | b'/')
         })
     {
-        Err(RuntimeManifestError::InvalidText { field })
+        Err(StateError::InvalidText { field })
     } else {
         Ok(value)
     }
 }
 
-fn bounded_text(
-    value: String,
-    maximum: usize,
-    field: &'static str,
-) -> Result<String, RuntimeManifestError> {
+fn bounded_text(value: String, maximum: usize, field: &'static str) -> Result<String, StateError> {
     if value.is_empty() || value.len() > maximum || value.chars().any(char::is_control) {
-        Err(RuntimeManifestError::InvalidText { field })
+        Err(StateError::InvalidText { field })
     } else {
         Ok(value)
     }

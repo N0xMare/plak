@@ -38,13 +38,8 @@ impl PreparedAgent {
         let accepting = Arc::new(AtomicBool::new(true));
         let event_limits = self.event_limits;
         let known_turns = Arc::new(Mutex::new(BTreeMap::new()));
-        let next_checkpoint_sequence = self
-            .authority
-            .checkpoint()
-            .manifest()
-            .topology()
-            .branch_revision;
-        let checkpoint_owner = self.authority.start_on(&self.executor);
+        let next_checkpoint_sequence = self.authority.checkpoint().topology().branch_revision;
+        let checkpoint_owner = self.authority.start();
         let authority = checkpoint_owner.reader();
         let provider_dispatch_gate = Arc::new(AsyncMutex::new(()));
         #[cfg(test)]
@@ -147,14 +142,12 @@ impl PreparedAgent {
         // parked continuation frame replaces it with its own.
         let mut context_anchor = checkpoint_owner
             .checkpoint()
-            .manifest()
             .canonical()
             .context()
             .occupancy_anchor();
         let descriptor = self.provider_configuration.effective().descriptor();
         let request_anchor = checkpoint_owner
             .checkpoint()
-            .manifest()
             .canonical()
             .context()
             .request_anchor()
@@ -162,7 +155,6 @@ impl PreparedAgent {
             .cloned();
         if checkpoint_owner
             .checkpoint()
-            .manifest()
             .canonical()
             .context()
             .request_anchor()
@@ -183,13 +175,11 @@ impl PreparedAgent {
         // a parent checkpoint and must not gain seed-only occupancy scheduling.
         let seed_compaction_pending = checkpoint_owner
             .checkpoint()
-            .manifest()
             .topology()
             .parent_checkpoint_id
             .is_none()
             && !checkpoint_owner
                 .checkpoint()
-                .manifest()
                 .canonical()
                 .history()
                 .is_empty();

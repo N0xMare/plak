@@ -57,11 +57,7 @@ async fn response_provenance_survives_tool_round_followup_and_exact_reopen() -> 
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).unwrap(),
-    )?;
+    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
     let model = provenance_test_model(91_000, true)?;
     let agent = sessions
         .create(
@@ -147,7 +143,7 @@ async fn response_provenance_survives_tool_round_followup_and_exact_reopen() -> 
             .await;
         assert!(status.is_ok(), "{:?}", status.err());
     }
-    let ledger = first.checkpoint().manifest().ledger();
+    let ledger = first.checkpoint().ledger();
     assert_eq!(
         previous_response_metadata(ledger, plan, context.authority())
             .and_then(|m| m.provider_request_id().map(str::to_owned)),
@@ -505,29 +501,20 @@ fn durable_store_invalid_fact_roundtrips() -> TestResult {
 #[test]
 fn every_closed_store_fact_roundtrips_with_exact_canonical_bytes() -> TestResult {
     let facts = [
-        SessionStoreError::LeaseDomainMismatch,
         SessionStoreError::Invalid(StoreInvalidReason::BranchRevisionExhausted),
         SessionStoreError::Invalid(StoreInvalidReason::CheckpointCommitTopology),
-        SessionStoreError::Invalid(StoreInvalidReason::CheckpointObjectBinding),
-        SessionStoreError::Invalid(StoreInvalidReason::CheckpointObjectBundle),
-        SessionStoreError::Invalid(StoreInvalidReason::NoncanonicalCheckpointObjects),
         SessionStoreError::Invalid(StoreInvalidReason::DisabledDurabilityRequiresMemoryStore),
         SessionStoreError::Invalid(StoreInvalidReason::ForkCheckpointSemantics),
         SessionStoreError::Invalid(StoreInvalidReason::ForkRequestDigestDomain),
         SessionStoreError::Invalid(StoreInvalidReason::ForkSourceNotQuiescent),
         SessionStoreError::Invalid(StoreInvalidReason::GenesisCheckpointTopology),
         SessionStoreError::Invalid(StoreInvalidReason::InvalidBranchContextTransition),
-        SessionStoreError::Invalid(StoreInvalidReason::LeaseExpiry),
-        SessionStoreError::Invalid(StoreInvalidReason::LeaseExpiryOverflow),
-        SessionStoreError::Invalid(StoreInvalidReason::ManifestRootDelta),
         SessionStoreError::Invalid(StoreInvalidReason::OrdinaryForkChangedSemantics),
         SessionStoreError::Invalid(StoreInvalidReason::RebindConfigurationUnchanged),
         SessionStoreError::Invalid(StoreInvalidReason::SessionNotArchived),
-        SessionStoreError::Invalid(StoreInvalidReason::UnauthorizedBranchManifestTransition),
         SessionStoreError::capacity(StoreCapacityBound::BranchRevision, 13, 12),
         SessionStoreError::capacity(StoreCapacityBound::SessionRevision, 13, 12),
         SessionStoreError::capacity(StoreCapacityBound::Checkpoints, 13, 12),
-        SessionStoreError::capacity(StoreCapacityBound::LeaseFence, 13, 12),
         SessionStoreError::capacity(StoreCapacityBound::ObjectBytes, 13, 12),
         SessionStoreError::capacity(StoreCapacityBound::Objects, 13, 12),
         SessionStoreError::capacity(StoreCapacityBound::PageSize, 13, 12),
@@ -553,13 +540,10 @@ fn every_closed_store_fact_roundtrips_with_exact_canonical_bytes() -> TestResult
             StoreAdmission::Recovery,
         ),
     ];
-    for fact in facts.into_iter().chain([
-        SessionStoreError::StorageFull,
-        SessionStoreError::Corrupt(crate::session::StoreIntegrityReason::MissingBase),
-        SessionStoreError::Corrupt(crate::session::StoreIntegrityReason::MissingRoot),
-        SessionStoreError::Corrupt(crate::session::StoreIntegrityReason::MissingChild),
-        SessionStoreError::corrupt(),
-    ]) {
+    for fact in facts
+        .into_iter()
+        .chain([SessionStoreError::StorageFull, SessionStoreError::corrupt()])
+    {
         let original = AgentError::from_store(fact);
         let durable = DurableAgentError::from_error(&original)?;
         let bytes = serde_json::to_vec(&durable)?;
@@ -613,11 +597,7 @@ async fn durable_failed_turn_reopens_the_exact_closed_store_fact() -> TestResult
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let model = artifact_test_model(0, 50_000)?;
     let agent = sessions
         .create(

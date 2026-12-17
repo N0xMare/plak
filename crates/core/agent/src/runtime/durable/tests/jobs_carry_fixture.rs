@@ -1,6 +1,6 @@
 use super::*;
 
-pub(in crate::runtime::durable) async fn checkpoint() -> TestResult<RuntimeCheckpoint> {
+pub(in crate::runtime::durable) async fn checkpoint() -> TestResult<DriverState> {
     let directory = tempfile::tempdir()?;
     let descriptor = durable_test_descriptor("test.route")?;
     let model = Arc::new(ArtifactModel::new(
@@ -13,7 +13,6 @@ pub(in crate::runtime::durable) async fn checkpoint() -> TestResult<RuntimeCheck
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = sessions
         .create(
@@ -24,8 +23,7 @@ pub(in crate::runtime::durable) async fn checkpoint() -> TestResult<RuntimeCheck
             ),
         )
         .await?;
-    let checkpoint = agent.checkpoint();
-    let prior = checkpoint.manifest();
+    let prior = agent.checkpoint();
     let jobs = crate::manifest::JobLedger::new(
         8,
         vec![crate::manifest::JobRow {
@@ -44,7 +42,7 @@ pub(in crate::runtime::durable) async fn checkpoint() -> TestResult<RuntimeCheck
             }),
         }],
     )?;
-    let seeded = RuntimeCheckpoint::new(RuntimeManifest::new(
+    let seeded = DriverState::new(
         prior.provenance().clone(),
         prior.topology(),
         prior.lifecycle().clone(),
@@ -54,14 +52,14 @@ pub(in crate::runtime::durable) async fn checkpoint() -> TestResult<RuntimeCheck
         prior.binding().clone(),
         prior.tools().clone(),
         prior.ledger().clone(),
-        prior.family_artifact().cloned(),
+        prior.provider_state().cloned(),
         prior.interpreter_observation().cloned(),
         jobs,
         prior
             .named_state()
             .put("branch_saved".to_owned(), &json!({"exact": [1, 2, 3]}))?,
         prior.durability(),
-    )?)?;
+    )?;
     agent.shutdown().await?;
     Ok(seeded)
 }
@@ -69,7 +67,7 @@ pub(in crate::runtime::durable) async fn checkpoint() -> TestResult<RuntimeCheck
 /// A created durable source checkpoint, and two fresh builders for the same
 /// binding a branch target compiles from.
 pub(in crate::runtime::durable) async fn source_and_target_builders()
--> TestResult<(tempfile::TempDir, Arc<RuntimeCheckpoint>, [AgentBuilder; 2])> {
+-> TestResult<(tempfile::TempDir, Arc<DriverState>, [AgentBuilder; 2])> {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let descriptor = durable_test_descriptor("test.route")?;
@@ -88,7 +86,6 @@ pub(in crate::runtime::durable) async fn source_and_target_builders()
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = sessions.create("create:runner-source", builder()?).await?;
     let source = agent.checkpoint();

@@ -1,7 +1,7 @@
 //! High-level durable agent-session workflows.
 //!
 //! Consumers operate on exact [`SessionLocator`](crate::sessions::SessionLocator) values and typed reports. The
-//! semantic store, leases, checkpoint object graphs, and backend representation
+//! row store, writer generation, and backend representation
 //! remain private to this service.
 //!
 //! Low-level persistence and the private driver locator are deliberately
@@ -9,7 +9,6 @@
 //! separate cross-store receipt reconciliation API.
 
 use std::fmt;
-use std::num::NonZeroU64;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -17,17 +16,17 @@ use std::sync::Arc;
 use plakous_agent::CommandId;
 use plakous_agent::internal::facade_support::{
     AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentCompactionReason,
-    AgentSessionEndpointError, CompactionSummary, ModelRouteBinding, RuntimeCheckpoint,
-    SessionStoreOrigin, agent_builder_adapter_profile, agent_builder_target_authority,
-    agent_checkpoint, agent_store_origin, checkpoint_instruction_sources, checkpoint_job_config,
+    AgentSessionEndpointError, CompactionSummary, DriverState, SessionStoreOrigin,
+    agent_builder_adapter_profile, agent_builder_target_authority, agent_checkpoint,
+    agent_store_origin, checkpoint_instruction_sources, checkpoint_job_config,
     checkpoint_registers_tool,
 };
+use plakous_agent::internal::rows::{OpenedRows, RowStore, SessionState};
 use plakous_agent::internal::{
-    ArchiveSession, DeleteSession, DurableCompactionReceipt, DurableCompactionRecoveryOutcome,
-    DurableEffectEvidenceRecoveryOutcome, DurableEffectEvidenceRecoveryRequest,
-    DurableRuntimeBranchOutcome, DurableRuntimeOpen, DurableSessionAddress, DurableSessionRuntime,
-    LoadedBranch, RecoveryAction, RecoveryObligation, RuntimeLifecycle, RuntimeWorkingRoot,
-    SessionRef, SessionStore, WorkingRecoveryPhase,
+    ArchiveSession, DeleteSession, DurableEffectEvidenceRecoveryOutcome,
+    DurableEffectEvidenceRecoveryRequest, DurableRuntimeBranchOutcome, DurableRuntimeOpen,
+    DurableSessionAddress, DurableSessionRuntime, RecoveryAction, RecoveryObligation,
+    RuntimeLifecycle, RuntimeWorkingRoot, WorkingRecoveryPhase,
 };
 use plakous_agent::{
     Agent, AgentBuilder, AgentError, AgentErrorKind, RecoveredTurnHandle, UserInput,
@@ -42,18 +41,14 @@ use plakous_tools::{ToolExecutorId, ToolOutcome};
 /// Schema version of the SQLite runtime store this build reads and writes.
 /// A product keys its state directory by it and by [`RUNTIME_FORMAT_CUT`].
 #[cfg(not(target_arch = "wasm32"))]
-pub const RUNTIME_STORE_SCHEMA_VERSION: i64 = store::SQLITE_SCHEMA_VERSION;
+pub const RUNTIME_STORE_SCHEMA_VERSION: i64 =
+    plakous_agent::internal::rows::ROW_SCHEMA_REVISION as i64;
 /// Last declared runtime format cut; encoding-epoch bumps do not move it.
-pub const RUNTIME_FORMAT_CUT: u32 = 41;
-/// Encoding epoch of newly published runtime checkpoint graphs.
-pub const RUNTIME_FORMAT_EPOCH: u32 = plakous_agent::internal::RUNTIME_FORMAT_EPOCH;
+pub const RUNTIME_FORMAT_CUT: u32 = 42;
+/// Encoding epoch of newly published runtime rows.
+pub const RUNTIME_FORMAT_EPOCH: u32 = plakous_agent::internal::rows::ROW_FORMAT_EPOCH;
 
 mod attached;
-
-/// Who holds a session's runtime branch, read from the SQLite store's holder
-/// records.
-#[cfg(not(target_arch = "wasm32"))]
-pub mod holder;
 
 /// Repository-only read-only reload diagnostics; not supported public API.
 #[cfg(not(target_arch = "wasm32"))]
@@ -69,19 +64,6 @@ fn require_export_job_terminals(may_be_running: bool) -> Result<(), AgentSession
     }
     Ok(())
 }
-/// Abandons supplied runtime handles and releases their leases in one transaction
-/// per backend, without driver joins, shutdown receipts, or WAL checkpoints.
-///
-/// # Errors
-/// Returns a runtime/store failure; the caller's process-exit deadline still applies.
-pub async fn abandon_and_release(
-    agents: &[Agent],
-    job_budget: std::time::Duration,
-) -> Result<(), AgentSessionsError> {
-    plakous_agent::internal::abandon_and_release_many(agents, job_budget)
-        .await
-        .map_err(|error| runtime_error(&error))
-}
 mod backend;
 mod store;
 
@@ -90,39 +72,11 @@ mod store;
 #[doc(hidden)]
 pub mod test_support {
     #[cfg(not(target_arch = "wasm32"))]
-    pub use super::store::{
-        BUNDLED_SQLITE_REQUIRED_COMPILE_OPTIONS, BUNDLED_SQLITE_SOURCE_ID, BUNDLED_SQLITE_VERSION,
-        MemoryFeedLimits, MemoryStoreLimits, SQLITE_SCHEMA_VERSION, SqliteCommitTrace,
-        SqliteFeedUsage, SqliteRowStore, SqliteSessionStore, SqliteStoreOptions, SqliteStoreStats,
-        SqliteTraceCollector, commit_trace,
-    };
-
-    /// Former name of the `:memory:` store, for dependents' tests.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub struct MemorySessionStore;
-
-    #[cfg(not(target_arch = "wasm32"))]
-    impl MemorySessionStore {
-        /// [`SqliteSessionStore::in_memory`].
-        #[allow(
-            clippy::new_ret_no_self,
-            reason = "constructs the store that replaced this type"
-        )]
-        ///
-        /// # Errors
-        /// See [`SqliteSessionStore::in_memory`].
-        pub fn new(
-            limits: MemoryStoreLimits,
-        ) -> Result<SqliteSessionStore, plakous_agent::internal::SessionStoreError> {
-            SqliteSessionStore::in_memory(limits)
-        }
-    }
+    pub use super::store::{MemoryFeedLimits, MemoryStoreLimits, SqliteRowStore, commit_trace};
 }
 pub mod feed;
-pub use backend::{SessionBackend, SessionRetention, SessionStoreBound, SessionStoreBoundUsage};
+pub use backend::{SessionBackend, SessionStoreBound, SessionStoreBoundUsage};
 mod call_detail;
-#[cfg(not(target_arch = "wasm32"))]
-pub use backend::{SessionPersistenceShape, SessionStoreUsage};
 pub use call_detail::{
     MAX_CALL_DETAIL_SIDE_BYTES, SessionCallDetail, SessionCallDetailOutcome, SessionCallDetailText,
 };
@@ -134,8 +88,6 @@ mod transcript;
 pub use transcript::{
     SessionTranscriptItem, SessionTranscriptPart, SessionTranscriptSource, SessionTranscriptTail,
 };
-mod line;
-pub use line::{BranchHold, LeaseOnlyHead, LineHead, carried_from_provenance};
 mod presentation;
 mod registry;
 #[doc(hidden)]
@@ -147,21 +99,20 @@ use error::{runtime_error, store_error};
 use read::{committed_compaction_facts, history_page_preflight, project_history_page};
 use registry::{DriverRegistry, SessionBranchKey};
 pub use types::{
-    AbandonCompactionOutcome, AbandonCompactionRequest, AgentSessionsErrorKind,
-    ArchiveSessionReport, ArchivedSessionReport, ArtifactPortability, CompactReason,
-    CompactSessionOutcome, CompactSessionRequest, ContextQuery, ContextStatusRequest,
-    CreateSessionOutcome, CreateSessionRequest, DeleteSessionReport, ForkSessionOutcome,
-    ForkSessionRequest, OpenSessionOutcome, OpenSessionRequest, PruneHistoryOutcome,
-    PruneHistoryReport, RebindRefused, RebindSessionOutcome, RebindSessionRequest,
-    RebindToolTransition, ReclaimReport, RecoverEffectEvidenceOutcome,
-    RecoverEffectEvidenceRequest, RecoverSessionOutcome, RecoverSessionRequest,
-    RecoveryObligationReport, RecoveryRequiredReport, SESSION_HISTORY_VISIBILITY_REVISION,
-    SessionBindingReport, SessionContextStatus, SessionContextStatusKind, SessionEffectEvidence,
-    SessionHistoryCompaction, SessionHistoryCompactionPass, SessionHistoryCursor,
-    SessionHistoryDirection, SessionHistoryItem, SessionHistoryPageOutcome,
-    SessionHistoryPageRequest, SessionHistoryResnapshot, SessionHistoryToolBlock,
-    SessionHistoryVisibility, SessionLocator, SessionOperationId, SessionRecoveryAction,
-    SessionRecoveryPhase, SessionTargetBinding, SessionWorkflowUnavailable,
+    AgentSessionsErrorKind, ArchiveSessionReport, ArchivedSessionReport, ArtifactPortability,
+    CompactReason, CompactSessionOutcome, CompactSessionRequest, ContextQuery,
+    ContextStatusRequest, CreateSessionOutcome, CreateSessionRequest, DeleteSessionReport,
+    ForkSessionOutcome, ForkSessionRequest, OpenSessionOutcome, OpenSessionRequest,
+    PruneHistoryOutcome, PruneHistoryReport, RebindRefused, RebindSessionOutcome,
+    RebindSessionRequest, RebindToolTransition, ReclaimReport, RecoverEffectEvidenceOutcome,
+    RecoverEffectEvidenceRequest, RecoveryObligationReport, RecoveryRequiredReport,
+    SESSION_HISTORY_VISIBILITY_REVISION, SessionBindingReport, SessionContextStatus,
+    SessionContextStatusKind, SessionEffectEvidence, SessionHistoryCompaction,
+    SessionHistoryCompactionPass, SessionHistoryCursor, SessionHistoryDirection,
+    SessionHistoryItem, SessionHistoryPageOutcome, SessionHistoryPageRequest,
+    SessionHistoryResnapshot, SessionHistoryToolBlock, SessionHistoryVisibility, SessionLocator,
+    SessionOperationId, SessionRecoveryAction, SessionRecoveryPhase, SessionTargetBinding,
+    SessionWorkflowUnavailable,
 };
 
 const fn runtime_can_restore_phase(phase: SessionRecoveryPhase) -> bool {
@@ -172,32 +123,6 @@ const fn runtime_can_restore_phase(phase: SessionRecoveryPhase) -> bool {
 }
 
 const MAX_OPERATION_ID_BYTES: usize = 128;
-const SESSION_LEASE_SECONDS: NonZeroU64 = match NonZeroU64::new(30) {
-    Some(seconds) => seconds,
-    None => NonZeroU64::MIN,
-};
-
-/// The facade lease. A `test-hooks` build may shorten it with
-/// `PLAK_TEST_SESSION_LEASE_SECONDS` (a whole second from 1 through 30).
-/// Other builds ignore the variable. The stored duration is whole seconds.
-fn session_lease_seconds() -> NonZeroU64 {
-    if let Some(seconds) = lease_seconds_override(
-        crate::test_session_lease::session_lease_seconds_override().as_deref(),
-    ) {
-        return seconds;
-    }
-    SESSION_LEASE_SECONDS
-}
-
-/// Accepts `1..=30`. Anything else, including absence, keeps the production lease.
-fn lease_seconds_override(value: Option<&str>) -> Option<NonZeroU64> {
-    let seconds = value?.trim().parse::<u64>().ok()?;
-    if (1..=SESSION_LEASE_SECONDS.get()).contains(&seconds) {
-        NonZeroU64::new(seconds)
-    } else {
-        None
-    }
-}
 
 /// Exact current runtime construction request.
 ///
@@ -332,7 +257,7 @@ impl SessionRuntimeBinding {
     /// # Errors
     /// Reports invalid runtime construction inputs.
     pub fn with_job_counter(self, source: &Agent) -> Result<Self, AgentError> {
-        let next_id = agent_checkpoint(source).manifest().jobs().next_id();
+        let next_id = agent_checkpoint(source).jobs().next_id();
         Ok(Self::new(self.builder.job_counter_seed(next_id)?))
     }
 
@@ -393,19 +318,17 @@ impl fmt::Debug for SessionRuntimeBinding {
 
 /// One high-level application service for durable agent sessions.
 ///
-/// The backend is intentionally erased and private. Consumers never acquire a
-/// lease, issue a compare-and-swap commit, inspect object rows, or manage SQL.
+/// The backend is intentionally erased and private. Consumers never
+/// issue a compare-and-swap commit, inspect rows, or manage SQL.
 /// [`SessionBackend`] is the only construction seam and keeps those mechanisms
 /// crate-owned.
 pub struct AgentSessions {
-    store: Arc<dyn SessionStore>,
+    store: Arc<dyn RowStore>,
     /// The backend's store before this handle's feed wrapper.
-    backend: Arc<dyn SessionStore>,
+    backend: Arc<dyn RowStore>,
     runtime: DurableSessionRuntime,
     drivers: Arc<DriverRegistry>,
     feed: Arc<feed::FeedNotifier>,
-    interrupt: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
-    subordinate: bool,
     #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
     wasm_line_seed: Option<String>,
 }
@@ -413,8 +336,6 @@ pub struct AgentSessions {
 mod branch;
 mod compaction;
 mod maintenance;
-#[doc(hidden)]
-pub use maintenance::SpawnGenesis;
 mod open;
 pub use open::OpenVerification;
 mod reads;
@@ -429,52 +350,26 @@ impl AgentSessions {
     ///
     /// Returns a typed failure if the private runtime cannot be composed.
     pub fn new(backend: SessionBackend) -> Result<Self, AgentSessionsError> {
-        #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
-        let wasm_line_seed = backend.wasm_line_seed.clone();
-        let (backend, durability, drivers) = backend.into_parts();
-        let feed = Arc::new(feed::FeedNotifier::default());
-        let store =
-            feed::NotifyingStore::wrap(Arc::clone(&backend), Arc::clone(&feed), None, false);
-        let runtime =
-            DurableSessionRuntime::current(Arc::clone(&store), durability, session_lease_seconds())
-                .map_err(|error| runtime_error(&error))?;
+        let SessionBackend {
+            store: backend,
+            durability,
+            drivers,
+            feed,
+            #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
+            wasm_line_seed,
+        } = backend;
+        let store = feed::NotifyingStore::wrap(Arc::clone(&backend), Arc::clone(&feed), None);
+        let runtime = DurableSessionRuntime::current(Arc::clone(&store), durability)
+            .map_err(|error| runtime_error(&error))?;
         Ok(Self {
             store,
             backend,
             runtime,
             drivers,
             feed,
-            interrupt: None,
-            subordinate: false,
             #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
             wasm_line_seed,
         })
-    }
-
-    /// This handle with `interrupt` and `subordinate` over the same backend,
-    /// drivers and change feed.
-    fn view(
-        &self,
-        interrupt: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
-        subordinate: bool,
-    ) -> Self {
-        let store = feed::NotifyingStore::wrap(
-            Arc::clone(&self.backend),
-            Arc::clone(&self.feed),
-            interrupt.clone(),
-            subordinate,
-        );
-        Self {
-            runtime: self.runtime.with_store(Arc::clone(&store)),
-            store,
-            backend: Arc::clone(&self.backend),
-            drivers: Arc::clone(&self.drivers),
-            feed: Arc::clone(&self.feed),
-            interrupt,
-            subordinate,
-            #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
-            wasm_line_seed: self.wasm_line_seed.clone(),
-        }
     }
 
     /// This service as one host handle uses it: a store wait for capacity
@@ -485,15 +380,24 @@ impl AgentSessions {
     /// interrupt is bound on the agent.
     #[must_use]
     pub fn with_storage_interrupt(&self, interrupt: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
-        self.view(Some(interrupt), self.subordinate)
+        let store = feed::NotifyingStore::wrap(
+            Arc::clone(&self.backend),
+            Arc::clone(&self.feed),
+            Some(interrupt),
+        );
+        Self {
+            runtime: self.runtime.with_store(Arc::clone(&store)),
+            store,
+            backend: Arc::clone(&self.backend),
+            drivers: Arc::clone(&self.drivers),
+            feed: Arc::clone(&self.feed),
+            #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
+            wasm_line_seed: self.wasm_line_seed.clone(),
+        }
     }
 
     /// Reads the backend's aggregate retention usage, one reading per bound
-    /// (checkpoints, objects, object bytes), against the limits it was opened
-    /// with and the store's own class thresholds, whatever this handle's
-    /// class. A SQLite backend answers from the snapshot its last write
-    /// published, so another process's writes show after this process's next
-    /// store operation.
+    /// (checkpoints, item parts, item bytes), against the limits it was opened with.
     ///
     /// # Errors
     /// Returns a typed backend failure.
@@ -503,23 +407,6 @@ impl AgentSessions {
             .await
             .map(SessionStoreBoundUsage::readings)
             .map_err(store_error)
-    }
-
-    /// This service for sessions that must stop before the others: an
-    /// ordinary write (one that begins new work: a create, fork, root or
-    /// prompt receipt, a prepare or first dispatch fence) through the returned
-    /// handle is refused, definitely and with nothing written, once any
-    /// aggregate bound of limit `L` reaches one reserve below the ordinary
-    /// threshold, `L - 2 * ceil(L / 8)`. The refusal is the
-    /// ordinary-class [`SessionStorePressure`] a full store gives, held to that
-    /// lower mark, so a turn running there ends exactly as at the ordinary
-    /// threshold. Settlement and recovery writes are unchanged. Handles
-    /// without the class keep the last reserve before the ordinary threshold
-    /// for their own new work. Every handle shares the backend, its drivers
-    /// and its change feed, and this one keeps this handle's interrupt.
-    #[must_use]
-    pub fn with_subordinate_admission(&self) -> Self {
-        self.view(self.interrupt.clone(), true)
     }
 
     async fn attach(
@@ -544,11 +431,11 @@ impl AgentSessions {
     async fn load_exact(
         &self,
         requested: SessionLocator,
-        operation: &'static str,
+        _operation: &'static str,
     ) -> Result<ExactSource, AgentSessionsError> {
         let loaded = self
             .store
-            .load_branch(requested.session_ref(), operation)
+            .open(requested.session_id)
             .await
             .map_err(|error| store_error(error).for_session(requested.session_id))?;
         ExactSource::validate(requested, &loaded)
@@ -657,84 +544,36 @@ impl fmt::Debug for AgentSessions {
 struct ExactSource {
     locator: SessionLocator,
     session_revision: plakous_agent::internal::SessionRevision,
-    checkpoint: Arc<RuntimeCheckpoint>,
+    checkpoint: Box<DriverState>,
 }
 
 impl ExactSource {
     fn validate(
         requested: SessionLocator,
-        loaded: &LoadedBranch,
+        loaded: &OpenedRows,
     ) -> Result<Self, AgentSessionsError> {
-        let session = loaded.session();
-        let head = loaded.head();
-        let reference = loaded.checkpoint().reference();
-        let checkpoint = Arc::clone(loaded.checkpoint().checkpoint());
-        let current = SessionLocator::new(
-            head.session().session_id(),
-            head.session().branch_id(),
-            reference.checkpoint_id(),
-        );
+        let session = &loaded.session;
+        if session.session != requested.session_id || session.state != SessionState::Live {
+            return Err(AgentSessionsError::new(
+                AgentSessionsErrorKind::Integrity,
+                "store returned an unrelated or inactive session",
+            ));
+        }
+        let current = SessionLocator::new(session.session, session.branch, session.head.checkpoint);
         if current != requested {
             return Err(AgentSessionsError::stale(current));
         }
-        let manifest = checkpoint.manifest();
-        let topology = manifest.topology();
-        let bundle = loaded.checkpoint().bundle();
-        if session.session_id() != requested.session_id
-            || session.is_archived()
-            || session.durability() != manifest.durability()
-            || reference != head.checkpoint()
-            || checkpoint.integrity() != reference.integrity()
-            || bundle.root() != reference.root()
-            || bundle.checkpoint_id() != reference.checkpoint_id()
-            || bundle.checkpoint_integrity() != reference.integrity()
-            || topology.session_id != requested.session_id
-            || topology.branch_id != requested.branch_id
-            || topology.checkpoint_id != requested.checkpoint_id
-            || topology.branch_revision != head.revision().get()
-        {
-            return Err(AgentSessionsError::new(
-                AgentSessionsErrorKind::Integrity,
-                "loaded branch disagrees with its runtime manifest authority",
-            ));
-        }
         Ok(Self {
             locator: requested,
-            session_revision: session.revision(),
-            checkpoint,
+            session_revision: session.topology,
+            checkpoint: DriverState::from_rows(loaded)
+                .map(Box::new)
+                .map_err(|error| runtime_error(&error).for_session(session.session))?,
         })
     }
 
     fn recovery_report(&self) -> Option<RecoveryRequiredReport> {
         RecoveryRequiredReport::from_checkpoint(self.locator, &self.checkpoint)
-    }
-}
-
-#[cfg(test)]
-mod lease_override {
-    use std::num::NonZeroU64;
-
-    use super::{SESSION_LEASE_SECONDS, lease_seconds_override};
-
-    #[test]
-    fn the_production_lease_is_thirty_seconds() {
-        assert_eq!(SESSION_LEASE_SECONDS.get(), 30);
-    }
-
-    #[test]
-    fn only_a_shorter_whole_second_override_is_accepted() {
-        assert!(lease_seconds_override(None).is_none());
-        assert!(lease_seconds_override(Some("0")).is_none());
-        assert!(lease_seconds_override(Some("31")).is_none());
-        assert!(lease_seconds_override(Some("nope")).is_none());
-        assert_eq!(
-            lease_seconds_override(Some("1")).map(NonZeroU64::get),
-            Some(1)
-        );
-        assert_eq!(
-            lease_seconds_override(Some(" 30 ")).map(NonZeroU64::get),
-            Some(30)
-        );
     }
 }
 

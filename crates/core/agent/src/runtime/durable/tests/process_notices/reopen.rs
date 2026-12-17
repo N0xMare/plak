@@ -35,11 +35,7 @@ async fn wait_after_reopen(on_runner: bool, recorded: bool) -> TestResult {
     let (registry, tool) = session_update_registry(SessionUpdateFixtureMode::Promoted)?;
     tool.await_first_job.store(true, Ordering::Release);
     let store = Arc::new(TestCreateStore::default());
-    let runtime = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let runtime = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let runner = on_runner
         .then(|| placement_hold::placed_services(directory.path()))
         .transpose()?;
@@ -62,7 +58,7 @@ async fn wait_after_reopen(on_runner: bool, recorded: bool) -> TestResult {
         .await?;
     assert!(matches!(started.outcome(), TurnResultOutcome::Completed(_)));
     let checkpoint = source.checkpoint();
-    let row = &checkpoint.manifest().jobs().rows()[0];
+    let row = &checkpoint.jobs().rows()[0];
     assert!(row.terminal.is_none());
     let source_jobs = source.inner.job_sessions.clone();
     let id = source_jobs
@@ -72,11 +68,17 @@ async fn wait_after_reopen(on_runner: bool, recorded: bool) -> TestResult {
     *lock_mutex(&model.held_call_release) = Some(release.clone());
     model.held_call.store(2, Ordering::Release);
     source.abort_driver_for_test();
-    store.expire_active_lease();
     if recorded {
         let view = finish_job(&source_jobs, &source_jobs, id, on_runner).await?;
-        *lock_mutex(&store.line_terminals) =
-            vec![crate::manifest::LineJobTerminal::from_view(&view)?.ok_or("terminal")?];
+        let terminal = crate::manifest::LineJobTerminal::from_view(&view)?.ok_or("terminal")?;
+        let mut state = lock_mutex(&store.state);
+        let rows = state.live.as_mut().ok_or("live rows")?;
+        let job = rows
+            .jobs
+            .iter_mut()
+            .find(|job| job.job == terminal.number)
+            .ok_or("job row")?;
+        job.terminal = Some(terminal.encode()?);
     }
     let address =
         DurableSessionAddress::new(source.session_id(), source.branch_id(), checkpoint.id());
@@ -122,9 +124,17 @@ fn assert_open_terminal(agent: &Agent, store: &TestCreateStore, recorded: bool) 
         JobStatus::Running
     };
     assert_eq!(agent.jobs()[0].status, expected);
-    assert_eq!(*lock_mutex(&store.line_terminals), []);
+    assert!(
+        lock_mutex(&store.state)
+            .live
+            .as_ref()
+            .expect("rows")
+            .jobs
+            .iter()
+            .all(|job| job.terminal.is_none())
+    );
     let checkpoint = agent.checkpoint();
-    let exit_code = checkpoint.manifest().jobs().rows()[0]
+    let exit_code = checkpoint.jobs().rows()[0]
         .terminal
         .as_ref()
         .and_then(|terminal| terminal.exit_code);
@@ -164,7 +174,7 @@ fn assert_terminal_once(
     if let Some(code) = wait["tasks"][0]["exit_code"].as_i64() {
         assert_eq!(code, 7);
     }
-    assert_eq!(agent.checkpoint().manifest().jobs().rows(), []);
+    assert_eq!(agent.checkpoint().jobs().rows(), []);
     let service = &agent.inner.job_sessions;
     assert_eq!(service.terminal_jobs_since(0), Vec::<String>::new());
     assert!(matches!(

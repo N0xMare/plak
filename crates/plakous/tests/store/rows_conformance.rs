@@ -8,10 +8,11 @@ use std::str::FromStr;
 use futures::executor::block_on;
 use plakous::sessions::test_support::{MemoryFeedLimits, MemoryStoreLimits, SqliteRowStore};
 use plakous_agent::internal::rows::{
-    AttemptPhase, AttemptPhaseRow, AttemptPurpose, CallIntent, CallKind, CallOutcome, CallPhase,
-    CallPhaseRow, Commit, Committed, FeedRows, ForkSession, ITEM_PART_BYTES, ItemsRead,
-    NamedStateWrite, NewSession, ProviderStateRow, ProviderStateWrite, PruneSession, RootId,
-    RowDelta, RowStore, RowTarget, RowsAt, RowsRead, SegmentRow,
+    AttemptOutcome, AttemptPhase, AttemptPhaseRow, AttemptPurpose, CallIntent, CallKind,
+    CallOutcome, CallPhase, CallPhaseRow, CommandRow, Commit, Committed, FeedRows, ForkSession,
+    Frame, FrameKind, ITEM_PART_BYTES, ItemsRead, JobRow, JobWrite, MAX_NAMED_STATE_KEYS,
+    MAX_ROW_BODY_BYTES, NamedStateWrite, NewSession, ProviderStateRow, ProviderStateWrite,
+    PruneSession, RootId, RowDelta, RowStore, RowTarget, RowsAt, RowsRead, SegmentRow,
 };
 use plakous_agent::internal::{
     ArchiveSession, CommandId, DeleteSession, FeedChange, FeedFact, FeedHeadKind, FeedSeq,
@@ -82,6 +83,7 @@ fn new_session(session: u128, items: Vec<SegmentRow>) -> TestResult<NewSession> 
         binding: b"binding".to_vec(),
         context: b"context".to_vec(),
         items,
+        rows: Vec::new(),
         facts: vec![FeedFact::SessionCreated {
             operation_id: "create-1".into(),
             seeded: false,
@@ -152,6 +154,18 @@ fn schema_is_eleven_strict_tables_six_indexes_and_no_triggers() -> TestResult {
     let dir = tempfile::tempdir()?;
     drop(file_store(dir.path())?);
     let c = Connection::open(dir.path().join("runtime.sqlite3"))?;
+    assert_eq!(
+        c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+        29
+    );
+    assert_eq!(
+        c.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0))?,
+        2
+    );
+    assert_eq!(
+        c.query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))?,
+        "wal"
+    );
     let count = |kind: &str| -> rusqlite::Result<i64> {
         c.query_row(
             "SELECT count(*) FROM sqlite_schema WHERE type = ?1 AND name NOT LIKE 'sqlite_%'",
@@ -309,6 +323,9 @@ fn a_session_whose_line_moved_on_is_not_line_head() -> TestResult {
         genesis: id(0x412)?,
         created_at: Timestamp::new(1_700_000_001, 0)?,
         continue_line: true,
+        binding: None,
+        context: None,
+        rows: Vec::new(),
         facts: Vec::new(),
     }))?;
     let opened = block_on(store.open(target.session))?;
@@ -772,6 +789,9 @@ fn a_fork_copies_the_live_epoch_without_provider_state() -> TestResult {
         genesis: id(0xa22)?,
         created_at: Timestamp::new(1_700_000_002, 0)?,
         continue_line: false,
+        binding: None,
+        context: None,
+        rows: Vec::new(),
         facts: Vec::new(),
     };
     let target = block_on(store.fork(fork.clone()))?;
@@ -805,7 +825,7 @@ fn a_fork_copies_the_live_epoch_without_provider_state() -> TestResult {
         records[0].header().change,
         FeedChange::Branched { new_head: false, target, .. } if target == genesis_id
     ));
-    // Named state was copied: a commit on the target that removes it works.
+    assert_eq!(opened.named_state, [("todo".to_owned(), b"[]".to_vec())]);
     block_on(store.commit(commit(
         &target,
         0xa30,
@@ -813,6 +833,11 @@ fn a_fork_copies_the_live_epoch_without_provider_state() -> TestResult {
             key: "todo".into(),
         })],
     )?))?;
+    assert_eq!(block_on(store.open(target.session))?.named_state, []);
+    assert_eq!(
+        block_on(store.open(session))?.named_state,
+        opened.named_state
+    );
     // A source with an open root cannot be forked.
     let busy = block_on(store.commit(Commit {
         expected: source.session.head,
@@ -827,6 +852,9 @@ fn a_fork_copies_the_live_epoch_without_provider_state() -> TestResult {
             genesis: id(0xa52)?,
             created_at: Timestamp::new(1_700_000_003, 0)?,
             continue_line: false,
+            binding: None,
+            context: None,
+            rows: Vec::new(),
             facts: Vec::new(),
         })),
         SessionStoreError::Invalid(StoreInvalidReason::ForkSourceNotQuiescent),
@@ -891,6 +919,64 @@ fn archive_and_delete_are_idempotent_and_leave_a_tombstone() -> TestResult {
 }
 
 #[test]
+fn session_pages_respect_the_store_limit_and_archives_count_until_deletion() -> TestResult {
+    let defaults = limits();
+    let three = NonZeroUsize::new(3).ok_or("three")?;
+    let store = SqliteRowStore::in_memory(MemoryStoreLimits::new(
+        three,
+        defaults.max_branches_per_session(),
+        defaults.max_checkpoints(),
+        defaults.max_objects(),
+        defaults.max_object_bytes(),
+        NonZeroUsize::MIN,
+    ))?;
+    let last = seeded(&store, 0xb60)?;
+    let first = seeded(&store, 0xb40)?;
+    let middle = seeded(&store, 0xb50)?;
+    let archive = block_on(store.archive(ArchiveSession::new(
+        middle.session,
+        SessionRevision::INITIAL,
+    )))?;
+    let pending = new_session(0xb70, Vec::new())?;
+    assert!(matches!(
+        block_on(store.create(pending.clone())),
+        Err(SessionStoreError::Capacity(capacity)) if capacity.bound == StoreCapacityBound::Sessions
+    ));
+    refused(
+        block_on(store.open(pending.session)),
+        SessionStoreError::NotFound,
+    )?;
+    for archived in [false, true] {
+        let mut query = SessionQuery::new(three).include_archived(archived);
+        for expected in [
+            Some(first.session),
+            archived.then_some(middle.session),
+            Some(last.session),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let page = block_on(store.list(query))?;
+            assert_eq!(page.items().len(), 1);
+            let head = page.items()[0].head();
+            assert_eq!(head.session_id(), expected);
+            assert_eq!(head.is_archived(), expected == middle.session);
+            assert_eq!(
+                page.next_after(),
+                (expected != last.session).then_some(expected)
+            );
+            query = query.after(expected);
+        }
+    }
+    block_on(store.delete(DeleteSession::new(
+        middle.session,
+        archive.session().revision(),
+    )))?;
+    block_on(store.create(pending))?;
+    Ok(())
+}
+
+#[test]
 fn feed_records_keep_their_encoding_and_reclaim_trims_them() -> TestResult {
     let feed = MemoryFeedLimits::new(8, u64::MAX, NonZeroUsize::MIN.saturating_add(63));
     let store = SqliteRowStore::in_memory(limits().with_feed_limits(feed))?;
@@ -944,5 +1030,355 @@ fn feed_records_keep_their_encoding_and_reclaim_trims_them() -> TestResult {
         return Err("feed behind retention".into());
     };
     assert_eq!(kept, records[3..]);
+    Ok(())
+}
+
+/// A fork publishes the target and advances the source topology in one WAL
+/// transaction. Lose the acknowledgement at the native post-commit hook.
+#[cfg(unix)]
+#[test]
+fn fork_survives_sigkill_after_commit_without_a_second_publication() -> TestResult {
+    use plakous::sessions::test_support::commit_trace::{KILL_ENV, TRACE_ENV};
+    use std::os::unix::process::ExitStatusExt as _;
+
+    const CHILD: &str = "PLAK_ROW_FORK_CRASH_DIRECTORY";
+    let fork = |source: &Committed| -> TestResult<_> {
+        Ok(ForkSession {
+            source: source.session,
+            expected: source.head,
+            target: id(0xc10)?,
+            branch: id(0xc11)?,
+            genesis: id(0xc12)?,
+            created_at: Timestamp::new(1_700_000_002, 0)?,
+            continue_line: false,
+            binding: Some(b"target binding".to_vec()),
+            context: Some(b"target context".to_vec()),
+            rows: vec![RowDelta::NamedState(NamedStateWrite::Put {
+                key: "task".into(),
+                value: b"forked".to_vec(),
+            })],
+            facts: Vec::new(),
+        })
+    };
+    if let Some(dir) = std::env::var_os(CHILD) {
+        let store = file_store(Path::new(&dir))?;
+        let source = seeded(&store, 0xc00)?;
+        block_on(store.fork(fork(&source)?))?;
+        return Err("post-commit hook did not fire".into());
+    }
+    let dir = tempfile::tempdir()?;
+    let result = std::process::Command::new(std::env::current_exe()?)
+        .args([
+            "--exact",
+            "rows_conformance::fork_survives_sigkill_after_commit_without_a_second_publication",
+        ])
+        .env(CHILD, dir.path())
+        .env(TRACE_ENV, dir.path().join("commits.jsonl"))
+        .env(KILL_ENV, "runtime:2")
+        .output()?;
+    assert_eq!(result.status.signal(), Some(9), "{result:?}");
+    let store = file_store(dir.path())?;
+    let source = block_on(store.open(id(0xc00)?))?;
+    let target = block_on(store.open(id(0xc10)?))?;
+    assert_eq!(source.session.topology, SessionRevision::from_store(1));
+    assert_eq!(source.session.feed.tail(), FeedSeq::new(2));
+    assert_eq!(target.session.feed.tail(), FeedSeq::new(1));
+    assert_eq!(source.history, target.history);
+    assert_eq!(target.session.binding, b"target binding");
+    assert_eq!(target.session.context, b"target context");
+    assert_eq!(
+        target.named_state,
+        [("task".to_owned(), b"forked".to_vec())]
+    );
+    assert_eq!(source.named_state, []);
+    let receipt = block_on(store.fork(fork(&seeded(&store, 0xc00)?)?))?;
+    assert_eq!(receipt.head, target.session.head);
+    assert_eq!(block_on(store.open(source.session.session))?, source);
+    assert_eq!(block_on(store.open(target.session.session))?, target);
+    Ok(())
+}
+
+#[test]
+fn genesis_and_rebind_preserve_jobs_and_named_state_across_reopen() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = file_store(dir.path())?;
+    let mut create = new_session(0xd00, vec![])?;
+    let mut job = JobRow {
+        job: 7,
+        record: b"running".to_vec(),
+        terminal: None,
+    };
+    create.rows = vec![
+        RowDelta::Job(JobWrite::Put(job.clone())),
+        RowDelta::NamedState(NamedStateWrite::Put {
+            key: "answer".into(),
+            value: br#"{"n":42}"#.to_vec(),
+        }),
+    ];
+    let genesis = block_on(store.create(create.clone()))?;
+    let initial = block_on(store.open(genesis.session))?;
+    assert_eq!(initial.jobs, [job.clone()]);
+    assert_eq!(
+        initial.named_state,
+        [("answer".to_string(), br#"{"n":42}"#.to_vec())]
+    );
+    job.terminal = Some(b"exited".to_vec());
+    let settled = block_on(store.commit(commit(
+        &genesis,
+        0xd10,
+        vec![
+            RowDelta::Job(JobWrite::Put(job.clone())),
+            RowDelta::ProviderState(ProviderStateWrite::Put(ProviderStateRow {
+                kind: "response".into(),
+                version: 1,
+                epoch: 0,
+                covered: 0,
+                state: vec![1],
+            })),
+        ],
+    )?))?;
+    let rebind = commit(
+        &settled,
+        0xd11,
+        vec![
+            RowDelta::Binding {
+                binding: vec![2],
+                branch: id(0xd12)?,
+                line_generation: 2,
+            },
+            RowDelta::Context(vec![3]),
+        ],
+    )?;
+    let rebound = block_on(store.commit(rebind.clone()))?;
+    drop(store);
+    let store = file_store(dir.path())?;
+    assert_eq!(block_on(store.create(create))?, genesis);
+    assert_eq!(block_on(store.commit(rebind))?, rebound);
+    let opened = block_on(store.open(genesis.session))?;
+    assert_eq!(opened.session.head, rebound.head);
+    assert_eq!(opened.session.branch, id(0xd12)?);
+    assert_eq!(opened.session.line, initial.session.line);
+    assert_eq!(opened.session.line_generation, 2);
+    assert_eq!(opened.session.binding, [2]);
+    assert_eq!(opened.session.context, [3]);
+    assert_eq!(opened.session.feed.tail(), rebound.seq);
+    assert_eq!(opened.provider_state, []);
+    assert_eq!(opened.named_state, initial.named_state);
+    assert_eq!(opened.jobs, [job]);
+    block_on(store.commit(commit(
+        &rebound,
+        0xd13,
+        vec![RowDelta::Job(JobWrite::Remove(7))],
+    )?))?;
+    assert_eq!(block_on(store.open(genesis.session))?.jobs, []);
+    Ok(())
+}
+
+#[test]
+fn command_progress_frame_and_latest_attempt_locator_survive_reopen() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = file_store(dir.path())?;
+    let genesis = seeded(&store, 0xe00)?;
+    let root = turn(0xe01)?;
+    let round = id(0xe02)?;
+    let frame = Frame {
+        kind: FrameKind::ServerPause,
+        bytes: vec![5],
+    };
+    let mut command = CommandRow {
+        command: "root".into(),
+        op: Some(1),
+        record: vec![1],
+    };
+    let bound = |locator| {
+        RowDelta::Attempt(AttemptPhaseRow {
+            attempt: round,
+            root,
+            phase: AttemptPhase::Bound,
+            body: Some(vec![locator]),
+        })
+    };
+    let mut start = commit(
+        &genesis,
+        0xe03,
+        vec![
+            admit(root, "root")?,
+            RowDelta::Command(command.clone()),
+            attempt(
+                round,
+                root,
+                AttemptPhase::Prepared {
+                    op: 2,
+                    purpose: AttemptPurpose::Round,
+                    round: Some(1),
+                },
+            ),
+            attempt(round, root, AttemptPhase::Dispatched),
+            bound(1),
+            RowDelta::SetFrame {
+                root,
+                frame: Some(frame.clone()),
+            },
+        ],
+    )?;
+    start.next_op = 3;
+    let admitted = block_on(store.commit(start))?;
+    command.record = vec![2];
+    let progress = block_on(store.commit(commit(
+        &admitted,
+        0xe04,
+        vec![RowDelta::Command(command.clone()), bound(2)],
+    )?))?;
+    drop(store);
+    let store = file_store(dir.path())?;
+    let opened = block_on(store.open(genesis.session))?;
+    assert_eq!(opened.commands, [command]);
+    assert_eq!(opened.session.next_op, 3);
+    let working = opened.open_root.ok_or("missing continuation")?;
+    assert_eq!(working.root.admitted, admitted.seq);
+    assert_eq!(working.frame, Some(frame));
+    assert_eq!(working.attempts.len(), 3);
+    assert_eq!(RowDelta::Attempt(working.attempts[2].clone()), bound(2));
+    let settle = attempt(
+        round,
+        root,
+        AttemptPhase::Settled {
+            outcome: AttemptOutcome::Completed,
+            usage: Some(vec![42]),
+        },
+    );
+    let settled = block_on(store.commit(commit(&progress, 0xe05, vec![settle.clone()])?))?;
+    refused(
+        block_on(store.commit(commit(&settled, 0xe06, vec![settle])?)),
+        SessionStoreError::Conflict,
+    )?;
+    let closed = block_on(store.commit(commit(&settled, 0xe07, vec![close(root)])?))?;
+    assert!(block_on(store.open(genesis.session))?.open_root.is_none());
+    assert!(!has_terminal(&store, &settled, root)?);
+    assert!(has_terminal(&store, &closed, root)?);
+    Ok(())
+}
+
+#[test]
+fn rejected_command_id_is_reusable_only_after_retirement() -> TestResult {
+    let store = SqliteRowStore::in_memory(limits())?;
+    let genesis = seeded(&store, 0xe10)?;
+    let id = CommandId::new("retired")?;
+    let mut receipt = CommandRow {
+        command: id.as_str().to_owned(),
+        op: None,
+        record: vec![1],
+    };
+    let rejected = block_on(store.commit(commit(
+        &genesis,
+        0xe11,
+        vec![RowDelta::Command(receipt.clone())],
+    )?))?;
+    receipt.op = Some(1);
+    receipt.record = vec![2];
+    let mut next = commit(&rejected, 0xe13, vec![RowDelta::Command(receipt.clone())])?;
+    next.next_op = 2;
+    refused(
+        block_on(store.commit(next.clone())),
+        SessionStoreError::Conflict,
+    )?;
+    next.rows.insert(0, RowDelta::ForgetCommand(id));
+    block_on(store.commit(next))?;
+    assert_eq!(block_on(store.open(genesis.session))?.commands, [receipt]);
+    Ok(())
+}
+
+#[test]
+fn exceeding_named_state_bounds_rolls_back_the_entire_write() -> TestResult {
+    let store = SqliteRowStore::in_memory(limits())?;
+    let mut create = new_session(0xf00, Vec::new())?;
+    let put = |index: usize, size| {
+        RowDelta::NamedState(NamedStateWrite::Put {
+            key: index.to_string(),
+            value: vec![7; size],
+        })
+    };
+    create.rows = (0..MAX_NAMED_STATE_KEYS).map(|i| put(i, 1)).collect();
+    create.rows.push(put(MAX_NAMED_STATE_KEYS, 1));
+    assert!(matches!(
+        block_on(store.create(create.clone())),
+        Err(SessionStoreError::Capacity(_))
+    ));
+    refused(
+        block_on(store.open(create.session)),
+        SessionStoreError::NotFound,
+    )?;
+    create.rows.pop();
+    let genesis = block_on(store.create(create))?;
+    let before = block_on(store.open(genesis.session))?;
+    assert_eq!(before.named_state.len(), MAX_NAMED_STATE_KEYS);
+    for excess in [put(MAX_NAMED_STATE_KEYS, 1), put(1, MAX_ROW_BODY_BYTES + 1)] {
+        let request = commit(
+            &genesis,
+            0xf01,
+            vec![
+                RowDelta::Context(vec![42]),
+                put(0, MAX_ROW_BODY_BYTES),
+                excess,
+            ],
+        )?;
+        assert!(matches!(
+            block_on(store.commit(request)),
+            Err(SessionStoreError::Capacity(_))
+        ));
+        assert_eq!(block_on(store.open(genesis.session))?, before);
+    }
+    block_on(store.commit(commit(&genesis, 0xf01, vec![put(0, MAX_ROW_BODY_BYTES)])?))?;
+    assert_eq!(
+        block_on(store.open(genesis.session))?.named_state[0]
+            .1
+            .len(),
+        MAX_ROW_BODY_BYTES
+    );
+    Ok(())
+}
+
+#[test]
+fn shutdown_is_idempotent_and_fences_writes_but_preserves_reads() -> TestResult {
+    let store = SqliteRowStore::in_memory(limits())?;
+    let genesis = seeded(&store, 0xf10)?;
+    let before = block_on(store.open(genesis.session))?;
+    let report = block_on(store.flush())?;
+    assert_eq!(block_on(store.shutdown())?, report);
+    assert_eq!(block_on(store.shutdown())?, report);
+    refused(
+        block_on(store.commit(commit(&genesis, 0xf11, vec![])?)),
+        SessionStoreError::Shutdown,
+    )?;
+    refused(
+        block_on(store.release(genesis.session, genesis.head)),
+        SessionStoreError::Shutdown,
+    )?;
+    assert_eq!(block_on(store.open(genesis.session))?, before);
+    Ok(())
+}
+
+#[test]
+fn a_gap_or_corrupt_record_is_not_an_empty_feed_page() -> TestResult {
+    for sql in [
+        "DELETE FROM feed WHERE seq = 2",
+        "UPDATE feed SET record = (SELECT record FROM feed WHERE seq = 1) WHERE seq = 2",
+        "UPDATE feed SET record = zeroblob(1) WHERE seq = 2",
+    ] {
+        let dir = tempfile::tempdir()?;
+        let store = file_store(dir.path())?;
+        let genesis = seeded(&store, 0xf20)?;
+        block_on(store.commit(commit(&genesis, 0xf21, vec![])?))?;
+        drop(store);
+        Connection::open(dir.path().join("runtime.sqlite3"))?.execute_batch(sql)?;
+        let store = file_store(dir.path())?;
+        assert!(
+            matches!(
+                block_on(store.read_feed(genesis.session, genesis.seq, NonZeroUsize::MIN)),
+                Err(SessionStoreError::Corrupt(_))
+            ),
+            "{sql}"
+        );
+    }
     Ok(())
 }

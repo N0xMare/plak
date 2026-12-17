@@ -2,8 +2,8 @@
 
 use plakous_agent::internal::CommandId;
 use plakous_agent::internal::rows::{
-    AttemptPhase, AttemptPhaseRow, CallIntent, CallPhase, CallPhaseRow, Frame, JobRow, OpenRoot,
-    OpenedRows, ProviderStateRow, RootRow, SessionState,
+    AttemptPhase, AttemptPhaseRow, CallIntent, CallPhase, CallPhaseRow, CommandRow, Frame, JobRow,
+    OpenRoot, OpenedRows, ProviderStateRow, RootRow, SessionState,
 };
 use plakous_agent::internal::{FeedSeq, SessionId, SessionStoreError};
 
@@ -14,7 +14,7 @@ use super::codec::{
     uint_at, unsigned,
 };
 use super::reads::live_segments;
-use crate::sessions::store::sqlite::sql::{Row, Sql, bind};
+use crate::sessions::store::sql::{Row, Sql, bind};
 
 pub(super) const CALL_COLUMNS: &str = "op_id, phase, root_id, attempt_id, call_id, source_index,
     kind, mutating, parent_op, outcome, body";
@@ -151,6 +151,19 @@ pub(in crate::sessions::store) fn open<C: Sql>(
                 })
             },
         )?;
+        let commands = all(
+            c,
+            "SELECT command_id, op_id, record FROM commands
+             WHERE session_id = ?1 ORDER BY seq, command_id",
+            bind![id],
+            |r| {
+                Ok(CommandRow {
+                    command: text_at(r, 0)?,
+                    op: opt_int_at(r, 1)?.map(unsigned).transpose()?,
+                    record: blob_at(r, 2)?,
+                })
+            },
+        )?;
         let jobs = all(
             c,
             "SELECT job, record, terminal FROM jobs WHERE session_id = ?1 ORDER BY job",
@@ -163,12 +176,20 @@ pub(in crate::sessions::store) fn open<C: Sql>(
                 })
             },
         )?;
+        let named_state = all(
+            c,
+            "SELECT key, value FROM named_state WHERE session_id = ?1 ORDER BY key",
+            bind![id],
+            |r| Ok((text_at(r, 0)?, blob_at(r, 1)?)),
+        )?;
         Ok(OpenedRows {
             session: row,
             open_root,
             history,
             provider_state,
+            commands,
             jobs,
+            named_state,
         })
     })
 }

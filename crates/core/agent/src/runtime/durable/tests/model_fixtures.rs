@@ -2,11 +2,8 @@ use super::*;
 
 type PreparationObserver = Box<dyn FnMut(bool) + Send>;
 
-pub(super) type PrepareContextObservation = (
-    AttemptId,
-    Option<ModelCacheAffinity>,
-    Option<ActiveFamilyArtifact>,
-);
+pub(super) type PrepareContextObservation =
+    (AttemptId, Option<ModelCacheAffinity>, Option<ProviderState>);
 
 pub(super) struct RestoreDecisionPolicy(ToolPolicyRevision);
 
@@ -39,12 +36,7 @@ pub(super) fn assert_exact_terminal_result(
     assert_eq!(terminal.checkpoint_id, result.checkpoint_id());
     assert_eq!(
         terminal.conversation_identity,
-        result
-            .checkpoint()
-            .manifest()
-            .canonical()
-            .history()
-            .identity()
+        result.checkpoint().canonical().history().identity()
     );
     assert!(matches!(
         (&terminal.outcome, result.outcome()),
@@ -94,12 +86,12 @@ pub(super) struct ArtifactModel {
     pub(super) refreshed_authority: Mutex<Option<RuntimeModelAuthority>>,
     pub(super) prepared_records: Mutex<Vec<PreparedCallRecord>>,
     pub(super) calls: AtomicUsize,
-    pub(super) observed: Mutex<Vec<Option<ActiveFamilyArtifact>>>,
+    pub(super) observed: Mutex<Vec<Option<ProviderState>>>,
     pub(super) observed_affinities: Mutex<Vec<Option<ModelCacheAffinity>>>,
     pub(super) observed_prepare_contexts: Mutex<Vec<PrepareContextObservation>>,
     pub(super) observed_request_texts: Mutex<Vec<Vec<String>>>,
     pub(super) entry_base: u128,
-    pub(super) tamper_coverage: bool,
+    pub(super) invalid_state_version: bool,
     pub(super) tool_call_on: Option<usize>,
     pub(super) tool_owner: ToolExecutionOwner,
     pub(super) tool_correlation: ToolCorrelation,
@@ -190,7 +182,7 @@ impl ArtifactModel {
         authority: RuntimeModelAuthority,
         candidate_calls: usize,
         entry_base: u128,
-        tamper_coverage: bool,
+        invalid_state_version: bool,
     ) -> Self {
         Self {
             observe_prepare: Mutex::new(None),
@@ -213,7 +205,7 @@ impl ArtifactModel {
             observed_prepare_contexts: Mutex::new(Vec::new()),
             observed_request_texts: Mutex::new(Vec::new()),
             entry_base,
-            tamper_coverage,
+            invalid_state_version,
             tool_call_on: None,
             tool_owner: ToolExecutionOwner::Local,
             tool_correlation: ToolCorrelation::default(),
@@ -430,7 +422,7 @@ impl ArtifactModel {
         self.fail_compaction_call.store(true, Ordering::Release);
     }
 
-    pub(super) fn observed(&self) -> Vec<Option<ActiveFamilyArtifact>> {
+    pub(super) fn observed(&self) -> Vec<Option<ProviderState>> {
         lock_mutex(&self.observed).clone()
     }
 
@@ -588,7 +580,7 @@ impl LanguageModel for ArtifactModel {
         }
         if self.opaque_tool_history.load(Ordering::Acquire)
             && !self.allow_unbound_opaque.load(Ordering::Acquire)
-            && context.active_family_artifact().is_none()
+            && context.provider_state().is_none()
             && plan.request().input().items().iter().any(|item| {
                 item.blocks()
                     .iter()
@@ -618,7 +610,7 @@ impl LanguageModel for ArtifactModel {
                 "artifact fixture poisoned a duplicate lowering for one attempt",
             ));
         }
-        let active_artifact = context.active_family_artifact().cloned();
+        let active_artifact = context.provider_state().cloned();
         lock_mutex(&self.observed).push(active_artifact.clone());
         lock_mutex(&self.observed_affinities).push(context.cache_affinity().cloned());
         lock_mutex(&self.observed_prepare_contexts).push((
@@ -626,9 +618,6 @@ impl LanguageModel for ArtifactModel {
             context.cache_affinity().cloned(),
             active_artifact.clone(),
         ));
-        let active_artifact_integrity = active_artifact
-            .as_ref()
-            .map(ActiveFamilyArtifact::integrity);
         let plan_digest = plan.digest();
         let wire_digest = Digest::sha256(
             DigestDomain::Blob,
@@ -636,9 +625,9 @@ impl LanguageModel for ArtifactModel {
             &[
                 b"plakous-agent/artifact-model-wire-v1",
                 plan_digest.bytes(),
-                active_artifact_integrity
+                active_artifact
                     .as_ref()
-                    .map_or(&[][..], |integrity| integrity.bytes().as_slice()),
+                    .map_or(&[][..], ProviderState::bytes),
             ],
         )
         .map_err(PreparedCallError::from)?;
@@ -778,13 +767,7 @@ impl LanguageModel for ArtifactModel {
             wire_digest,
             "artifact-lowering-v1",
         )?);
-        let cache_use = active_artifact
-            .as_ref()
-            .map_or(PreparedCacheUse::None, |artifact| {
-                PreparedCacheUse::ActiveFamilyArtifact {
-                    artifact: artifact.integrity(),
-                }
-            });
+        let cache_use = PreparedCacheUse::None;
         let projection = PreparedModelProjection::new(
             &self.descriptor,
             &plan,
@@ -801,7 +784,6 @@ impl LanguageModel for ArtifactModel {
         )?;
         let record =
             PreparedCallRecord::for_prepared(&self.descriptor, &plan, projection, &context)?;
-        let cache_affinity = context.cache_affinity().map(ModelCacheAffinity::identity);
         lock_mutex(&self.prepared_records).push(record.clone());
         let failing_compaction =
             paid_compaction_request && self.fail_compaction_call.load(Ordering::Acquire);
@@ -1112,136 +1094,15 @@ impl LanguageModel for ArtifactModel {
                     ));
                 }
                 if call < self.candidate_calls {
-                    let covered = plan
-                        .request()
-                        .input()
-                        .staged_canonical_item_prefix_identity(std::slice::from_ref(&output))
-                        .map_err(|_| {
-                            ModelError::new(
-                                ModelErrorKind::InvalidEvent,
-                                "artifact fixture coverage is invalid",
-                            )
-                        })?;
-                    let request = plan.request();
-                    let metadata = request.metadata();
-                    let source = request
-                        .input()
-                        .canonical_item_prefix_identity(request.input().items().len())
-                        .map_err(|_| {
-                            ModelError::new(
-                                ModelErrorKind::InvalidEvent,
-                                "artifact fixture source is invalid",
-                            )
-                        })?;
-                    let producer = FamilyArtifactProducerFacts::new(
-                        request.identity(),
-                        request.model_input_identity(),
-                        plan.digest(),
-                        cache_affinity,
-                        metadata.run_id(),
-                        metadata.root(),
-                        metadata.attempt_id(),
-                        source.identity(),
-                        u32::try_from(request.input().items().len()).map_err(|_| {
-                            ModelError::new(
-                                ModelErrorKind::InvalidEvent,
-                                "artifact fixture source count is invalid",
-                            )
-                        })?,
-                        1,
-                        if self.tamper_coverage {
-                            Digest::sha256(
-                                DigestDomain::CanonicalItemPrefix,
-                                1,
-                                &[b"foreign-covered-projection"],
-                            )
-                            .map_err(|_| {
-                                ModelError::new(
-                                    ModelErrorKind::InvalidEvent,
-                                    "artifact fixture tamper identity is invalid",
-                                )
-                            })?
-                        } else {
-                            covered.identity()
-                        },
-                        u32::try_from(covered.item_count()).map_err(|_| {
-                            ModelError::new(
-                                ModelErrorKind::InvalidEvent,
-                                "artifact fixture covered count is invalid",
-                            )
-                        })?,
-                        Digest::sha256(
-                            DigestDomain::ProviderOperation,
-                            3,
-                            &[
-                                b"artifact-fixture-physical",
-                                metadata.attempt_id().as_uuid().as_bytes(),
-                            ],
-                        )
-                        .map_err(|_| {
-                            ModelError::new(
-                                ModelErrorKind::InvalidEvent,
-                                "artifact fixture physical identity is invalid",
-                            )
-                        })?,
-                        Digest::sha256(
-                            DigestDomain::ProviderOperation,
-                            3,
-                            &[
-                                b"artifact-fixture-terminal",
-                                metadata.attempt_id().as_uuid().as_bytes(),
-                            ],
-                        )
-                        .map_err(|_| {
-                            ModelError::new(
-                                ModelErrorKind::InvalidEvent,
-                                "artifact fixture terminal identity is invalid",
-                            )
-                        })?,
-                    )
-                    .map_err(|_| {
-                        ModelError::new(
-                            ModelErrorKind::InvalidEvent,
-                            "artifact fixture producer is invalid",
-                        )
-                    })?;
-                    let candidate = SealedFamilyArtifactCandidate::new(
-                        "responses",
-                        crate::internal::RESPONSES_FAMILY_ARTIFACT_SCHEMA_REVISION,
-                        crate::internal::RESPONSES_FAMILY_ARTIFACT_CODEC_REVISION,
-                        Digest::sha256(
-                            DigestDomain::ModelBinding,
-                            3,
-                            &[
-                                b"artifact-fixture-binding",
-                                &self.entry_base.to_be_bytes(),
-                                &call.to_be_bytes(),
-                            ],
-                        )
-                        .map_err(|_| {
-                            ModelError::new(
-                                ModelErrorKind::InvalidEvent,
-                                "artifact fixture binding is invalid",
-                            )
-                        })?,
-                        producer,
+                    let candidate = ProviderState::new(
+                        plakous_model::ProviderStateKind::new("responses").expect("fixture kind"),
+                        u32::from(!self.invalid_state_version),
                         format!("responses-v4-artifact-{}-{call}", self.entry_base).into_bytes(),
                     )
                     .map_err(|_| {
-                        ModelError::new(
-                            ModelErrorKind::InvalidEvent,
-                            "artifact fixture candidate is invalid",
-                        )
+                        ModelError::new(ModelErrorKind::InvalidEvent, "invalid provider state")
                     })?;
-                    response =
-                        response
-                            .with_family_artifact_candidate(candidate)
-                            .map_err(|_| {
-                                ModelError::new(
-                                    ModelErrorKind::InvalidEvent,
-                                    "artifact fixture response binding is invalid",
-                                )
-                            })?;
+                    response = response.with_provider_state(candidate);
                 }
                 let mut events = Vec::new();
                 let output_location = OutputLocation::new(0, 0);

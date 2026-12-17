@@ -86,7 +86,6 @@ async fn a_parked_root_ends_on_cancel_shutdown_or_another_account_without_dispat
         let sessions = DurableSessionRuntime::current(
             Arc::new(TestCreateStore::default()),
             RuntimeDurability::Required,
-            NonZeroU64::new(30).ok_or("lease")?,
         )?;
         let agent = sessions.create("create:parked-root", builder).await?;
         let mut turn = agent
@@ -201,11 +200,7 @@ async fn idle_compaction_wait_case(interrupt: bool, after_prepare: bool) -> Test
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store,
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
     let (agent, source) = seeded_compaction_source(
         &sessions,
         Arc::clone(&workspace),

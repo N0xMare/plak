@@ -22,9 +22,11 @@ impl AgentSessions {
         } = request;
         let branched = match runtime {
             None => {
-                self.runtime
-                    .ordinary_fork(operation_id.as_str(), locator.durable())
-                    .await
+                Box::pin(
+                    self.runtime
+                        .ordinary_fork(operation_id.as_str(), locator.durable()),
+                )
+                .await
             }
             Some(runtime) => {
                 Box::pin(self.runtime.recompiling_fork(

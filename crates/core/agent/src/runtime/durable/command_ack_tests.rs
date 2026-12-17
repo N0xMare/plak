@@ -1,23 +1,12 @@
 use super::*;
 use crate::{CommandAckDisposition, ControlErrorKind};
 
-#[derive(Clone, Copy)]
-enum AdmissionEvidence {
-    FeedOnly,
-    CheckpointOnly,
-    Reclaimed,
-}
-
-async fn killed_owner_ack(evidence: AdmissionEvidence) -> TestResult {
+async fn killed_owner_ack(trimmed: bool) -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let model = artifact_test_model(0, 48_000)?;
     let store = Arc::new(TestCreateStore::default());
-    let runtime = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let runtime = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let original = runtime
         .create(
             "create:ack-reopen",
@@ -30,12 +19,7 @@ async fn killed_owner_ack(evidence: AdmissionEvidence) -> TestResult {
         .acknowledgement()
         .feed_seq()
         .ok_or("root sequence")?;
-    let root_terminal = submission
-        .into_turn()
-        .ok_or("root turn")?
-        .result()
-        .await?
-        .checkpoint_id();
+    submission.into_turn().ok_or("root turn")?.result().await?;
     let rejected = CommandId::new("rejected:ack-reopen")?;
     let rejection = original
         .command(TurnCommand::Start {
@@ -59,11 +43,7 @@ async fn killed_owner_ack(evidence: AdmissionEvidence) -> TestResult {
         DurableSessionAddress::new(original.session_id(), original.branch_id(), checkpoint.id());
     original.abort_driver_for_test();
     tokio::task::yield_now().await;
-    store.expire_active_lease();
-    if matches!(
-        evidence,
-        AdmissionEvidence::CheckpointOnly | AdmissionEvidence::Reclaimed
-    ) {
+    if trimmed {
         let tail = lock_mutex(&store.feed_records)
             .last()
             .ok_or("feed tail")?
@@ -72,19 +52,14 @@ async fn killed_owner_ack(evidence: AdmissionEvidence) -> TestResult {
             .get();
         store.feed_retained_from.store(tail + 1, Ordering::Release);
     }
-    if matches!(
-        evidence,
-        AdmissionEvidence::FeedOnly | AdmissionEvidence::Reclaimed
-    ) {
-        let parent = checkpoint.manifest().topology().parent_checkpoint_id;
-        let keep = |id: &CheckpointId| {
-            *id == checkpoint.id() || Some(*id) == parent || *id == root_terminal
-        };
-        let mut state = lock_mutex(&store.state);
-        if matches!(evidence, AdmissionEvidence::Reclaimed) {
-            state.commits.retain(|id, _| keep(id));
-        }
-        state.stored_commits.retain(|id, _| keep(id));
+    // Both command rows survive independently of their feed records.
+    let rows = store.open(address.session_id).await?;
+    for command in [&root, &rejected] {
+        assert!(
+            rows.commands
+                .iter()
+                .any(|row| row.command == command.as_str())
+        );
     }
     let DurableRuntimeOpen::Opened(reopened) = runtime
         .open(
@@ -108,10 +83,7 @@ async fn killed_owner_ack(evidence: AdmissionEvidence) -> TestResult {
             .await?;
         let ack = duplicate.acknowledgement();
         assert!(duplicate.turn().is_none());
-        if matches!(
-            evidence,
-            AdmissionEvidence::Reclaimed | AdmissionEvidence::CheckpointOnly
-        ) {
+        if trimmed {
             assert_eq!(ack.disposition(), CommandAckDisposition::Rejected);
             assert_eq!(
                 ack.rejection().map(ControlError::kind),
@@ -152,18 +124,13 @@ async fn killed_owner_ack(evidence: AdmissionEvidence) -> TestResult {
 
 #[tokio::test]
 async fn killed_owner_duplicate_ack_recovers_from_retained_feed() -> TestResult {
-    killed_owner_ack(AdmissionEvidence::FeedOnly).await
+    killed_owner_ack(false).await
 }
 
 #[tokio::test]
-async fn killed_owner_duplicate_ack_is_reclaimed_below_feed_retention_with_checkpoint_retained()
+async fn killed_owner_duplicate_ack_is_reclaimed_below_feed_retention_with_command_rows()
 -> TestResult {
-    killed_owner_ack(AdmissionEvidence::CheckpointOnly).await
-}
-
-#[tokio::test]
-async fn killed_owner_ack_is_reclaimed_when_feed_and_admission_checkpoint_are_gone() -> TestResult {
-    killed_owner_ack(AdmissionEvidence::Reclaimed).await
+    killed_owner_ack(true).await
 }
 
 #[tokio::test]
@@ -171,11 +138,7 @@ async fn live_and_reopened_duplicates_below_feed_retention_are_reclaimed() -> Te
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
-    let runtime = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let runtime = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let model = artifact_test_model(0, 48_500)?;
     let agent = runtime
         .create(
@@ -243,16 +206,12 @@ async fn live_and_reopened_duplicates_below_feed_retention_are_reclaimed() -> Te
     Ok(())
 }
 #[tokio::test]
-async fn durable_open_reads_bounded_ancestry_pages_without_unrelated_tail() -> TestResult {
-    for (trimmed, pruned) in [(false, false), (false, true), (true, true)] {
+async fn durable_open_reads_bounded_feed_pages_without_historical_rows() -> TestResult {
+    for trimmed in [false, true] {
         let directory = tempfile::tempdir()?;
         let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
         let store = Arc::new(TestCreateStore::default());
-        let runtime = DurableSessionRuntime::current(
-            store.clone(),
-            RuntimeDurability::Required,
-            NonZeroU64::new(30).ok_or("lease")?,
-        )?;
+        let runtime = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
         let model = artifact_test_model(0, 48_600)?;
         let agent = runtime
             .create(
@@ -267,53 +226,13 @@ async fn durable_open_reads_bounded_ancestry_pages_without_unrelated_tail() -> T
         let address =
             DurableSessionAddress::new(agent.session_id(), agent.branch_id(), checkpoint.id());
         agent.shutdown().await?;
-        let head_seq = lock_mutex(&store.state)
-            .commits
-            .get(&checkpoint.id())
-            .ok_or("head receipt")?
-            .receipt()
-            .feed_seq()
-            .get();
-        {
-            let mut records = lock_mutex(&store.feed_records);
-            let original = records.last().ok_or("tail")?.clone();
-            for offset in 1..=4_096 {
-                let mut header = *original.header();
-                header.branch_id = BranchId::try_from(uuid::Uuid::from_u128(0xA11_515))?;
-                header.seq = crate::feed::FeedSeq::new(header.seq.get() + offset);
-                header.change = crate::feed::FeedChange::LeaseReleased {
-                    head: checkpoint.id(),
-                    fence: offset,
-                };
-                records.push(crate::feed::FeedRecord::from_store(header, Vec::new()));
-            }
-            if trimmed {
-                store.feed_retained_from.store(
-                    records.last().ok_or("tail")?.header().seq.get(),
-                    Ordering::Release,
-                );
-            }
-            if pruned {
-                let parent = checkpoint.manifest().topology().parent_checkpoint_id;
-                let mut state = lock_mutex(&store.state);
-                lock_mutex(&store.pruned_commits).extend(
-                    state
-                        .commits
-                        .keys()
-                        .filter(|id| **id != checkpoint.id() && Some(**id) != parent)
-                        .copied(),
-                );
-                state
-                    .commits
-                    .retain(|id, _| *id == checkpoint.id() || Some(*id) == parent);
-                state
-                    .stored_commits
-                    .retain(|id, _| *id == checkpoint.id() || Some(*id) == parent);
-            }
+        let tail = store.feed_tail(address.session_id).await?.tail().get();
+        if trimmed {
+            store.feed_retained_from.store(tail + 1, Ordering::Release);
         }
         lock_mutex(&store.feed_read_budgets).clear();
         lock_mutex(&store.feed_read_ranges).clear();
-        store.checkpoint_loads.store(0, Ordering::Release);
+        store.exact_reads.store(0, Ordering::Release);
         let DurableRuntimeOpen::Opened(reopened) = runtime
             .open(
                 "open:budget",
@@ -325,32 +244,15 @@ async fn durable_open_reads_bounded_ancestry_pages_without_unrelated_tail() -> T
             return Err("budget head did not reopen".into());
         };
         let budgets = lock_mutex(&store.feed_read_budgets).clone();
-        assert_ne!(budgets, [] as [usize; 0]);
+        assert_eq!(budgets.len(), usize::from(!trimmed));
         assert!(budgets.iter().all(|budget| *budget <= 256), "{budgets:?}");
-        if !pruned {
-            // The head's receipt bounds one page that holds all twelve turns.
-            assert_eq!(budgets.len(), 1, "{budgets:?}");
-        }
-        if pruned && !trimmed {
-            assert!(budgets.iter().any(|budget| *budget > 1));
-        }
         assert!(
             lock_mutex(&store.feed_read_ranges)
                 .iter()
-                .all(
-                    |(after, limit)| *after + u64::try_from(*limit).unwrap_or(u64::MAX) <= head_seq
-                ),
-            "read beyond head into sibling branch tail"
+                .all(|(after, limit)| *after + u64::try_from(*limit).unwrap_or(u64::MAX) <= tail),
+            "read beyond the session feed tail"
         );
-        assert!(
-            budgets.len() < 100,
-            "unrelated retained feed was scanned: {budgets:?}"
-        );
-        let loads = store.checkpoint_loads.load(Ordering::Acquire);
-        assert!(
-            loads <= if trimmed { 5 } else { 1 },
-            "checkpoint read budget: {loads}"
-        );
+        assert_eq!(store.exact_reads.load(Ordering::Acquire), 0);
         reopened.shutdown().await?;
     }
     Ok(())

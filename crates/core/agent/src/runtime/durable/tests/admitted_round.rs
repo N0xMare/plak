@@ -143,7 +143,6 @@ async fn a_steer_during_the_tool_group_prepares_the_round_afresh() -> TestResult
     let runtime = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = runtime
         .create(
@@ -259,7 +258,6 @@ async fn tool_turn_cost_at_a_thousand_prompts() -> TestResult {
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = sessions
         .create_seeded(

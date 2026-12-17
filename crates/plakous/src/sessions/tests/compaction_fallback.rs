@@ -143,7 +143,7 @@ async fn facade_idle_and_scheduled_join_free_receipt_and_replay_without_dispatch
     for reason in [CompactReason::Manual, CompactReason::Scheduled] {
         let directory = tempfile::tempdir()?;
         let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-        let store = Arc::new(SqliteSessionStore::in_memory(MemoryStoreLimits::default())?);
+        let store = Arc::new(SqliteRowStore::in_memory(MemoryStoreLimits::default())?);
         let sessions = AgentSessions::new(SessionBackend::from_store(
             store.clone(),
             RuntimeDurability::Disabled,
@@ -191,24 +191,14 @@ async fn facade_idle_and_scheduled_join_free_receipt_and_replay_without_dispatch
         assert_eq!(session.locator(), target);
         assert!(session.paid_fold_failed_since_last_round());
         assert_eq!(calls.load(Ordering::Acquire), 1);
-        let stats = store.stats().await?;
+        let stats = store.usage().await?;
         let repeated = sessions.compact(make_request()?).await?;
         assert!(
             matches!(repeated,CompactSessionOutcome::Compacted { source: s, target: t, .. } if s == source && t == target)
         );
-        let recovered = sessions
-            .recover(RecoverSessionRequest::new(
-                operation,
-                source,
-                binding(workspace, Arc::clone(&calls), true)?,
-            ))
-            .await?;
-        assert!(
-            matches!(recovered,RecoverSessionOutcome::Compacted { source: s, target: t, .. } if s == source && t == target)
-        );
         assert_eq!(calls.load(Ordering::Acquire), 1);
         assert_eq!(
-            store.stats().await?,
+            store.usage().await?,
             stats,
             "receipt replay must not publish another placeholder"
         );

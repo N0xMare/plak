@@ -59,8 +59,8 @@ fn image_builder(
     image_builder_pausing(workspace, limit, 0, &[])
 }
 
-/// [`image_builder`] whose first `candidate_calls` responses carry a family
-/// artifact and whose `pauses` calls answer with a server pause.
+/// [`image_builder`] whose first `candidate_calls` responses carry provider
+/// state and whose `pauses` calls answer with a server pause.
 fn image_builder_pausing(
     workspace: Arc<WorkspacePolicy>,
     limit: u64,
@@ -92,12 +92,8 @@ async fn admission_residency() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let (builder, model) = image_builder(workspace, 1_000_000)?;
-    let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(
-        store.clone(),
-        RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
-    )?;
+    let store = Arc::new(TestCreateStore::recording_snapshots());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let original = image_history(1)?;
     let agent = sessions
         .create_seeded("create:image-residency", builder, original.clone())
@@ -119,17 +115,15 @@ async fn admission_residency() -> TestResult {
         .iter()
         .filter(|(checkpoint, _)| {
             checkpoint
-                .manifest()
                 .ledger()
                 .operations()
                 .iter()
                 .any(|record| matches!(record.kind(), DurableOperationKind::Compaction { .. }))
-                && checkpoint.manifest().canonical().history().identity() != original.identity()
+                && checkpoint.canonical().history().identity() != original.identity()
         })
         .collect();
     let (cut, facts) = published.first().ok_or("residency commit")?;
     let record = cut
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -155,10 +149,6 @@ async fn admission_residency() -> TestResult {
             request.source_checkpoint,
         ),
     )?;
-    assert_recovery_cut(cut, &source, identity)?;
-    assert_repeat_receipt(&sessions, &store, &request.operation_id, identity, cut.id())
-        .await
-        .map_err(|error| format!("repeat receipt: {error}"))?;
     assert!(facts.iter().any(|fact| matches!(
         fact,
         crate::feed::FeedFact::WorkflowSettled {
@@ -169,8 +159,7 @@ async fn admission_residency() -> TestResult {
             ..
         }
     )));
-    let bundle = RuntimeCheckpointCodec::bundle(cut, None)?;
-    let reopened = RuntimeCheckpointCodec::materialize(&bundle)?;
+    let reopened = DriverState::from_rows(&lock_mutex(&store.state).at(cut.id())?)?;
     for checkpoint in [&**cut, &reopened] {
         assert_closed_recovery(checkpoint, &source, identity)
             .map_err(|error| format!("closure: {error}"))?;
@@ -266,7 +255,6 @@ async fn over_window_residency_defers_to_the_enabled_ordinary_ladder() -> TestRe
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = sessions
         .create_seeded(
@@ -298,7 +286,6 @@ async fn over_window_residency_defers_to_the_enabled_ordinary_ladder() -> TestRe
     assert_eq!(compaction_workflow_count(&checkpoint), 1);
     assert_ne!(
         checkpoint
-            .manifest()
             .canonical()
             .context()
             .compaction_provenance()
@@ -308,11 +295,8 @@ async fn over_window_residency_defers_to_the_enabled_ordinary_ladder() -> TestRe
         "the deferred image-only candidate never published"
     );
     assert!(
-        image_totals(
-            checkpoint.manifest().canonical().history(),
-            ImageTotals::ZERO
-        )
-        .fits(plakous_model::ResidentImageBudget::default())
+        image_totals(checkpoint.canonical().history(), ImageTotals::ZERO)
+            .fits(plakous_model::ResidentImageBudget::default())
     );
     agent.shutdown().await?;
     Ok(())
@@ -367,7 +351,6 @@ async fn prompt_crossing_the_window_defers_residency_to_the_round_start_ladder()
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = sessions
         .create_seeded(
@@ -389,11 +372,8 @@ async fn prompt_crossing_the_window_defers_residency_to_the_round_start_ladder()
     assert_eq!(paid, 1, "one paid fold, never redispatched");
     assert_eq!(model.calls.load(Ordering::Acquire), paid + 1);
     assert!(
-        image_totals(
-            agent.checkpoint().manifest().canonical().history(),
-            ImageTotals::ZERO
-        )
-        .fits(plakous_model::ResidentImageBudget::default())
+        image_totals(agent.checkpoint().canonical().history(), ImageTotals::ZERO)
+            .fits(plakous_model::ResidentImageBudget::default())
     );
     agent.shutdown().await?;
     Ok(())
@@ -411,15 +391,11 @@ async fn round_start_fold_commit_cuts_reopen_without_redispatch() -> TestResult 
         let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
         let (builder, model) = image_builder(Arc::clone(&workspace), 40_000)?;
         let (source, prompt) = prompt_crossing_source()?;
-        let store = Arc::new(TestCreateStore::default());
+        let store = Arc::new(TestCreateStore::recording_snapshots());
         store
             .halt_after_accepted_commit
             .store(cut, Ordering::Release);
-        let sessions = DurableSessionRuntime::current(
-            store.clone(),
-            RuntimeDurability::Required,
-            NonZeroU64::new(30).ok_or("lease")?,
-        )?;
+        let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
         let agent = sessions
             .create_seeded(
                 "create:round-start-fold-cut",
@@ -451,9 +427,8 @@ async fn round_start_fold_commit_cuts_reopen_without_redispatch() -> TestResult 
         assert_eq!(accepted.len(), cut, "cut {cut}");
         assert!(paid <= 1, "cut {cut}: {paid} paid folds");
         assert!(model.calls.load(Ordering::Acquire) <= 2, "cut {cut}");
-        let has_compaction = |checkpoint: &RuntimeCheckpoint| {
+        let has_compaction = |checkpoint: &DriverState| {
             checkpoint
-                .manifest()
                 .canonical()
                 .history()
                 .segments()
@@ -465,13 +440,12 @@ async fn round_start_fold_commit_cuts_reopen_without_redispatch() -> TestResult 
             .is_some_and(|(checkpoint, _)| has_compaction(checkpoint));
         store.resume_commits();
         store.halt_after_accepted_commit.store(0, Ordering::Release);
-        store.expire_active_lease();
         let head = store
-            .load_branch(address.session(), "test")
+            .open(address.session_id)
             .await?
-            .head()
-            .checkpoint()
-            .checkpoint_id();
+            .session
+            .head
+            .checkpoint;
         let (reopen_builder, reopen_model) = image_builder(workspace, 40_000)?;
         let opened = sessions
             .open(
@@ -490,10 +464,7 @@ async fn round_start_fold_commit_cuts_reopen_without_redispatch() -> TestResult 
         );
         let checkpoint = reopened.checkpoint();
         assert!(
-            matches!(
-                checkpoint.manifest().lifecycle(),
-                RuntimeLifecycle::Quiescent
-            ),
+            matches!(checkpoint.lifecycle(), RuntimeLifecycle::Quiescent),
             "cut {cut}"
         );
         assert!(compaction_workflow_count(&checkpoint) <= 1, "cut {cut}");
@@ -529,10 +500,10 @@ fn assert_finalized_continuation(
     assert_eq!(error.kind(), AgentErrorKind::RequestBudget, "{error:?}");
     let checkpoint = result.checkpoint();
     assert!(matches!(
-        checkpoint.manifest().lifecycle(),
+        checkpoint.lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
-    let operations = checkpoint.manifest().ledger().operations();
+    let operations = checkpoint.ledger().operations();
     let opened = operations
         .iter()
         .filter(|record| continuation(record.kind()))
@@ -559,7 +530,6 @@ async fn server_pause_steered_images_refuse_and_finalize_the_pause() -> TestResu
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = sessions
         .create("create:pause-steer-images", builder)
@@ -607,7 +577,6 @@ async fn programmatic_tool_batch_image_refusal_finalizes_its_continuation() -> T
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
-        NonZeroU64::new(30).ok_or("lease")?,
     )?;
     let agent = sessions
         .create(
@@ -627,40 +596,16 @@ async fn programmatic_tool_batch_image_refusal_finalizes_its_continuation() -> T
     Ok(())
 }
 
-async fn assert_repeat_receipt(
-    sessions: &DurableSessionRuntime,
-    store: &TestCreateStore,
-    operation: &str,
-    identity: DurableCompactionIdentity,
-    target: CheckpointId,
-) -> TestResult {
-    let commits = store.commit_calls.load(Ordering::Acquire);
-    for _ in 0..2 {
-        let receipt = sessions
-            .compaction_receipt(operation, identity.source)
-            .await?;
-        assert!(
-            matches!(receipt, DurableCompactionReceipt::Compacted { target: actual, .. } if actual.checkpoint_id == target)
-        );
-    }
-    assert_eq!(
-        store.commit_calls.load(Ordering::Acquire),
-        commits,
-        "a known committed operation is never republished"
-    );
-    Ok(())
-}
-
 fn assert_closed_recovery(
-    checkpoint: &RuntimeCheckpoint,
-    source: &RuntimeCheckpoint,
+    checkpoint: &DriverState,
+    source: &DriverState,
     identity: DurableCompactionIdentity,
 ) -> TestResult {
     let Some(RootClosure::Abandon { claim, .. }) = root_turn_closure_for_test(checkpoint)? else {
         return Err("committed admission cut must close without dispatch".into());
     };
     assert_eq!(claim, crate::AbandonedTurnClaim::NothingStarted);
-    crate::runtime::compaction::residency::receipt::validate(checkpoint, source, identity)?;
+    assert_recovery_cut(checkpoint, source, identity)?;
     let (closed, ledger) = close_root_turn_for_test(checkpoint)?;
     assert!(
         serde_json::to_string(&closed)?
@@ -690,12 +635,11 @@ fn assert_closed_recovery(
 }
 
 fn assert_recovery_cut(
-    cut: &RuntimeCheckpoint,
-    source: &RuntimeCheckpoint,
+    cut: &DriverState,
+    source: &DriverState,
     identity: DurableCompactionIdentity,
 ) -> TestResult {
     let record = cut
-        .manifest()
         .ledger()
         .operations()
         .into_iter()
@@ -704,25 +648,45 @@ fn assert_recovery_cut(
     assert_eq!(record.transitions().len(), 1);
     assert_eq!(record.transitions()[0].checkpoint_id(), cut.id());
     assert!(matches!(
+        record.state(),
+        DurableOperationState::Finalized(_)
+    ));
+    assert!(matches!(
         decode_compaction_operations(cut, identity)?,
         DecodedCompactionWorkflow::OfflinePlaceholders { resolved: true, .. }
     ));
     assert!(decode_paid_compaction_operations(cut, identity).is_err());
-    crate::runtime::compaction::residency::receipt::validate(cut, source, identity)?;
+    assert!(
+        crate::runtime::compaction::residency::record::is_publication(record, identity.workflow_id)
+    );
+    let request = ResidencyRequest::decode(record.request().bytes(), identity.workflow_id)
+        .ok_or("residency request")?;
     assert_eq!(
-        image_totals(cut.manifest().canonical().history(), ImageTotals::ZERO).count,
+        request.source_history,
+        source.canonical().history().identity()
+    );
+    let DurableOperationState::Finalized(value) = record.state() else {
+        return Err("missing publication".into());
+    };
+    let evidence = ResidencyEvidence::decode(value.bytes(), identity.workflow_id)
+        .ok_or("publication evidence")?;
+    assert_eq!(
+        evidence.successor_history,
+        cut.canonical().history().identity()
+    );
+    assert_eq!(
+        image_totals(cut.canonical().history(), ImageTotals::ZERO).count,
         15
     );
     assert_eq!(
-        cut.manifest()
-            .canonical()
+        cut.canonical()
             .context()
             .compaction_provenance()
             .ok_or("provenance")?
             .strategy(),
         RuntimeCompactionStrategy::ResidencyPlaceholdersV1
     );
-    assert!(cut.manifest().family_artifact().is_none());
+    assert!(cut.provider_state().is_none());
     Ok(())
 }
 
@@ -764,11 +728,7 @@ async fn residency_never_publishes_a_non_fitting_or_non_shrinking_successor() ->
         let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
         let (builder, model) = image_builder(workspace, limit)?;
         let store = Arc::new(TestCreateStore::default());
-        let sessions = DurableSessionRuntime::current(
-            store,
-            RuntimeDurability::Required,
-            NonZeroU64::new(30).ok_or("lease")?,
-        )?;
+        let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
         let source = if bytes == 1 {
             let mut segments = image_history(1)?.segments().to_vec();
             for segment in &mut segments {
@@ -826,11 +786,7 @@ async fn residency_never_publishes_a_non_fitting_or_non_shrinking_successor() ->
         assert_eq!(model.calls.load(Ordering::Acquire), 0);
         assert_eq!(compaction_workflow_count(&agent.checkpoint()), 0);
         assert_eq!(
-            image_totals(
-                agent.checkpoint().manifest().canonical().history(),
-                ImageTotals::ZERO
-            )
-            .count,
+            image_totals(agent.checkpoint().canonical().history(), ImageTotals::ZERO).count,
             22
         );
         agent.shutdown().await?;

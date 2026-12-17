@@ -1,4 +1,4 @@
-use crate::{ReconstructiveComponent, RuntimeCheckpoint};
+use crate::{DriverState, ReconstructiveComponent};
 
 use super::{
     ActorCommandEffect, AgentError, AgentErrorKind, AuthorizedToolInvocation,
@@ -88,13 +88,12 @@ impl Driver {
     ) -> Result<(), AgentError> {
         let checkpoint_id = self.checkpoint_id()?;
         let (mut history, mut ledger, context, family) = {
-            let authority = self.authority.checkpoint();
-            let manifest = authority.manifest();
+            let manifest = self.authority.checkpoint();
             (
                 manifest.canonical().history().clone(),
                 manifest.ledger().clone(),
                 manifest.canonical().context().retained_for_exact_resume(),
-                manifest.family_artifact().cloned(),
+                manifest.provider_state().cloned(),
             )
         };
         if let Some(segment) = segment {
@@ -184,7 +183,7 @@ impl Driver {
     }
 
     fn effect_claim_evidence(
-        checkpoint: &RuntimeCheckpoint,
+        checkpoint: &DriverState,
         turn_id: TurnId,
         effect_operation: OperationId,
         intent: &EffectDispatchIntent,
@@ -196,7 +195,6 @@ impl Driver {
             ));
         }
         let effect = checkpoint
-            .manifest()
             .ledger()
             .operation(effect_operation.0)
             .ok_or_else(|| {
@@ -264,8 +262,7 @@ impl Driver {
         };
         let operation_id = accepted.then(|| self.take_operation_id()).transpose()?;
         let (history, ledger, context, family, prior_lifecycle) = {
-            let authority = self.authority.checkpoint();
-            let manifest = authority.manifest();
+            let manifest = self.authority.checkpoint();
             let operation_turn_id = if matches!(effect, ActorCommandEffect::Root) {
                 turn_id
             } else {
@@ -360,7 +357,7 @@ impl Driver {
                 manifest.canonical().history().clone(),
                 ledger,
                 manifest.canonical().context().retained_for_exact_resume(),
-                manifest.family_artifact().cloned(),
+                manifest.provider_state().cloned(),
                 manifest.lifecycle().clone(),
             )
         };
@@ -401,9 +398,7 @@ impl Driver {
             .await?;
         // The caller inserts this new receipt into the actor index next.
         // Mirror admission-time retention only after its CAS has succeeded.
-        if published.manifest().ledger().command_count()
-            < self.command_ledger.len().saturating_add(1)
-        {
+        if published.ledger().command_count() < self.command_ledger.len().saturating_add(1) {
             self.retain_command_index(&published);
         }
         Ok(operation_id)
