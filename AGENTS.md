@@ -86,17 +86,17 @@ are not prerequisites or authority for current behavior.
   [the persisted-version rules](docs/spec/00-overview.md#persisted-versions).
   Bump the runtime epoch only when persisted runtime encoding changes.
   Read the current and previous epoch in place and keep the state key
-  unchanged on non-cut bumps. Epoch 41 is the last declared cut; earlier
-  epochs (39/40) are no longer decoded in place and need export before cutover. The one-time runtime DDL bootstrap
-  requires a stopped store, a synced backup and an atomic shape change. Session export,
+  unchanged on non-cut bumps. Epoch 42 (state key `r29.e42.p40`) is the
+  last declared cut; an epoch-41 or older store is refused in place and its
+  settled sessions cross by export and import. Session export,
   runner job retention and the credential gateway support the current and
   previous version of their own
   formats; additive in-place store revisions remain supported. Running host
   upgrades are same-key; migrate across keys offline at declared format cuts.
 - Settled invariants: a single-owner driver with one terminal result per
-  admitted root turn, single-agent L0, a single-writer append-only session
-  store, turn-boundary crash recovery that never replays a mutating tool,
-  exact-URL auth without fallback across routes, single-dispatch paid
+  admitted root turn, single-agent L0, a single-writer session store whose
+  history and feed rows are insert-only, turn-boundary crash recovery that
+  never replays a mutating tool, exact-URL auth without fallback across routes, single-dispatch paid
   compaction, wire protocol 14, and the three-way trust split: Cloudflare
   Durable Objects hold no secrets, the gateway holds credentials, the runner
   holds the workspace. Amend the owning rule if it changes; do not

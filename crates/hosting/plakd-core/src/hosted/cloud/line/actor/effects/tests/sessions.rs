@@ -1,17 +1,10 @@
-//! A line with a live session on the real runner: a line the revision-5
-//! build created reopens with its one-command shell and runs a follow-up
-//! turn, the job watch leaves that session to the drive, and a reopen whose
-//! runner has no free channel waits for one.
+//! A line with a live session on the real runner: a reopen consumes the
+//! calls a settled turn left untaken, the job watch leaves that session to
+//! the drive, and a reopen whose runner has no free channel waits for one.
 
 use std::sync::atomic::AtomicU64;
 
-use plakous::model::{
-    ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
-};
-use plakous::tools::{
-    RegisteredToolId, ToolContext, ToolExecutor, ToolExecutorBindingIdentity, ToolFuture,
-    ToolInvocation, ToolRegistration, ToolRuntimeError, ToolRuntimeErrorKind,
-};
+use plakous::tools::ToolRegistration;
 use plakous_offline_crash_harness::gate::GateHandle;
 use plakous_offline_crash_harness::protocol::CrashBoundary;
 use plakous_offline_crash_harness::script::{SCRIPT_VERSION, ScriptPlan};
@@ -71,50 +64,6 @@ impl Script {
     }
 }
 
-/// An executor the revision-5 build's first turn never calls.
-struct Unused;
-
-impl ToolExecutor for Unused {
-    fn execute(self: Arc<Self>, _: ToolInvocation, _: ToolContext) -> ToolFuture {
-        Box::pin(std::future::ready(Err(ToolRuntimeError::new(
-            ToolRuntimeErrorKind::Execution,
-            "not under test",
-        ))))
-    }
-}
-
-/// The shell registration the revision-5 build froze into its sessions,
-/// copied from its `line/shell.rs` (`df6887ea8^`) as it stood.
-fn revision_five_shell(root: &str) -> ToolRegistration {
-    let definition = ToolDefinition::new(
-        ToolName::new("shell").unwrap(),
-        "plak.hosted.shell.v1",
-        "Run one command with /bin/sh in the session's workspace on its runner and return \
-         its exit code, stdout and stderr. Commands run once; a retried call returns the \
-         first outcome.",
-        ToolInputContract::structured(json!({
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "type": "object",
-            "properties": {"command": {"type": "string", "minLength": 1}},
-            "required": ["command"],
-            "additionalProperties": false
-        }))
-        .unwrap(),
-        ToolOutputContract::portable_model_content(),
-        ToolConcurrency::Serial,
-        ToolEffect::Mutating,
-    )
-    .unwrap();
-    ToolRegistration::new(
-        RegisteredToolId::new("plak.hosted.shell.v1").unwrap(),
-        ToolExecutorId::new("plak.hosted.shell.executor.v1").unwrap(),
-        ToolExecutorBindingIdentity::new(1, &[root.as_bytes(), root.as_bytes()]).unwrap(),
-        definition,
-        Arc::new(Unused),
-    )
-    .nested_eligible()
-}
-
 /// One line object whose session store outlives its activations.
 struct SessionLine {
     fixture: Fixture,
@@ -140,16 +89,16 @@ impl SessionLine {
         self.fixture.activate_with(sessions, Some(build)).0
     }
 
-    /// The current build: the tools the actor offers, and nothing else.
+    /// The current build: the shell tool over the line's runner link.
     fn current(&self) -> Build {
         let script = Rc::clone(&self.script);
         Box::new(move |tools: RunnerTools| {
-            let Some(shell) = tools.legacy else {
-                return Err(ConfigureFailure::Refused(
-                    "expected the legacy shell".into(),
-                ));
+            let Some(runner) = tools.runner else {
+                return Err(ConfigureFailure::Refused("expected runner tools".into()));
             };
-            Ok(script.builder(vec![shell.registration]))
+            let shell = shell::registration(&runner.placement, runner.link)
+                .map_err(|error| ConfigureFailure::Refused(error.to_string()))?;
+            Ok(script.builder(vec![shell]))
         })
     }
 
@@ -174,38 +123,27 @@ impl SessionLine {
     }
 }
 
-/// A line the revision-5 build created and ran one turn on, its store
-/// written as that build left it: the shell tool frozen in its session,
-/// the single-call journal, and a runner placement with no frozen facts.
-async fn revision_five_line(steps: Value) -> SessionLine {
+/// A line placed on the fixture's runner whose agent offers the shell
+/// tool, after its first turn, with its session released.
+async fn shell_line(steps: Value) -> SessionLine {
     let line = SessionLine::new(steps);
-    let root = line.fixture.root.to_str().unwrap().to_owned();
-    let script = Rc::clone(&line.script);
-    let pre_c2: Build = Box::new(move |_| Ok(script.builder(vec![revision_five_shell(&root)])));
-    let actor = line.activate(pre_c2);
+    line.fixture.place();
+    let actor = line.activate(line.current());
     let body = serde_json::to_value(create(OPERATION)).unwrap();
     line.send(&actor, "create", Expectations::default(), body);
     line.submit(&actor, "cmd-1", "hello");
     actor.drive().await;
     let state = actor.state().unwrap().unwrap();
-    assert!(state.created && state.turn.is_none(), "{state:?}");
+    assert!(
+        state.created && state.turn.is_none(),
+        "{state:?}: {:?}",
+        actor.host().reports
+    );
+    // The idle renewal gives back the channel its tools were found over.
+    actor.renew().await;
+    assert!(actor.runner_owner().is_none());
     actor.drop_session().await;
     drop(actor);
-    line.fixture
-        .database
-        .transaction(|tx| {
-            tx.run("DROP TABLE line_runner_part", &[])?;
-            tx.run("DROP TABLE line_runner_effect", &[])?;
-            tx.run("DROP TABLE line_runner_host", &[])?;
-            tx.run(line::CALL_SCHEMA[0].1, &[])?;
-            tx.run(
-                "UPDATE cloud_admission SET schema_revision=?1",
-                &[crate::hosted::cloud::sql::Bind::U64(5)],
-            )?;
-            Ok::<_, crate::hosted::cloud::Error>(())
-        })
-        .unwrap();
-    line.fixture.place();
     line
 }
 
@@ -223,57 +161,12 @@ fn steps(extra: &[Value]) -> Value {
     Value::Array(steps)
 }
 
-/// The line store's admitted revision.
-fn schema_revision(actor: &LineActor<Host>) -> Option<u64> {
-    actor
-        .transaction(|protocol| {
-            Ok(protocol.sql().optional(
-                "SELECT schema_revision FROM cloud_admission",
-                &[],
-                |row| row.u64(0),
-            )?)
-        })
-        .unwrap()
-}
-
-#[test]
-fn a_revision_five_line_reopens_with_its_shell_and_runs_a_follow_up_turn() {
-    local(async {
-        let line = revision_five_line(steps(&[])).await;
-        let actor = line.activate(line.current());
-        assert_eq!(schema_revision(&actor), Some(line::LINE_STORE_REVISION));
-        line.submit(&actor, "cmd-2", "count once");
-        tokio::time::timeout(std::time::Duration::from_secs(30), actor.drive())
-            .await
-            .expect("the follow-up turn settles");
-        let state = actor.state().unwrap().unwrap();
-        assert!(
-            state.turn.is_none(),
-            "{state:?}: {:?}",
-            actor.host().reports
-        );
-        assert_eq!(line.fixture.runs(), 1, "{:?}", actor.host().reports);
-        // The shell's one runner operation, journaled with the session's
-        // claim evidence, answered, acknowledged and taken by the turn.
-        let calls = journal_calls(&actor);
-        assert_eq!(calls.len(), 1, "{calls:?}");
-        assert_eq!(calls[0].verb, "process.execute");
-        assert!(calls[0].claim.is_some(), "{calls:?}");
-        assert!(calls[0].answer.is_some() && calls[0].acked && calls[0].consumed);
-        // The line never froze runner facts it did not have at create.
-        let record = actor
-            .transaction(|protocol| journal::host(protocol))
-            .unwrap();
-        assert_eq!(record.descriptor, None);
-    });
-}
-
 #[test]
 fn a_reopen_consumes_the_calls_a_settled_turn_left_untaken() {
     local(async {
-        let line = revision_five_line(steps(&[])).await;
+        let line = shell_line(steps(&[])).await;
         let actor = line.activate(line.current());
-        // A call the revision-5 build claimed and a reset left untaken,
+        // A call an earlier activation claimed and a reset left untaken,
         // sent to a runner instance that is gone.
         let request = fixture_request();
         let key = journal::Key {
@@ -708,7 +601,7 @@ fn owned_context(owner: plakous::tools::LineOwner, call: &str) -> OperationConte
 #[test]
 fn a_job_watch_beside_the_drive_leaves_the_live_session_to_it() {
     local(async {
-        let line = revision_five_line(steps(&[json!({"output": {"text": "noted"}})])).await;
+        let line = shell_line(steps(&[json!({"output": {"text": "noted"}})])).await;
         let actor = line.activate(line.current());
         line.submit(&actor, "cmd-2", "count once");
         actor.drive().await;
@@ -787,7 +680,7 @@ fn a_job_watch_beside_the_drive_leaves_the_live_session_to_it() {
 #[test]
 fn a_stop_does_not_wait_behind_a_running_tool_call() {
     local(async {
-        let line = revision_five_line(steps(&[])).await;
+        let line = shell_line(steps(&[])).await;
         let actor = line.activate(line.current());
         line.submit(&actor, "cmd-2", "count once");
         actor.drive().await;
@@ -808,7 +701,7 @@ fn an_interrupting_stop_cancels_the_running_turn() {
     local(async {
         let gate = GateHandle::new();
         let held = json!({"gate": gate.script(), "output": {"text": "never"}});
-        let line = revision_five_line(steps(&[held])).await;
+        let line = shell_line(steps(&[held])).await;
         let actor = line.activate(line.current());
         line.submit(&actor, "cmd-2", "count once");
         actor.drive().await;
@@ -864,11 +757,11 @@ fn renewal_at(actor: &LineActor<Host>) -> Option<i64> {
         .unwrap()
 }
 
-/// A revision-5 line whose follow-up turn ran and settled, its session
+/// A shell line whose follow-up turn ran and settled, its session
 /// still open, and whose idle renewal then gave its runner channel back:
 /// the next turn is warm.
 async fn warm_line(extra: &[Value]) -> (SessionLine, LineActor<Host>) {
-    let line = revision_five_line(steps(extra)).await;
+    let line = shell_line(steps(extra)).await;
     let actor = line.activate(line.current());
     line.submit(&actor, "cmd-2", "count once");
     actor.drive().await;

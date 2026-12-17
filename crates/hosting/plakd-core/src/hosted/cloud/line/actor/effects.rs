@@ -38,7 +38,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::super::link::{LineRunner, LineRunnerLink, LinkJob, RunnerTools};
 use super::super::runner::{self as journal, CONTROL, CallRecord, Key};
-use super::super::{LineState, shell, sources};
+use super::super::sources;
 use super::{Error, LineActor, LineCut, LineHost, Result, failure};
 use crate::hosted::cloud::runner::{
     CONTROL_WINDOW_MS, EFFECT_WINDOW_MS, Link, LinkError, Rpc, RunnerHost, RunnerRoute,
@@ -110,11 +110,9 @@ fn late_answer(record: &CallRecord, answer: &RunnerFrame) -> Option<(String, Str
 impl<H: LineHost> LineActor<H> {
     /// The line's runner tools: its runner workspace, the runner's frozen
     /// descriptor and prompt sources, and the link the agent's backend sends
-    /// through, which queues to this actor. A line created before its runner
-    /// facts were frozen keeps the one-command shell tool its session froze,
-    /// over the same link. A line whose runner this deployment cannot reach
-    /// gets none.
-    pub(super) async fn tools(&self, state: &LineState) -> Result<RunnerTools> {
+    /// through, which queues to this actor. A line whose runner this
+    /// deployment cannot reach gets none.
+    pub(super) async fn tools(&self) -> Result<RunnerTools> {
         let placement = self
             .transaction(|protocol| journal::placement(protocol))?
             .filter(|placement| self.placed_route(placement).is_some());
@@ -123,16 +121,6 @@ impl<H: LineHost> LineActor<H> {
         };
         let mut record = self.transaction(|protocol| journal::host(protocol))?;
         let link = self.line_link();
-        if record.descriptor.is_none() && state.created {
-            let registration = shell::registration(&placement, link).map_err(failure)?;
-            return Ok(RunnerTools {
-                runner: None,
-                legacy: Some(shell::LegacyShell {
-                    placement,
-                    registration,
-                }),
-            });
-        }
         // Discovery reads through the link too, so a line with either yet
         // to freeze opens it here, where a runner without a free channel is
         // told apart from a failure.
@@ -172,7 +160,6 @@ impl<H: LineHost> LineActor<H> {
                 link,
                 sources,
             }),
-            legacy: None,
         })
     }
 
@@ -1056,8 +1043,7 @@ impl<H: LineHost> LineActor<H> {
 }
 
 /// The executor identities of the tools whose calls reach the runner, which
-/// a runner call recovery may finalize: the coding tools, then a pre-C2
-/// line's shell.
+/// a runner call recovery may finalize: the coding tools.
 fn runner_executors() -> Result<Vec<ToolExecutorId>> {
     let packs = super::super::construct::coding_packs(plakous::tools::FilesToolPack::default())
         .map_err(failure)?;
@@ -1072,7 +1058,6 @@ fn runner_executors() -> Result<Vec<ToolExecutorId>> {
             executors.push(identity.executor_id().clone());
         }
     }
-    executors.push(ToolExecutorId::new(shell::SHELL_EXECUTOR).map_err(failure)?);
     Ok(executors)
 }
 

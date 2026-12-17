@@ -7,10 +7,9 @@ use plakd_core::orchestration::tree::TreeStoreErrorKind;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::{JsError, wasm_bindgen};
 
-use crate::admission::AdmissionReply;
 use crate::database::DoDatabase;
 use crate::runner::RunnerConfig;
-use crate::runtime::{UtcClock, WorkerRuntime};
+use plakous::runtime::{WasmRuntime, WasmUtcClock};
 
 #[wasm_bindgen]
 pub struct TreeBinding {
@@ -178,8 +177,8 @@ impl TreeBinding {
             instance: format!("{key}:{}", coordinator.generation()),
         };
         plakous::runtime::scope(
-            WorkerRuntime::new(),
-            Arc::new(UtcClock),
+            WasmRuntime::new(),
+            Arc::new(WasmUtcClock),
             coordinator.run_vcs(&host),
         )
         .await?;
@@ -227,4 +226,15 @@ fn decode<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, JsError> {
 
 fn encode<T: serde::Serialize>(value: T) -> Result<String, JsError> {
     serde_json::to_string(&value).map_err(Into::into)
+}
+
+/// Result of the core admission transaction. JavaScript maps it to an RPC reply.
+#[wasm_bindgen]
+pub struct AdmissionReply {
+    #[wasm_bindgen(readonly)]
+    pub revision: u64,
+    #[wasm_bindgen(readonly)]
+    pub generation: Option<u64>,
+    #[wasm_bindgen(readonly)]
+    pub supported_revision: Option<u64>,
 }

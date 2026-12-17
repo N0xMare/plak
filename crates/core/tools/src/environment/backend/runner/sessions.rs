@@ -1013,22 +1013,25 @@ impl RunnerSessions {
         Ok(polled.status())
     }
 
-    /// Stops the sessions started here that are not jobs: what a local
-    /// service's foreground stop and shutdown join stop. Jobs stay on the
-    /// runner.
-    pub(in crate::environment) async fn stop_foreground(
-        &self,
-    ) -> Result<(), ExecutionBackendError> {
-        let foreground = lock(&self.host)
+    /// The live sessions started here that are not jobs: what a local
+    /// service's foreground stop and shutdown join stop.
+    pub(in crate::environment) fn foreground(&self) -> Vec<JoinedProcessSessionId> {
+        lock(&self.host)
             .sessions
             .iter()
             .filter(|(_, session)| {
                 session.started_here && !session.promoted && !session.status.is_terminal()
             })
             .map(|(id, _)| *id)
-            .collect::<Vec<_>>();
+            .collect()
+    }
+
+    /// Stops [`Self::foreground`]. Jobs stay on the runner.
+    pub(in crate::environment) async fn stop_foreground(
+        &self,
+    ) -> Result<(), ExecutionBackendError> {
         let mut failure = None;
-        for id in foreground {
+        for id in self.foreground() {
             if let Err(error) = self.terminate(id).await {
                 failure.get_or_insert(error);
             }

@@ -11,11 +11,13 @@ const config :Workerd.Config = (
             durableObjectNamespaces = [
                 (className = "VcsTree", uniqueKey = "test-vcs-tree", enableSql = true),
                 (className = "VcsLine", uniqueKey = "test-vcs-line", enableSql = true),
+                (className = "VcsHome", uniqueKey = "test-vcs-home", enableSql = true),
                 (className = "FakeVcsRunner", uniqueKey = "test-vcs-runner", enableSql = true),
             ],
             bindings = [
                 (name = "TREE", durableObjectNamespace = "VcsTree"),
                 (name = "LINE", durableObjectNamespace = "VcsLine"),
+                (name = "HOME", durableObjectNamespace = "VcsHome"),
                 (name = "FAKE_RUNNER", durableObjectNamespace = "FakeVcsRunner"),
                 (name = "RUNNER_LINK", durableObjectNamespace = (className = "RunnerLink", serviceName = "relay")),
                 (name = "HOME_ID", text = "00000000-0000-4000-8000-0000000000aa"),

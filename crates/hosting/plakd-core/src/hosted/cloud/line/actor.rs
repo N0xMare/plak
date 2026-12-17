@@ -776,12 +776,18 @@ impl<H: LineHost> LineActor<H> {
         self.reopen.set(true);
     }
 
+    /// Whether this activation holds an open session, which its object
+    /// releases once nothing else holds the actor.
+    pub fn holds_session(&self) -> bool {
+        self.session.borrow().is_some()
+    }
+
     /// Whether this activation is worth keeping in memory while idle, so the
     /// next turn finds its session open: a root line's open session with no
     /// turn or compaction. A spawned child, or a turn parked on the durable
     /// alarm, is released at once.
     pub fn warm(&self) -> bool {
-        if self.session.borrow().is_none() {
+        if !self.holds_session() {
             return false;
         }
         // A plain read: unlike `state`, it leaves the alarm alone.
@@ -1431,7 +1437,7 @@ impl<H: LineHost> LineActor<H> {
             )?;
         }
         let since = self.host.now_ms();
-        let tools = Box::pin(self.tools(state)).await;
+        let tools = Box::pin(self.tools()).await;
         setup.add("tools", since, self.host.now_ms());
         let configured = match tools {
             Ok(tools) => {

@@ -2,8 +2,6 @@
 //! runner carrier and relay leg also build natively, for their tests.
 
 #[cfg(target_arch = "wasm32")]
-mod admission;
-#[cfg(target_arch = "wasm32")]
 mod codemode;
 #[cfg(target_arch = "wasm32")]
 mod database;
@@ -20,14 +18,22 @@ mod line;
 mod pairing;
 pub mod runner;
 #[cfg(target_arch = "wasm32")]
-mod runtime;
-#[cfg(target_arch = "wasm32")]
 mod tools;
 #[cfg(target_arch = "wasm32")]
 mod tree;
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) use admission::install_panic_hook;
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = console, js_name = error)]
+    fn report_panic(message: &str);
+}
+
+/// Reports a panic before the isolate aborts.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn install_panic_hook() {
+    std::panic::set_hook(Box::new(|info| report_panic(&info.to_string())));
+}
 
 /// Names the isolate Plak to the providers before any object builds a
 /// request: `plak/<version>`, the user agent the gateway's logins carry.

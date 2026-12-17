@@ -15,7 +15,6 @@ pub mod jobs;
 pub mod link;
 pub mod policy;
 pub mod runner;
-pub mod shell;
 pub mod sources;
 pub mod topology;
 

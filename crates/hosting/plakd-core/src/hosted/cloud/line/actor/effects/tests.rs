@@ -1220,11 +1220,6 @@ fn recovery_offers_every_runner_executor() {
     let executors = super::runner_executors().unwrap();
     let names: Vec<&str> = executors.iter().map(ToolExecutorId::as_str).collect();
     assert!(names.len() > 1, "{names:?}");
-    // A pre-C2 line's shell calls are finalized under its own executor.
-    assert!(
-        names.contains(&"plak.hosted.shell.executor.v1"),
-        "{names:?}"
-    );
     let unique: HashSet<&str> = names.iter().copied().collect();
     assert_eq!(unique.len(), names.len(), "{names:?}");
 }
@@ -1632,3 +1627,4 @@ fn a_job_number_running_again_can_wake_the_line_again() {
 }
 
 mod sessions;
+mod shell;

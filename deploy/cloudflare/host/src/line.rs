@@ -84,9 +84,9 @@ use crate::codemode::NestedTool;
 use crate::database::DoDatabase;
 use crate::gateway::{GatewayBindingTransport, PublicFetchTransport};
 use crate::runner::RunnerConfig;
-use crate::runtime::{UtcClock, WorkerRuntime};
 use crate::tools::{LineTools, ListingHome, Unresolved};
 use plakd_core::hosted::cloud::home::{McpListingEntry, McpListingReport};
+use plakous::runtime::{WasmRuntime, WasmUtcClock};
 use plakous::tools::{DeferredCatalog, DeferredTool, deferred_for_role, partition_by_exposure};
 
 #[wasm_bindgen]
@@ -154,12 +154,12 @@ extern "C" {
 /// other task or call holds the actor.
 fn background(
     actor: Rc<LineActor<Host>>,
-    runtime: Arc<WorkerRuntime>,
+    runtime: Arc<WasmRuntime>,
     work: impl Future<Output = ()> + 'static,
 ) {
     wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
         runtime,
-        Arc::new(UtcClock),
+        Arc::new(WasmUtcClock),
         async move {
             work.await;
             // This task's handle and the object's own.
@@ -173,7 +173,7 @@ fn background(
 struct Host {
     database: DoDatabase,
     sql: Function,
-    runtime: Arc<WorkerRuntime>,
+    runtime: Arc<WasmRuntime>,
     platform: LinePlatform,
     gateway_key: String,
     topology: TopologyPort,
@@ -609,7 +609,7 @@ impl LineHost for Host {
 /// reads this line's own session feed instead.
 fn serve_history(
     platform: LinePlatform,
-    runtime: Arc<WorkerRuntime>,
+    runtime: Arc<WasmRuntime>,
     actor: std::rc::Weak<LineActor<Host>>,
     mut requests: impl futures_util::Stream<Item = HistoryRequest> + Unpin + 'static,
 ) {
@@ -620,18 +620,26 @@ fn serve_history(
                 let answer = match actor.upgrade() {
                     None => Err("the line is shutting down".to_owned()),
                     Some(actor) => {
-                        plakous::runtime::scope(runtime.clone(), Arc::new(UtcClock), async move {
-                            Ok(match actor.state().map_err(|error| error.to_string())? {
-                                None => HistoryToolReply::refused(
-                                    "unknown_call",
-                                    "this line has no session yet",
-                                ),
-                                Some(state) => {
-                                    history::read_call_output(&actor.sessions(), state.head, &read)
+                        plakous::runtime::scope(
+                            runtime.clone(),
+                            Arc::new(WasmUtcClock),
+                            async move {
+                                Ok(match actor.state().map_err(|error| error.to_string())? {
+                                    None => HistoryToolReply::refused(
+                                        "unknown_call",
+                                        "this line has no session yet",
+                                    ),
+                                    Some(state) => {
+                                        history::read_call_output(
+                                            &actor.sessions(),
+                                            state.head,
+                                            &read,
+                                        )
                                         .await
-                                }
-                            })
-                        })
+                                    }
+                                })
+                            },
+                        )
                         .await
                     }
                 };
@@ -668,7 +676,7 @@ fn serve_history(
 )]
 async fn configure(
     gateway_key: &str,
-    runtime: Arc<WorkerRuntime>,
+    runtime: Arc<WasmRuntime>,
     binding: &LineBinding,
     settings: &HostedSettings,
     topology: &TopologyPort,
@@ -746,7 +754,7 @@ async fn configure(
             Unresolved::MissingSecret(reason) => transient(reason),
         })?;
     let line_tools = settings_tools.as_ref().unwrap_or(line_tools);
-    let utc: Arc<dyn Clock> = Arc::new(UtcClock);
+    let utc: Arc<dyn Clock> = Arc::new(WasmUtcClock);
     let template = binding.template.as_deref();
     let external_agents = !binding.spawned_child && line_tools.external_agents(template);
     // Each construction has its own subscription gate, as each native
@@ -874,16 +882,6 @@ async fn configure(
             candidates.push(DeferredTool::new("amp", registration).returning_json());
         }
     }
-    // A line created before its runner facts were frozen keeps the shell
-    // tool its session froze, where that build registered it, and nothing
-    // that build did not offer.
-    let legacy = runner.legacy.is_some();
-    if let Some(shell) = runner.legacy.as_ref() {
-        line_registry
-            .register(shell.registration.clone())
-            .map_err(transient)?;
-    }
-    let optional: &[OptionalTool] = if legacy { &[] } else { &line.optional_tools };
     // A line on its runner gets the coding tools, which run there.
     let on_runner = runner.runner.is_some();
     if on_runner {
@@ -897,12 +895,16 @@ async fn configure(
             nested.push(crate::codemode::runner_tool(&registration).map_err(refused)?);
         }
     }
-    let ports = register_optional_tools(optional, account.vertical(), settings, &mut candidates)?;
+    let ports = register_optional_tools(
+        &line.optional_tools,
+        account.vertical(),
+        settings,
+        &mut candidates,
+    )?;
     // The tree enforces each topology call's grant; a fenced child's tier
     // keeps it from writing files.
     // A cell's nested calls are admitted under the same policy.
-    // A legacy line keeps the policy and bounds its session was built with.
-    let tool_policy = if binding.spawned_child && !legacy {
+    let tool_policy = if binding.spawned_child {
         policy::tier_policy(binding.tier)
     } else {
         Arc::new(plakous::tools::AlwaysAllowPolicy)
@@ -932,7 +934,7 @@ async fn configure(
             &move |work| {
                 wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
                     refresh_runtime.clone(),
-                    Arc::new(UtcClock),
+                    Arc::new(WasmUtcClock),
                     work,
                 ));
             },
@@ -979,7 +981,7 @@ async fn configure(
     }
     // A fenced child's catalog keeps only its read-only tools, so neither a
     // search nor a call ever names a mutating one.
-    let role = if binding.spawned_child && !legacy {
+    let role = if binding.spawned_child {
         policy::coding_role(binding.tier)
     } else {
         plakous::tools::CodingRole::Mutate
@@ -1173,10 +1175,8 @@ async fn configure(
         .clock(utc)
         .image_normalizer(Arc::new(plakous::tools::ToolImageDecoder::new(
             TOOL_IMAGE_DECODE,
-        )));
-    if !legacy {
-        builder = builder.job_config(job_config);
-    }
+        )))
+        .job_config(job_config);
     // Past its catalog window a Codex or Grok line resolves its model again
     // through the gateway, on this construction's subscription gate.
     if let Some((reresolver, admitted_until)) = reresolution {
@@ -2220,7 +2220,7 @@ async fn openai_compat(
 #[wasm_bindgen]
 pub struct LineObject {
     actor: Rc<LineActor<Host>>,
-    runtime: Arc<WorkerRuntime>,
+    runtime: Arc<WasmRuntime>,
 }
 
 /// Activation reply: an object, or the stored revision this build cannot read.
@@ -2286,7 +2286,7 @@ impl LineObject {
             Err(error) => return Err(js_error(error)),
         };
         crate::codemode::sweep(&database).map_err(js_error)?;
-        let runtime = WorkerRuntime::new();
+        let runtime = WasmRuntime::new();
         let sessions = SessionBackend::open_wasm_sql(runtime.clone(), sql.clone())
             .and_then(AgentSessions::new)
             .map_err(js_error)?;
@@ -2383,7 +2383,7 @@ impl LineObject {
             let runtime = self.runtime.clone();
             wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
                 runtime,
-                Arc::new(UtcClock),
+                Arc::new(WasmUtcClock),
                 async move {
                     let _ = control.cancel().await;
                 },
@@ -2434,7 +2434,7 @@ impl LineObject {
     ) -> Result<String, JsError> {
         let actor = self.actor.clone();
         let stopped =
-            plakous::runtime::scope(self.runtime.clone(), Arc::new(UtcClock), async move {
+            plakous::runtime::scope(self.runtime.clone(), Arc::new(WasmUtcClock), async move {
                 actor.stop_processes(id.as_deref(), interrupt).await
             })
             .await
@@ -2446,7 +2446,7 @@ impl LineObject {
     /// line runs no turn.
     pub async fn deliver_now(&self) -> Result<bool, JsError> {
         let actor = self.actor.clone();
-        plakous::runtime::scope(self.runtime.clone(), Arc::new(UtcClock), async move {
+        plakous::runtime::scope(self.runtime.clone(), Arc::new(WasmUtcClock), async move {
             actor.deliver_now().await
         })
         .await
@@ -2487,15 +2487,14 @@ impl LineObject {
         .map_err(js_error)
     }
 
-    /// Whether releasing this activation lets the object hibernate: it
-    /// holds runtime timers (an open session's lease heartbeat), while no
-    /// background task or call holds the actor and no runner owner is
-    /// bound. Releasing drops the session and its timers; pending work is
-    /// on the durable alarm.
+    /// Whether releasing this activation is due: it holds an open session,
+    /// while no background task or call holds the actor and no runner owner
+    /// is bound. Releasing drops the session, so none of its tasks outlives
+    /// the activation; pending work is on the durable alarm.
     pub fn idle(&self) -> bool {
         Rc::strong_count(&self.actor) == 1
             && self.actor.runner_owner().is_none()
-            && self.runtime.pending_timers() > 0
+            && self.actor.holds_session()
     }
 
     /// Whether an idle activation is worth holding for the warm window: a
@@ -2527,7 +2526,7 @@ impl LineObject {
     /// a seeded fork or rebind, with its digest.
     pub async fn export_history(&self, head: String) -> Result<String, JsError> {
         let actor = self.actor.clone();
-        plakous::runtime::scope(self.runtime.clone(), Arc::new(UtcClock), async move {
+        plakous::runtime::scope(self.runtime.clone(), Arc::new(WasmUtcClock), async move {
             let refused = |reason: String| {
                 serde_json::to_string(&ExportReply::Refused {
                     reason,
@@ -2577,7 +2576,7 @@ impl LineObject {
     /// JSON `CanonicalRead` a call-detail answer is built from.
     pub async fn call_detail(&self, call_id: String) -> Result<String, JsError> {
         let actor = self.actor.clone();
-        plakous::runtime::scope(self.runtime.clone(), Arc::new(UtcClock), async move {
+        plakous::runtime::scope(self.runtime.clone(), Arc::new(WasmUtcClock), async move {
             let read = match actor.state().map_err(js_error)? {
                 None => CanonicalRead::no_session(),
                 Some(state) => call_detail::read(&actor.sessions(), state.head, &call_id).await,

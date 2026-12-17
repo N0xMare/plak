@@ -1,9 +1,6 @@
-//! The one-command shell tool of a line created before its runner facts
-//! were frozen (store revision 5 and earlier). Its session froze this tool
-//! under the exact registration below, so the line reopens only with it.
-//! Each call is one keyed `process.execute` on the line's runner, sent
-//! through the line's runner link and journaled like every effect call
-//! (chapter 01 §8.4).
+//! A one-command shell tool for the line's session tests. Each call is one
+//! keyed `process.execute` on the line's runner, sent through the line's
+//! runner link and journaled like every effect call (chapter 01 §8.4).
 
 use std::sync::Arc;
 
@@ -18,31 +15,21 @@ use plakous::tools::{
 };
 use serde_json::{Value, json};
 
-use super::link::LineRunnerLink;
-use super::runner::Placement;
+use crate::hosted::cloud::line::link::LineRunnerLink;
+use crate::hosted::cloud::line::runner::Placement;
 
 /// The tool's model-facing name.
-pub const SHELL_TOOL: &str = "shell";
-/// The executor's stable identity; recovery binds retained outcomes to it.
-pub const SHELL_EXECUTOR: &str = "plak.hosted.shell.executor.v1";
+const SHELL_TOOL: &str = "shell";
+/// The executor's stable identity.
+const SHELL_EXECUTOR: &str = "plak.hosted.shell.executor.v1";
 /// Output bytes kept from each stream.
 const OUTPUT_BYTES: usize = 32 * 1024;
 
-/// The shell tool a line created before its runner facts were frozen keeps,
-/// and the workspace its prompt names.
-pub struct LegacyShell {
-    /// The runner workspace the shell runs in.
-    pub placement: Placement,
-    /// The registration its session froze.
-    pub registration: ToolRegistration,
-}
-
-/// The shell tool's registration, as its session froze it, over the line's
-/// runner link.
+/// The shell tool's registration over the line's runner link.
 ///
 /// # Errors
 /// Returns an error if a fixed identity does not validate.
-pub fn registration(
+pub(super) fn registration(
     placement: &Placement,
     link: Arc<LineRunnerLink>,
 ) -> Result<ToolRegistration, Box<dyn std::error::Error>> {

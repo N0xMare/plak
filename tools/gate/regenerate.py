@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
 import subprocess
@@ -85,63 +84,11 @@ def gateway_protocol() -> None:
     (wire / "pinned" / f"v{version[1]}.jsonl").write_text(body)
 
 
-def runtime_epoch() -> None:
-    def emit(test: str) -> str:
-        return subprocess.check_output(
-            [
-                "cargo",
-                "test",
-                "--locked",
-                "--offline",
-                "-p",
-                "plakous-agent",
-                "--lib",
-                test,
-                "--",
-                "--nocapture",
-                "--test-threads=1",
-            ],
-            cwd=ROOT,
-            text=True,
-            env=dict(os.environ, PLAK_PRINT_RUNTIME_EPOCH_PINS="1"),
-        )
-
-    output = emit("print_runtime_epoch_pins")
-    rows = json.loads(
-        next(
-            line.split(":", 1)[1]
-            for line in output.splitlines()
-            if line.startswith("RUNTIME_EPOCH_PINS:")
-        )
-    )
-    assert len(rows) == 4 and all(len(row) == 3 for row in rows)
-    assert all(re.fullmatch(r"[a-f0-9]{64}", digest) for row in rows for digest in row)
-    pins = (
-        "const EXACT_41: ClosurePins = [\n"
-        + "".join(
-            "    [\n" + "".join(f'        "{digest}",\n' for digest in row) + "    ],\n"
-            for row in rows
-        )
-        + "];\n"
-    )
-    path = ROOT / "crates/core/agent/src/checkpoint_bundle/tests/epoch_pins.rs"
-    write_if_changed(
-        path,
-        replace_block(
-            path.read_text(),
-            "// BEGIN GENERATED RUNTIME EPOCH PINS",
-            "// END GENERATED RUNTIME EPOCH PINS",
-            lambda _: pins,
-        ),
-    )
-
-
 def main() -> None:
     generators = {
         "gateway-protocol": gateway_protocol,
         "nextest": nextest,
         "runner-protocol": runner_protocol,
-        "runtime-epoch": runtime_epoch,
     }
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("parts", nargs="*", metavar="PART", help=", ".join(generators))

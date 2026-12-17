@@ -508,16 +508,17 @@ refuses. Other authority changes may reprepare under the unused attempt id;
 other changes require a new id. Either way request, sent status and measure
 match fresh preparation (Section 10.3).
 
-Persistence is append-only. Each commit appends turn, message, tool-invocation
-and artifact rows; each turn boundary also appends one snapshot recording the
-branch head: history position, usage, compaction state, replay artifact, cache
-affinity, binding and named state. A snapshot is a materialized read model of
-the rows before it, not a separate authority, and a branch opens from its
-latest snapshot plus the rows after it. Code and the feed call a snapshot a
-checkpoint. Rows are never rewritten: compaction
-appends a successor segment that supersedes earlier segments for projection
-(Section 10), and fork references the source rows up to a snapshot without
-mutating them (Section 5.6).
+Persistence is rows. Each commit inserts the turn, history item, tool-call
+phase, paid-attempt and feed rows of one commit point and updates the
+session's head row, which carries its revision, binding and cache affinity;
+a turn's terminal row carries its usage. History, tool-call and feed rows are
+insert-only until prune or
+delete; only the session, open turn, attempt settlement, provider state, job
+and named-state rows are updated. A branch opens from its session row plus
+the history items of its current compaction epoch. The feed names each turn
+boundary a checkpoint. Compaction inserts a successor epoch that supersedes
+earlier items for projection (Section 10), and fork copies the source rows
+into a new session (Section 5.6).
 
 A branch is Quiescent between turns and Working while a turn runs. Quiescent
 alone permits ordinary prompt, fork or rebind. A branch found Working at open
@@ -557,11 +558,11 @@ one law and run one conformance suite.
 
 **Each branch has one active writer by construction.** A hosted line's store
 belongs to its `Line` Durable Object, which runs one request at a time. A
-native SQLite store coordinates single-owner branch leases and process holder
-records so a live branch has one committing owner at a time, and an expired or
-crashed holder can be proven dead and taken over without waiting out a lease.
-Within the process the driver is the only writer of its branch; other handles
-read immutable projections.
+native SQLite file store holds `<database>.lock` for the life of its handle,
+so a second process is refused with `StoreOwned`, and each open takes the
+next writer generation, which fences commits from an earlier handle. Within
+the process the driver is the only writer of its branch; other handles read
+immutable projections.
 
 Every branch fixes one line and its head generation. New-line genesis,
 ordinary fork and new-line rebind start at generation one. A continuing rebind
@@ -589,18 +590,19 @@ below its segment limit (Section 10.3).
 The runtime schema is independent of SQLite and portable export versions
 (chapter 00). The merged product store holds product session and tree state,
 not canonical runtime authority (chapter 02, Section 2.2). The product key is
-`r28.e41.p40`, derived from schema, format cut and product generation; an
-in-place encoding bump does not move it.
+`r29.e42.p40`, derived from schema, format cut and product generation; an
+in-place encoding bump does not move it. An epoch-41 file is refused as
+`UnsupportedSchema`; it moves through session export (chapter 02, Section
+2.5.1).
 
-Native runtime uses one blocking actor and connection, never async-worker
-SQLite. `SessionBackend::memory` runs the same engine on a private `:memory:`
-database with no file or WAL, and is the only store whose create admits
-`Disabled` durability; a file or Durable Object store refuses it as
+Native runtime uses one connection behind a mutex, never async-worker
+SQLite. `SessionBackend::memory` runs the same row engine on a private
+`:memory:` database with no file or WAL, and is the only store whose create
+admits `Disabled` durability; a file or Durable Object store refuses it as
 `DisabledDurabilityRequiresMemoryStore`. WAL transactions use FULL
-synchronous mode. Writes take a critical lane ahead of reads; a full read
-queue waits FIFO within its admission deadline and an expired wait returns
-`BackendBusy`. Queue and slow-job diagnostics are content-free. Queue bounds
-live in `crates/plakous/src/sessions/store/sqlite/actor.rs`.
+synchronous mode, and a busy database waits out the busy timeout in
+`crates/plakous/src/sessions/store/native.rs` before failing as
+`BackendBusy`.
 
 The Durable Object store (`sessions-wasm-sql`) uses the `Line` object's SQLite
 storage and transactions; the object's serial execution is its writer
@@ -631,16 +633,13 @@ work; cancellation or shutdown keeps the typed failure and leaves the turn for
 the next open.
 
 Prune and delete remove rows in bounded batches; restart resumes pending
-reclamation. Bounded background vacuum and passive WAL checkpoints follow;
-shutdown truncates the WAL. Open checks schema shape and accounting; explicit
-audit recomputes counters and checks SQLite integrity, row codecs and the feed
-in a read-only snapshot. Read current and previous runtime encodings and write
-current only; unknown schema is unsupported and retained payloads outside that
-window require offline migration. A pending schema bootstrap requires all
-handles closed and a synced backup before its atomic DDL commit; ordinary open
-returns `BootstrapRequired`. Wrong identity, a malformed file or a damaged
-expected schema is never permission to replace state. Failures log redacted
-SQLite or static categories, never paths, SQL, credentials or backend text.
+reclamation. Feed retention and incremental vacuum run under the same writer
+fence. Open creates the schema in an empty file and otherwise checks its
+application id and schema revision; any other identity, including epoch 41,
+is `UnsupportedSchema` and moves only through export. Wrong identity, a
+malformed file or a damaged expected schema is never permission to replace
+state. Failures log redacted SQLite or static categories, never paths, SQL,
+credentials or backend text.
 
 ### 5.3 Write-ahead tool records
 
@@ -769,10 +768,12 @@ cannot decode is a typed integrity refusal that waiting cannot change.
 
 ### 5.6 Fork
 
-Fork only from a Quiescent snapshot, including a read-only predecessor's. The
-new line records source line, branch and snapshot and copies the job counter,
-but no job rows or pending notices. It references the source rows up to that
-snapshot without mutating them. An ordinary fork keeps the source binding and
+Fork only from a Quiescent checkpoint, including a read-only predecessor's.
+The new session records source line, branch and checkpoint and copies the job
+counter, but no job rows or pending notices. It copies the source's history
+rows up to that checkpoint and leaves the source unchanged. A hosted fork
+crosses Lines as an export plus a seeded create. An ordinary fork keeps the
+source binding and
 configuration but gets new cache affinity. Keep aggregate continuation only
 with provider proof of the same protocol, route, account, model, source head,
 instructions, tools, retention and expiry; otherwise clear it and use
@@ -2498,7 +2499,7 @@ name; provider replay sends the exposed name exactly, every kernel alike; views
 label by exposed name (the wire field is omitted if it equals the canonical
 name). Display telemetry records the exposed name; classification follows the
 canonical name. Tool results correlate by call identity and record no name. This
-was introduced in runtime checkpoint format epoch 39 (current cut: epoch 41). V2 lowering preserves the
+was introduced in runtime checkpoint format epoch 39 (current cut: epoch 42). V2 lowering preserves the
 canonical input contract's wire shape: structured targets receive semantic JSON,
 while bounded UTF-8 targets receive the exact validated text. Open rebinds the
 current lowering; history keeps the exact text each call was sent with. Canonical model history stores

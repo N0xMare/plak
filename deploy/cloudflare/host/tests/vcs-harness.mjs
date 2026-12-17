@@ -181,6 +181,11 @@ export class VcsTree extends Tree {
     reset() { this.ctx.abort("vcs test reset"); }
 }
 
+/** A fake Home that pairs only the fake runner with its machine. */
+export class VcsHome extends DurableObject {
+    pairedRunners() { return JSON.stringify({ fake: "fixture-machine" }); }
+}
+
 /** A fake Line that accepts the Tree's controls and keeps its Start. */
 export class VcsLine extends DurableObject {
     deliver(stream, batch) {
@@ -295,7 +300,7 @@ export const vcs = {
             kind: "create_tree", home_id: "00000000-0000-4000-8000-0000000000aa", tree_id: TREE_ID,
             session_id: TREE_ID, settings_revision: 1,
             profile: { name: null, epoch: await epoch(), composition: "direct" },
-            runner: { name: "fake", runner_id: "fake-runner", workspace_root: WORK, workspace_cwd: WORK },
+            runner: { name: "fake", runner_id: "fixture-machine", workspace_root: WORK, workspace_cwd: WORK },
         });
         await until("root line", async () => (await roster())[0].session_locator);
 

@@ -255,7 +255,13 @@ impl JoinedProcessSessions {
     /// Reports the first unresolved cleanup after attempting all foreground ids.
     pub fn stop_foreground(&self) -> Result<(), ExecutionBackendError> {
         if let Some(arm) = self.runner_sessions() {
-            let stopped = arm.wait(arm.stop_foreground());
+            // Nothing to stop sends nothing, so a wasm32 host, which cannot
+            // wait on the runner, still opens and transfers its sessions.
+            let stopped = if arm.foreground().is_empty() {
+                Ok(())
+            } else {
+                arm.wait(arm.stop_foreground())
+            };
             return self.report_runner_stop(arm, stopped);
         }
         let mut failure = None;

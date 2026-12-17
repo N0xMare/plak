@@ -178,27 +178,28 @@ Remove obsolete paths rather than add compatibility layers, fallbacks or
 migrations. Unshipped APIs and databases have no compatibility claim.
 
 The latest workspace release is **0.0.4**. This build opens only its current
-state key, `r28.e41.p40`, as native authority (chapter 02 §2.5).
-Explicit legacy pruning may take schema-blind SQLite and holder locks
-to prove another state directory is unused.
-The 0.0.4 release uses `r28.e38.p38.t11`; migrate its settled sessions
-offline using export and import (chapter 02 §2.5.1).
+state key, `r29.e42.p40` (runtime schema 29, format cut 42, product
+generation 40), as native authority (chapter 02 §2.5).
+The 0.0.4 release uses `r28.e38.p38.t11`, and the previous cut `r28.e41.p40`;
+migrate their settled sessions offline using export and import (chapter 02
+§2.5.1).
 
 | Store | Owner | Current version |
 | --- | --- | --- |
-| Runtime session store (`runtime.sqlite3`), including the change feed | Plakous | SQLite schema **28**, additive admission revision |
-| Runtime checkpoint graph and feed records (inside `runtime.sqlite3`) | Plakous | reads and writes **41** only, state key component **e41**, context codec **5** |
+| Runtime session store (`runtime.sqlite3`), including the change feed | Plakous | row schema **29**: eleven plain tables, no triggers |
+| Runtime session rows and feed records (inside `runtime.sqlite3`) | Plakous | reads and writes **42** only, state key component **e42**, context codec **5** |
 | Product store (`product.sqlite3`): session and tree intents, views and effect records | plakd | generation **40**, revision **40** |
 | Telemetry store (`telemetry/telemetry-v<schema>.sqlite3`) | plakd | schema **22**, disposable, never recovery authority |
 | Session export document | hosted Home and `plak` | writes **15**; admits **15** and **14** by envelope; Home restores **15** only |
 | Hosted home and tree stores, object protocol (preview) | plakd | admission row per object; two-phase revisions |
 
 Bump the runtime format epoch only when persisted runtime encoding changes,
-not on a release or protocol cadence. Checkpoint component revisions are
-frozen. Epoch 41 is the last declared runtime format cut. The runtime admits
-only epoch-41 checkpoints. Older stores, including epochs 39 and 40, need
-offline migration. Between cuts, read the current and immediately previous
-epochs in place within the same key. Non-cut bumps leave the key's
+not on a release or protocol cadence. Epoch 42 is the last declared runtime
+format cut: it replaced the checkpoint object graph with session rows. The
+runtime admits only an epoch-42 store and refuses an epoch-41 one as
+unsupported; older stores, including epochs 39 to 41, need offline
+migration. Between cuts, read the current and immediately previous epochs
+in place within the same key. Non-cut bumps leave the key's
 epoch component at the last declared cut, separate from the writer epoch
 (chapter 02 §2.5). Batch incompatible stored-format changes into declared
 cuts. Running host upgrades stay within their current key. Migrate across

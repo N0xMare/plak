@@ -19,6 +19,7 @@ const config :Workerd.Config = (
                 (name = "GATEWAY_KEY", text = "offline-e2e-gateway"),
                 (name = "ACCESS_ADMIN_CLIENT_ID", text = "e2e-owner"),
                 (name = "HOME_TEST_HOOKS", text = "enabled"),
+                (name = "RUNNERS", text = "{\"remote\":{\"relay\":\"wss://relay.test/v1/test/c2860307d791f8c906d07dff32e4db814e37106010fd655ae217a4dbba8c3063/00000000-0000-4000-8000-0000000000aa\",\"runner_key\":\"runner-public\",\"runner_id\":\"remote-runner\",\"machine_id\":\"e2e-machine\"}}"),
             ],
             modules = [
                 (name = "e2e.mjs", esModule = embed "e2e.mjs"),

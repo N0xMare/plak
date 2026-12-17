@@ -49,8 +49,8 @@ impl WasmRuntime {
         })
     }
 
-    /// The sleeps pending on this runtime, such as a session's lease
-    /// heartbeat. A host can keep its object in memory while any is.
+    /// The sleeps pending on this runtime. Each holds the host's object
+    /// in memory until it fires or is dropped.
     #[must_use]
     pub fn pending_timers(&self) -> usize {
         self.timers.load(Ordering::Relaxed)

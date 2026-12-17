@@ -110,8 +110,9 @@ storage is revision 5: revision 2 adds `home_session_override`,
 `home_usage_event` and `home_blob`; revision 3 adds `home_history_turn`, its
 FTS5 index `home_history_fts` and the read-only views `sessions_v`,
 `history_turns_v` and `usage_events_v`; revision 4 records when a control
-request settled; revision 5 keeps the lines' MCP tool listings. The session store keeps
-its own lease admission. Admission fails closed without the
+request settled; revision 5 keeps the lines' MCP tool listings. The session store is the
+facade's epoch-42 row store; each activation's open takes the next writer
+generation, which fences the previous one. Admission fails closed without the
 `GATEWAY_KEY` secret. Its runner host instance is `<object key>:<generation>`.
 The object is named `line:<line id>`, where the line id is the genesis branch
 of the tree's create `operation_id`. It accepts `deliver(stream, batch, ack)`
@@ -195,12 +196,11 @@ only if its seed commitment equals the recorded `history_digest` (spec 03
 `seed_refused` and reports `TreeRequest::SeedRefused`; a transient export
 failure backs off.
 
-An open session keeps facade timers (its lease heartbeat) and a bound
-runner owner keeps its channel, and either keeps the object in memory and
-billed. So once an activation holds such timers but no call, background
-task or runner owner holds its actor, the object releases that activation:
-the session, its timers and buffers are dropped without a graceful release,
-and the next activation reopens under a newer generation. A settled line then has no
+A bound runner owner keeps its channel, which keeps the object in memory
+and billed. So once no call, background task or runner owner holds its
+actor, the object releases that activation: the session and its buffers
+are dropped without a graceful release, and the next activation reopens
+under a newer writer generation. A settled line then has no
 alarm and can hibernate. A line parked on a backoff or retry waits on its
 durable alarm. The next call or alarm admits a new activation, as after an
 eviction. A turn waiting on a tool call, such as a child `wait`, stays in

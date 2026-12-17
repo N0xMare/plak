@@ -14,10 +14,13 @@ use plakd_core::hosted::cloud::{Acknowledgement, DueTimer, Error, Result};
 use plakd_core::hosted::sessions::digest_parts;
 use plakd_wire_types::HostedSettings;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use serde_json::json;
 use wasm_bindgen::prelude::{JsError, wasm_bindgen};
 
 use crate::database::{DoDatabase, DoTransaction};
+
+type JsResult<T> = std::result::Result<T, JsError>;
 
 enum Request {
     New(NewSession, WorkspaceVerdict, String, String),
@@ -47,31 +50,15 @@ impl HomeTreeRequest {
         tree: String,
         session: String,
         workspace: &str,
-    ) -> std::result::Result<Self, JsError> {
-        let request: NewSession = serde_json::from_str(request)?;
-        if !request.valid() {
-            return Err(JsError::new("invalid creation request"));
-        }
-        Ok(Self {
-            identity: serde_json::from_str(identity)?,
-            request: Request::New(request, serde_json::from_str(workspace)?, tree, session),
-        })
+    ) -> JsResult<Self> {
+        let request = checked(request, NewSession::valid, "creation")?;
+        let workspace = serde_json::from_str(workspace)?;
+        Self::new(identity, Request::New(request, workspace, tree, session))
     }
 
-    pub fn fork(
-        identity: &str,
-        request: &str,
-        tree: String,
-        session: String,
-    ) -> std::result::Result<Self, JsError> {
-        let request: ForkSession = serde_json::from_str(request)?;
-        if !request.valid() {
-            return Err(JsError::new("invalid fork request"));
-        }
-        Ok(Self {
-            identity: serde_json::from_str(identity)?,
-            request: Request::Fork(request, tree, session),
-        })
+    pub fn fork(identity: &str, request: &str, tree: String, session: String) -> JsResult<Self> {
+        let request = checked(request, ForkSession::valid, "fork")?;
+        Self::new(identity, Request::Fork(request, tree, session))
     }
 
     /// An owner's restore of `import` under the fresh `request_id`;
@@ -83,84 +70,76 @@ impl HomeTreeRequest {
         workspace: &str,
         tree: String,
         session: String,
-    ) -> std::result::Result<Self, JsError> {
-        Ok(Self {
-            identity: serde_json::from_str(identity)?,
-            request: Request::Import(
-                request_id,
-                Box::new(import.document.clone()),
-                serde_json::from_str(workspace)?,
-                tree,
-                session,
-            ),
-        })
+    ) -> JsResult<Self> {
+        let document = Box::new(import.document.clone());
+        let workspace = serde_json::from_str(workspace)?;
+        Self::new(
+            identity,
+            Request::Import(request_id, document, workspace, tree, session),
+        )
     }
 
-    pub fn stop(identity: &str, request: &str) -> std::result::Result<Self, JsError> {
-        let request: StopSession = serde_json::from_str(request)?;
-        if !request.valid() {
-            return Err(JsError::new("invalid stop request"));
-        }
-        Ok(Self {
-            identity: serde_json::from_str(identity)?,
-            request: Request::Stop(request),
-        })
+    pub fn stop(identity: &str, request: &str) -> JsResult<Self> {
+        Self::new(
+            identity,
+            Request::Stop(checked(request, StopSession::valid, "stop")?),
+        )
     }
 
     #[expect(
         clippy::needless_pass_by_value,
         reason = "wasm_bindgen passes exported arguments by value"
     )]
-    pub fn submit(
-        identity: &str,
-        request: &str,
-        images_json: Option<String>,
-    ) -> std::result::Result<Self, JsError> {
-        let request: SubmitSession = serde_json::from_str(request)?;
-        if !request.valid() {
-            return Err(JsError::new("invalid submit request"));
-        }
+    pub fn submit(identity: &str, request: &str, images_json: Option<String>) -> JsResult<Self> {
+        let request = checked(request, SubmitSession::valid, "submit")?;
         let images = match images_json.as_deref() {
             Some(raw) if !raw.is_empty() => decode_staged_images(raw)?,
             _ => Vec::new(),
         };
-        Ok(Self {
-            identity: serde_json::from_str(identity)?,
-            request: Request::Submit(request, images),
-        })
+        Self::new(identity, Request::Submit(request, images))
     }
 
-    pub fn close_node(identity: &str, request: &str) -> std::result::Result<Self, JsError> {
-        let request: CloseNode = serde_json::from_str(request)?;
-        if !request.valid() {
-            return Err(JsError::new("invalid close request"));
-        }
-        Ok(Self {
-            identity: serde_json::from_str(identity)?,
-            request: Request::Close(request),
-        })
+    pub fn close_node(identity: &str, request: &str) -> JsResult<Self> {
+        Self::new(
+            identity,
+            Request::Close(checked(request, CloseNode::valid, "close")?),
+        )
     }
 
-    pub fn interrupt_node(identity: &str, request: &str) -> std::result::Result<Self, JsError> {
-        let request: CloseNode = serde_json::from_str(request)?;
-        if !request.valid() {
-            return Err(JsError::new("invalid interrupt request"));
-        }
-        Ok(Self {
-            identity: serde_json::from_str(identity)?,
-            request: Request::Interrupt(request),
-        })
+    pub fn interrupt_node(identity: &str, request: &str) -> JsResult<Self> {
+        let request = checked(request, CloseNode::valid, "interrupt")?;
+        Self::new(identity, Request::Interrupt(request))
     }
 
-    pub fn stop_all(identity: &str, request: &str) -> std::result::Result<Self, JsError> {
-        let request: CloseNode = serde_json::from_str(request)?;
-        if !request.valid() || request.caller != request.target {
-            return Err(JsError::new("invalid stop-all request"));
-        }
+    pub fn stop_all(identity: &str, request: &str) -> JsResult<Self> {
+        let valid = |request: &CloseNode| request.valid() && request.caller == request.target;
+        Self::new(
+            identity,
+            Request::StopAll(checked(request, valid, "stop-all")?),
+        )
+    }
+}
+
+impl HomeTreeRequest {
+    fn new(identity: &str, request: Request) -> JsResult<Self> {
         Ok(Self {
             identity: serde_json::from_str(identity)?,
-            request: Request::StopAll(request),
+            request,
         })
+    }
+}
+
+/// Decodes a client request and refuses one that is not `valid`.
+fn checked<T: DeserializeOwned>(
+    request: &str,
+    valid: impl FnOnce(&T) -> bool,
+    what: &str,
+) -> JsResult<T> {
+    let request = serde_json::from_str(request)?;
+    if valid(&request) {
+        Ok(request)
+    } else {
+        Err(JsError::new(&format!("invalid {what} request")))
     }
 }
 
@@ -174,7 +153,7 @@ pub struct HomeActivation {
 #[wasm_bindgen]
 impl HomeActivation {
     #[wasm_bindgen(constructor)]
-    pub fn new(host: Function, candidate_id: &str, now: i64) -> std::result::Result<Self, JsError> {
+    pub fn new(host: Function, candidate_id: &str, now: i64) -> JsResult<Self> {
         let database = DoDatabase::new(host)?;
         let home = match Home::open(&database, candidate_id, now) {
             Ok(home) => Ok(home),
@@ -186,7 +165,7 @@ impl HomeActivation {
         Ok(Self { database, home })
     }
 
-    pub fn admission(&self) -> std::result::Result<String, JsError> {
+    pub fn admission(&self) -> JsResult<String> {
         let result = match &self.home {
             Ok(home) => json!({
                 "kind": "admitted",
@@ -203,12 +182,12 @@ impl HomeActivation {
         encode(&result)
     }
 
-    pub fn is_owner(identity: &str, owner: &str, now: i64) -> std::result::Result<bool, JsError> {
+    pub fn is_owner(identity: &str, owner: &str, now: i64) -> JsResult<bool> {
         let identity: IngressIdentity = serde_json::from_str(identity)?;
         Ok(identity.is_owner(owner, now))
     }
 
-    pub fn allows(&self, identity: &str, now: i64) -> std::result::Result<bool, JsError> {
+    pub fn allows(&self, identity: &str, now: i64) -> JsResult<bool> {
         let identity = serde_json::from_str(identity)?;
         Ok(self.run(|home| home.allows(&identity, now))?)
     }
@@ -217,24 +196,19 @@ impl HomeActivation {
         digest_parts(&["home-socket", principal])
     }
 
-    pub fn settings(&self) -> std::result::Result<String, JsError> {
+    pub fn settings(&self) -> JsResult<String> {
         let settings = self.run(|home| home.settings())?;
         encode(&json!({"revision": settings.revision.to_string(), "document": settings.document}))
     }
 
-    pub fn settings_at(&self, revision: u64) -> std::result::Result<String, JsError> {
+    pub fn settings_at(&self, revision: u64) -> JsResult<String> {
         encode(&self.run(|home| home.settings_at(revision))?)
     }
 
     /// Writes `body` under CAS. Only the owner may change `line_tools`,
     /// which names deployment secrets and the servers they are sent to; any
     /// other writer that changes them is `refused`.
-    pub fn put_settings(
-        &self,
-        expected: &str,
-        body: &str,
-        owner: bool,
-    ) -> std::result::Result<String, JsError> {
+    pub fn put_settings(&self, expected: &str, body: &str, owner: bool) -> JsResult<String> {
         let (Ok(expected), Ok(document)): (_, std::result::Result<HostedSettings, _>) =
             (expected.parse::<u64>(), serde_json::from_str(body))
         else {
@@ -262,16 +236,11 @@ impl HomeActivation {
         }
     }
 
-    pub fn runner_pin(&self, name: &str) -> std::result::Result<String, JsError> {
+    pub fn runner_pin(&self, name: &str) -> JsResult<String> {
         encode(&self.run(|home| home.runner_pin(name))?)
     }
 
-    pub fn apply_pair_proof(
-        &self,
-        name: &str,
-        expected: &str,
-        pin: &str,
-    ) -> std::result::Result<bool, JsError> {
+    pub fn apply_pair_proof(&self, name: &str, expected: &str, pin: &str) -> JsResult<bool> {
         let expected: Option<RunnerPin> = serde_json::from_str(expected)?;
         let pin: RunnerPin = serde_json::from_str(pin)?;
         Ok(self.run(|home| {
@@ -286,7 +255,7 @@ impl HomeActivation {
     /// Removes runner `name`'s pin with the hosted terminal-job evidence:
     /// `{"kind":"unpaired"}`, `{"kind":"unknown"}` without a pin, or
     /// `{"kind":"busy"}` while a session placed on it has live work.
-    pub fn unpair_runner(&self, name: &str) -> std::result::Result<String, JsError> {
+    pub fn unpair_runner(&self, name: &str) -> JsResult<String> {
         let kind = self.run(|home| {
             let Some(pin) = home.runner_pin(name)? else {
                 return Ok("unknown");
@@ -304,20 +273,12 @@ impl HomeActivation {
         encode(&json!({ "kind": kind }))
     }
 
-    pub fn directory(&self) -> std::result::Result<String, JsError> {
+    pub fn directory(&self) -> JsResult<String> {
         encode(&self.run(|home| home.directory())?)
     }
 
-    pub fn wire_input(
-        &self,
-        line: &str,
-        hello: bool,
-        binary: &str,
-    ) -> std::result::Result<String, JsError> {
-        let home = self
-            .home
-            .as_ref()
-            .map_err(|_| JsError::new("home is not admitted"))?;
+    pub fn wire_input(&self, line: &str, hello: bool, binary: &str) -> JsResult<String> {
+        let home = self.admitted()?;
         encode(&if hello {
             wire::hello(home, line, binary)?
         } else {
@@ -325,11 +286,11 @@ impl HomeActivation {
         })
     }
 
-    pub fn wire_reply(id: u64, reply: &str) -> std::result::Result<String, JsError> {
+    pub fn wire_reply(id: u64, reply: &str) -> JsResult<String> {
         Ok(wire::reply(id, reply)?)
     }
 
-    pub fn wire_list(&self, id: u64, filter: &str) -> std::result::Result<String, JsError> {
+    pub fn wire_list(&self, id: u64, filter: &str) -> JsResult<String> {
         Ok(wire::list(
             id,
             self.run(|home| home.directory())?,
@@ -337,7 +298,7 @@ impl HomeActivation {
         )?)
     }
 
-    pub fn wire_watch(&self, watch: &str) -> std::result::Result<String, JsError> {
+    pub fn wire_watch(&self, watch: &str) -> JsResult<String> {
         Ok(wire::watch(
             self.run(|home| home.directory())?,
             &serde_json::from_str(watch)?,
@@ -351,7 +312,7 @@ impl HomeActivation {
         now_secs: u64,
         presence: &str,
         accounts: &str,
-    ) -> std::result::Result<String, JsError> {
+    ) -> JsResult<String> {
         let presence: std::collections::BTreeMap<String, bool> = serde_json::from_str(presence)?;
         let accounts: Option<Vec<wire::GatewayAccount>> = serde_json::from_str(accounts)?;
         let (settings, pins, directory) = self.run(|home| {
@@ -374,20 +335,11 @@ impl HomeActivation {
         )?)
     }
 
-    pub fn wire_live(
-        attachment: u64,
-        seq: u64,
-        deltas: &str,
-    ) -> std::result::Result<String, JsError> {
+    pub fn wire_live(attachment: u64, seq: u64, deltas: &str) -> JsResult<String> {
         encode(&wire::live(attachment, seq, serde_json::from_str(deltas)?)?)
     }
 
-    pub fn wire_live_text(
-        attachment: u64,
-        seq: u64,
-        offset: u64,
-        delta: &str,
-    ) -> std::result::Result<String, JsError> {
+    pub fn wire_live_text(attachment: u64, seq: u64, offset: u64, delta: &str) -> JsResult<String> {
         Ok(wire::live_text(
             attachment,
             seq,
@@ -396,11 +348,7 @@ impl HomeActivation {
         )?)
     }
 
-    pub fn wire_request_wait(
-        attachment: u64,
-        seq: u64,
-        slots: Option<String>,
-    ) -> std::result::Result<String, JsError> {
+    pub fn wire_request_wait(attachment: u64, seq: u64, slots: Option<String>) -> JsResult<String> {
         Ok(wire::request_wait(attachment, seq, slots)?)
     }
 
@@ -408,11 +356,11 @@ impl HomeActivation {
         attachment: u64,
         tree: String,
         request_id: Option<String>,
-    ) -> std::result::Result<String, JsError> {
+    ) -> JsResult<String> {
         Ok(wire::moved(attachment, tree, request_id)?)
     }
 
-    pub fn wire_detached(attachment: u64) -> std::result::Result<String, JsError> {
+    pub fn wire_detached(attachment: u64) -> JsResult<String> {
         Ok(wire::detached(attachment)?)
     }
 
@@ -422,7 +370,7 @@ impl HomeActivation {
         client_id: &str,
         draft: &str,
         mode: &str,
-    ) -> std::result::Result<String, JsError> {
+    ) -> JsResult<String> {
         let mode = match mode {
             "follow_up" => SubmitMode::FollowUp,
             "steer" => SubmitMode::Steer,
@@ -437,18 +385,11 @@ impl HomeActivation {
         )?)
     }
 
-    pub fn wire_queue(
-        attachment: u64,
-        seq: u64,
-        items: &str,
-    ) -> std::result::Result<String, JsError> {
+    pub fn wire_queue(attachment: u64, seq: u64, items: &str) -> JsResult<String> {
         Ok(wire::queue_snapshot(attachment, seq, items)?)
     }
 
-    pub fn wire_prompt_correlation_reset(
-        attachment: u64,
-        seq: u64,
-    ) -> std::result::Result<String, JsError> {
+    pub fn wire_prompt_correlation_reset(attachment: u64, seq: u64) -> JsResult<String> {
         Ok(wire::prompt_correlation_reset(attachment, seq)?)
     }
 
@@ -457,28 +398,20 @@ impl HomeActivation {
         seq: u64,
         id: String,
         applied: bool,
-    ) -> std::result::Result<String, JsError> {
+    ) -> JsResult<String> {
         Ok(wire::queue_edit(attachment, seq, id, applied)?)
     }
 
-    pub fn wire_topology(
-        attachment: u64,
-        seq: u64,
-        tree: &str,
-    ) -> std::result::Result<String, JsError> {
+    pub fn wire_topology(attachment: u64, seq: u64, tree: &str) -> JsResult<String> {
         Ok(wire::topology_snapshot(attachment, seq, tree)?)
     }
 
     /// The `call_detail` event for one request's Tree target and Line read.
-    pub fn wire_call_detail(
-        attachment: u64,
-        seq: u64,
-        answer: &str,
-    ) -> std::result::Result<String, JsError> {
+    pub fn wire_call_detail(attachment: u64, seq: u64, answer: &str) -> JsResult<String> {
         Ok(wire::call_detail(attachment, seq, answer)?)
     }
 
-    pub fn wire_blob_refused(id: String, reason: &str) -> std::result::Result<String, JsError> {
+    pub fn wire_blob_refused(id: String, reason: &str) -> JsResult<String> {
         Ok(wire::blob_refused(id, reason)?)
     }
 
@@ -491,35 +424,27 @@ impl HomeActivation {
         session: &str,
         title: Option<String>,
         now: i64,
-    ) -> std::result::Result<String, JsError> {
+    ) -> JsResult<String> {
         encode(&self.run(|home| home.rename_session(session, title.as_deref(), now))?)
     }
 
-    pub fn archive_session(
-        &self,
-        session: &str,
-        archived: bool,
-        now: i64,
-    ) -> std::result::Result<String, JsError> {
+    pub fn archive_session(&self, session: &str, archived: bool, now: i64) -> JsResult<String> {
         encode(&self.run(|home| home.archive_session(session, archived, now))?)
     }
 
-    pub fn delete_session(&self, session: &str, now: i64) -> std::result::Result<String, JsError> {
+    pub fn delete_session(&self, session: &str, now: i64) -> JsResult<String> {
         encode(&self.run(|home| home.delete_session(session, now))?)
     }
 
     /// Prunes aged control replay fences and staged blobs.
-    pub fn sweep(&self, now: i64) -> std::result::Result<(), JsError> {
+    pub fn sweep(&self, now: i64) -> JsResult<()> {
         Ok(self.run(|home| home.sweep(now))?)
     }
 
     /// The owner's diagnostics from Home's own store, with this
     /// activation's identity and the protocols this build speaks.
-    pub fn diagnostics(&self) -> std::result::Result<String, JsError> {
-        let home = self
-            .home
-            .as_ref()
-            .map_err(|_| JsError::new("home is not admitted"))?;
+    pub fn diagnostics(&self) -> JsResult<String> {
+        let home = self.admitted()?;
         let own = self.run(|home| home.diagnostics())?;
         encode(&json!({
             "home_id": home.id(),
@@ -541,11 +466,8 @@ impl HomeActivation {
         title: Option<String>,
         source: &str,
         reply: &str,
-    ) -> std::result::Result<ExportedSession, JsError> {
-        let home = self
-            .home
-            .as_ref()
-            .map_err(|_| JsError::new("home is not admitted"))?;
+    ) -> JsResult<ExportedSession> {
+        let home = self.admitted()?;
         let source: ForkSource = serde_json::from_str(source)?;
         Ok(
             match SessionExport::assemble(home.id(), session, title, source, reply)? {
@@ -565,55 +487,47 @@ impl HomeActivation {
         plakd_core::hosted::cloud::home::stage_key(line, head, digest)
     }
 
-    pub fn find_session_tree(&self, session: &str) -> std::result::Result<Option<String>, JsError> {
+    pub fn find_session_tree(&self, session: &str) -> JsResult<Option<String>> {
         Ok(self.run(|home| Ok(home.find_session(session)?.map(|(_, tree_id, _)| tree_id)))?)
     }
 
-    pub fn has_pending_tree_outbox(&self, tree_id: &str) -> std::result::Result<bool, JsError> {
+    pub fn has_pending_tree_outbox(&self, tree_id: &str) -> JsResult<bool> {
         Ok(self.run(|home| home.has_pending_tree_outbox(tree_id))?)
     }
 
-    pub fn record_usage(&self, event: &str, now: i64) -> std::result::Result<bool, JsError> {
+    pub fn record_usage(&self, event: &str, now: i64) -> JsResult<bool> {
         let event: UsageEvent = serde_json::from_str(event)?;
         Ok(self.run(|home| home.record_usage(&event, now))?)
     }
 
     /// Indexes one line's committed prose; returns how many entries were new.
-    pub fn index_history(&self, batch: &str) -> std::result::Result<u32, JsError> {
+    pub fn index_history(&self, batch: &str) -> JsResult<u32> {
         let batch: HistoryBatch = serde_json::from_str(batch)?;
         let inserted = self.run(|home| home.index_history(&batch))?;
         Ok(u32::try_from(inserted).unwrap_or(u32::MAX))
     }
 
     /// Answers one history tool call in a transaction that rolls back.
-    pub fn history_tool(&self, call: &str) -> std::result::Result<String, JsError> {
+    pub fn history_tool(&self, call: &str) -> JsResult<String> {
         let call: HistoryToolCall = serde_json::from_str(call)?;
-        let home = self
-            .home
-            .as_ref()
-            .map_err(|_| JsError::new("home is not admitted"))?;
+        let home = self.admitted()?;
         encode(&home.history_tool(&self.database, &call)?)
     }
 
     /// The MCP listing a line offered under `key`, judged at `now`, as JSON
     /// text: `null` when Home keeps none.
-    pub fn mcp_listing(&self, key: &str, now: i64) -> std::result::Result<String, JsError> {
+    pub fn mcp_listing(&self, key: &str, now: i64) -> JsResult<String> {
         encode(&self.run(|home| home.mcp_listing(key, now))?)
     }
 
     /// Records a line's report on one MCP server's listing; returns whether
     /// Home kept it.
-    pub fn record_mcp_listing(
-        &self,
-        key: &str,
-        report: &str,
-        now: i64,
-    ) -> std::result::Result<bool, JsError> {
+    pub fn record_mcp_listing(&self, key: &str, report: &str, now: i64) -> JsResult<bool> {
         let report: McpListingReport = serde_json::from_str(report)?;
         Ok(self.run(|home| home.record_mcp_listing(key, &report, now))?)
     }
 
-    pub fn usage_rollups(&self, now: i64) -> std::result::Result<String, JsError> {
+    pub fn usage_rollups(&self, now: i64) -> JsResult<String> {
         encode(&self.run(|home| home.usage_rollups(now))?)
     }
 
@@ -622,43 +536,35 @@ impl HomeActivation {
         command_id: &str,
         images_json: &str,
         now: i64,
-    ) -> std::result::Result<bool, JsError> {
+    ) -> JsResult<bool> {
         let Ok(staged) = decode_staged_images(images_json) else {
             return Ok(false);
         };
         Ok(self.run(|home| home.stage_command_images(command_id, &staged, now))?)
     }
 
-    pub fn delete_command_images(&self, command_id: &str) -> std::result::Result<(), JsError> {
+    pub fn delete_command_images(&self, command_id: &str) -> JsResult<()> {
         Ok(self.run(|home| home.delete_command_images(command_id))?)
     }
 
-    pub fn read_command_images(&self, command_id: &str) -> std::result::Result<String, JsError> {
+    pub fn read_command_images(&self, command_id: &str) -> JsResult<String> {
         encode(&self.run(|home| home.read_command_images(command_id))?)
     }
 
-    pub fn wire_status(
-        id: u64,
-        attachment: u64,
-        baselines_sent: u64,
-    ) -> std::result::Result<String, JsError> {
+    pub fn wire_status(id: u64, attachment: u64, baselines_sent: u64) -> JsResult<String> {
         encode(&wire::status(id, attachment, baselines_sent)?)
     }
 
-    pub fn owns_tree(&self, id: &str) -> std::result::Result<bool, JsError> {
+    pub fn owns_tree(&self, id: &str) -> JsResult<bool> {
         Ok(self.run(|home| home.owns_tree(id))?)
     }
 
-    pub fn project_directory(&self, frame: &str) -> std::result::Result<String, JsError> {
+    pub fn project_directory(&self, frame: &str) -> JsResult<String> {
         let frame: DirectoryProjection = serde_json::from_str(frame)?;
         encode(&self.run(|home| home.project_directory(&frame))?)
     }
 
-    pub fn reserve(
-        &self,
-        input: &HomeTreeRequest,
-        now: i64,
-    ) -> std::result::Result<String, JsError> {
+    pub fn reserve(&self, input: &HomeTreeRequest, now: i64) -> JsResult<String> {
         match &input.request {
             Request::New(request, workspace, tree, session) => encode(&self.run(|home| {
                 home.new_session(&input.identity, request, workspace, tree, session, now)
@@ -697,7 +603,7 @@ impl HomeActivation {
         }
     }
 
-    pub fn pending_delivery(&self, dst: &str) -> std::result::Result<String, JsError> {
+    pub fn pending_delivery(&self, dst: &str) -> JsResult<String> {
         let (batch, ack) = self.run(|home| {
             let protocol = home.protocol();
             Ok((protocol.pending(dst, 1)?, protocol.ack_watermark(dst)?))
@@ -705,7 +611,7 @@ impl HomeActivation {
         encode(&json!({"batch":batch,"ack":ack}))
     }
 
-    pub fn settle_delivery(&self, receipt: &str, now: i64) -> std::result::Result<String, JsError> {
+    pub fn settle_delivery(&self, receipt: &str, now: i64) -> JsResult<String> {
         let receipt = serde_json::from_str(receipt)?;
         let (acknowledgement, invalid_applied) =
             self.run(|home| home.settle_delivery(&receipt, now))?;
@@ -715,17 +621,12 @@ impl HomeActivation {
         }))
     }
 
-    pub fn retry_delivery(
-        &self,
-        dst: &str,
-        seq: i64,
-        deadline: i64,
-    ) -> std::result::Result<(), JsError> {
+    pub fn retry_delivery(&self, dst: &str, seq: i64, deadline: i64) -> JsResult<()> {
         self.run(|home| home.protocol().retry_at(dst, seq, deadline))?;
         Ok(())
     }
 
-    pub fn due_deliveries(&self, now: i64) -> std::result::Result<String, JsError> {
+    pub fn due_deliveries(&self, now: i64) -> JsResult<String> {
         let timers = self.run(|home| home.protocol().due_timers(now, 32))?;
         let due: Vec<_> = timers
             .into_iter()
@@ -737,10 +638,7 @@ impl HomeActivation {
         encode(&due)
     }
 
-    pub fn schedule_socket_expiry(
-        &self,
-        deadline: Option<i64>,
-    ) -> std::result::Result<Option<i64>, JsError> {
+    pub fn schedule_socket_expiry(&self, deadline: Option<i64>) -> JsResult<Option<i64>> {
         Ok(self.run(|home| home.schedule_socket_expiry(deadline))?)
     }
 }
@@ -797,7 +695,7 @@ impl SessionImport {
     ///
     /// # Errors
     /// Throws the refusal's message for a document this Home cannot restore.
-    pub fn read(text: &str) -> std::result::Result<Self, JsError> {
+    pub fn read(text: &str) -> JsResult<Self> {
         match SessionExport::read(text) {
             Ok(document) => Ok(Self { document }),
             Err(DocumentRefusal::Invalid(message)) => Err(JsError::new(&message)),
@@ -831,25 +729,28 @@ impl SessionImport {
     }
 
     /// The root line's export reply its restored line seeds from.
-    pub fn staged_reply(&self) -> std::result::Result<String, JsError> {
+    pub fn staged_reply(&self) -> JsResult<String> {
         Ok(self.document.staged_reply()?)
     }
 }
 
 impl HomeActivation {
+    fn admitted(&self) -> Result<&Home> {
+        self.home
+            .as_ref()
+            .map_err(|_| Error::Protocol("home is not admitted"))
+    }
+
     fn run<T>(
         &self,
         operation: impl FnOnce(HomeTransaction<'_, DoTransaction<'_>>) -> Result<T>,
     ) -> Result<T> {
-        let home = self
-            .home
-            .as_ref()
-            .map_err(|_| Error::Protocol("home is not admitted"))?;
+        let home = self.admitted()?;
         self.database.transaction(|tx| operation(home.bind(tx)?))
     }
 }
 
-fn decode_staged_images(images_json: &str) -> std::result::Result<Vec<StagedImageInput>, JsError> {
+fn decode_staged_images(images_json: &str) -> JsResult<Vec<StagedImageInput>> {
     #[derive(serde::Deserialize)]
     struct Input {
         name: String,
@@ -859,7 +760,8 @@ fn decode_staged_images(images_json: &str) -> std::result::Result<Vec<StagedImag
     let raw: Vec<Input> = serde_json::from_str(images_json)?;
     let mut staged = Vec::with_capacity(raw.len());
     for item in raw {
-        let bytes = base64_decode(&item.data_base64)
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&item.data_base64)
             .map_err(|_| JsError::new("invalid staged image base64"))?;
         staged.push(StagedImageInput {
             name: item.name,
@@ -870,10 +772,6 @@ fn decode_staged_images(images_json: &str) -> std::result::Result<Vec<StagedImag
     Ok(staged)
 }
 
-fn base64_decode(input: &str) -> std::result::Result<Vec<u8>, base64::DecodeError> {
-    base64::engine::general_purpose::STANDARD.decode(input)
-}
-
-fn encode(value: &impl Serialize) -> std::result::Result<String, JsError> {
+fn encode(value: &impl Serialize) -> JsResult<String> {
     Ok(serde_json::to_string(value)?)
 }

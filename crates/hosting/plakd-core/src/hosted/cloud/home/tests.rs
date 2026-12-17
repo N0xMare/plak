@@ -2131,3 +2131,126 @@ fn mcp_listings_are_kept_aged_marked_degraded_and_forgotten_on_settings_save() {
         5
     );
 }
+
+/// A version 15 document the epoch-41 build wrote (`3b932c28b`) for a session
+/// that ran one scripted tool turn, on home `home-id` and runner `remote`.
+const EPOCH_41_EXPORT: &str = include_str!("fixtures/export-v15-epoch-41.json");
+
+/// The epoch-42 cut crosses settled sessions by export and import: an
+/// epoch-41 document reads, Home restores it as a seeded creation under the
+/// seed commitment the epoch-41 line computed, and an epoch-42 store seeded
+/// from its history exports that history unchanged and runs a turn on it.
+#[tokio::test(flavor = "current_thread")]
+async fn an_epoch_41_export_restores_into_an_epoch_42_store() {
+    use super::super::tree::{HistorySeed, TreeRequest};
+    use plakous::sessions::{
+        AgentSessions, CreateSessionOutcome, CreateSessionRequest, SessionBackend, SessionLocator,
+        SessionOperationId,
+    };
+    use plakous_offline_crash_harness::script::SCRIPT_VERSION;
+    use plakous_offline_crash_harness::{BoundaryController, protocol::CrashBoundary};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
+
+    const IMPORT: &str = "00000000-0000-4000-8000-000000000041";
+    let document = SessionExport::read(EPOCH_41_EXPORT).unwrap();
+    let head: SessionLocator = document.export.head.parse().unwrap();
+    let line: plakous::model::LineId = document.export.line.as_str().parse().unwrap();
+    let history = document.export.history.clone().into_portable().unwrap();
+    assert_eq!(
+        history.line_seed_digest(line, head).unwrap(),
+        document.export.history_digest
+    );
+
+    let db = database();
+    let home = Home::open(&db, "home-id", 0).unwrap();
+    operation(&db, &home, |tx| {
+        tx.put_settings(0, &settings(&["browser"]))?;
+        tx.apply_pairing_proof(
+            PairingChange::Pair("remote"),
+            None,
+            &PairingProof::Bound(pin()),
+        )?;
+        let restored = tx.import_session(
+            &identity("owner"),
+            IMPORT,
+            &document,
+            &WorkspaceVerdict::Unchecked,
+            TREE,
+            SESSION,
+            0,
+        )?;
+        assert_eq!(
+            restored,
+            SessionCreation::Pending {
+                tree_id: TREE.into()
+            }
+        );
+        let frame = tx.protocol().pending(&format!("tree:{TREE}"), 1)?.remove(0);
+        let TreeRequest::CreateTree(create) = serde_json::from_value(frame.body)? else {
+            panic!("expected a create");
+        };
+        assert_eq!(
+            create.seed,
+            Some(HistorySeed {
+                source_line: document.export.line.clone(),
+                source_head: document.export.head.clone(),
+                history_digest: document.export.history_digest.clone(),
+            })
+        );
+        Ok(())
+    });
+
+    let directory = tempfile::tempdir().unwrap();
+    let workspace = directory.path();
+    let sessions =
+        AgentSessions::new(SessionBackend::sqlite(workspace.join("runtime.sqlite")).unwrap())
+            .unwrap();
+    let plan = Arc::new(
+        serde_json::from_value(json!({
+            "version": SCRIPT_VERSION,
+            "steps": [{"output": {"text": "epoch 42 answer"}}],
+        }))
+        .unwrap(),
+    );
+    let binding = plakous_offline_crash_harness::scripted_runtime_binding_with_cursor(
+        workspace,
+        BoundaryController::quiet_from_evidence_path(
+            CrashBoundary::None,
+            workspace.join("evidence.jsonl"),
+        )
+        .unwrap(),
+        plan,
+        Arc::new(AtomicU64::new(1)),
+    )
+    .unwrap();
+    let CreateSessionOutcome::Created { session, .. } = sessions
+        .create(
+            CreateSessionRequest::new(SessionOperationId::new("import:epoch-41").unwrap(), binding)
+                .with_history(history.clone()),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("not created");
+    };
+    let seeded = sessions.export_history(session.locator()).await.unwrap();
+    assert_eq!(seeded.segments(), history.segments());
+    session
+        .agent()
+        .prompt("continue on epoch 42")
+        .await
+        .unwrap()
+        .result()
+        .await
+        .unwrap();
+    let after = sessions
+        .export_history(session.release().await.unwrap())
+        .await
+        .unwrap();
+    assert!(after.segments().len() > history.segments().len());
+    assert_eq!(
+        &after.segments()[..history.segments().len()],
+        history.segments()
+    );
+}

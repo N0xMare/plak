@@ -145,57 +145,56 @@ export class Tree extends DurableObject {
         return admission.kind === "admitted" ? JSON.parse(tree.directory())?.projection ?? null : null;
     }
 
-    async wireAttach(node, read) {
+    /** The admitted tree activation; throws while the tree is not admitted. */
+    async #admitted() {
         const { tree, admission } = await this.#ready;
         if (admission.kind !== "admitted") throw new Error("Tree not admitted");
+        return tree;
+    }
+
+    async wireAttach(node, read) {
+        const tree = await this.#admitted();
         return JSON.parse(tree.wire_attach(node, read));
     }
 
     /** Where a call-detail request reads its call, or null when the tree is gone. */
     async callTarget(agent, callId) {
-        const { tree, admission } = await this.#ready;
-        if (admission.kind !== "admitted") throw new Error("Tree not admitted");
+        const tree = await this.#admitted();
         return JSON.parse(tree.call_target(agent ?? undefined, callId));
     }
 
     /** One child's transcript frames for a root attachment, or null. */
     async wireAgent(agent, read) {
-        const { tree, admission } = await this.#ready;
-        if (admission.kind !== "admitted") throw new Error("Tree not admitted");
+        const tree = await this.#admitted();
         return JSON.parse(tree.wire_agent(agent, read));
     }
 
     /** The committed tree as the navigator's view, re-read on every call. */
     async topology() {
-        const { tree, admission } = await this.#ready;
-        if (admission.kind !== "admitted") throw new Error("Tree not admitted");
+        const tree = await this.#admitted();
         await this.#pairMachines(tree);
         return JSON.parse(tree.topology());
     }
 
     async rootTurn() {
-        const { tree, admission } = await this.#ready;
-        if (admission.kind !== "admitted") throw new Error("Tree not admitted");
+        const tree = await this.#admitted();
         return tree.root_turn() ?? null;
     }
 
     /** The root's fork source, or null while the session is busy. */
     async forkSource() {
-        const { tree, admission } = await this.#ready;
-        if (admission.kind !== "admitted") throw new Error("Tree not admitted");
+        const tree = await this.#admitted();
         return JSON.parse(tree.fork_source());
     }
 
     /** The root's line object, or null before the root has one. */
     async rootLine() {
-        const { tree, admission } = await this.#ready;
-        if (admission.kind !== "admitted") throw new Error("Tree not admitted");
+        const tree = await this.#admitted();
         return tree.root_line() ?? null;
     }
 
     async closeForDelete() {
-        const { tree, admission } = await this.#ready;
-        if (admission.kind !== "admitted") throw new Error("Tree not admitted");
+        const tree = await this.#admitted();
         const closed = Boolean(tree.close_for_delete(BigInt(Date.now())));
         if (closed) await this.#armFallback();
         return closed;
@@ -538,15 +537,13 @@ function lineWarmMs(value) {
 // A Line holds one agent line's session store and drives its turns. The tree
 // reaches it only through `deliver`; every reply is a stored receipt.
 //
-// An open session keeps facade timers (its lease heartbeat) and a runner
-// owner keeps its channel, and either holds the object in memory, billed.
-// Once background work ends, an activation holding only such timers is
-// released: committed state is durable and unsettled work is on the durable
-// alarm, so the object can hibernate. The next call or alarm admits a new
-// activation, as after an eviction. A settled root line holding its session
-// is released only once it stays idle for its warm window, so a follow-up
-// turn skips configuring and opening it; its runner channel is released
-// apart from that, as on any line.
+// Once background work ends and no runner owner holds a channel, the
+// activation is released: committed state is durable and unsettled work is
+// on the durable alarm, so the object can hibernate. The next call or alarm
+// admits a new activation, as after an eviction. A settled root line holding
+// its session is released only once it stays idle for its warm window, so a
+// follow-up turn skips configuring and opening it; its runner channel is
+// released apart from that, as on any line.
 export class Line extends DurableObject {
     #active;
     #object;

@@ -248,7 +248,7 @@ impl RunnerHost for RelayHost {
     }
 
     fn sleep(&self, ms: u64) -> LocalFuture<'static, ()> {
-        Box::pin(crate::runtime::sleep(Duration::from_millis(ms)))
+        Box::pin(plakous::runtime::sleep(Duration::from_millis(ms)))
     }
 
     fn nonce(&self) -> String {

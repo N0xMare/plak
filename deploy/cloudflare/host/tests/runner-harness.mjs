@@ -872,7 +872,7 @@ function create(line, operation, template = "root", model = "vendor/model-v1") {
             account: "openrouter", effort: null, status: "running", workspace_id: "w", tier: "mutate",
             attempt_id: ATTEMPT, session_locator: null, path: "/work", branch: null, active_turn: false,
             fold_order: 0, line_id: line, epoch_no: 0,
-            placement: { runner_id: "fake", workspace: { root: "/work", cwd: "/work" } },
+            placement: { runner_id: MACHINE, workspace: { root: "/work", cwd: "/work" } },
             parent_composition: null, abandoned_turn: null },
     };
 }
@@ -1384,8 +1384,7 @@ export const warm = {
         const { hostInstance } = await root.stub().testState();
         await root.unbound();
         await waitFor("lease lapsed", async () => (await fake.report()).lines.every(line => !line.adopted));
-        check(await root.stub().testActive() && !(await root.stub().testQuiet()),
-            "the settled root holds its session in memory");
+        check(await root.stub().testActive(), "the settled root holds its session in memory");
 
         // The next turn binds again as the same instance, which re-adopts its owner.
         const binds = (await fake.report()).binds.length;

@@ -5,10 +5,12 @@
 
 use plakd_wire_types::views::presentation::{ActivityKind, ActivityState, row_bytes};
 use plakd_wire_types::views::transcript::{ProcessNotice, ProcessOutcome};
+#[cfg(test)]
+use plakous::sessions::feed::FeedSeq;
 use plakous::sessions::feed::{
     FeedBranchTransition, FeedCallerLineage, FeedCancelCause, FeedChange, FeedCommandKind,
     FeedFact, FeedHeadKind, FeedLocator, FeedOperationKind, FeedOperationState, FeedRecord,
-    FeedSeq, FeedTurnOutcome, FeedWorkflowKind, FeedWorkflowOutcome,
+    FeedTurnOutcome, FeedWorkflowKind, FeedWorkflowOutcome,
 };
 
 use super::intents::ProductIntents;
@@ -198,8 +200,9 @@ pub fn project(
 /// from the head's canonical history tail behind a truncation marker, and the
 /// cursor immediately before the retained window, which the normal Records
 /// path then applies (including its terminal usage facts).
+#[cfg(test)]
 #[must_use]
-pub fn rebuild_behind_retention(
+pub(super) fn rebuild_behind_retention(
     lineage: Vec<LineageStep>,
     runtime_session_id: plakous::model::SessionId,
     retained_from: FeedSeq,

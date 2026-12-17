@@ -18,6 +18,9 @@ const config :Workerd.Config = (
                 (name = "ACCESS_ADMIN_CLIENT_ID", text = "test-owner"),
                 (name = "NATIVE_WIRE", text = embed "wire-native-v14.json"),
                 (name = "GATEWAY_KEY", text = "offline-smoke-placeholder"),
+                # The pinned runner `remote` keeps a route to its machine, so the
+                # Tree pairs it and creates the root line there.
+                (name = "RUNNERS", text = "{\"remote\":{\"relay\":\"wss://relay.test/v1/test/c2860307d791f8c906d07dff32e4db814e37106010fd655ae217a4dbba8c3063/00000000-0000-4000-8000-0000000000aa\",\"runner_key\":\"runner-public\",\"runner_id\":\"remote-runner\",\"machine_id\":\"test-machine\"}}"),
             ],
             modules = [
                 (name = "smoke.mjs", esModule = embed "smoke.mjs"),

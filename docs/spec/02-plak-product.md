@@ -144,10 +144,12 @@ table layouts and revision numbers are owned by the stores in
 
 - **Line.** One storage admission covers the line tables and the object
   protocol kernel; the line then takes its runtime session store over. The
-  session store is the facade's `sessions-wasm-sql` store over the object's
-  own SQLite (chapter 01 section 5.2): one session and branch, fenced by a
-  durable generation on every open, with object bytes chunked below the
-  platform's row limit. It keeps its own lease admission.
+  session store is the facade's epoch-42 row store (`sessions-wasm-sql`)
+  over the object's own SQLite (chapter 01 section 5.2): one session, with
+  history chunked below the platform's row limit. Each activation's open
+  takes the next writer generation and every write checks it, so a write
+  of an earlier activation fails. Storage that still holds epoch-41 tables
+  is refused as unsupported.
 - **Tree.** The tree store owns nodes, attempts, mail and the product rows
   of section 2.6. The tree admits through its tree store.
 - **Home.** Home keeps the home identity, settings revisions, runner pins,
@@ -288,7 +290,9 @@ versioned three ways:
 
 - **Runtime sessions.** Line objects store runtime sessions under chapter
   00's runtime rules: the same schema, format epochs and current-and-previous
-  epoch reads. A runtime format epoch cut is declared there.
+  epoch reads. A runtime format epoch cut is declared there. At the epoch-42
+  cut a line whose storage holds an epoch-41 session cannot open it; its
+  settled session crosses through the export document (section 2.5.1).
 - **Object stores and the object protocol.** Each changes revision in two
   phases (section 4.8): a build that introduces revision N+1 reads N and N+1
   but writes N, and a later deploy raises the write revision. Admission
@@ -367,6 +371,12 @@ source session was deleted, and still admits it only if its commitment
 equals the recorded digest; a tampered history settles `seed_refused`. The
 stage is dropped when the last session restored from it is deleted.
 Importing the same document twice creates two sessions.
+
+A runtime format cut does not change the document: it carries canonical
+history segments, not runtime rows. At a cut the owner lets each session
+settle on the old build, exports it, deploys the new build and imports the
+document into the same home. A session whose turn has not settled cannot be
+exported, and the cut does not migrate one in place.
 
 Readers admit version 15 and the previous version 14, native `plakd`'s, by
 envelope only. Home restores only version 15; a version 14 document is
@@ -1724,10 +1734,7 @@ catalog nor its cells offer them; the occupancy fence still denies them.
 A hosted line on a runner registers the coding packs; its other tools
 (topology, MCP, Code Mode, history, retrieval, `fetch_url` and `image_gen`)
 are presented under their canonical names
-(`crates/hosting/plakd-core/src/hosted/cloud/line/construct.rs`). A line
-created before its runner facts were frozen keeps the one-command `shell`
-its session froze, under its exact executor binding, and no coding packs
-(`crates/hosting/plakd-core/src/hosted/cloud/line/shell.rs`).
+(`crates/hosting/plakd-core/src/hosted/cloud/line/construct.rs`).
 
 **File mutation.** `edit` and `write` return text listing every changed
 relative path in lexical order as A, M or D plus a JSON-quoted path,

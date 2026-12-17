@@ -581,7 +581,7 @@ export const treeCreate = {
         const result = await apply(stub, "home", 1, {
             kind: "create_tree", home_id: "fixture-home", tree_id: treeId, session_id: treeId,
             settings_revision: 1, profile: { name: null, epoch: await epoch(), composition: "direct" },
-            runner: { name: "fixture", runner_id: "fixture", workspace_root: "/repo", workspace_cwd: "/repo" },
+            runner: { name: "remote", runner_id: pin.machine, workspace_root: "/repo", workspace_cwd: "/repo" },
         });
         check(result.kind === "created", "tree genesis receipt");
         await stub.tick();
