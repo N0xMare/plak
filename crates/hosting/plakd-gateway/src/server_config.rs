@@ -50,7 +50,7 @@ struct OpenAiCompatFile {
     base_url: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
     socket: Option<String>,
@@ -96,19 +96,7 @@ impl ServerConfig {
 
     fn parse_with_socket(text: &str, default: PathBuf) -> Result<Self, String> {
         let file: File = if text.trim().is_empty() {
-            File {
-                socket: None,
-                listen_tcp: None,
-                state_root: None,
-                audit_retention_days: None,
-                max_inflight: None,
-                max_inflight_per_caller: None,
-                max_inflight_per_account: None,
-                max_request_body_bytes: None,
-                allow_non_tailnet: None,
-                openai_compat: None,
-                mcp: None,
-            }
+            File::default()
         } else {
             toml::from_str(text).map_err(|error| format!("gateway.toml: {error}"))?
         };

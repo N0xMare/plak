@@ -109,79 +109,29 @@ impl Audit {
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return;
         };
-        let today = utc_day_ordinal();
+        let today = utc_day();
         for entry in entries.flatten() {
             let name = entry.file_name();
-            let Some(name) = name.to_str() else {
+            let Some(day) = name
+                .to_str()
+                .and_then(|name| name.strip_suffix(".jsonl"))
+                .and_then(|day| day.parse::<jiff::civil::Date>().ok())
+            else {
                 continue;
             };
-            let Some(day) = name.strip_suffix(".jsonl").and_then(day_ordinal) else {
-                continue;
-            };
-            if today.saturating_sub(day) > u64::from(self.retention_days) {
+            let age = day.until(today).map_or(0, |span| span.get_days());
+            if age > i32::from(self.retention_days) {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
     }
 }
 
-fn utc_day() -> String {
-    let seconds = super::callers::now_ms() / 1000;
-    format_day(seconds)
-}
-
-fn utc_day_ordinal() -> u64 {
-    super::callers::now_ms() / 1000 / 86_400
-}
-
-fn day_ordinal(day: &str) -> Option<u64> {
-    let mut parts = day.split('-');
-    let year: i64 = parts.next()?.parse().ok()?;
-    let month: u32 = parts.next()?.parse().ok()?;
-    let day: u32 = parts.next()?.parse().ok()?;
-    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    u64::try_from(days_from_civil(year, month, day)).ok()
-}
-
-fn format_day(seconds: u64) -> String {
-    let days = i64::try_from(seconds / 86_400).unwrap_or(0);
-    let (year, month, day) = civil_from_days(days).unwrap_or((1970, 1, 1));
-    format!("{year:04}-{month:02}-{day:02}")
-}
-
-/// Howard Hinnant's civil-from-days, for the UTC file name. No time zone.
-fn civil_from_days(days: i64) -> Option<(i32, u32, u32)> {
-    let shifted = days + 719_468;
-    let era = if shifted >= 0 {
-        shifted
-    } else {
-        shifted - 146_096
-    } / 146_097;
-    let doe = u64::try_from(shifted - era * 146_097).unwrap_or(0);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = i64::try_from(yoe).unwrap_or(0) + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    Some((
-        i32::try_from(y).ok()?,
-        u32::try_from(m).ok()?,
-        u32::try_from(d).ok()?,
-    ))
-}
-
-fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
-    let y = if month <= 2 { year - 1 } else { year };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = u64::try_from(y - era * 400).unwrap_or(0);
-    let mp = if month > 2 { month - 3 } else { month + 9 };
-    let doy = (153 * u64::from(mp) + 2) / 5 + u64::from(day) - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + i64::try_from(doe).unwrap_or(0) - 719_468
+/// Today's UTC date, which names its audit file `YYYY-MM-DD.jsonl`.
+fn utc_day() -> jiff::civil::Date {
+    jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .date()
 }
 
 /// UTC timestamp for one audit line. No secret, no local zone name.

@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use plakous::gateway::server::{Peer, RelayServer};
@@ -214,10 +214,7 @@ async fn run(
     lock.advertise(&state.config.socket)
         .map_err(|error| format!("could not advertise the gateway listener: {error}"))?;
     {
-        let mut listeners = match state.listeners.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut listeners = super::dispatch::lock(&state.listeners);
         listeners.push(format!("unix:{}", state.config.socket.display()));
         if let Some(listener) = &tcp {
             let addr = listener.local_addr().map_err(|error| error.to_string())?;
@@ -281,11 +278,7 @@ async fn run(
     drop(unix);
     drop(tcp);
     server.drain();
-    state
-        .listeners
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clear();
+    super::dispatch::lock(&state.listeners).clear();
     let _ = tokio::time::timeout(DRAIN_DEADLINE, finish_connections(connections, &state)).await;
     Ok(())
 }

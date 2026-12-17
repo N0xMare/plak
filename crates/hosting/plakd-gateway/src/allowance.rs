@@ -7,20 +7,75 @@ use plakous::gateway::protocol::admin::AdminResponse;
 use plakous::gateway::protocol::{BoundedText, GatewayAccount};
 use plakous::model::{SubscriptionUsageRead, SubscriptionUsageUnavailable, Timestamp};
 
+/// OpenRouter's key usage for an OpenRouter account; no other API-key kind
+/// has a provider allowance endpoint.
 pub(super) async fn read(home: &AccountHome, account: &GatewayAccount) -> AdminResponse {
-    if account.kind() == "openrouter" {
-        return openrouter::read(home, account).await;
+    let Some(client) = openrouter_client(home, account) else {
+        return not_observed(account);
+    };
+    let Ok(usage) = client.key_usage().await else {
+        return allowance(account, None, None, bounded("provider-rejected"));
+    };
+    let view = serde_json::json!({
+        "limit": usage.limit(),
+        "limit_remaining": usage.limit_remaining(),
+        "limit_reset": usage.limit_reset(),
+        "usage": usage.usage(),
+        "usage_daily": usage.usage_daily(),
+        "usage_weekly": usage.usage_weekly(),
+        "usage_monthly": usage.usage_monthly(),
+        "is_free_tier": usage.is_free_tier(),
+        "include_byok_in_limit": usage.include_byok_in_limit(),
+    });
+    allowance(
+        account,
+        Some(unix_ms(usage.observed_at())),
+        Some(view),
+        None,
+    )
+}
+
+fn openrouter_client(
+    home: &AccountHome,
+    account: &GatewayAccount,
+) -> Option<plakous::openrouter::OpenRouterChatClient> {
+    use plakous::openrouter::{OpenRouterChatClient, OpenRouterRetentionPolicy};
+    let parsed = account
+        .as_str()
+        .parse::<AccountRef>()
+        .ok()
+        .filter(|parsed| parsed.vertical() == plakd_accounts::Vertical::OpenRouter)?;
+    let value = plakd_accounts::secrets::resolve_api_key(home, account.as_str()).ok()??;
+    let key = plakous::openrouter::ApiKey::new(value).ok()?;
+    let source = plakous::openrouter::static_openrouter_api_key_source(
+        key,
+        "plak.openrouter",
+        parsed.source_authority("plak.product-secrets.openrouter.v1"),
+    )
+    .ok()?;
+    OpenRouterChatClient::connect_with_retention(
+        std::sync::Arc::new(source),
+        OpenRouterRetentionPolicy::gateway_default(),
+    )
+    .ok()
+}
+
+fn allowance(
+    account: &GatewayAccount,
+    observed_at_unix_ms: Option<u64>,
+    view: Option<serde_json::Value>,
+    unavailable: Option<BoundedText<64>>,
+) -> AdminResponse {
+    AdminResponse::Allowance {
+        account: account.clone(),
+        observed_at_unix_ms,
+        view,
+        unavailable,
     }
-    not_observed(account)
 }
 
 pub(super) fn not_observed(account: &GatewayAccount) -> AdminResponse {
-    AdminResponse::Allowance {
-        account: account.clone(),
-        observed_at_unix_ms: None,
-        view: None,
-        unavailable: bounded("not-observed"),
-    }
+    allowance(account, None, None, bounded("not-observed"))
 }
 
 pub(super) fn subscription(account: &GatewayAccount, read: SubscriptionUsageRead) -> AdminResponse {
@@ -49,12 +104,7 @@ pub(super) fn subscription(account: &GatewayAccount, read: SubscriptionUsageRead
             bounded(unavailable_reason(reason)),
         ),
     };
-    AdminResponse::Allowance {
-        account: account.clone(),
-        observed_at_unix_ms: Some(observed_at),
-        view,
-        unavailable,
-    }
+    allowance(account, Some(observed_at), view, unavailable)
 }
 
 fn unavailable_reason(reason: SubscriptionUsageUnavailable) -> &'static str {
@@ -90,107 +140,4 @@ fn unix_ms(at: Timestamp) -> u64 {
 
 fn bounded(text: &str) -> Option<BoundedText<64>> {
     BoundedText::new(text.to_owned()).ok()
-}
-
-mod openrouter {
-    use std::sync::Arc;
-
-    use super::{AccountHome, AccountRef, GatewayAccount, bounded, not_observed, unix_ms};
-    use plakous::gateway::protocol::admin::AdminResponse;
-    use plakous::openrouter::{OpenRouterChatClient, OpenRouterRetentionPolicy};
-
-    pub(super) async fn read(home: &AccountHome, account: &GatewayAccount) -> AdminResponse {
-        let Some(parsed) = account
-            .as_str()
-            .parse::<AccountRef>()
-            .ok()
-            .filter(|parsed| parsed.vertical() == plakd_accounts::Vertical::OpenRouter)
-        else {
-            return not_observed(account);
-        };
-        let Some(value) = plakd_accounts::secrets::resolve_api_key(home, account.as_str())
-            .ok()
-            .flatten()
-        else {
-            return not_observed(account);
-        };
-        let Ok(key) = plakous::openrouter::ApiKey::new(value) else {
-            return not_observed(account);
-        };
-        let Ok(source) = plakous::openrouter::static_openrouter_api_key_source(
-            key,
-            "plak.openrouter",
-            parsed.source_authority("plak.product-secrets.openrouter.v1"),
-        ) else {
-            return not_observed(account);
-        };
-        let Ok(client) = OpenRouterChatClient::connect_with_retention(
-            Arc::new(source),
-            OpenRouterRetentionPolicy::gateway_default(),
-        ) else {
-            return not_observed(account);
-        };
-        match client.key_usage().await {
-            Ok(usage) => observed(account, &usage),
-            Err(_) => unavailable(account, "provider-rejected"),
-        }
-    }
-
-    fn observed(
-        account: &GatewayAccount,
-        usage: &plakous::openrouter::OpenRouterKeyUsage,
-    ) -> AdminResponse {
-        AdminResponse::Allowance {
-            account: account.clone(),
-            observed_at_unix_ms: Some(unix_ms(usage.observed_at())),
-            view: Some(allowance_view(usage)),
-            unavailable: None,
-        }
-    }
-
-    fn allowance_view(usage: &plakous::openrouter::OpenRouterKeyUsage) -> serde_json::Value {
-        let mut view = serde_json::Map::new();
-        view.insert("limit".to_owned(), json_f64(usage.limit()));
-        view.insert(
-            "limit_remaining".to_owned(),
-            json_f64(usage.limit_remaining()),
-        );
-        view.insert("limit_reset".to_owned(), json_text(usage.limit_reset()));
-        view.insert("usage".to_owned(), json_f64(usage.usage()));
-        view.insert("usage_daily".to_owned(), json_f64(usage.usage_daily()));
-        view.insert("usage_weekly".to_owned(), json_f64(usage.usage_weekly()));
-        view.insert("usage_monthly".to_owned(), json_f64(usage.usage_monthly()));
-        view.insert("is_free_tier".to_owned(), json_bool(usage.is_free_tier()));
-        view.insert(
-            "include_byok_in_limit".to_owned(),
-            json_bool(usage.include_byok_in_limit()),
-        );
-        serde_json::Value::Object(view)
-    }
-
-    fn json_f64(value: Option<f64>) -> serde_json::Value {
-        value.map_or(serde_json::Value::Null, |number| {
-            serde_json::Number::from_f64(number)
-                .map_or(serde_json::Value::Null, serde_json::Value::Number)
-        })
-    }
-
-    fn json_bool(value: Option<bool>) -> serde_json::Value {
-        value.map_or(serde_json::Value::Null, serde_json::Value::Bool)
-    }
-
-    fn json_text(value: Option<&str>) -> serde_json::Value {
-        value.map_or(serde_json::Value::Null, |text| {
-            serde_json::Value::String(text.to_owned())
-        })
-    }
-
-    fn unavailable(account: &GatewayAccount, reason: &str) -> AdminResponse {
-        AdminResponse::Allowance {
-            account: account.clone(),
-            observed_at_unix_ms: None,
-            view: None,
-            unavailable: bounded(reason),
-        }
-    }
 }

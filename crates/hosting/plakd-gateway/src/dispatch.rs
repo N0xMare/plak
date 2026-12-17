@@ -3,7 +3,7 @@
 //! and the policy the tests call. It never relays.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use plakous::gateway::protocol::admin::{AdminRefusal, AdminRequest, AdminResponse, DisableTarget};
 use plakous::gateway::protocol::call::{self, CallError};
@@ -125,10 +125,7 @@ fn admit_caller(state: &GatewayState, principal: &Principal) -> bool {
     let Principal::Caller(id) = principal else {
         return true;
     };
-    let mut inflight = match state.caller_inflight.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let mut inflight = lock(&state.caller_inflight);
     let count = inflight.entry(id.as_str().to_owned()).or_insert(0);
     if *count >= state.config.max_inflight_per_caller {
         return false;
@@ -141,10 +138,7 @@ fn release_caller(state: &GatewayState, principal: &Principal) {
     let Principal::Caller(id) = principal else {
         return;
     };
-    let mut inflight = match state.caller_inflight.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    let mut inflight = lock(&state.caller_inflight);
     if let Some(count) = inflight.get_mut(id.as_str()) {
         *count = count.saturating_sub(1);
     }
@@ -203,9 +197,6 @@ fn dispatch(
     if request.method != "POST" {
         return refusal_response(&GatewayRefusal::EnvelopeInvalid {});
     }
-    if !local_admin_call && flag_block(state, principal, None) {
-        return refusal_response(&blocked_refusal(state, principal, None));
-    }
     match endpoint {
         Endpoint::Admin => admin(state, principal, scopes, request, started),
         Endpoint::Facts => facts(state, principal, scopes, request, started),
@@ -236,6 +227,11 @@ fn admin(
     };
     let account =
         admin_account(&call).or_else(|| attempt_meta.as_ref().map(|(_, account)| account.clone()));
+    let deny = |account: Option<&GatewayAccount>, refusal: GatewayRefusal| {
+        let name = principal.audit_name();
+        audit(state, &name, verb, account, Some(refusal.code()), started);
+        refusal_response(&refusal)
+    };
     if !principal.is_local_admin() && local_only(&call) {
         audit(
             state,
@@ -251,42 +247,17 @@ fn admin(
     }
     let exempt = admin_exempt(principal, &call);
     if let Some(blocked) = killed(state, principal).filter(|_| !exempt) {
-        audit(
-            state,
-            &principal.audit_name(),
-            verb,
-            account.as_ref(),
-            Some(blocked.code()),
-            started,
-        );
-        return refusal_response(&blocked);
+        return deny(account.as_ref(), blocked);
     }
     if let Some(refusal) = admin_scope(principal, scopes, &call) {
-        audit(
-            state,
-            &principal.audit_name(),
-            verb,
-            account.as_ref(),
-            Some(refusal.code()),
-            started,
-        );
-        return refusal_response(&refusal);
+        return deny(account.as_ref(), refusal);
     }
     if let Some((owner, attempt_account)) = attempt_meta.as_ref() {
         let owner_ok = owner == principal;
         let scope_ok = principal.is_local_admin()
             || scopes.is_some_and(|set| set.allows(Capability::Admin, attempt_account));
         if !owner_ok || !scope_ok {
-            let refusal = GatewayRefusal::ScopeDenied {};
-            audit(
-                state,
-                &principal.audit_name(),
-                verb,
-                Some(attempt_account),
-                Some(refusal.code()),
-                started,
-            );
-            return refusal_response(&refusal);
+            return deny(Some(attempt_account), GatewayRefusal::ScopeDenied {});
         }
     }
     // A flag verb names its target; that account's flag does not block it.
@@ -294,19 +265,10 @@ fn admin(
         call,
         AdminRequest::Disable { .. } | AdminRequest::Enable { .. }
     );
-    if let Some(account) = account.as_ref().filter(|_| !exempt && !flag_verb) {
-        if flag_block(state, principal, Some(account)) {
-            let refusal = blocked_refusal(state, principal, Some(account));
-            audit(
-                state,
-                &principal.audit_name(),
-                verb,
-                Some(account),
-                Some(refusal.code()),
-                started,
-            );
-            return refusal_response(&refusal);
-        }
+    if let Some(account) = account.as_ref().filter(|_| !exempt && !flag_verb)
+        && let Some(refusal) = blocked(state, principal, Some(account))
+    {
+        return deny(Some(account), refusal);
     }
     let response = match call {
         AdminRequest::CallerAdd {
@@ -332,7 +294,7 @@ fn admin(
         ),
     };
     let error = match &response {
-        AdminResponse::Refused { refusal } => Some(refusal_name(refusal)),
+        AdminResponse::Refused { refusal } => refusal_name(refusal),
         _ => None,
     };
     audit(
@@ -390,27 +352,25 @@ fn facts(
     if let Some(refusal) = accounts_scope(principal, scopes, Capability::Relay, &accounts) {
         return refusal_response(&refusal);
     }
-    for account in &accounts {
-        if flag_block(state, principal, Some(account)) {
-            return refusal_response(&blocked_refusal(state, principal, Some(account)));
-        }
+    if let Some(refusal) = accounts
+        .iter()
+        .find_map(|account| blocked(state, principal, Some(account)))
+    {
+        return refusal_response(&refusal);
     }
-    match state.accounts.facts(&accounts) {
-        Ok(facts) => {
-            audit(state, &principal.audit_name(), "facts", None, None, started);
-            json_ok(&FactsReply { facts })
-        }
-        Err(refusal) => {
-            audit(
-                state,
-                &principal.audit_name(),
-                "facts",
-                None,
-                Some(refusal.code()),
-                started,
-            );
-            refusal_response(&refusal)
-        }
+    let result = state.accounts.facts(&accounts);
+    let error = result.as_ref().err().map(GatewayRefusal::code);
+    audit(
+        state,
+        &principal.audit_name(),
+        "facts",
+        None,
+        error,
+        started,
+    );
+    match result {
+        Ok(facts) => json_ok(&FactsReply { facts }),
+        Err(refusal) => refusal_response(&refusal),
     }
 }
 
@@ -433,32 +393,23 @@ fn refresh(
     ) {
         return refusal_response(&refusal);
     }
-    if flag_block(state, principal, Some(&call.account)) {
-        return refusal_response(&blocked_refusal(state, principal, Some(&call.account)));
+    if let Some(refusal) = blocked(state, principal, Some(&call.account)) {
+        return refusal_response(&refusal);
     }
-    match state.accounts.refresh(&call) {
-        Ok(facts) => {
-            audit(
-                state,
-                &principal.audit_name(),
-                "refresh",
-                Some(&call.account),
-                None,
-                started,
-            );
-            json_ok(&RefreshReply { facts })
-        }
-        Err(refusal) => {
-            audit(
-                state,
-                &principal.audit_name(),
-                "refresh",
-                Some(&call.account),
-                Some(refusal.code()),
-                started,
-            );
-            refusal_response(&refusal)
-        }
+    let result = state.accounts.refresh(&call);
+    let error = result.as_ref().err().map(GatewayRefusal::code);
+    let caller = principal.audit_name();
+    audit(
+        state,
+        &caller,
+        "refresh",
+        Some(&call.account),
+        error,
+        started,
+    );
+    match result {
+        Ok(facts) => json_ok(&RefreshReply { facts }),
+        Err(refusal) => refusal_response(&refusal),
     }
 }
 
@@ -473,65 +424,42 @@ fn admin_scope(
     let Some(scopes) = scopes else {
         return Some(GatewayRefusal::ScopeDenied {});
     };
-    let needed = match request {
-        AdminRequest::List {} => return list_scope(scopes),
-        AdminRequest::Status { accounts } => {
-            if accounts.is_empty() {
-                return list_scope(scopes);
-            }
-            return accounts_scope(principal, Some(scopes), Capability::Relay, accounts);
+    let relay = |accounts| accounts_scope(principal, Some(scopes), Capability::Relay, accounts);
+    match request {
+        AdminRequest::List {} => any_scope(scopes, Capability::Relay),
+        AdminRequest::Status { accounts } if accounts.is_empty() => {
+            any_scope(scopes, Capability::Relay)
         }
-        AdminRequest::Allowance { account } => {
-            return accounts_scope(
-                principal,
-                Some(scopes),
-                Capability::Relay,
-                std::slice::from_ref(account),
-            );
-        }
+        AdminRequest::Status { accounts } => relay(accounts),
+        AdminRequest::Allowance { account } => relay(std::slice::from_ref(account)),
         AdminRequest::CallerAdd { .. }
         | AdminRequest::CallerList {}
         | AdminRequest::CallerRotate { .. }
         | AdminRequest::CallerRemove { .. }
         | AdminRequest::Enable { .. }
-        | AdminRequest::Drain {} => return None,
-        AdminRequest::Disable { target, .. } => return disable_scope(principal, scopes, target),
+        | AdminRequest::Drain {} => None,
+        AdminRequest::Disable { target, .. } => disable_scope(principal, scopes, target),
         AdminRequest::KeySet { account, .. }
         | AdminRequest::KeyClear { account }
         | AdminRequest::Logout { account, .. }
         | AdminRequest::Refresh { account }
         | AdminRequest::Remove { account }
         | AdminRequest::LoginStart { account, .. } => {
-            if scopes.allows(Capability::Admin, account) {
-                return None;
-            }
-            return Some(GatewayRefusal::ScopeDenied {});
+            (!scopes.allows(Capability::Admin, account)).then_some(GatewayRefusal::ScopeDenied {})
         }
         AdminRequest::LoginComplete { .. }
         | AdminRequest::LoginPoll { .. }
-        | AdminRequest::LoginCancel { .. } => Capability::Admin,
-    };
-    if scopes
-        .scopes()
-        .iter()
-        .any(|scope| scope.capability == needed)
-    {
-        None
-    } else {
-        Some(GatewayRefusal::ScopeDenied {})
+        | AdminRequest::LoginCancel { .. } => any_scope(scopes, Capability::Admin),
     }
 }
 
-fn list_scope(scopes: &ScopeSet) -> Option<GatewayRefusal> {
-    if scopes
+/// Refuses unless some scope grants `capability`, on any account.
+fn any_scope(scopes: &ScopeSet, capability: Capability) -> Option<GatewayRefusal> {
+    let granted = scopes
         .scopes()
         .iter()
-        .any(|scope| scope.capability == Capability::Relay)
-    {
-        None
-    } else {
-        Some(GatewayRefusal::ScopeDenied {})
-    }
+        .any(|scope| scope.capability == capability);
+    (!granted).then_some(GatewayRefusal::ScopeDenied {})
 }
 
 fn disable_scope(
@@ -604,60 +532,32 @@ fn admin_exempt(principal: &Principal, request: &AdminRequest) -> bool {
 /// A global or per-caller kill switch applies to every call, including
 /// versions, except the local administrator's exempt admin verbs.
 pub(crate) fn killed(state: &GatewayState, principal: &Principal) -> Option<GatewayRefusal> {
-    let flags = match state.flags.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
+    blocked(state, principal, None)
+}
+
+/// The kill switch's refusal, then `account`'s flag's, read under one lock.
+fn blocked(
+    state: &GatewayState,
+    principal: &Principal,
+    account: Option<&GatewayAccount>,
+) -> Option<GatewayRefusal> {
+    let flags = lock(&state.flags);
     if flags.disabled_all() {
         return Some(GatewayRefusal::GatewayDisabled {});
     }
-    if let Principal::Caller(id) = principal {
-        if flags.caller_disabled(id) {
-            return Some(GatewayRefusal::ScopeDenied {});
-        }
+    if let Principal::Caller(id) = principal
+        && flags.caller_disabled(id)
+    {
+        return Some(GatewayRefusal::ScopeDenied {});
     }
-    None
+    account
+        .filter(|account| flags.account_disabled(account))
+        .map(|_| GatewayRefusal::AccountDisabled {})
 }
 
-fn flag_block(
-    state: &GatewayState,
-    principal: &Principal,
-    account: Option<&GatewayAccount>,
-) -> bool {
-    !matches!(
-        blocked_refusal(state, principal, account),
-        GatewayRefusal::Unauthenticated {}
-    ) && matches!(
-        blocked_refusal(state, principal, account),
-        GatewayRefusal::GatewayDisabled {}
-            | GatewayRefusal::AccountDisabled {}
-            | GatewayRefusal::ScopeDenied {}
-    )
-}
-
-fn blocked_refusal(
-    state: &GatewayState,
-    principal: &Principal,
-    account: Option<&GatewayAccount>,
-) -> GatewayRefusal {
-    let flags = match state.flags.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    };
-    if flags.disabled_all() {
-        return GatewayRefusal::GatewayDisabled {};
-    }
-    if let Principal::Caller(id) = principal {
-        if flags.caller_disabled(id) {
-            return GatewayRefusal::ScopeDenied {};
-        }
-    }
-    if let Some(account) = account {
-        if flags.account_disabled(account) {
-            return GatewayRefusal::AccountDisabled {};
-        }
-    }
-    GatewayRefusal::Unauthenticated {}
+/// Locks `mutex`, taking over a guard a panicked holder left behind.
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn caller_add(
@@ -666,7 +566,7 @@ fn caller_add(
     scopes: &ScopeSet,
     sources: &[SourceNet],
 ) -> AdminResponse {
-    let mut callers = lock_callers(state);
+    let mut callers = lock(&state.callers);
     match callers.add(caller.clone(), scopes.clone(), sources.to_vec()) {
         Ok(key) => issued(caller.clone(), &key.expose()),
         Err(CallerError::Exists) => refused_admin(AdminRefusal::CallerExists {}),
@@ -682,12 +582,12 @@ fn caller_add(
 
 fn caller_list(state: &GatewayState) -> AdminResponse {
     AdminResponse::Callers {
-        callers: lock_callers(state).rows(),
+        callers: lock(&state.callers).rows(),
     }
 }
 
 fn caller_rotate(state: &GatewayState, caller: &CallerId) -> AdminResponse {
-    match lock_callers(state).rotate(caller) {
+    match lock(&state.callers).rotate(caller) {
         Ok(key) => issued(caller.clone(), &key.expose()),
         Err(CallerError::Unknown) => refused_admin(AdminRefusal::CallerUnknown {}),
         Err(_) => refused_admin(AdminRefusal::Unavailable {}),
@@ -695,7 +595,7 @@ fn caller_rotate(state: &GatewayState, caller: &CallerId) -> AdminResponse {
 }
 
 fn caller_remove(state: &GatewayState, caller: &CallerId) -> AdminResponse {
-    match lock_callers(state).remove(caller) {
+    match lock(&state.callers).remove(caller) {
         Ok(()) => AdminResponse::CallerRemoved {
             caller: caller.clone(),
         },
@@ -709,7 +609,7 @@ fn caller_remove(state: &GatewayState, caller: &CallerId) -> AdminResponse {
 /// refused rather than missed.
 fn disable(state: &GatewayState, target: &DisableTarget, cut: bool) -> AdminResponse {
     let saved = {
-        let mut flags = lock_flags(state);
+        let mut flags = lock(&state.flags);
         match target {
             DisableTarget::All {} => flags.disable_all(),
             DisableTarget::Account { account } => flags.disable_account(account.clone()),
@@ -720,11 +620,10 @@ fn disable(state: &GatewayState, target: &DisableTarget, cut: bool) -> AdminResp
         return refused_admin(AdminRefusal::Unavailable {});
     }
     if cut {
-        let relays = match state.relays.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        for relay in relays.values().filter(|relay| relay.matches(target)) {
+        for relay in lock(&state.relays)
+            .values()
+            .filter(|relay| relay.matches(target))
+        {
             relay.token.cancel();
         }
     }
@@ -732,7 +631,7 @@ fn disable(state: &GatewayState, target: &DisableTarget, cut: bool) -> AdminResp
 }
 
 fn enable(state: &GatewayState, target: &DisableTarget) -> AdminResponse {
-    let mut flags = lock_flags(state);
+    let mut flags = lock(&state.flags);
     let saved = match target {
         DisableTarget::All {} => flags.enable_all(),
         DisableTarget::Account { account } => flags.enable_account(account),
@@ -741,20 +640,6 @@ fn enable(state: &GatewayState, target: &DisableTarget) -> AdminResponse {
     match saved {
         Ok(()) => AdminResponse::Enabled {},
         Err(_) => refused_admin(AdminRefusal::Unavailable {}),
-    }
-}
-
-fn lock_callers(state: &GatewayState) -> std::sync::MutexGuard<'_, Callers> {
-    match state.callers.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
-}
-
-fn lock_flags(state: &GatewayState) -> std::sync::MutexGuard<'_, Flags> {
-    match state.flags.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
     }
 }
 
@@ -812,10 +697,7 @@ pub(crate) fn gate_relay(
     ) {
         return Err(refusal);
     }
-    if flag_block(state, principal, Some(account)) {
-        return Err(blocked_refusal(state, principal, Some(account)));
-    }
-    Ok(())
+    blocked(state, principal, Some(account)).map_or(Ok(()), Err)
 }
 
 /// The admin `request` on `account` the service answers itself: the kill
@@ -833,10 +715,7 @@ pub(crate) fn gate_admin(
     if let Some(refusal) = admin_scope(principal, scopes, request) {
         return Err(refusal);
     }
-    if flag_block(state, principal, Some(account)) {
-        return Err(blocked_refusal(state, principal, Some(account)));
-    }
-    Ok(())
+    blocked(state, principal, Some(account)).map_or(Ok(()), Err)
 }
 
 pub(crate) fn audit(
@@ -915,25 +794,8 @@ fn local_only(request: &AdminRequest) -> bool {
     )
 }
 
-fn refusal_name(refusal: &AdminRefusal) -> String {
-    match refusal {
-        AdminRefusal::WrongAccountClass {} => "wrong_account_class",
-        AdminRefusal::AccountSignedIn {} => "account_signed_in",
-        AdminRefusal::AccountBusy {} => "account_busy",
-        AdminRefusal::DefaultNotRemovable {} => "default_not_removable",
-        AdminRefusal::EnvironmentOverride { .. } => "environment_override",
-        AdminRefusal::NoticeMismatch {} => "notice_mismatch",
-        AdminRefusal::WrittenByNewerBuild {} => "written_by_newer_build",
-        AdminRefusal::DeviceLoginUnavailable {} => "device_login_unavailable",
-        AdminRefusal::PasteInvalid {} => "paste_invalid",
-        AdminRefusal::AttemptUnknown {} => "attempt_unknown",
-        AdminRefusal::AttemptLimit {} => "attempt_limit",
-        AdminRefusal::ProviderRejected {} => "provider_rejected",
-        AdminRefusal::OutcomeUnknown {} => "outcome_unknown",
-        AdminRefusal::Unavailable {} => "unavailable",
-        AdminRefusal::LocalAdminRequired {} => "local_admin_required",
-        AdminRefusal::CallerExists {} => "caller_exists",
-        AdminRefusal::CallerUnknown {} => "caller_unknown",
-    }
-    .to_owned()
+/// The refusal's wire `reason`, which the audit records.
+fn refusal_name(refusal: &AdminRefusal) -> Option<String> {
+    let value = serde_json::to_value(refusal).ok()?;
+    Some(value.get("reason")?.as_str()?.to_owned())
 }

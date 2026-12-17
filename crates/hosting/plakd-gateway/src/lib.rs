@@ -185,6 +185,24 @@ fn caller_scopes(relay: &[String], admin: &[String]) -> Result<ScopeSet, String>
     ScopeSet::parse(&scopes.join(",")).map_err(|error| error.to_string())
 }
 
+/// One service verb's admin call: a refusal becomes the operator's
+/// `<verb> refused: …` failure; any other answer is the verb's to read.
+fn service_call(
+    address: &GatewayAddress,
+    key: Option<&str>,
+    verb: &str,
+    request: &AdminRequest,
+) -> Result<AdminResponse> {
+    match client::admin::<AdminResponse>(address, key, request)? {
+        AdminResponse::Refused { refusal } => Err(format!("{verb} refused: {refusal:?}").into()),
+        response => Ok(response),
+    }
+}
+
+fn unexpected<T>(verb: &str) -> Result<T> {
+    Err(format!("{verb} returned an unexpected response").into())
+}
+
 pub fn caller_add(
     address: &GatewayAddress,
     id: &str,
@@ -200,42 +218,30 @@ pub fn caller_add(
         .iter()
         .map(|source| SourceNet::parse(source).map_err(|error| error.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
-    let response = client::admin::<AdminResponse>(
-        address,
-        None,
-        &AdminRequest::CallerAdd {
-            caller,
-            scopes,
-            sources,
-        },
-    )?;
-    match response {
-        AdminResponse::CallerKeyIssued { caller, key } => {
-            if let Some(path) = key_out {
-                io_file::write_private(path, key.expose().as_bytes())
-                    .map_err(|error| error.to_string())?;
-                writeln!(stdout, "caller {} key written", caller.as_str())
-                    .map_err(|error| error.to_string())?;
-            } else {
-                writeln!(stdout, "{}", key.expose()).map_err(|error| error.to_string())?;
-            }
-            Ok(())
-        }
-        AdminResponse::Refused { refusal } => {
-            Err(format!("caller add refused: {refusal:?}").into())
-        }
-        _ => Err("caller add returned an unexpected response"
-            .to_owned()
-            .into()),
+    let request = AdminRequest::CallerAdd {
+        caller,
+        scopes,
+        sources,
+    };
+    let AdminResponse::CallerKeyIssued { caller, key } =
+        service_call(address, None, "caller add", &request)?
+    else {
+        return unexpected("caller add");
+    };
+    if let Some(path) = key_out {
+        io_file::write_private(path, key.expose().as_bytes()).map_err(|error| error.to_string())?;
+        writeln!(stdout, "caller {} key written", caller.as_str())
+    } else {
+        writeln!(stdout, "{}", key.expose())
     }
+    .map_err(|error| error.to_string().into())
 }
 
 pub fn caller_list(address: &GatewayAddress, stdout: &mut dyn Write) -> Result<()> {
-    let response = client::admin::<AdminResponse>(address, None, &AdminRequest::CallerList {})?;
-    let AdminResponse::Callers { callers } = response else {
-        return Err("caller list returned an unexpected response"
-            .to_owned()
-            .into());
+    let AdminResponse::Callers { callers } =
+        service_call(address, None, "caller list", &AdminRequest::CallerList {})?
+    else {
+        return unexpected("caller list");
     };
     for caller in callers {
         let revoked = if caller.revoked_at_unix_ms.is_some() {
@@ -256,31 +262,25 @@ pub fn caller_list(address: &GatewayAddress, stdout: &mut dyn Write) -> Result<(
 
 pub fn caller_remove(address: &GatewayAddress, id: &str) -> Result<()> {
     let caller = CallerId::new(id.to_owned()).map_err(|error| error.to_string())?;
-    let response =
-        client::admin::<AdminResponse>(address, None, &AdminRequest::CallerRemove { caller })?;
-    match response {
+    match service_call(
+        address,
+        None,
+        "caller rm",
+        &AdminRequest::CallerRemove { caller },
+    )? {
         AdminResponse::CallerRemoved { .. } => Ok(()),
-        AdminResponse::Refused { refusal } => Err(format!("caller rm refused: {refusal:?}").into()),
-        _ => Err("caller rm returned an unexpected response"
-            .to_owned()
-            .into()),
+        _ => unexpected("caller rm"),
     }
 }
 
 pub fn caller_rotate(address: &GatewayAddress, id: &str, stdout: &mut dyn Write) -> Result<()> {
     let caller = CallerId::new(id.to_owned()).map_err(|error| error.to_string())?;
-    let response =
-        client::admin::<AdminResponse>(address, None, &AdminRequest::CallerRotate { caller })?;
-    match response {
+    let request = AdminRequest::CallerRotate { caller };
+    match service_call(address, None, "caller rotate", &request)? {
         AdminResponse::CallerKeyIssued { key, .. } => {
             writeln!(stdout, "{}", key.expose()).map_err(|error| Failure::new(error.to_string()))
         }
-        AdminResponse::Refused { refusal } => {
-            Err(format!("caller rotate refused: {refusal:?}").into())
-        }
-        _ => Err("caller rotate returned an unexpected response"
-            .to_owned()
-            .into()),
+        _ => unexpected("caller rotate"),
     }
 }
 
@@ -298,24 +298,16 @@ pub fn set_flag(
     } else {
         AdminRequest::Disable { target, cut }
     };
-    let response = client::admin::<AdminResponse>(address, key, &request)?;
-    match response {
+    match service_call(address, key, "gateway flag", &request)? {
         AdminResponse::Disabled {} | AdminResponse::Enabled {} => Ok(()),
-        AdminResponse::Refused { refusal } => {
-            Err(format!("gateway flag refused: {refusal:?}").into())
-        }
-        _ => Err("gateway flag returned an unexpected response"
-            .to_owned()
-            .into()),
+        _ => unexpected("gateway flag"),
     }
 }
 
 pub fn drain(address: &GatewayAddress) -> Result<()> {
-    let response = client::admin::<AdminResponse>(address, None, &AdminRequest::Drain {})?;
-    match response {
+    match service_call(address, None, "drain", &AdminRequest::Drain {})? {
         AdminResponse::Draining {} => Ok(()),
-        AdminResponse::Refused { refusal } => Err(format!("drain refused: {refusal:?}").into()),
-        _ => Err("drain returned an unexpected response".to_owned().into()),
+        _ => unexpected("drain"),
     }
 }
 
@@ -333,22 +325,10 @@ pub fn check(address: &GatewayAddress, key: Option<&str>, stdout: &mut dyn Write
             .join(",")
     )
     .map_err(|error| error.to_string())?;
-    for account in listed_accounts(address, key)? {
+    for account in admin::listed_accounts(address, key)? {
         writeln!(stdout, "account {account}").map_err(|error| error.to_string())?;
     }
     Ok(())
-}
-
-pub fn listed_accounts(address: &GatewayAddress, key: Option<&str>) -> Result<Vec<GatewayAccount>> {
-    match client::admin::<AdminResponse>(address, key, &AdminRequest::List {})? {
-        AdminResponse::Accounts { accounts } => Ok(accounts),
-        AdminResponse::Refused { refusal } => {
-            Err(format!("gateway account list refused: {refusal:?}").into())
-        }
-        _ => Err("gateway account list returned an unexpected response"
-            .to_owned()
-            .into()),
-    }
 }
 
 fn flag_target(account: Option<&str>, caller: Option<&str>) -> Result<DisableTarget, String> {

@@ -2,23 +2,16 @@
 //! the remote custodian, each provider's upstream pins, and the relay server
 //! core over local custody (`server`).
 
-#[cfg(target_arch = "wasm32")]
-pub use plakous_model::local_runtime::Instant;
 pub use plakous_providers::auth::custody;
 pub use plakous_providers::gateway::protocol;
+/// Every compiled route row: its account kind, authentication and the exact
+/// upstream pins its credential may reach, as a gateway custodies them.
+pub use plakous_providers::registry::{AuthSpec, ROUTES, RouteSpec};
 pub use plakous_providers::transport::SensitiveBytes;
 #[cfg(not(target_arch = "wasm32"))]
 pub use plakous_providers::transport::relay::{GatewayEndpoint, InMemoryGateway};
-pub use plakous_providers::transport::relay::{
-    MAX_FENCE_REPREPARATIONS, RelayCallError, RelayClient, custodied_placeholder,
-};
-#[cfg(target_arch = "wasm32")]
-pub use plakous_providers::transport::relay::{RelayBodyFrame, RelayResponse};
-#[cfg(target_arch = "wasm32")]
-pub use plakous_providers::transport::{ExchangeControl, Limits, Origin, Request};
+pub use plakous_providers::transport::relay::{RelayCallError, RelayClient};
 
-#[cfg(all(feature = "gateway", not(target_arch = "wasm32")))]
-mod api_canary;
 mod client;
 #[cfg(all(feature = "gateway", not(target_arch = "wasm32")))]
 mod credential_probe;
@@ -28,8 +21,6 @@ pub mod server;
 #[cfg(all(test, feature = "gateway", feature = "codex"))]
 pub(crate) mod test_upstream;
 
-#[cfg(all(feature = "gateway", not(target_arch = "wasm32")))]
-pub use api_canary::{ApiCanaryFailure, PreparedApiCanary};
 pub use client::{CustodiedKeySource, GatewayCustody};
 pub use http::{GatewayHttpTransport, MCP_ACCOUNT_PREFIX, mcp_account, mcp_pin_binding};
 pub(crate) const CONFIGURED_POST_BINDING: &str = "configured_post_binding";

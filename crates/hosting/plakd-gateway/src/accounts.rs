@@ -101,11 +101,7 @@ impl Drop for DeviceLogin {
 impl DeviceLogin {
     fn outcome(&mut self, attempt: &UuidText) -> Option<AdminResponse> {
         Some(match self.result.try_recv() {
-            Ok(Ok(_)) => progress(attempt.clone(), LoginPhase::Succeeded),
-            Ok(Err(NativeSubscriptionError::AccountReplacementRefused)) => {
-                refused(AdminRefusal::LocalAdminRequired {})
-            }
-            Ok(Err(_)) => refused(AdminRefusal::ProviderRejected {}),
+            Ok(result) => completed(attempt.clone(), result),
             Err(oneshot::error::TryRecvError::Closed) => refused(AdminRefusal::OutcomeUnknown {}),
             Err(oneshot::error::TryRecvError::Empty) => return None,
         })
@@ -510,15 +506,8 @@ impl GatewayAccounts {
                 self.retire(account)?;
                 Ok(None)
             }
-            Stored::Unusable | Stored::Usable(_) if local_only => {
-                self.retire(account)?;
-                Ok(Some(true))
-            }
-            Stored::Unusable => {
-                self.retire(account)?;
-                Ok(Some(true))
-            }
-            Stored::Usable(CompatibilityStatus::Current) => {
+            // A local-only logout never reaches the provider.
+            Stored::Usable(CompatibilityStatus::Current) if !local_only => {
                 match self.call_store(account, |subscriptions, provider| async move {
                     subscriptions.revoke(provider).await
                 }) {
@@ -534,7 +523,11 @@ impl GatewayAccounts {
                     Err(error) => Err(effect(&error)),
                 }
             }
-            Stored::Usable(_) => Err(AdminRefusal::Unavailable {}),
+            Stored::Usable(_) if !local_only => Err(AdminRefusal::Unavailable {}),
+            Stored::Unusable | Stored::Usable(_) => {
+                self.retire(account)?;
+                Ok(Some(true))
+            }
         }
     }
 
@@ -757,11 +750,8 @@ impl GatewayAccounts {
             return refused(AdminRefusal::AttemptUnknown {});
         };
         match self.block_on(pending.complete_remote(pasted)) {
-            Ok(Ok(_)) => progress(id, LoginPhase::Succeeded),
-            Ok(Err(NativeSubscriptionError::AccountReplacementRefused)) => {
-                refused(AdminRefusal::LocalAdminRequired {})
-            }
-            Ok(Err(_)) | Err(_) => refused(AdminRefusal::ProviderRejected {}),
+            Ok(result) => completed(id, result),
+            Err(_) => refused(AdminRefusal::ProviderRejected {}),
         }
     }
 
@@ -798,15 +788,14 @@ impl GatewayAccounts {
     }
 
     fn allowance(&self, account: &GatewayAccount) -> AdminResponse {
-        if is_service_key(account) {
-            return crate::allowance::not_observed(account);
-        }
-        let Ok(parsed) = account_ref(account) else {
-            return refused(AdminRefusal::WrongAccountClass {});
+        let parsed = match account_ref(account) {
+            _ if is_service_key(account) => return crate::allowance::not_observed(account),
+            Err(refusal) => return refused(refusal),
+            Ok(parsed) if parsed.vertical().is_api() => {
+                return crate::allowance::not_observed(account);
+            }
+            Ok(parsed) => parsed,
         };
-        if parsed.vertical().is_api() {
-            return crate::allowance::not_observed(account);
-        }
         let Ok((provider, subscriptions)) = self.selected(&parsed) else {
             return refused(AdminRefusal::Unavailable {});
         };
@@ -984,13 +973,8 @@ const fn effect(error: &AccountError) -> AdminRefusal {
 }
 
 /// The subscription provider `vertical` logs in to, if any.
-pub(crate) const fn subscription_provider(vertical: Vertical) -> Option<NativeProvider> {
-    match vertical {
-        Vertical::Claude => Some(NativeProvider::Claude),
-        Vertical::Codex => Some(NativeProvider::Codex),
-        Vertical::Grok => Some(NativeProvider::Xai),
-        _ => None,
-    }
+pub(crate) fn subscription_provider(vertical: Vertical) -> Option<NativeProvider> {
+    crate::custody::native_provider(vertical.as_str())
 }
 
 /// `None` is a record this build refuses as another profile's.
@@ -1036,6 +1020,21 @@ fn changed(account: GatewayAccount, remote_grant_may_remain: Option<bool>) -> Ad
 
 fn refused(refusal: AdminRefusal) -> AdminResponse {
     AdminResponse::Refused { refusal }
+}
+
+/// A finished login's answer: success, a replacement only the local
+/// administrator may make, or the provider's refusal.
+fn completed(
+    attempt: UuidText,
+    result: Result<NativeAuthStatus, NativeSubscriptionError>,
+) -> AdminResponse {
+    match result {
+        Ok(_) => progress(attempt, LoginPhase::Succeeded),
+        Err(NativeSubscriptionError::AccountReplacementRefused) => {
+            refused(AdminRefusal::LocalAdminRequired {})
+        }
+        Err(_) => refused(AdminRefusal::ProviderRejected {}),
+    }
 }
 
 fn progress(attempt: UuidText, phase: LoginPhase) -> AdminResponse {

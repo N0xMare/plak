@@ -2,7 +2,6 @@
 //! [`LocalCustody`](plakous::gateway::server::LocalCustody). The relay server
 //! core dials; this type decides who may ask and records the result.
 
-use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -47,7 +46,7 @@ struct RelayCutGuard {
 
 impl Drop for RelayCutGuard {
     fn drop(&mut self) {
-        lock_relays(&self.state).remove(&self.id);
+        dispatch::lock(&self.state.relays).remove(&self.id);
     }
 }
 
@@ -112,10 +111,7 @@ impl GatewayService for ProductGateway {
             None => None,
         };
         let (principal, scopes) = {
-            let callers = match self.state.callers.lock() {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
+            let callers = dispatch::lock(&self.state.callers);
             let (principal, record) = auth::authenticate_key(&callers, &map_peer(peer), presented)?;
             (principal, record.map(|record| record.scopes.clone()))
         };
@@ -153,7 +149,7 @@ impl GatewayService for ProductGateway {
         cut: plakous::gateway::server::CancellationToken,
     ) -> Result<Option<Box<dyn std::any::Any + Send + Sync>>, GatewayRefusal> {
         let id = self.state.next_relay_id.fetch_add(1, Ordering::Relaxed);
-        lock_relays(&self.state).insert(
+        dispatch::lock(&self.state.relays).insert(
             id,
             dispatch::RelayCut {
                 principal: principal.principal.clone(),
@@ -207,7 +203,7 @@ impl GatewayService for ProductGateway {
             let injection = self.custody.inject(version, envelope).await?;
             let relay_id = self.state.next_relay_id.fetch_add(1, Ordering::Relaxed);
             let token = plakous::gateway::server::CancellationToken::new();
-            lock_relays(&self.state).insert(
+            dispatch::lock(&self.state.relays).insert(
                 relay_id,
                 dispatch::RelayCut {
                     principal: principal.principal.clone(),
@@ -302,10 +298,7 @@ impl ProductGateway {
         version: u16,
         body: &[u8],
     ) -> Result<Vec<u8>, GatewayRefusal> {
-        let FactsRequest { accounts } = match decode(body) {
-            Ok(request) => request,
-            Err(refusal) => return Err(refusal),
-        };
+        let FactsRequest { accounts } = decode(body)?;
         if !accounts.iter().any(|account| self.custodied(account)) {
             return self
                 .forward(principal, version, Endpoint::Facts, body)
@@ -359,10 +352,7 @@ impl ProductGateway {
         version: u16,
         body: &[u8],
     ) -> Result<Vec<u8>, GatewayRefusal> {
-        let request: RefreshRequest = match decode(body) {
-            Ok(request) => request,
-            Err(refusal) => return Err(refusal),
-        };
+        let request: RefreshRequest = decode(body)?;
         if !self.custodied(&request.account) {
             return self
                 .forward(principal, version, Endpoint::Refresh, body)
@@ -392,36 +382,39 @@ impl ProductGateway {
         version: u16,
         body: &[u8],
     ) -> Result<Vec<u8>, GatewayRefusal> {
-        let request: AdminRequest = match decode(body) {
-            Ok(request) => request,
-            Err(_) => {
-                return self
-                    .forward(principal, version, Endpoint::Admin, body)
-                    .await;
+        // Only a custodied account's refresh and an API-key allowance are
+        // answered here; everything else is the account worker's.
+        match decode(body) {
+            Ok(AdminRequest::Allowance { account }) if custody::custodied_api_key(&account) => {
+                self.allowance(principal, &account).await
             }
-        };
-        if let AdminRequest::Allowance { account } = &request
-            && custody::custodied_api_key(account)
-        {
-            return self.allowance(principal, account).await;
+            Ok(AdminRequest::Refresh { account }) if self.custodied(&account) => {
+                self.operator_refresh(principal, version, account).await
+            }
+            _ => {
+                self.forward(principal, version, Endpoint::Admin, body)
+                    .await
+            }
         }
-        let AdminRequest::Refresh { account } = &request else {
-            return self
-                .forward(principal, version, Endpoint::Admin, body)
-                .await;
-        };
-        if !self.custodied(account) {
-            return self
-                .forward(principal, version, Endpoint::Admin, body)
-                .await;
-        }
+    }
+
+    async fn operator_refresh(
+        &self,
+        principal: &Authed,
+        version: u16,
+        account: GatewayAccount,
+    ) -> Result<Vec<u8>, GatewayRefusal> {
         let hold = CallHold::acquire(&self.state, &principal.principal)?;
+        let request = AdminRequest::Refresh {
+            account: account.clone(),
+        };
+        let scopes = principal.scopes.as_ref();
         dispatch::gate_admin(
             &self.state,
             &principal.principal,
-            principal.scopes.as_ref(),
+            scopes,
             &request,
-            account,
+            &account,
         )?;
         let custody = Arc::clone(&self.custody);
         let claimed = account.clone();
@@ -429,7 +422,7 @@ impl ProductGateway {
             custody.operator_refresh(version, &claimed).await
         })
         .await?;
-        self.record(principal, "refresh", Some(account), None);
+        self.record(principal, "refresh", Some(&account), None);
         encode(&AdminResponse::Refreshed {
             facts: Box::new(facts),
         })
@@ -576,15 +569,6 @@ fn relay_error(outcome: &RelayOutcome) -> Option<String> {
         RelayOutcome::Abandoned => Some("abandoned".to_owned()),
         RelayOutcome::Cut => Some("cut".to_owned()),
         RelayOutcome::Cancelled => Some("cancelled".to_owned()),
-    }
-}
-
-fn lock_relays(
-    state: &GatewayState,
-) -> std::sync::MutexGuard<'_, HashMap<u64, dispatch::RelayCut>> {
-    match state.relays.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
     }
 }
 

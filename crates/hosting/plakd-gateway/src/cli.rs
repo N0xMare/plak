@@ -230,7 +230,7 @@ fn json_check(host: &dyn Host, stdout: &mut dyn Write) -> Result<()> {
 
     let link = checked_link(host)?;
     let versions = crate::client::versions(&link.address, link.key())?;
-    let accounts = crate::listed_accounts(&link.address, link.key())?;
+    let accounts = crate::admin::listed_accounts(&link.address, link.key())?;
     let facts = if accounts.is_empty() {
         Vec::new()
     } else {
