@@ -127,6 +127,11 @@ fn parse_keys(body: &[u8], codex: bool) -> Result<BTreeMap<String, DecodingKey>,
     if doc.keys.len() > 16 {
         return Err(SigningKeys);
     }
+    if codex && !doc.keys.iter().any(|row| row["alg"] == "RS256") {
+        return Err(OAuthError::Drift(
+            crate::auth::CompatibilityDrift::SigningAlgorithm,
+        ));
+    }
     let mut keys = BTreeMap::new();
     for row in doc.keys {
         if codex && row["alg"] != "RS256" {

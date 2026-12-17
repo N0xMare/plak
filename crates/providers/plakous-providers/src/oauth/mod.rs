@@ -219,9 +219,6 @@ pub enum OAuthError {
     /// The provider no longer serves the compiled contract.
     #[error(transparent)]
     Drift(crate::auth::CompatibilityDrift),
-    /// The granted scopes differ from the requested ones.
-    #[error("the OAuth grant has unexpected scopes")]
-    Scopes,
     /// The stored payload is not one this build reads.
     #[error("the stored login cannot be read by this build")]
     Payload,

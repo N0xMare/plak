@@ -4,6 +4,7 @@ use super::{
     IdTokenVerifier, LoginMode, OAuthEndpoints, OAuthError, OAuthProvider, Secret, SecretBytes,
     Serialize, TokenRequest, TokenSet, encode, fields, response, selection, stored,
 };
+use crate::auth::CompatibilityDrift;
 use crate::oauth::workflow::{
     authorization_code_token_form, refresh_token_form, unsigned_access_token_exp,
 };
@@ -191,18 +192,21 @@ pub fn check_discovery(doc: &serde_json::Value) -> Result<(), OAuthError> {
         ("jwks_uri", pins.jwks),
     ] {
         if doc[field].as_str() != expected {
-            return Err(OAuthError::Identity);
+            return Err(OAuthError::Drift(CompatibilityDrift::Endpoint { field }));
         }
     }
     if let Some(value) = doc.get("scopes_supported") {
-        let scopes = value.as_array().ok_or(OAuthError::Scopes)?;
+        let drift = OAuthError::Drift(CompatibilityDrift::Endpoint {
+            field: "scopes_supported",
+        });
+        let scopes = value.as_array().ok_or_else(|| drift.clone())?;
         if scopes.iter().any(|s| !s.is_string())
             || pins
                 .scopes
                 .iter()
                 .any(|s| !scopes.iter().any(|v| v.as_str() == Some(s)))
         {
-            return Err(OAuthError::Scopes);
+            return Err(drift);
         }
     }
     Ok(())

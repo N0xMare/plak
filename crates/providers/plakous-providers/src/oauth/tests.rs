@@ -828,15 +828,18 @@ async fn a_failed_login_exchange_reports_its_own_cause() {
         supergrok_oauth::XaiNativeAuthError,
     };
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64};
-    let id_token = format!(
-        "{}.{}.{}",
-        b64.encode(br#"{"alg":"ES256","kid":"test","typ":"JWT"}"#),
-        b64.encode(br#"{"sub":"subject"}"#),
-        b64.encode(b"unsigned")
-    );
-    let signed = format!(
-        r#"{{"access_token":"second","refresh_token":"lineage","id_token":"{id_token}","expires_in":3600}}"#
-    );
+    let signed = |alg: &str| {
+        let id_token = format!(
+            "{}.{}.{}",
+            b64.encode(format!(r#"{{"alg":"{alg}","kid":"test","typ":"JWT"}}"#)),
+            b64.encode(br#"{"sub":"subject"}"#),
+            b64.encode(b"unsigned")
+        );
+        format!(
+            r#"{{"access_token":"second","refresh_token":"lineage","id_token":"{id_token}","expires_in":3600}}"#
+        )
+    };
+    let (grok_grant, codex_grant) = (signed("ES256"), signed("RS256"));
     let refused = ("400 Bad Request", r#"{"error":"invalid_grant"}"#);
     let narrow = (
         "200 OK",
@@ -858,6 +861,20 @@ async fn a_failed_login_exchange_reports_its_own_cause() {
             "native Codex login token transport failed",
         ),
         (
+            "codex",
+            vec![
+                (token_path("codex"), Some(("200 OK", codex_grant.as_str()))),
+                (
+                    "GET /.well-known/jwks.json ",
+                    Some((
+                        "200 OK",
+                        r#"{"keys":[{"kid":"test","alg":"ES256","use":"sig"}]}"#,
+                    )),
+                ),
+            ],
+            "signing keys no longer offer the pinned algorithm; this build's Codex contract is out of date; install a newer build",
+        ),
+        (
             "grok",
             vec![(token_path("grok"), Some(refused))],
             "the xAI login token exchange failed",
@@ -865,7 +882,7 @@ async fn a_failed_login_exchange_reports_its_own_cause() {
         (
             "grok",
             vec![
-                (token_path("grok"), Some(("200 OK", signed.as_str()))),
+                (token_path("grok"), Some(("200 OK", grok_grant.as_str()))),
                 no_keys,
             ],
             "the xAI login signing-key verification failed",
@@ -941,4 +958,75 @@ async fn a_failed_login_exchange_reports_its_own_cause() {
         };
         assert_eq!(shown, expected, "{kind}");
     }
+}
+
+/// Discovery that moved an endpoint asks for a newer build instead of
+/// reporting an account or network failure.
+#[cfg(feature = "xai-native-auth")]
+#[tokio::test]
+async fn grok_discovery_drift_asks_for_a_newer_build() {
+    let pins = grok::Grok.endpoints();
+    let mut discovery = serde_json::json!({
+        "issuer": grok::ISSUER, "authorization_endpoint": pins.authorize,
+        "token_endpoint": "https://auth.x.ai/oauth2/moved",
+        "device_authorization_endpoint": pins.device, "revocation_endpoint": pins.revoke,
+        "userinfo_endpoint": pins.userinfo, "jwks_uri": pins.jwks,
+    });
+    for field in ["token_endpoint", "scopes_supported"] {
+        if field == "scopes_supported" {
+            discovery["token_endpoint"] = pins.token.into();
+            discovery["scopes_supported"] = serde_json::json!(["openid"]);
+        }
+        let dir = seed("grok");
+        let (core, _, endpoint) = local(dir.path(), "grok").await;
+        let core = Arc::new(core);
+        let body = discovery.to_string();
+        let (login, ()) = tokio::join!(
+            core.begin_login(),
+            serve(&endpoint, "GET /.well-known/openid-configuration ", &body)
+        );
+        let shown = crate::routes::supergrok_oauth::XaiNativeAuthError::from(login.err().unwrap())
+            .to_string();
+        assert_eq!(
+            shown,
+            format!(
+                "OIDC metadata field {field} disagrees with the compiled pin; this build's Grok contract is out of date; install a newer build"
+            )
+        );
+    }
+}
+
+/// A signing-key set without the pinned algorithm during a refresh is drift,
+/// not an account change: the login returns to Ready instead of quarantine.
+#[tokio::test]
+async fn codex_refresh_without_the_pinned_algorithm_keeps_the_login() {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64};
+    let id_token = format!(
+        "{}.{}.{}",
+        b64.encode(br#"{"alg":"RS256","kid":"test","typ":"JWT"}"#),
+        b64.encode(br#"{"sub":"subject"}"#),
+        b64.encode(b"unsigned")
+    );
+    let rotated = format!(
+        r#"{{"access_token":"second","refresh_token":"rotated","id_token":"{id_token}","expires_in":3600}}"#
+    );
+    let dir = seed("codex");
+    let (core, slot, endpoint) = local(dir.path(), "codex").await;
+    let (refreshed, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(core.refresh(&slot, RefreshRequest::Operator), async {
+            serve(&endpoint, token_path("codex"), &rotated).await;
+            serve(
+                &endpoint,
+                "GET /.well-known/jwks.json ",
+                r#"{"keys":[{"kid":"test","alg":"ES256","use":"sig"}]}"#,
+            )
+            .await;
+        })
+    })
+    .await
+    .unwrap();
+    assert!(!matches!(refreshed, Err(CustodyError::AccountChanged)));
+    let facts = core.facts(&slot).await.unwrap();
+    assert_eq!(facts.status, CustodyStatus::Ready);
+    assert_eq!(facts.generation.unwrap().get(), 9);
 }
