@@ -1,12 +1,10 @@
 #[cfg(feature = "claude")]
 mod claude;
 #[cfg(unix)]
-use rustix::fs::{FlockOperation, Mode, OFlags};
+use rustix::fs::{Mode, OFlags};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::ffi::OsStr;
-#[cfg(unix)]
-use std::ffi::OsString;
 use std::fs::File;
 #[cfg(unix)]
 use std::io::Read as _;
@@ -27,8 +25,10 @@ use super::{
 mod filesystem;
 mod locks;
 pub(super) use locks::PrivateFilesystemLock;
-use locks::acquire_private_filesystem_lock;
-use locks::try_acquire_private_filesystem_lock;
+use locks::{
+    acquire_private_filesystem_lock, blocking_acquire_private_filesystem_lock,
+    try_acquire_private_filesystem_lock,
+};
 mod quarantine;
 use quarantine::{
     LOGIN_RECOVERY_QUARANTINE, clear_quarantine, process_quarantine_key, quarantine, quarantined,
@@ -39,10 +39,8 @@ mod recovery;
 pub(crate) use filesystem::AtomicWriteStage;
 use filesystem::{
     PrivateFileIdentity, ensure_state_root, existing_layout, open_or_create_private_child,
-    open_private_parent, private_file_identity, read_private_bounded,
-    read_private_bounded_with_hook_and_limit, remove_private_file_durable,
-    validate_private_directory, validate_private_file, validate_private_file_metadata,
-    write_private_atomic, write_private_atomic_with_hook,
+    open_private_parent, private_file_identity, read_private_bounded, read_private_limited,
+    remove_private_file_durable, write_private_atomic, write_private_atomic_with_hook,
 };
 use recovery::{
     arm_login_recovery, clear_login_recovery, current_credential_generation,
@@ -514,11 +512,8 @@ impl SubscriptionState {
     ) -> Result<PrivateFilesystemLock, NativeSubscriptionError> {
         self.require_provider(provider)?;
         let paths = self.paths.clone();
-        run_blocking(move || {
-            paths.prepare()?;
-            acquire_private_filesystem_lock(&paths.compatibility_lock_path(provider))
-        })
-        .await?
+        run_blocking(move || paths.prepare()).await??;
+        acquire_private_filesystem_lock(&self.paths.compatibility_lock_path(provider)).await
     }
 
     pub(in crate::subscriptions) async fn try_acquire_compatibility_lock(
@@ -527,11 +522,8 @@ impl SubscriptionState {
     ) -> Result<Option<PrivateFilesystemLock>, NativeSubscriptionError> {
         self.require_provider(provider)?;
         let paths = self.paths.clone();
-        run_blocking(move || {
-            paths.prepare()?;
-            try_acquire_private_filesystem_lock(&paths.compatibility_lock_path(provider))
-        })
-        .await?
+        run_blocking(move || paths.prepare()).await??;
+        try_acquire_private_filesystem_lock(&self.paths.compatibility_lock_path(provider))
     }
 }
 
@@ -745,11 +737,7 @@ pub(super) fn read_catalog_snapshot(
     path: &Path,
     provider: NativeProvider,
 ) -> Result<NativeModelCatalog, NativeSubscriptionError> {
-    let bytes = match read_private_bounded_with_hook_and_limit(
-        path,
-        catalog::MAX_PERSISTED_CATALOG_BYTES,
-        || {},
-    ) {
+    let bytes = match read_private_limited(path, catalog::MAX_PERSISTED_CATALOG_BYTES) {
         Err(NativeSubscriptionError::AcceptanceRequired) => {
             return Err(NativeSubscriptionError::ModelUnavailable);
         }
@@ -776,8 +764,6 @@ pub(super) fn write_gateway_catalog_snapshot(
     write_private_atomic(path, &bytes)
 }
 
-#[cfg(all(unix, test, feature = "codex", feature = "grok", feature = "claude"))]
-use filesystem::read_private_bounded_with_hook;
 #[cfg(all(test, feature = "codex", feature = "grok", feature = "claude"))]
 use recovery::{
     clear_login_recovery_with_hook, login_epoch_matches, login_recovery_required,

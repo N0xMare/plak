@@ -31,7 +31,6 @@ const MAX_RECORD_FILE_BYTES: u64 = 384 * 1024;
 struct Slot {
     readers: usize,
     refreshing: bool,
-    _owner_lock: platform::OwnerLock,
 }
 
 type SharedSlot = Arc<Mutex<Slot>>;
@@ -48,11 +47,9 @@ fn shared_slot(
         return Ok(slot);
     }
     slots.retain(|_, slot| slot.strong_count() != 0);
-    let owner_lock = platform::acquire_owner_lock(directory, record_name)?;
     let slot = Arc::new(Mutex::new(Slot {
         readers: 0,
         refreshing: false,
-        _owner_lock: owner_lock,
     }));
     slots.insert(key, Arc::downgrade(&slot));
     Ok(slot)

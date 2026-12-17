@@ -3,9 +3,9 @@ use super::{
     LOGIN_RECOVERY_VERSION, LoginRecoveryEpoch, LoginRecoveryMarker, LoginRecoveryOperation,
     LoginRecoveryState, MAX_CREDENTIAL_RECORD_BYTES, NativeAuthStatus, NativeProvider,
     NativeSubscriptionError, Path, SubscriptionPaths, clear_quarantine, new_random_identity,
-    process_quarantine_key, quarantine, quarantined, read_private_bounded,
-    read_private_bounded_with_hook_and_limit, remove_private_file_durable, valid_generation,
-    valid_nonce, write_private_atomic, write_private_atomic_with_hook,
+    process_quarantine_key, quarantine, quarantined, read_private_bounded, read_private_limited,
+    remove_private_file_durable, valid_generation, valid_nonce, write_private_atomic,
+    write_private_atomic_with_hook,
 };
 
 impl LoginRecoveryMarker {
@@ -143,12 +143,11 @@ pub(super) fn current_credential_generation(
     provider: NativeProvider,
 ) -> Result<Option<u64>, NativeSubscriptionError> {
     let path = paths.provider_record(provider);
-    let mut bytes =
-        match read_private_bounded_with_hook_and_limit(&path, MAX_CREDENTIAL_RECORD_BYTES, || {}) {
-            Ok(bytes) => bytes,
-            Err(NativeSubscriptionError::AcceptanceRequired) => return Ok(None),
-            Err(error) => return Err(error),
-        };
+    let mut bytes = match read_private_limited(&path, MAX_CREDENTIAL_RECORD_BYTES) {
+        Ok(bytes) => bytes,
+        Err(NativeSubscriptionError::AcceptanceRequired) => return Ok(None),
+        Err(error) => return Err(error),
+    };
     let result = serde_json::from_slice::<CredentialGenerationProbe>(&bytes)
         .map_err(|_| NativeSubscriptionError::CredentialUnavailable)
         .and_then(|probe| {
@@ -619,9 +618,9 @@ pub(super) fn repin_cleared_login_recovery_with_hook(
     if marker.state != LoginRecoveryState::Cleared || credential_generation == 0 {
         return Err(NativeSubscriptionError::CredentialUnavailable);
     }
-    // Every facade caller already holds the provider's compatibility flock
+    // Every facade caller already holds the provider's compatibility lock
     // (status, refresh, catalog, and dispatch admission all take it before
-    // any gated open), and that flock is not reentrant, so it is not taken
+    // any gated open), and that lock is not reentrant, so it is not taken
     // again here. The writer that can still race this repin is a provider
     // manager's own claimed refresh, which advances the durable generation by
     // design; that advance is legitimate and is re-pinned, never quarantined.

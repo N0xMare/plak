@@ -31,7 +31,7 @@ pub(super) fn oidc_document() -> serde_json::Value {
 }
 
 #[tokio::test]
-async fn discovery_drift_stops_browser_and_device_login_before_code_exchange() -> TestResult {
+async fn discovery_drift_stops_login_before_code_exchange() -> TestResult {
     for (field, value) in [
         ("issuer", json!("https://foreign.invalid")),
         ("token_endpoint", json!("https://auth.x.ai/oauth2/token/")),
@@ -49,15 +49,11 @@ async fn discovery_drift_stops_browser_and_device_login_before_code_exchange() -
         let mut document = oidc_document();
         document[field] = value;
         let (failure, requests) = exchange(&peer, [json_reply(&document)], async {
-            if field == "issuer" {
-                let login = auth.begin_remote_browser_login()?;
-                login
-                    .complete("fixture-remote-browser-authorization-code")
-                    .await
-                    .map(|_| ())
-            } else {
-                auth.begin_device_login().await.map(|_| ())
-            }
+            let login = auth.begin_remote_browser_login()?;
+            login
+                .complete("fixture-remote-browser-authorization-code")
+                .await
+                .map(|_| ())
         })
         .await?;
         let failure = failure.unwrap_err();

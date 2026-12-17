@@ -2,9 +2,10 @@
 
 use super::{
     Arc, File, Mutex, NativeProvider, NativeSubscriptionError, OsStr, PrivateFileIdentity,
-    PrivateFilesystemLock, SubscriptionPaths, SubscriptionState, acquire_private_filesystem_lock,
-    ensure_state_root, new_random_identity, open_or_create_private_child, open_private_parent,
-    private_file_identity, try_acquire_private_filesystem_lock,
+    PrivateFilesystemLock, SubscriptionPaths, SubscriptionState,
+    blocking_acquire_private_filesystem_lock, ensure_state_root, new_random_identity,
+    open_or_create_private_child, open_private_parent, private_file_identity,
+    try_acquire_private_filesystem_lock,
 };
 
 pub(super) struct CreatedDirectory {
@@ -63,7 +64,7 @@ fn cleanup(
 ) -> Result<bool, NativeSubscriptionError> {
     let path = paths.compatibility_lock_path(provider);
     let lock = if blocking {
-        acquire_private_filesystem_lock(&path)?
+        blocking_acquire_private_filesystem_lock(&path)?
     } else if let Some(lock) = try_acquire_private_filesystem_lock(&path)? {
         lock
     } else {
@@ -118,8 +119,9 @@ fn detach_and_remove(
     parent
         .sync_all()
         .map_err(|_| NativeSubscriptionError::UnsafeStorage)?;
-    // The lock inode is no longer at a selectable path. Waiting writers must
-    // verify their original authority and cannot publish through this rename.
+    // Writers waiting on this account's lock must not publish into a new
+    // directory created at the same path.
+    lock.retire();
     let trash = root
         .parent()
         .ok_or(NativeSubscriptionError::UnsafeStorage)?
@@ -249,7 +251,7 @@ impl SubscriptionState {
         vertical
             .sync_all()
             .map_err(|_| NativeSubscriptionError::UnsafeStorage)?;
-        let lock = acquire_private_filesystem_lock(
+        let lock = blocking_acquire_private_filesystem_lock(
             &self.paths.compatibility_lock_path(selected.provider),
         )?;
         let (active, _) = open_private_parent(&self.paths.provider_record(selected.provider))?;

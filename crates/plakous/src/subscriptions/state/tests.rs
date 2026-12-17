@@ -1041,7 +1041,8 @@ async fn subscription_usage_bounds_wait_while_a_login_holds_the_compatibility_lo
     let paths = SubscriptionPaths::from_xdg_state_home(&root)?;
     paths.prepare()?;
     let held =
-        acquire_private_filesystem_lock(&paths.compatibility_lock_path(NativeProvider::Codex))?;
+        acquire_private_filesystem_lock(&paths.compatibility_lock_path(NativeProvider::Codex))
+            .await?;
     let subscriptions = NativeSubscriptions::new(paths).with_clock(Arc::new(
         plakous_model::FixedClock::new(Timestamp::new(test_now(), 0)?),
     ));
@@ -1774,44 +1775,37 @@ async fn recovery_v2_rejects_ambiguous_clear_deletion_and_stale_replay_across_in
 
 #[cfg(unix)]
 #[test]
-fn lock_guard_detects_lock_and_ancestor_replacement_and_serializes_contenders()
--> Result<(), Box<dyn Error>> {
+fn lock_serializes_contenders_and_removal_fences_waiters() -> Result<(), Box<dyn Error>> {
     use std::sync::mpsc;
     use std::thread;
 
-    let root = unique_test_root("lock-replacement")?;
+    let root = unique_test_root("lock-removal")?;
     let paths = SubscriptionPaths::from_xdg_state_home(&root)?;
-    let provider = NativeProvider::Codex;
-    paths.prepare()?;
-    let lock_path = paths.compatibility_lock_path(provider);
-    let first = acquire_private_filesystem_lock(&lock_path)?;
-    let displaced = lock_path.with_extension("displaced");
-    fs::rename(&lock_path, &displaced)?;
-    fs::write(&lock_path, b"")?;
-    fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o600))?;
+    let lock_path = paths.compatibility_lock_path(NativeProvider::Codex);
+    let first = blocking_acquire_private_filesystem_lock(&lock_path)?;
+    first.verify()?;
 
     let contender_path = lock_path.clone();
     let (sender, receiver) = mpsc::channel();
     let contender = thread::spawn(move || {
-        let acquired = acquire_private_filesystem_lock(&contender_path);
-        let _ = sender.send(acquired.is_ok());
+        let verified = blocking_acquire_private_filesystem_lock(&contender_path)
+            .and_then(|lock| lock.verify());
+        let _ = sender.send(verified);
     });
     assert!(receiver.recv_timeout(Duration::from_millis(100)).is_err());
-    assert_eq!(first.verify(), Err(NativeSubscriptionError::UnsafeStorage));
+    assert!(try_acquire_private_filesystem_lock(&lock_path)?.is_none());
+    first.retire();
     drop(first);
     // A liveness bound only: generous, so load never trips it.
-    assert!(receiver.recv_timeout(Duration::from_secs(30))?);
+    assert_eq!(
+        receiver.recv_timeout(Duration::from_secs(30))?,
+        Err(NativeSubscriptionError::UnsafeStorage),
+        "a writer that waited across the removal must not write"
+    );
     contender.join().map_err(|_| "contender panicked")?;
 
-    let second = acquire_private_filesystem_lock(&paths.compatibility_lock_path(provider))?;
-    let directory = paths.layout_root().join("compatibility");
-    fs::rename(&directory, paths.layout_root().join("compatibility-old"))?;
-    fs::create_dir(&directory)?;
-    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
-    assert_eq!(second.verify(), Err(NativeSubscriptionError::UnsafeStorage));
-    drop(second);
-
-    fs::remove_dir_all(root)?;
+    let next = try_acquire_private_filesystem_lock(&lock_path)?.ok_or("lock stayed held")?;
+    next.verify()?;
     Ok(())
 }
 
@@ -1938,8 +1932,7 @@ fn receipt_symlink_is_unsafe_and_never_followed() -> Result<(), Box<dyn Error>> 
 
 #[cfg(unix)]
 #[test]
-fn compatibility_receipt_rejects_hardlinks_and_retained_file_mutation() -> Result<(), Box<dyn Error>>
-{
+fn compatibility_receipt_rejects_hardlinks() -> Result<(), Box<dyn Error>> {
     let root = unique_test_root("receipt-stability")?;
     let paths = SubscriptionPaths::from_xdg_state_home(&root)?;
     let notice = fixture_notice();
@@ -1953,37 +1946,7 @@ fn compatibility_receipt_rejects_hardlinks_and_retained_file_mutation() -> Resul
         Err(NativeSubscriptionError::UnsafeStorage)
     );
     fs::remove_file(alias)?;
-
-    assert_eq!(
-        read_private_bounded_with_hook(&receipt, || {
-            assert!(fs::write(&receipt, b"changed while retained descriptor was open").is_ok());
-            assert!(fs::set_permissions(&receipt, fs::Permissions::from_mode(0o600)).is_ok());
-        }),
-        Err(NativeSubscriptionError::UnsafeStorage)
-    );
-
-    fs::remove_dir_all(root)?;
-    Ok(())
-}
-
-#[cfg(unix)]
-#[test]
-fn compatibility_receipt_rejects_path_replacement_during_read() -> Result<(), Box<dyn Error>> {
-    let root = unique_test_root("receipt-path-binding")?;
-    let paths = SubscriptionPaths::from_xdg_state_home(&root)?;
-    let notice = fixture_notice();
-    store_acceptance(&paths, notice, 1_800_000_001)?;
-    let receipt = paths.receipt_path(NativeProvider::Codex);
-    let displaced = root.join("displaced-receipt");
-
-    assert_eq!(
-        read_private_bounded_with_hook(&receipt, || {
-            assert!(fs::rename(&receipt, &displaced).is_ok());
-            assert!(fs::write(&receipt, b"replacement receipt").is_ok());
-            assert!(fs::set_permissions(&receipt, fs::Permissions::from_mode(0o600)).is_ok());
-        }),
-        Err(NativeSubscriptionError::UnsafeStorage)
-    );
+    assert!(load_acceptance(&paths, notice, 1_800_000_002).is_ok());
 
     fs::remove_dir_all(root)?;
     Ok(())

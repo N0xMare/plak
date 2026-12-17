@@ -1,5 +1,7 @@
 //! The app-owned manager for one explicit xAI selected-account slot.
 
+#[cfg(test)]
+use super::COMPATIBILITY_REVIEWED_UNIX;
 use super::RefreshForce;
 use super::custodied::CustodiedLogin;
 use super::{
@@ -14,18 +16,14 @@ use super::{
 #[cfg(not(target_arch = "wasm32"))]
 use super::{
     BrowserLoginFlow, Bytes, CallbackBinding, CredentialGeneration, CredentialRefreshObserver,
-    CredentialSlotId, CredentialStatus, DeviceResponse, Duration, HEADER_AUTHORIZATION,
-    HEADER_X_USER_ID, HeaderValue, Instant, JwksCache, JwksResolvePolicy, LOGIN_TIMEOUT,
-    MAX_AUTH_BODY_BYTES, MAX_DEVICE_INTERVAL_SECONDS, MAX_JWKS_KEYS, Method, Origin, PathBuf,
-    PkceS256, PrivateCredentialStore, Request, SecretString, StoredTokens,
+    CredentialSlotId, CredentialStatus, HEADER_AUTHORIZATION, HEADER_X_USER_ID, HeaderValue,
+    Instant, JwksCache, JwksResolvePolicy, LOGIN_TIMEOUT, MAX_JWKS_KEYS, Method, Origin, PathBuf,
+    PkceS256, PrivateCredentialStore, Request, StoredTokens,
     SubscriptionUsageCredentialState as State, SubscriptionUsageRead,
-    SubscriptionUsageUnavailable as Reason, Timestamp, XAI_LOOPBACK_REDIRECT, XAI_OAUTH,
-    XAI_OAUTH_SCOPE, XAI_PUBLIC_CLIENT_ID, XaiBrowserLogin, XaiDeviceLogin, XaiRemoteBrowserLogin,
-    auth_profile_id, authorization_url, bind_loopback_listener, decode_json,
-    refuse_retired_payload, until_deadline, urlencoded_form, usage_credential_refusal,
+    SubscriptionUsageUnavailable as Reason, Timestamp, XAI_LOOPBACK_REDIRECT,
+    XaiRemoteBrowserLogin, auth_profile_id, authorization_url, refuse_retired_payload,
+    usage_credential_refusal,
 };
-#[cfg(test)]
-use super::{COMPATIBILITY_REVIEWED_UNIX, refuse_pinned_test_loopback};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::auth::native_auth::oauth::{OAuthDialect, UsageReply, UsageRequest, usage_reply};
 
@@ -424,28 +422,6 @@ impl OAuthDialect for XaiNativeAuthManager {
 
 impl XaiNativeAuthManager {
     #[cfg(not(target_arch = "wasm32"))]
-    /// Begins PKCE/state/nonce browser login on the fixed loopback redirect.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the compatibility profile is inactive, randomness is
-    /// unavailable, or the fixed loopback socket cannot be exclusively bound.
-    pub async fn begin_browser_login(&self) -> Result<XaiBrowserLogin, XaiNativeAuthError> {
-        self.core.ensure_active()?;
-        #[cfg(test)]
-        refuse_pinned_test_loopback(self.core.endpoints.loopback_ports);
-        let (listener, port) = bind_loopback_listener(self.core.endpoints.loopback_ports)
-            .await
-            .map_err(|_| XaiNativeAuthError::LoopbackUnavailable)?;
-        let flow = self.begin_browser_login_flow(format!(
-            "http://127.0.0.1:{port}{}",
-            XAI_OAUTH.browser_callback_path
-        ))?;
-        flow.ensure_active()?;
-        Ok(XaiBrowserLogin { flow, listener })
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     /// Begins a browser login that can be completed by pasting the full fixed
     /// loopback redirect URL on a different machine or in a different process.
     ///
@@ -464,72 +440,6 @@ impl XaiNativeAuthManager {
         })
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    /// Begins an RFC 8628 device authorization flow.
-    ///
-    /// # Errors
-    ///
-    /// Fails on an inactive profile or a strict device response violation.
-    pub async fn begin_device_login(&self) -> Result<XaiDeviceLogin, XaiNativeAuthError> {
-        self.core.ensure_active()?;
-        let authorization_deadline = self.core.flow_deadline(LOGIN_TIMEOUT)?;
-        until_deadline(
-            authorization_deadline,
-            || XaiNativeAuthError::LoginExpired,
-            self.core.validate_login_discovery(),
-        )
-        .await?;
-        let baseline = self.core.store()?.load()?;
-        let form = urlencoded_form(&[
-            ("client_id", XAI_PUBLIC_CLIENT_ID),
-            ("scope", XAI_OAUTH_SCOPE),
-        ]);
-        let response = until_deadline(
-            authorization_deadline,
-            || XaiNativeAuthError::LoginExpired,
-            self.core.send_form(self.core.endpoints.device(), form),
-        )
-        .await?;
-        let response_received_at = Instant::now();
-        self.core.ensure_flow_active(authorization_deadline)?;
-        let mut device: DeviceResponse = decode_json(&response, MAX_AUTH_BODY_BYTES)?;
-        device.validate()?;
-        let interval = Duration::from_secs(
-            device
-                .interval
-                .unwrap_or(5)
-                .clamp(1, MAX_DEVICE_INTERVAL_SECONDS),
-        );
-        let expires = Duration::from_secs(device.expires_in);
-        let provider_deadline = response_received_at
-            .checked_add(expires)
-            .ok_or(XaiNativeAuthError::LoginExpired)?;
-        let deadline = provider_deadline.min(self.core.flow_deadline(expires)?);
-        self.core.ensure_flow_active(deadline)?;
-        Ok(XaiDeviceLogin {
-            core: Arc::clone(&self.core),
-            baseline,
-            device_code: SecretString::from(std::mem::take(&mut device.device_code)),
-            user_code: std::mem::take(&mut device.user_code),
-            verification_uri: std::mem::take(&mut device.verification_uri),
-            verification_uri_complete: device.verification_uri_complete.take(),
-            interval,
-            deadline,
-        })
-    }
-
-    /// Creates a freshly account-bound native subscription route.
-    ///
-    /// # Errors
-    ///
-    /// Requires a current Ready selected login and active compatibility profile.
-    pub fn subscription_route(&self) -> Result<XaiGrokSubscriptionRoute, XaiNativeAuthError> {
-        let receipt = self.current_receipt()?;
-        self.subscription_route_from_receipt(&receipt)
-    }
-
-    /// The kept catalog receipt, while it is current for the selected Ready
-    /// login.
     fn current_receipt(&self) -> Result<CatalogReceiptCore, XaiNativeAuthError> {
         self.core.ensure_active()?;
         if let Some(login) = &self.core.custodied {

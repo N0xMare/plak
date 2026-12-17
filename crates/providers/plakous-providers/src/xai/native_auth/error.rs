@@ -29,13 +29,10 @@ pub enum XaiNativeAuthError {
     /// The selected slot is not Ready.
     #[error("the selected xAI credential is not ready")]
     NotReady,
-    /// The fixed browser callback socket could not be acquired.
-    #[error("the fixed xAI loopback callback is unavailable")]
-    LoopbackUnavailable,
     /// The callback was malformed or failed correlation.
     #[error("the xAI OAuth callback is invalid")]
     InvalidCallback,
-    /// The login or device code expired.
+    /// The login expired.
     #[error("the xAI login expired")]
     LoginExpired,
     /// The resource owner denied authorization.

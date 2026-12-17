@@ -13,7 +13,7 @@ use crate::test_http::{TestEndpoint, http_response, response, test_endpoint};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::json;
 use tempfile::TempDir;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use url::Url;
 
 async fn fixture() -> TestResult<(TempDir, XaiNativeAuthManager, TestEndpoint)> {
     let peer = test_endpoint().await?;
@@ -142,7 +142,7 @@ fn browser_callback_url_parser_accepts_only_exact_success_or_provider_error_gram
         parse_callback_url(
             "http://127.0.0.1:56121/callback?code=one%2Ftwo&state=correlation"
         ),
-        Ok(BrowserCallback::AuthorizationCode { code, state })
+        Ok(OAuthCallbackOutcome::AuthorizationCode { code, state })
             if code.as_str() == "one/two" && state.as_str() == "correlation"
     ));
     let scoped_success = format!(
@@ -151,19 +151,19 @@ fn browser_callback_url_parser_accepts_only_exact_success_or_provider_error_gram
     );
     assert!(matches!(
         parse_callback_url(&scoped_success),
-        Ok(BrowserCallback::AuthorizationCode { code, state })
+        Ok(OAuthCallbackOutcome::AuthorizationCode { code, state })
             if code.as_str() == "one" && state.as_str() == "correlation"
     ));
     assert!(matches!(
         parse_callback_url(
             "http://127.0.0.1:56121/callback?error=access_denied&state=correlation&error_description=Owner+declined&error_uri=https%3A%2F%2Fauth.x.ai%2Ferrors%2Fdenied"
         ),
-        Ok(BrowserCallback::ProviderError { state }) if state.as_str() == "correlation"
+        Ok(OAuthCallbackOutcome::ProviderError { state }) if state.as_str() == "correlation"
     ));
 
     let oversized = format!(
         "http://127.0.0.1:56121/callback?code={}&state=s",
-        "x".repeat(MAX_CALLBACK_BYTES)
+        "x".repeat(8 * 1024)
     );
     let invalid = [
         "https://127.0.0.1:56121/callback?code=c&state=s",
@@ -211,41 +211,13 @@ fn browser_callback_url_parser_accepts_only_exact_success_or_provider_error_gram
     ));
 }
 
-fn parse_callback_url(full_redirect_url: &str) -> Result<BrowserCallback, XaiNativeAuthError> {
+fn parse_callback_url(full_redirect_url: &str) -> Result<OAuthCallbackOutcome, XaiNativeAuthError> {
     parse_absolute_redirect_query(
         full_redirect_url,
         XAI_LOOPBACK_REDIRECT,
         xai_callback_policy(),
     )
-    .map(oauth_callback_to_browser)
     .map_err(|_| XaiNativeAuthError::InvalidCallback)
-}
-
-#[test]
-fn browser_callback_request_parser_requires_exact_http11_host_and_origin_form() {
-    assert!(matches!(
-        parse_callback_request(
-            "GET /callback?code=c&state=s HTTP/1.1\r\nHost: 127.0.0.1:56121\r\nConnection: close\r\n\r\n",
-            XAI_LOOPBACK_REDIRECT,
-        ),
-        Ok(BrowserCallback::AuthorizationCode { code, state })
-            if code.as_str() == "c" && state.as_str() == "s"
-    ));
-    for request in [
-        "GET /callback?code=c&state=s HTTP/1.1\r\nConnection: close\r\n\r\n",
-        "GET /callback?code=c&state=s HTTP/1.1\r\nHost: localhost:56121\r\n\r\n",
-        "GET /callback?code=c&state=s HTTP/1.1\r\nHost: 127.0.0.1:56121\r\nHost: 127.0.0.1:56121\r\n\r\n",
-        "GET /callback?code=c&state=s HTTP/1.0\r\nHost: 127.0.0.1:56121\r\n\r\n",
-        "GET  /callback?code=c&state=s HTTP/1.1\r\nHost: 127.0.0.1:56121\r\n\r\n",
-        "GET http://127.0.0.1:56121/callback?code=c&state=s HTTP/1.1\r\nHost: 127.0.0.1:56121\r\n\r\n",
-        "GET /callback?code=c&state=s HTTP/1.1\r\nHost: 127.0.0.1:56121\r\n folded: value\r\n\r\n",
-        "GET /callback?code=c&state=s HTTP/1.1\nHost: 127.0.0.1:56121\n\n",
-    ] {
-        assert!(matches!(
-            parse_callback_request(request, XAI_LOOPBACK_REDIRECT),
-            Err(XaiNativeAuthError::InvalidCallback)
-        ));
-    }
 }
 
 #[test]
@@ -378,83 +350,6 @@ fn login_replies(nonce: Option<&str>) -> TestResult<Vec<Vec<u8>>> {
 }
 
 #[tokio::test]
-async fn device_login_polls_through_pending_and_slow_down_then_validates_identity() -> TestResult {
-    let (_temp, auth, peer) = fixture().await?;
-    let device = json_reply(
-        &json!({"device_code":"device-secret", "user_code":"ABCD-1234", "verification_uri":"https://x.ai/device", "expires_in":600, "interval":1}),
-    );
-    let (login, requests) = exchange(
-        &peer,
-        [json_reply(&drift::oidc_document()), device],
-        auth.begin_device_login(),
-    )
-    .await?;
-    let mut login = login?;
-    assert_eq!(login.user_code(), "ABCD-1234");
-    assert_eq!(login.verification_uri(), "https://x.ai/device");
-    assert!(!format!("{login:?}").contains("device-secret"));
-    assert!(requests[1].starts_with("POST /oauth2/device/code HTTP/1.1\r\n"));
-    assert!(requests[1].contains(&format!("client_id={XAI_PUBLIC_CLIENT_ID}")));
-    login.interval = Duration::from_millis(1);
-    let mut replies = vec![
-        http_response("400 Bad Request", br#"{"error":"authorization_pending"}"#),
-        http_response("400 Bad Request", br#"{"error":"slow_down"}"#),
-    ];
-    replies.extend(login_replies(None)?);
-    let (status, requests) = exchange(&peer, replies, login.complete()).await?;
-    assert_eq!(status?.account_binding().as_str(), "fixture-subject");
-    assert_eq!(auth.status()?.unwrap().status(), CredentialStatus::Ready);
-    for poll in &requests[..3] {
-        assert!(poll.starts_with("POST /oauth2/token HTTP/1.1\r\n"));
-        assert!(poll.contains("device_code=device-secret"));
-        assert!(poll.contains("grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"));
-    }
-    assert!(requests[3].starts_with("GET /.well-known/jwks.json HTTP/1.1\r\n"));
-    assert!(requests[4].starts_with("GET /oauth2/userinfo HTTP/1.1\r\n"));
-    assert!(requests[4].contains("authorization: Bearer fixture-access\r\n"));
-    Ok(())
-}
-
-#[tokio::test]
-async fn browser_callback_uses_bound_redirect_pkce_and_signed_nonce() -> TestResult {
-    let (_temp, auth, peer) = fixture().await?;
-    let login = auth.begin_browser_login().await?;
-    let port = login.listener.local_addr()?.port();
-    let url = Url::parse(login.authorization_url())?;
-    let params = url.query_pairs().collect::<BTreeMap<_, _>>();
-    assert_eq!(url.path(), "/oauth2/authorize");
-    assert_eq!(
-        params["redirect_uri"],
-        format!("http://127.0.0.1:{port}/callback")
-    );
-    assert_eq!(params["code_challenge_method"], "S256");
-    let callback = async {
-        let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
-        let state = &params["state"];
-        socket.write_all(format!("GET /callback?code=fixture-code&state={state} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").as_bytes()).await?;
-        let mut reply = String::new();
-        socket.read_to_string(&mut reply).await?;
-        TestResult::Ok(reply)
-    };
-    let mut replies = vec![json_reply(&drift::oidc_document())];
-    replies.extend(login_replies(Some(&params["nonce"]))?);
-    let ((result, page), requests) = exchange(&peer, replies, async {
-        tokio::join!(login.complete(), callback)
-    })
-    .await?;
-    assert_eq!(result?.account_binding().as_str(), "fixture-subject");
-    let page = page?;
-    assert!(page.starts_with("HTTP/1.1 200 OK"));
-    assert!(page.contains("Cache-Control: no-store\r\n"));
-    assert!(requests[1].contains("grant_type=authorization_code"));
-    assert!(requests[1].contains("code_verifier="));
-    assert!(requests[1].contains(&format!(
-        "redirect_uri=http%3A%2F%2F127.0.0.1%3A{port}%2Fcallback"
-    )));
-    Ok(())
-}
-
-#[tokio::test]
 async fn remote_login_checks_state_nonce_and_signed_subject_before_storing() -> TestResult {
     for (nonce_matches, subject_matches) in [(false, true), (true, false), (true, true)] {
         let (_temp, auth, peer) = fixture().await?;
@@ -483,9 +378,19 @@ async fn remote_login_checks_state_nonce_and_signed_subject_before_storing() -> 
         if !subject_matches {
             replies[3] = json_reply(&json!({"sub":"another-account"}));
         }
-        let (result, _) = exchange(&peer, replies, login.complete(&input)).await?;
+        let (result, requests) = exchange(&peer, replies, login.complete(&input)).await?;
         if nonce_matches && subject_matches {
             assert_eq!(result?.status(), CredentialStatus::Ready);
+            assert_eq!(params["code_challenge_method"], "S256");
+            assert!(requests[1].starts_with("POST /oauth2/token HTTP/1.1\r\n"));
+            assert!(requests[1].contains("grant_type=authorization_code"));
+            assert!(requests[1].contains("code_verifier="));
+            assert!(requests[1].contains(&format!(
+                "redirect_uri={}",
+                url::form_urlencoded::byte_serialize(XAI_LOOPBACK_REDIRECT.as_bytes())
+                    .collect::<String>()
+            )));
+            assert!(requests[3].starts_with("GET /oauth2/userinfo HTTP/1.1\r\n"));
         } else {
             let failure = result.unwrap_err();
             assert!(matches!(

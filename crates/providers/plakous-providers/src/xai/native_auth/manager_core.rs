@@ -683,58 +683,20 @@ impl ManagerCore {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) async fn send_form(
-        &self,
-        endpoint: &Endpoint,
-        body: Zeroizing<String>,
-    ) -> Result<Zeroizing<Vec<u8>>, XaiNativeAuthError> {
-        let (status, response) = self.send_form_raw(endpoint, body).await?;
-        if !status.is_success() {
-            return Err(status_error(status));
-        }
-        Ok(response)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
     async fn send_login_token_form(
         &self,
         endpoint: &Endpoint,
         body: Zeroizing<String>,
     ) -> Result<Zeroizing<Vec<u8>>, XaiNativeAuthError> {
-        let (status, response) = self.send_login_token_form_raw(endpoint, body).await?;
-        if !status.is_success() {
-            return Err(XaiNativeAuthError::LoginTokenExchange);
-        }
-        Ok(response)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) async fn send_login_token_form_raw(
-        &self,
-        endpoint: &Endpoint,
-        body: Zeroizing<String>,
-    ) -> Result<(StatusCode, Zeroizing<Vec<u8>>), XaiNativeAuthError> {
         let request = self
             .form_request(endpoint, body)
             .map_err(|_| XaiNativeAuthError::LoginTokenExchange)?;
-        let (status, _is_json, response) = self
-            .execute(request)
-            .await
-            .map_err(|_| XaiNativeAuthError::LoginTokenExchange)?;
         // Token responses: media-type is optional for provider compatibility;
         // body JSON is still fail-closed via decode.
-        Ok((status, response))
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    async fn send_form_raw(
-        &self,
-        endpoint: &Endpoint,
-        body: Zeroizing<String>,
-    ) -> Result<(StatusCode, Zeroizing<Vec<u8>>), XaiNativeAuthError> {
-        let request = self.form_request(endpoint, body)?;
-        let (status, _, response) = self.execute(request).await?;
-        Ok((status, response))
+        match self.execute(request).await {
+            Ok((status, _is_json, response)) if status.is_success() => Ok(response),
+            _ => Err(XaiNativeAuthError::LoginTokenExchange),
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]

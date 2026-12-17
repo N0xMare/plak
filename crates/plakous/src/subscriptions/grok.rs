@@ -125,7 +125,7 @@ pub(super) fn map_xai_error(error: AuthError) -> NativeSubscriptionError {
         AuthError::Lookup(error) => error.exhaustion().map_or(Refusal::Internal, |(attempts, cause, retry_after)| Refusal::ModelLookup { attempts, cause, retry_after }),
         AuthError::LoginSigningKeys => Refusal::LoginSigningKeys,
         AuthError::AccountReplacementRefused => Refusal::AccountReplacementRefused,
-        AuthError::RandomnessUnavailable | AuthError::LoopbackUnavailable | AuthError::AuthorizationDenied
+        AuthError::RandomnessUnavailable | AuthError::AuthorizationDenied
             | AuthError::InvalidTokenResponse(_) | AuthError::InvalidIdToken(_) | AuthError::InvalidJwks
             | AuthError::UnknownSigningKey | AuthError::AccountChanged | AuthError::SelectionChanged
             | AuthError::InvalidStoredCredential | AuthError::HttpStatus(_) => Refusal::Authentication,

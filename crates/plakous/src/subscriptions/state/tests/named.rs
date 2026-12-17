@@ -411,11 +411,6 @@ async fn named_compatibility_lock_allows_same_process_login_and_refresh_commits(
             move || async move {
                 run_blocking(move || {
                     let path = state.provider_record(provider);
-                    let (directory, _) = open_private_parent(&path)?;
-                    rustix::fs::flock(&directory, FlockOperation::NonBlockingLockExclusive)
-                        .map_err(|_| NativeSubscriptionError::AccountBusy)?;
-                    rustix::fs::flock(&directory, FlockOperation::Unlock)
-                        .map_err(|_| NativeSubscriptionError::Internal)?;
                     let profile = SubscriptionIntegrationProfileId::new(notice.profile_id())
                         .map_err(|_| NativeSubscriptionError::Internal)?;
                     let store =

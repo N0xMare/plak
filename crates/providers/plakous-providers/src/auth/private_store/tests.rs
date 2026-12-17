@@ -293,34 +293,6 @@ fn a_same_account_login_refuses_another_account_before_writing()
     Ok(())
 }
 
-#[test]
-fn external_owner_lock_refuses_second_process_with_store_busy()
--> Result<(), Box<dyn std::error::Error>> {
-    let fixture = Fixture::new()?;
-    let lock_path = fixture.directory.path().join(".credentials.json.lock");
-    let lock_file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)?;
-    fs::set_permissions(&lock_path, fs::Permissions::from_mode(0o600))?;
-    rustix::fs::flock(
-        &lock_file,
-        rustix::fs::FlockOperation::NonBlockingLockExclusive,
-    )?;
-
-    assert_eq!(
-        fixture.store().err(),
-        Some(PrivateStoreError::StoreBusy),
-        "another process holding the sibling owner lock must be refused with StoreBusy"
-    );
-
-    drop(lock_file);
-    assert!(fixture.store().is_ok());
-    Ok(())
-}
-
 #[cfg(feature = "auth-refresh")]
 #[test]
 fn dropped_claim_future_restores_unstarted_ready_record() -> Result<(), Box<dyn std::error::Error>>

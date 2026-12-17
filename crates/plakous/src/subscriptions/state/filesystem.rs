@@ -6,10 +6,10 @@ use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs::File;
 #[cfg(unix)]
-use std::io::{Read as _, Seek as _, Write as _};
+use std::io::{Read as _, Write as _};
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 #[cfg(unix)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -294,29 +294,15 @@ fn validate_existing_private_file(
 
 #[cfg(unix)]
 pub(super) fn read_private_bounded(path: &Path) -> Result<Vec<u8>, NativeSubscriptionError> {
-    read_private_bounded_with_hook_and_limit(path, MAX_RECEIPT_BYTES, || {})
-}
-
-#[cfg(all(unix, test, feature = "codex", feature = "grok", feature = "claude"))]
-pub(super) fn read_private_bounded_with_hook(
-    path: &Path,
-    after_read: impl FnOnce(),
-) -> Result<Vec<u8>, NativeSubscriptionError> {
-    read_private_bounded_with_hook_and_limit(path, MAX_RECEIPT_BYTES, after_read)
+    read_private_limited(path, MAX_RECEIPT_BYTES)
 }
 
 #[cfg(unix)]
-pub(super) fn read_private_bounded_with_hook_and_limit(
+pub(super) fn read_private_limited(
     path: &Path,
     max_bytes: u64,
-    after_read: impl FnOnce(),
 ) -> Result<Vec<u8>, NativeSubscriptionError> {
     let (parent, name) = open_private_parent(path)?;
-    let parent_identity = private_file_identity(
-        &parent
-            .metadata()
-            .map_err(|_| NativeSubscriptionError::UnsafeStorage)?,
-    );
     let descriptor = match rustix::fs::openat(
         &parent,
         &name,
@@ -329,58 +315,21 @@ pub(super) fn read_private_bounded_with_hook_and_limit(
         }
         Err(_) => return Err(NativeSubscriptionError::UnsafeStorage),
     };
-    let mut file = File::from(descriptor);
-    let before = file
+    let file = File::from(descriptor);
+    let metadata = file
         .metadata()
         .map_err(|_| NativeSubscriptionError::UnsafeStorage)?;
-    validate_private_file_metadata(&before)?;
-    if before.len() == 0 || before.len() > max_bytes {
+    validate_private_file_metadata(&metadata)?;
+    if metadata.len() == 0 || metadata.len() > max_bytes {
         return Err(NativeSubscriptionError::InvalidReceipt);
     }
-    let retained_identity = private_file_stability(&before);
-    let capacity =
-        usize::try_from(before.len()).map_err(|_| NativeSubscriptionError::InvalidReceipt)?;
-    let mut bytes = Vec::with_capacity(capacity);
-    std::io::Read::by_ref(&mut file)
+    let mut bytes = Vec::new();
+    (&file)
         .take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|_| NativeSubscriptionError::InvalidReceipt)?;
-    if bytes.len() as u64 != before.len() {
+    if bytes.len() as u64 != metadata.len() {
         return Err(NativeSubscriptionError::InvalidReceipt);
-    }
-    after_read();
-    let after = file
-        .metadata()
-        .map_err(|_| NativeSubscriptionError::UnsafeStorage)?;
-    validate_private_file_metadata(&after)?;
-    if private_file_stability(&after) != retained_identity {
-        return Err(NativeSubscriptionError::UnsafeStorage);
-    }
-
-    let (current_parent, current_name) = open_private_parent(path)?;
-    if current_name != name
-        || private_file_identity(
-            &current_parent
-                .metadata()
-                .map_err(|_| NativeSubscriptionError::UnsafeStorage)?,
-        ) != parent_identity
-    {
-        return Err(NativeSubscriptionError::UnsafeStorage);
-    }
-    let current = rustix::fs::openat(
-        &current_parent,
-        &current_name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::empty(),
-    )
-    .map(File::from)
-    .map_err(|_| NativeSubscriptionError::UnsafeStorage)?;
-    let current_metadata = current
-        .metadata()
-        .map_err(|_| NativeSubscriptionError::UnsafeStorage)?;
-    validate_private_file_metadata(&current_metadata)?;
-    if private_file_stability(&current_metadata) != retained_identity {
-        return Err(NativeSubscriptionError::UnsafeStorage);
     }
     Ok(bytes)
 }
@@ -425,30 +374,18 @@ pub(super) fn write_private_atomic(
 pub(crate) enum AtomicWriteStage {
     BeforeFileSync,
     BeforeDirectorySync,
-    BeforeInitialReadback,
 }
 
+/// Publishes `bytes` by writing a private temporary file in the same
+/// directory, syncing it and renaming it over `path`; a crash leaves the old
+/// file or the new one.
 #[cfg(unix)]
 pub(super) fn write_private_atomic_with_hook(
     path: &Path,
     bytes: &[u8],
-    hook: impl FnMut(AtomicWriteStage) -> Result<(), NativeSubscriptionError>,
-) -> Result<(), NativeSubscriptionError> {
-    write_private_atomic_retained_with_hook(path, bytes, hook).map(drop)
-}
-
-#[cfg(unix)]
-pub(super) fn write_private_atomic_retained_with_hook(
-    path: &Path,
-    bytes: &[u8],
     mut hook: impl FnMut(AtomicWriteStage) -> Result<(), NativeSubscriptionError>,
-) -> Result<RetainedPrivateFile, NativeSubscriptionError> {
+) -> Result<(), NativeSubscriptionError> {
     let (directory, name) = open_private_parent(path)?;
-    let directory_identity = private_file_identity(
-        &directory
-            .metadata()
-            .map_err(|_| NativeSubscriptionError::UnsafeStorage)?,
-    );
     validate_existing_private_file(&directory, &name)?;
     let prefix = format!(".{}.tmp-", name.to_string_lossy());
     plakous_providers::auth::private_temps::sweep_at(&directory, |name| {
@@ -466,12 +403,7 @@ pub(super) fn write_private_atomic_retained_with_hook(
         let descriptor = rustix::fs::openat(
             &directory,
             &temporary,
-            OFlags::RDWR
-                | OFlags::CREATE
-                | OFlags::EXCL
-                | OFlags::NOFOLLOW
-                | OFlags::CLOEXEC
-                | OFlags::NONBLOCK,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::from_raw_mode(0o600),
         )
         .map_err(|_| NativeSubscriptionError::UnsafeStorage)?;
@@ -482,181 +414,17 @@ pub(super) fn write_private_atomic_retained_with_hook(
         file.sync_all()
             .map_err(|_| NativeSubscriptionError::UnsafeStorage)?;
         validate_private_file(&file)?;
-        validate_existing_private_file(&directory, &name)?;
         rustix::fs::renameat(&directory, &temporary, &directory, &name)
             .map_err(|_| NativeSubscriptionError::UnsafeStorage)?;
-        let mut retained = RetainedPrivateFile::from_created(
-            path,
-            directory
-                .try_clone()
-                .map_err(|_| NativeSubscriptionError::UnsafeStorage)?,
-            name.clone(),
-            directory_identity,
-            file,
-            MAX_RECEIPT_BYTES,
-        )?;
         hook(AtomicWriteStage::BeforeDirectorySync)?;
         directory
             .sync_all()
-            .map_err(|_| NativeSubscriptionError::UnsafeStorage)?;
-        retained.verify_path_binding()?;
-        hook(AtomicWriteStage::BeforeInitialReadback)?;
-        retained.verify_exact_bytes(bytes)?;
-        Ok(retained)
+            .map_err(|_| NativeSubscriptionError::UnsafeStorage)
     })();
     if result.is_err() {
         let _ = rustix::fs::unlinkat(&directory, &temporary, AtFlags::empty());
     }
     result
-}
-
-#[cfg(unix)]
-pub(super) struct RetainedPrivateFile {
-    path: PathBuf,
-    directory: File,
-    name: OsString,
-    directory_identity: PrivateFileIdentity,
-    file: File,
-    stability: PrivateFileStability,
-    max_bytes: u64,
-}
-
-#[cfg(unix)]
-impl RetainedPrivateFile {
-    fn from_created(
-        path: &Path,
-        directory: File,
-        name: OsString,
-        directory_identity: PrivateFileIdentity,
-        file: File,
-        max_bytes: u64,
-    ) -> Result<Self, NativeSubscriptionError> {
-        let metadata = file
-            .metadata()
-            .map_err(|_| NativeSubscriptionError::UnsafeStorage)?;
-        validate_private_file_metadata(&metadata)?;
-        if metadata.len() == 0 || metadata.len() > max_bytes {
-            return Err(NativeSubscriptionError::InvalidReceipt);
-        }
-        let retained = Self {
-            path: path.to_owned(),
-            directory,
-            name,
-            directory_identity,
-            file,
-            stability: private_file_stability(&metadata),
-            max_bytes,
-        };
-        retained.verify_path_binding()?;
-        Ok(retained)
-    }
-
-    fn verify_retained(&self) -> Result<(), NativeSubscriptionError> {
-        validate_private_directory(&self.directory)?;
-        let directory = self
-            .directory
-            .metadata()
-            .map_err(|_| NativeSubscriptionError::UnsafeStorage)?;
-        if private_file_identity(&directory) != self.directory_identity {
-            return Err(NativeSubscriptionError::UnsafeStorage);
-        }
-        let file = self
-            .file
-            .metadata()
-            .map_err(|_| NativeSubscriptionError::UnsafeStorage)?;
-        validate_private_file_metadata(&file)?;
-        if private_file_stability(&file) != self.stability {
-            return Err(NativeSubscriptionError::UnsafeStorage);
-        }
-        Ok(())
-    }
-
-    fn verify_path_binding(&self) -> Result<(), NativeSubscriptionError> {
-        self.verify_retained()?;
-        verify_private_path_identity(
-            &self.path,
-            &self.name,
-            self.directory_identity,
-            self.stability,
-        )
-    }
-
-    fn read_bytes(&mut self) -> Result<Vec<u8>, NativeSubscriptionError> {
-        self.verify_retained()?;
-        let capacity = usize::try_from(self.stability.size)
-            .map_err(|_| NativeSubscriptionError::InvalidReceipt)?;
-        self.file
-            .seek(std::io::SeekFrom::Start(0))
-            .map_err(|_| NativeSubscriptionError::InvalidReceipt)?;
-        let mut bytes = Vec::with_capacity(capacity);
-        std::io::Read::by_ref(&mut self.file)
-            .take(self.max_bytes.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .map_err(|_| NativeSubscriptionError::InvalidReceipt)?;
-        if bytes.len() as u64 != self.stability.size {
-            return Err(NativeSubscriptionError::InvalidReceipt);
-        }
-        self.verify_path_binding()?;
-        Ok(bytes)
-    }
-
-    pub(super) fn verify_exact_bytes(
-        &mut self,
-        expected: &[u8],
-    ) -> Result<(), NativeSubscriptionError> {
-        if self.read_bytes()? != expected {
-            return Err(NativeSubscriptionError::InvalidReceipt);
-        }
-        Ok(())
-    }
-}
-
-#[cfg(not(unix))]
-pub(super) struct RetainedPrivateFile;
-
-#[cfg(not(unix))]
-impl RetainedPrivateFile {
-    pub(super) fn verify_exact_bytes(
-        &mut self,
-        _expected: &[u8],
-    ) -> Result<(), NativeSubscriptionError> {
-        Err(NativeSubscriptionError::UnsupportedPlatform)
-    }
-}
-
-#[cfg(unix)]
-fn verify_private_path_identity(
-    path: &Path,
-    expected_name: &OsStr,
-    expected_parent: PrivateFileIdentity,
-    expected_file: PrivateFileStability,
-) -> Result<(), NativeSubscriptionError> {
-    let (parent, name) = open_private_parent(path)?;
-    if name != expected_name
-        || private_file_identity(
-            &parent
-                .metadata()
-                .map_err(|_| NativeSubscriptionError::UnsafeStorage)?,
-        ) != expected_parent
-    {
-        return Err(NativeSubscriptionError::UnsafeStorage);
-    }
-    let current = rustix::fs::openat(
-        &parent,
-        &name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
-        Mode::empty(),
-    )
-    .map(File::from)
-    .map_err(|_| NativeSubscriptionError::UnsafeStorage)?;
-    let metadata = current
-        .metadata()
-        .map_err(|_| NativeSubscriptionError::UnsafeStorage)?;
-    validate_private_file_metadata(&metadata)?;
-    if private_file_stability(&metadata) != expected_file {
-        return Err(NativeSubscriptionError::UnsafeStorage);
-    }
-    Ok(())
 }
 
 #[cfg(not(unix))]
@@ -697,32 +465,9 @@ pub(super) struct PrivateFileIdentity {
 }
 
 #[cfg(unix)]
-#[derive(Clone, Copy, Eq, PartialEq)]
-struct PrivateFileStability {
-    identity: PrivateFileIdentity,
-    size: u64,
-    modified_seconds: i64,
-    modified_nanoseconds: i64,
-    changed_seconds: i64,
-    changed_nanoseconds: i64,
-}
-
-#[cfg(unix)]
 pub(super) fn private_file_identity(metadata: &std::fs::Metadata) -> PrivateFileIdentity {
     PrivateFileIdentity {
         device: metadata.dev(),
         inode: metadata.ino(),
-    }
-}
-
-#[cfg(unix)]
-fn private_file_stability(metadata: &std::fs::Metadata) -> PrivateFileStability {
-    PrivateFileStability {
-        identity: private_file_identity(metadata),
-        size: metadata.len(),
-        modified_seconds: metadata.mtime(),
-        modified_nanoseconds: metadata.mtime_nsec(),
-        changed_seconds: metadata.ctime(),
-        changed_nanoseconds: metadata.ctime_nsec(),
     }
 }

@@ -74,9 +74,7 @@ pub use native_auth::{
     subscription_model_reasoning_effort_options, subscription_model_supports_reasoning,
 };
 #[cfg(all(feature = "xai-native-auth", not(target_arch = "wasm32")))]
-pub use native_auth::{
-    XaiBrowserLogin, XaiDeviceLogin, XaiOfflineSelectedSlot, XaiRemoteBrowserLogin,
-};
+pub use native_auth::{XaiOfflineSelectedSlot, XaiRemoteBrowserLogin};
 pub use platform::{
     XAI_PLATFORM_API_KEY_AUTH_PROFILE, XAI_PLATFORM_API_KEY_AUTH_REVISION,
     XAI_PLATFORM_API_KEY_AUTHORITY_CLASS, XAI_PLATFORM_API_KEY_CREDENTIAL_SELECTION,

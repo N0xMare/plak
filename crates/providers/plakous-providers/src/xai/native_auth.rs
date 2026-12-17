@@ -63,12 +63,10 @@ pub use catalog::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use login::BrowserLoginFlow;
-#[cfg(test)]
-use login::{
-    BrowserCallback, oauth_callback_to_browser, parse_callback_request, xai_callback_policy,
-};
 #[cfg(not(target_arch = "wasm32"))]
-pub use login::{XaiBrowserLogin, XaiDeviceLogin, XaiRemoteBrowserLogin};
+pub use login::XaiRemoteBrowserLogin;
+#[cfg(test)]
+use login::xai_callback_policy;
 #[cfg(test)]
 use refresh::xai_refresh_failure_is_retryable;
 #[cfg(not(target_arch = "wasm32"))]
@@ -102,18 +100,15 @@ use crate::auth::api_key::CredentialGenerationFingerprint;
 use crate::auth::oauth_orchestrator::jwt::decode;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::auth::oauth_orchestrator::{
-    BrowserLoopbackHooks, BuildRequestFailure, ClaimedRefreshHooks, ClaimedRevokeHooks,
-    FetchedJwks, JwksCache, JwksResolvePolicy, LoopbackConnectionEvent, PullBodyError,
-    bind_loopback_listener, pull_claimed_body, run_browser_loopback_session, run_claimed_refresh,
-    run_claimed_revoke, until_deadline,
+    BuildRequestFailure, ClaimedRefreshHooks, ClaimedRevokeHooks, FetchedJwks, JwksCache,
+    JwksResolvePolicy, PullBodyError, pull_claimed_body, run_claimed_refresh, run_claimed_revoke,
+    until_deadline,
 };
 use crate::auth::oauth_workflow::{
-    AuthorizeUrlRequest, CallbackQueryPolicy, DevicePollSchedule, LoopbackCallbackOutcome,
-    LoopbackCallbackPage, OAuthCallbackOutcome, OAuthWorkflowError, access_needs_refresh,
-    authorization_code_token_form, build_authorization_url, decode_json_bounded,
-    is_http_token_byte, loopback_redirect_authority, parse_http11_get_request,
-    parse_loopback_callback_target, parse_remote_authorization_input, refresh_token_form,
-    remaining_until, unsigned_access_token_exp, urlencoded_form,
+    AuthorizeUrlRequest, CallbackQueryPolicy, OAuthCallbackOutcome, OAuthWorkflowError,
+    access_needs_refresh, authorization_code_token_form, build_authorization_url,
+    decode_json_bounded, parse_remote_authorization_input, refresh_token_form, remaining_until,
+    unsigned_access_token_exp, urlencoded_form,
 };
 use crate::auth::subscription_limit::{
     SubscriptionRequestClass, SubscriptionRequestGate, SubscriptionRequestPermit,
@@ -157,9 +152,6 @@ use plakous_model::{
 use serde::de::{self, DeserializeOwned, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
-#[cfg(not(target_arch = "wasm32"))]
-use tokio::net::TcpListener;
-use url::Url;
 use zeroize::{Zeroize as _, Zeroizing};
 
 use crate::xai::oauth_pins::{XAI_OAUTH, XAI_PROFILE};
@@ -352,13 +344,11 @@ pub(in crate::xai) const XAI_GROK_BUILD_MODEL_DOCUMENTATION_LOCATOR: &str =
 
 const XAI_ISSUER: &str = XAI_OAUTH.auth_origin;
 const AUTHORIZATION_PATH: &str = XAI_OAUTH.authorize_path;
-const DEVICE_PATH: &str = XAI_OAUTH.device_authorization_path;
 const TOKEN_PATH: &str = XAI_OAUTH.token_path;
 const USERINFO_PATH: &str = XAI_OAUTH.userinfo_path;
 const REVOCATION_PATH: &str = XAI_OAUTH.revoke_path;
 const JWKS_PATH: &str = XAI_OAUTH.jwks_path;
 const CATALOG_PATH: &str = crate::xai::responses_dialect::SUPERGROK_MODELS_PATH;
-const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 /// The `User-Agent` of the client identity in effect for this process.
 fn user_agent() -> &'static str {
     crate::transport::identity::client_identity().user_agent()
@@ -385,8 +375,6 @@ const TOKEN_CLOCK_LEEWAY_SECONDS: u64 = 60;
 const DEFAULT_TOKEN_LIFETIME_SECONDS: u64 = 3_600;
 const MAX_AUTH_BODY_BYTES: usize = 256 * 1024;
 const MAX_TOKEN_BYTES: usize = 128 * 1024;
-const MAX_CALLBACK_BYTES: usize = 8 * 1024;
-const MAX_LOOPBACK_CONNECTIONS: usize = 4;
 const MAX_STRING_BYTES: usize = 64 * 1024;
 const MAX_JWKS_KEYS: usize = 16;
 /// Stored token payload version. Version 2 carried a hex login selection
@@ -399,12 +387,6 @@ const MAX_CATALOG_MODELS: usize = 256;
 // runtime authority / EvidenceExpired. Keep the receipt for the SuperGrok
 // access-token window so a coding session can compact and continue.
 const CATALOG_TTL_SECONDS: u64 = 6 * 60 * 60;
-const MAX_DEVICE_INTERVAL_SECONDS: u64 = 60;
-const MAX_DEVICE_EXPIRES_SECONDS: u64 = 900;
-#[cfg(not(test))]
-const DEVICE_SLOW_DOWN_INCREMENT: Duration = Duration::from_secs(5);
-#[cfg(test)]
-const DEVICE_SLOW_DOWN_INCREMENT: Duration = Duration::from_millis(5);
 const JWKS_TTL: Duration = Duration::from_secs(600);
 const SUBSCRIPTION_INPUT_TOKEN_OVERHEAD: u64 = 512;
 
@@ -521,16 +503,12 @@ struct Endpoint {
 #[derive(Clone)]
 struct AuthEndpoints {
     authorization: Endpoint,
-    device: Endpoint,
     token: Endpoint,
     userinfo: Endpoint,
     revocation: Endpoint,
     jwks: Endpoint,
     catalog: Endpoint,
     usage: Endpoint,
-    /// Browser callback listener candidates. Production binds exactly the
-    /// pinned redirect port; tests bind an ephemeral port (`[0]`).
-    loopback_ports: &'static [u16],
 }
 
 impl AuthEndpoints {
@@ -541,7 +519,6 @@ impl AuthEndpoints {
         };
         Self {
             authorization: endpoint(AUTHORIZATION_PATH),
-            device: endpoint(DEVICE_PATH),
             token: endpoint(TOKEN_PATH),
             userinfo: endpoint(USERINFO_PATH),
             revocation: endpoint(REVOCATION_PATH),
@@ -554,7 +531,6 @@ impl AuthEndpoints {
                 origin: crate::xai::SUPERGROK_RESPONSES_ORIGIN.to_owned(),
                 path: crate::xai::subscription_usage::GROK_SUBSCRIPTION_USAGE_PATH.to_owned(),
             },
-            loopback_ports: XAI_OAUTH.loopback_ports,
         }
     }
 
@@ -566,22 +542,17 @@ impl AuthEndpoints {
         };
         Self {
             authorization: endpoint(AUTHORIZATION_PATH),
-            device: endpoint(DEVICE_PATH),
             token: endpoint(TOKEN_PATH),
             userinfo: endpoint(USERINFO_PATH),
             revocation: endpoint(REVOCATION_PATH),
             jwks: endpoint(JWKS_PATH),
             catalog: endpoint(CATALOG_PATH),
             usage: endpoint(crate::xai::subscription_usage::GROK_SUBSCRIPTION_USAGE_PATH),
-            loopback_ports: &[0],
         }
     }
 
     const fn authorize(&self) -> &Endpoint {
         &self.authorization
-    }
-    const fn device(&self) -> &Endpoint {
-        &self.device
     }
     const fn token(&self) -> &Endpoint {
         &self.token
@@ -741,58 +712,8 @@ impl Drop for StoredTokens {
 }
 
 #[derive(Deserialize)]
-struct DeviceResponse {
-    device_code: String,
-    user_code: String,
-    verification_uri: String,
-    verification_uri_complete: Option<String>,
-    expires_in: u64,
-    interval: Option<u64>,
-}
-
-impl DeviceResponse {
-    fn validate(&self) -> Result<(), XaiNativeAuthError> {
-        if self.device_code.is_empty()
-            || self.device_code.len() > MAX_STRING_BYTES
-            || !valid_display_value(&self.user_code, 128)
-            || !valid_https_url(&self.verification_uri)
-            || !(1..=MAX_DEVICE_EXPIRES_SECONDS).contains(&self.expires_in)
-            || self
-                .verification_uri_complete
-                .as_deref()
-                .is_some_and(|value| !valid_https_url(value))
-        {
-            return Err(XaiNativeAuthError::InvalidTokenResponse(
-                CredentialRefreshFailureReason::TokenShape,
-            ));
-        }
-        Ok(())
-    }
-}
-
-impl Drop for DeviceResponse {
-    fn drop(&mut self) {
-        self.device_code.zeroize();
-    }
-}
-
-#[derive(Deserialize)]
-struct OAuthErrorResponse {
-    error: String,
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RevokeResponse {}
-
-/// Tests never bind the pinned xAI callback port.
-#[cfg(test)]
-fn refuse_pinned_test_loopback(ports: &[u16]) {
-    assert_ne!(
-        ports, XAI_OAUTH.loopback_ports,
-        "tests never bind the pinned xAI callback port"
-    );
-}
 
 fn authorization_url(
     endpoints: &AuthEndpoints,
@@ -1100,19 +1021,6 @@ fn valid_token_component(value: &str, maximum: usize) -> bool {
         && value.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b':')
         })
-}
-
-fn valid_display_value(value: &str, maximum: usize) -> bool {
-    !value.is_empty() && value.len() <= maximum && !value.chars().any(char::is_control)
-}
-
-fn valid_https_url(value: &str) -> bool {
-    Url::parse(value).is_ok_and(|url| {
-        url.scheme() == "https"
-            && url.host_str().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-    })
 }
 
 fn status_error(status: StatusCode) -> XaiNativeAuthError {
