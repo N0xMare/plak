@@ -102,9 +102,7 @@ class ResponsibilityReportTests(unittest.TestCase):
         self.assertRegex(
             provider_root, r"(?s)#\[cfg\(all\(\s*test,.*?\)\)\]\s*mod native_auth_fixture;"
         )
-        self.assertRegex(
-            provider_root, r"(?s)#\[cfg\(all\(\s*test,.*?\)\)\]\s*mod test_http;"
-        )
+        self.assertRegex(provider_root, r"(?s)#\[cfg\(all\(\s*test,.*?\)\)\]\s*mod test_http;")
         for name, relative in LOC.TEST_ONLY_EXTERNAL_SOURCES:
             self.assertTrue((ROOT / self.package(name).relative(relative)).is_file(), relative)
 

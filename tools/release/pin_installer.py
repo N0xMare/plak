@@ -15,9 +15,8 @@ COMMAND = re.compile(
     r" \| PLAK_VERSION=(?P=version) sh$",
     re.MULTILINE,
 )
-CARGO_TAG = re.compile(
-    rf'{re.escape(f"plakous = {{ git = \"{REPO}\", tag = \"v")}(?P<version>{VERSION})"'
-)
+CARGO_TAG_PREFIX = f'plakous = {{ git = "{REPO}", tag = "v'
+CARGO_TAG = re.compile(rf'{re.escape(CARGO_TAG_PREFIX)}(?P<version>{VERSION})"')
 
 
 def update(root: Path, version: str) -> None:
