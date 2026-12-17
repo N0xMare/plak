@@ -228,6 +228,8 @@ impl LanguageModel for RouteModel {
             guard: self.guard.for_call(),
             transport: self.transport.clone(),
             class: SubscriptionRequestClass::Inference,
+            model: self.model.clone(),
+            account: Some(self.account_binding),
         };
         Ok(PreparedModelCall::new(record, move |call| {
             dispatch::run(dispatch, call)

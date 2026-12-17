@@ -17,7 +17,7 @@ use plakous_model::{
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-pub use crate::exchange::attempt::ReplaySafety;
+pub use crate::dispatch::retry::ReplaySafety;
 use crate::registry::{Api, Compat};
 use crate::transport::SseMessage;
 

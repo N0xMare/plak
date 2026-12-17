@@ -1,244 +1,55 @@
 //! The one attempt loop every route dispatches through.
 //!
-//! [`run`] sends a route's sealed bytes: before each physical attempt the
-//! [`DispatchGuard`] admits it (permit, fresh facts, due refresh, fence),
-//! the credential fields come from the custodian at exactly that fence, the
-//! route transport sends, the retry policy classifies the outcome and the
-//! codec's decoder reads the stream. Wire grammar stays in the codec.
+//! [`run`] sends a route's sealed bytes. The [`DispatchGuard`] admits the
+//! first physical attempt (permit, fresh facts, due refresh, fence) and
+//! readmits every later one at that same fence, which the custodian
+//! revalidates in [`Admitted::fields`] just before the send. The route
+//! transport sends, [`retry`] classifies the outcome and the codec's decoder
+//! reads the stream. Wire grammar stays in the codec.
 
-use std::sync::Arc;
+pub mod errors;
+mod guard;
+pub mod retry;
 
-use plakous_model::subscription_limit::{
-    SubscriptionLimitError, SubscriptionRequestClass, SubscriptionRequestGate,
-    SubscriptionRequestPermit,
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use futures_channel::mpsc;
+use futures_util::future::{Either, select};
+use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _};
+use plakous_model::subscription_limit::SubscriptionRequestClass;
+use plakous_model::{
+    CancellationToken, Digest, ModelCallContext, ModelDispatchRejectionClass as Rejection,
+    ModelDispatchRetry, ModelError, ModelErrorKind, ModelEvent, ModelRetryDeclineReason,
+    ModelRetryLoss, ModelStream, ModelTransportFault, StartModelCall, Timestamp,
 };
-use plakous_model::{ModelCallContext, ModelError, ModelErrorKind, StartModelCall};
 
-use crate::auth::custody::{
-    AccountFacts, CredentialCustodian, CredentialFields, CustodyError, CustodySlot, ExpectedFence,
-    IdentityDigest, RefreshRequest,
+pub use guard::{Admitted, DispatchGuard, GuardError, Settled};
+use retry::{AttemptFacts, Jitter, ReplaySafety, RetryBudget, RetryFailure, RetryWindow};
+
+use crate::auth::custody::{CredentialFields, pinned};
+use crate::codec::{DecodeCx, DecodeError, Lowered, WireCodec};
+use crate::registry::{HeaderList, RouteSpec};
+use crate::transport::{
+    Bytes, CancellationToken as HttpCancellation, ErrorKind, ExchangeControl, Failure, HeaderMap,
+    HeaderName, HeaderValue, Headers, Limits, Method, Origin, Request, RouteTransport,
+    SensitiveBytes, SseDecoder, SseLimits, TransmissionFact, sensitive_header_value,
 };
-use crate::codec::{Lowered, WireCodec};
-use crate::registry::RouteSpec;
-use crate::transport::{RouteTransport, TransmissionFact};
 
-/// Why the guard refused a physical attempt. Nothing was sent.
-#[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
-pub enum GuardError {
-    /// The request gate refused a permit or its authorization.
-    #[error("the subscription request limit refused the attempt")]
-    Limit(#[from] SubscriptionLimitError),
-    /// The custodian refused.
-    #[error(transparent)]
-    Custody(#[from] CustodyError),
-    /// The credential has no account binding or generation to fence.
-    #[error("the credential is not ready")]
-    NotReady,
-    /// This logical call already spent its one refresh after a 401.
-    #[error("the credential was already refreshed once for this call")]
-    AlreadyRefreshed,
-    /// The refresh after a 401 left the rejected generation in place.
-    #[error("the provider rejected the credential and no newer one is available")]
-    StillRejected,
-}
+#[cfg(target_arch = "wasm32")]
+use plakous_model::local_runtime::{Instant, sleep};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Instant;
+#[cfg(not(target_arch = "wasm32"))]
+use tokio::time::sleep;
 
-/// Admits the physical attempts of one logical call against one custodied
-/// slot. Make one per call with [`DispatchGuard::for_call`]: the single
-/// refresh after a 401 is counted per guard.
-pub struct DispatchGuard {
-    custodian: Arc<dyn CredentialCustodian>,
-    slot: CustodySlot,
-    gate: Option<Arc<dyn SubscriptionRequestGate>>,
-    refreshed_after_rejection: bool,
-}
-
-impl DispatchGuard {
-    /// A guard over `slot` at `custodian`; `gate`, when present, meters
-    /// every physical attempt.
-    #[must_use]
-    pub fn new(
-        custodian: Arc<dyn CredentialCustodian>,
-        slot: CustodySlot,
-        gate: Option<Arc<dyn SubscriptionRequestGate>>,
-    ) -> Self {
-        Self {
-            custodian,
-            slot,
-            gate,
-            refreshed_after_rejection: false,
-        }
-    }
-
-    /// A fresh guard for one logical call over the same slot.
-    #[must_use]
-    pub fn for_call(&self) -> Self {
-        Self::new(
-            Arc::clone(&self.custodian),
-            self.slot.clone(),
-            self.gate.clone(),
-        )
-    }
-
-    /// The custodied slot.
-    #[must_use]
-    pub const fn slot(&self) -> &CustodySlot {
-        &self.slot
-    }
-
-    /// Current facts, read fresh.
-    ///
-    /// # Errors
-    /// Propagates the custodian's refusal.
-    pub async fn facts(&self) -> Result<AccountFacts, GuardError> {
-        Ok(self.custodian.facts(&self.slot).await?)
-    }
-
-    /// Admits one physical attempt: reserves a permit, reads facts, runs a
-    /// due refresh and captures the fence the attempt's fields must match.
-    /// `input_tokens` bounds an inference permit.
-    ///
-    /// # Errors
-    /// Refuses at the request limit or when the credential is not ready.
-    pub async fn admit(
-        &self,
-        class: SubscriptionRequestClass,
-        input_tokens: u64,
-    ) -> Result<Admitted, GuardError> {
-        let permit = match (&self.gate, class) {
-            (None, _) => None,
-            (Some(gate), SubscriptionRequestClass::Inference) => {
-                Some(gate.acquire_inference(input_tokens.max(1))?)
-            }
-            (Some(gate), class) => Some(gate.acquire(class)?),
-        };
-        let facts = self.facts().await?;
-        let expected = facts.expected_fence().ok_or(GuardError::NotReady)?;
-        let facts = self
-            .custodian
-            .refresh(&self.slot, RefreshRequest::IfDue { expected })
-            .await?;
-        self.admitted(&facts, permit)
-    }
-
-    /// After the provider answered 401 to `rejected`, claims the call's one
-    /// refresh of that exact generation and admits one more attempt.
-    ///
-    /// # Errors
-    /// Refuses a second claim in the same call, and a refresh that left the
-    /// rejected generation in place.
-    pub async fn on_unauthorized(
-        &mut self,
-        rejected: &Settled,
-        class: SubscriptionRequestClass,
-        input_tokens: u64,
-    ) -> Result<Admitted, GuardError> {
-        if self.refreshed_after_rejection {
-            return Err(GuardError::AlreadyRefreshed);
-        }
-        self.refreshed_after_rejection = true;
-        let facts = self
-            .custodian
-            .refresh(
-                &self.slot,
-                RefreshRequest::AfterRejection {
-                    rejected: rejected.fence,
-                    selection_epoch_digest: rejected.selection_epoch_digest,
-                },
-            )
-            .await?;
-        if facts.generation == Some(rejected.fence.generation) {
-            return Err(GuardError::StillRejected);
-        }
-        let mut admitted = self.admit(class, input_tokens).await?;
-        if admitted.fence.account_binding != rejected.fence.account_binding {
-            admitted.permit = None;
-            return Err(GuardError::Custody(CustodyError::AccountChanged));
-        }
-        Ok(admitted)
-    }
-
-    fn admitted(
-        &self,
-        facts: &AccountFacts,
-        permit: Option<Box<dyn SubscriptionRequestPermit>>,
-    ) -> Result<Admitted, GuardError> {
-        let fence = facts.expected_fence().ok_or(GuardError::NotReady)?;
-        facts.check_fence(&fence)?;
-        Ok(Admitted {
-            custodian: Arc::clone(&self.custodian),
-            slot: self.slot.clone(),
-            fence,
-            selection_epoch_digest: facts.selection_epoch_digest,
-            permit,
-            authorized: false,
-        })
-    }
-}
-
-/// One admitted physical attempt.
-pub struct Admitted {
-    custodian: Arc<dyn CredentialCustodian>,
-    slot: CustodySlot,
-    fence: ExpectedFence,
-    selection_epoch_digest: Option<IdentityDigest>,
-    permit: Option<Box<dyn SubscriptionRequestPermit>>,
-    authorized: bool,
-}
-
-impl Admitted {
-    /// The fence the attempt was admitted at.
-    #[must_use]
-    pub const fn fence(&self) -> &ExpectedFence {
-        &self.fence
-    }
-
-    /// The credential fields at exactly the admitted fence. Authorizes the
-    /// permit, so call it immediately before sending, once.
-    ///
-    /// # Errors
-    /// Refuses when the fence moved or the permit cannot be authorized.
-    pub async fn fields(&mut self) -> Result<CredentialFields, GuardError> {
-        let fields = self.custodian.fields(&self.slot, &self.fence).await?;
-        if let Some(permit) = &mut self.permit {
-            permit.authorize_dispatch()?;
-        }
-        self.authorized = true;
-        Ok(fields)
-    }
-
-    /// Ends the attempt. Only proof that nothing was sent refunds the
-    /// permit; any other fact keeps the charge.
-    #[must_use]
-    pub fn settle(mut self, sent: TransmissionFact) -> Settled {
-        if self.authorized
-            && sent == TransmissionFact::NotStarted
-            && let Some(permit) = &mut self.permit
-        {
-            // A failed refund keeps the charge, the conservative outcome.
-            let _ = permit.refund_not_started();
-        }
-        Settled {
-            fence: self.fence,
-            selection_epoch_digest: self.selection_epoch_digest,
-        }
-    }
-}
-
-/// What remains of a settled attempt: the fence a 401 rejected.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Settled {
-    fence: ExpectedFence,
-    selection_epoch_digest: Option<IdentityDigest>,
-}
-
-impl Settled {
-    /// The fence the attempt was sent at.
-    #[must_use]
-    pub const fn fence(&self) -> &ExpectedFence {
-        &self.fence
-    }
-}
+/// Each physical attempt's budget up to its response head, unless the
+/// caller sets a shorter one.
+const DISPATCH_TIMEOUT: Duration = Duration::from_secs(120);
+/// The most of an error body read for classification.
+const MAX_ERROR_BODY: usize = 64 * 1024;
 
 /// Everything one logical call dispatches with.
 pub struct Dispatch {
@@ -246,30 +57,580 @@ pub struct Dispatch {
     pub spec: &'static RouteSpec,
     /// The route's codec.
     pub codec: &'static dyn WireCodec,
-    /// The sealed request.
+    /// The sealed request: never rebuilt between physical attempts.
     pub lowered: Arc<Lowered>,
     /// Non-secret route headers, already added by the route's hook.
-    pub headers: crate::registry::HeaderList,
+    pub headers: HeaderList,
     /// This call's guard.
     pub guard: DispatchGuard,
     /// Direct or through a credential gateway.
     pub transport: RouteTransport,
     /// The request class the call is metered as.
     pub class: SubscriptionRequestClass,
+    /// The wire model id the request names.
+    pub model: String,
+    /// The account binding replay envelopes are scoped to.
+    pub account: Option<Digest>,
 }
 
-/// Runs one logical call: the attempt loop over `dispatch`.
-///
-/// Until the loop lands every call refuses unsent, so no route can reach
-/// upstream through an unfinished path.
+/// Runs one logical call: the attempt loop over `dispatch`. The request URL
+/// is the row's exact origin and path, and only a pinned one is sent.
 pub fn run(dispatch: Dispatch, call: ModelCallContext) -> StartModelCall {
     Box::pin(async move {
-        let _ = (dispatch, call);
-        Err(ModelError::new(
-            ModelErrorKind::Unavailable,
-            "the route dispatch loop is not available in this build",
-        ))
+        let spec = dispatch.spec;
+        let origin = spec.origin.trim_end_matches('/');
+        let pinned = spec.pins.is_empty() || pinned(spec.pins, "POST", origin, spec.path).is_some();
+        let origin = Origin::parse(spec.origin)
+            .ok()
+            .filter(|_| pinned)
+            .ok_or_else(|| {
+                errors::unsent(
+                    ModelErrorKind::InvalidConfiguration,
+                    Rejection::Binding,
+                    "the route's inference URL is not configured and pinned",
+                )
+            })?;
+        let upstream = upstream(&dispatch.transport)?;
+        let (stream, _) = start(dispatch, call, upstream, origin, real_sleep).await?;
+        Ok(stream)
     })
+}
+
+/// How the loop waits between attempts; tests pass one that returns at once.
+pub(crate) type Sleep = fn(Duration) -> Pin<Box<dyn Future<Output = ()> + Send>>;
+
+fn real_sleep(delay: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    Box::pin(sleep(delay))
+}
+
+/// One settled physical attempt: what may have reached the peer, and the
+/// authority granted for the next attempt when one followed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct Sent {
+    pub fact: TransmissionFact,
+    pub next: Option<ModelDispatchRetry>,
+}
+
+type Log = Arc<Mutex<Vec<Sent>>>;
+type Events = mpsc::Sender<Result<ModelEvent, ModelError>>;
+
+/// Admits the first attempt and returns the stream that drives the rest,
+/// with the log of settled attempts.
+pub(crate) async fn start(
+    dispatch: Dispatch,
+    call: ModelCallContext,
+    upstream: Upstream,
+    origin: Origin,
+    sleep: Sleep,
+) -> Result<(ModelStream, Log), ModelError> {
+    let admitted = dispatch
+        .guard
+        .admit(dispatch.class, input_tokens(&dispatch.lowered))
+        .await
+        .map_err(|error| errors::guard_error(&error))?;
+    let log = Log::default();
+    let (events, receiver) = mpsc::channel(32);
+    let call = Call {
+        hard: call.deadline().and_then(deadline_instant),
+        timeout: call
+            .dispatch_timeout()
+            .map_or(DISPATCH_TIMEOUT, |budget| budget.min(DISPATCH_TIMEOUT)),
+        body: Bytes::from(dispatch.lowered.body.clone()),
+        context: call,
+        upstream,
+        origin,
+        sleep,
+        log: Arc::clone(&log),
+    };
+    let driver = drive(dispatch, call, admitted, events)
+        .into_stream()
+        .filter_map(|()| std::future::ready(None));
+    Ok((
+        Box::pin(futures_util::stream::select(receiver, driver)),
+        log,
+    ))
+}
+
+struct Call {
+    context: ModelCallContext,
+    upstream: Upstream,
+    origin: Origin,
+    sleep: Sleep,
+    hard: Option<Instant>,
+    timeout: Duration,
+    body: Bytes,
+    log: Log,
+}
+
+impl Call {
+    fn cancellation(&self) -> &CancellationToken {
+        self.context.cancellation()
+    }
+}
+
+enum End {
+    /// The terminal response was delivered.
+    Done,
+    /// The call ends with this error.
+    Fail(ModelError),
+    /// The retry policy decides; the error ends the call if it declines.
+    Retry(ModelError, RetryFailure),
+    /// HTTP 401 the call may renew once.
+    Unauthorized(ModelError),
+}
+
+async fn drive(mut dispatch: Dispatch, call: Call, first: Admitted, mut events: Events) {
+    let tokens = input_tokens(&dispatch.lowered);
+    let turn_rooted = call.context.ordinary_round();
+    let mut facts = AttemptFacts {
+        replay_safety: dispatch.lowered.replay_safety,
+        ..AttemptFacts::default()
+    };
+    let mut budget = RetryBudget::default();
+    let mut admitted = first;
+    loop {
+        let started = Instant::now();
+        let (sent, end) = attempt(&dispatch, &call, &mut admitted, &mut facts, &mut events).await;
+        let settled = admitted.settle(sent);
+        let (error, next) = match end {
+            End::Done => (None, None),
+            End::Fail(error) => (Some(error), None),
+            // A 401 renews once, and only a body whose replay costs nothing more.
+            End::Unauthorized(error) => {
+                let renewed = if turn_rooted
+                    && facts.replay_safety == ReplaySafety::CostOnly
+                    && budget.permits_renewal(facts)
+                {
+                    let guard = &mut dispatch.guard;
+                    guard
+                        .on_unauthorized(&settled, dispatch.class, tokens)
+                        .await
+                        .ok()
+                } else {
+                    None
+                };
+                (
+                    Some(error),
+                    renewed.map(|next| (ModelDispatchRetry::Refused, next)),
+                )
+            }
+            End::Retry(error, failure) => {
+                let next = failure.dispatch_retry();
+                let window = RetryWindow {
+                    remaining: call
+                        .hard
+                        .map(|hard| hard.saturating_duration_since(Instant::now())),
+                    elapsed: started.elapsed(),
+                    turn_rooted,
+                };
+                let notice = budget.evaluate(&mut facts, window, failure, Jitter::random());
+                let (declined, delay) = (notice.loss().declined_reason.is_some(), notice.delay());
+                if events.send(Ok(ModelEvent::Retry(notice))).await.is_err() || declined {
+                    (Some(error), None)
+                } else if let Either::Right(_) =
+                    select((call.sleep)(delay), call.cancellation().cancelled()).await
+                {
+                    (Some(ModelError::cancelled()), None)
+                } else {
+                    match dispatch.guard.readmit(&settled, dispatch.class, tokens) {
+                        Ok(admitted) => (Some(error), Some((next, admitted))),
+                        Err(refusal) => (Some(errors::guard_error(&refusal)), None),
+                    }
+                }
+            }
+        };
+        let retry = next.as_ref().map(|(retry, _)| *retry);
+        if let Ok(mut log) = call.log.lock() {
+            log.push(Sent {
+                fact: sent,
+                next: retry,
+            });
+        }
+        let Some((retry, next)) = next else {
+            if let Some(error) = error {
+                let _ = events.send(Err(error)).await;
+            }
+            return;
+        };
+        if let Some(fence) = call.context.dispatch_fence() {
+            fence.permit_retry(retry);
+        }
+        admitted = next;
+    }
+}
+
+/// One physical attempt: fields at the fence, send, then the error body or
+/// the stream.
+async fn attempt(
+    dispatch: &Dispatch,
+    call: &Call,
+    admitted: &mut Admitted,
+    facts: &mut AttemptFacts,
+    events: &mut Events,
+) -> (TransmissionFact, End) {
+    let unsent = |error| (TransmissionFact::NotStarted, End::Fail(error));
+    let mut fields = match admitted.fields().await {
+        Ok(fields) => fields,
+        Err(error) => return unsent(errors::guard_error(&error)),
+    };
+    let hold = fields.take_hold();
+    let Some(request) = request(dispatch, call, fields) else {
+        let message = "the request could not be framed";
+        return unsent(errors::unsent(
+            ModelErrorKind::InvalidRequest,
+            Rejection::Binding,
+            message,
+        ));
+    };
+    facts.physical = facts.physical.saturating_add(1);
+    let http = HttpCancellation::new();
+    let head_deadline = Instant::now() + call.timeout;
+    let head_deadline = call
+        .hard
+        .map_or(head_deadline, |hard| hard.min(head_deadline));
+    let control =
+        ExchangeControl::streaming(head_deadline, http.clone()).with_body_deadline(call.hard);
+    #[cfg(feature = "gateway-client")]
+    let control = control
+        .with_exact_fence()
+        .with_dispatch_fence(call.context.dispatch_fence().cloned())
+        .with_dispatch_parking(call.context.dispatch_parking().cloned());
+    let head = joined(
+        send(&call.upstream, request, control),
+        call.cancellation(),
+        &http,
+    )
+    .await;
+    drop(hold);
+    let head = match head {
+        Ok(head) => head,
+        Err(failure) => {
+            let error = errors::transport_error(failure);
+            let end = match RetryFailure::transport(failure) {
+                Some(retry) if failure.kind() != ErrorKind::Cancelled => End::Retry(error, retry),
+                _ => End::Fail(error),
+            };
+            return (failure.transmission(), end);
+        }
+    };
+    let end = if (200..300).contains(&head.status) {
+        stream(dispatch, call, head.body, &http, events).await
+    } else {
+        error_response(dispatch, call, head, &http).await
+    };
+    (TransmissionFact::MayHaveTransmitted, end)
+}
+
+/// The sealed body at the route's exact path, its headers, and the
+/// credential fields as sensitive header values.
+fn request(dispatch: &Dispatch, call: &Call, fields: CredentialFields) -> Option<Request> {
+    let mut headers = HeaderMap::new();
+    let content = [
+        ("content-type", "application/json"),
+        ("accept", "text/event-stream"),
+    ];
+    for (name, value) in content {
+        headers.insert(
+            HeaderName::from_static(name),
+            HeaderValue::from_static(value),
+        );
+    }
+    for (name, value) in dispatch.headers.iter() {
+        headers.append(name.clone(), value.clone());
+    }
+    for (name, field) in fields {
+        let name = HeaderName::from_bytes(name.as_bytes()).ok()?;
+        let value = sensitive_header_value(SensitiveBytes::new(field.into_header_bytes())).ok()?;
+        headers.append(name, value);
+    }
+    let limits = Limits::for_streaming_inference();
+    let body = call.body.clone();
+    Request::new(
+        call.origin.clone(),
+        Method::POST,
+        dispatch.spec.path,
+        headers,
+        body,
+        &limits,
+    )
+    .ok()
+}
+
+/// Classifies a non-success response: the route's hook first, then a 401,
+/// exhausted entitlement and the statuses the retry policy owns.
+async fn error_response(
+    dispatch: &Dispatch,
+    call: &Call,
+    head: Head,
+    http: &HttpCancellation,
+) -> End {
+    let mut body = head.body;
+    let mut bytes = Vec::new();
+    while bytes.len() <= MAX_ERROR_BODY {
+        match joined(body.next_chunk(), call.cancellation(), http).await {
+            Some(Ok(chunk)) => bytes.extend_from_slice(&chunk),
+            _ => break,
+        }
+    }
+    let _ = body.close().await;
+    bytes.truncate(MAX_ERROR_BODY);
+    if let Some(error) = errors::route_error(dispatch.spec, head.status, &head.headers, &bytes) {
+        return End::Fail(error);
+    }
+    let error = errors::status_error(dispatch.codec, head.status, &bytes);
+    let disabled = retry::retry_disabled(&head.headers);
+    if head.status == 401 && !disabled {
+        return End::Unauthorized(error);
+    }
+    let advice = head
+        .headers
+        .get(&HeaderName::from_static("retry-after"))
+        .and_then(|value| value.to_str().ok())
+        .and_then(retry::retry_after);
+    match RetryFailure::status(head.status, advice, error.message().to_owned()) {
+        _ if errors::body_reports_usage_limit(&bytes) => End::Fail(error),
+        Some(failure) if disabled => End::Retry(
+            error,
+            failure.with_decline(ModelRetryDeclineReason::RetryDisabled),
+        ),
+        Some(failure) => End::Retry(error, failure),
+        None => End::Fail(error),
+    }
+}
+
+/// Feeds the body's SSE frames to the codec's decoder and forwards events;
+/// only the decoder's `finish` produces the terminal response.
+async fn stream(
+    dispatch: &Dispatch,
+    call: &Call,
+    mut body: Body,
+    http: &HttpCancellation,
+    events: &mut Events,
+) -> End {
+    let spec = dispatch.spec;
+    let mut decoder = dispatch.codec.decoder(&DecodeCx {
+        compat: &spec.compat,
+        protocol: spec.protocol,
+        model: &dispatch.model,
+        account: dispatch.account,
+        output_limit: dispatch.lowered.output_limit,
+    });
+    let mut sse = SseDecoder::new(SseLimits::default());
+    let mut out = Vec::new();
+    let mut loss = ModelRetryLoss::default();
+    let mut delivered = false;
+    loop {
+        let chunk = joined(body.next_chunk(), call.cancellation(), http).await;
+        let eof = chunk.is_none();
+        let frames = match chunk {
+            Some(Ok(bytes)) => sse.push(&bytes),
+            None => sse.finish(),
+            Some(Err(failure)) => {
+                let _ = body.close().await;
+                let error = errors::transport_error(failure);
+                return match retry::transport_fault(failure) {
+                    Some(fault) if failure.kind() != ErrorKind::Cancelled => {
+                        let detail = format!("{failure:?}");
+                        let interrupted = RetryFailure::interrupted(fault, detail, delivered, loss);
+                        End::Retry(
+                            error,
+                            interrupted.with_phase(retry::retry_phase(failure.phase())),
+                        )
+                    }
+                    _ => End::Fail(error),
+                };
+            }
+        };
+        // A residual unterminated frame at EOF is truncation.
+        let pushed = match frames {
+            Ok(frames) => frames
+                .into_iter()
+                .try_for_each(|frame| decoder.push(frame, &mut out)),
+            Err(_) if eof => Err(DecodeError::incomplete()),
+            Err(error) => Err(DecodeError::invalid_event(error.to_string())),
+        };
+        for event in out.drain(..) {
+            loss.observe(&event);
+            delivered = true;
+            if events.send(Ok(event)).await.is_err() {
+                let _ = body.close().await;
+                return End::Fail(ModelError::cancelled());
+            }
+        }
+        if let Err(error) = pushed {
+            let _ = body.close().await;
+            return decode_failure(error, delivered, loss);
+        }
+        if eof {
+            break;
+        }
+    }
+    match decoder.finish() {
+        Ok(response) => {
+            let _ = events
+                .send(Ok(ModelEvent::ResponseCompleted(response)))
+                .await;
+            End::Done
+        }
+        Err(error) => decode_failure(error, delivered, loss),
+    }
+}
+
+/// A decode failure replays only when the stream was cut short or the
+/// provider named a transient refusal in band.
+fn decode_failure(error: DecodeError, delivered: bool, loss: ModelRetryLoss) -> End {
+    let error = error.into_model_error();
+    let fault = match error.kind() {
+        ModelErrorKind::IncompleteResponse => ModelTransportFault::EndOfStream,
+        ModelErrorKind::RateLimited => ModelTransportFault::RateLimited,
+        ModelErrorKind::Unavailable => ModelTransportFault::Overloaded,
+        _ => return End::Fail(error),
+    };
+    let detail = error.message().to_owned();
+    End::Retry(
+        error,
+        RetryFailure::interrupted(fault, detail, delivered, loss),
+    )
+}
+
+/// Runs `work`; on caller cancellation, cancels the exchange and still
+/// joins `work`, so transport cleanup is never detached.
+async fn joined<F: Future>(
+    work: F,
+    cancellation: &CancellationToken,
+    http: &HttpCancellation,
+) -> F::Output {
+    let mut work = std::pin::pin!(work);
+    match select(work.as_mut(), cancellation.cancelled()).await {
+        Either::Left((output, _)) => output,
+        Either::Right(((), _)) => {
+            http.cancel();
+            work.await
+        }
+    }
+}
+
+fn input_tokens(lowered: &Lowered) -> u64 {
+    u64::try_from(lowered.body.len()).unwrap_or(u64::MAX).max(1)
+}
+
+/// The caller's wall-clock deadline on the monotonic clock.
+fn deadline_instant(at: Timestamp) -> Option<Instant> {
+    let at = UNIX_EPOCH.checked_add(Duration::new(at.seconds(), at.nanoseconds()))?;
+    Some(Instant::now() + at.duration_since(wall_now()?).unwrap_or_default())
+}
+
+/// UTC, for deadlines and HTTP-date retry advice; an unscoped wasm caller
+/// has no wall clock.
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    allow(
+        clippy::unnecessary_wraps,
+        reason = "the scoped wasm clock may be absent"
+    )
+)]
+fn wall_now() -> Option<SystemTime> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let now = plakous_model::local_runtime::wall_now()?;
+        UNIX_EPOCH.checked_add(Duration::new(now.seconds(), now.nanoseconds()))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    Some(SystemTime::now())
+}
+
+/// A response head and its body.
+struct Head {
+    status: u16,
+    headers: Headers,
+    body: Body,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type Upstream = crate::transport::Client;
+#[cfg(not(target_arch = "wasm32"))]
+type Body = crate::transport::ResponseBody;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn upstream(transport: &RouteTransport) -> Result<Upstream, ModelError> {
+    let client =
+        crate::transport::Client::new(Limits::for_streaming_inference()).map_err(|_| {
+            let message = "the HTTP client could not be configured";
+            errors::unsent(ModelErrorKind::Unavailable, Rejection::Unavailable, message)
+        })?;
+    Ok(transport.client(client))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn send(
+    client: &Upstream,
+    request: Request,
+    control: ExchangeControl,
+) -> Result<Head, Failure> {
+    let response = client.execute(request, control).await?;
+    let (status, headers) = (response.status().as_u16(), response.headers().clone());
+    Ok(Head {
+        status,
+        headers,
+        body: response.into_body(),
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) type Upstream = Arc<crate::transport::relay::RelayClient>;
+
+/// The host holds no upstream credentials: only a credential gateway sends.
+#[cfg(target_arch = "wasm32")]
+fn upstream(transport: &RouteTransport) -> Result<Upstream, ModelError> {
+    transport.gateway().cloned().ok_or_else(|| {
+        let message = "a hosted route sends only through a credential gateway";
+        errors::unsent(
+            ModelErrorKind::InvalidConfiguration,
+            Rejection::Binding,
+            message,
+        )
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn send(
+    relay: &Upstream,
+    request: Request,
+    control: ExchangeControl,
+) -> Result<Head, Failure> {
+    let limits = Limits::for_streaming_inference();
+    let response = relay.execute(&limits, request, control).await?;
+    let (status, headers) = (
+        response.status().as_u16(),
+        Headers::from_host(response.headers().clone()),
+    );
+    Ok(Head {
+        status,
+        headers,
+        body: Body(Box::new(response)),
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+struct Body(Box<crate::transport::relay::RelayResponse>);
+
+#[cfg(target_arch = "wasm32")]
+impl Body {
+    async fn next_chunk(&mut self) -> Option<Result<Bytes, Failure>> {
+        use crate::transport::relay::RelayBodyFrame;
+        loop {
+            match self.0.next_frame().await? {
+                Ok(RelayBodyFrame::Data(bytes)) => return Some(Ok(bytes)),
+                Ok(RelayBodyFrame::Trailers(_)) => {}
+                Err(failure) => return Some(Err(failure)),
+            }
+        }
+    }
+
+    async fn close(self) -> Result<(), Failure> {
+        (*self.0).close().await;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
