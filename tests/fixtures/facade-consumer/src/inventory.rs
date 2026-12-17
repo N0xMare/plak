@@ -379,14 +379,12 @@ pub(crate) fn agent_workflow_is_nameable_through_the_facade() {
 /// leases, compare-and-swap receipts, or a backend implementation.
 pub(crate) fn exact_session_workflow_is_nameable_through_the_facade() {
     use plakous::sessions::{
-        AbandonCompactionOutcome,
-        AbandonCompactionRequest, AgentSessions, AgentSessionsError, AgentSessionsErrorKind,
-        ArchiveSessionReport, ArtifactPortability, CompactReason, CompactSessionOutcome,
-        CompactSessionRequest, ContextQuery, ContextStatusRequest, CreateSessionOutcome,
-        CreateSessionRequest, DeleteSessionReport, ForkSessionOutcome, ForkSessionRequest,
-        OpenSessionOutcome, OpenSessionRequest, OpenedSession, PortableSessionHistory,
-        RebindSessionOutcome, RebindSessionRequest, RecoverEffectEvidenceOutcome,
-        RecoverEffectEvidenceRequest, RecoverSessionOutcome, RecoverSessionRequest,
+        AgentSessions, AgentSessionsError, AgentSessionsErrorKind, ArchiveSessionReport,
+        ArtifactPortability, CompactReason, CompactSessionOutcome, CompactSessionRequest,
+        ContextQuery, ContextStatusRequest, CreateSessionOutcome, CreateSessionRequest,
+        DeleteSessionReport, ForkSessionOutcome, ForkSessionRequest, OpenSessionOutcome,
+        OpenSessionRequest, OpenedSession, PortableSessionHistory, RebindSessionOutcome,
+        RebindSessionRequest, RecoverEffectEvidenceOutcome, RecoverEffectEvidenceRequest,
         RecoveryObligationReport, RecoveryRequiredReport, SESSION_HISTORY_VISIBILITY_REVISION,
         SessionBackend, SessionBindingReport, SessionCallDetail, SessionCallDetailOutcome,
         SessionCallDetailText, SessionContextStatus, SessionContextStatusKind,
@@ -399,8 +397,6 @@ pub(crate) fn exact_session_workflow_is_nameable_through_the_facade() {
     };
 
     fn hold<T: ?Sized>(_: &T) {}
-    hold(&std::any::type_name::<AbandonCompactionOutcome>());
-    hold(&std::any::type_name::<AbandonCompactionRequest>());
     hold(&std::any::type_name::<AgentSessions>());
     hold(&std::any::type_name::<AgentSessionsError>());
     hold(&std::any::type_name::<AgentSessionsErrorKind>());
@@ -422,8 +418,6 @@ pub(crate) fn exact_session_workflow_is_nameable_through_the_facade() {
     hold(&std::any::type_name::<PortableSessionHistory>());
     hold(&std::any::type_name::<RebindSessionOutcome>());
     hold(&std::any::type_name::<RebindSessionRequest>());
-    hold(&std::any::type_name::<RecoverSessionOutcome>());
-    hold(&std::any::type_name::<RecoverSessionRequest>());
     hold(&std::any::type_name::<RecoverEffectEvidenceOutcome>());
     hold(&std::any::type_name::<RecoverEffectEvidenceRequest>());
     hold(&std::any::type_name::<RecoveryObligationReport>());
@@ -500,22 +494,6 @@ pub(crate) fn exact_session_workflow_is_nameable_through_the_facade() {
             .await
     }
 
-    async fn recover_delete(
-        sessions: &AgentSessions,
-        archive: ArchiveSessionReport,
-    ) -> Result<DeleteSessionReport, AgentSessionsError> {
-        sessions
-            .recover_delete(archive.session_id(), archive.archived_revision())
-            .await
-    }
-
-    async fn recover(
-        sessions: &AgentSessions,
-        request: RecoverSessionRequest,
-    ) -> Result<RecoverSessionOutcome, AgentSessionsError> {
-        sessions.recover(request).await
-    }
-
     async fn recover_effect_evidence(
         sessions: &AgentSessions,
         request: RecoverEffectEvidenceRequest,
@@ -536,13 +514,6 @@ pub(crate) fn exact_session_workflow_is_nameable_through_the_facade() {
         call_id: plakous::model::CallId,
     ) -> Result<SessionCallDetailOutcome, AgentSessionsError> {
         sessions.call_detail(locator, call_id).await
-    }
-
-    fn inspect_history_page_sqlite(
-        path: &std::path::Path,
-        request: &SessionHistoryPageRequest,
-    ) -> Result<SessionHistoryPageOutcome, AgentSessionsError> {
-        AgentSessions::inspect_history_page_sqlite(path, request)
     }
 
     async fn context_status(
@@ -579,8 +550,6 @@ pub(crate) fn exact_session_workflow_is_nameable_through_the_facade() {
         release,
         archive,
         delete,
-        recover_delete,
-        recover,
         recover_effect_evidence,
         history_page,
         call_detail,
@@ -593,7 +562,7 @@ pub(crate) fn exact_session_workflow_is_nameable_through_the_facade() {
     );
     hold(&SESSION_HISTORY_VISIBILITY_REVISION);
 
-    let _ = (compose_sqlite, inspect_history_page_sqlite);
+    let _ = compose_sqlite;
 }
 
 pub(crate) fn public_memory_session_identities_are_exact_and_portable() {
@@ -709,19 +678,6 @@ pub(crate) async fn change_feed_replaces_receipt_reconciliation_in_supported_inv
         ]
     }
     hold(&seq_accessors);
-
-    {
-        hold(&|path: &std::path::Path,
-               page: FeedPageRequest,
-               items: &FeedItemsRequest,
-               call: &FeedCallRequest,
-               terminal: &FeedTerminalRequest| {
-            let _ = AgentSessions::inspect_feed_sqlite(path, page);
-            let _ = AgentSessions::inspect_feed_items_sqlite(path, items);
-            let _ = AgentSessions::inspect_feed_call_sqlite(path, call);
-            let _ = AgentSessions::inspect_feed_terminal_sqlite(path, terminal);
-        });
-    }
 
     let sessions =
         AgentSessions::new(SessionBackend::memory().expect("memory backend lease clock"))

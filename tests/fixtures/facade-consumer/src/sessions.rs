@@ -1,7 +1,7 @@
 //! Memory and SQLite semantic-session construction through the facade.
 
 use plakous::sessions::{
-    AgentSessions, AgentSessionsError, SessionBackend, SessionLocator, SessionTranscriptPart,
+    AgentSessions, AgentSessionsError, SessionBackend, SessionTranscriptPart,
     SessionTranscriptTail,
 };
 use std::path::Path;
@@ -21,9 +21,6 @@ pub(crate) fn surface_is_nameable() {
         let _: Option<&plakous::agent::AgentError> = session.replay_validation_error();
     };
     let _ = SessionBackend::memory().and_then(AgentSessions::new);
-    let _ = |path: &Path, locator: SessionLocator| {
-        AgentSessions::inspect_recovery_sqlite(path, locator)
-    };
     let _ = |tail: &SessionTranscriptTail, call_id| tail.composition_owner(call_id);
     let _ = |item: &plakous::sessions::SessionTranscriptItem| -> (u64, u32) {
         (item.position(), item.part_offset())
@@ -105,16 +102,6 @@ fn feed_surface_is_nameable() {
         subscription.changed().await
     }
     let _ = reads;
-    let _ = |path: &Path,
-             page: FeedPageRequest,
-             items: &FeedItemsRequest,
-             call: &FeedCallRequest,
-             terminal: &FeedTerminalRequest| {
-        let _ = AgentSessions::inspect_feed_sqlite(path, page);
-        let _ = AgentSessions::inspect_feed_items_sqlite(path, items);
-        let _ = AgentSessions::inspect_feed_call_sqlite(path, call);
-        let _ = AgentSessions::inspect_feed_terminal_sqlite(path, terminal);
-    };
     let _ = |ack: &plakous::agent::CommandAck,
              result: &plakous::agent::TurnResult,
              event: &plakous::agent::AgentEvent,

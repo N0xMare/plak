@@ -349,18 +349,6 @@ async fn lifecycle() -> ResultBox<()> {
     Ok(())
 }
 #[allow(dead_code)]
-async fn process_exit_release(
-    session: plakous::sessions::OpenedSession,
-    peers: &[plakous::agent::Agent],
-    sessions: &plakous::sessions::AgentSessions,
-    job_budget: std::time::Duration,
-) -> Result<plakous::sessions::SessionLocator, plakous::sessions::AgentSessionsError> {
-    sessions.passive_checkpoint().await?;
-    plakous::sessions::abandon_and_release(peers, job_budget).await?;
-    session.abandon_and_release(peers, job_budget).await
-}
-
-#[allow(dead_code)]
 async fn same_branch_owner_transfer(
     session: plakous::sessions::OpenedSession,
 ) -> Result<plakous::sessions::SessionLocator, plakous::sessions::AgentSessionsError> {
