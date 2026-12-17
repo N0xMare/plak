@@ -13,9 +13,16 @@ CREATE TABLE store_meta (
   format_epoch INTEGER NOT NULL CHECK (format_epoch >= 42),
   schema_rev   INTEGER NOT NULL CHECK (schema_rev >= 29),
   generation   INTEGER NOT NULL CHECK (generation BETWEEN 0 AND 9007199254740991),
-  seed         TEXT CHECK (seed IS NULL OR length(seed) BETWEEN 1 AND 512)
+  seed         TEXT CHECK (seed IS NULL OR length(seed) BETWEEN 1 AND 512),
+  -- Aggregate usage, moved by each write that changes it.
+  checkpoints  INTEGER NOT NULL DEFAULT 0 CHECK (checkpoints >= 0),
+  objects      INTEGER NOT NULL DEFAULT 0 CHECK (objects >= 0),
+  object_bytes INTEGER NOT NULL DEFAULT 0 CHECK (object_bytes >= 0),
+  -- Reclamation a committed tombstone or prune horizon still owes.
+  deleting     INTEGER NOT NULL DEFAULT 0 CHECK (deleting IN (0, 1)),
+  pruning      INTEGER NOT NULL DEFAULT 0 CHECK (pruning >= 0)
 ) STRICT;
-INSERT INTO store_meta VALUES (1, 42, 29, 0, NULL);
+INSERT INTO store_meta (id, format_epoch, schema_rev, generation) VALUES (1, 42, 29, 0);
 
 CREATE TABLE sessions (
   session_id      TEXT PRIMARY KEY,
@@ -34,6 +41,7 @@ CREATE TABLE sessions (
   feed_floor      INTEGER NOT NULL CHECK (feed_floor >= 1),
   history_epoch   INTEGER NOT NULL CHECK (history_epoch >= 0),
   next_op         INTEGER NOT NULL CHECK (next_op >= 1),
+  prune_below     INTEGER CHECK (prune_below IS NULL OR prune_below >= 1),
   binding         BLOB NOT NULL,
   context         BLOB NOT NULL
 ) STRICT, WITHOUT ROWID;

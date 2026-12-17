@@ -3,11 +3,11 @@
 //! an open resumes what a crash left.
 
 use plakous_agent::internal::rows::SessionState;
-use plakous_agent::internal::{FeedChange, SessionId, StoreReclaimMode};
+use plakous_agent::internal::{SessionId, StoreReclaimMode};
 
 use super::Meta;
 use super::codec::{
-    Result, all, decode_record, exec, int, load_session, one, parse, text_at, uint_at,
+    Result, account, all, exactly_one, exec, int, load_session, one, parse, text_at, uint_at,
 };
 use super::commit::fenced;
 use crate::sessions::store::sql::{Sql, bind};
@@ -30,22 +30,66 @@ const CHILD_TABLES: [(&str, &str); 10] = [
     ("named_state", "session_id, key"),
 ];
 
-/// Removes one batch of the rows deleted sessions left. Returns the rows
+/// What one removed row of `table` took from the aggregate usage, as
+/// `[checkpoints, objects, bytes]` sums over its rows.
+fn usage_of(table: &str) -> Option<&'static str> {
+    Some(match table {
+        "items" => "0, count(*), sum(length(bytes))",
+        "tool_calls" => "0, 0, sum(length(body))",
+        "attempts" => "0, 0, sum(COALESCE(length(body), 0) + COALESCE(length(usage), 0))",
+        "body_parts" => {
+            "0, sum(kind IN ('call', 'attempt')),
+             sum(CASE WHEN kind IN ('call', 'attempt') THEN length(bytes) ELSE 0 END)"
+        }
+        "feed" => "sum(checkpoint_id IS NOT NULL), 0, 0",
+        _ => return None,
+    })
+}
+
+/// Deletes the rows of `table` whose `key` `select` names, and takes them
+/// out of the stored usage in the same transaction. Returns the count.
+fn remove<C: Sql>(
+    c: &C,
+    table: &str,
+    key: &str,
+    select: &str,
+    bindings: crate::sessions::store::sql::Bindings<'_>,
+) -> Result<u64> {
+    let chosen = format!("FROM {table} WHERE ({key}) IN ({select})");
+    if let Some(usage) = usage_of(table) {
+        let [checkpoints, objects, bytes] =
+            one(c, &format!("SELECT {usage} {chosen}"), bindings, |r| {
+                Ok([
+                    r.get::<_, Option<i64>>(0)?.unwrap_or(0),
+                    r.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                    r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                ])
+            })?
+            .unwrap_or([0; 3]);
+        account(c, [-checkpoints, -objects, -bytes])?;
+    }
+    Ok(exec(c, &format!("DELETE {chosen}"), bindings)? as u64)
+}
+
+/// Removes one batch of the rows deleted sessions left; the batch that
+/// finds none left clears the store's pending mark. Returns the rows
 /// removed and whether more remain.
 pub(super) fn deleted_batch<C: Sql>(c: &mut C, meta: &Meta) -> Result<(u64, bool)> {
     c.write(|c| {
         fenced(c, meta)?;
         let mut left = RECLAIM_BATCH;
         for (table, key) in CHILD_TABLES {
-            let removed = exec(
+            let removed = remove(
                 c,
+                table,
+                key,
                 &format!(
-                    "DELETE FROM {table} WHERE ({key}) IN (SELECT {key} FROM {table}
+                    "SELECT {key} FROM {table}
                      WHERE session_id IN (SELECT session_id FROM sessions WHERE state = 3)
-                     LIMIT ?1)"
+                     ORDER BY {key} LIMIT ?1"
                 ),
                 bind![int(left)?],
-            )? as u64;
+            )?;
             // A table with rows left takes the whole batch; later tables
             // wait, so no row outlives one it references.
             left -= removed.min(left);
@@ -53,6 +97,11 @@ pub(super) fn deleted_batch<C: Sql>(c: &mut C, meta: &Meta) -> Result<(u64, bool
                 return Ok((RECLAIM_BATCH, true));
             }
         }
+        exactly_one(exec(
+            c,
+            "UPDATE store_meta SET deleting = 0 WHERE id = 1",
+            bind![],
+        )?)?;
         Ok((RECLAIM_BATCH - left, false))
     })
 }
@@ -116,12 +165,7 @@ fn retained<C: Sql>(c: &C, session: SessionId, below: u64, live_epoch: u64) -> R
 /// One prune batch at `below`: at most [`RECLAIM_BATCH`] rows, owners
 /// before their parts, so every boundary leaves a read either whole or
 /// pruned. Returns the rows removed and whether more remain.
-fn prune_batch<C: Sql>(
-    c: &mut C,
-    meta: &Meta,
-    session: SessionId,
-    below: u64,
-) -> Result<(Pruned, bool)> {
+fn prune_batch<C: Sql>(c: &mut C, meta: &Meta, session: SessionId) -> Result<(Pruned, bool)> {
     c.write(|c| {
         fenced(c, meta)?;
         let mut pruned = Pruned::default();
@@ -129,6 +173,16 @@ fn prune_batch<C: Sql>(
             Some(row) if row.state != SessionState::Deleted => row,
             _ => return Ok((pruned, false)),
         };
+        let Some(below) = one(
+            c,
+            "SELECT prune_below FROM sessions WHERE session_id = ?1",
+            bind![session.to_string()],
+            |r| r.get::<_, Option<i64>>(0),
+        )?
+        .flatten() else {
+            return Ok((pruned, false));
+        };
+        let below = u64::try_from(below).map_err(|_| super::codec::corrupt())?;
         let (horizon, epoch) = retained(c, session, below, row.history_epoch)?;
         let id = session.to_string();
         let (horizon, epoch) = (int(horizon)?, int(epoch)?);
@@ -203,11 +257,13 @@ fn prune_batch<C: Sql>(
                 "attempts" => "session_id, attempt_id, phase, seq",
                 _ => "session_id, kind, owner, phase, seq, part",
             };
-            let removed = exec(
+            let removed = remove(
                 c,
-                &format!("DELETE FROM {table} WHERE ({key}) IN ({select} LIMIT ?4)"),
+                table,
+                key,
+                &format!("{select} LIMIT ?4"),
                 bind![id, horizon, epoch, int(left)?],
-            )? as u64;
+            )?;
             match counter {
                 0 => pruned.items += removed,
                 1 => pruned.calls += removed,
@@ -219,20 +275,26 @@ fn prune_batch<C: Sql>(
                 return Ok((pruned, true));
             }
         }
+        // The last batch settles what the horizon owed.
+        exactly_one(exec(
+            c,
+            "UPDATE sessions SET prune_below = NULL WHERE session_id = ?1",
+            bind![id],
+        )?)?;
+        exactly_one(exec(
+            c,
+            "UPDATE store_meta SET pruning = pruning - 1 WHERE id = 1",
+            bind![],
+        )?)?;
         Ok((pruned, false))
     })
 }
 
-/// Runs prune batches at `below` until none remain.
-pub(super) fn reclaim_pruned<C: Sql>(
-    c: &mut C,
-    meta: &Meta,
-    session: SessionId,
-    below: u64,
-) -> Result<Pruned> {
+/// Runs batches of the session's committed prune until none remain.
+pub(super) fn reclaim_pruned<C: Sql>(c: &mut C, meta: &Meta, session: SessionId) -> Result<Pruned> {
     let mut total = Pruned::default();
     loop {
-        let (pruned, pending) = prune_batch(c, meta, session, below)?;
+        let (pruned, pending) = prune_batch(c, meta, session)?;
         total.items += pruned.items;
         total.calls += pruned.calls;
         total.attempts += pruned.attempts;
@@ -242,42 +304,34 @@ pub(super) fn reclaim_pruned<C: Sql>(
     }
 }
 
-/// Finishes reclamation a crash interrupted: deleted sessions' rows, and
-/// each retained session's latest prune. A prune resumes at the first
-/// record of the revision its horizon names, which no commit separates
-/// from the horizon itself, so it removes what the prune would have.
+/// Finishes reclamation a crash interrupted. The tombstone and horizon
+/// transactions mark what they owe and the last batch clears it, so a
+/// store with nothing owed costs one row read.
 pub(in crate::sessions::store) fn resume<C: Sql>(c: &mut C, meta: &Meta) -> Result<()> {
-    reclaim_deleted(c, meta, StoreReclaimMode::Drain)?;
-    let pending = c.write(|c| {
-        let latest = all(
+    let (deleting, pruning) = c.write(|c| {
+        one(
             c,
-            "SELECT f.session_id, f.record FROM feed f JOIN sessions s ON s.session_id = f.session_id
-             WHERE s.state IN (1, 2) AND f.change = 5 AND f.seq = (SELECT max(g.seq) FROM feed g
-                 WHERE g.session_id = f.session_id AND g.change = 5)",
+            "SELECT deleting, pruning FROM store_meta WHERE id = 1",
             bind![],
-            |r| Ok((text_at(r, 0)?, super::codec::blob_at(r, 1)?)),
-        )?;
-        let mut pending = Vec::new();
-        for (session, record) in latest {
-            let FeedChange::Pruned { horizon, .. } = decode_record(&record)?.header().change else {
-                return Err(super::codec::corrupt());
-            };
-            let below = one(
-                c,
-                "SELECT min(seq) FROM feed WHERE session_id = ?1 AND head_revision = ?2",
-                bind![session, int(horizon.get())?],
-                |r| r.get::<_, Option<i64>>(0),
-            )?
-            .flatten();
-            if let Some(below) = below {
-                let below = u64::try_from(below).map_err(|_| super::codec::corrupt())?;
-                pending.push((parse::<SessionId>(&session)?, below));
-            }
-        }
-        Ok(pending)
+            |r| Ok((r.get::<_, bool>(0)?, r.get::<_, i64>(1)? > 0)),
+        )?
+        .ok_or_else(super::codec::corrupt)
     })?;
-    for (session, below) in pending {
-        reclaim_pruned(c, meta, session, below)?;
+    if deleting {
+        reclaim_deleted(c, meta, StoreReclaimMode::Drain)?;
+    }
+    if pruning {
+        let sessions = c.write(|c| {
+            all(
+                c,
+                "SELECT session_id FROM sessions WHERE prune_below IS NOT NULL",
+                bind![],
+                |r| parse::<SessionId>(&text_at(r, 0)?),
+            )
+        })?;
+        for session in sessions {
+            reclaim_pruned(c, meta, session)?;
+        }
     }
     Ok(())
 }

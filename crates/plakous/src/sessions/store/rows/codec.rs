@@ -61,6 +61,25 @@ pub(super) fn body_fits(bytes: usize) -> Result<()> {
     ))
 }
 
+/// Moves the stored aggregate usage by `[checkpoints, objects, bytes]`,
+/// in the transaction of the rows that changed it.
+pub(super) fn account<C: Sql>(c: &C, delta: [i64; 3]) -> Result<()> {
+    if delta == [0; 3] {
+        return Ok(());
+    }
+    exactly_one(exec(
+        c,
+        "UPDATE store_meta SET checkpoints = checkpoints + ?1, objects = objects + ?2,
+            object_bytes = object_bytes + ?3 WHERE id = 1",
+        bind![delta[0], delta[1], delta[2]],
+    )?)
+}
+
+/// A count or length as a usage delta.
+pub(super) fn delta(value: usize) -> Result<i64> {
+    i64::try_from(value).map_err(|_| corrupt())
+}
+
 pub(super) fn exactly_one(changed: usize) -> Result<()> {
     if changed == 1 { Ok(()) } else { Err(corrupt()) }
 }
@@ -115,6 +134,11 @@ impl Body<'_> {
         }
         if matches!(self, Self::Command(_) | Self::Frame(_)) {
             self.clear(c, session)?;
+        }
+        if matches!(self, Self::Call(..) | Self::Attempt(..)) {
+            // Part zero lives on the owning row; usage counts every byte.
+            let overflow = bytes.len().div_ceil(ITEM_PART_BYTES).saturating_sub(1);
+            account(c, [0, delta(overflow)?, delta(bytes.len())?])?;
         }
         if bytes.len() > ITEM_PART_BYTES {
             let (kind, owner, phase, seq) = self.key();
@@ -518,7 +542,14 @@ pub(super) fn insert_segment<C: Sql>(
             ],
         )?)?;
     }
-    Ok(())
+    account(
+        c,
+        [
+            0,
+            delta(bytes.len().div_ceil(ITEM_PART_BYTES))?,
+            delta(bytes.len())?,
+        ],
+    )
 }
 
 /// Validates that segments run contiguously from `start`; returns the end.

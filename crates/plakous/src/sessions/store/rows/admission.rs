@@ -14,18 +14,13 @@ use super::codec::{Result, corrupt, int, one};
 use crate::sessions::store::sql::{Sql, bind};
 
 /// Retained checkpoints, objects and accounted bytes: history parts, and
-/// the call and attempt bodies with their overflow parts.
+/// the call and attempt bodies with their overflow parts. Each write that
+/// changes them moves the stored totals (`codec::account`), so this reads
+/// one row.
 pub(super) fn usage_counts<C: Sql>(c: &C) -> Result<[u64; 3]> {
     let (checkpoints, objects, bytes) = one(
         c,
-        "SELECT (SELECT count(*) FROM feed WHERE checkpoint_id IS NOT NULL),
-            (SELECT count(*) FROM items)
-              + (SELECT count(*) FROM body_parts WHERE kind IN ('call', 'attempt')),
-            (SELECT COALESCE(sum(length(bytes)), 0) FROM items)
-              + (SELECT COALESCE(sum(length(body)), 0) FROM tool_calls)
-              + (SELECT COALESCE(sum(length(body)) + sum(length(usage)), 0) FROM attempts)
-              + (SELECT COALESCE(sum(length(bytes)), 0) FROM body_parts
-                 WHERE kind IN ('call', 'attempt'))",
+        "SELECT checkpoints, objects, object_bytes FROM store_meta WHERE id = 1",
         bind![],
         |r| {
             Ok((

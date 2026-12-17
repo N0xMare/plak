@@ -1793,3 +1793,266 @@ fn passive_checkpoint_moves_the_wal_into_the_database_file() -> TestResult {
     assert_eq!(sessions_in_file()?, 1);
     Ok(())
 }
+
+/// Aggregate usage counted from every row, as the store counted it before
+/// it kept running totals.
+fn recount(path: &Path) -> TestResult<[u64; 3]> {
+    let c = Connection::open(path)?;
+    let (checkpoints, objects, bytes): (i64, i64, i64) = c.query_row(
+        "SELECT (SELECT count(*) FROM feed WHERE checkpoint_id IS NOT NULL),
+            (SELECT count(*) FROM items)
+              + (SELECT count(*) FROM body_parts WHERE kind IN ('call', 'attempt')),
+            (SELECT COALESCE(sum(length(bytes)), 0) FROM items)
+              + (SELECT COALESCE(sum(length(body)), 0) FROM tool_calls)
+              + (SELECT COALESCE(sum(length(body)), 0) + COALESCE(sum(length(usage)), 0)
+                 FROM attempts)
+              + (SELECT COALESCE(sum(length(bytes)), 0) FROM body_parts
+                 WHERE kind IN ('call', 'attempt'))",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    Ok([
+        u64::try_from(checkpoints)?,
+        u64::try_from(objects)?,
+        u64::try_from(bytes)?,
+    ])
+}
+
+fn kept(store: &SqliteRowStore) -> TestResult<[u64; 3]> {
+    let usage = block_on(store.usage())?;
+    Ok(usage
+        .bounds()
+        .map(plakous_agent::internal::StoreBoundUsage::used))
+}
+
+/// The totals each write keeps equal a full recount after every kind of
+/// write: commits with large call and attempt bodies, rewrites, epoch
+/// openings, forks, prunes, feed trims and deletes, and across a reopen.
+#[test]
+fn kept_usage_totals_equal_a_full_recount() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("runtime.sqlite3");
+    let feed = MemoryFeedLimits::new(6, u64::MAX, NonZeroUsize::MIN.saturating_add(1));
+    let store = SqliteRowStore::open(&path, limits().with_feed_limits(feed))?;
+    let check = |store: &SqliteRowStore, step: &str| -> TestResult {
+        assert_eq!(kept(store)?, recount(&path)?, "after {step}");
+        Ok(())
+    };
+    let genesis = seeded(&store, 0x1700)?;
+    let session = genesis.session;
+    check(&store, "create")?;
+    let root = turn(0x1701)?;
+    let round = id::<AttemptId>(0x1702)?;
+    let big = vec![7_u8; ITEM_PART_BYTES * 2 + 5];
+    let mut first = commit(
+        &genesis,
+        0x1710,
+        vec![
+            admit(root, "c1")?,
+            RowDelta::Attempt(AttemptPhaseRow {
+                attempt: round,
+                root,
+                phase: AttemptPhase::Prepared {
+                    op: 2,
+                    purpose: AttemptPurpose::Round,
+                    round: Some(0),
+                },
+                body: Some(big.clone()),
+            }),
+            RowDelta::AppendItems(rows(1, vec![segment(0x1711, "tool output")?])),
+            RowDelta::Call(CallPhaseRow {
+                op: 1,
+                root,
+                phase: CallPhase::Prepared(CallIntent {
+                    attempt: round,
+                    call: id(0x1703)?,
+                    source_index: Some(0),
+                    kind: CallKind::Effect,
+                    mutating: true,
+                    parent: None,
+                }),
+                body: Some(big.clone()),
+            }),
+        ],
+    )?;
+    first.next_op = 3;
+    let mut at = block_on(store.commit(first))?;
+    check(&store, "bodies")?;
+    at = block_on(store.commit(commit(
+        &at,
+        0x1720,
+        vec![
+            call(root, CallPhase::Dispatched),
+            RowDelta::Attempt(AttemptPhaseRow {
+                attempt: round,
+                root,
+                phase: AttemptPhase::Settled {
+                    outcome: AttemptOutcome::Completed,
+                    usage: Some(b"usage".to_vec()),
+                },
+                body: None,
+            }),
+            RowDelta::RewriteItems(rows(0, vec![segment(0x1700, "[masked]")?])),
+        ],
+    )?))?;
+    check(&store, "rewrite")?;
+    at = block_on(store.commit(commit(
+        &at,
+        0x1730,
+        vec![
+            call(root, CallPhase::Settled(CallOutcome::Completed)),
+            RowDelta::OpenEpoch {
+                epoch: 1,
+                items: rows(0, vec![segment(0x1731, "summary")?]),
+            },
+            close(root),
+        ],
+    )?))?;
+    at.head = block_on(store.open(session))?.session.head;
+    check(&store, "epoch")?;
+    let mut request = commit(&at, 0x1740, Vec::new())?;
+    request.head_kind = FeedHeadKind::Quiescent;
+    at = block_on(store.commit(request))?;
+    let fork = block_on(store.fork(ForkSession {
+        source: session,
+        expected: at.head,
+        target: id(0x1750)?,
+        branch: id(0x1751)?,
+        genesis: id(0x1752)?,
+        created_at: Timestamp::new(1_700_000_100, 0)?,
+        continue_line: false,
+        binding: None,
+        context: None,
+        rows: Vec::new(),
+        facts: Vec::new(),
+    }))?;
+    check(&store, "fork")?;
+    at.head = block_on(store.open(session))?.session.head;
+    for n in 0..6 {
+        at = block_on(store.commit(commit(
+            &at,
+            0x1760 + n,
+            vec![RowDelta::RewriteItems(rows(
+                0,
+                vec![segment(0x1731, &format!("summary {n}"))?],
+            ))],
+        )?))?;
+    }
+    block_on(store.prune(PruneSession {
+        session,
+        expected: at.head,
+        below: at.seq,
+    }))?;
+    check(&store, "prune")?;
+    block_on(store.reclaim(StoreReclaimMode::Drain))?;
+    check(&store, "feed trim")?;
+    let archived =
+        block_on(store.archive(ArchiveSession::new(fork.session, SessionRevision::INITIAL)))?;
+    block_on(store.delete(DeleteSession::new(
+        fork.session,
+        archived.session().revision(),
+    )))?;
+    check(&store, "delete")?;
+    drop(store);
+    let store = file_store(dir.path())?;
+    check(&store, "reopen")?;
+    // Nothing is owed, so the next open resumes nothing.
+    let owed: (i64, i64) = Connection::open(&path)?.query_row(
+        "SELECT deleting, pruning FROM store_meta",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    assert_eq!(owed, (0, 0));
+    Ok(())
+}
+
+/// A masked tool result whose append checkpoint is pruned keeps its
+/// original on its owning call while a live placeholder still refers to
+/// that call's root.
+#[test]
+fn a_masked_original_outlives_its_pruned_source_on_its_call() -> TestResult {
+    let store = SqliteRowStore::in_memory(limits())?;
+    let genesis = seeded(&store, 0x1500)?;
+    let session = genesis.session;
+    let root = turn(0x1501)?;
+    let round = id::<AttemptId>(0x1502)?;
+    let intent = CallIntent {
+        attempt: round,
+        call: id::<CallId>(0x1503)?,
+        source_index: Some(0),
+        kind: CallKind::Effect,
+        mutating: true,
+        parent: None,
+    };
+    let prepared = AttemptPhase::Prepared {
+        op: 2,
+        purpose: AttemptPurpose::Round,
+        round: Some(0),
+    };
+    let owned = |segment: HistorySegment| SegmentRow {
+        ordinal: 1,
+        root: Some(root),
+        segment,
+    };
+    let mut first = commit(
+        &genesis,
+        0x1510,
+        vec![
+            admit(root, "c1")?,
+            attempt(round, root, prepared),
+            RowDelta::AppendItems(vec![owned(segment(0x1511, "tool output")?)]),
+            call(root, CallPhase::Prepared(intent)),
+        ],
+    )?;
+    first.next_op = 3;
+    let appended = block_on(store.commit(first))?;
+    let masked = segment(0x1511, "[masked]")?;
+    let masked_at = block_on(store.commit(commit(
+        &appended,
+        0x1520,
+        vec![
+            call(root, CallPhase::Dispatched),
+            call(root, CallPhase::Settled(CallOutcome::Completed)),
+            RowDelta::RewriteItems(vec![owned(masked.clone())]),
+        ],
+    )?))?;
+    let mut at = block_on(store.commit(commit(&masked_at, 0x1530, vec![close(root)])?))?;
+    // Five newer compaction passes each carry the placeholder forward.
+    for epoch in 1..=5_u64 {
+        let id_value = 0x1540 + u128::from(epoch) * 16;
+        let mut items = rows(0, vec![segment(id_value, "summary")?]);
+        items.push(owned(masked.clone()));
+        at = block_on(store.commit(commit(
+            &at,
+            id_value,
+            vec![RowDelta::OpenEpoch { epoch, items }],
+        )?))?;
+    }
+    let settled = call_phases(&store, &at, 1)?;
+    assert_eq!(settled, [1, 4, 5]);
+    block_on(store.prune(PruneSession {
+        session,
+        expected: at.head,
+        below: at.seq,
+    }))?;
+    assert_eq!(
+        read_items(&store, session, Some(appended.head.checkpoint))?,
+        None
+    );
+    let RowsAt::Call(calls) = block_on(store.rows_at(RowsRead {
+        session,
+        at: at.head.checkpoint,
+        target: RowTarget::Call(1),
+    }))?
+    else {
+        return Err("call read answered another shape".into());
+    };
+    let phases: Vec<u8> = calls.iter().map(|row| row.phase.number()).collect();
+    assert_eq!(phases, settled);
+    assert!(
+        calls
+            .iter()
+            .all(|row| row.body.as_deref() == Some(b"body".as_slice()))
+    );
+    Ok(())
+}

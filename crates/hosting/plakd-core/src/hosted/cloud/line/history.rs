@@ -841,6 +841,12 @@ mod tests {
     /// occupancy fence masked cold outputs mid-turn. After the strongest
     /// prune, both a result still whole at the head and a masked one read
     /// back whole by call id.
+    ///
+    /// Prune keeps the sources of the four newest compaction passes (spec
+    /// 01 §4), and this turn makes one, so each masked result's append
+    /// checkpoint stays readable here. A masked result whose source was
+    /// pruned keeps its original on its owning call: the store test
+    /// `a_masked_original_outlives_its_pruned_source_on_its_call` covers it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn sessions_read_by_call_id_reads_whole_and_masked_outputs_after_a_long_turn() {
         use plakous::sessions::PruneHistoryOutcome;
@@ -900,11 +906,25 @@ mod tests {
             let masked = text.text().starts_with(REPLACED_TOOL_RESULT_MARKER);
             if masked {
                 assert!(text.text().contains("Inspect the original by call_id"));
-                // Its append checkpoint is gone: only a pass source holds it.
-                assert!(!matches!(
-                    sessions.feed_call(at(*call, *appended)).await,
-                    Ok(FeedCallOutcome::Call { checkpoint, .. }) if checkpoint == *appended
-                ));
+                // Its append checkpoint is before the one pass's source,
+                // which prune keeps, and still reads the whole result.
+                let Ok(FeedCallOutcome::Call {
+                    checkpoint,
+                    call:
+                        FeedCall::Tool {
+                            result: Some(original),
+                            ..
+                        },
+                    ..
+                }) = sessions.feed_call(at(*call, *appended)).await
+                else {
+                    panic!("{call} is not read at its protected append checkpoint");
+                };
+                assert_eq!(checkpoint, *appended);
+                let [ToolResultPart::Text(original)] = original.parts() else {
+                    panic!("{call} is text");
+                };
+                assert_eq!(original.text(), "x".repeat(OUTPUT_BYTES));
             }
             stubs.push(masked);
         }

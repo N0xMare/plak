@@ -17,8 +17,8 @@ use plakous_model::{BranchId, CheckpointId, LineId};
 use super::Meta;
 use super::admission::{admit, classify, reclaimable, usage_counts};
 use super::codec::{
-    Body, Result, all, attempt_outcome_code, body_fits, call_kind_code, call_outcome_code,
-    contiguous, corrupt, decode_record, exactly_one, exec, feed_change_code, frame_code,
+    Body, Result, account, all, attempt_outcome_code, body_fits, call_kind_code, call_outcome_code,
+    contiguous, corrupt, decode_record, delta, exactly_one, exec, feed_change_code, frame_code,
     insert_segment, insert_session, int, load_session, one, purpose_code, root_kind, root_text,
     superseded, topology, unsigned,
 };
@@ -125,7 +125,8 @@ pub(super) fn append_feed<C: Sql>(
             bytes,
             int(row.head.revision.get())?
         ],
-    )?)
+    )?)?;
+    account(c, [i64::from(checkpoint.is_some()), 0, 0])
 }
 
 /// Reserves the next feed sequence of a session that is not deleted.
@@ -876,6 +877,7 @@ fn insert_attempt<C: Sql>(
         .map(|bytes| Body::Attempt(&attempt, phase, seq).write(c, &id, bytes))
         .transpose()?
         .unzip();
+    account(c, [0, 0, delta(usage.map_or(0, <[u8]>::len))?])?;
     exactly_one(exec(
         c,
         "INSERT INTO attempts (session_id, attempt_id, phase, root_id, seq, op_id, purpose,

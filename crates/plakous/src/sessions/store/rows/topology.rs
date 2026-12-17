@@ -16,8 +16,8 @@ use plakous_model::LineId;
 use super::Meta;
 use super::admission::{admit, usage_counts};
 use super::codec::{
-    Result, all, corrupt, exactly_one, exec, insert_session, int, load_session, one, session_head,
-    superseded, text_at, uint_at, unsigned,
+    Result, account, all, corrupt, exactly_one, exec, insert_session, int, load_session, one,
+    session_head, superseded, text_at, uint_at, unsigned,
 };
 use super::commit::{
     advance_tail, append_feed, fenced, forked_origin, receipt_of, reclaiming,
@@ -129,6 +129,14 @@ fn fork_once<C: Sql>(c: &mut C, meta: &Meta, request: &ForkSession) -> Result<Co
                    AND j.epoch = i.epoch AND j.ordinal = i.ordinal AND j.part = 0)",
             bind![target_id, source_id, int(source.history_epoch)?],
         )?;
+        let copied = one(
+            c,
+            "SELECT count(*), COALESCE(sum(length(bytes)), 0) FROM items WHERE session_id = ?1",
+            bind![target_id],
+            |r| Ok([0, r.get::<_, i64>(0)?, r.get::<_, i64>(1)?]),
+        )?
+        .ok_or_else(corrupt)?;
+        account(c, copied)?;
         exec(
             c,
             "INSERT INTO named_state (session_id, key, value)
@@ -307,11 +315,22 @@ pub(in crate::sessions::store) fn delete<C: Sql>(
         }
         // The tombstone removes the session's authority now; its rows are
         // reclaimed behind it, and an open resumes what a crash left.
+        let pruning = one(
+            c,
+            "SELECT prune_below IS NOT NULL FROM sessions WHERE session_id = ?1",
+            bind![session.to_string()],
+            |r| r.get::<_, bool>(0),
+        )? == Some(true);
         exactly_one(exec(
             c,
-            "UPDATE sessions SET state = 3, binding = x'', context = x''
+            "UPDATE sessions SET state = 3, binding = x'', context = x'', prune_below = NULL
              WHERE session_id = ?1 AND state = 2",
             bind![session.to_string()],
+        )?)?;
+        exactly_one(exec(
+            c,
+            "UPDATE store_meta SET deleting = 1, pruning = pruning - ?1 WHERE id = 1",
+            bind![pruning],
         )?)?;
         Ok(receipt(&row))
     })?;
@@ -347,6 +366,25 @@ pub(in crate::sessions::store) fn prune<C: Sql>(
         }
         let below = request.below.get().min(row.feed.tail().get());
         let horizon = revision_at(c, request.session, below)?;
+        // The rows below the horizon are owed until its last batch.
+        let id = request.session.to_string();
+        let owed = one(
+            c,
+            "SELECT prune_below IS NULL FROM sessions WHERE session_id = ?1",
+            bind![id],
+            |r| r.get::<_, bool>(0),
+        )? == Some(true);
+        exactly_one(exec(
+            c,
+            "UPDATE sessions SET prune_below = max(COALESCE(prune_below, 0), ?2)
+             WHERE session_id = ?1",
+            bind![id, int(below)?],
+        )?)?;
+        exactly_one(exec(
+            c,
+            "UPDATE store_meta SET pruning = pruning + ?1 WHERE id = 1",
+            bind![owed],
+        )?)?;
         let seq = advance_tail(c, request.session)?;
         append_feed(
             c,
@@ -361,7 +399,7 @@ pub(in crate::sessions::store) fn prune<C: Sql>(
         )?;
         Ok((row.head, below))
     })?;
-    let pruned = reclaim_pruned(c, meta, request.session, below)?;
+    let pruned = reclaim_pruned(c, meta, request.session)?;
     Ok(PruneReceipt {
         head,
         below: FeedSeq::new(below),
@@ -449,6 +487,15 @@ fn trim_feeds<C: Sql>(
                 }
                 pending |= next - floor == batch as u64 && (left > keep_records || size > keep_bytes);
                 removed += next - floor;
+                let checkpoints = one(
+                    c,
+                    "SELECT count(*) FROM feed WHERE session_id = ?1 AND seq < ?2
+                        AND checkpoint_id IS NOT NULL",
+                    bind![id, int(next)?],
+                    |r| r.get::<_, i64>(0),
+                )?
+                .unwrap_or(0);
+                account(c, [-checkpoints, 0, 0])?;
                 exec(
                     c,
                     "DELETE FROM feed WHERE session_id = ?1 AND seq < ?2",
