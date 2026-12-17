@@ -449,7 +449,9 @@ export async function testIngress() {
         for (const init of [{}, { method: "PUT", body: settingsBody, headers: cas }]) {
             const refused = await expect(send(settingsPath, browser, init, settingsHome(reply)), code,
                 label + " (" + (init.method ?? "GET") + ")");
-            if (code !== 200) check(await refused.text() === "", label + ": no relayed body");
+            // Only a refused write's 400 relays its reason.
+            const body = code === 400 && init.method === "PUT" ? "detail" : "";
+            if (code !== 200) check(await refused.text() === body, label + ": relayed body", body);
         }
     }
     const untagged = await expect(send(settingsPath, browser, {}, settingsHome(() => Response.json({}, {

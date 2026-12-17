@@ -207,12 +207,15 @@ impl HomeActivation {
 
     /// Writes `body` under CAS. Only the owner may change `line_tools`,
     /// which names deployment secrets and the servers they are sent to; any
-    /// other writer that changes them is `refused`.
+    /// other writer that changes them is `refused`. An `invalid` answer
+    /// carries the refusal's `reason` for the writer.
     pub fn put_settings(&self, expected: &str, body: &str, owner: bool) -> JsResult<String> {
-        let (Ok(expected), Ok(document)): (_, std::result::Result<HostedSettings, _>) =
-            (expected.parse::<u64>(), serde_json::from_str(body))
-        else {
-            return encode(&json!({"kind":"invalid"}));
+        let Ok(expected) = expected.parse::<u64>() else {
+            return encode(&json!({"kind":"invalid","reason":"the expected revision is invalid"}));
+        };
+        let document: HostedSettings = match serde_json::from_str(body) {
+            Ok(document) => document,
+            Err(error) => return encode(&json!({"kind":"invalid","reason":error.to_string()})),
         };
         match self.run(|home| {
             if !owner
@@ -231,7 +234,9 @@ impl HomeActivation {
                 encode(&json!({"kind":"updated","revision":revision.to_string(),"removed":removed}))
             }
             Ok(Some(SettingsUpdate::Stale)) => encode(&json!({"kind":"stale"})),
-            Err(Error::Operation(_)) => encode(&json!({"kind":"invalid"})),
+            Err(Error::Operation(error)) => {
+                encode(&json!({"kind":"invalid","reason":error.to_string()}))
+            }
             Err(error) => Err(error.into()),
         }
     }

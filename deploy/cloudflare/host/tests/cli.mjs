@@ -652,6 +652,19 @@ check(put.stdout === "settings revision 2\n", "settings put names the new revisi
 const stale = cli(["settings", "put", `${work}/settings.json`]);
 expectExit(stale, 3, "settings put over a stale revision");
 check(stale.stderr.includes("HTTP 412"), "a stale put says why", stale.stderr);
+// A refused document says why: the admission's reason, and the decoder's.
+for (const [label, edit, reason] of [
+    ["an out-of-range bound", document => { document.max_model_rounds = 0; }, "max_model_rounds is out of range"],
+    ["an unknown key", document => { document.unknown_key = true; }, "unknown field `unknown_key`"],
+]) {
+    const refused = { revision: "2", document: structuredClone(document.document) };
+    edit(refused.document);
+    writeFileSync(`${work}/refused.json`, JSON.stringify(refused));
+    const run = cli(["settings", "put", `${work}/refused.json`]);
+    expectExit(run, 3, "settings put of " + label);
+    check(run.stderr.includes("HTTP 400") && run.stderr.includes(reason), "settings put of " + label + " says why",
+        run.stderr);
+}
 const schema = cli(["wire", "schema", "--json"]).lines()[0];
 check(schema.$schema.includes("2020-12") && schema.binary_id.startsWith("plak/"), "wire schema", Object.keys(schema));
 check(cli(["skill"]).stdout.startsWith("---\nname: plak\n"), "skill prints the skill");

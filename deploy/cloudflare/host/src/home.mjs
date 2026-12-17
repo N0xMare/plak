@@ -59,6 +59,8 @@ const RETRY_MS = 2_000;
 const now = () => BigInt(Date.now());
 const etag = revision => ({ etag: '"' + revision + '"' });
 const response = (status, headers) => new Response(null, { status, headers });
+// A refused settings write: 400 with the refusal's reason as its text body.
+const invalidSettings = reason => new Response(reason, { status: 400, headers: { "content-type": "text/plain; charset=utf-8" } });
 const liveKey = (tree, line) => JSON.stringify([tree, line]);
 const PRESENCE_MS = 2_000;
 // How long `session_options` waits for the gateway's account list.
@@ -324,7 +326,7 @@ export class Home extends DurableObject {
                 if (document === null) return response(400);
                 const result = JSON.parse(this.#activation.put_settings(operation.expectedRevision, document, true));
                 if (result.kind === "stale") return response(412);
-                if (result.kind === "invalid") return response(400);
+                if (result.kind === "invalid") return invalidSettings(result.reason);
                 this.#wire?.settingsChanged();
                 for (const principal of result.removed) this.closePrincipal(principal);
                 return response(204, etag(result.revision));
@@ -971,10 +973,13 @@ export class Home extends DurableObject {
         if (current.revision !== expectedRevision) return response(412);
         if (current.document === null || !Array.isArray(principals)
             || !principals.every(principal => typeof principal === "string")
-            || principalSet(principals) !== principalSet(current.document.principals)) return response(400);
+            || principalSet(principals) !== principalSet(current.document.principals)) {
+            return invalidSettings("only the owner may change principals");
+        }
         const result = JSON.parse(this.#activation.put_settings(expectedRevision, text, false));
         if (result.kind === "stale") return response(412);
-        if (result.kind === "invalid" || result.kind === "refused") return response(400);
+        if (result.kind === "invalid") return invalidSettings(result.reason);
+        if (result.kind === "refused") return invalidSettings("only the owner may change line_tools");
         this.#wire?.settingsChanged();
         return settingsReply(JSON.parse(this.#activation.settings()));
     }

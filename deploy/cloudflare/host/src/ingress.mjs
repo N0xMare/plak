@@ -234,6 +234,10 @@ async function serveSettings(request, env, identity) {
     if (!(reply instanceof Response)) return stubStatus(reply);
     if (reply.status >= 500) return refuse("home", 503);
     if (reply.status === 401 || reply.status === 403) return refuse("home");
+    // A refused write's 400 carries its reason as text.
+    if (reply.status === 400 && request.method === "PUT") {
+        return secureResponse(reply, false, new Headers({ "content-type": "text/plain; charset=utf-8" }));
+    }
     if (reply.status !== 200) return status(reply.status);
     const headers = new Headers({ "content-type": "application/json" });
     const tag = reply.headers.get("etag");

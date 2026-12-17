@@ -633,7 +633,8 @@ async function browserSettings(home) {
         ["owner cannot name plain http", server({ url: "http://docs.example/mcp" })],
         ["owner cannot set Host", server({ headers: { Host: "attacker.example" } })],
     ]) {
-        check((await adminPut("2", { ...edited, line_tools: tools })).status === 400, label);
+        const reply = await adminPut("2", { ...edited, line_tools: tools });
+        check(reply.status === 400 && (await reply.text()).startsWith("line_tools mcp server `docs`"), label);
     }
     check((await adminPut("2", { ...edited, line_tools: lineTools })).status === 204, "owner sets line_tools");
     const withTools = (await (await home.browserSettings(browser())).json()).document;
