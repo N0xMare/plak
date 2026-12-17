@@ -78,9 +78,9 @@ impl From<Vec<ProviderSection>> for ReadyCatalog {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum AuthKind {
-    /// Subscription OAuth (`plakd login`).
+    /// Subscription OAuth (`plak-gateway login`).
     Oauth,
-    /// API key file / env (`plakd key set`).
+    /// API key file / env (`plak-gateway key set`).
     ApiKey,
 }
 

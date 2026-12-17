@@ -914,12 +914,12 @@
       "oneOf": [
         {
           "const": "oauth",
-          "description": "Subscription OAuth (`plakd login`).",
+          "description": "Subscription OAuth (`plak-gateway login`).",
           "type": "string"
         },
         {
           "const": "api_key",
-          "description": "API key file / env (`plakd key set`).",
+          "description": "API key file / env (`plak-gateway key set`).",
           "type": "string"
         }
       ]
