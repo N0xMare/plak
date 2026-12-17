@@ -3,12 +3,12 @@ use super::{
 };
 
 /// One session's Codex subscription hosted web search as a [`RetrievalPort`].
-pub struct CodexRetrievalPort(Arc<plakous_providers::openai::CodexRetrieval>);
+pub struct CodexRetrievalPort(Arc<plakous_providers::routes::codex_oauth::CodexRetrieval>);
 
 impl CodexRetrievalPort {
     /// Wraps the session's side-request executor.
     #[must_use]
-    pub fn new(retrieval: plakous_providers::openai::CodexRetrieval) -> Self {
+    pub fn new(retrieval: plakous_providers::routes::codex_oauth::CodexRetrieval) -> Self {
         Self(Arc::new(retrieval))
     }
 }

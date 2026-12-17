@@ -45,8 +45,14 @@ mod native_auth_fixture;
     any(not(target_arch = "wasm32"), feature = "gateway-client")
 ))]
 pub mod oauth;
-#[cfg(feature = "openai")]
-pub mod openai;
+#[cfg(all(
+    feature = "openai",
+    any(not(target_arch = "wasm32"), feature = "gateway-client")
+))]
+pub mod openai {
+    //! Temporary facade imports until the subscription and gateway cutovers.
+    pub use crate::routes::{codex_oauth::*, openai_api::*};
+}
 #[cfg(all(
     any(not(target_arch = "wasm32"), feature = "gateway-client"),
     feature = "openai-compat"
@@ -63,6 +69,12 @@ pub mod openrouter;
     any(not(target_arch = "wasm32"), feature = "gateway-client")
 ))]
 pub mod registry;
+#[cfg(all(
+    feature = "auth",
+    feature = "exchange",
+    any(not(target_arch = "wasm32"), feature = "gateway-client")
+))]
+pub mod routes;
 #[cfg(all(
     feature = "auth",
     feature = "exchange",

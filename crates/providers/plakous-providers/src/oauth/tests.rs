@@ -132,7 +132,7 @@ async fn check_native(dir: &Path, kind: &str) {
     let path = dir.join("credential.json");
     let slot = CredentialSlotId::new("primary").unwrap();
     let state = match kind {
-        "codex" => crate::openai::CodexSubscriptionLocalAdmin::open(path, slot)
+        "codex" => crate::routes::codex_oauth::CodexSubscriptionLocalAdmin::open(path, slot)
             .await
             .unwrap()
             .status()
@@ -148,6 +148,20 @@ async fn check_native(dir: &Path, kind: &str) {
             .unwrap(),
     };
     assert_eq!(state, crate::auth::OfflineCredentialLifecycle::Ready);
+}
+
+#[test]
+fn codex_reopens_original_scope_order_without_accepting_scope_drift() {
+    let provider = codex::Codex;
+    let payload = fixture("codex").2.replace(
+        r#""api.connectors.invoke","api.connectors.read","email","offline_access","openid","profile""#,
+        r#""openid","profile","email","offline_access","api.connectors.read","api.connectors.invoke""#,
+    );
+    assert_ne!(payload, fixture("codex").2);
+    let (tokens, identity) = provider.decode_payload(payload.as_bytes()).unwrap();
+    assert!(provider.encode_payload(&tokens, &identity).expose_secret() == payload.as_bytes());
+    let duplicate = payload.replace("profile", "openid");
+    assert!(provider.decode_payload(duplicate.as_bytes()).is_err());
 }
 
 #[tokio::test]
@@ -519,6 +533,7 @@ async fn loopback_ignores_unrelated_state_before_a_correlated_refusal() {
     use tokio::io::AsyncReadExt as _;
     let dir = seed("codex");
     let (core, slot, _) = local(dir.path(), "codex").await;
+    let core = Arc::new(core);
     let browser = core.begin_login().await.unwrap().loopback().await.unwrap();
     let url = url::Url::parse(browser.authorization_url().expose_secret()).unwrap();
     let pairs: BTreeMap<_, _> = url.query_pairs().collect();
@@ -559,6 +574,7 @@ async fn loopback_ignores_unrelated_state_before_a_correlated_refusal() {
 async fn device_approval_must_prove_its_pkce_challenge() {
     let dir = seed("codex");
     let (core, _, endpoint) = local(dir.path(), "codex").await;
+    let core = Arc::new(core);
     for valid in [true, false] {
         let login = core.begin_login().await.unwrap();
         let (device, ()) = tokio::join!(

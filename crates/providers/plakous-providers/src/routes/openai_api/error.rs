@@ -55,7 +55,7 @@ pub struct OpenAiError {
 }
 
 /// Maximum bytes retained for a validated provider error code.
-pub(in crate::openai) const MAX_PROVIDER_CODE_BYTES: usize = 128;
+pub(super) const MAX_PROVIDER_CODE_BYTES: usize = 128;
 
 /// Maximum bytes retained for a validated provider request ID.
 pub const MAX_PROVIDER_REQUEST_ID_BYTES: usize = 256;
@@ -172,7 +172,7 @@ impl fmt::Debug for OpenAiError {
     }
 }
 
-pub(in crate::openai) fn valid_provider_metadata(value: &str, maximum_bytes: usize) -> bool {
+pub(super) fn valid_provider_metadata(value: &str, maximum_bytes: usize) -> bool {
     !value.is_empty()
         && value.len() <= maximum_bytes
         && value.bytes().all(|byte| {

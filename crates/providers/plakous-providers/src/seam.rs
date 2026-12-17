@@ -33,23 +33,25 @@ use crate::transport::RouteTransport;
 
 /// One configured route and model: the only `LanguageModel` implementation.
 pub struct RouteModel {
-    spec: &'static RouteSpec,
-    codec: &'static dyn WireCodec,
-    guard: DispatchGuard,
-    transport: RouteTransport,
-    descriptor: ResolvedModelDescriptor,
-    model: String,
-    max_output: NonZeroU32,
+    pub(crate) spec: &'static RouteSpec,
+    pub(crate) limits: dispatch::DispatchLimits,
+    pub(crate) codec: &'static dyn WireCodec,
+    pub(crate) guard: DispatchGuard,
+    pub(crate) transport: RouteTransport,
+    pub(crate) descriptor: ResolvedModelDescriptor,
+    pub(crate) model: String,
+    pub(crate) max_output: NonZeroU32,
+    pub(crate) auto_compact: Option<u64>,
     /// The account the route connected to, as the custodian names it.
-    account: IdentityDigest,
+    pub(crate) account: IdentityDigest,
     /// The same account as the runtime's model binding.
-    account_binding: Digest,
-    credential_authority: Digest,
-    wire_identity: BTreeMap<String, String>,
-    extensions: Map<String, Value>,
-    endpoint: Option<(String, String)>,
-    lineage: plakous_model::SessionLineage,
-    authority_valid_for: Option<u64>,
+    pub(crate) account_binding: Digest,
+    pub(crate) credential_authority: Digest,
+    pub(crate) wire_identity: BTreeMap<String, String>,
+    pub(crate) extensions: Map<String, Value>,
+    pub(crate) endpoint: Option<(String, String)>,
+    pub(crate) lineage: plakous_model::SessionLineage,
+    pub(crate) authority_valid_for: Option<u64>,
 }
 
 impl RouteModel {
@@ -195,11 +197,19 @@ fn authority_from(
         credential_authority,
         generation.get(),
         checked_at,
-        valid_until,
+        valid_until.or_else(|| {
+            descriptor
+                .context_contract()
+                .and_then(|c| c.capacity().freshness().expires_at())
+        }),
     )
 }
 
 impl LanguageModel for RouteModel {
+    fn reference_compaction_trigger(&self) -> Option<u64> {
+        self.auto_compact
+    }
+
     fn revalidate_runtime_authority(
         self: Arc<Self>,
         checked_at: Timestamp,
@@ -212,6 +222,14 @@ impl LanguageModel for RouteModel {
         plan: ValidatedRequestPlan,
         context: ModelPreparationContext,
     ) -> Result<PreparedModelCall, ModelPreparationError> {
+        context
+            .authority()
+            .validate(&self.descriptor, context.prepared_at())?;
+        if context.authority().account_binding() != self.account_binding
+            || context.authority().credential_authority_binding() != self.credential_authority
+        {
+            return Err(RuntimeModelAuthorityError::ForeignAuthority.into());
+        }
         let (mut lowered, decoder) = self.codec.lower_with_decoder(
             &plan,
             &LowerCx {
@@ -239,6 +257,7 @@ impl LanguageModel for RouteModel {
         )?;
         let dispatch = Dispatch {
             spec: self.spec,
+            limits: self.limits,
             codec: self.codec,
             lowered: Arc::new(lowered),
             headers,
@@ -250,7 +269,16 @@ impl LanguageModel for RouteModel {
             decoder,
             endpoint: self.endpoint.clone(),
         };
+        let turn = matches!(
+            plan.request().metadata().root(),
+            plakous_model::ModelOperationRoot::Turn(_)
+        );
         Ok(PreparedModelCall::new(record, move |call| {
+            let call = if turn {
+                call.with_ordinary_round()
+            } else {
+                call
+            };
             dispatch::run(dispatch, call)
         }))
     }
@@ -380,12 +408,14 @@ pub async fn connect_with(
     )?;
     let model = Arc::new(RouteModel {
         spec,
+        limits: dispatch::DispatchLimits::default(),
         codec,
         guard,
         transport: request.transport,
         descriptor: request.descriptor,
         model: request.model,
         max_output: request.max_output,
+        auto_compact: None,
         account,
         account_binding: request.account_binding,
         credential_authority: request.credential_authority,

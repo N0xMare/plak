@@ -122,7 +122,12 @@ pub(super) fn retain(
         to_raw_value(item).map_err(|_| invalid())?,
     )
     .map_err(|_| invalid())?;
-    if item["type"] == "reasoning" {
+    // Platform streams expose a visible summary's original item as an
+    // optional companion. It is never independent authority for replay.
+    let summary_companion = descriptor.protocol().as_str() == "openai.responses"
+        && item["type"] == "reasoning"
+        && !blocks.is_empty();
+    if item["type"] == "reasoning" && !summary_companion {
         // CanonicalHistory::without_invalidated_reasoning strips this block
         // at the first rewritten position. A generic Opaque block would
         // survive the rewrite and resurrect the old ciphertext.
@@ -131,7 +136,7 @@ pub(super) fn retain(
                 .map_err(|_| invalid())?,
         ));
     } else {
-        let fallback = if item["type"] == "message" && blocks.is_empty() {
+        let fallback = if summary_companion || (item["type"] == "message" && blocks.is_empty()) {
             OpaqueFallback::Omit
         } else {
             OpaqueFallback::CompatibleReplay

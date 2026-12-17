@@ -356,7 +356,7 @@ async fn read(
     let body = reply.json().map_err(|_| Reason::InvalidResponse)?;
     let snapshot: plakous_model::SubscriptionUsageSnapshot = match slot.kind() {
         #[cfg(feature = "openai")]
-        "codex" => crate::openai::decode_codex_subscription_usage(body, observed()),
+        "codex" => crate::routes::codex_oauth::decode_codex_subscription_usage(body, observed()),
         #[cfg(feature = "xai")]
         "grok" => crate::xai::decode_grok_subscription_usage(body, observed()),
         #[cfg(feature = "anthropic")]

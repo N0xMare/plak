@@ -95,7 +95,8 @@ impl Route {
                 plakous_providers::anthropic::CLAUDE_SONNET_5_MODEL_ID
             }
             Self::OpenAiPlatform => {
-                plakous_providers::openai::OpenAiPlatformModelFacts::Gpt56Luna.model_id()
+                plakous_providers::routes::openai_api::OpenAiPlatformModelFacts::Gpt56Luna
+                    .model_id()
             }
             Self::XaiApi => plakous_providers::xai::XAI_PLATFORM_GROK_46_MODEL,
             Self::OpenRouterChat | Self::OpenRouterResponses | Self::OpenRouterMessages => {
@@ -124,7 +125,7 @@ impl Route {
         match self {
             Self::AnthropicApi | Self::ClaudeOAuth | Self::OpenAiCompat => SystemClock.now(),
             Self::OpenAiPlatform => review(
-                plakous_providers::openai::OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS,
+                plakous_providers::routes::openai_api::OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS,
             ),
             Self::XaiApi => review(plakous_providers::xai::XAI_PLATFORM_REVIEW_DUE_AT_UNIX_SECONDS),
             Self::OpenRouterChat | Self::OpenRouterResponses | Self::OpenRouterMessages => {
@@ -232,7 +233,7 @@ impl Route {
                 )
             }
             Self::OpenAiPlatform => {
-                use plakous_providers::openai;
+                use plakous_providers::routes::openai_api as openai;
                 let reference = openai::CredentialReference::application("parity-platform")?;
                 let source = Arc::new(openai::static_openai_api_key_source(
                     openai::ApiKey::new(OPENAI_KEY)?,

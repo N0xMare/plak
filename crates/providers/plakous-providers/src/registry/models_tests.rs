@@ -8,7 +8,10 @@ const OLD_TABLES: [(&str, &str); 3] = [
         "anthropic_api",
         include_str!("../anthropic/api_models.json"),
     ),
-    ("openai_api", include_str!("../openai/api_models.json")),
+    (
+        "openai_api",
+        include_str!("../../tests/openai/fixtures/reviewed_models.json"),
+    ),
     ("xai_api", include_str!("../xai/api_models.json")),
 ];
 
@@ -130,9 +133,10 @@ fn registry_anthropic_rows_match_the_old_loader() {
 #[test]
 fn registry_openai_rows_match_the_old_loader() {
     let tables = bundled().unwrap();
-    let old =
-        crate::openai::openai_api_models(&crate::openai::openai_api_bundled_listing().unwrap())
-            .unwrap();
+    let old = crate::routes::openai_api::openai_api_models(
+        &crate::routes::openai_api::openai_api_bundled_listing().unwrap(),
+    )
+    .unwrap();
     let rows: Vec<_> = tables.rows(ModelTable::OpenAiApi).collect();
     assert_eq!(rows.len(), old.len());
     for (row, old) in rows.iter().zip(&old) {

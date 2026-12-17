@@ -374,6 +374,7 @@ impl Case {
         let gate = gate();
         let dispatch = Dispatch {
             spec: self.route,
+            limits: DispatchLimits::default(),
             codec: &TestCodec,
             lowered: Arc::new(Lowered {
                 body: vec![b'x'; self.body],

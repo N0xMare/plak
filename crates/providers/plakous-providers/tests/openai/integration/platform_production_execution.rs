@@ -11,7 +11,7 @@ use plakous_model::{
     ResponseStateDisposition, RetentionDisposition, RouteId, RunId, SelectedProviderConfiguration,
     SelectedProviderConfigurationId, TextBlock, ToolChoice, TurnId, ValidationMode,
 };
-use plakous_providers::openai::{
+use plakous_providers::routes::openai_api::{
     ApiKey, CredentialAuthorityId, CredentialReference, OPENAI_PLATFORM_AUTH_PROFILE_ID,
     OPENAI_PLATFORM_AUTH_REVISION, OPENAI_PLATFORM_AUTHORITY_CLASS,
     OPENAI_PLATFORM_CREDENTIAL_SELECTION, OPENAI_RESPONSES_ADAPTER_REVISION, OpenAiPlatformModel,
@@ -67,7 +67,9 @@ use plakous_model::{
     ModelCallContext, ModelError, ModelErrorKind, ModelErrorPhase, ModelEvent, ModelHttpStatus,
     ModelRetryRisk, ModelRetryability, ReasoningEffort,
 };
-use plakous_providers::openai::OpenAiPlatformConfigurationAuthority;
+use plakous_providers::routes::openai_api::{
+    self as platform, OpenAiPlatformConfigurationAuthority,
+};
 use std::future::poll_fn;
 
 fn selected_configuration(
@@ -114,8 +116,8 @@ fn selected_with_behavior(
     let revision = ProviderProfileRevisionId::new(OPENAI_RESPONSES_ADAPTER_REVISION)?;
     Ok(SelectedProviderConfiguration::new(
         ProviderRouteSelection::new(
-            ProtocolId::new(plakous_providers::openai::OPENAI_RESPONSES_PROTOCOL_ID)?,
-            RouteId::new(plakous_providers::openai::OPENAI_PLATFORM_ROUTE_ID)?,
+            ProtocolId::new(platform::OPENAI_RESPONSES_PROTOCOL_ID)?,
+            RouteId::new(platform::OPENAI_PLATFORM_ROUTE_ID)?,
             descriptor.profile().clone(),
             revision.clone(),
             ModelAdapterProfileId::new(OPENAI_PLATFORM_AUTH_PROFILE_ID)?,
@@ -298,8 +300,15 @@ fn authority_with_key(
     facts: OpenAiPlatformModelFacts,
     key: &str,
 ) -> TestResult<OpenAiPlatformConfigurationAuthority> {
+    Ok(platform_builder(facts, key)?.seal()?)
+}
+
+fn platform_builder(
+    facts: OpenAiPlatformModelFacts,
+    key: &str,
+) -> TestResult<OpenAiPlatformModelBuilder> {
     let reference = CredentialReference::application("platform-production-path-fixture")?;
-    let source = Arc::new(plakous_providers::openai::static_openai_api_key_source(
+    let source = Arc::new(platform::static_openai_api_key_source(
         ApiKey::new(key)?,
         reference.clone(),
         CredentialAuthorityId::new("platform-production-path-test")?,
@@ -312,8 +321,7 @@ fn authority_with_key(
         PlatformProjectPolicy::Project(OpenAiProjectId::new("proj_test")?),
     )
     .clock(Arc::new(review_clock()?))
-    .context_envelope(std::num::NonZeroU64::new(65536).ok_or("nonzero")?)
-    .seal()?)
+    .context_envelope(std::num::NonZeroU64::new(65536).ok_or("nonzero")?))
 }
 fn response(model: &str, status: u16) -> Vec<u8> {
     if status == 200 {
@@ -337,6 +345,7 @@ fn response(model: &str, status: u16) -> Vec<u8> {
 async fn start_model(
     model: Arc<OpenAiPlatformModel>,
     effort: ReasoningEffort,
+    deadline: Option<plakous_model::Timestamp>,
 ) -> TestResult<plakous_model::ModelStream> {
     let configured = model.configured().await?;
     let request = request(
@@ -362,7 +371,7 @@ async fn start_model(
         .start(ModelCallContext::new(
             attempt,
             plakous_model::CancellationToken::new(),
-            None,
+            deadline,
         ))
         .await?;
     Ok(stream)
@@ -371,12 +380,45 @@ async fn execute(
     model: Arc<OpenAiPlatformModel>,
     effort: ReasoningEffort,
 ) -> TestResult<Vec<Result<ModelEvent, ModelError>>> {
-    let mut stream = start_model(model, effort).await?;
+    let mut stream = start_model(model, effort, None).await?;
     let mut events = Vec::new();
     while let Some(event) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
         events.push(event);
     }
     Ok(events)
+}
+
+#[tokio::test]
+async fn configured_stream_event_limit_includes_the_terminal_event() -> TestResult {
+    use plakous_providers::families::responses::ResponsesStreamLimits;
+    let facts = OpenAiPlatformModelFacts::Gpt56Luna;
+    let effort = ReasoningEffort::Low;
+    for bound in [7, 8] {
+        let http = platform::StandardOpenAiHttpConfig::new(
+            std::time::Duration::from_secs(10),
+            2,
+            ResponsesStreamLimits::new(4096, 16384, bound)?,
+        )?;
+        let authority = platform_builder(facts, "synthetic-platform-key")?
+            .http_config(http)
+            .seal()?;
+        let selected = selected_configuration(&authority, effort)?;
+        let (client, origin, peer) = endpoint(response(facts.model_id(), 200)).await?;
+        let model = OpenAiPlatformModel::with_local_transport(authority, selected, client, origin)?;
+        let events = execute(Arc::new(model), effort).await?;
+        peer.await??;
+        if bound == 7 {
+            assert!(
+                matches!(events.last(), Some(Err(error)) if error.kind() == ModelErrorKind::ResourceLimit)
+            );
+        } else {
+            assert!(matches!(
+                events.last(),
+                Some(Ok(ModelEvent::ResponseCompleted(_)))
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -402,7 +444,6 @@ async fn documented_low_medium_corpus_uses_real_platform_credentials_and_encrypt
         let events = execute_request(
             &configured,
             with_imported_reference(&request)?,
-            None,
             plakous_model::CancellationToken::new(),
         )
         .await?;
@@ -595,13 +636,8 @@ fn terminal(model: &str, output: serde_json::Value) -> serde_json::Value {
     terminal
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn accepted_truncation_wrong_model_and_stream_error_never_complete() -> TestResult {
-    // Only observed retry waits advance time; real loopback I/O keeps its head budget.
-    let (keep_clock, clock_held) = std::sync::mpsc::channel::<()>();
-    let clock_task = tokio::task::spawn_blocking(move || {
-        let _ = clock_held.recv();
-    });
     let facts = OpenAiPlatformModelFacts::Gpt56Luna;
     for events in [
         vec![created(facts.model_id())],
@@ -620,20 +656,12 @@ async fn accepted_truncation_wrong_model_and_stream_error_never_complete() -> Te
         let model = Arc::new(OpenAiPlatformModel::with_local_transport(
             authority, selected, client, origin,
         )?);
-        let mut stream = start_model(model, ReasoningEffort::Low).await?;
+        // Bound the retry policy: the fixture serves exactly one malformed stream.
+        let now = plakous_model::SystemClock.now();
+        let deadline = plakous_model::Timestamp::new(now.seconds() + 2, now.nanoseconds())?;
+        let mut stream = start_model(model, ReasoningEffort::Low, Some(deadline)).await?;
         let mut events = Vec::new();
         while let Some(event) = poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
-            if let Ok(ModelEvent::Retry(retry)) = &event
-                && retry.loss().declined_reason.is_none()
-            {
-                // Observation delays round nanosecond jitter down to whole milliseconds.
-                tokio::time::advance(
-                    retry
-                        .delay()
-                        .saturating_add(std::time::Duration::from_millis(1)),
-                )
-                .await;
-            }
             events.push(event);
         }
         assert!(events.iter().any(Result::is_err), "{events:?}");
@@ -648,15 +676,12 @@ async fn accepted_truncation_wrong_model_and_stream_error_never_complete() -> Te
             "the malformed response followed a real request"
         );
     }
-    drop(keep_clock);
-    clock_task.await?;
     Ok(())
 }
 
 async fn execute_request(
     configured: &plakous_model::ConfiguredLanguageModel,
     request: ModelRequest,
-    active: Option<plakous_model::ActiveFamilyArtifact>,
     cancellation: plakous_model::CancellationToken,
 ) -> TestResult<Vec<Result<ModelEvent, ModelError>>> {
     let attempt = request.metadata().attempt_id();
@@ -669,10 +694,7 @@ async fn execute_request(
         .clone()
         .revalidate_runtime_authority(review_clock()?.now())
         .await?;
-    let mut context = ModelPreparationContext::new(runtime, review_clock()?.now());
-    if let Some(active) = active {
-        context = context.with_active_family_artifact(active);
-    }
+    let context = ModelPreparationContext::new(runtime, review_clock()?.now());
     let prepared = model.prepare_call(plan, context)?;
     let mut stream = prepared
         .start(ModelCallContext::new(attempt, cancellation, None))
@@ -774,7 +796,6 @@ async fn tool_result_and_encrypted_reasoning_replay_use_production_executor() ->
     let events = execute_request(
         &configured,
         tool_request(&configured, input.clone(), 301)?,
-        None,
         plakous_model::CancellationToken::new(),
     )
     .await?;
@@ -802,18 +823,7 @@ async fn tool_result_and_encrypted_reasoning_replay_use_production_executor() ->
         })
         .ok_or("tool call")?;
     assert_eq!(call.arguments(), Some(&serde_json::json!({"q":"fixture"})));
-    let candidate = output
-        .family_artifact_candidate()
-        .ok_or("managed artifact")?;
-    let active = plakous_model::ActiveFamilyArtifact::new(
-        candidate.family(),
-        candidate.schema_revision(),
-        candidate.codec_revision(),
-        candidate.binding(),
-        candidate.bytes().to_vec(),
-    )?;
-    let active: plakous_model::ActiveFamilyArtifact =
-        serde_json::from_slice(&serde_json::to_vec(&active)?)?;
+    assert!(output.family_artifact_candidate().is_none());
     input.extend_from_slice(output.output());
     input.push(ConversationItem::new(
         EntryId::from_str("00000000-0000-4000-8000-000000000202")?,
@@ -832,7 +842,7 @@ async fn tool_result_and_encrypted_reasoning_replay_use_production_executor() ->
     )?);
     peer.await??;
     // Explicit rebind retains the product account label but changes the key.
-    // Neither the aggregate nor standalone encrypted item may cross that boundary.
+    // No encrypted item may cross that boundary.
     let changed_authority = authority_with_key(facts, "different-synthetic-key")?;
     let changed_selected = changed_authority.selected_configuration(selected.behavior().clone())?;
     let (client, origin, changed_peer) = endpoint(response(facts.model_id(), 200)).await?;
@@ -846,22 +856,7 @@ async fn tool_result_and_encrypted_reasoning_replay_use_production_executor() ->
     .await?;
     let result = execute_request(
         &changed,
-        tool_request(&changed, input.clone(), 303)?,
-        Some(active.clone()),
-        plakous_model::CancellationToken::new(),
-    )
-    .await;
-    assert!(
-        result.is_err(),
-        "foreign-key aggregate must fail preparation"
-    );
-    assert!(!changed_peer.is_finished());
-    // Without the aggregate, canonical opaque fallback omits foreign items.
-    // The ordinary canonical request still executes without the old ciphertext.
-    let result = execute_request(
-        &changed,
         tool_request(&changed, input.clone(), 304)?,
-        None,
         plakous_model::CancellationToken::new(),
     )
     .await;
@@ -879,7 +874,6 @@ async fn tool_result_and_encrypted_reasoning_replay_use_production_executor() ->
     let events = execute_request(
         &reopened,
         tool_request(&reopened, input, 302)?,
-        Some(active),
         plakous_model::CancellationToken::new(),
     )
     .await?;
@@ -913,7 +907,7 @@ struct RotatingSource {
 }
 impl
     plakous_providers::auth::api_key::ApiKeySource<
-        plakous_providers::openai::OpenAiApiKeyRequest<'_>,
+        platform::OpenAiApiKeyRequest<'_>,
         CredentialAuthorityId,
     > for RotatingSource
 {
@@ -922,10 +916,10 @@ impl
     }
     fn api_key(
         &self,
-        request: &plakous_providers::openai::OpenAiApiKeyRequest<'_>,
-        expected: &plakous_providers::openai::OpenAiKeyGeneration,
+        request: &platform::OpenAiApiKeyRequest<'_>,
+        expected: &platform::OpenAiKeyGeneration,
     ) -> Result<ApiKey, plakous_providers::auth::api_key::ApiKeyError> {
-        if request.endpoint().as_str() != plakous_providers::openai::OPENAI_PLATFORM_ORIGIN {
+        if request.endpoint().as_str() != platform::OPENAI_PLATFORM_ORIGIN {
             return Err(plakous_providers::auth::api_key::ApiKeyError::BindingMismatch);
         }
         self.resolutions
@@ -947,16 +941,13 @@ impl
     fn generation_grant(
         &self,
         request: &dyn plakous_providers::auth::api_key::ApiKeyRequest,
-    ) -> Result<
-        plakous_providers::openai::OpenAiKeyGeneration,
-        plakous_providers::auth::api_key::ApiKeyError,
-    > {
-        if request.origin() != plakous_providers::openai::OPENAI_PLATFORM_ORIGIN {
+    ) -> Result<platform::OpenAiKeyGeneration, plakous_providers::auth::api_key::ApiKeyError> {
+        if request.origin() != platform::OPENAI_PLATFORM_ORIGIN {
             return Err(plakous_providers::auth::api_key::ApiKeyError::BindingMismatch);
         }
         self.grants
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        plakous_providers::openai::OpenAiKeyGeneration::from_generation_binding(
+        platform::OpenAiKeyGeneration::from_generation_binding(
             plakous_providers::auth::api_key::CredentialProviderTag::OpenAiPlatform,
             self.authority.clone(),
             if self.rotated.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1328,7 +1319,6 @@ async fn semantic_compaction_workflow_retains_source_configuration_and_tools() -
     let events = execute_request(
         &configured,
         request,
-        None,
         plakous_model::CancellationToken::new(),
     )
     .await?;
@@ -1377,8 +1367,7 @@ async fn route_authority_outlives_its_review_due_date() -> TestResult {
         expired: AtomicBool::new(false),
         fresh: review_clock()?.now(),
         stale: plakous_model::Timestamp::new(
-            plakous_providers::openai::OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS
-                + 10 * 365 * 86_400,
+            platform::OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS + 10 * 365 * 86_400,
             0,
         )?,
     });
@@ -1412,8 +1401,8 @@ async fn route_authority_outlives_its_review_due_date() -> TestResult {
     Ok(())
 }
 
-fn web_search_query() -> plakous_providers::openai::ResponsesRetrievalQuery {
-    plakous_providers::openai::ResponsesRetrievalQuery::WebSearch {
+fn web_search_query() -> platform::ResponsesRetrievalQuery {
+    platform::ResponsesRetrievalQuery::WebSearch {
         query: "Rust programming language latest stable release".to_owned(),
         allowed_domains: Vec::new(),
         blocked_domains: Vec::new(),
@@ -1467,9 +1456,7 @@ async fn web_search_side_request_uses_the_session_key_project_and_model() -> Tes
 fn review_clock() -> TestResult<plakous_model::FixedClock> {
     Ok(plakous_model::FixedClock::new(
         plakous_model::Timestamp::new(
-            plakous_providers::openai::OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS
-                - 90 * 86_400
-                + 60,
+            platform::OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS - 90 * 86_400 + 60,
             0,
         )?,
     ))

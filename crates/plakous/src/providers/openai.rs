@@ -5,38 +5,39 @@ pub use crate::responses_retrieval::OpenAiRetrievalPort;
 pub use plakous_providers::families::responses::{
     ResponsesProviderConfigurationError, ResponsesStreamLimitError, ResponsesStreamLimits,
 };
-pub use plakous_providers::openai::OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS;
+pub use plakous_providers::routes::codex_oauth::{
+    CODEX_HOSTED_RETRIEVAL, CODEX_IMAGE_EDITS_PATH, CODEX_IMAGE_GENERATIONS_PATH,
+    CODEX_IMAGE_MODEL, OPENAI_CHATGPT_ORIGIN, OPENAI_CODEX_RESPONSES_PATH,
+};
+pub use plakous_providers::routes::openai_api::OPENAI_API_HOSTED_RETRIEVAL;
+pub use plakous_providers::routes::openai_api::OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS;
 #[cfg(all(target_arch = "wasm32", feature = "gateway-client"))]
-pub use plakous_providers::openai::OPENAI_PLATFORM_ORIGIN;
-pub use plakous_providers::openai::OPENAI_RESPONSES_ADAPTER_REVISION;
+pub use plakous_providers::routes::openai_api::OPENAI_PLATFORM_ORIGIN;
+pub use plakous_providers::routes::openai_api::OPENAI_RESPONSES_ADAPTER_REVISION;
 #[cfg(not(target_arch = "wasm32"))]
-pub use plakous_providers::openai::list_openai_api_models;
-pub use plakous_providers::openai::{
+pub use plakous_providers::routes::openai_api::list_openai_api_models;
+pub use plakous_providers::routes::openai_api::{
     AccessMode as OpenAiAccessMode, ApiKey, AuthError as OpenAiAuthError,
     CodexSubscriptionRouteConfig, ConfigError as OpenAiConfigError, CredentialAuthorityId,
-    CredentialReference, EndpointOrigin, ErrorPhase as OpenAiErrorPhase, OPENAI_CHATGPT_ORIGIN,
-    OPENAI_CODEX_RESPONSES_PATH, OpenAiApiKeyRequest, OpenAiApiModel, OpenAiApiModelStatus,
-    OpenAiError, OpenAiKeyGeneration, OpenAiKeySource, OpenAiListedModel, OpenAiPlatformBuildError,
-    OpenAiPlatformConfigurationAuthority, OpenAiPlatformModel, OpenAiPlatformModelBuilder,
-    OpenAiPlatformModelFacts, OpenAiPlatformRouteConfig, OpenAiProjectId, OpenAiRoute,
-    OpenAiTarget, PlatformProjectPolicy, PlatformStoragePolicy, RetryClass as OpenAiRetryClass,
-    Routability, StandardOpenAiHttpBuildError, StandardOpenAiHttpConfig, StaticOpenAiKeySource,
+    CredentialReference, EndpointOrigin, ErrorPhase as OpenAiErrorPhase, OpenAiApiKeyRequest,
+    OpenAiApiModel, OpenAiApiModelStatus, OpenAiError, OpenAiKeyGeneration, OpenAiKeySource,
+    OpenAiListedModel, OpenAiPlatformBuildError, OpenAiPlatformConfigurationAuthority,
+    OpenAiPlatformModel, OpenAiPlatformModelBuilder, OpenAiPlatformModelFacts,
+    OpenAiPlatformRouteConfig, OpenAiProjectId, OpenAiRoute, OpenAiTarget, PlatformProjectPolicy,
+    PlatformStoragePolicy, RetryClass as OpenAiRetryClass, Routability,
+    StandardOpenAiHttpBuildError, StandardOpenAiHttpConfig, StaticOpenAiKeySource,
     accept_openai_listed_models, openai_api_bundled_listing, openai_api_key_fingerprint,
     openai_api_models, static_openai_api_key_source,
 };
-pub use plakous_providers::openai::{CODEX_HOSTED_RETRIEVAL, OPENAI_API_HOSTED_RETRIEVAL};
-pub use plakous_providers::openai::{
-    CODEX_IMAGE_EDITS_PATH, CODEX_IMAGE_GENERATIONS_PATH, CODEX_IMAGE_MODEL, OPENAI_IMAGE_MODEL,
-    OpenAiImages,
-};
-pub use plakous_providers::openai::{
+pub use plakous_providers::routes::openai_api::{OPENAI_IMAGE_MODEL, OpenAiImages};
+pub use plakous_providers::routes::openai_api::{
     OpenAiPlatformResolveError, OpenAiRetrieval, lowest_responses_effort,
 };
 
 #[cfg(feature = "codex")]
-pub use plakous_providers::openai::OpenAiLanguageModel;
+pub use plakous_providers::routes::codex_oauth::OpenAiLanguageModel;
 #[cfg(feature = "codex")]
-pub use plakous_providers::openai::{CodexImages, CodexRetrieval};
+pub use plakous_providers::routes::codex_oauth::{CodexImages, CodexRetrieval};
 
 /// Configures the exact Platform Responses route over the host's v3 credential gateway.
 ///

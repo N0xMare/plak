@@ -70,7 +70,7 @@ impl Fixture {
             ),
             "codex" => (
                 "openai.codex.responses",
-                "openai.codex",
+                "openai.codex_subscription",
                 "gpt-5.6-luna",
                 "gpt-5.6",
                 compat::CODEX,
@@ -387,8 +387,7 @@ fn openrouter_responses_requests() {
 
 // The old route supplied a different validated plan. Match its replay account
 // exactly (including the resulting envelope digest), and require this plan's
-// own digest on both the start and the aggregate. The reasoning envelope moves
-// unchanged to the canonical rewrite-aware block, never into visible text.
+// own digest on both the start and the aggregate.
 fn expected(mut value: Value, plan: Digest) -> Value {
     let response = if value.get("ResponseCompleted").is_some() {
         &mut value["ResponseCompleted"]
@@ -399,17 +398,6 @@ fn expected(mut value: Value, plan: Digest) -> Value {
     };
     if let Some(digest) = response.get_mut("plan_digest") {
         *digest = json!(plan);
-    }
-    if let Some(items) = response.get_mut("output").and_then(Value::as_array_mut) {
-        for block in items
-            .iter_mut()
-            .flat_map(|item| item["blocks"].as_array_mut().unwrap())
-        {
-            if block["Opaque"]["replay"]["payload"]["type"] == "reasoning" {
-                assert_eq!(block["Opaque"]["fallback"], "Omit");
-                *block = json!({"Reasoning":{"visibility":"OpaqueReplay","text":null,"replay":block["Opaque"]["replay"]}});
-            }
-        }
     }
     value
 }
@@ -786,6 +774,59 @@ fn openai_schema_and_codex_lite_tool_prefix() {
     assert_eq!(body["input"][0]["tools"][0]["tools"][0]["name"], "lookup");
     assert_eq!(body["reasoning"]["context"], "all_turns");
     assert!(body.get("max_output_tokens").is_none());
+}
+
+#[cfg(feature = "openai-native-auth")]
+#[test]
+fn codex_registered_headers_bind_the_session_and_compaction_metadata_in_order() {
+    use crate::registry::{HeaderList, RequestCx, route};
+    let fixture = Fixture::new("codex");
+    let spec = route(fixture.descriptor.route().as_str()).unwrap();
+    let plan = fixture
+        .codec(fixture.request(Plan::ALL[0], Plan::ALL[0].history().unwrap()))
+        .plan;
+    let hook = |body| {
+        let mut headers = HeaderList::new();
+        (spec.hooks.headers)(
+            &RequestCx {
+                spec,
+                model: fixture.descriptor.requested_model().as_str(),
+                body,
+                wire_identity: &BTreeMap::new(),
+                context: &fixture.context,
+                plan: &plan,
+                lineage: SessionLineage::Root,
+            },
+            &mut headers,
+        )?;
+        Ok::<_, LowerError>(headers)
+    };
+    let headers = hook(br#"{"prompt_cache_key":"session","client_metadata":{"x-codex-window-id":"window","x-codex-turn-metadata":"turn"},"input":[{"type":"compaction_trigger"}]}"#).unwrap();
+    assert_eq!(headers.credentials_position(), Some(2));
+    assert_eq!(
+        headers
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.to_str().unwrap()))
+            .collect::<Vec<_>>(),
+        [
+            ("accept", "text/event-stream"),
+            ("content-type", "application/json"),
+            ("originator", "plak"),
+            (
+                "user-agent",
+                crate::transport::identity::client_identity().user_agent()
+            ),
+            ("x-codex-window-id", "window"),
+            ("x-codex-turn-metadata", "turn"),
+            ("x-codex-beta-features", "remote_compaction_v2"),
+            ("session-id", "session"),
+        ]
+    );
+    assert!(hook(b"{}").is_err());
+    assert!(
+        hook(br#"{"prompt_cache_key":"session","client_metadata":{"x-codex-window-id":"window"}}"#)
+            .is_err()
+    );
 }
 
 #[test]

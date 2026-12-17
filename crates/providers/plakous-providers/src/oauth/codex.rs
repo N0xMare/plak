@@ -151,11 +151,14 @@ impl OAuthProvider for Codex {
     }
     fn decode_payload(&self, payload: &[u8]) -> Result<(TokenSet, AccountIdentity), OAuthError> {
         let row: Stored<Secret> = stored(payload, 1)?;
+        // Older logins retained the authorization request's scope order.
+        let mut granted = row.scopes.clone();
+        granted.sort();
         if !crate::auth::valid_login_selection_epoch(&row.selection_epoch)
             || row.subject.is_empty()
             || row.subject.len() > 256
             || AccountBinding::new(&row.account_id).is_err()
-            || row.scopes != scopes()
+            || granted != scopes()
         {
             return Err(OAuthError::Payload);
         }

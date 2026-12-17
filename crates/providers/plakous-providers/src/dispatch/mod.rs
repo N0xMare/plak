@@ -22,8 +22,10 @@ use futures_util::{FutureExt as _, SinkExt as _, StreamExt as _};
 use plakous_model::subscription_limit::SubscriptionRequestClass;
 use plakous_model::{
     CancellationToken, Digest, ModelCallContext, ModelDispatchRejectionClass as Rejection,
-    ModelDispatchRetry, ModelError, ModelErrorKind, ModelEvent, ModelRetryDeclineReason,
-    ModelRetryLoss, ModelStream, ModelTransportFault, StartModelCall, Timestamp,
+    ModelDispatchRetry, ModelError, ModelErrorContext, ModelErrorKind, ModelErrorPhase, ModelEvent,
+    ModelHttpStatus, ModelId, ModelRetryDeclineReason, ModelRetryLoss, ModelRetryRisk,
+    ModelRetryability, ModelStream, ModelTransportFault, ProtocolId, RouteId, StartModelCall,
+    Timestamp,
 };
 
 pub use guard::{Admitted, DispatchGuard, GuardError, Settled};
@@ -45,16 +47,36 @@ use std::time::Instant;
 #[cfg(not(target_arch = "wasm32"))]
 use tokio::time::sleep;
 
-/// Each physical attempt's budget up to its response head, unless the
-/// caller sets a shorter one.
-const DISPATCH_TIMEOUT: Duration = Duration::from_secs(120);
 /// The most of an error body read for classification.
 const MAX_ERROR_BODY: usize = 64 * 1024;
+
+/// Per-attempt transport bounds. A codec may impose tighter decoding limits.
+#[derive(Clone, Copy)]
+pub struct DispatchLimits {
+    pub head_timeout: Duration,
+    pub channel_capacity: usize,
+    pub sse: SseLimits,
+    pub max_bytes: usize,
+    pub max_events: usize,
+}
+
+impl Default for DispatchLimits {
+    fn default() -> Self {
+        Self {
+            head_timeout: Duration::from_secs(120),
+            channel_capacity: 32,
+            sse: SseLimits::default(),
+            max_bytes: usize::MAX,
+            max_events: usize::MAX,
+        }
+    }
+}
 
 /// Everything one logical call dispatches with.
 pub struct Dispatch {
     /// The route.
     pub spec: &'static RouteSpec,
+    pub limits: DispatchLimits,
     /// The route's codec.
     pub codec: &'static dyn WireCodec,
     /// The sealed request: never rebuilt between physical attempts.
@@ -101,6 +123,9 @@ pub fn run(dispatch: Dispatch, call: ModelCallContext) -> StartModelCall {
                 )
             })?;
         let upstream = upstream(&dispatch.transport)?;
+        if call.cancellation().is_cancelled() {
+            return Err(ModelError::cancelled());
+        }
         let (stream, _) = start(dispatch, call, upstream, origin, real_sleep).await?;
         Ok(stream)
     })
@@ -139,12 +164,13 @@ pub(crate) async fn start(
         .await
         .map_err(|error| errors::guard_error(&error))?;
     let log = Log::default();
-    let (events, receiver) = mpsc::channel(32);
+    let (events, receiver) = mpsc::channel(dispatch.limits.channel_capacity);
+    let timeout = dispatch.limits.head_timeout;
     let call = Call {
         hard: call.deadline().and_then(deadline_instant),
         timeout: call
             .dispatch_timeout()
-            .map_or(DISPATCH_TIMEOUT, |budget| budget.min(DISPATCH_TIMEOUT)),
+            .map_or(timeout, |budget| budget.min(timeout)),
         body: Bytes::from(dispatch.lowered.body.clone()),
         context: call,
         upstream,
@@ -257,7 +283,11 @@ async fn drive(mut dispatch: Dispatch, call: Call, first: Admitted, mut events: 
             });
         }
         let Some((retry, next)) = next else {
-            if let Some(error) = error {
+            if let Some(mut error) = error {
+                if error.kind() == ModelErrorKind::Cancelled && sent != TransmissionFact::NotStarted
+                {
+                    dispatch.attach_context(&mut error, None);
+                }
                 let _ = events.send(Err(error)).await;
             }
             return;
@@ -398,6 +428,37 @@ fn request(dispatch: &Dispatch, call: &Call, fields: CredentialFields) -> Option
     .ok()
 }
 
+impl Dispatch {
+    fn attach_context(&self, error: &mut ModelError, status: Option<u16>) {
+        let (Ok(protocol), Ok(route), Ok(model)) = (
+            ProtocolId::new(self.spec.protocol),
+            RouteId::new(self.spec.route),
+            ModelId::new(&self.model),
+        ) else {
+            return;
+        };
+        let phase = if status.is_some() {
+            ModelErrorPhase::FirstEvent
+        } else {
+            ModelErrorPhase::Operation
+        };
+        let retry = match error.kind() {
+            ModelErrorKind::Authentication | ModelErrorKind::QuotaExceeded => {
+                ModelRetryability::Permanent
+            }
+            _ => ModelRetryability::Unsafe {
+                risk: ModelRetryRisk::DuplicateInferenceOrBilling,
+            },
+        };
+        if let Ok(mut context) = ModelErrorContext::new(protocol, route, model, phase, retry) {
+            if let Some(status) = status.and_then(|s| ModelHttpStatus::new(s).ok()) {
+                context = context.with_http_status(status);
+            }
+            let _ = error.attach_context(context);
+        }
+    }
+}
+
 /// Classifies a non-success response: the route's hook first, then a 401,
 /// exhausted entitlement and the statuses the retry policy owns.
 async fn error_response(
@@ -416,10 +477,13 @@ async fn error_response(
     }
     let _ = body.close().await;
     bytes.truncate(MAX_ERROR_BODY);
-    if let Some(error) = errors::route_error(dispatch.spec, head.status, &head.headers, &bytes) {
+    if let Some(mut error) = errors::route_error(dispatch.spec, head.status, &head.headers, &bytes)
+    {
+        dispatch.attach_context(&mut error, Some(head.status));
         return End::Fail(error);
     }
-    let error = errors::status_error(dispatch.codec, head.status, &bytes);
+    let mut error = errors::status_error(dispatch.codec, head.status, &bytes);
+    dispatch.attach_context(&mut error, Some(head.status));
     let disabled = retry::retry_disabled(&head.headers);
     if head.status == 401 && !disabled {
         return End::Unauthorized(error);
@@ -471,7 +535,9 @@ async fn stream(
         || dispatch.codec.decoder(&dcx),
         |make| make(&dcx, request_id),
     );
-    let mut sse = SseDecoder::new(SseLimits::default());
+    let mut sse = SseDecoder::new(dispatch.limits.sse);
+    let mut remaining = dispatch.limits.max_bytes;
+    let mut event_budget = dispatch.limits.max_events;
     let mut out = Vec::new();
     let mut loss = ModelRetryLoss::default();
     let mut delivered = false;
@@ -479,7 +545,17 @@ async fn stream(
         let chunk = joined(body.next_chunk(), call.cancellation(), http).await;
         let eof = chunk.is_none();
         let frames = match chunk {
-            Some(Ok(bytes)) => sse.push(&bytes),
+            Some(Ok(bytes)) => {
+                let Some(left) = remaining.checked_sub(bytes.len()) else {
+                    let _ = body.close().await;
+                    return End::Fail(ModelError::new(
+                        ModelErrorKind::ResourceLimit,
+                        "stream byte limit exceeded",
+                    ));
+                };
+                remaining = left;
+                sse.push(&bytes)
+            }
             None => sse.finish(),
             Some(Err(failure)) => {
                 let _ = body.close().await;
@@ -499,9 +575,17 @@ async fn stream(
         };
         // A residual unterminated frame at EOF is truncation.
         let pushed = match frames {
-            Ok(frames) => frames
-                .into_iter()
-                .try_for_each(|frame| decoder.push(frame, &mut out)),
+            Ok(frames) => frames.into_iter().try_for_each(|frame| {
+                if frame.data().trim() != "[DONE]" {
+                    event_budget = event_budget.checked_sub(1).ok_or_else(|| {
+                        ModelError::new(
+                            ModelErrorKind::ResourceLimit,
+                            "stream event limit exceeded",
+                        )
+                    })?;
+                }
+                decoder.push(frame, &mut out)
+            }),
             Err(_) if eof => Err(DecodeError::incomplete()),
             Err(error) => Err(DecodeError::invalid_event(error.to_string())),
         };
@@ -542,7 +626,12 @@ fn decode_failure(error: DecodeError, delivered: bool, loss: ModelRetryLoss) -> 
         ModelErrorKind::Unavailable => ModelTransportFault::Overloaded,
         _ => return End::Fail(error),
     };
-    let detail = error.message().to_owned();
+    let detail = match fault {
+        ModelTransportFault::RateLimited => "in-band refusal (provider rate limited)",
+        ModelTransportFault::Overloaded => "in-band refusal (provider overloaded)",
+        _ => error.message(),
+    }
+    .to_owned();
     End::Retry(
         error,
         RetryFailure::interrupted(fault, detail, delivered, loss),

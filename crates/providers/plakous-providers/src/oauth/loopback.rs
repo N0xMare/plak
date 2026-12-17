@@ -27,20 +27,23 @@ fn refuse_pinned_test_loopback(ports: &[u16]) {
     assert_eq!(ports, &[0], "tests must bind an ephemeral port");
 }
 
-pub struct Browser<'a> {
-    login: Login<'a>,
+pub struct Browser {
+    login: Login,
     listener: TcpListener,
     attempt: Attempt,
 }
-impl<'a> Login<'a> {
-    pub async fn loopback(self) -> Result<Browser<'a>, OAuthError> {
-        if self.core.provider().kind() != "codex" {
-            return Err(OAuthError::UnsupportedMode);
-        }
+impl Login {
+    pub async fn loopback(self) -> Result<Browser, OAuthError> {
         #[cfg(not(test))]
         let ports = codex::PORTS;
         #[cfg(test)]
         let ports = &[0];
+        self.bind(ports).await
+    }
+    pub(crate) async fn bind(self, ports: &[u16]) -> Result<Browser, OAuthError> {
+        if self.core.provider().kind() != "codex" {
+            return Err(OAuthError::UnsupportedMode);
+        }
         #[cfg(test)]
         refuse_pinned_test_loopback(ports);
         let (listener, port) = bind_loopback_listener(ports)
@@ -57,7 +60,7 @@ impl<'a> Login<'a> {
         })
     }
 }
-impl Browser<'_> {
+impl Browser {
     #[must_use]
     pub fn authorization_url(&self) -> SecretString {
         self.attempt.authorization_url()

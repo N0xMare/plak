@@ -457,6 +457,10 @@ impl RouteSpec {
 pub static ROUTES: &[&RouteSpec] = &[
     // Anthropic API and Claude OAuth.
     // OpenAI API and Codex OAuth.
+    #[cfg(feature = "openai")]
+    &crate::routes::openai_api::OPENAI_API,
+    #[cfg(feature = "openai-native-auth")]
+    &crate::routes::codex_oauth::CODEX_OAUTH,
     // xAI API and SuperGrok OAuth.
     // OpenRouter Chat, Responses and Messages; custom compatible endpoint.
 ];

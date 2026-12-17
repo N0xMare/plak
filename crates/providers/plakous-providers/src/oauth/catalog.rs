@@ -9,8 +9,8 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 const CODEX_VERSION: &str = "0.177.3";
-const TTL: u64 = 6 * 60 * 60;
-const LIMIT: usize = 2 * 1024 * 1024;
+pub(crate) const TTL: u64 = 6 * 60 * 60;
+pub(crate) const LIMIT: usize = 2 * 1024 * 1024;
 
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum CatalogError {
@@ -25,7 +25,7 @@ pub enum CatalogError {
     #[error("the catalog exchange failed")]
     Unavailable,
 }
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, serde::Serialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolMode {
     #[default]
@@ -39,7 +39,7 @@ pub struct Window {
     pub projected: u64,
     pub auto_compact: Option<u64>,
 }
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Row {
     pub model: String,
     pub window: Window,
@@ -93,6 +93,11 @@ pub struct Receipt {
     row: Row,
 }
 impl Receipt {
+    pub(crate) fn continues(&self, facts: &AccountFacts, now: u64) -> bool {
+        now >= self.observed
+            && now < self.expires_at()
+            && Binding::new(facts).is_ok_and(|binding| binding.continues(&self.binding))
+    }
     #[must_use]
     pub const fn row(&self) -> &Row {
         &self.row

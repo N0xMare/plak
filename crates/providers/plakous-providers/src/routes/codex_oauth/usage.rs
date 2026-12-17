@@ -8,10 +8,9 @@ use plakous_model::{
 use serde::Deserialize;
 
 /// Exact read-only path in the pinned official Codex client.
-#[cfg(any(not(target_arch = "wasm32"), feature = "openai-native-auth"))]
-pub(in crate::openai) const CODEX_SUBSCRIPTION_USAGE_PATH: &str = "/backend-api/wham/usage";
+pub(super) const CODEX_SUBSCRIPTION_USAGE_PATH: &str = "/backend-api/wham/usage";
 /// Maximum body accepted by the usage control-plane decoder.
-pub(in crate::openai) const MAX_CODEX_SUBSCRIPTION_USAGE_BODY_BYTES: usize = 256 * 1024;
+pub(super) const MAX_CODEX_SUBSCRIPTION_USAGE_BODY_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Deserialize)]
 struct UsagePayload {
@@ -44,7 +43,7 @@ struct RateLimit {
     secondary_window: Option<Window>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize)]
 struct Window {
     used_percent: f64,
     limit_window_seconds: u64,

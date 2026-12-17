@@ -13,9 +13,14 @@ use super::{
     SubscriptionRequestGate, SubscriptionResolutionEvidence, SubscriptionUsageRead, Timestamp,
     credential_refresh_observer, guidance, run_blocking, unix_now,
 };
-use plakous_providers::openai::{
-    self, CodexModelResolver, CodexSubscriptionCredentialManager as Manager,
-    CodexSubscriptionLocalAdmin, NativeCodexAuthError as AuthError, StandardOpenAiHttpConfig,
+use plakous_providers::auth::{LoginReplacement, SecretString};
+use plakous_providers::oauth::{OAuthError, device::Device, loopback::Browser};
+use plakous_providers::routes::codex_oauth::{
+    self as openai, CodexModelResolver, CodexSubscriptionCredentialManager as Manager,
+    CodexSubscriptionLocalAdmin, NativeCodexAuthError as AuthError,
+};
+use plakous_providers::routes::openai_api::{
+    OPENAI_RESPONSES_ADAPTER_REVISION, StandardOpenAiHttpConfig,
 };
 use plakous_providers::transport::Client;
 
@@ -99,13 +104,17 @@ impl Dialect for Manager {
         mode: NativeLoginMode,
     ) -> Result<Box<dyn NativePendingLogin>, NativeSubscriptionError> {
         Ok(Box::new(match mode {
-            NativeLoginMode::Browser => PendingNativeLoginKind::CodexLocal {
-                login: self.begin_browser_login().await.map_err(map_codex_error)?,
-                manager: self,
-            },
+            NativeLoginMode::Browser => {
+                let login = self.begin_browser_login().await.map_err(map_codex_error)?;
+                PendingNativeLoginKind::CodexLocal {
+                    url: login.authorization_url(),
+                    login,
+                    replacement: LoginReplacement::default(),
+                }
+            }
             NativeLoginMode::Remote => PendingNativeLoginKind::CodexDevice {
                 login: self.begin_device_login().await.map_err(map_codex_error)?,
-                manager: self,
+                replacement: LoginReplacement::default(),
             },
         }))
     }
@@ -149,7 +158,6 @@ async fn catalog(
     let mut models: Vec<_> = catalog
         .entries()
         .iter()
-        .filter(|entry| entry.supports_text())
         .map(|entry| NativeModelSummary {
             unavailable_reason: None,
             exact_id: entry.model_id().to_owned(),
@@ -158,7 +166,7 @@ async fn catalog(
                 .map_or(NativeModelVisibility::None, facade_codex_visibility),
             native_tool_mode: facade_native_tool_mode(entry.tool_mode()),
             streaming: true,
-            tools: entry.supports_tools(),
+            tools: true,
             reasoning_efforts: entry.reasoning_effort_options().to_vec(),
             default_reasoning_effort: entry.default_reasoning_effort(),
             service_tiers: entry
@@ -271,31 +279,32 @@ pub(super) fn facade_native_tool_mode(
 
 enum PendingNativeLoginKind {
     CodexLocal {
-        manager: Arc<Manager>,
-        login: openai::CodexBrowserLogin,
+        url: SecretString,
+        login: Browser,
+        replacement: LoginReplacement,
     },
     CodexDevice {
-        manager: Arc<Manager>,
-        login: openai::CodexDeviceLogin,
+        login: Device,
+        replacement: LoginReplacement,
     },
 }
 impl NativePendingLogin for PendingNativeLoginKind {
     fn keep_signed_in_account(&mut self) {
-        let same = plakous_providers::auth::LoginReplacement::SameAccount;
         match self {
-            PendingNativeLoginKind::CodexLocal { login, .. } => login.set_replacement(same),
-            PendingNativeLoginKind::CodexDevice { login, .. } => login.set_replacement(same),
+            Self::CodexLocal { replacement, .. } | Self::CodexDevice { replacement, .. } => {
+                *replacement = LoginReplacement::SameAccount;
+            }
         }
     }
     fn instructions(&self) -> NativeLoginInstructions<'_> {
         match self {
-            PendingNativeLoginKind::CodexLocal { login, .. } => NativeLoginInstructions {
-                verification_uri: login.authorization_url(),
+            PendingNativeLoginKind::CodexLocal { url, .. } => NativeLoginInstructions {
+                verification_uri: url.expose_secret(),
                 completion: NativeLoginCompletion::Automatic,
                 device_code: None,
             },
             PendingNativeLoginKind::CodexDevice { login, .. } => NativeLoginInstructions {
-                verification_uri: login.verification_url(),
+                verification_uri: Device::VERIFICATION_URL,
                 completion: NativeLoginCompletion::DeviceCode,
                 device_code: Some(NativeDeviceCode {
                     user_code: login.user_code(),
@@ -310,33 +319,34 @@ impl NativePendingLogin for PendingNativeLoginKind {
     ) -> NativeFuture<'static, Result<NativeAuthStatus, NativeSubscriptionError>> {
         Box::pin(async move {
             match *self {
-                PendingNativeLoginKind::CodexLocal { manager, login } => {
+                PendingNativeLoginKind::CodexLocal {
+                    replacement, login, ..
+                } => {
                     complete_pending_with_consent(&consent, unix_now, || async move {
-                        manager
-                            .complete_browser_login(login)
+                        login
+                            .complete(replacement)
                             .await
-                            .map(map_codex_status)
-                            .map_err(map_codex_error)
+                            .map(|_| NativeAuthStatus::Ready)
+                            .map_err(|error| map_codex_error(error.into()))
                     })
                     .await
                 }
-                PendingNativeLoginKind::CodexDevice { manager, login } => {
-                    let poller = Arc::clone(&manager);
+                PendingNativeLoginKind::CodexDevice { replacement, login } => {
                     Box::pin(complete_approved_with_consent(
                         &consent,
                         unix_now,
                         async move {
-                            poller
-                                .poll_device_authorization(login)
-                                .await
-                                .map_err(map_codex_error)
+                            login.poll().await.map_err(|error| match error {
+                                OAuthError::Expired => NativeSubscriptionError::DeviceCodeExpired,
+                                _ => NativeSubscriptionError::AuthenticationProviderRejected,
+                            })
                         },
-                        |authorization| async move {
-                            manager
-                                .complete_device_authorization(authorization)
+                        |(login, authorization)| async move {
+                            login
+                                .complete(authorization, replacement)
                                 .await
-                                .map(map_codex_status)
-                                .map_err(map_codex_error)
+                                .map(|_| NativeAuthStatus::Ready)
+                                .map_err(|error| map_codex_error(error.into()))
                         },
                     ))
                     .await
@@ -379,7 +389,7 @@ impl NativeVertical for Vertical {
         super::provider::RoutePins {
             protocol: openai::OPENAI_CODEX_RESPONSES_PROTOCOL_ID,
             route: openai::OPENAI_CODEX_SUBSCRIPTION_ROUTE_ID,
-            adapter_revision: openai::OPENAI_RESPONSES_ADAPTER_REVISION,
+            adapter_revision: OPENAI_RESPONSES_ADAPTER_REVISION,
             source_revision: openai::OPENAI_CODEX_SOURCE_REVISION,
         }
     }
@@ -545,7 +555,7 @@ where
 mod tests {
     use super::*;
     use plakous_model::ProviderConfigurationError;
-    use plakous_providers::openai::ResponsesProviderConfigurationError as Responses;
+    use plakous_providers::routes::openai_api::ResponsesProviderConfigurationError as Responses;
     #[test]
     fn policy_compilation_errors_map_to_their_resolution_failures() {
         assert_eq!(

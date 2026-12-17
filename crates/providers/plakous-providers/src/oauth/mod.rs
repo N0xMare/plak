@@ -484,6 +484,7 @@ mod native {
         device_id: Option<String>,
         scope: Option<String>,
         gate: Option<Arc<dyn SubscriptionRequestGate>>,
+        observer: Option<Arc<dyn claimed::CredentialRefreshObserver>>,
         #[cfg(feature = "auth-jwt")]
         keys: jwt::Keys,
     }
@@ -526,6 +527,7 @@ mod native {
                 device_id: None,
                 scope: None,
                 gate: None,
+                observer: None,
                 #[cfg(feature = "auth-jwt")]
                 keys: jwt::Keys::new(provider),
             })
@@ -551,6 +553,12 @@ mod native {
         pub fn with_gate(mut self, gate: Arc<dyn SubscriptionRequestGate>) -> Self {
             self.gate = Some(gate);
             self
+        }
+        pub fn set_observer(&mut self, observer: Arc<dyn claimed::CredentialRefreshObserver>) {
+            self.observer = Some(observer);
+        }
+        pub fn set_gate(&mut self, gate: Arc<dyn SubscriptionRequestGate>) {
+            self.gate = Some(gate);
         }
         #[must_use]
         pub fn provider(&self) -> &'static dyn OAuthProvider {
@@ -660,7 +668,7 @@ mod native {
                 Some(tokens.access_expires_at_unix.saturating_mul(1000));
             Ok(())
         }
-        async fn snapshot(
+        pub(crate) async fn snapshot(
             &self,
             slot: &CustodySlot,
         ) -> Result<(AccountFacts, Option<CredentialFence>), CustodyError> {
@@ -930,7 +938,7 @@ mod native {
         }
 
         /// Start an interactive login with the exact baseline the commit must replace.
-        pub async fn begin_login(&self) -> Result<Login<'_>, CustodyError> {
+        pub async fn begin_login(self: &Arc<Self>) -> Result<Login, CustodyError> {
             let provider = self.provider;
             let baseline = self
                 .store
@@ -955,7 +963,7 @@ mod native {
                     .map_err(|_| CustodyError::Unavailable)?;
             }
             Ok(Login {
-                core: self,
+                core: self.clone(),
                 baseline,
             })
         }
@@ -973,11 +981,11 @@ mod native {
         }
     }
 
-    pub struct Login<'a> {
-        pub(super) core: &'a OAuthCore,
+    pub struct Login {
+        pub(super) core: Arc<OAuthCore>,
         baseline: Option<CredentialFence>,
     }
-    impl Login<'_> {
+    impl Login {
         pub async fn complete(
             self,
             authorization: pkce::Authorization,
@@ -1058,6 +1066,9 @@ mod native {
         }
     }
     impl ExchangeDialect for Refresh<'_> {
+        fn observer(&self) -> Option<&dyn claimed::CredentialRefreshObserver> {
+            self.core.observer.as_deref()
+        }
         type Error = CustodyError;
         type Prepared = (TokenSet, AccountIdentity);
         type Validated = CredentialRecord;
@@ -1160,6 +1171,9 @@ mod native {
         }
     }
     impl ExchangeDialect for Revoke<'_> {
+        fn observer(&self) -> Option<&dyn claimed::CredentialRefreshObserver> {
+            self.core.observer.as_deref()
+        }
         type Error = CustodyError;
         type Prepared = ();
         type Validated = ();

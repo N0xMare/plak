@@ -27,15 +27,15 @@ struct Poll<'a> {
     user_code: &'a str,
 }
 
-pub struct Device<'a> {
-    login: Login<'a>,
+pub struct Device {
+    login: Login,
     user_code: SecretString,
     auth_id: SecretString,
     interval: Duration,
     deadline: Instant,
 }
-impl<'a> Login<'a> {
-    pub async fn device(self) -> Result<Device<'a>, OAuthError> {
+impl Login {
+    pub async fn device(self) -> Result<Device, OAuthError> {
         let provider = self.core.provider();
         if provider.kind() != "codex" {
             return Err(OAuthError::UnsupportedMode);
@@ -77,13 +77,16 @@ impl<'a> Login<'a> {
         })
     }
 }
-impl<'a> Device<'a> {
+impl Device {
+    pub const fn deadline(&self) -> Instant {
+        self.deadline
+    }
     pub const VERIFICATION_URL: &'static str = "https://auth.openai.com/codex/device";
     #[must_use]
     pub fn user_code(&self) -> &str {
         self.user_code.expose_secret()
     }
-    pub async fn poll(self) -> Result<(Login<'a>, Authorization), OAuthError> {
+    pub async fn poll(self) -> Result<(Login, Authorization), OAuthError> {
         while Instant::now() < self.deadline {
             let request = TokenRequest::json(&Poll {
                 device_auth_id: self.auth_id.expose_secret(),
