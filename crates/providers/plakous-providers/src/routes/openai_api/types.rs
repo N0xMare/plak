@@ -44,6 +44,7 @@ impl From<StandardOpenAiHttpConfig> for crate::dispatch::DispatchLimits {
             sse: config.responses_limits.sse_limits(),
             max_bytes: config.responses_limits.max_total_bytes(),
             max_events: config.responses_limits.max_events(),
+            ..Self::default()
         }
     }
 }

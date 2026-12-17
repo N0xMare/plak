@@ -7,6 +7,7 @@
 //! transport sends, [`retry`] classifies the outcome and the codec's decoder
 //! reads the stream. Wire grammar stays in the codec.
 
+mod activity;
 pub mod errors;
 mod guard;
 pub mod lookup;
@@ -32,6 +33,7 @@ use plakous_model::{
     Timestamp,
 };
 
+use activity::Activity;
 pub use guard::{Admitted, DispatchGuard, GuardError, Settled};
 use retry::{AttemptFacts, Jitter, ReplaySafety, RetryBudget, RetryFailure, RetryWindow};
 
@@ -61,6 +63,9 @@ pub struct DispatchLimits {
     pub sse: SseLimits,
     pub max_bytes: usize,
     pub max_events: usize,
+    /// Silence between semantic events, keepalives aside, after which a
+    /// stream streaming answer output has stalled.
+    pub stall: Duration,
 }
 
 impl Default for DispatchLimits {
@@ -71,6 +76,7 @@ impl Default for DispatchLimits {
             sse: SseLimits::default(),
             max_bytes: usize::MAX,
             max_events: usize::MAX,
+            stall: Duration::from_secs(300),
         }
     }
 }
@@ -236,9 +242,18 @@ async fn drive(mut dispatch: Dispatch, call: Call, first: Admitted, mut events: 
     };
     let mut budget = RetryBudget::default();
     let mut admitted = first;
+    let mut activity = Activity::default();
     loop {
         let started = Instant::now();
-        let (sent, end) = attempt(&dispatch, &call, &mut admitted, &mut facts, &mut events).await;
+        let (sent, end) = attempt(
+            &dispatch,
+            &call,
+            &mut admitted,
+            &mut facts,
+            &mut activity,
+            &mut events,
+        )
+        .await;
         let settled = admitted.settle(sent);
         let (error, next) = match end {
             End::Done => (None, None),
@@ -334,6 +349,7 @@ async fn attempt(
     call: &Call,
     admitted: &mut Admitted,
     facts: &mut AttemptFacts,
+    activity: &mut Activity,
     events: &mut Events,
 ) -> (TransmissionFact, End) {
     let unsent = |error| (TransmissionFact::NotStarted, End::Fail(error));
@@ -351,6 +367,7 @@ async fn attempt(
         ));
     };
     facts.physical = facts.physical.saturating_add(1);
+    activity.restart(Instant::now());
     let http = HttpCancellation::new();
     let head_deadline = Instant::now() + call.timeout;
     let head_deadline = call
@@ -415,7 +432,11 @@ async fn attempt(
         let request_id = response_request_id(&head.headers);
         // Retry-disabled advice on an accepted head also covers the stream.
         let disabled = retry::retry_disabled(&head.headers);
-        match stream(dispatch, call, head.body, request_id, &http, events).await {
+        match stream(
+            dispatch, call, head.body, request_id, &http, activity, events,
+        )
+        .await
+        {
             End::Retry(error, failure) if disabled => End::Retry(
                 error,
                 failure.with_decline(ModelRetryDeclineReason::RetryDisabled),
@@ -787,13 +808,15 @@ fn response_request_id(headers: &Headers) -> Option<plakous_model::ModelProvider
 }
 
 /// Feeds the body's SSE frames to the codec's decoder and forwards events;
-/// only the decoder's `finish` produces the terminal response.
+/// only the decoder's `finish` produces the terminal response. A stream
+/// silent past the stall bound while it streams answer output is cut.
 async fn stream(
     dispatch: &Dispatch,
     call: &Call,
     mut body: Body,
     request_id: Option<plakous_model::ModelProviderRequestId>,
     http: &HttpCancellation,
+    activity: &mut Activity,
     events: &mut Events,
 ) -> End {
     let spec = dispatch.spec;
@@ -816,7 +839,30 @@ async fn stream(
     let mut delivered = false;
     let mut answered = false;
     loop {
-        let chunk = joined(body.next_chunk(), call.cancellation(), http).await;
+        let chunk = match activity.deadline(dispatch.limits.stall) {
+            None => Some(joined(body.next_chunk(), call.cancellation(), http).await),
+            Some(at) => {
+                let pull = std::pin::pin!(joined(body.next_chunk(), call.cancellation(), http));
+                let stall = std::pin::pin!(sleep(at.saturating_duration_since(Instant::now())));
+                match select(pull, stall).await {
+                    Either::Left((chunk, _)) => Some(chunk),
+                    // Cancel the pull and still join it, as `joined` does.
+                    Either::Right(((), pull)) => {
+                        http.cancel();
+                        let _ = pull.await;
+                        None
+                    }
+                }
+            }
+        };
+        let Some(chunk) = chunk else {
+            let _ = body.close().await;
+            let error = activity.stalled(Instant::now());
+            let detail = "stream idle timeout".to_owned();
+            let failure =
+                RetryFailure::interrupted(ModelTransportFault::Timeout, detail, delivered, loss);
+            return End::Retry(error, failure);
+        };
         let eof = chunk.is_none();
         let frames = match chunk {
             Some(Ok(bytes)) => {
@@ -858,7 +904,11 @@ async fn stream(
                         )
                     })?;
                 }
-                decoder.push(frame, &mut out)
+                decoder.push(frame, &mut out)?;
+                if let Some(progress) = decoder.progress() {
+                    activity.observe(progress, Instant::now());
+                }
+                Ok(())
             }),
             Err(_) if eof => Err(DecodeError::incomplete()),
             Err(error) => Err(DecodeError::invalid_event(error.to_string())),

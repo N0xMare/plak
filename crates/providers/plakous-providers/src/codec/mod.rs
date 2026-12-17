@@ -200,6 +200,28 @@ pub trait StreamDecoder: Send {
     /// # Errors
     /// Fails when the stream ended without its terminal event.
     fn finish(self: Box<Self>) -> Result<ModelResponse, DecodeError>;
+
+    /// What the last pushed frame showed of the stream's progress, for the
+    /// dispatch loop's stall bound and activity events; `None` for a grammar
+    /// neither covers.
+    fn progress(&self) -> Option<Progress> {
+        None
+    }
+}
+
+/// What one frame shows of a stream's progress.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Progress {
+    /// A keepalive, or an event the decoder does not know.
+    Keepalive,
+    /// A known event that leaves the stall bound as it was.
+    Event,
+    /// Answer text or a refusal streams; the stall bound runs.
+    Answer,
+    /// Tool input streams, projected or not; the stall bound runs.
+    ToolInput,
+    /// Another output item started, such as reasoning; the bound pauses.
+    OtherItem,
 }
 
 /// Why lowering refused a plan. Never carries request content.

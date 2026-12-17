@@ -19,7 +19,7 @@ use crate::auth::custody::{
     CustodyStatus, ExpectedFence, IdentityDigest, KeyHeaderForm, RefreshRequest,
 };
 use crate::auth::{CompatibilityDrift, CredentialGeneration};
-use crate::codec::{LowerCx, LowerError, ProviderErrorFacts, StreamDecoder};
+use crate::codec::{LowerCx, LowerError, Progress, ProviderErrorFacts, StreamDecoder};
 use crate::registry::{
     Api, AuthSpec, CacheKey, ChatCompat, Compat, HeaderList, ReasoningField, RecordSpec, RouteHooks,
 };
@@ -135,6 +135,7 @@ struct TestCodec;
 
 struct TestDecoder {
     done: bool,
+    progress: Option<Progress>,
 }
 
 impl WireCodec for TestCodec {
@@ -147,7 +148,10 @@ impl WireCodec for TestCodec {
     }
 
     fn decoder(&self, _: &DecodeCx<'_>) -> Box<dyn StreamDecoder> {
-        Box::new(TestDecoder { done: false })
+        Box::new(TestDecoder {
+            done: false,
+            progress: None,
+        })
     }
 
     fn provider_error(&self, _: u16, body: &[u8]) -> ProviderErrorFacts {
@@ -163,8 +167,11 @@ impl StreamDecoder for TestDecoder {
                 Some(class),
             ))
         };
+        self.progress = Some(Progress::Event);
         match frame.data() {
             "done" => self.done = true,
+            // Suppressed tool input: progress with no event.
+            "tool" => self.progress = Some(Progress::ToolInput),
             "answer" => out.push(ModelEvent::TextDelta(plakous_model::TextDelta::new(
                 plakous_model::OutputLocation::new(0, 0),
                 b"a".to_vec(),
@@ -173,7 +180,14 @@ impl StreamDecoder for TestDecoder {
             "deadline" => return in_band(ModelErrorKind::Timeout, InBand::Deadline),
             _ => out.push(ModelEvent::StreamActivity(ModelStreamActivity::default())),
         }
+        if frame.data() == "answer" {
+            self.progress = Some(Progress::Answer);
+        }
         Ok(())
+    }
+
+    fn progress(&self) -> Option<Progress> {
+        self.progress
     }
 
     fn finish(self: Box<Self>) -> Result<ModelResponse, DecodeError> {
@@ -280,6 +294,8 @@ enum Peer {
     Sse(&'static str),
     /// A complete stream whose head names no media type.
     UntypedOk,
+    /// A 200 event stream with these frames, then only keepalive comments.
+    Keepalives(&'static str),
 }
 
 async fn read_request(stream: &mut TcpStream) -> std::io::Result<usize> {
@@ -350,6 +366,15 @@ async fn serve(mut stream: TcpStream, action: Peer) -> std::io::Result<()> {
                 .write_all(format!("{sse}{frames}").as_bytes())
                 .await?;
         }
+        Peer::Keepalives(frames) => {
+            stream
+                .write_all(format!("{sse}{frames}").as_bytes())
+                .await?;
+            for _ in 0..600 {
+                sleep(Duration::from_millis(50)).await;
+                stream.write_all(b": keepalive\n\n").await?;
+            }
+        }
         Peer::CutDuringRequest | Peer::ResetBeforeHead => {}
         Peer::StallBeforeHead => hold().await,
         Peer::CutAfterHead => stream.write_all(sse.as_bytes()).await?,
@@ -413,6 +438,7 @@ struct Case {
     safety: ReplaySafety,
     body: usize,
     custodian: Arc<FakeCustodian>,
+    stall: Duration,
 }
 
 impl Case {
@@ -422,6 +448,7 @@ impl Case {
             safety,
             body: 64,
             custodian: FakeCustodian::new(None),
+            stall: DispatchLimits::default().stall,
         }
     }
 
@@ -429,7 +456,10 @@ impl Case {
         let gate = gate();
         let dispatch = Dispatch {
             spec: self.route,
-            limits: DispatchLimits::default(),
+            limits: DispatchLimits {
+                stall: self.stall,
+                ..DispatchLimits::default()
+            },
             codec: &TestCodec,
             lowered: Arc::new(Lowered {
                 body: vec![b'x'; self.body],
@@ -1200,5 +1230,50 @@ fn an_xai_usage_refusal_is_policy_only_on_the_xai_routes() {
     assert_eq!(
         kind(&crate::routes::openai_api::OPENAI_API, refusal),
         ModelErrorKind::Authorization
+    );
+}
+
+/// A stream that keeps sending keepalives but no output after its answer
+/// started is cut at the stall bound, with an error that names what
+/// stalled and for how long; a cost-only request replays it.
+#[tokio::test]
+async fn a_stalled_answer_is_cut_despite_keepalives() {
+    let stalled = Peer::Keepalives("data: answer\n\n");
+    let case = |safety| Case {
+        stall: Duration::from_millis(600),
+        ..Case::new(safety)
+    };
+    let (origin, connections) = peer(vec![stalled]).await;
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(10),
+        case(ReplaySafety::ServerEffect).run(origin),
+    )
+    .await
+    .expect("the stall bound ends the stream");
+    let error = outcome.result.unwrap_err();
+    assert_eq!(error.kind(), ModelErrorKind::Timeout);
+    assert!(
+        error
+            .message()
+            .contains("stalled in the answer: no event for "),
+        "{}",
+        error.message()
+    );
+    assert_eq!(connections.load(Ordering::SeqCst), 1);
+
+    let (origin, connections) = peer(vec![stalled]).await;
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(10),
+        case(ReplaySafety::CostOnly).run(origin),
+    )
+    .await
+    .expect("the stall bound ends the stream");
+    assert!(outcome.result.is_ok(), "{:?}", outcome.result.err());
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        outcome.retries[0].cause(),
+        plakous_model::ModelRetryCause::StreamInterrupted {
+            fault: ModelTransportFault::Timeout
+        }
     );
 }

@@ -17,7 +17,7 @@ use plakous_model::{
 use serde_json::{Value, json, value::to_raw_value};
 
 use super::{Responses, compat, replay};
-use crate::codec::{DecodeCx, DecodeError, StreamDecoder, ToolCallAssembler};
+use crate::codec::{DecodeCx, DecodeError, Progress, StreamDecoder, ToolCallAssembler};
 use crate::registry::{Compat, Instructions, ResponsesCompat};
 use crate::transport::SseMessage;
 #[cfg(test)]
@@ -80,6 +80,7 @@ pub(super) struct Decoder {
     frames: usize,
     bytes: usize,
     done: bool,
+    progress: Progress,
 }
 
 impl Decoder {
@@ -106,6 +107,7 @@ impl Decoder {
             frames: 0,
             bytes: 0,
             done: false,
+            progress: Progress::Event,
         }
     }
 
@@ -229,6 +231,7 @@ impl Decoder {
 impl StreamDecoder for Decoder {
     fn push(&mut self, frame: SseMessage, out: &mut Vec<ModelEvent>) -> Result<(), DecodeError> {
         let flags = self.flags.ok_or_else(invalid)?;
+        self.progress = Progress::Event;
         let data = if self.frames == 0 {
             frame
                 .data()
@@ -267,6 +270,7 @@ impl StreamDecoder for Decoder {
         {
             return Err(invalid());
         }
+        self.progress = progress(kind, &event);
         match kind {
             "error" | "response.error" => return Err(self.failed(&event)),
             "response.failed" => {
@@ -368,10 +372,13 @@ impl StreamDecoder for Decoder {
             "response.output_text.done"
             | "response.reasoning_summary_text.done"
             | "response.refusal.done" => (),
-            _ => out.push(ModelEvent::ProviderEvent(ProviderEvent::new(
-                kind,
-                to_raw_value(&event).map_err(|_| invalid())?,
-            ))),
+            _ => {
+                self.progress = Progress::Keepalive;
+                out.push(ModelEvent::ProviderEvent(ProviderEvent::new(
+                    kind,
+                    to_raw_value(&event).map_err(|_| invalid())?,
+                )));
+            }
         }
         Ok(())
     }
@@ -379,6 +386,44 @@ impl StreamDecoder for Decoder {
     fn finish(mut self: Box<Self>) -> Result<ModelResponse, DecodeError> {
         let terminal = self.terminal.take().ok_or_else(DecodeError::incomplete)?;
         self.aggregate(&terminal)
+    }
+
+    fn progress(&self) -> Option<Progress> {
+        Some(self.progress)
+    }
+}
+
+/// Answer output starts the stall bound: text, a refusal, tool input, or an
+/// item or part that holds them. Any other item pauses it.
+fn progress(kind: &str, event: &Value) -> Progress {
+    let answer_part =
+        |part: &Value| matches!(part["type"].as_str(), Some("output_text" | "refusal"));
+    match kind {
+        "response.output_text.delta" | "response.refusal.delta" => Progress::Answer,
+        "response.function_call_arguments.delta" | "response.custom_tool_call_input.delta" => {
+            Progress::ToolInput
+        }
+        "response.content_part.added" | "response.content_part.done"
+            if answer_part(&event["part"]) =>
+        {
+            Progress::Answer
+        }
+        "response.output_item.added" | "response.output_item.done" => {
+            let item = &event["item"];
+            match item["type"].as_str() {
+                Some("function_call" | "custom_tool_call") => Progress::ToolInput,
+                Some("message")
+                    if item["content"]
+                        .as_array()
+                        .is_some_and(|parts| parts.iter().any(answer_part)) =>
+                {
+                    Progress::Answer
+                }
+                _ if kind == "response.output_item.added" => Progress::OtherItem,
+                _ => Progress::Event,
+            }
+        }
+        _ => Progress::Event,
     }
 }
 

@@ -9,7 +9,7 @@ use plakous_model::*;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::codec::{DecodeError, ReplaySafety, canon as golden};
+use crate::codec::{DecodeError, Progress, ReplaySafety, canon as golden};
 use crate::registry::{Instructions, ResponsesCompat};
 use crate::transport::SseLimits;
 
@@ -733,6 +733,33 @@ fn exec_and_wait_keep_grammar_and_custom_input_through_results() {
     let response = f.decode(&codec, &wire, &mut out).unwrap();
     assert_eq!(response.finish().reason(), FinishReason::ToolCalls);
     assert_eq!(out.len(), 3);
+    // The suppressed custom input still reports tool progress, and an
+    // unknown event counts as a keepalive.
+    events.insert(1, json!({"type":"keepalive"}));
+    let mut decoder = codec.decoder(&DecodeCx {
+        compat: &Compat::Responses(f.flags),
+        protocol: f.descriptor.protocol().as_str(),
+        model: f.descriptor.requested_model().as_str(),
+        account: Some(f.context.authority().account_binding()),
+        output_limit: NonZeroU32::new(64),
+    });
+    for event in &events[..events.len() - 1] {
+        let wire = format!("data: {event}\n\n");
+        for frame in stream::Framer::new(SseLimits::default())
+            .push(wire.as_bytes())
+            .unwrap()
+        {
+            decoder.push(frame, &mut vec![]).unwrap();
+        }
+        let expected = match event["type"].as_str().unwrap() {
+            "keepalive" => Progress::Keepalive,
+            "response.custom_tool_call_input.delta" | "response.output_item.added" => {
+                Progress::ToolInput
+            }
+            _ => continue,
+        };
+        assert_eq!(decoder.progress(), Some(expected), "{event}");
+    }
     let next = f.body(request(
         Plan::next_history(history, response.output(), 0).unwrap(),
     ));
