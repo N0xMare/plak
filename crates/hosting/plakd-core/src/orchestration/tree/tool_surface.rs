@@ -123,7 +123,7 @@ fn tool_schema(name: &str, spawnable_templates: &[String], result_schema: &str) 
                 "action": { "type": "string", "enum": ["adopt", "discard"] },
                 "expected_target": {
                     "type": "string",
-                    "description": "adopt only: your checkout's snapshot token, as a target_changed refusal names it; the adopt lands only on that snapshot."
+                    "description": "adopt only: your checkout's `git rev-parse HEAD^{tree}` when it has no uncommitted or untracked changes, its `jj log --no-graph -r @ -T commit_id` on jj, or the snapshot a target_changed refusal names; the adopt lands only on it."
                 }
             }),
             &["agent_id", "action"],

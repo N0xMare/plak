@@ -704,6 +704,104 @@ fn an_adopt_fenced_on_a_moved_checkout_is_refused_and_changes_nothing() {
     });
 }
 
+/// What a parent runs in its own checkout for the id the adopt fence
+/// takes: on git, `git rev-parse HEAD^{tree}` of a clean checkout; on jj,
+/// the working-copy commit of `jj log -r @`.
+fn own_target(repo: &Path, jj: bool) -> String {
+    let output = if jj {
+        std::process::Command::new(std::env::var_os("PLAK_TEST_JJ").unwrap_or_else(|| "jj".into()))
+            .args([
+                "--no-pager",
+                "log",
+                "--no-graph",
+                "-r",
+                "@",
+                "-T",
+                "commit_id",
+            ])
+            .env("JJ_CONFIG", "/dev/null")
+            .current_dir(repo)
+            .output()
+    } else {
+        std::process::Command::new("git")
+            .args(["rev-parse", "HEAD^{tree}"])
+            .current_dir(repo)
+            .output()
+    }
+    .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// A parent fences its first adopt on the id it reads from its own
+/// checkout: the adopt lands when the checkout is still there, and is
+/// refused `target_changed`, changing nothing, once its HEAD moved.
+#[test]
+fn a_first_adopt_fences_on_the_id_the_parent_reads_itself() {
+    use plakous_test_support::vcs::{jj_available, jj_in, jj_repo};
+    assert!(
+        jj_available(),
+        "workspace tests need jj (PLAK_TEST_JJ or PATH)"
+    );
+    for jj in [false, true] {
+        for moved in [false, true] {
+            local(async {
+                let (fixture, tree) = if jj {
+                    Fixture::over(jj_repo())
+                } else {
+                    Fixture::new()
+                };
+                let host = fixture.host(&tree, 100);
+                let one = fixture.fork(&tree, "one");
+                settle_stages(&tree, &host).await;
+                assert_eq!(
+                    run_child(&fixture, &tree, &one, 1, "one\n", 100),
+                    NodeStatus::Sealing
+                );
+                settle_stages(&tree, &host).await;
+                let target = own_target(&fixture.repo, jj);
+                if moved {
+                    std::fs::write(fixture.repo.join("NOTES.txt"), "moved\n").unwrap();
+                    if jj {
+                        jj_in(&fixture.repo, &["commit", "-m", "notes"]);
+                    } else {
+                        for args in [&["add", "NOTES.txt"][..], &["commit", "-qm", "notes"]] {
+                            assert!(
+                                std::process::Command::new("git")
+                                    .args(args)
+                                    .current_dir(&fixture.repo)
+                                    .status()
+                                    .unwrap()
+                                    .success()
+                            );
+                        }
+                    }
+                }
+                let adopt = TopologyTool::ApplyAgentChanges(ApplyAgentChangesRequest {
+                    agent_id: one.clone(),
+                    action: AgentChangesAction::Adopt,
+                    expected_target: Some(target.clone()),
+                });
+                fixture.call(&tree, "adopt", adopt.clone());
+                settle_stages(&tree, &host).await;
+                let result = fixture.call(&tree, "adopt", adopt)["result"].clone();
+                let case = format!("jj={jj} moved={moved} target={target}");
+                if moved {
+                    assert_eq!(result["outcome"], "refused", "{case}: {result}");
+                    assert_eq!(
+                        result["error"]["code"], "target_changed",
+                        "{case}: {result}"
+                    );
+                    assert_eq!(seed(&fixture), "seed\n", "{case}: nothing changes");
+                } else {
+                    assert_eq!(result["outcome"], "adopted", "{case}: {result}");
+                    assert_eq!(seed(&fixture), "one\n", "{case}");
+                }
+            });
+        }
+    }
+}
+
 /// A forked child is told it works in its own copy, and closing it with
 /// `discard_workspace` removes that copy in the same call.
 #[test]
