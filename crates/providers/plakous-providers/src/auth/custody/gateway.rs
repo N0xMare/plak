@@ -193,6 +193,26 @@ fn now() -> Instant {
     Instant::now()
 }
 
+/// The one admin answer an operator refresh reads, as its exact wire form:
+/// `AdminResponse::Refreshed`, `{"response":"refreshed","facts":…}`. Any
+/// other answer, such as a refusal, fails to decode and is `Internal`, as a
+/// non-`Refreshed` answer always was. Decoding only this variant keeps the
+/// whole `AdminResponse` and `AdminRefusal` deserializers out of a caller
+/// that never reads them, such as the hosted wasm module.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OperatorRefreshed {
+    #[serde(rename = "response")]
+    _response: RefreshedTag,
+    facts: protocol::facts::AccountFacts,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RefreshedTag {
+    Refreshed,
+}
+
 struct CallFailure {
     error: RelayCallError,
     discovery: bool,
@@ -235,17 +255,14 @@ impl GatewayCustodian {
                     .map(|digest| protocol::HexDigest::from_bytes(digest.as_bytes())),
             },
             RefreshRequest::Operator => {
-                let reply: protocol::admin::AdminResponse = self
+                let reply: OperatorRefreshed = self
                     .call(
                         slot,
                         protocol::Endpoint::Admin,
                         &protocol::admin::AdminRequest::Refresh { account },
                     )
                     .await?;
-                let protocol::admin::AdminResponse::Refreshed { facts } = reply else {
-                    return Err(CustodyError::Internal);
-                };
-                return Ok(*facts);
+                return Ok(reply.facts);
             }
         };
         let reply: protocol::facts::RefreshReply = self

@@ -533,3 +533,30 @@ async fn refresh_replaces_kept_facts_and_refusals_drop_them() -> TestResult {
     assert_eq!(gateway.calls(), (4, 2));
     Ok(())
 }
+
+#[test]
+fn operator_refreshed_matches_admin_response_wire_shape()
+-> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let slot = CustodySlot::new("claude")?;
+    let instance = protocol::UuidText::new("00000000-0000-0000-0000-000000000001")?;
+    let expected = wire_facts(&ready(&slot, 2)?, &instance, 1_700_000_000_000)?;
+    let wire = protocol::call::encode(&protocol::admin::AdminResponse::Refreshed {
+        facts: Box::new(expected.clone()),
+    })?;
+    let decoded: OperatorRefreshed = protocol::call::decode(&wire)?;
+    assert_eq!(decoded.facts, expected);
+
+    let refused = protocol::call::encode(&protocol::admin::AdminResponse::Refused {
+        refusal: protocol::admin::AdminRefusal::AccountBusy {},
+    })?;
+    assert!(protocol::call::decode::<OperatorRefreshed>(&refused).is_err());
+
+    let mut extra: serde_json::Value = serde_json::from_slice(&wire)?;
+    extra
+        .as_object_mut()
+        .expect("refreshed response is an object")
+        .insert("extra".to_owned(), serde_json::Value::Bool(true));
+    let extra = serde_json::to_vec(&extra)?;
+    assert!(protocol::call::decode::<OperatorRefreshed>(&extra).is_err());
+    Ok(())
+}
