@@ -69,7 +69,7 @@ fn tools() -> Value {
     json!({"tools": [
         tool("plak_run",
             "Start a session and send it a prompt. Returns {session, state}; state \"idle\" adds \
-    outcome, text and usage, \"running\" means poll plak_wait. Omitted machine, workspace and \
+    outcome and text, \"running\" means poll plak_wait. Omitted machine, workspace and \
     profile use the host's defaults (plak_catalog).",
             json!({"prompt": {"type": "string"},
                 "machine": {"type": "string", "description": "Paired machine"},
@@ -95,7 +95,7 @@ fn tools() -> Value {
             &["session", "prompt"]),
         tool("plak_wait",
             "Wait for a session to go idle. Returns {session, state}: \"running\", or \"idle\" \
-    with the last turn's outcome, text and usage.",
+    with the last turn's outcome and text.",
             json!({"session": session, "timeout_seconds": wait("Default 50")}),
             &["session"]),
         tool("plak_read",
@@ -574,8 +574,7 @@ async fn wait(
     report(&mut connection, &mut view, &row.session, finished).await
 }
 
-/// A turn's result: still running, or ended with its outcome, answer and
-/// usage. A prompt refused or withdrawn before it started is a failure.
+/// A turn's result: still running, or ended with its outcome and answer. A prompt refused or withdrawn before it started is a failure.
 async fn report(
     connection: &mut Connection,
     view: &mut View,
@@ -612,9 +611,6 @@ async fn report(
     }
     if let Some(unread) = settled.unread {
         object["answer_error"] = format!("{unread}; try: plak_read").into();
-    }
-    if let Some(usage) = settled.usage {
-        object["usage"] = json!(usage);
     }
     Ok(object)
 }

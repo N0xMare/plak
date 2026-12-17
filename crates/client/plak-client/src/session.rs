@@ -18,7 +18,6 @@ use plakd_wire_types::views::transcript::{
     Lane, NoticeTone, RowKey, TranscriptRow, TranscriptScope,
 };
 use plakd_wire_types::wire::{self, ClientDraftId, NodeAddress};
-use serde::Serialize;
 use tokio::time::Instant;
 
 use crate::{Answer, Connection, Error, Result};
@@ -89,15 +88,6 @@ fn ended(frame: &HostFrame) -> Option<(u64, &'static str)> {
     }
 }
 
-/// Token counts of the latest turn, as the host reported them.
-#[derive(Clone, Copy, Debug, Default, Serialize)]
-pub struct Usage {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub reasoning_tokens: u64,
-    pub cached_input_tokens: u64,
-}
-
 /// One transcript row in a view.
 #[derive(Clone, Debug)]
 pub struct Row {
@@ -146,7 +136,6 @@ pub struct View {
     turn: Option<String>,
     /// The latest queue snapshot.
     pub queue: Option<(Vec<QueueItem>, QueueDrainState)>,
-    pub usage: Option<Usage>,
     /// The recorded usage of the attached agent and those below it.
     pub session_usage: Option<v14::SessionUsageView>,
     /// While the turn's model request waits for a slot in its account's
@@ -168,7 +157,6 @@ impl View {
             busy: None,
             turn: None,
             queue: None,
-            usage: None,
             session_usage: None,
             queued: None,
         }
@@ -255,20 +243,6 @@ impl View {
             }
             Seen::Session(SessionObservation::QueueSnapshot { items, drain }) => {
                 self.queue = Some((items.clone(), *drain));
-            }
-            Seen::Session(SessionObservation::TurnUsage {
-                input_tokens,
-                output_tokens,
-                reasoning_tokens,
-                cached_input_tokens,
-                ..
-            }) => {
-                self.usage = Some(Usage {
-                    input_tokens: *input_tokens,
-                    output_tokens: *output_tokens,
-                    reasoning_tokens: *reasoning_tokens,
-                    cached_input_tokens: *cached_input_tokens,
-                });
             }
             _ => {}
         }
@@ -465,11 +439,10 @@ pub struct Finished {
     pub reconnected: bool,
 }
 
-/// What an ended turn left: its rows, its answer read whole, and usage.
+/// What an ended turn left: its rows and its answer read whole.
 pub struct Settled {
     pub rows: Vec<Row>,
     pub text: Option<String>,
-    pub usage: Option<Usage>,
     /// Why the answer could not be read, when it could not.
     pub unread: Option<String>,
 }
@@ -940,7 +913,6 @@ impl Connection {
     /// known, only its answer unread.
     pub async fn settle(&mut self, view: &mut View, finished: &Finished) -> Settled {
         let rows: Vec<Row> = view.turn(finished.start).into_iter().cloned().collect();
-        let usage = view.usage;
         let mut unread = None;
         let mut text = None;
         if let Some(row) = answer_row(&rows.iter().collect::<Vec<_>>()) {
@@ -953,12 +925,7 @@ impl Connection {
                 Err(error) => unread = Some(format!("its answer could not be read: {error}")),
             }
         }
-        Settled {
-            rows,
-            text,
-            usage,
-            unread,
-        }
+        Settled { rows, text, unread }
     }
 
     async fn follow(

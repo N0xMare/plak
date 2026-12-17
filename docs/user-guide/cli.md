@@ -194,9 +194,9 @@ codex mcp add plak -- plak mcp
 
 | Tool | Arguments | Returns |
 | --- | --- | --- |
-| `plak_run` | `prompt`, `machine`, `workspace`, `profile` or `template` and `model`, `accounts` (`["KIND=ACCOUNT"]` or `{"KIND": "ACCOUNT"}`), `images`, `wait_seconds` | `session` and `state`; when `idle`, `outcome`, `text` and `usage` |
+| `plak_run` | `prompt`, `machine`, `workspace`, `profile` or `template` and `model`, `accounts` (`["KIND=ACCOUNT"]` or `{"KIND": "ACCOUNT"}`), `images`, `wait_seconds` | `session` and `state`; when `idle`, `outcome` and `text` |
 | `plak_send` | `session`, `prompt`, `mode` (`prompt`, `queue`, `steer`), `wait_seconds` | The same; a refusal is an error and nothing was sent |
-| `plak_wait` | `session`, `timeout_seconds` | `running`, or `idle` with the last turn's `outcome`, `text` and `usage` |
+| `plak_wait` | `session`, `timeout_seconds` | `running`, or `idle` with the last turn's `outcome` and `text` |
 | `plak_read` | `session`, `since`, `agent`, `detail` (`summary`, `full`) | Up to 20 KB of transcript lines, and `next` to page on from |
 | `plak_list` | `include_archived` | Up to 50 sessions with activity, machine, workspace and title |
 | `plak_stop` | `session`, `mode` (`interrupt`, `stop`) | The session's state once it is idle, waiting up to 30 s |
@@ -219,7 +219,7 @@ it. Delete, archive, rename, settings and account refresh are commands only.
 
 `--json` writes one compact JSON object per line. Transcript rows are the
 wire's own rows, inside `{"type": "row", "key", "row"}`. A run ends with
-`{"type": "result", "session", "outcome", "text", "answer_error", "usage", "duration_ms"}`.
+`{"type": "result", "session", "outcome", "text", "answer_error", "duration_ms"}`.
 When the turn ended but its answer could not be read, `text` is null,
 `answer_error` says why, stderr has one line naming `plak log SESSION`, and
 the exit code is still the turn's own.

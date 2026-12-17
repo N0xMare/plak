@@ -683,37 +683,24 @@ async fn conclude(
         }
         return Err(failure(&finished.outcome, session, timeout));
     }
-    let Settled {
-        rows,
-        text,
-        usage,
-        unread,
-    } = connection.settle(view, &finished).await;
+    let Settled { rows, text, unread } = connection.settle(view, &finished).await;
     if out.json {
         for row in &rows {
             out.object(&row_object(row));
         }
         out.object(
             &json!({"type": "result", "session": session, "outcome": name,
-            "text": text, "answer_error": unread, "usage": usage,
+            "text": text, "answer_error": unread,
             "duration_ms": duration_ms(started)}),
         );
     } else {
         if let Some(text) = &text {
             out.answer(text);
         }
-        let mut closing = format!(
+        out.note(&format!(
             "session {session} {name} in {:.1}s",
             started.elapsed().as_secs_f64()
-        );
-        if let Some(usage) = usage {
-            let _ = write!(
-                closing,
-                ", {} in / {} out tokens",
-                usage.input_tokens, usage.output_tokens
-            );
-        }
-        out.note(&closing);
+        ));
     }
     match (exit, unread) {
         (Exit::Completed, None) => Ok(exit),
