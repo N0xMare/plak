@@ -119,6 +119,9 @@ const codexRow = (slug, tool_mode) => ({
     auto_compact_token_limit: 240000, model_messages: { content_filter_guidance: codexGuidance },
 });
 const codexCatalog = { models: [codexRow("gpt-5.6-luna", "direct"), codexRow("gpt-6.2-sol", "code_mode_only")] };
+// How both compaction instructions begin. Only a fenced ordinary round
+// reserves its relay; a compaction summary relays unreserved.
+const summarize = "Summarize the conversation above so the work can continue from your summary alone.";
 
 function facts(account) {
     if (account === "amp" && !ampReady) {
@@ -594,7 +597,8 @@ export default {
         }
         const [seenInstance, id] = (request.headers.get("plak-gateway-transmission") || "").split(".");
         const reserved = reservations.get(id);
-        if (seenInstance !== instance || !reserved || reserved.operation !== envelope.operation) {
+        if (!body.includes(summarize)
+            && (seenInstance !== instance || !reserved || reserved.operation !== envelope.operation)) {
             return invalid("relay reservation");
         }
         if (envelope.url !== inference.get(envelope.account)) return invalid("inference url");
@@ -710,6 +714,10 @@ export default {
             return invalid("chat lowering");
         }
         if (!envelope.headers.some(([name]) => name === "http-referer")) return invalid("openrouter attribution");
+        if (text?.startsWith(summarize)) {
+            return response(200, "text/event-stream", chunks("Summary of earlier work:\nRequests: done.", selected.model),
+                false);
+        }
         // A `wait:` prompt's first relay is refused busy.
         if (text?.startsWith("wait:") && !refusedBusy.has(text)) {
             refusedBusy.add(text);

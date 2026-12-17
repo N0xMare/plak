@@ -559,8 +559,11 @@ expectExit(forked, 0, "fork");
 const fork = forked.lines()[0];
 check(fork.type === "forked" && fork.session === runningId
     && cli(["ls", "--json"]).lines().some(row => row.session === fork.fork), "fork names a listed session", fork);
-// A fresh fork has nothing new to compact; the session with turns has.
+// A fresh fork has nothing new to compact; the session with turns has, and
+// its compaction runs to the end.
 expectExit(cli(["compact", runningId]), 0, "compact");
+const compacted = await logShows(runningId, "summary pass");
+check(/^· compact .+ \[succeeded\]$/mu.test(compacted), "the compaction succeeded", compacted);
 
 // A backup: export an idle session, delete it, restore it and keep going.
 const backup = cli(["run", "--json", "backed up prompt"]).lines();
