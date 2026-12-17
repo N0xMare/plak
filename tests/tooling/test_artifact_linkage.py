@@ -1,9 +1,8 @@
 """Tests for the built-artifact linkage gate in `check_workspace.py`.
 
 The gate can only run where a release build exists, so the decision itself is
-exercised here on fabricated symbol listings: a clean `plak-gateway` that links the
-in-process Code Mode engines, and a `plak-gateway` that links the retired QuickJS
-engine.
+exercised here on fabricated symbol listings: a clean `plak-gateway`, and a
+`plak-gateway` that links an in-process Code Mode engine.
 """
 
 from __future__ import annotations
@@ -34,25 +33,21 @@ def load_module(name: str, path: Path):  # type: ignore[no-untyped-def]
 
 workspace_policy = load_module("check_workspace_linkage", ROOT / "tools/gate/check_workspace.py")
 
-# The retired QuickJS engine as Mach-O prints it, and as ELF prints it. Both must count.
-MACH_O_QUICKJS_SYMBOLS = """\
-0000000100001234 T __ZN13rquickjs_core7runtime7Runtime3new17hdeadbeefE
-0000000100005678 T _JS_NewRuntime
-0000000100009abc T _JS_FreeRuntime
-0000000100009abd T __ZN12rquickjs_sys3ffi5bindE
-"""
-ELF_QUICKJS_SYMBOLS = """\
-0000000000401234 T _ZN13rquickjs_core7runtime7Runtime3new17hdeadbeefE
-0000000000405678 T JS_NewRuntime
-0000000000409abc T JS_FreeRuntime
-"""
-# A clean product: the in-process djs and micro-monty engines are expected.
-# "quickjs" in Plakous' own names is not an engine marker.
-PRODUCT_SYMBOLS = """\
+# The djs and micro-monty engines as Mach-O prints them, and as ELF prints
+# them under legacy and v0 mangling. Each must count.
+MACH_O_ENGINE_SYMBOLS = """\
 0000000100001234 T __ZN8djs_core7runtime7Runtime3new17hdeadbeefE
 0000000100002345 T __ZN11micro_monty5startE
-0000000100003456 T __ZN9mm_engine6interp7executeE
+"""
+ELF_ENGINE_SYMBOLS = """\
+0000000000401234 T _ZN11djs_prelude7install17hdeadbeefE
+0000000000405678 T _RNvCs1a2b3c4d5e6_11micro_monty5start
+"""
+# A clean product. "djs" and "quickjs" in Plakous' own names are not engine
+# markers.
+PRODUCT_SYMBOLS = """\
 0000000100004567 T __ZN7plakous8codemode10javascript4evalE
+0000000100004568 T __ZN7plakous3djs5cells17hcafef00dE
 0000000100005678 T __ZN7plakous17quickjs_worker_v117hcafef00dE
 0000000100009abc T _main
 """
@@ -61,19 +56,19 @@ PRODUCT_SYMBOLS = """\
 class ArtifactLinkageFindings(unittest.TestCase):
     """The linkage rules, applied to listings that need no release build."""
 
-    def test_a_clean_product_build_with_in_process_engines_reports_no_finding(self) -> None:
+    def test_a_clean_product_build_reports_no_finding(self) -> None:
         self.assertEqual(
             workspace_policy.artifact_linkage_findings({"plak-gateway": PRODUCT_SYMBOLS}), []
         )
 
-    def test_the_quickjs_engine_is_refused_on_both_platforms(self) -> None:
-        for label, symbols in (("mach-o", MACH_O_QUICKJS_SYMBOLS), ("elf", ELF_QUICKJS_SYMBOLS)):
+    def test_a_code_mode_engine_is_refused_on_both_platforms(self) -> None:
+        for label, symbols in (("mach-o", MACH_O_ENGINE_SYMBOLS), ("elf", ELF_ENGINE_SYMBOLS)):
             with self.subTest(platform=label):
                 findings = workspace_policy.artifact_linkage_findings(
                     {"plak-gateway": PRODUCT_SYMBOLS + symbols}
                 )
                 self.assertEqual(len(findings), 1, findings)
-                self.assertIn("plak-gateway links the retired QuickJS engine", findings[0])
+                self.assertIn("plak-gateway links a Code Mode engine", findings[0])
 
     def test_a_listing_that_could_not_be_read_is_a_violation(self) -> None:
         findings = workspace_policy.artifact_linkage_findings({"plak-gateway": None}, "llvm-nm")
@@ -147,8 +142,8 @@ class MandatoryArtifactLinkage(unittest.TestCase):
             tools.mkdir()
             nm = tools / "nm"
             for listing, status, success in (
-                ("__ZN11micro_monty5startE", 0, True),
-                ("_JS_NewRuntime", 0, False),
+                ("__ZN7plakous4mainE", 0, True),
+                ("__ZN11micro_monty5startE", 0, False),
                 ("", 2, False),
             ):
                 nm.write_text(

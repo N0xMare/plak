@@ -340,15 +340,9 @@ STANDALONE_FORBIDDEN_CLOSURE: dict[str, tuple[str, ...]] = {
         "rusqlite",
     ),
 }
-RQUICKJS_ENGINE_SYMBOL_MARKERS = (
-    "13rquickjs_core",
-    "12rquickjs_sys",
-    "_JS_NewRuntime",
-    "_JS_NewContext",
-    "_JS_FreeRuntime",
-    "JS_NewRuntime",
-    "JS_NewContext",
-    "JS_FreeRuntime",
+# Legacy and v0 Rust mangling both name a crate by its length and identifier.
+CODE_MODE_ENGINE_SYMBOL_MARKERS = tuple(
+    f"{len(crate)}{crate.replace('-', '_')}" for crate in CODE_MODE_ENGINE_CRATES
 )
 TRACING_FREE_PACKAGES = ("plakous-agent", "plakous-model")
 FORBIDDEN_NEUTRAL_DEPENDENCY_PARTS = ("anthropic", "gemini", "openai", "openrouter", "xai")
@@ -2052,7 +2046,7 @@ def built_product_artifacts(root: Path) -> dict[str, Path]:
 
 
 def engine_symbol_markers(symbol_output: str) -> set[str]:
-    return {marker for marker in RQUICKJS_ENGINE_SYMBOL_MARKERS if marker in symbol_output}
+    return {marker for marker in CODE_MODE_ENGINE_SYMBOL_MARKERS if marker in symbol_output}
 
 
 def artifact_linkage_findings(symbols: dict[str, str | None], tool_name: str = "nm") -> list[str]:
@@ -2065,8 +2059,8 @@ def artifact_linkage_findings(symbols: dict[str, str | None], tool_name: str = "
         found = engine_symbol_markers(output)
         if found:
             errors.append(
-                f"{name} links the retired QuickJS engine ({sorted(found)!r}); "
-                "Code Mode runs on in-process djs"
+                f"{name} links a Code Mode engine ({sorted(found)!r}); "
+                "no shipped executable links an evaluator"
             )
     return errors
 

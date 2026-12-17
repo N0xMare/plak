@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refuse the retired QuickJS engine in one product artifact directory."""
+"""Refuse a Code Mode engine in one product artifact directory."""
 
 import sys
 from pathlib import Path
