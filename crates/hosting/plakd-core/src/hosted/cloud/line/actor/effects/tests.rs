@@ -1225,7 +1225,7 @@ fn recovery_offers_every_runner_executor() {
 }
 
 #[test]
-fn discovery_reads_the_workspaces_instructions_and_skills_on_the_runner() {
+fn discovery_reads_the_workspaces_instructions_and_skills_on_the_runner_and_names_those_left_out() {
     local(async {
         let fixture = Fixture::new();
         let root = fixture.root.clone();
@@ -1239,14 +1239,25 @@ fn discovery_reads_the_workspaces_instructions_and_skills_on_the_runner() {
             "---\nname: deploy\ndescription: Ships the app.\n---\nRun the release.\n",
         )
         .unwrap();
+        // Truncated front matter: left out of the listing, and said why.
+        let broken = root.join(".agents/skills/broken");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join("SKILL.md"), "---\nname: broken\n").unwrap();
         let (actor, _) = fixture.activate();
         let line_link = link(&actor);
-        let found = served(
+        let (found, unlisted) = served(
             &actor,
             sources::discover(line_link, &root, &root.join("sub")),
         )
         .await
         .unwrap();
+        assert_eq!(unlisted.len(), 1, "{unlisted:?}");
+        assert!(
+            unlisted[0].starts_with("skill not listed: ")
+                && unlisted[0].contains("broken")
+                && unlisted[0].contains("front matter is not closed"),
+            "{unlisted:?}"
+        );
         let contents: Vec<String> = found
             .registered()
             .unwrap()
@@ -1257,7 +1268,9 @@ fn discovery_reads_the_workspaces_instructions_and_skills_on_the_runner() {
         assert!(contents[0].contains("Root rules."), "{contents:?}");
         assert!(contents[1].contains("Sub rules."), "{contents:?}");
         assert!(
-            contents[2].contains("deploy") && contents[2].contains("Ships the app."),
+            contents[2].contains("deploy")
+                && contents[2].contains("Ships the app.")
+                && !contents[2].contains("broken"),
             "{contents:?}"
         );
         // The frozen form round-trips, and the reads were never journaled.

@@ -72,7 +72,8 @@ impl PromptSources {
     }
 }
 
-/// Discovers the workspace's instructions and project skills on the runner.
+/// Discovers the workspace's instructions and project skills on the runner,
+/// with why each skill the listing leaves out was left out.
 ///
 /// # Errors
 /// Fails when the runner cannot answer, so an unreachable workspace is never
@@ -81,7 +82,7 @@ pub async fn discover(
     link: Arc<LineRunnerLink>,
     root: &Path,
     cwd: &Path,
-) -> Result<PromptSources, String> {
+) -> Result<(PromptSources, Vec<String>), String> {
     let instructions = discover_through(link.as_ref(), |reader| {
         discover_instruction_sources(reader, None, root, cwd)
     })
@@ -107,7 +108,12 @@ pub async fn discover(
     {
         found.push(&listing);
     }
-    Ok(found)
+    let unlisted = skills
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| format!("skill not listed: {diagnostic}"))
+        .collect();
+    Ok((found, unlisted))
 }
 
 /// Answers each discovery read with one unkeyed `instructions.read` on the

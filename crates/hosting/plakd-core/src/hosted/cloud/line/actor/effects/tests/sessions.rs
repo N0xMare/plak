@@ -196,6 +196,49 @@ fn a_reopen_consumes_the_calls_a_settled_turn_left_untaken() {
     });
 }
 
+/// A skill the line's listing leaves out is told to the tree once, when
+/// the line freezes its sources; a later activation keeps the frozen
+/// sources and tells nothing again.
+#[test]
+fn a_malformed_skill_is_told_to_the_tree_once_when_the_sources_freeze() {
+    local(async {
+        let line = SessionLine::new(json!([
+            {"output": {"text": "hello"}},
+            {"output": {"text": "again"}}
+        ]));
+        let skill = line.fixture.root.join(".agents/skills/broken");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), "---\nname: broken\n").unwrap();
+        line.fixture.place();
+        let notices = |actor: &LineActor<Host>| {
+            actor
+                .transaction(|protocol| protocol.pending(TREE, 32))
+                .unwrap()
+                .into_iter()
+                .filter(|frame| frame.msg_id == "line-skill-notices")
+                .map(|frame| frame.body.to_string())
+                .collect::<Vec<_>>()
+        };
+        let actor = line.activate(line.current());
+        let body = serde_json::to_value(create(OPERATION)).unwrap();
+        line.send(&actor, "create", Expectations::default(), body);
+        line.submit(&actor, "cmd-1", "hello");
+        actor.drive().await;
+        let sent = notices(&actor);
+        assert_eq!(sent.len(), 1, "{sent:?}: {:?}", actor.host().reports);
+        assert!(
+            sent[0].contains("skill not listed") && sent[0].contains("front matter is not closed"),
+            "{sent:?}"
+        );
+        actor.drop_session().await;
+        drop(actor);
+        let actor = line.activate(line.current());
+        line.submit(&actor, "cmd-2", "again");
+        actor.drive().await;
+        assert_eq!(notices(&actor).len(), 1);
+    });
+}
+
 #[test]
 fn a_session_whose_model_changed_since_it_was_recorded_refuses_its_line() {
     local(async {

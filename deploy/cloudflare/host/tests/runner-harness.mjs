@@ -663,6 +663,8 @@ const LINE_ROOT = "/work";
 const LINE_FILES = {
     "AGENTS.md": "Fixture rules: answer briefly.\n",
     ".agents/skills/deploy/SKILL.md": "---\nname: deploy\ndescription: Ships the fixture app.\n---\nRun the release.\n",
+    // Truncated front matter: left out of the listing, and told to the Tree once.
+    ".agents/skills/broken/SKILL.md": "---\nname: broken\n",
     "notes.txt": "alpha\nneedle here\nomega\n",
 };
 
@@ -974,6 +976,9 @@ export const runner = {
         "the sources were read unkeyed and ownerless", report);
         check(report.fenced.every(read => read.verb === "jobs.snapshot") && report.transfers.length <= 1,
             "the open read only its jobs", report);
+        const skillNotices = (await tree.facts()).filter(body => JSON.stringify(body).includes("skill_notices"));
+        check(skillNotices.length === 1 && JSON.stringify(skillNotices[0]).includes("front matter is not closed"),
+            "the malformed skill was told to the tree once", skillNotices);
         check((await counts()).prompts.length > 0, "the turn ran");
         // A plain turn after it has no runner work: the line does not bind again.
         await turn("hello again first");

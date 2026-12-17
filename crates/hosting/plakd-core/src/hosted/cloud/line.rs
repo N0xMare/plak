@@ -40,8 +40,8 @@ use super::sql::{
 };
 use super::tree::{
     CreatedLine, HistorySeed, LineControl, LineFacts, MAX_LINE_FACT_ANSWERS, MAX_LINE_FACT_NESTED,
-    MAX_LINE_FACT_READS, MAX_LINE_FACT_RECORDS, NestedCallFact, TopologyCall, TopologyReply,
-    TopologyTool, TreeRequest,
+    MAX_LINE_FACT_READS, MAX_LINE_FACT_RECORDS, MAX_LINE_SKILL_NOTICES, NestedCallFact,
+    TopologyCall, TopologyReply, TopologyTool, TreeRequest,
 };
 use super::{
     Delivery, Envelope, Error, Expectations, LocalTimerKind, Object, ObjectTransaction, Receipt,
@@ -1939,6 +1939,7 @@ pub fn publish_feed<S: Sql>(
         nested_calls: Vec::new(),
         presentation: presentation.map(str::to_owned),
         timing: None,
+        skill_notices: Vec::new(),
     };
     let mut batch = empty_batch();
     let mut bytes = 0;
@@ -2094,9 +2095,52 @@ pub fn publish_cells<S: Sql>(
         nested_calls: nested.to_vec(),
         presentation: presentation.map(str::to_owned),
         timing: None,
+        skill_notices: Vec::new(),
     });
     enqueue(protocol, &state.tree, msg_id, request, now + FIRST_RETRY_MS)?;
     Ok((nested.len(), cell_answers.len()))
+}
+
+/// Tells the tree once why the line's skills listing left skills out:
+/// one facts message without records carries `notices`, at most
+/// [`MAX_LINE_SKILL_NOTICES`], the last naming how many more there were.
+///
+/// # Errors
+/// Returns an error if the line is not created or SQL fails.
+pub fn publish_skill_notices<S: Sql>(
+    protocol: &ObjectTransaction<'_, S>,
+    notices: &[String],
+    now: i64,
+) -> Result<()> {
+    if notices.is_empty() {
+        return Ok(());
+    }
+    let state = require_state(protocol)?;
+    let mut skill_notices = notices.to_vec();
+    if skill_notices.len() > MAX_LINE_SKILL_NOTICES {
+        let more = skill_notices.len() - (MAX_LINE_SKILL_NOTICES - 1);
+        skill_notices.truncate(MAX_LINE_SKILL_NOTICES - 1);
+        skill_notices.push(format!("{more} more skills were not listed"));
+    }
+    let request = TreeRequest::Facts(LineFacts {
+        records: Vec::new(),
+        reads: Vec::new(),
+        cell_answers: Vec::new(),
+        nested_calls: Vec::new(),
+        presentation: None,
+        timing: None,
+        skill_notices,
+    });
+    match enqueue(
+        protocol,
+        &state.tree,
+        "line-skill-notices",
+        request,
+        now + FIRST_RETRY_MS,
+    ) {
+        Ok(()) | Err(Error::MessageIdInUse) => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 fn queue_facts<S: Sql>(

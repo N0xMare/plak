@@ -133,6 +133,7 @@ impl<H: LineHost> LineActor<H> {
                 record.descriptor = Some(runner.hello().descriptor.clone());
             }
         }
+        let mut unlisted = Vec::new();
         let sources = if let Some(frozen) = &record.sources {
             serde_json::from_value(frozen.clone())?
         } else {
@@ -142,14 +143,20 @@ impl<H: LineHost> LineActor<H> {
                 std::path::Path::new(&placement.cwd),
             );
             // The reads go through the link, which this actor serves.
-            let found = match select(pin!(discovery), pin!(self.serve_tools())).await {
+            let (found, skipped) = match select(pin!(discovery), pin!(self.serve_tools())).await {
                 Either::Left((found, _)) => found.map_err(failure)?,
                 Either::Right(((), _)) => return Err(Error::Protocol("tool service ended")),
             };
             record.sources = Some(serde_json::to_value(&found)?);
+            unlisted = skipped;
             found
         };
-        self.transaction(|protocol| journal::set_host(protocol, &record))?;
+        // The skills left out are told once, with the freeze that left them.
+        let now = self.host.now_ms();
+        self.transaction(|protocol| {
+            journal::set_host(protocol, &record)?;
+            super::super::publish_skill_notices(protocol, &unlisted, now)
+        })?;
         let Some(descriptor) = record.descriptor else {
             return Ok(RunnerTools::default());
         };
