@@ -4,23 +4,20 @@
 //! base is rebased onto the target's snapshotted working-copy commit, so its
 //! tree is `target + (incoming - base)` with first-class conflicts. A clean
 //! result is squashed into the working copy; a conflicted one never touches
-//! it. Scratch commits are abandoned afterwards, and a pinned conflict
-//! candidate stays readable through its provenance refs.
+//! it. Scratch commits are abandoned afterwards.
 
 use std::collections::BTreeSet;
 
 use super::{
-    ENTRY_TEMPLATE, Entry, Repo, change, exact, file, has_marker, is_protected, parse_entries,
-    parse_paths, recovery, refused,
+    ENTRY_TEMPLATE, Entry, Repo, change, exact, file, is_protected, parse_entries, parse_paths,
+    recovery, refused,
 };
 use crate::workspace::occupancy_vcs::{
     ADOPT_RECEIPT_FILE_LIMIT, AdoptFailure, AdoptLanding, AdoptRequest, ChangeKind, ChangedPath,
-    ConflictCandidate, ConflictPath, VcsError, VcsErrorKind, candidate_base_ref, candidate_ref,
-    candidate_refs,
+    ConflictPath, VcsError, VcsErrorKind, candidate_refs,
 };
 
-/// Most paths passed to one step as filesets; larger sets are not pinned or
-/// accepted.
+/// Most paths passed to one step as filesets; a revert accepts no larger set.
 const MAX_FILESET_PATHS: usize = 1024;
 
 fn failure(error: VcsError) -> AdoptFailure {
@@ -92,26 +89,11 @@ fn land(
     {
         return Ok(Err(AdoptFailure::TargetChanged(before.token())));
     }
-    if !request.accept_conflicts && !request.resolver_paths.is_empty() {
-        let paths = unresolved(target, &incoming_rev, request.resolver_paths)?;
-        if !paths.is_empty() {
-            return Ok(Err(AdoptFailure::Conflict {
-                paths,
-                candidate: None,
-            }));
-        }
-    }
-    if let Some(reason) = request.resolution_refusal {
-        return Ok(Err(AdoptFailure::NotApplicable(reason.to_owned())));
-    }
     let head_rev = exact(&head.id)?;
     if request.revert.is_some() {
         let paths = revert_conflicts(target, &base_rev, &head_rev, &incoming_rev)?;
         if !paths.is_empty() {
-            return Ok(Err(AdoptFailure::Conflict {
-                paths,
-                candidate: None,
-            }));
+            return Ok(Err(AdoptFailure::Conflict { paths }));
         }
     }
     let merged = target.new_commit(&[base.to_owned()], incoming, "plak adopt")?;
@@ -142,65 +124,8 @@ fn land(
     )?)?;
     let paths = new_conflicts(target, request, &entries, &incoming_rev, &merged_rev)?;
     if !paths.is_empty() {
-        let candidate = match request.conflict_pin {
-            Some(pin)
-                if text_conflicts(
-                    target,
-                    [&base_rev, &head_rev, &incoming_rev],
-                    &merged_rev,
-                    &paths,
-                )? =>
-            {
-                // A resolver publishes this ancestry: a sibling copy of the
-                // target, never the target's working-copy commit itself.
-                let frozen = target.new_commit(&head.parents, &head.id, "plak conflict base")?;
-                scratch.push(frozen.clone());
-                let frozen_rev = change(&frozen)?;
-                target.jj(
-                    true,
-                    [
-                        "--ignore-working-copy",
-                        "rebase",
-                        "--ignore-immutable",
-                        "-r",
-                        &merged_rev,
-                        "-o",
-                        &frozen_rev,
-                    ],
-                )?;
-                target.jj(
-                    true,
-                    [
-                        "--ignore-working-copy",
-                        "describe",
-                        "--ignore-immutable",
-                        "-m",
-                        &pin.label,
-                        &merged_rev,
-                    ],
-                )?;
-                let snapshot = target.describe(&target.commit(&merged_rev)?)?;
-                let base = target.describe(&target.commit(&frozen_rev)?)?;
-                target.update_pins(
-                    &[
-                        (
-                            candidate_ref(request.namespace, &pin.id),
-                            Some(snapshot.commit.as_str()),
-                        ),
-                        (
-                            candidate_base_ref(request.namespace, &pin.id),
-                            Some(base.commit.as_str()),
-                        ),
-                    ],
-                    false,
-                )?;
-                Some(Box::new(ConflictCandidate { snapshot, base }))
-            }
-            _ => None,
-        };
         return Ok(Err(AdoptFailure::Conflict {
             paths: paths.iter().map(|path| contents(path)).collect(),
-            candidate,
         }));
     }
     let files = plan(target, &entries)?;
@@ -250,61 +175,6 @@ fn land(
 
 fn filesets(paths: &[String]) -> Result<Vec<String>, VcsError> {
     paths.iter().map(|path| file(path)).collect()
-}
-
-/// Resolver paths whose incoming content is still a conflict or holds
-/// conflict markers.
-fn unresolved(
-    target: &Repo,
-    incoming: &str,
-    names: &[String],
-) -> Result<Vec<ConflictPath>, VcsError> {
-    if names.len() > MAX_FILESET_PATHS {
-        return Err(refused("too many resolver paths to inspect"));
-    }
-    let mut args = [
-        "--ignore-working-copy",
-        "file",
-        "list",
-        "-r",
-        incoming,
-        "-T",
-        "json(path) ++ \"\\t\" ++ conflict ++ \"\\t\" ++ file_type ++ \"\\n\"",
-    ]
-    .map(str::to_owned)
-    .to_vec();
-    args.extend(filesets(names)?);
-    let listed = target.jj(false, &args)?;
-    let mut paths = Vec::new();
-    for name in names {
-        let line = listed.lines().find_map(|line| {
-            let (path, rest) = line.split_once('\t')?;
-            (serde_json::from_str::<String>(path).ok()? == *name).then_some(rest)
-        });
-        let unresolved = match line {
-            Some(rest) if rest.starts_with("true\t") => true,
-            Some("false\tfile") => has_marker(&super::jj(
-                &target.root,
-                false,
-                [
-                    "--ignore-working-copy",
-                    "file",
-                    "show",
-                    "-r",
-                    incoming,
-                    &file(name)?,
-                ],
-            )?),
-            _ => false,
-        };
-        if unresolved {
-            paths.push(ConflictPath {
-                path: name.clone(),
-                kind: "unresolved markers".into(),
-            });
-        }
-    }
-    Ok(paths)
 }
 
 fn changed(
@@ -367,8 +237,8 @@ fn revert_conflicts(
         .collect())
 }
 
-/// Conflicts the merge introduced, other than incoming conflicts this
-/// adoption accepts unchanged.
+/// Conflicts the merge introduced. A revert accepts the conflicts it
+/// restores unchanged.
 fn new_conflicts(
     target: &Repo,
     request: &AdoptRequest<'_>,
@@ -376,75 +246,19 @@ fn new_conflicts(
     incoming: &str,
     merged: &str,
 ) -> Result<Vec<String>, VcsError> {
-    let accepts = |path: &str| {
-        request.revert.is_some()
-            || (request.accept_conflicts && request.resolver_paths.iter().any(|name| name == path))
-    };
     let conflicted = entries
         .iter()
         .filter(|entry| entry.conflict)
         .map(|entry| entry.path.clone())
         .collect::<Vec<_>>();
-    let accepted = conflicted
-        .iter()
-        .filter(|path| accepts(path))
-        .cloned()
-        .collect::<Vec<_>>();
-    let differ = if accepted.is_empty() || accepted.len() > MAX_FILESET_PATHS {
-        accepted.iter().cloned().collect()
-    } else {
-        changed(target, incoming, merged, &accepted)?
-    };
+    if request.revert.is_none() || conflicted.is_empty() || conflicted.len() > MAX_FILESET_PATHS {
+        return Ok(conflicted);
+    }
+    let differ = changed(target, incoming, merged, &conflicted)?;
     Ok(conflicted
         .into_iter()
-        .filter(|path| !accepts(path) || differ.contains(path))
+        .filter(|path| differ.contains(path))
         .collect())
-}
-
-/// Whether every conflict is between regular text files, so a resolver can
-/// edit its markers. The base side may be absent.
-fn text_conflicts(
-    target: &Repo,
-    sides: [&str; 3],
-    merged: &str,
-    paths: &[String],
-) -> Result<bool, VcsError> {
-    if paths.len() > MAX_FILESET_PATHS {
-        return Ok(false);
-    }
-    let selected = filesets(paths)?;
-    for (index, side) in sides.into_iter().enumerate() {
-        let mut args = [
-            "--ignore-working-copy",
-            "file",
-            "list",
-            "-r",
-            side,
-            "-T",
-            "json(path) ++ \"\\t\" ++ file_type ++ \"\\n\"",
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        args.extend(selected.iter().cloned());
-        let listed = target.jj(false, &args)?;
-        for path in paths {
-            let kind = listed.lines().find_map(|line| {
-                let (name, kind) = line.split_once('\t')?;
-                (serde_json::from_str::<String>(name).ok()? == *path).then_some(kind)
-            });
-            match kind {
-                Some("file" | "conflict") => {}
-                None if index == 0 => {}
-                _ => return Ok(false),
-            }
-        }
-    }
-    let mut args = ["--ignore-working-copy", "file", "show", "-r", merged]
-        .map(str::to_owned)
-        .to_vec();
-    args.extend(selected);
-    // An output past the step's limit is not a resolvable text conflict.
-    Ok(super::jj(&target.root, false, &args).is_ok_and(|bytes| !bytes.contains(&0)))
 }
 
 /// The receipt for a clean landing, refusing what checkout must not write.

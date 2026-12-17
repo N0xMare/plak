@@ -128,7 +128,7 @@ lands the child's latest unadopted candidate on the caller's own checkout as
 uncommitted changes and lists the changed files. If the candidate conflicts with the checkout, the call
 returns `outcome: "refused"` with `merge_conflict` and the conflicting paths,
 and changes nothing: the checkout and the child's copy stay as they were.
-`revert` and `accept_conflicts` are not available on a hosted tree.
+`revert` is not available on a hosted tree.
 `action: "discard"` removes a child's copy (`ws-<agent>`) and drops its
 unadopted candidates.
 

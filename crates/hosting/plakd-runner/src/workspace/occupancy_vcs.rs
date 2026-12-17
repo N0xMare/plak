@@ -19,7 +19,6 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-mod conflicts;
 mod git;
 mod jj;
 pub mod maintenance;
@@ -59,9 +58,9 @@ pub use plakd_wire_types::topology::ConflictPath;
 use plakd_wire_types::topology::WorkspaceMode;
 pub use plakd_wire_types::vcs::{
     ADOPT_RECEIPT_FILE_LIMIT, AdoptFailure, AdoptLanding, AdoptRequest, BundleFacts, ChangeKind,
-    ChangedPath, ConflictCandidate, ConflictPin, MintRequest, MintedCopy, OwnedAdopt, OwnedMint,
-    ReclamationRefusal, RefreshApplied, RefreshPlan, RefreshPreparation, RefreshRequest,
-    ResolvedSource, RevertRange, VcsError, VcsErrorKind, VcsSnapshot,
+    ChangedPath, MintRequest, MintedCopy, OwnedAdopt, OwnedMint, ReclamationRefusal,
+    RefreshApplied, RefreshPlan, RefreshPreparation, RefreshRequest, RevertRange, VcsError,
+    VcsErrorKind, VcsSnapshot,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

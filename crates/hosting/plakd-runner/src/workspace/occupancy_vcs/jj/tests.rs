@@ -4,8 +4,8 @@ use plakd_wire_types::topology::WorkspaceMode;
 
 use super::{adopt, jj_ahead_behind, jj_snapshot, validate_jj_copy_base};
 use crate::workspace::occupancy_vcs::{
-    AdoptFailure, AdoptLanding, AdoptRequest, ConflictPin, MintRequest, MintedCopy, VcsError,
-    VcsErrorKind, VcsSnapshot, candidate_ref, copy_base_ref, copy_names, digest_text,
+    AdoptFailure, AdoptLanding, AdoptRequest, MintRequest, MintedCopy, VcsError, VcsErrorKind,
+    VcsSnapshot, candidate_ref, copy_base_ref, copy_names, digest_text,
 };
 use plakous_test_support::vcs::{jj_available, jj_in, jj_repo};
 
@@ -40,15 +40,9 @@ fn adopt_into(
     base: &str,
     candidate: &VcsSnapshot,
     expected: Option<&str>,
-    pin: Option<&ConflictPin>,
 ) -> Result<AdoptLanding, AdoptFailure> {
     adopt::adopt(&AdoptRequest {
-        resolution_refusal: None,
         revert: None,
-        accept_conflicts: false,
-        conflict_pin: pin,
-        resolver_paths: &[],
-        resolved_source: None,
         target_path: target,
         child_path: child,
         base_commit: base,
@@ -323,15 +317,7 @@ fn adoption_preserves_the_child_and_supports_followup() {
     let child = mint(repo.path(), "followup", None).unwrap();
     std::fs::write(child.path.join("first.txt"), "first\n").unwrap();
     let first = jj_snapshot(&child.path).unwrap();
-    let landing = adopt_into(
-        repo.path(),
-        &child.path,
-        &child.base.commit,
-        &first,
-        None,
-        None,
-    )
-    .unwrap();
+    let landing = adopt_into(repo.path(), &child.path, &child.base.commit, &first, None).unwrap();
     assert!(landing.child_base.is_none());
     assert_eq!(landing.receipt_files(), (vec!["A first.txt".into()], false));
     assert_eq!(
@@ -341,7 +327,7 @@ fn adoption_preserves_the_child_and_supports_followup() {
     assert_eq!(jj_snapshot(&child.path).unwrap().content, first.content);
     std::fs::write(child.path.join("second.txt"), "second\n").unwrap();
     let second = jj_snapshot(&child.path).unwrap();
-    adopt_into(repo.path(), &child.path, &first.commit, &second, None, None).unwrap();
+    adopt_into(repo.path(), &child.path, &first.commit, &second, None).unwrap();
     assert_eq!(
         std::fs::read_to_string(repo.path().join("second.txt")).unwrap(),
         "second\n"
@@ -484,15 +470,7 @@ fn adopting_the_same_tree_changes_nothing() {
     let root = jj_repo();
     let copy = mint(root.path(), "no-op", None).unwrap();
     let sealed = jj_snapshot(&copy.path).unwrap();
-    let landing = adopt_into(
-        root.path(),
-        &copy.path,
-        &copy.base.commit,
-        &sealed,
-        None,
-        None,
-    )
-    .unwrap();
+    let landing = adopt_into(root.path(), &copy.path, &copy.base.commit, &sealed, None).unwrap();
     assert_eq!(landing.files_changed, 0);
     assert_eq!(landing.target_before, landing.target_after);
 }
@@ -514,7 +492,6 @@ fn target_mismatch_refuses_without_landing() {
         &copy.base.commit,
         &sealed,
         Some(&target.token()),
-        None,
     );
     assert!(
         matches!(result, Err(AdoptFailure::TargetChanged(current)) if current != target.token())
@@ -543,15 +520,7 @@ fn adoption_receipt_distinguishes_mode_and_type_changes() {
     std::fs::remove_file(copy.path.join("SEED.txt")).unwrap();
     symlink("mode", copy.path.join("SEED.txt")).unwrap();
     let sealed = jj_snapshot(&copy.path).unwrap();
-    let landing = adopt_into(
-        root.path(),
-        &copy.path,
-        &copy.base.commit,
-        &sealed,
-        None,
-        None,
-    )
-    .unwrap();
+    let landing = adopt_into(root.path(), &copy.path, &copy.base.commit, &sealed, None).unwrap();
     assert_eq!(landing.files_changed, 2);
     assert_eq!(
         landing.receipt_files(),
@@ -575,14 +544,7 @@ fn adoption_refuses_to_overwrite_an_untracked_target_entry() {
     // Ignored by the target, so its snapshot never records it.
     std::fs::write(root.path().join(".gitignore"), ".env.example\n").unwrap();
     std::fs::write(root.path().join(".env.example"), "untracked target").unwrap();
-    let result = adopt_into(
-        root.path(),
-        &copy.path,
-        &copy.base.commit,
-        &sealed,
-        None,
-        None,
-    );
+    let result = adopt_into(root.path(), &copy.path, &copy.base.commit, &sealed, None);
     assert!(
         matches!(result, Err(AdoptFailure::RecoveryRequired(_))),
         "{result:?}"
@@ -594,7 +556,7 @@ fn adoption_refuses_to_overwrite_an_untracked_target_entry() {
 }
 
 #[test]
-fn a_textual_conflict_is_pinned_without_touching_the_target() {
+fn a_conflict_refuses_without_touching_the_target() {
     if !jj_available() {
         return;
     }
@@ -604,46 +566,18 @@ fn a_textual_conflict_is_pinned_without_touching_the_target() {
     let sealed = jj_snapshot(&copy.path).unwrap();
     std::fs::write(root.path().join("SEED.txt"), "parent\n").unwrap();
     let target = jj_snapshot(root.path()).unwrap();
-    let pin = ConflictPin {
-        id: "cand-1-conflict-1".into(),
-        label: "plak conflict cand-1".into(),
-    };
-    let Err(AdoptFailure::Conflict { paths, candidate }) = adopt_into(
-        root.path(),
-        &copy.path,
-        &copy.base.commit,
-        &sealed,
-        None,
-        Some(&pin),
-    ) else {
+    let Err(AdoptFailure::Conflict { paths }) =
+        adopt_into(root.path(), &copy.path, &copy.base.commit, &sealed, None)
+    else {
         panic!("expected a conflict");
     };
     assert_eq!(paths[0].path, "SEED.txt");
-    let candidate = candidate.unwrap();
     assert_eq!(jj_snapshot(root.path()).unwrap(), target);
     assert_eq!(
         std::fs::read(root.path().join("SEED.txt")).unwrap(),
         b"parent\n"
     );
-    assert_eq!(
-        git_ref(root.path(), &candidate_ref(&namespace(), &pin.id)),
-        Some(candidate.snapshot.commit.clone())
-    );
-    assert_eq!(
-        jj_out(
-            root.path(),
-            &[
-                "log",
-                "--no-graph",
-                "-r",
-                &candidate.snapshot.commit,
-                "-T",
-                "parents.map(|c| c.commit_id()).join(\",\") ++ \" \" ++ conflict ++ \" \" ++ description.first_line()",
-            ],
-        ),
-        format!("{} true {}", candidate.base.commit, pin.label)
-    );
-    // The pinned commits are hidden; only working copies remain heads.
+    // The scratch merge is abandoned; only working copies remain heads.
     assert_eq!(
         jj_out(
             root.path(),
@@ -657,12 +591,5 @@ fn a_textual_conflict_is_pinned_without_touching_the_target() {
             ],
         ),
         ""
-    );
-    // A resolver can still start from the hidden pinned conflict.
-    let resolver = mint(root.path(), "resolver", Some(&candidate.snapshot)).unwrap();
-    assert!(
-        std::fs::read_to_string(resolver.path.join("SEED.txt"))
-            .unwrap()
-            .contains("<<<<<<<")
     );
 }

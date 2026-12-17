@@ -60,7 +60,7 @@ const VCS_PINS: &[(&str, &str)] = &[
     ),
     (
         "call/adopt",
-        r#"{"op":"adopt","request":{"resolution_refusal":"spent","revert":{"before":"r0","after":"r1","restore_bases":[["a2","b1"]]},"accept_conflicts":true,"conflict_pin":{"id":"cand-a2-1-c1","label":"conflict"},"resolver_paths":["src/lib.rs"],"resolved_source":["cand-a2-1","a2","c9"],"target_path":"/w","child_path":"/w/.plak/worktrees/a2","base_commit":"b1","base_change_id":"z1","candidate":{"history_left_base":true,"commit":"c3","content":"t3","change_id":"z3"},"expected_target":"c0:t0","namespace":"ns","candidate_id":"cand-a2-1","source_agent_id":"a2"}}"#,
+        r#"{"op":"adopt","request":{"revert":{"before":"r0","after":"r1","restore_bases":[["a2","b1"]]},"accept_conflicts":false,"resolver_paths":[],"target_path":"/w","child_path":"/w/.plak/worktrees/a2","base_commit":"b1","base_change_id":"z1","candidate":{"history_left_base":true,"commit":"c3","content":"t3","change_id":"z3"},"expected_target":"c0:t0","namespace":"ns","candidate_id":"cand-a2-1","source_agent_id":"a2"}}"#,
     ),
     (
         "call/mint_hook",
@@ -136,7 +136,7 @@ const VCS_PINS: &[(&str, &str)] = &[
     ),
     (
         "owned_adopt",
-        r#"{"resolution_refusal":"spent","revert":{"before":"r0","after":"r1","restore_bases":[["a2","b1"]]},"accept_conflicts":true,"conflict_pin":{"id":"cand-a2-1-c1","label":"conflict"},"resolver_paths":["src/lib.rs"],"resolved_source":["cand-a2-1","a2","c9"],"target_path":"/w","child_path":"/w/.plak/worktrees/a2","base_commit":"b1","base_change_id":"z1","candidate":{"history_left_base":true,"commit":"c3","content":"t3","change_id":"z3"},"expected_target":"c0:t0","namespace":"ns","candidate_id":"cand-a2-1","source_agent_id":"a2"}"#,
+        r#"{"revert":{"before":"r0","after":"r1","restore_bases":[["a2","b1"]]},"accept_conflicts":false,"resolver_paths":[],"target_path":"/w","child_path":"/w/.plak/worktrees/a2","base_commit":"b1","base_change_id":"z1","candidate":{"history_left_base":true,"commit":"c3","content":"t3","change_id":"z3"},"expected_target":"c0:t0","namespace":"ns","candidate_id":"cand-a2-1","source_agent_id":"a2"}"#,
     ),
     (
         "adopt_landing",
@@ -152,7 +152,7 @@ const VCS_PINS: &[(&str, &str)] = &[
     ),
     (
         "adopt_failure/conflict",
-        r#"{"Conflict":{"paths":[{"path":"src/lib.rs","kind":"contents"}],"candidate":{"snapshot":{"history_left_base":false,"commit":"c2","content":"t2","change_id":"z2"},"base":{"history_left_base":false,"commit":"c1","content":"t1","change_id":null}}}}"#,
+        r#"{"Conflict":{"paths":[{"path":"src/lib.rs","kind":"contents"}]}}"#,
     ),
     (
         "adopt_failure/target_changed",
@@ -165,7 +165,7 @@ const VCS_PINS: &[(&str, &str)] = &[
     ),
     (
         "answer/adopt_failed",
-        r#"{"Ok":{"Err":{"Conflict":{"paths":[{"path":"src/lib.rs","kind":"contents"}],"candidate":{"snapshot":{"history_left_base":false,"commit":"c2","content":"t2","change_id":"z2"},"base":{"history_left_base":false,"commit":"c1","content":"t1","change_id":null}}}}}}"#,
+        r#"{"Ok":{"Err":{"Conflict":{"paths":[{"path":"src/lib.rs","kind":"contents"}]}}}}"#,
     ),
     (
         "answer/err",
@@ -253,10 +253,6 @@ fn conflict() -> AdoptFailure {
             path: "src/lib.rs".to_owned(),
             kind: "contents".to_owned(),
         }],
-        candidate: Some(Box::new(ConflictCandidate {
-            snapshot: snapshot(2),
-            base: snapshot(1),
-        })),
     }
 }
 
@@ -278,23 +274,9 @@ fn adopt() -> OwnedAdopt {
         after: "r1".to_owned(),
         restore_bases: vec![("a2".to_owned(), "b1".to_owned())],
     };
-    let pin = ConflictPin {
-        id: "cand-a2-1-c1".to_owned(),
-        label: "conflict".to_owned(),
-    };
     let candidate = snapshot(3);
-    let resolver = vec!["src/lib.rs".to_owned()];
     OwnedAdopt::of(&AdoptRequest {
-        resolution_refusal: Some("spent"),
         revert: Some(&revert),
-        accept_conflicts: true,
-        conflict_pin: Some(&pin),
-        resolver_paths: &resolver,
-        resolved_source: Some(ResolvedSource {
-            candidate_id: "cand-a2-1",
-            agent_id: Some("a2"),
-            commit: "c9",
-        }),
         target_path: Path::new("/w"),
         child_path: Path::new("/w/.plak/worktrees/a2"),
         base_commit: "b1",
@@ -676,6 +658,19 @@ fn every_pinned_call_round_trips() {
         effects += usize::from(call.is_effect());
     }
     assert_eq!(effects, 15, "the effect calls");
+    // A host built before conflict hand-off was retired still sends these
+    // fields, and its runner still answers a conflict with a candidate.
+    let earlier = concat!(
+        r#"{"op":"adopt","request":{"resolution_refusal":null,"revert":null,"#,
+        r#""accept_conflicts":false,"conflict_pin":null,"resolver_paths":[],"#,
+        r#""resolved_source":null,"target_path":"/w","child_path":"/c","base_commit":"b1","#,
+        r#""base_change_id":null,"candidate":{"history_left_base":false,"commit":"c1","#,
+        r#""content":"t1","change_id":null},"expected_target":null,"namespace":"ns","#,
+        r#""candidate_id":"cand-a2-1","source_agent_id":"a2"}}"#,
+    );
+    assert!(serde_json::from_str::<VcsCall>(earlier).is_ok());
+    let answer = r#"{"Conflict":{"paths":[],"candidate":null}}"#;
+    assert!(serde_json::from_str::<AdoptFailure>(answer).is_ok());
     // An unknown field is a different call, not this one with extra input.
     let extra = r#"{"op":"label","path":"/w","extra":1}"#;
     assert!(serde_json::from_str::<VcsCall>(extra).is_err());

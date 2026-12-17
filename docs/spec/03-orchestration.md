@@ -320,9 +320,7 @@ names the admitted attempt, effective tier, saved runner and workspace mode
 
 Exactly one sealed input is allowed, and requires fork. Mint over its pinned
 commit/snapshot rather than live state; spawn never merges. An attempt id
-without a seal is `input_not_sealed`. A conflict input supplies the
-marker-bearing files but pins the original target snapshot as the resolver's
-base; seal records the source it resolves, and only that target may adopt it.
+without a seal is `input_not_sealed`.
 
 ### 4.2 `list_agents`
 
@@ -343,10 +341,7 @@ counts nonempty commits in its base ranges, excluding copied base content on
 the parent side. Reads are bounded; observations cached for one probe never
 survive a later render.
 
-Candidate rows expose immutable commit and base plus kind, conflict/target
-and resolution/acceptance lineage. Retained unadopted conflicts are separate
-from the producing attempt's ordinary candidate. Presentation may truncate
-whole conflict-path entries; durable records never do. List uses the paired
+Candidate rows expose immutable commit and base. List uses the paired
 runner name if retained in configuration, else its saved id.
 
 List does not acknowledge mail. Unread inbox previews are bounded in count
@@ -578,11 +573,10 @@ before seal. See section 5.2 for settlement.
 
 ### 4.7 `apply_agent_changes`
 
-`action=adopt` lands the named forked child's latest unadopted candidate.
-See section 7 for authority, conflicts, evidence and revert. Marker
-acceptance is explicitly opt-in even at the root. Running jobs do not prevent
-landing; a stored warning identifies processes still using the target. Return
-exact before/after identity and total change count; Git's bounded path
+`action=adopt` lands the named forked child's latest unadopted candidate. See
+section 7 for authority, conflicts, evidence and revert. Running jobs do not
+prevent landing; a stored warning identifies processes still using the target.
+Return exact before/after identity and total change count; Git's bounded path
 display keeps rename pairs and is lossy only in presentation, not path bytes.
 JJ omits the optional changed-path list.
 
@@ -1036,31 +1030,8 @@ no merged-at commit on refusal. `list_agents` and `plakd session show` expose
 the adopted merged-at commit and its before identity. A process warning is
 part of the stored receipt.
 
-On either backend, pin a conflict over the original target tree. Reserve
-its ordinal and ownership before unlocked publication. The refusal
-names the new candidate and both remedies: spawn a fork resolver with it as
-input, or adopt it with `accept_conflicts`. Record source, target, paths and
-producer lineage; a second conflict while accepting a resolution does not
-mint another conflict. Landing a marker candidate requires explicit
-acceptance; check a resolver's recorded paths for remaining opening/closing
-markers (even on a spent resolver). Remaining markers refuse
-`merge_conflict` and name those paths unless explicitly accepted.
-Merge resolution against the original target, preserving later edits.
-
-Pinning a conflict leaves the source directly adoptable until an acceptance
-succeeds. Acceptance marks source and conflict aliases adopted via the
-accepted resolution. Advance the matching source base to original work, never
-the marker snapshot; advance the resolver's own matching base to its work.
-Hold both copies during landing. Any acceptance supersedes alternative
-conflicts/resolvers, including late seals; refuse resolving or landing them
-again and name the accepting id. Superseded is not adopted. Keep source
-acceptance and conflict records while an input copy still needs them;
-maintenance conservatively protects until removed/discarded, with no
-live-copy protection in a deleted tree. Spent records otherwise unpin
-normally. Seal from immutable resolver workspace lineage, not live candidate
-lookups; inconsistent lineage refuses. Once resolver base advances past its
-conflict base, seal ordinary deltas even after reclamation or source
-collection. A nonresolver remains ordinary even if its input was collected.
+A conflict changes neither checkout and refuses `merge_conflict` with its
+paths; the adopter re-tasks the child to redo its work on its current state.
 
 ### 7.1 Base identity and expectations
 
@@ -1082,9 +1053,7 @@ existing-file mismatch yields `target_changed`; permission, format and
 repository errors remain typed VCS failures. A second snapshot cannot
 establish that the target moved.
 
-Only textual contents/add-add conflicts pin a separate conflict candidate,
-leaving files/index/HEAD untouched. Mixed or nontextual conflict is only a
-refusal.
+A conflict is only a refusal, leaving files, index and HEAD untouched.
 
 ### 7.3 The JJ recipe
 
@@ -1093,14 +1062,7 @@ itself: rebase a scratch commit carrying the candidate tree over the base
 onto the snapshotted target working-copy commit. Do not rebase/squash child
 history or include post-seal edits. Check expected identity against the
 target snapshot. A new conflict leaves the target's files and working-copy
-commit unchanged and reports contents paths. A wholly textual conflict pins
-its JJ conflicted tree over a frozen copy of the exact target tree; both stay
-hidden and readable through their pins. A resolver does not descend from the
-target's working-copy commit, even when the target is clean. Resolver
-checkout materializes its markers; a resolver must remove both JJ conflicts
-and remaining markers on the recorded paths, unless explicitly accepted.
-Explicit acceptance of a pinned conflict preserves it as a JJ conflict; it
-does not accept new conflicts with later target edits. Refuse a landing that
+commit unchanged and reports contents paths. Refuse a landing that
 would overwrite an untracked target entry. Squash a clean result into only
 the target's working-copy commit, which JJ checks out. Child files and trees
 are preserved. Count exact changed paths. Abandon scratch commits afterwards.
@@ -1111,17 +1073,16 @@ stops waiting.
 ### 7.4 Authority and refusals
 
 The root or a node with `may_adopt` can land only sealed candidates from its
-subtree, not its own work. Refuse wrong resolution target, spent/discarded
-resolution or already accepted work. Refuse JJ landing into a copy on
-which an unfinished copy depends; Git does not rewrite that descendant.
-Refuse an input delta not already covered by this target, including a base
-accepted elsewhere without an adopted carrier. Read saved mint input
-identity, independent of live ancestry and later base changes. Own acceptance
-or inherit acceptance in the same checkout covers it. Otherwise follow
-transitive carriers proven by ordered seal/adopt facts, including later seals
-from input copy or adopter; not wall time or repository guesses. Name the
-missing input/adopter; when an inherit adopter is in another checkout, ask it
-to land there, not seal. A relinquished input or same workspace is not a
+subtree, not its own work. Refuse already accepted work. Refuse JJ landing
+into a copy on which an unfinished copy depends; Git does not rewrite that
+descendant. Refuse an input delta not already covered by this target,
+including a base accepted elsewhere without an adopted carrier. Read saved
+mint input identity, independent of live ancestry and later base changes. Own
+acceptance or inherit acceptance in the same checkout covers it. Otherwise
+follow transitive carriers proven by ordered seal/adopt facts, including later
+seals from input copy or adopter; not wall time or repository guesses. Name
+the missing input/adopter; when an inherit adopter is in another checkout, ask
+it to land there, not seal. A relinquished input or same workspace is not a
 blocker; clean removal does not relinquish one.
 
 ### 7.5 Review evidence
@@ -1132,25 +1093,21 @@ evidence on the candidate whether validation was required or not.
 
 ### 7.6 Reverting an adoption
 
-Only the original adopter may reverse one adoption delta, with the exact retained
-matching before/after pins and no later-sealed still-adopted work in
-participating copies (reverse that first). Revert and marker acceptance are
-exclusive. Merge before into current against
-adopted-after, preserving unrelated edits. Conflict changes nothing and
-creates no conflict candidate. Apply through the same Git worktree patch or
-JJ squash as adoption, without overwriting original
-pins. JJ restores the exact prior tree, including JJ conflicts, when no
-later edits intervene. It does not rewind the operation log or repository view.
-JJ refuses to reverse a JJ conflict if later edits changed that
-conflict on a path the reversal would touch. Hold all copies; interruption
-needs inspection, not auto-retry.
+Only the original adopter may reverse one adoption delta, with the exact
+retained matching before/after pins and no later-sealed still-adopted work in
+participating copies (reverse that first). Merge before into current against
+adopted-after, preserving unrelated edits. Conflict changes nothing. Apply
+through the same Git worktree patch or JJ squash as adoption, without
+overwriting original pins. JJ restores the exact prior tree, including JJ
+conflicts, when no later edits intervene. It does not rewind the operation log
+or repository view. JJ refuses to reverse a JJ conflict if later edits changed
+that conflict on a path the reversal would touch. Hold all copies;
+interruption needs inspection, not auto-retry.
 
-Clear acceptance of the accepting candidate and adopted aliases and stamp
-resulting target/adopter. Restore copy bases/pins only if still at their
-accepted commit. Other alternatives stay superseded and name the reverted
-acceptance; a second revert refuses with its snapshot, not a second patch. A
-later acceptance clears reversal stamps. Re-adopt retained pins even after
-Git reclamation; a resolver whose source was collected does not recreate it.
+Clear the candidate's acceptance and stamp resulting target/adopter.
+Restore copy bases/pins only if still at their accepted commit. A second
+revert refuses with its snapshot, not a second patch. A later acceptance
+clears reversal stamps. Re-adopt retained pins even after Git reclamation.
 Report reversal as tree information keyed to that operation, not another
 adoption milestone.
 
@@ -1860,9 +1817,7 @@ without rerunning it; include seal diagnostic if it also failed. Reopen
 reconciles only durable evidence. Dirty revision alone does not select a
 child for recovery.
 
-Reopen does not retry ambiguous seals/adopts/removals. Interrupted conflict
-pin without a row may be replaced by an explicit new adopt using the
-unrecorded ordinal or removed by orphan maintenance. Once session debt
+Reopen does not retry ambiguous seals/adopts/removals. Once session debt
 settles, remaining workspace ambiguity still holds the node, surfaced as
 workspace recovery; inspect before closing. Any failed retry of an
 interrupted adoption keeps the `adopting` row and recovery hold. The
@@ -2171,18 +2126,16 @@ faults, leaving its copy `adopting` and answering the adopter
 `recovery_required`. An unreachable runner backs the stage off, up to five
 minutes apart.
 
-A forked child's line is created once its copy is minted; a failed mint
-fails the attempt `mint_failed` or `mint_unavailable`. A child that ends in
-its copy goes `sealing`, and its result mail, naming the candidate, is sent
-when the seal is recorded; a copy equal to its base records no candidate
-and its pin is dropped. An adopt probes that the adopter's
-checkout exists and lands the candidate three-way; a conflict, a moved
-target or a refusal changes neither checkout and restores the copy's
-status. An adopt refuses `revert` and `accept_conflicts`
-`adopt_not_applicable`. A discard removes the copy, then drops
-the pin of each unadopted candidate and its record. An adopt or discard
-parks its call until the stage settles, and the tree answers it as a
-parked wait's result.
+A forked child's line is created once its copy is minted; a failed mint fails
+the attempt `mint_failed` or `mint_unavailable`. A child that ends in its copy
+goes `sealing`, and its result mail, naming the candidate, is sent when the
+seal is recorded; a copy equal to its base records no candidate and its pin is
+dropped. An adopt probes that the adopter's checkout exists and lands the
+candidate three-way; a conflict, a moved target or a refusal changes neither
+checkout and restores the copy's status. An adopt refuses `revert`
+`adopt_not_applicable`. A discard removes the copy, then drops the pin of each
+unadopted candidate and its record. An adopt or discard parks its call until
+the stage settles, and the tree answers it as a parked wait's result.
 
 A followup to an idle child in its own fork refreshes its copy first
 (section 6.8) unless `refresh=false`; `refresh=true` to a child sharing
@@ -2353,11 +2306,11 @@ is disabled for cross-runner copies. Their ahead/behind counts are unknown.
 Seal locally then carry exact pinned candidate/base back through a verifiable
 apply: matching ref means done, different refuses/faults without overwriting,
 absent permits transfer. Uncertain response uses same verification. Remove
-upload on any outcome and sweep stale transfers. Adoption and conflict
-pinning run on target runner; never use a remote path locally. Mint/transfer
-stage retries converge by exact identity. Do not run an older nonrouting
-build until cross-runner trees are closed or retired; deploy recovery is
-forward-only (chapter 02 section 4.6).
+upload on any outcome and sweep stale transfers. Adoption runs on target
+runner; never use a remote path locally. Mint/transfer stage retries converge
+by exact identity. Do not run an older nonrouting build until cross-runner
+trees are closed or retired; deploy recovery is forward-only (chapter 02
+section 4.6).
 
 **Child ownership.** One actor per attached child drives its waiter beside
 serialized commands and is the sole pending-decision decider. It ends when

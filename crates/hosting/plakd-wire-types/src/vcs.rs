@@ -56,35 +56,6 @@ pub struct MintedCopy {
     pub base: VcsSnapshot,
 }
 
-/// A pinned textual merge which has not changed the target checkout.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct ConflictCandidate {
-    /// Conflicted merge result, materialized as markers in a resolver.
-    pub snapshot: VcsSnapshot,
-    /// Exact target snapshot used as the merge's base.
-    pub base: VcsSnapshot,
-}
-
-/// Identity reserved by the tree for a conflict result.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct ConflictPin {
-    /// Candidate id, including its reserved conflict ordinal.
-    pub id: String,
-    /// Stable wrapper label.
-    pub label: String,
-}
-
-/// A resolution also accepts this source candidate and advances its copy.
-#[derive(Clone, Copy)]
-pub struct ResolvedSource<'a> {
-    /// Original work candidate's identity.
-    pub candidate_id: &'a str,
-    /// Retained copy's producer, absent after reclamation.
-    pub agent_id: Option<&'a str>,
-    /// Original work, never the conflict markers or resolver snapshot.
-    pub commit: &'a str,
-}
-
 /// Why an adopt did not land. Never a success status.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum AdoptFailure {
@@ -96,8 +67,6 @@ pub enum AdoptFailure {
     Conflict {
         /// All conflicted paths and their kinds.
         paths: Vec<ConflictPath>,
-        /// Present only for an ordinary, entirely textual conflict.
-        candidate: Option<Box<ConflictCandidate>>,
     },
     /// The target moved under the adopt; nothing was applied. Carries the
     /// current target token.
@@ -300,18 +269,8 @@ pub struct MintRequest<'a> {
 /// One three-way landing and the identity of its retained provenance.
 #[derive(Clone, Copy)]
 pub struct AdoptRequest<'a> {
-    /// A spent resolution may be inspected for markers, but must never apply.
-    pub resolution_refusal: Option<&'a str>,
     /// Reverse the pinned adoption rather than landing the candidate.
     pub revert: Option<&'a RevertRange>,
-    /// Explicit permission to land marker-bearing work.
-    pub accept_conflicts: bool,
-    /// Reserved id for a new textual conflict, absent on resolution retries.
-    pub conflict_pin: Option<&'a ConflictPin>,
-    /// Paths whose markers a resolver must remove unless explicitly accepted.
-    pub resolver_paths: &'a [String],
-    /// Original candidate accepted by a conflict resolution.
-    pub resolved_source: Option<ResolvedSource<'a>>,
     /// Checkout receiving the patch.
     pub target_path: &'a Path,
     /// Copy that produced the candidate.
@@ -387,12 +346,11 @@ impl OwnedMint {
 /// across a runner link.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OwnedAdopt {
-    resolution_refusal: Option<String>,
     revert: Option<RevertRange>,
+    /// Always false and empty: a protocol-10 runner built before conflict
+    /// hand-off was retired refuses an adopt without these two fields.
     accept_conflicts: bool,
-    conflict_pin: Option<ConflictPin>,
     resolver_paths: Vec<String>,
-    resolved_source: Option<(String, Option<String>, String)>,
     target_path: PathBuf,
     child_path: PathBuf,
     base_commit: String,
@@ -409,18 +367,9 @@ impl OwnedAdopt {
     #[must_use]
     pub fn of(request: &AdoptRequest<'_>) -> Self {
         Self {
-            resolution_refusal: request.resolution_refusal.map(str::to_owned),
             revert: request.revert.cloned(),
-            accept_conflicts: request.accept_conflicts,
-            conflict_pin: request.conflict_pin.cloned(),
-            resolver_paths: request.resolver_paths.to_vec(),
-            resolved_source: request.resolved_source.as_ref().map(|source| {
-                (
-                    source.candidate_id.to_owned(),
-                    source.agent_id.map(str::to_owned),
-                    source.commit.to_owned(),
-                )
-            }),
+            accept_conflicts: false,
+            resolver_paths: Vec::new(),
             target_path: request.target_path.to_owned(),
             child_path: request.child_path.to_owned(),
             base_commit: request.base_commit.to_owned(),
@@ -437,18 +386,7 @@ impl OwnedAdopt {
     #[must_use]
     pub fn request(&self) -> AdoptRequest<'_> {
         AdoptRequest {
-            resolution_refusal: self.resolution_refusal.as_deref(),
             revert: self.revert.as_ref(),
-            accept_conflicts: self.accept_conflicts,
-            conflict_pin: self.conflict_pin.as_ref(),
-            resolver_paths: &self.resolver_paths,
-            resolved_source: self.resolved_source.as_ref().map(
-                |(candidate_id, agent_id, commit)| ResolvedSource {
-                    candidate_id,
-                    agent_id: agent_id.as_deref(),
-                    commit,
-                },
-            ),
             target_path: &self.target_path,
             child_path: &self.child_path,
             base_commit: &self.base_commit,

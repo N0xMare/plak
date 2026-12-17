@@ -882,12 +882,6 @@ pub(super) fn git_adopt(request: &AdoptRequest<'_>) -> Result<AdoptLanding, Adop
     {
         return Err(AdoptFailure::TargetChanged(target.token()));
     }
-    if request.revert.is_none() {
-        super::conflicts::check_resolver(request)?;
-    }
-    if let Some(reason) = request.resolution_refusal {
-        return Err(AdoptFailure::NotApplicable(reason.to_owned()));
-    }
     let merged_tree = merge_adoption_tree(request, &target, base_commit, candidate_commit)?;
     apply_adoption_tree(request, target, &merged_tree)
 }
@@ -917,7 +911,9 @@ fn merge_adoption_tree(
         // anything else (bad base object, corrupt ref). Only the former is a
         // `merge_conflict`; the rest is the VCS refusing to run the merge.
         if merged.status.code() == Some(1) {
-            return Err(super::conflicts::pin_conflict(request, target, &stdout)?);
+            return Err(AdoptFailure::Conflict {
+                paths: parse_merge_tree_conflicts(&stdout),
+            });
         }
         return Err(AdoptFailure::Unavailable(format!(
             "git merge-tree exited {}: {}",
@@ -1038,12 +1034,7 @@ fn apply_adoption_tree(
     })
 }
 
-pub(super) fn commit_tree(
-    path: &Path,
-    tree: &str,
-    parent: &str,
-    label: &str,
-) -> Result<String, VcsError> {
+fn commit_tree(path: &Path, tree: &str, parent: &str, label: &str) -> Result<String, VcsError> {
     let mut command = git_command(path);
     command
         .args(["commit-tree", tree, "-p", parent, "-m", label])

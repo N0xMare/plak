@@ -35,8 +35,6 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(30);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(120);
 /// Largest stdout or stderr a single step may produce.
 const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
-/// Shortest line JJ reads as a conflict marker.
-const MIN_CONFLICT_MARKER_LEN: usize = 7;
 
 /// Ambient JJ variables that change identity, time, config or editors.
 const JJ_VARIABLES: &[&str] = &[
@@ -1119,16 +1117,4 @@ pub(super) fn forget(launch: &Path, path: &Path, namespace: &str) -> Result<(), 
 pub(super) fn resolve(path: &Path, id: &str) -> Option<String> {
     let repo = Repo::open(path).ok()?;
     Some(repo.commit(&exact(id).ok()?).ok()?.id)
-}
-
-/// Lines that open or close a conflict.
-fn has_marker(data: &[u8]) -> bool {
-    !data.contains(&0)
-        && data.split(|&byte| byte == b'\n').any(|line| {
-            let Some(&marker @ (b'<' | b'>')) = line.first() else {
-                return false;
-            };
-            let len = line.iter().take_while(|&&byte| byte == marker).count();
-            len >= MIN_CONFLICT_MARKER_LEN && line.get(len).is_none_or(u8::is_ascii_whitespace)
-        })
 }
