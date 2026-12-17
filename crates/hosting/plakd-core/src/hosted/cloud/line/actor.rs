@@ -329,6 +329,9 @@ pub struct LineActor<H: LineHost> {
     /// Revisions of the turn's account-slot waits, a sequence apart from
     /// live text so a wait never breaks a text segment's run.
     wait_revision: Cell<u64>,
+    /// Whether the running turn's model request was sent as waiting and not
+    /// yet as going on.
+    live_waiting: Cell<bool>,
     live_pending: RefCell<Vec<u8>>,
     /// The running turn's model response that live text belongs to.
     live_segment: Cell<u32>,
@@ -446,6 +449,7 @@ impl<H: LineHost> LineActor<H> {
             opens: Cell::new(0),
             live_revision: Cell::new(0),
             wait_revision: Cell::new(0),
+            live_waiting: Cell::new(false),
             live_pending: RefCell::new(Vec::new()),
             live_segment: Cell::new(0),
             timing: RefCell::default(),
@@ -1409,6 +1413,7 @@ impl<H: LineHost> LineActor<H> {
         let turn_text = turn_id.to_string();
         self.live_pending.borrow_mut().clear();
         self.live_segment.set(0);
+        self.live_waiting.set(false);
         self.transaction(|protocol| {
             super::record_turn(protocol, &turn.command, &turn_text)?;
             super::clear_failures(protocol)
@@ -1446,6 +1451,11 @@ impl<H: LineHost> LineActor<H> {
         let running = running_jobs(agent);
         self.send_live(&state.tree, &turn_text, false);
         self.live_pending.borrow_mut().clear();
+        // A turn can end before its live events are all read: a wait they
+        // would have ended is ended here.
+        if self.live_waiting.take() {
+            self.send_wait(&state.tree, &turn_text, None);
+        }
         self.publish_feed().await?;
         if !self.published_fact(&turn.command)? {
             // No terminal is committed: the driver lost ownership. Reopen and
@@ -1783,7 +1793,6 @@ impl<H: LineHost> LineActor<H> {
         let turn = turn.to_string();
         let mut streamed = false;
         let mut sent_at = None;
-        let mut waiting = false;
         let mut first = false;
         while let Ok(event) = events.recv().await {
             match event.kind() {
@@ -1831,7 +1840,7 @@ impl<H: LineHost> LineActor<H> {
                         TimingPhase::ModelQueued,
                         Some(slots.clone()).filter(|slots| !slots.is_empty()),
                     );
-                    waiting = true;
+                    self.live_waiting.set(true);
                     continue;
                 }
                 // A parked dispatch started before it waited, so only what
@@ -1839,11 +1848,11 @@ impl<H: LineHost> LineActor<H> {
                 AgentEventKind::ModelDispatchStarted
                 | AgentEventKind::Model { .. }
                 | AgentEventKind::ResponseSettled { .. }
-                    if waiting =>
+                    if self.live_waiting.get() =>
                 {
                     self.send_wait(tree, &turn, None);
                     self.mark(TimingPhase::ModelDispatched, None);
-                    waiting = false;
+                    self.live_waiting.set(false);
                 }
                 _ => {}
             }
@@ -1880,7 +1889,7 @@ impl<H: LineHost> LineActor<H> {
             }
         }
         self.send_live(tree, &turn, false);
-        if waiting {
+        if self.live_waiting.take() {
             self.send_wait(tree, &turn, None);
         }
         std::future::pending::<()>().await;
