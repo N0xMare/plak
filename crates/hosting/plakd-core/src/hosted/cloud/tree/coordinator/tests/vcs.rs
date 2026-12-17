@@ -1137,7 +1137,7 @@ fn an_adopt_landing_in_its_adopters_copy_holds_that_copy() {
         assert_eq!(open_stages(&tree).len(), 1, "no seal opens mid-landing");
         tree.store
             .update_with(|_, rows| {
-                rows.remove_vcs_stage(&open);
+                rows.remove_hosted_operation(&open);
                 Ok(())
             })
             .unwrap();

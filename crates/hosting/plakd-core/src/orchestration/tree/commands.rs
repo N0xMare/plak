@@ -122,11 +122,6 @@ impl AgentCommand {
 }
 
 impl ProductAgentTree {
-    pub(crate) fn remove_command_retention_marker(&mut self, command_id: &str) {
-        self.operations
-            .remove(&format!("plak:behind-retention:{command_id}"));
-    }
-
     /// Writes a command intent before its submission. Writing the same intent
     /// again is a no-op, so a resubmission reuses the stored batch and bytes.
     ///
@@ -145,7 +140,7 @@ impl ProductAgentTree {
                 "command id conflicts with a different stored command",
             ));
         }
-        if self.commands.len() >= MAX_TREE_COMMANDS {
+        if self.hosted_command_capacity() {
             return Err(TopologyError::new(
                 TopologyErrorCode::Capacity,
                 "the tree holds its maximum number of runtime commands",
@@ -196,41 +191,28 @@ impl ProductAgentTree {
             return false;
         }
         command.withdrawn = true;
-        self.remove_command_retention_marker(command_id);
+        self.operations
+            .remove(&format!("plak:behind-retention:{command_id}"));
         self.bump();
         true
     }
 
-    /// The tree side of the product-to-tree join at open (spec 03 §14.3):
-    /// after open applied the root's feed to its tail, the product names the
-    /// command ids of its pending root submissions, and every root batch that
-    /// is neither named nor recorded is withdrawn with its mail unread. A
-    /// discarded host-wake submission is never named, so its batch goes.
-    /// Returns the withdrawn command ids.
-    pub fn join_pending_root_commands(&mut self, pending_command_ids: &[String]) -> Vec<String> {
-        let root = self.root_agent_id.clone();
-        let stale: Vec<String> = self
+    pub(super) fn withdraw_commands(
+        &mut self,
+        node: &str,
+        matches: impl Fn(AgentCommandKind) -> bool,
+    ) {
+        let ids: Vec<_> = self
             .commands
             .values()
             .filter(|command| {
-                command.kind == AgentCommandKind::RootBatch
-                    && command.recipient == root
-                    && command.unresolved()
-                    && !pending_command_ids.contains(&command.command_id)
+                command.recipient == node && matches(command.kind) && command.unresolved()
             })
             .map(|command| command.command_id.clone())
             .collect();
-        for id in &stale {
-            self.withdraw_command(id);
+        for id in ids {
+            self.withdraw_command(&id);
         }
-        stale
-    }
-
-    /// The last feed sequence the tree projector applied for a runtime
-    /// session; 0 before any.
-    #[must_use]
-    pub fn feed_cursor(&self, session_id: &str) -> u64 {
-        self.feed_cursors.get(session_id).copied().unwrap_or(0)
     }
 
     /// Every feed cursor, by runtime session id.

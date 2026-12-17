@@ -1513,9 +1513,7 @@ fn root_turns_carry_unread_child_mail_until_a_line_accepts_it() {
     tree.store
         .coordinate(|tx, rows| {
             let rows = rows.as_ref().unwrap();
-            let effect = ProductTransaction::new(tx, rows)
-                .command_effect("third", Some(ID))
-                .unwrap();
+            let effect = rows::command_effect(tx, rows, "third").unwrap();
             assert_eq!(effect.command.text, third);
             Ok(())
         })
@@ -2597,9 +2595,7 @@ fn status(
 fn root_intents(
     tree: &TreeCoordinator<NativeDatabase>,
 ) -> crate::hosted::sessions::projector::ProductIntents {
-    tree.store
-        .coordinate(|tx, rows| ProductTransaction::new(tx, rows.as_ref().unwrap()).intents(ID))
-        .unwrap()
+    tree.store.product_intents(ID).unwrap()
 }
 
 fn mail_to(agent: &str, message: &str) -> MessageAgentRequest {
@@ -3659,14 +3655,14 @@ fn fork_carries_projected_transcript_into_wire_attach() {
     drain(&src, src_dir.path(), 10);
     // Write projected user/assistant rows into the source root session.
     src.store
-        .coordinate(|tx, tree| {
-            let tree = tree.as_ref().unwrap();
-            let product = ProductTransaction::new(tx, tree);
-            product.notice(
+        .read_with(|tx| {
+            rows::notice(
+                tx,
                 ID,
                 &OperatorNotice::imported(0, TranscriptRow::user("hello fork")),
             )?;
-            product.notice(
+            rows::notice(
+                tx,
                 ID,
                 &OperatorNotice::imported(
                     1,

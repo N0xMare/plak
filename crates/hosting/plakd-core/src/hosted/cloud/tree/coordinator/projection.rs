@@ -3,7 +3,7 @@ use plakous::sessions::{
     feed::{FeedChange, FeedFact, FeedRecord, FeedTurnOutcome},
 };
 
-use crate::hosted::sessions::projector::{self, ProductIntents, ReadCache, SessionViews};
+use crate::hosted::sessions::projector::{self, ProductIntents, SessionViews, ViewWrites};
 use crate::orchestration::tree::CommandFact;
 use crate::orchestration::tree::hosted::line_create_id;
 
@@ -14,8 +14,8 @@ use super::super::{
 use super::genesis::seeded_root;
 use super::waits::ReceiptEnd;
 use super::{
-    Database, NodeLineId, ProductAgentTree, ProductTransaction, Result, TopologyErrorCode,
-    TreeCoordinator, TreeStoreError, Value, encode, refusal,
+    Database, NodeLineId, ProductAgentTree, Result, TopologyErrorCode, TreeCoordinator,
+    TreeStoreError, Value, encode, refusal, rows,
 };
 
 impl<D: Database + Send + Sync> TreeCoordinator<D> {
@@ -58,10 +58,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let node = node.agent_id.clone();
         let id = Self::conversation(tx, tree, &node)?
             .ok_or_else(|| TreeStoreError::corrupt("missing line conversation"))?;
-        let product = ProductTransaction::new(tx, tree);
-        let views = product.views(&id)?.unwrap_or_else(SessionViews::empty);
+
+        let views = rows::views(tx, &id)?.unwrap_or_else(SessionViews::empty);
         let intents = if node == tree.root_agent_id {
-            product.intents(&id)?
+            rows::intents(tx, &id)?
         } else {
             ProductIntents::default()
         };
@@ -111,31 +111,32 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         self.retire_cell_answers(tx, tree, &node, &facts.cell_answers)?;
         if records.is_empty() {
             let mut views = views;
-            let before = views.state.clone();
-            let touched = projector::apply_nested(
+            let mut writes = ViewWrites::new(cursor);
+            let presentation_changed = facts.presentation.is_some()
+                && facts.presentation != views.state.effective_presentation;
+            if projector::apply_nested(
                 &mut views,
                 &intents,
                 &facts.nested_calls,
                 facts.presentation.as_deref(),
                 false,
-            );
-            if !touched.is_empty() || views.state != before {
-                ProductTransaction::new(tx, tree).save_line_nested(
+                &mut writes,
+            ) || presentation_changed
+            {
+                rows::save_views(
+                    tx,
                     &id,
-                    &node,
-                    &nested_writes(&views, &touched),
-                    &views.state,
+                    tree.node(&node).map_err(super::topology_error)?,
+                    &writes,
+                    &views,
+                    true,
                 )?;
                 tree.hosted_transcript_changed();
             }
             return encode(cursor);
         }
         let mut nudges = Vec::new();
-        let mut reads = ReadCache::default();
-        for (request, answer) in &facts.reads {
-            reads.insert(*request, answer.clone());
-        }
-        let mut projection = match projector::project(views, &intents, records, &reads) {
+        let mut projection = match projector::project(views, &intents, records, &facts.reads) {
             Ok(projection) => projection,
             Err(error) => {
                 return fact_fault(
@@ -157,27 +158,15 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         if terminal && facts.timing.is_some() {
             projection.views.state.last_turn.clone_from(&facts.timing);
         }
-        let touched = projector::apply_nested(
+        if projector::apply_nested(
             &mut projection.views,
             &intents,
             &facts.nested_calls,
             facts.presentation.as_deref(),
             terminal,
-        );
-        if !touched.is_empty() {
+            &mut projection.writes,
+        ) {
             tree.hosted_transcript_changed();
-        }
-        for (key, existed) in &touched {
-            projection
-                .writes
-                .upserts
-                .retain(|(upsert, _)| upsert != key);
-            projection.writes.deletes.retain(|delete| delete != key);
-            match projection.views.rows.get(key) {
-                Some(row) => projection.writes.upserts.push((*key, row.clone())),
-                None if *existed => projection.writes.deletes.push(*key),
-                None => {}
-            }
         }
         for record in records {
             let header = record.header();
@@ -310,11 +299,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         for node in nudges {
             self.stage_corrective(tx, tree, &node, now)?;
         }
-        ProductTransaction::new(tx, tree).save_line_views(
+        rows::save_views(
+            tx,
             &id,
-            &node,
+            tree.node(&node).map_err(super::topology_error)?,
             &projection.writes,
-            &projection.views.state,
+            &projection.views,
+            false,
         )?;
         if installing_seed {
             self.publish_root_creation(tx, tree, head, now)?;
@@ -348,31 +339,6 @@ fn final_assistant_text(
             _ => None,
         })
         .flatten()
-}
-
-/// The writes of rows the line's cells changed outside any record.
-fn nested_writes(
-    views: &SessionViews,
-    touched: &std::collections::BTreeMap<projector::RowKey, bool>,
-) -> projector::ViewWrites {
-    projector::ViewWrites {
-        expected_cursor: views.cursor,
-        cursor: views.cursor,
-        upserts: touched
-            .keys()
-            .filter_map(|key| views.rows.get(key).map(|row| (*key, row.clone())))
-            .collect(),
-        deletes: touched
-            .iter()
-            .filter_map(|(key, existed)| {
-                (*existed && !views.rows.contains_key(key)).then_some(*key)
-            })
-            .collect(),
-        calls: Vec::new(),
-        open_turns: Vec::new(),
-        processes: Vec::new(),
-        successors: Vec::new(),
-    }
 }
 
 fn fact_fault(

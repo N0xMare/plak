@@ -173,44 +173,33 @@ pub struct AttemptFailure {
     pub message: String,
 }
 
-/// Selects the legacy runner refusal recorded as debt during child creation.
-/// This is only a selector; the deterministic runtime identity must be checked.
-#[doc(hidden)]
-#[must_use]
-pub fn is_spawn_runner_read_refusal(kind: &str, message: &str) -> bool {
-    kind == "session_retirement"
-        && message
-            .strip_prefix("startup Creating: ")
-            .unwrap_or(message)
-            .strip_prefix("child session could not be created (Internal): runner ")
-            .is_some_and(|reason| reason.contains(" did not answer the job read:"))
-}
-
 impl AttemptRecord {
-    /// Whether this is a legacy runner refusal with no recorded session or turn.
-    #[must_use]
-    pub fn needs_spawn_absence_check(&self, node: &NodeRecord) -> bool {
-        node.parent_agent_id.is_some()
-            && node.status == NodeStatus::RecoveryRequired
-            && !node.active_turn
-            && node.session_locator.is_none()
-            && node.line_id.is_none()
-            && node.fold_order.is_some()
-            && node.attempt_id.as_ref() == Some(&self.attempt_id)
-            && self.attempt_id == AttemptId::new(&node.agent_id, 1)
-            && self.agent_id == node.agent_id
-            && self.status == AttemptStatus::RecoveryRequired
-            && self.retry_of.is_none()
-            && self.turn_id.is_none()
-            && self.output_json.is_none()
-            && self.candidate_id.is_none()
-            && self.usage.turns == 0
-            && self.usage.tool_calls == 0
-            && self.usage.input_tokens == 0
-            && self.usage.output_tokens == 0
-            && self.failure.as_ref().is_some_and(|failure| {
-                is_spawn_runner_read_refusal(&failure.kind, &failure.message)
-            })
+    /// Spawns and followups start with the node's frozen schema and a fresh
+    /// turn budget. A followup links to, but never rewrites, its predecessor.
+    pub(super) fn open(node: &mut NodeRecord, sequence: u32, now: u64) -> Self {
+        let attempt_id = AttemptId::new(&node.agent_id, sequence);
+        node.status = NodeStatus::Pending;
+        node.active_turn = false;
+        Self {
+            retry_of: node.attempt_id.replace(attempt_id.clone()),
+            attempt_id,
+            agent_id: node.agent_id.clone(),
+            request_key: None,
+            spawn_identity: None,
+            started_at: now,
+            ended_at: None,
+            output_schema_json: node.output_schema_json.clone(),
+            schema_digest: node.schema_digest.clone(),
+            blocked: None,
+            failure: None,
+            usage: UsageRow::default(),
+            status: AttemptStatus::Running,
+            turn_id: None,
+            applied_terminal_read_seqs: BTreeSet::new(),
+            output_json: None,
+            submit_harness_nudge: SubmitNudgeBudget::NONE,
+            candidate_id: None,
+        }
     }
 }
 
@@ -409,6 +398,22 @@ pub struct OperationRecord {
     pub terminal_response: Option<String>,
 }
 
+impl OperationRecord {
+    /// An internal intent commits to the exact request bytes stored in its row.
+    pub(super) fn intent(operation_id: String, caller: &str, kind: &str, request: String) -> Self {
+        Self {
+            operation_id,
+            caller_agent_id: caller.to_owned(),
+            tool_name: kind.to_owned(),
+            request_digest: plakous::model::sha256_hex(&[request.as_bytes()]),
+            canonical_request: request,
+            fold: None,
+            terminal_code: None,
+            terminal_response: None,
+        }
+    }
+}
+
 /// Position of an agent's intent in its session's feed fold.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 pub struct FoldAnchor {
@@ -446,67 +451,6 @@ pub struct WorkspaceReceipt {
     pub base: Option<String>,
 }
 
-/// One inbox row of `list_agents`. A caller with no session
-/// delivery — the root, or a hub between turns — reads mail only here, so the
-/// row carries a bounded `body`; a host-authored `result` additionally carries
-/// its envelope fields so the parent can adopt without parsing the body.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct InboxMail {
-    /// The message's durable id; a reply cites it as `in_reply_to`.
-    pub message_id: String,
-    /// The node that sent it.
-    pub from: String,
-    /// Why it was sent.
-    pub purpose: MessagePurpose,
-    /// Whether it could steer a running turn.
-    pub priority: MessagePriority,
-    /// The message this one answers, when it answers one.
-    pub in_reply_to: Option<String>,
-    /// Full body size before preview truncation.
-    pub body_bytes: usize,
-    /// Body preview: 2048 bytes unread, 160 bytes acknowledged.
-    pub body: String,
-    /// `result` envelope: the attempt that finished.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub attempt_id: Option<String>,
-    /// `result` envelope: the attempt's terminal status label.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
-    /// `result` envelope: the candidate the attempt sealed, when it has one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub candidate: Option<String>,
-}
-
-/// What settling retained await receipts against canonical commit evidence
-/// did.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct WaitReceiptSettlement {
-    /// Committed receipts retired; their acknowledgements stand.
-    pub retired: usize,
-    /// Uncommitted receipts rolled back.
-    pub rolled_back: usize,
-    /// Envelopes those rollbacks restored to unread.
-    pub restored_mail: usize,
-}
-
-/// The condition that ended a wait.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WaitWakeReason {
-    /// A watched attempt settled.
-    Settled,
-    /// A watched child sent unread mail.
-    Mail,
-    /// A steer superseded this observation; its text remains driver-owned.
-    Steer,
-    /// Host information is ready; its delivery remains host-owned.
-    Notice,
-    /// An owned process became terminal after wait admission.
-    Process,
-    /// No new mail or settlement arrived before the ceiling.
-    Timeout,
-}
-
 /// What a child's own `submit_result` returns to it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SubmitResultOutput {
@@ -530,33 +474,4 @@ pub struct DiscardWorkspaceOutput {
     pub status: WorkspaceStatus,
     /// Unadopted candidates explicitly relinquished with this copy.
     pub discarded_candidates: Vec<CandidateId>,
-}
-
-/// One owned copy removal, acknowledged only after the VCS reports success.
-#[derive(Clone, Debug)]
-pub struct UnmintTicket {
-    /// Copy whose contents must remain recoverable when removal fails.
-    pub path: PathBuf,
-    /// Durable workspace row, absent only for uncommitted mint rollback.
-    pub workspace_id: Option<String>,
-    /// Prepared discard receipt that completion terminalizes.
-    pub operation_id: Option<String>,
-    /// Set for an automatic prune of a closed copy: the status the row goes
-    /// back to if removal fails, which leaves the copy in place instead of
-    /// putting its closed occupants into recovery.
-    pub prune_of: Option<WorkspaceStatus>,
-    /// Unadopted candidate pins explicitly relinquished by this discard.
-    /// Automatic copy removal never owns retained candidate or provenance pins.
-    pub candidate_ids: Vec<String>,
-    /// Full tree digest owning these candidate pins.
-    pub namespace: String,
-}
-
-/// Why a rebind or roster apply is refused for this epoch.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum EpochRebindRefusal {
-    /// A spawn is mid-mint, so the tree is not quiescent.
-    PendingSpawns,
-    /// Descendants are still live; a successor epoch needs a quiet tree.
-    LiveDescendants,
 }

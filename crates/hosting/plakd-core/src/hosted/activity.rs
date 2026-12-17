@@ -6,14 +6,7 @@
 //! of a local-composition cell. The expandable body is the same kind of
 //! decision — spec 02 §5.4 says a tool row's detail is readable text, never an
 //! `Arguments:`/`Result:` JSON dump.
-//!
-//! This sat in the product's `presentation.rs` until the 3.4b split, which is
-//! why the host loop reached into the product for it thirteen times. Nothing
-//! here is product policy: it names canonical tool identifiers and renders
-//! their payloads, and both are the hosted session's own vocabulary.
 
-#[cfg(test)]
-use plakd_wire_types::views::presentation::ActivityItem;
 use plakd_wire_types::views::presentation::ActivityKind;
 
 /// Canonical outer markers of a Plakous local-composition cell.
@@ -48,35 +41,10 @@ const PROCESS_START_ALIASES: [&str; 6] = [
     "run_process",
 ];
 
-/// Display label every process-start alias normalizes onto.
-pub const PROCESS_ACTIVITY_LABEL: &str = "Shell";
-
-/// Returns `true` when the canonical name owns a local-composition cell.
-#[must_use]
-pub fn is_local_composition_marker(canonical_name: &str) -> bool {
-    LOCAL_COMPOSITION_MARKERS.contains(&canonical_name)
-}
-
-/// Canonical `wait*` continuations of a local-composition cell.
-const LOCAL_COMPOSITION_CONTINUATIONS: [&str; 3] = ["wait", "wait_js", "wait_py"];
-
-/// Returns `true` when the canonical name resumes an existing cell.
-#[must_use]
-pub fn is_local_composition_continuation(canonical_name: &str) -> bool {
-    LOCAL_COMPOSITION_CONTINUATIONS.contains(&canonical_name)
-}
-
 /// Returns `true` when the canonical name is a tree-mutating topology tool.
 #[must_use]
 pub fn is_topology_tool(canonical_name: &str) -> bool {
     TOPOLOGY_TOOLS.contains(&canonical_name)
-}
-
-/// Returns `true` when the label names a process-start alias.
-#[must_use]
-pub fn is_process_start_alias(label: &str) -> bool {
-    let normalized = label.trim().to_ascii_lowercase();
-    PROCESS_START_ALIASES.contains(&normalized.as_str())
 }
 
 /// Classifies one tool activity row from facts the host already holds.
@@ -89,28 +57,18 @@ pub fn is_process_start_alias(label: &str) -> bool {
 pub fn tool_activity_kind(canonical_name: &str) -> ActivityKind {
     if canonical_name == "compact" {
         ActivityKind::Compact
-    } else if is_local_composition_marker(canonical_name) {
+    } else if LOCAL_COMPOSITION_MARKERS.contains(&canonical_name) {
         ActivityKind::Compose
     } else if canonical_name == "child_result" || is_topology_tool(canonical_name) {
         ActivityKind::Agent
-    } else if is_process_start_alias(canonical_name) {
+    } else if PROCESS_START_ALIASES
+        .iter()
+        .any(|alias| alias.eq_ignore_ascii_case(canonical_name.trim()))
+    {
         ActivityKind::Process
     } else {
         ActivityKind::Tool
     }
-}
-
-/// Normalizes a process-start alias row onto one `Shell` row.
-///
-/// Host-computed; stable identity and detail are retained.
-#[must_use]
-#[cfg(test)]
-pub fn normalize_process_start(mut item: ActivityItem) -> ActivityItem {
-    if is_process_start_alias(&item.label) {
-        item.kind = ActivityKind::Process;
-        PROCESS_ACTIVITY_LABEL.clone_into(&mut item.label);
-    }
-    item
 }
 
 /// Object keys that name the command a shell-shaped tool result ran.

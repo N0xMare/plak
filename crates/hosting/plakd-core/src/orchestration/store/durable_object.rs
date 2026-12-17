@@ -7,17 +7,16 @@ use std::sync::{
 };
 
 use crate::hosted::cloud::sql::{
-    Admission, Bind, Database, SchemaStep, Sql as HostedSql, admit_in,
+    Admission, Bind, Database, Error, SchemaStep, Sql, admit_in, sql_i64,
 };
 use crate::orchestration::tree::{
     CustodyClaim, CustodyHost, HostInstance, PersistedTree, ProductAgentTree, Revision,
     TreeStoreError, fence_revision,
 };
 
-use super::image::TreeImage;
-use super::rows::{insert_tree, load_tree, swap_agent_tree_header};
+use super::cells::CHUNK_SCHEMA;
+use super::rows::{load_tree, write_tree};
 use super::schema::{COORDINATOR_PRODUCT_OBJECTS, SCHEMA_OBJECTS};
-use super::sql::{self, CHUNK_SCHEMA, HostedRows, integer_projection, projection};
 
 const APP: &str = "plakd.tree";
 const FORMAT: u64 = 1;
@@ -49,15 +48,8 @@ pub struct DoTreeStore<D> {
     database: D,
     admission: Admission,
     claim: CustodyClaim,
-    baseline: Mutex<Option<Baseline>>,
+    baseline: Mutex<Option<PersistedTree>>,
     invalidate: AtomicBool,
-}
-
-struct Baseline {
-    generation: u64,
-    revision: u64,
-    image: TreeImage,
-    rows: Option<PersistedTree>,
 }
 
 impl<D: Database + Send + Sync> DoTreeStore<D> {
@@ -140,7 +132,7 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
     fn transaction<T>(
         &self,
         tree_id: &str,
-        operation: impl FnOnce(&D::Tx<'_>, &mut Option<Baseline>) -> Result<T, TreeStoreError>,
+        operation: impl FnOnce(&D::Tx<'_>, &mut Option<PersistedTree>) -> Result<T, TreeStoreError>,
     ) -> Result<T, TreeStoreError> {
         // Keep cache publication ordered with SQL acknowledgement, including
         // saves that make no revision change. A recursive call must not wait.
@@ -179,10 +171,22 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
         self.transaction(tree_id, |tx, _| Ok(revision(tx, tree_id)?.is_some()))
     }
 
-    /// Raw rows; the caller applies the reopen law.
+    #[cfg(test)]
     pub(crate) fn load(&self, tree_id: &str) -> Result<Option<PersistedTree>, TreeStoreError> {
         self.transaction(tree_id, |tx, cached| {
-            self.load_baseline(tx, tree_id, cached)
+            Self::refresh(tx, tree_id, cached)?;
+            Ok(cached.clone())
+        })
+    }
+
+    pub(crate) fn inspect<T>(
+        &self,
+        read: impl FnOnce(&D::Tx<'_>, Option<&ProductAgentTree>) -> Result<T, TreeStoreError>,
+    ) -> Result<T, TreeStoreError> {
+        let id = &self.claim.tree_id;
+        self.transaction(id, |tx, cached| {
+            Self::refresh(tx, id, cached)?;
+            read(tx, cached.as_ref().map(PersistedTree::rows))
         })
     }
 
@@ -205,11 +209,13 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
         let tree_id = &tree.tree_id;
         self.transaction(tree_id, |tx, cached| {
             self.require_claim(claim)?;
-            let image = self.publish(tx, cached, tree)?;
+            Self::refresh(tx, tree_id, cached)?;
+            Self::publish(tx, cached.as_ref(), tree)?;
             let extra = alongside(tx)?;
             // An external save can carry process-local state. Cache rows
             // only after reconstructing them from the committed tables.
-            self.finish_publication(tx, cached, tree, image, None)?;
+            Self::discard_settled(tx, tree_id)?;
+            *cached = None;
             Ok((Revision::published(tree.revision), extra))
         })
     }
@@ -233,51 +239,32 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
     ) -> Result<T, TreeStoreError> {
         let tree_id = &self.claim.tree_id;
         self.transaction(tree_id, |tx, cached| {
-            let mut tree = self
-                .load_baseline(tx, tree_id, cached)?
-                .map(PersistedTree::into_rows);
-            let original = tree.as_ref().map(|tree| tree.revision);
+            Self::refresh(tx, tree_id, cached)?;
+            let mut tree = cached.clone().map(PersistedTree::into_rows);
             let result = update(tx, &mut tree)?;
-            if let Some(tree) = &tree
-                && Some(tree.revision) != original
+            if let Some(tree) = tree
+                && cached
+                    .as_ref()
+                    .is_none_or(|old| old.rows().revision != tree.revision)
             {
-                let image = self.publish(tx, cached, tree)?;
-                self.finish_publication(
-                    tx,
-                    cached,
-                    tree,
-                    image,
-                    Some(PersistedTree::hosted_publication(tree)),
-                )?;
+                Self::publish(tx, cached.as_ref(), &tree)?;
+                Self::discard_settled(tx, tree_id)?;
+                *cached = Some(PersistedTree::hosted_publication(tree));
             }
             Ok(result)
         })
     }
 
-    fn load_baseline(
-        &self,
+    // The admission fence in transaction() scopes this cache to one generation.
+    fn refresh(
         tx: &D::Tx<'_>,
         tree_id: &str,
-        cached: &mut Option<Baseline>,
-    ) -> Result<Option<PersistedTree>, TreeStoreError> {
-        let revision = revision(tx, tree_id)?;
-        if let Some(rows) = cached
-            .as_ref()
-            .filter(|baseline| {
-                baseline.generation == self.generation() && Some(baseline.revision) == revision
-            })
-            .and_then(|baseline| baseline.rows.as_ref())
-        {
-            return Ok(Some(rows.clone()));
+        cached: &mut Option<PersistedTree>,
+    ) -> Result<(), TreeStoreError> {
+        if cached.as_ref().map(|tree| tree.rows().revision) != revision(tx, tree_id)? {
+            *cached = load_tree(tx, tree_id)?;
         }
-        let tree = load_tree(&HostedRows(tx), tree_id)?;
-        *cached = tree.as_ref().map(|rows| Baseline {
-            generation: self.generation(),
-            revision: rows.rows().revision,
-            image: TreeImage::hosted(rows.rows()),
-            rows: Some(rows.clone()),
-        });
-        Ok(tree)
+        Ok(())
     }
 
     #[cfg(test)]
@@ -287,17 +274,22 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
             let baseline = cached
                 .as_ref()
                 .ok_or_else(|| TreeStoreError::corrupt("coordinator did not cache a baseline"))?;
-            let cached = baseline
-                .rows
-                .as_ref()
-                .ok_or_else(|| TreeStoreError::corrupt("coordinator did not cache rows"))?
-                .rows();
-            let fresh = load_tree(&HostedRows(tx), id)?
+            let cached = baseline.rows();
+            let fresh = load_tree(tx, id)?
                 .ok_or_else(|| TreeStoreError::corrupt("coordinator did not publish rows"))?;
             let fresh = fresh.rows();
-            let image = TreeImage::hosted(fresh);
-            assert_eq!(baseline.image, image);
-            assert_eq!(TreeImage::hosted(cached), image);
+            assert_eq!(cached.nodes(), fresh.nodes());
+            assert_eq!(cached.grants(), fresh.grants());
+            assert_eq!(cached.attempts(), fresh.attempts());
+            assert_eq!(cached.candidates(), fresh.candidates());
+            assert_eq!(cached.workspaces(), fresh.workspaces());
+            assert_eq!(cached.messages(), fresh.messages());
+            assert_eq!(cached.operations(), fresh.operations());
+            assert_eq!(cached.retired_children(), fresh.retired_children());
+            assert_eq!(cached.commands(), fresh.commands());
+            assert_eq!(cached.feed_cursors(), fresh.feed_cursors());
+            assert_eq!(cached.epochs(), fresh.epochs());
+            assert_eq!(cached.runner_ancestors(), fresh.runner_ancestors());
             assert_eq!(cached.stored_revision, fresh.stored_revision);
             assert_eq!(cached.state, fresh.state);
             assert_eq!(cached.header_snapshot(), fresh.header_snapshot());
@@ -310,70 +302,29 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
     }
 
     fn publish(
-        &self,
         tx: &D::Tx<'_>,
-        cached: &mut Option<Baseline>,
+        cached: Option<&PersistedTree>,
         tree: &ProductAgentTree,
-    ) -> Result<TreeImage, TreeStoreError> {
-        let tree_id = &tree.tree_id;
-        let stored = revision(tx, tree_id)?;
+    ) -> Result<(), TreeStoreError> {
+        let old = cached.map(PersistedTree::rows);
+        let stored = old.map(|tree| tree.revision);
         fence_revision(stored, tree.stored_revision, tree.revision)?;
-        let rows = HostedRows(tx);
-        let generation = self.generation();
-        Ok(if let Some(stored) = stored {
-            let mut image = match cached.take() {
-                Some(baseline)
-                    if baseline.generation == generation && baseline.revision == stored =>
-                {
-                    baseline.image
-                }
-                _ => {
-                    let baseline = load_tree(&rows, tree_id)?.ok_or_else(|| {
-                        TreeStoreError::corrupt("tree disappeared inside its transaction")
-                    })?;
-                    TreeImage::hosted(baseline.rows())
-                }
-            };
-            if swap_agent_tree_header(&rows, tree)? != 1 {
-                return Err(TreeStoreError::stale(stored, tree.revision));
-            }
-            image.write_changes(&rows, tree)?.fold_into(&mut image);
-            image
-        } else {
-            if identity(tx)?.1 {
-                return Err(TreeStoreError::not_in_custody(
-                    "coordinator tree was deleted",
-                ));
-            }
-            insert_tree(&rows, tree)?;
-            TreeImage::hosted(tree)
-        })
+        if stored.is_none() && identity(tx)?.1 {
+            return Err(TreeStoreError::not_in_custody(
+                "coordinator tree was deleted",
+            ));
+        }
+        write_tree(tx, old, tree)
     }
 
-    fn finish_publication(
-        &self,
-        tx: &D::Tx<'_>,
-        cached: &mut Option<Baseline>,
-        tree: &ProductAgentTree,
-        image: TreeImage,
-        rows: Option<PersistedTree>,
-    ) -> Result<(), TreeStoreError> {
-        super::conversations::discard_hosted_settled_views(&HostedRows(tx), &tree.tree_id)
-            .map_err(|error| {
-                super::write_error(error, "could not discard settled child views".to_owned())
-            })?;
-        *cached = Some(Baseline {
-            generation: self.generation(),
-            revision: tree.revision,
-            image,
-            rows,
-        });
-        Ok(())
+    fn discard_settled(tx: &D::Tx<'_>, tree_id: &str) -> Result<(), TreeStoreError> {
+        super::conversations::discard_hosted_settled_views(tx, tree_id)
+            .map_err(|error| super::write_error(error, "could not discard settled child views"))
     }
 }
 
 fn admit_tree(
-    tx: &impl HostedSql,
+    tx: &impl Sql,
     step: SchemaStep,
     tree_id: &str,
     transport_objects: &[&str],
@@ -482,7 +433,7 @@ fn hosted_ddl(ddl: &str) -> String {
     })
 }
 
-fn identity(tx: &impl HostedSql) -> Result<(String, bool), TreeStoreError> {
+fn identity(tx: &impl Sql) -> Result<(String, bool), TreeStoreError> {
     tx.optional(
         "SELECT tree_id,deleted FROM coordinator_tree WHERE singleton=1",
         &[],
@@ -490,7 +441,7 @@ fn identity(tx: &impl HostedSql) -> Result<(String, bool), TreeStoreError> {
             let deleted = match row.text(1)? {
                 "no" => false,
                 "yes" => true,
-                _ => return Err(crate::hosted::cloud::sql::Error::Shape),
+                _ => return Err(Error::Shape),
             };
             Ok((row.text(0)?.to_owned(), deleted))
         },
@@ -498,21 +449,20 @@ fn identity(tx: &impl HostedSql) -> Result<(String, bool), TreeStoreError> {
     .ok_or_else(bad_schema)
 }
 
-fn revision(tx: &impl HostedSql, tree_id: &str) -> Result<Option<u64>, TreeStoreError> {
+fn revision(tx: &impl Sql, tree_id: &str) -> Result<Option<u64>, TreeStoreError> {
     Ok(tx.optional(
-        projection!(
+        concat!(
             "SELECT ",
-            ("revision"),
+            sql_i64!("revision"),
             " FROM agent_trees WHERE tree_id=?1"
         ),
         &[Bind::Text(tree_id)],
-        |row| u64::try_from(row.i64(0)?).map_err(|_| crate::hosted::cloud::sql::Error::Shape),
+        |row| u64::try_from(row.i64(0)?).map_err(|_| Error::Shape),
     )?)
 }
 
-impl From<crate::hosted::cloud::sql::Error> for TreeStoreError {
-    fn from(error: crate::hosted::cloud::sql::Error) -> Self {
-        use crate::hosted::cloud::sql::Error;
+impl From<Error> for TreeStoreError {
+    fn from(error: Error) -> Self {
         match error {
             Error::Fenced => Self::not_in_custody("stale tree coordinator generation"),
             Error::NewerRevision { stored, readable } => Self {
@@ -525,10 +475,7 @@ impl From<crate::hosted::cloud::sql::Error> for TreeStoreError {
                 ),
             },
             Error::Shape | Error::Admission => bad_schema(),
-            _ => super::write_error(
-                sql::Error::Hosted(error),
-                "could not access coordinator tree SQL".to_owned(),
-            ),
+            _ => super::write_error(error, "could not access coordinator tree SQL"),
         }
     }
 }

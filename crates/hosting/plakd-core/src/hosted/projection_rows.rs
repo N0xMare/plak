@@ -1,153 +1,109 @@
-//! Canonical item and row ordering shared by live and feed-derived transcript views.
+//! Emit wire rows in part order. Only adjacent text and image chips coalesce.
 
+use super::projection_text::{mail_row, split_child_mail};
 use super::sessions::projector::{ReadActor, ReadItem, ReadPart};
 use super::sessions::{NoticeScope, ThinkingRow, TranscriptRow};
 
-pub(crate) enum CanonicalPart<'a> {
-    Text(&'a str),
-    Reasoning(&'a str),
-    Boundary,
-}
-
-pub(crate) enum CanonicalRow {
-    Row(Box<TranscriptRow>),
-    Boundary(usize),
-}
-
-pub(crate) fn canonical_rows<'a>(
-    actor: ReadActor,
-    harness_authored: bool,
-    location: (u64, u32),
-    sent_at_ms: Option<u64>,
-    parts: impl IntoIterator<Item = CanonicalPart<'a>>,
-) -> Vec<CanonicalRow> {
-    let mut rows = Vec::new();
-    let mut text = String::new();
-    for (block, part) in parts.into_iter().enumerate() {
-        match part {
-            CanonicalPart::Text(value) => {
+impl ReadItem {
+    /// Calls use the projector's keyed rows rather than a new prose key. A
+    /// plain prompt preserves its exact text without display separators.
+    pub(crate) fn project<T>(
+        &self,
+        sink: &mut T,
+        ordinal: u64,
+        sent_at_ms: Option<u64>,
+        capture_prompt: bool,
+        mut emit: impl FnMut(&mut T, TranscriptRow),
+        mut tool: impl FnMut(&mut T, &ReadPart),
+    ) -> Option<String> {
+        let mut text = String::new();
+        let mut prompt = (capture_prompt
+            && self.actor == ReadActor::User
+            && !self.harness_authored
+            && !self.parts.is_empty())
+        .then(String::new);
+        let mut calls = std::collections::BTreeMap::new();
+        for (block, part) in self.parts.iter().enumerate() {
+            if let (Some(prompt), ReadPart::Text(value)) = (&mut prompt, part) {
+                prompt.push_str(value);
+            } else {
+                prompt = None;
+            }
+            if let ReadPart::Text(value) | ReadPart::Image(value) = part {
                 if !text.is_empty() {
                     text.push('\n');
                 }
                 text.push_str(value);
+                continue;
             }
-            CanonicalPart::Reasoning(value) => {
-                flush(&mut rows, &mut text, actor, harness_authored, sent_at_ms);
-                if !value.trim().is_empty() {
-                    rows.push(CanonicalRow::Row(Box::new(TranscriptRow::Thinking(
-                        ThinkingRow {
-                            location_key: format!(
-                                "{}:{}",
-                                location.0,
-                                location
-                                    .1
-                                    .saturating_add(u32::try_from(block).unwrap_or(u32::MAX))
-                            ),
-                            text: value.to_owned(),
+            self.prose(std::mem::take(&mut text), sent_at_ms, |row| emit(sink, row));
+            match part {
+                ReadPart::Reasoning(value) if !value.trim().is_empty() => {
+                    let block = u32::try_from(block).unwrap_or(u32::MAX);
+                    emit(
+                        sink,
+                        TranscriptRow::Thinking(ThinkingRow {
+                            location_key: format!("{ordinal}:{block}"),
+                            text: value.clone(),
                             elapsed_ms: None,
-                        },
-                    ))));
+                        }),
+                    );
+                }
+                ReadPart::Call { call_id, .. } => {
+                    // A result before its block can only settle a pre-existing
+                    // call. Confirm same-item ownership before creating the row.
+                    if let Some(Some(result)) = calls.insert(call_id, None) {
+                        tool(sink, result);
+                    }
+                    tool(sink, part);
+                }
+                // Only provider-hosted calls commit their result in the same item.
+                ReadPart::Result { call_id, .. }
+                    if calls.entry(call_id).or_insert(Some(part)).is_none() =>
+                {
+                    tool(sink, part);
+                }
+                _ => {}
+            }
+        }
+        self.prose(text, sent_at_ms, |row| emit(sink, row));
+        prompt
+    }
+
+    fn prose(&self, text: String, sent_at_ms: Option<u64>, mut emit: impl FnMut(TranscriptRow)) {
+        if text.trim().is_empty() {
+            return;
+        }
+        if let Some(mail) = mail_row(&text) {
+            emit(TranscriptRow::info(NoticeScope::Tree, mail));
+            return;
+        }
+        if self.harness_authored {
+            return;
+        }
+        match self.actor {
+            ReadActor::User => {
+                // Neither child mail nor the loss notice is the operator's words.
+                let (text, loss) = match crate::orchestration::tree::split_loss_notice(&text) {
+                    Some((before, loss)) => (before.to_owned(), Some(loss)),
+                    None => (text, None),
+                };
+                let (own, mail) = split_child_mail(&text).unwrap_or_else(|| (text, Vec::new()));
+                if !own.trim().is_empty() {
+                    emit(TranscriptRow::User {
+                        text: own,
+                        sent_at_ms,
+                    });
+                }
+                for line in mail {
+                    emit(TranscriptRow::info(NoticeScope::Tree, line));
+                }
+                if let Some(loss) = loss {
+                    emit(TranscriptRow::info(NoticeScope::Tree, loss.row()));
                 }
             }
-            CanonicalPart::Boundary => {
-                flush(&mut rows, &mut text, actor, harness_authored, sent_at_ms);
-                rows.push(CanonicalRow::Boundary(block));
-            }
+            ReadActor::Assistant => emit(TranscriptRow::assistant(text)),
+            ReadActor::Other => {}
         }
     }
-    flush(&mut rows, &mut text, actor, harness_authored, sent_at_ms);
-    rows
-}
-
-fn flush(
-    rows: &mut Vec<CanonicalRow>,
-    text: &mut String,
-    actor: ReadActor,
-    harness_authored: bool,
-    sent_at_ms: Option<u64>,
-) {
-    if text.trim().is_empty() {
-        text.clear();
-        return;
-    }
-    let value = std::mem::take(text);
-    if let Some(mail) = crate::hosted::projection_text::mail_row(&value) {
-        rows.push(CanonicalRow::Row(Box::new(TranscriptRow::info(
-            NoticeScope::Tree,
-            mail,
-        ))));
-        return;
-    }
-    if harness_authored {
-        return;
-    }
-    match actor {
-        ReadActor::User => {
-            // A command reads as the operator's text, then the child mail
-            // its batch carried, then the loss notice the host appended:
-            // neither is the operator's words.
-            let (value, loss) = match crate::orchestration::tree::split_loss_notice(&value) {
-                Some((before, loss)) => (before.to_owned(), Some(loss)),
-                None => (value, None),
-            };
-            let (own, mail) = crate::hosted::projection_text::split_child_mail(&value)
-                .unwrap_or_else(|| (value, Vec::new()));
-            if !own.trim().is_empty() {
-                rows.push(CanonicalRow::Row(Box::new(TranscriptRow::User {
-                    text: own,
-                    sent_at_ms,
-                })));
-            }
-            rows.extend(mail.into_iter().map(|mail| {
-                CanonicalRow::Row(Box::new(TranscriptRow::info(NoticeScope::Tree, mail)))
-            }));
-            if let Some(loss) = loss {
-                rows.push(CanonicalRow::Row(Box::new(TranscriptRow::info(
-                    NoticeScope::Tree,
-                    loss.row(),
-                ))));
-            }
-        }
-        ReadActor::Assistant => {
-            rows.push(CanonicalRow::Row(Box::new(TranscriptRow::assistant(value))));
-        }
-        ReadActor::Other => {}
-    }
-}
-
-/// What one history item derives, in part order.
-pub(crate) enum Derived<'a> {
-    /// A prose, mail or reasoning row.
-    Row(Box<TranscriptRow>),
-    /// A tool call or result block: its row is keyed by call id.
-    Call(&'a ReadPart),
-}
-
-/// What one history item derives: user and assistant prose, inbound mail as
-/// one tree notice (a prompt's child-mail batch as one per child), visible reasoning, and its call blocks in order.
-pub(crate) fn item_rows(
-    item: &ReadItem,
-    ordinal: u64,
-    sent_at_ms: Option<u64>,
-) -> Vec<Derived<'_>> {
-    canonical_rows(
-        item.actor,
-        item.harness_authored,
-        (ordinal, 0),
-        sent_at_ms,
-        item.parts.iter().map(|part| match part {
-            ReadPart::Text(value) | ReadPart::Image(value) => CanonicalPart::Text(value),
-            ReadPart::Reasoning(value) => CanonicalPart::Reasoning(value),
-            _ => CanonicalPart::Boundary,
-        }),
-    )
-    .into_iter()
-    .filter_map(|row| match row {
-        CanonicalRow::Row(row) => Some(Derived::Row(row)),
-        CanonicalRow::Boundary(index) => match &item.parts[index] {
-            ReadPart::Compaction => None,
-            part => Some(Derived::Call(part)),
-        },
-    })
-    .collect()
 }

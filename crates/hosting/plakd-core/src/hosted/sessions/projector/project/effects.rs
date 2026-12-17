@@ -1,10 +1,10 @@
 use super::{
-    Applier, CallRead, CallTarget, FeedCallerLineage, FeedOperationKind, FeedOperationState,
-    ProcessNotice, ProcessOutcome, ProcessTrack, ProjectError, TranscriptRow, completed_tool_state,
-    host_owns_subject, operation_read, settle, tool_row,
+    CallRead, CallTarget, FeedCallerLineage, FeedOperationKind, FeedOperationState, ProcessNotice,
+    ProcessOutcome, ProcessTrack, ProjectError, TranscriptProjector, TranscriptRow,
+    completed_tool_state, host_owns_subject, operation_read, tool_row,
 };
 
-impl Applier<'_> {
+impl TranscriptProjector<'_> {
     pub(super) fn operation(
         &mut self,
         operation_id: u64,
@@ -56,10 +56,10 @@ impl Applier<'_> {
             FeedOperationKind::ProcessSession { .. } => self.process(operation_id, state),
             FeedOperationKind::ProviderAttempt { .. } if state == FeedOperationState::Completed => {
                 let anchor = self.seq();
-                if let Some(turn) = turn_id
-                    .as_ref()
-                    .and_then(|turn| self.views.state.open_turns.get_mut(turn))
+                if let Some(id) = turn_id
+                    && let Some(turn) = self.views.state.open_turns.get_mut(&id)
                 {
+                    self.writes.open_turns.insert(id);
                     turn.round_anchor = Some(anchor);
                 }
                 Ok(())
@@ -80,32 +80,23 @@ impl Applier<'_> {
     ) -> Result<(), ProjectError> {
         let nested = lineage_parent_cell.1.is_some();
         let (owning_parent, owning_cell) = lineage_parent_cell;
-        let read = match read {
-            Some(target) => self.call_read(target)?,
-            None => CallRead::NotRetained,
+        let (canonical, arguments) = match read.map(|target| self.call_read(target)).transpose()? {
+            Some(
+                CallRead::Tool {
+                    canonical,
+                    arguments,
+                    ..
+                }
+                | CallRead::Nested {
+                    name: canonical,
+                    arguments,
+                },
+            ) => (Some(canonical.as_str()), arguments.as_deref()),
+            _ => (None, None),
         };
-        let (canonical, arguments, result) = match read {
-            CallRead::Tool {
-                canonical,
-                arguments,
-                result,
-                ..
-            } => (canonical, arguments, result),
-            CallRead::Nested { name, arguments } => (name, arguments, None),
-            _ => {
-                let canonical = self
-                    .views
-                    .state
-                    .calls
-                    .get(call_id)
-                    .and_then(|call| self.views.rows.get(&call.key))
-                    .and_then(TranscriptRow::as_tool)
-                    .map_or_else(|| exposed.to_owned(), |tool| tool.name.clone());
-                (canonical, None, None)
-            }
-        };
+        let existing = self.views.state.calls.contains_key(call_id);
         let key = self.call_key(call_id, turn_id, || {
-            tool_row(call_id, &canonical, exposed, arguments.as_deref())
+            tool_row(call_id, canonical.unwrap_or(exposed), exposed, arguments)
         });
         self.count(call_id);
         let Some(TranscriptRow::Tool(mut tool)) = self.views.rows.get(&key).cloned() else {
@@ -116,11 +107,13 @@ impl Applier<'_> {
             }
             return Ok(());
         };
-        tool.name.clone_from(&canonical);
-        tool.kind = crate::hosted::activity::tool_activity_kind(&canonical);
-        tool.exposed_name = (exposed != canonical).then(|| exposed.to_owned());
+        if let Some(name) = canonical.or_else(|| (!existing).then_some(exposed)) {
+            name.clone_into(&mut tool.name);
+        }
+        tool.kind = crate::hosted::activity::tool_activity_kind(&tool.name);
+        tool.exposed_name = (exposed != tool.name).then(|| exposed.to_owned());
         if let Some(subject) = subject
-            && !(tool.subject.is_some() && host_owns_subject(&canonical, exposed))
+            && !(tool.subject.is_some() && host_owns_subject(&tool.name, exposed))
         {
             tool.subject = Some(subject.to_owned());
         }
@@ -150,12 +143,11 @@ impl Applier<'_> {
                 let settles = state != FeedOperationState::Completed || nested;
                 if !call.settled && settles {
                     call.settled = true;
-                    match (state, result) {
-                        (FeedOperationState::Completed, Some(result)) => settle(&mut tool, &result),
-                        (FeedOperationState::Completed, None) => {
+                    match state {
+                        FeedOperationState::Completed => {
                             tool.state = completed_tool_state(&tool.name, Some((true, "")));
                         }
-                        (FeedOperationState::ProvenNotDispatched, _) => {
+                        FeedOperationState::ProvenNotDispatched => {
                             "cancelled".clone_into(&mut tool.state);
                         }
                         _ => "interrupted".clone_into(&mut tool.state),
@@ -178,6 +170,7 @@ impl Applier<'_> {
         state: FeedOperationState,
     ) -> Result<(), ProjectError> {
         let committed_at = self.committed_at();
+        self.writes.processes.insert(operation_id);
         let track = self
             .views
             .state
@@ -220,7 +213,7 @@ impl Applier<'_> {
                 }
             },
             duration_ms: dispatched_at.and_then(|start| committed_at.checked_sub(start)),
-            subject: command,
+            subject: command.clone(),
         }));
         Ok(())
     }

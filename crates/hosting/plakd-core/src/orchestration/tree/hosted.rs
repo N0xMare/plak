@@ -5,18 +5,16 @@ use plakous::sessions::SessionLocator;
 use plakous::sessions::feed::FeedTurnOutcome;
 
 use crate::orchestration::protocol::{
-    AttemptScopedRequest, MAX_TREE_DEPTH, MessageAgentRequest, SubmitResultRequest,
-    WaitAgentsRequest,
+    MAX_TREE_DEPTH, MessageAgentRequest, SubmitResultRequest, WaitAgentsRequest,
 };
 
 use super::{
-    AttemptId, AttemptRecord, AttemptStatus, BTreeSet, BlockedReason, CellAgentBudget, CommandFact,
-    MailDisposition, MailDurableState, MailRecord, MessagePriority, MessagePurpose, NodeLineId,
-    NodePlacement, NodeRecord, NodeStatus, NodeWorkspace, OperationRecord, OrchestrationSnapshot,
-    ProductAgentTree, SpawnAgentOutput, SpawnAgentRequest, SpawnIdentity, SubmitNudgeBudget,
-    SubmitResultOutput, TopologyError, TopologyErrorCode as Code, TopologyGrant,
-    TreeAdmissionState, UsageRow, WorkspaceMode, WorkspaceReceipt, WorkspaceStatus,
-    admit_output_schema, validate_output_json,
+    AttemptId, AttemptRecord, AttemptStatus, BTreeSet, BlockedReason, CommandFact, MailDisposition,
+    MailDurableState, MailRecord, MessagePriority, MessagePurpose, NodeLineId, NodePlacement,
+    NodeRecord, NodeStatus, NodeWorkspace, OperationRecord, OrchestrationSnapshot,
+    ProductAgentTree, SpawnAgentOutput, SpawnAgentRequest, SpawnIdentity, SubmitResultOutput,
+    TopologyError, TopologyErrorCode as Code, TopologyGrant, TreeAdmissionState, WorkspaceMode,
+    WorkspaceReceipt, WorkspaceStatus, admit_output_schema, validate_output_json,
 };
 
 type Result<T> = std::result::Result<T, TopologyError>;
@@ -81,13 +79,6 @@ pub(crate) enum HostedDelivery {
     Followup,
 }
 
-/// An admitted hosted send, before anything is recorded.
-pub(crate) struct HostedSend {
-    purpose: MessagePurpose,
-    priority: MessagePriority,
-    delivery: HostedDelivery,
-}
-
 impl ProductAgentTree {
     pub(crate) fn reopen_coordinator(&mut self) {
         if matches!(
@@ -113,10 +104,6 @@ impl ProductAgentTree {
         root.account.clone_from(&epoch.root_account);
         root.effort.clone_from(&epoch.root_effort);
         self.clamp_root_ceilings(&epoch);
-        self.cell_budgets.insert(
-            0,
-            std::sync::Arc::new(CellAgentBudget::for_snapshot(&epoch)),
-        );
         self.snapshot = epoch;
         self.host_generation = generation;
         Ok(())
@@ -222,6 +209,20 @@ impl ProductAgentTree {
             .collect()
     }
 
+    /// A new child and a re-task both take one live slot and one attempt.
+    fn attempt_budget_full(&self, caller: &str, grant: &TopologyGrant) -> bool {
+        let live = self
+            .nodes
+            .values()
+            .filter(|node| !node.status.settles_a_wait());
+        live.clone().count() >= usize::from(grant.max_nodes)
+            || live
+                .filter(|node| node.parent_agent_id.as_deref() == Some(caller))
+                .count()
+                >= usize::from(grant.max_children)
+            || self.attempts.len() >= usize::from(self.current_epoch().max_attempts)
+    }
+
     pub(crate) fn hosted_spawn(
         &mut self,
         caller: &str,
@@ -244,7 +245,10 @@ impl ProductAgentTree {
             }
             None => (String::new(), String::new()),
         };
-        let identity = SpawnIdentity::admitted(caller, request, schema_digest.clone());
+        let identity = request
+            .request_key
+            .as_ref()
+            .map(|_| SpawnIdentity::admitted(caller, request, schema_digest.clone()));
         let parent = self.node(caller)?;
         if let Some(key) = &request.request_key
             && let Some(prior) = self.attempts.values().find(|attempt| {
@@ -255,7 +259,7 @@ impl ProductAgentTree {
                         .is_some_and(|node| node.parent_agent_id.as_deref() == Some(caller))
             })
         {
-            if prior.spawn_identity.as_ref() != Some(&identity) {
+            if prior.spawn_identity != identity {
                 return Err(TopologyError::new(
                     Code::OperationRecoveryRequired,
                     "spawn request key changed",
@@ -284,23 +288,13 @@ impl ProductAgentTree {
                 "caller cannot spawn at this depth",
             ));
         }
-        let holds_slot = |node: &&NodeRecord| !node.status.settles_a_wait();
-        if self.nodes.values().filter(holds_slot).count() >= usize::from(grant.max_nodes)
-            || self
-                .nodes
-                .values()
-                .filter(holds_slot)
-                .filter(|n| n.parent_agent_id.as_deref() == Some(caller))
-                .count()
-                >= usize::from(grant.max_children)
-            || self.attempts.len() >= usize::from(self.current_epoch().max_attempts)
-        {
+        if self.attempt_budget_full(caller, grant) {
             return Err(TopologyError::new(
                 Code::SpawnBudget,
                 "tree or caller spawn budget exhausted",
             ));
         }
-        let epoch = self.caller_epoch(caller)?;
+        let (epoch_no, epoch) = self.spawn_epoch(caller)?;
         let card = epoch.binding(&request.template).ok_or_else(|| {
             TopologyError::new(
                 Code::TemplateUnknown,
@@ -329,33 +323,25 @@ impl ProductAgentTree {
             ));
         }
         let placement = self.spawn_placement(parent, request, runners)?;
-        if !request.workspace.is_inherit()
-            && self
-                .nodes
-                .get(caller)
-                .and_then(|node| node.placement.runner_id.as_ref())
-                .is_none()
-        {
+        if !request.workspace.is_inherit() && parent.placement.runner_id.is_none() {
             return Err(TopologyError::new(
                 Code::MintUnavailable,
                 "the caller has no runner to fork a workspace on",
             ));
         }
-        let epoch_no = self.caller_epoch_no(caller)?;
         let agent_id = (1..=u32::MAX)
             .map(|n| format!("c{n}"))
             .find(|id| !self.nodes.contains_key(id) && !self.retired_children.contains_key(id))
             .ok_or_else(|| TopologyError::new(Code::Capacity, "node ids exhausted"))?;
         let line = line_for_node(&self.tree_id, &agent_id)?;
-        let attempt_id = AttemptId::new(&agent_id, 1);
-        let node = NodeRecord {
+        let mut node = NodeRecord {
             agent_id: agent_id.clone(),
             parent_agent_id: Some(caller.to_owned()),
             depth: parent.depth.saturating_add(1),
             description: request.description.clone(),
             prompt: request.prompt.clone(),
-            output_schema_json: schema.clone(),
-            schema_digest: schema_digest.clone(),
+            output_schema_json: schema,
+            schema_digest,
             template: Some(request.template.clone()),
             tuple_id: card.tuple_id.clone(),
             account: card.account.clone(),
@@ -363,7 +349,7 @@ impl ProductAgentTree {
             status: NodeStatus::Pending,
             workspace_id: parent.workspace_id.clone(),
             tier,
-            attempt_id: Some(attempt_id.clone()),
+            attempt_id: None,
             session_locator: None,
             path: placement
                 .workspace
@@ -393,30 +379,11 @@ impl ProductAgentTree {
             .is_some()
             && node.depth < grant.max_depth;
         child_grant.may_adopt = card.may_adopt && child_grant.may_spawn;
-        let output = spawn_output(&node, attempt_id.clone(), request.workspace);
-        self.attempts.insert(
-            attempt_id.clone(),
-            AttemptRecord {
-                attempt_id,
-                agent_id: agent_id.clone(),
-                retry_of: None,
-                request_key: request.request_key.clone(),
-                spawn_identity: request.request_key.as_ref().map(|_| identity),
-                started_at: now,
-                ended_at: None,
-                output_schema_json: schema,
-                schema_digest,
-                blocked: None,
-                failure: None,
-                usage: UsageRow::default(),
-                status: AttemptStatus::Running,
-                turn_id: None,
-                applied_terminal_read_seqs: BTreeSet::new(),
-                output_json: None,
-                submit_harness_nudge: SubmitNudgeBudget::NONE,
-                candidate_id: None,
-            },
-        );
+        let mut attempt = AttemptRecord::open(&mut node, 1, now);
+        attempt.request_key.clone_from(&request.request_key);
+        attempt.spawn_identity = identity;
+        let output = spawn_output(&node, attempt.attempt_id.clone(), request.workspace);
+        self.attempts.insert(attempt.attempt_id.clone(), attempt);
         self.nodes.insert(agent_id.clone(), node);
         self.grants.insert(caller.to_owned(), parent_grant);
         self.grants.insert(agent_id, child_grant);
@@ -518,16 +485,7 @@ impl ProductAgentTree {
         }
     }
 
-    /// A host notice was posted to or removed from the root's transcript
-    /// with no other change to the tree: the revision attachments read at
-    /// moves, so they re-read the transcript.
-    pub(crate) fn hosted_notices_changed(&mut self) {
-        self.bump();
-    }
-
-    /// A line's Code Mode cells changed transcript rows outside any record:
-    /// the revision attachments read at moves, so they re-read the
-    /// transcript.
+    /// Invalidate attachments when notices or Code Mode cells change outside a record.
     pub(crate) fn hosted_transcript_changed(&mut self) {
         self.bump();
     }
@@ -562,8 +520,7 @@ impl ProductAgentTree {
         true
     }
 
-    /// The children a root interrupt cascades to: every running descendant,
-    /// as native `interrupt_running_descendants` chose them.
+    /// A root interrupt cascades to every running descendant.
     pub(crate) fn hosted_running_children(&self) -> Vec<String> {
         self.preorder_ids()
             .into_iter()
@@ -599,19 +556,7 @@ impl ProductAgentTree {
     /// Withdraws a node's commands that would start a turn of its attempt:
     /// its Start, a corrective round or a followup's Start.
     pub(crate) fn hosted_withdraw_starts(&mut self, node: &str) {
-        let ids: Vec<_> = self
-            .commands
-            .values()
-            .filter(|command| {
-                command.recipient == node
-                    && starts_attempt_turn(command.kind)
-                    && command.unresolved()
-            })
-            .map(|command| command.command_id.clone())
-            .collect();
-        for id in ids {
-            self.withdraw_command(&id);
-        }
+        self.withdraw_commands(node, starts_attempt_turn);
     }
 
     pub(crate) fn hosted_command_capacity(&self) -> bool {
@@ -677,7 +622,7 @@ impl ProductAgentTree {
         let ids = self.inbound.entry(mail.to.clone()).or_default();
         if !ids.contains(&mail.message_id) {
             ids.push(mail.message_id.clone());
-            ids.sort_unstable_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+            ids.sort_unstable_by(|a, b| super::mailbox::mail_order(a, b));
         }
         self.messages.insert(mail.message_id.clone(), mail);
         self.bump();
@@ -699,33 +644,39 @@ impl ProductAgentTree {
             Some(line) => format!("{}\n\n{line}", request.message),
             None => request.message.clone(),
         };
-        let admitted = self.hosted_admit_send(caller, request, body.len())?;
+        let delivery = self.hosted_admit_send(caller, request, body.len())?;
         let message_id = self.hosted_message_id()?;
-        if admitted.delivery == HostedDelivery::Followup {
-            self.open_hosted_followup(&request.agent_id, now);
-        }
+        let purpose = request.purpose.unwrap_or(MessagePurpose::Coordinate);
+        let (purpose, priority, disposition) = match delivery {
+            HostedDelivery::Inbox => (purpose, MessagePriority::Deferred, MailDisposition::Queued),
+            HostedDelivery::Steer => (purpose, MessagePriority::Urgent, MailDisposition::Steered),
+            HostedDelivery::Followup => {
+                self.open_hosted_followup(&request.agent_id, now);
+                (
+                    MessagePurpose::Followup,
+                    MessagePriority::Deferred,
+                    MailDisposition::Started,
+                )
+            }
+        };
         let mail = MailRecord {
             message_id,
             from: caller.to_owned(),
             to: request.agent_id.clone(),
             body,
-            purpose: admitted.purpose,
-            priority: admitted.priority,
+            purpose,
+            priority,
             in_reply_to: request.in_reply_to.clone(),
-            disposition: match admitted.delivery {
-                HostedDelivery::Inbox => MailDisposition::Queued,
-                HostedDelivery::Steer => MailDisposition::Steered,
-                HostedDelivery::Followup => MailDisposition::Started,
-            },
+            disposition,
             durable: MailDurableState::Accepted,
         };
         self.insert_hosted_mail(mail.clone());
-        Ok((mail, admitted.delivery))
+        Ok((mail, delivery))
     }
 
     /// Whether `caller`'s message to `target` re-tasks it: the target is
     /// the caller's child, idle, with a finished attempt.
-    pub(crate) fn hosted_retasks(&self, caller: &str, target: &str) -> bool {
+    pub(super) fn hosted_retasks(&self, caller: &str, target: &str) -> bool {
         let Some(node) = self.nodes.get(target) else {
             return false;
         };
@@ -739,34 +690,27 @@ impl ProductAgentTree {
 
     /// Every refusal of [`Self::hosted_send`] for a body of `body_bytes`,
     /// changing nothing.
-    pub(crate) fn hosted_admit_send(
+    pub(super) fn hosted_admit_send(
         &self,
         caller: &str,
         request: &MessageAgentRequest,
         body_bytes: usize,
-    ) -> Result<HostedSend> {
+    ) -> Result<HostedDelivery> {
         self.require_live()?;
         request
             .validate(caller)
             .map_err(|code| TopologyError::new(code, "invalid message arguments"))?;
-        if !self
-            .grant(caller)?
-            .message_peers
-            .contains(&request.agent_id)
-        {
+        let grant = self.grant(caller)?;
+        if !grant.message_peers.contains(&request.agent_id) {
             return Err(TopologyError::new(
                 Code::GrantDenied,
                 "recipient is not a message peer",
             ));
         }
-        let target = self.node(&request.agent_id)?.clone();
-        let mut purpose = request.purpose.unwrap_or(MessagePurpose::Coordinate);
-        let active = target.agent_id != self.root_agent_id
-            && self.hosted_active_turn(&target.agent_id).is_some();
-        let retask = self.hosted_retasks(caller, &target.agent_id);
-        if retask {
-            self.admit_hosted_followup(caller, &target, active)?;
-            purpose = MessagePurpose::Followup;
+        let target = self.node(&request.agent_id)?;
+        let delivery = if self.hosted_retasks(caller, &target.agent_id) {
+            self.admit_hosted_followup(caller, grant, target)?;
+            HostedDelivery::Followup
         } else {
             if target.status == NodeStatus::Closed {
                 return Err(TopologyError::new(
@@ -789,7 +733,16 @@ impl ProductAgentTree {
                     "recipient attempt settled",
                 ));
             }
-        }
+            if target.agent_id != self.root_agent_id
+                && target.status == NodeStatus::Running
+                && target.parent_agent_id.as_deref() == Some(caller)
+                && self.hosted_active_turn(&target.agent_id).is_some()
+            {
+                HostedDelivery::Steer
+            } else {
+                HostedDelivery::Inbox
+            }
+        };
         if let Some(id) = &request.in_reply_to
             && !self
                 .messages
@@ -802,87 +755,39 @@ impl ProductAgentTree {
             ));
         }
         self.check_mailbox_budget(&request.agent_id, body_bytes)?;
-        // A parent's message to its running child steers it.
-        let steer = active
-            && target.status == NodeStatus::Running
-            && target.parent_agent_id.as_deref() == Some(caller);
-        let (priority, delivery) = if retask {
-            (MessagePriority::Deferred, HostedDelivery::Followup)
-        } else if steer {
-            (MessagePriority::Urgent, HostedDelivery::Steer)
-        } else {
-            (MessagePriority::Deferred, HostedDelivery::Inbox)
-        };
-        Ok(HostedSend {
-            purpose,
-            priority,
-            delivery,
-        })
+        Ok(delivery)
     }
 
-    /// Native `admit_followup` for a hosted child: only the parent re-tasks
-    /// an idle finished child, within the tree's node, child and attempt
-    /// budgets. The next attempt keeps the child's result schema.
-    fn admit_hosted_followup(&self, caller: &str, target: &NodeRecord, active: bool) -> Result<()> {
-        if target.parent_agent_id.as_deref() != Some(caller) {
+    /// `hosted_retasks` has already checked parentage, status and active turn.
+    fn admit_hosted_followup(
+        &self,
+        caller: &str,
+        grant: &TopologyGrant,
+        target: &NodeRecord,
+    ) -> Result<()> {
+        if target.session_locator.is_none() {
             return Err(TopologyError::new(
-                Code::GrantDenied,
-                "only the recipient's parent may follow up",
+                Code::FollowupClosed,
+                "this agent never produced a session and cannot be re-tasked; spawn a new agent",
             ));
         }
         let unstarted = self
             .commands
             .values()
             .any(|command| command.recipient == target.agent_id && command.unresolved());
-        match target.status {
-            NodeStatus::Closed => {
-                return Err(TopologyError::new(
-                    Code::FollowupClosed,
-                    "recipient is closed and cannot accept another attempt",
-                ));
-            }
-            NodeStatus::RecoveryRequired => {
-                return Err(TopologyError::new(
-                    Code::FollowupRecoveryRequired,
-                    "recipient requires recovery before another attempt can be admitted",
-                ));
-            }
-            NodeStatus::Completed | NodeStatus::Failed | NodeStatus::Interrupted
-                if !active && target.session_locator.is_none() =>
-            {
-                return Err(TopologyError::new(
-                    Code::FollowupClosed,
-                    "this agent never produced a session and cannot be re-tasked; spawn a new \
-                     agent",
-                ));
-            }
-            NodeStatus::Completed | NodeStatus::Failed if !active && !unstarted => {}
-            NodeStatus::Interrupted
-                if !active
-                    && !unstarted
-                    && self
-                        .attempt(&target.agent_id)
-                        .is_none_or(|attempt| attempt.turn_id.is_none()) => {}
-            _ => {
-                return Err(TopologyError::new(
-                    Code::FollowupNotIdle,
-                    "recipient is not an idle finished child; message it again once it is \
-                     running or has finished",
-                ));
-            }
-        }
-        let grant = self.grant(caller)?;
-        let holds_slot = |node: &&NodeRecord| !node.status.settles_a_wait();
-        if self.nodes.values().filter(holds_slot).count() >= usize::from(grant.max_nodes)
-            || self
-                .nodes
-                .values()
-                .filter(holds_slot)
-                .filter(|node| node.parent_agent_id.as_deref() == Some(caller))
-                .count()
-                >= usize::from(grant.max_children)
-            || self.attempts.len() >= usize::from(self.current_epoch().max_attempts)
+        if unstarted
+            || (target.status == NodeStatus::Interrupted
+                && self
+                    .attempt(&target.agent_id)
+                    .is_some_and(|attempt| attempt.turn_id.is_some()))
         {
+            return Err(TopologyError::new(
+                Code::FollowupNotIdle,
+                "recipient is not an idle finished child; message it again once it is \
+                 running or has finished",
+            ));
+        }
+        if self.attempt_budget_full(caller, grant) {
             return Err(TopologyError::new(
                 Code::SpawnBudget,
                 "followup would exceed the tree's node, child or attempt budget",
@@ -916,11 +821,7 @@ impl ProductAgentTree {
     /// Opens the next attempt on an idle finished child, under its result
     /// schema. The previous attempt keeps its output and usage.
     fn open_hosted_followup(&mut self, id: &str, now: u64) {
-        let Some((schema, digest)) = self
-            .nodes
-            .get(id)
-            .map(|node| (node.output_schema_json.clone(), node.schema_digest.clone()))
-        else {
+        let Some(node) = self.nodes.get_mut(id) else {
             return;
         };
         let seq = self
@@ -929,36 +830,8 @@ impl ProductAgentTree {
             .filter(|attempt| attempt.agent_id == id)
             .count()
             .saturating_add(1);
-        let attempt_id = AttemptId::new(id, u32::try_from(seq).unwrap_or(u32::MAX));
-        let previous = self.nodes.get(id).and_then(|node| node.attempt_id.clone());
-        self.attempts.insert(
-            attempt_id.clone(),
-            AttemptRecord {
-                attempt_id: attempt_id.clone(),
-                agent_id: id.to_owned(),
-                retry_of: previous,
-                request_key: None,
-                spawn_identity: None,
-                started_at: now,
-                ended_at: None,
-                output_schema_json: schema,
-                schema_digest: digest,
-                blocked: None,
-                failure: None,
-                usage: UsageRow::default(),
-                status: AttemptStatus::Running,
-                turn_id: None,
-                applied_terminal_read_seqs: BTreeSet::new(),
-                output_json: None,
-                submit_harness_nudge: SubmitNudgeBudget::NONE,
-                candidate_id: None,
-            },
-        );
-        if let Some(node) = self.nodes.get_mut(id) {
-            node.attempt_id = Some(attempt_id);
-            node.status = NodeStatus::Pending;
-            node.active_turn = false;
-        }
+        let attempt = AttemptRecord::open(node, u32::try_from(seq).unwrap_or(u32::MAX), now);
+        self.attempts.insert(attempt.attempt_id.clone(), attempt);
         self.bump();
     }
 
@@ -1002,7 +875,7 @@ impl ProductAgentTree {
     pub(crate) fn hosted_control_scope(
         &self,
         caller: &str,
-        request: &AttemptScopedRequest,
+        target: &str,
         close: bool,
     ) -> Result<Vec<String>> {
         let grant = self.grant(caller)?;
@@ -1011,25 +884,21 @@ impl ProductAgentTree {
         } else {
             &grant.interrupt_ids
         };
-        if !allowed.contains(&request.agent_id) && !grant.managed_ids.contains(&request.agent_id) {
+        if !allowed
+            .iter()
+            .chain(&grant.managed_ids)
+            .any(|id| id == target)
+        {
             return Err(TopologyError::new(
                 Code::GrantDenied,
                 "target is not managed by caller",
             ));
         }
-        let target = self.node(&request.agent_id)?;
-        if request.expected_attempt_id.is_some() && target.attempt_id != request.expected_attempt_id
-        {
-            return Err(TopologyError::new(
-                Code::AttemptMismatch,
-                "target attempt changed",
-            ));
-        }
+        self.node(target)?;
         if !close {
-            return Ok(vec![request.agent_id.clone()]);
+            return Ok(vec![target.to_owned()]);
         }
-        let mut ids = Vec::new();
-        self.collect_subtree(&request.agent_id, &mut ids);
+        let mut ids = self.subtree_ids(target);
         ids.reverse();
         Ok(ids)
     }
@@ -1193,7 +1062,8 @@ impl ProductAgentTree {
         else {
             return false;
         };
-        let ceiling = self.attempt_turn_ceiling(node);
+        // The turn just ended counted when its command was accepted.
+        let turns_spent = self.attempt_turns_spent(node);
         let Some(row) = self
             .nodes
             .get_mut(node)
@@ -1229,8 +1099,6 @@ impl ProductAgentTree {
                 .elapsed_ms
                 .max(now.saturating_sub(attempt.started_at));
             let next_nudge = attempt.submit_harness_nudge.next();
-            // The turn just ended counted when its command was accepted.
-            let turns_spent = ceiling.is_some_and(|ceiling| attempt.usage.turns >= ceiling);
             let freeform = attempt.output_schema_json.is_empty();
             let completed = matches!(outcome, FeedTurnOutcome::Completed { .. });
             if row.status == NodeStatus::RecoveryRequired {
@@ -1301,19 +1169,7 @@ impl ProductAgentTree {
         row.active_turn = false;
         let push = matches!(row.status, NodeStatus::Completed | NodeStatus::Failed);
         // Urgent mail its turn never took goes back to the child's inbox.
-        let steers: Vec<_> = self
-            .commands
-            .values()
-            .filter(|command| {
-                command.recipient == node
-                    && command.kind == super::AgentCommandKind::Wake
-                    && command.unresolved()
-            })
-            .map(|command| command.command_id.clone())
-            .collect();
-        for id in steers {
-            self.withdraw_command(&id);
-        }
+        self.withdraw_commands(node, |kind| kind == super::AgentCommandKind::Wake);
         if let Some((attempt, output)) = settled_text {
             self.record_submitted(node, &attempt, &output);
         }
@@ -1338,8 +1194,7 @@ impl ProductAgentTree {
     /// The nodes below `node` that have not finished, children before
     /// their parents.
     pub(crate) fn hosted_unfinished_descendants(&self, node: &str) -> Vec<String> {
-        let mut ids = Vec::new();
-        self.collect_subtree(node, &mut ids);
+        let mut ids = self.subtree_ids(node);
         ids.retain(|id| {
             id != node
                 && self
@@ -1398,23 +1253,6 @@ impl ProductAgentTree {
                 durable: MailDurableState::Accepted,
             });
         }
-    }
-
-    pub(crate) fn hosted_mail_ids(&self, node: &str) -> Vec<String> {
-        self.inbound
-            .get(node)
-            .into_iter()
-            .flatten()
-            .filter(|id| {
-                self.mail(id)
-                    .is_some_and(|mail| mail.durable == MailDurableState::Accepted)
-                    && !self
-                        .commands
-                        .values()
-                        .any(|command| command.unresolved() && command.message_ids.contains(id))
-            })
-            .cloned()
-            .collect()
     }
 }
 

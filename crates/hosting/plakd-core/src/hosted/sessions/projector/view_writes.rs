@@ -1,9 +1,8 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use plakous::sessions::feed::{FeedBranchTransition, FeedLocator, FeedSeq};
 
-use super::{CallView, OpenTurn, ProcessTrack, RowKey, SessionViews};
-use crate::hosted::sessions::TranscriptRow;
+use super::{RowKey, SessionViews};
 
 /// A fork or rebind successor published by a `Branched` record.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -23,59 +22,55 @@ pub struct Successor {
     pub seed: Option<SessionViews>,
 }
 
-/// The view rows one run changed, and the cursor CAS that commits them.
+/// Keys touched by a page. The new values and cursor live only in `Projection.views`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ViewWrites {
     /// The cursor the run read; the store's CAS compares against it.
     pub expected_cursor: FeedSeq,
-    /// The cursor after the run.
-    pub cursor: FeedSeq,
-    /// Rows to insert or replace at their keys.
-    pub upserts: Vec<(RowKey, TranscriptRow)>,
-    /// Rows the transcript bound dropped.
-    pub deletes: Vec<RowKey>,
-    /// Changed call bookkeeping; `None` deletes the key.
-    pub calls: Vec<(String, Option<CallView>)>,
-    /// Changed open turns; `None` deletes the key.
-    pub open_turns: Vec<(String, Option<OpenTurn>)>,
-    /// Changed process bookkeeping; `None` deletes the key.
-    pub processes: Vec<(u64, Option<ProcessTrack>)>,
+    /// Whether the key existed before the first touch. Delete absent rows only if true.
+    pub touched: BTreeMap<RowKey, bool>,
+    /// Call keys to upsert or, when absent, delete.
+    pub calls: BTreeSet<String>,
+    /// Open turn keys to upsert or, when absent, delete.
+    pub open_turns: BTreeSet<String>,
+    /// Process keys to upsert or, when absent, delete.
+    pub processes: BTreeSet<u64>,
     /// Successor records to publish under this cursor CAS.
     pub successors: Vec<Successor>,
 }
 
 impl ViewWrites {
-    /// The writes that replace stored views, including keyed bookkeeping.
+    /// Starts a journal at the stored cursor.
     #[must_use]
-    pub fn between(from: &SessionViews, to: &SessionViews) -> Self {
+    pub fn new(expected_cursor: FeedSeq) -> Self {
         Self {
-            expected_cursor: from.cursor,
-            cursor: to.cursor,
-            upserts: to
-                .rows
-                .iter()
-                .filter(|(key, row)| from.rows.get(key) != Some(row))
-                .map(|(key, row)| (*key, row.clone()))
-                .collect(),
-            deletes: from
-                .rows
-                .keys()
-                .filter(|key| !to.rows.contains_key(key))
-                .copied()
-                .collect(),
-            calls: changed_entries(&from.state.calls, &to.state.calls),
-            open_turns: changed_entries(&from.state.open_turns, &to.state.open_turns),
-            processes: changed_entries(&from.state.processes, &to.state.processes),
+            expected_cursor,
+            touched: BTreeMap::new(),
+            calls: BTreeSet::new(),
+            open_turns: BTreeSet::new(),
+            processes: BTreeSet::new(),
             successors: Vec::new(),
         }
     }
 
-    /// Whether the run changed nothing.
+    /// The writes that replace stored views, including keyed bookkeeping.
+    #[must_use]
+    pub fn between(from: &SessionViews, to: &SessionViews) -> Self {
+        Self {
+            touched: changed_keys(&from.rows, &to.rows)
+                .map(|key| (key, from.rows.contains_key(&key)))
+                .collect(),
+            calls: changed_keys(&from.state.calls, &to.state.calls).collect(),
+            open_turns: changed_keys(&from.state.open_turns, &to.state.open_turns).collect(),
+            processes: changed_keys(&from.state.processes, &to.state.processes).collect(),
+            ..Self::new(from.cursor)
+        }
+    }
+
+    /// Whether the journal contains no row or bookkeeping writes.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.expected_cursor == self.cursor
-            && self.upserts.is_empty()
-            && self.deletes.is_empty()
+        self.touched.is_empty()
             && self.calls.is_empty()
             && self.open_turns.is_empty()
             && self.processes.is_empty()
@@ -83,17 +78,16 @@ impl ViewWrites {
     }
 }
 
-pub(super) fn changed_entries<K: Clone + Ord, V: Clone + PartialEq>(
+fn changed_keys<K: Clone + Ord, V: PartialEq>(
     from: &BTreeMap<K, V>,
     to: &BTreeMap<K, V>,
-) -> Vec<(K, Option<V>)> {
+) -> impl Iterator<Item = K> {
     to.iter()
-        .filter(|(key, value)| from.get(key) != Some(value))
-        .map(|(key, value)| (key.clone(), Some(value.clone())))
+        .filter(move |(key, value)| from.get(key) != Some(value))
+        .map(|(key, _)| key.clone())
         .chain(
             from.keys()
-                .filter(|key| !to.contains_key(key))
-                .map(|key| (key.clone(), None)),
+                .filter(move |key| !to.contains_key(key))
+                .cloned(),
         )
-        .collect()
 }

@@ -5,12 +5,9 @@
 //! the tree carries the revision the store last acknowledged
 //! (`stored_revision`), and the store publishes only over exactly that
 //! revision, so two handles of one tree cannot overwrite each other — and a
-//! load hands back raw rows that [`ProductAgentTree::reopen`] applies the
-//! reopen law to, so the law lives in the tree, not in SQL.
+//! load hands back raw rows for the coordinator to reopen.
 
 use std::collections::BTreeMap;
-
-use plakd_wire_types::topology::CandidateId;
 
 use super::{ProductAgentTree, TopologyError, TopologyErrorCode};
 
@@ -148,15 +145,12 @@ impl From<String> for TreeStoreError {
     }
 }
 
-/// A tree as its rows came back: no reopen law applied yet. Only
-/// [`ProductAgentTree::reopen`] turns one into a live tree, so a caller
-/// cannot forget the law.
+/// A tree as its rows came back, before coordinator reopen transitions.
 #[derive(Clone, Debug)]
 pub struct PersistedTree(pub(super) ProductAgentTree);
 
 impl PersistedTree {
-    pub(crate) fn hosted_publication(tree: &ProductAgentTree) -> Self {
-        let mut tree = tree.clone();
+    pub(crate) fn hosted_publication(mut tree: ProductAgentTree) -> Self {
         tree.stored_revision = tree.revision;
         Self(tree)
     }
@@ -172,47 +166,6 @@ impl PersistedTree {
         }
         self.0.retired_children = rows;
         self
-    }
-
-    /// Builds the rows a store read back. Exact reconstruction: nothing is
-    /// derived here that the reopen law owns.
-    #[must_use]
-    pub fn from_rows(
-        tree_id: String,
-        root_agent_id: String,
-        revision: u64,
-        host_generation: u64,
-        state: super::TreeAdmissionState,
-        writer_mode: crate::orchestration::protocol::WriterMode,
-        selected_tuple: String,
-        launch_checkout: std::path::PathBuf,
-        snapshot: crate::orchestration::epoch::OrchestrationSnapshot,
-        nodes: BTreeMap<String, super::NodeRecord>,
-        grants: BTreeMap<String, crate::orchestration::protocol::TopologyGrant>,
-        attempts: BTreeMap<crate::orchestration::protocol::AttemptId, super::AttemptRecord>,
-        candidates: BTreeMap<CandidateId, super::CandidateRecord>,
-        workspaces: BTreeMap<String, super::WorkspaceRecord>,
-        messages: BTreeMap<String, super::MailRecord>,
-        operations: BTreeMap<String, super::OperationRecord>,
-    ) -> Self {
-        Self(ProductAgentTree::from_persisted(
-            tree_id,
-            root_agent_id,
-            revision,
-            host_generation,
-            state,
-            writer_mode,
-            selected_tuple,
-            launch_checkout,
-            snapshot,
-            nodes,
-            grants,
-            attempts,
-            candidates,
-            workspaces,
-            messages,
-            operations,
-        ))
     }
 
     /// Attaches the `agent_commands` and `agent_feed_cursors` rows a store
@@ -242,7 +195,6 @@ impl PersistedTree {
             forked_from,
             runner_ancestors,
         };
-        self.0.ensure_cell_budgets();
         self
     }
 
@@ -255,38 +207,6 @@ impl PersistedTree {
 
     pub(crate) fn into_rows(self) -> ProductAgentTree {
         self.0
-    }
-}
-
-impl ProductAgentTree {
-    /// The durable rows of this tree, exactly as a store would hand them
-    /// back: process-local state (queued effects, fault reasons, the VCS
-    /// port, the wait notifier) is not part of them.
-    #[must_use]
-    pub fn to_persisted(&self) -> PersistedTree {
-        let mut rows = Self::from_persisted(
-            self.tree_id.clone(),
-            self.root_agent_id.clone(),
-            self.revision,
-            self.host_generation,
-            self.state,
-            self.writer_mode,
-            self.selected_tuple.clone(),
-            self.launch_checkout.clone(),
-            self.header_snapshot().clone(),
-            self.nodes.clone(),
-            self.grants.clone(),
-            self.attempts.clone(),
-            self.candidates.clone(),
-            self.workspaces.clone(),
-            self.messages.clone(),
-            self.operations.clone(),
-        );
-        rows.commands.clone_from(&self.commands);
-        rows.feed_cursors.clone_from(&self.feed_cursors);
-        rows.lineage.clone_from(&self.lineage);
-        rows.ensure_cell_budgets();
-        PersistedTree(rows)
     }
 }
 

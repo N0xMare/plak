@@ -4,8 +4,8 @@ use plakous::sessions::feed::FeedFact;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::hosted::product::{self, ProductTransaction, line_object};
-use crate::hosted::sessions::projector::SubmissionKind;
+use crate::hosted::product::line_object;
+use crate::hosted::sessions::projector::{SessionViews, SubmissionKind};
 use crate::orchestration::protocol::TopologyErrorCode;
 use crate::orchestration::store::DoTreeStore;
 use crate::orchestration::tree::hosted::HostedRunners;
@@ -25,6 +25,7 @@ use crate::hosted::cloud::{
 mod genesis;
 mod navigator;
 mod projection;
+mod rows;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 mod topology;
@@ -119,20 +120,18 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let mut replies = Vec::with_capacity(batch.len());
         for envelope in batch {
             let delivery = self.store.coordinate(|tx, tree| {
-                let protocol = self.object.bind(tx).map_err(product::protocol_error)?;
+                let protocol = self.object.bind(tx)?;
                 let revision = tree.as_ref().map(|tree| tree.revision);
-                let delivery = protocol
-                    .receive(
-                        envelope,
-                        ack,
-                        |_, expect| {
-                            Ok(expect
-                                .tree_revision
-                                .is_none_or(|value| Some(value) == revision))
-                        },
-                        |_, frame, _| self.apply(tx, tree, frame, now).map_err(operation),
-                    )
-                    .map_err(product::protocol_error)?;
+                let delivery = protocol.receive(
+                    envelope,
+                    ack,
+                    |_, expect| {
+                        Ok(expect
+                            .tree_revision
+                            .is_none_or(|value| Some(value) == revision))
+                    },
+                    |_, frame, _| self.apply(tx, tree, frame, now).map_err(operation),
+                )?;
                 // What the frame committed may owe the runner a seal or a
                 // reclamation; it is recorded in the same transaction.
                 if let Some(tree) = tree.as_mut() {
@@ -172,46 +171,20 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             );
         };
         if frame.stream.src == "home" {
+            let close = matches!(request, TreeRequest::CloseNode { .. });
             return match request {
                 TreeRequest::Submit { submission } => self.submit(tx, tree, &submission, now),
                 TreeRequest::InterruptRoot { turn } => {
                     self.interrupt_root(tx, tree, turn, &frame.msg_id, now)
                 }
-                TreeRequest::CloseNode { caller, target } => {
-                    let request = crate::orchestration::protocol::AttemptScopedRequest {
-                        agent_id: target,
-                        expected_attempt_id: None,
+                TreeRequest::CloseNode { caller, target }
+                | TreeRequest::InterruptNode { caller, target } => {
+                    let ids = match tree.hosted_control_scope(&caller, &target, close) {
+                        Ok(ids) => ids,
+                        Err(error) => return refusal(error.code, error.message),
                     };
-                    match self.control_nodes(
-                        tx,
-                        tree,
-                        &caller,
-                        &request,
-                        &frame.msg_id,
-                        true,
-                        now,
-                    )? {
-                        Ok(_) => encode(ControlReply::Accepted),
-                        Err(error) => refusal(error.code, error.message),
-                    }
-                }
-                TreeRequest::InterruptNode { caller, target } => {
-                    let request = crate::orchestration::protocol::AttemptScopedRequest {
-                        agent_id: target,
-                        expected_attempt_id: None,
-                    };
-                    match self.control_nodes(
-                        tx,
-                        tree,
-                        &caller,
-                        &request,
-                        &frame.msg_id,
-                        false,
-                        now,
-                    )? {
-                        Ok(_) => encode(ControlReply::Accepted),
-                        Err(error) => refusal(error.code, error.message),
-                    }
+                    self.apply_control_ids(tx, tree, &ids, &frame.msg_id, close, now)?;
+                    encode(ControlReply::Accepted)
                 }
                 TreeRequest::StopAll { caller } => {
                     self.stop_all(tx, tree, &caller, &frame.msg_id, now)
@@ -300,11 +273,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 line: withdrawing,
                 command,
             } => {
-                let owned = tree.hosted_line_node(&line).is_some_and(|node| {
-                    tree.command(&command)
-                        .is_some_and(|known| known.recipient == node.agent_id)
-                });
-                if line != withdrawing || !owned {
+                if Self::line_command_node(tree, &line, &withdrawing, &command).is_none() {
                     return refusal(
                         TopologyErrorCode::GrantDenied,
                         "withdrawal names another line's command",
@@ -332,7 +301,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         submission: &Submission,
         now: i64,
     ) -> Result<Value> {
-        let id = ProductTransaction::new(tx, tree).root_session_id()?;
+        let id = rows::root_session_id(tx, tree)?;
         let node = tree.root_agent_id.clone();
         if matches!(
             tree.node(&node).map_err(topology_error)?.status,
@@ -344,9 +313,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 "root line cannot accept submissions",
             );
         }
-        if let Some(prior) =
-            ProductTransaction::new(tx, tree).submission(&id, &submission.command_id)?
-        {
+        if let Some(prior) = rows::submission(tx, &id, &submission.command_id)? {
             if prior == *submission {
                 return encode(&submission.command_id);
             }
@@ -370,7 +337,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         // leaves it unread for the next turn. A command the tree already
         // holds keeps the batch it was bound with.
         let (text, mail) = match tree.command(&submission.command_id) {
-            Some(stored) if product::carries_submission(stored, &submission.canonical_command) => {
+            Some(stored) if rows::carries_submission(stored, &submission.canonical_command) => {
                 (stored.text.clone(), stored.message_ids.clone())
             }
             _ if submission.kind == SubmissionKind::SendNowSteer
@@ -398,8 +365,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             };
             return refusal(code, error.message);
         }
-        let product = ProductTransaction::new(tx, tree);
-        product.submit(&id, submission)?;
+
+        rows::submit(tx, &id, submission)?;
         if !known
             && tree
                 .node(&node)
@@ -407,8 +374,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 .session_locator
                 .is_some()
         {
-            let effect = product.command_effect(&submission.command_id, Some(&id))?;
-            product.enqueue_effect(&self.object, &effect, now)?;
+            let effect = rows::command_effect(tx, tree, &submission.command_id)?;
+            rows::enqueue_effect(tx, &self.object, &effect, now)?;
         }
         encode(&submission.command_id)
     }
@@ -417,28 +384,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     /// one publication. A fenced command is never queued again.
     pub fn acknowledge(&self, receipt: &Receipt, now: i64) -> Result<Acknowledgement> {
         self.store.update_with(|tx, tree| {
-            let protocol = self.object.bind(tx).map_err(product::protocol_error)?;
-            // Dispatch on the committed outbox head, not on untrusted receipt contents.
-            let head = protocol
-                .pending(&receipt.stream.dst, 1)
-                .map_err(product::protocol_error)?;
-            if head
-                .first()
-                .is_some_and(|frame| frame.seq == receipt.seq && frame.body.get("op").is_some())
-            {
-                return protocol
-                    .acknowledge(receipt, now, |_, frame, receipt| {
-                        self.reconcile_control(tx, tree, frame, receipt, now)
-                            .map_err(operation)
-                    })
-                    .map_err(product::protocol_error);
-            }
-            let (result, effect) = ProductTransaction::new(tx, tree).acknowledge_receipt(
-                &self.object,
-                receipt,
-                now,
-            )?;
-            if let Some((effect, outcome)) = effect {
+            let protocol = self.object.bind(tx)?;
+            // The protocol supplies the exact committed head only after matching the receipt.
+            Ok(protocol.acknowledge(receipt, now, |_, frame, receipt| {
+                if frame.body.get("op").is_some() {
+                    return self
+                        .reconcile_control(tx, tree, frame, receipt, now)
+                        .map_err(operation);
+                }
+                let (effect, outcome) =
+                    rows::settle_effect(tx, tree, frame, receipt).map_err(operation)?;
                 if outcome != ControlReply::Accepted {
                     tree.withdraw_command(&effect.command.command_id);
                     // A child's Start, corrective round or follow-up is the
@@ -461,11 +416,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                             });
                     if outcome == ControlReply::OutcomeUnknown || stranded {
                         tree.hosted_line_refused(&effect.command.recipient);
-                        self.settle_waits(tx, tree, now)?;
+                        self.settle_waits(tx, tree, now).map_err(operation)?;
                     }
                 }
-            }
-            Ok(result)
+                Ok(())
+            })?)
         })
     }
 
@@ -512,12 +467,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     /// Postpone a still-pending delivery after a transport failure.
     pub fn retry_at(&self, dst: &str, seq: i64, deadline: i64) -> Result<bool> {
         self.store
-            .reschedule_redelivery(&self.object, dst, seq, deadline)
+            .read_with(|tx| Ok(self.object.bind(tx)?.retry_at(dst, seq, deadline)?))
     }
 
     /// Time to program the platform alarm after the transaction commits.
     pub fn next_alarm(&self) -> Result<Option<i64>> {
-        self.store.outbox_next_alarm(&self.object)
+        self.store
+            .read_with(|tx| Ok(self.object.bind(tx)?.next_alarm()?))
     }
 
     /// Verify that an ephemeral observation came from a bound Line.
@@ -530,42 +486,49 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         else {
             return Ok(false);
         };
-        Ok(self
-            .store
-            .load(&self.store.claim().tree_id)?
-            .is_some_and(|tree| {
-                tree.rows().hosted_line_node(&line).is_some_and(|node| {
+        self.store.inspect(|_, tree| {
+            Ok(tree
+                .and_then(|tree| tree.hosted_line_node(&line))
+                .is_some_and(|node| {
                     node.status != NodeStatus::Closed && node.session_locator.is_some()
-                })
-            }))
+                }))
+        })
+    }
+
+    /// Attachments need the visible rows and summary, not the command journal
+    /// or the projector's call, process and open-turn indexes.
+    fn attachment(tx: &D::Tx<'_>, tree: &ProductAgentTree, node: &str) -> Result<SessionViews> {
+        let Some(id) = Self::conversation(tx, tree, node)? else {
+            return Ok(SessionViews::empty());
+        };
+        let views = match rows::view_state(tx, &id)? {
+            Some((cursor, state)) => SessionViews {
+                cursor,
+                state,
+                rows: rows::transcript(tx, &id)?,
+            },
+            None => SessionViews::empty(),
+        };
+        let notices = if node == tree.root_agent_id {
+            rows::notices(tx, &id)?
+        } else {
+            Vec::new()
+        };
+        Ok(views.transcript(notices))
     }
 
     /// Latest committed attachment baseline. An exact cursor needs no frame.
     pub fn attach(&self, node: &str, cursor: Option<u64>) -> Result<Option<TreeFrame>> {
-        use crate::hosted::sessions::projector::SessionViews;
-        self.store.update_with(|tx, tree| {
-            let _ = tree.node(node).map_err(topology_error)?;
+        self.store.inspect(|tx, tree| {
+            let tree =
+                tree.ok_or_else(|| TreeStoreError::unavailable("tree genesis is not published"))?;
+            tree.node(node).map_err(topology_error)?;
             if cursor == Some(tree.revision) {
                 return Ok(None);
             }
-            let conversation = Self::conversation(tx, tree, node)?;
-            let product = ProductTransaction::new(tx, tree);
-            let views = conversation
-                .as_deref()
-                .map(|id| product.views(id))
-                .transpose()?
-                .flatten();
-            let intents = conversation
-                .as_deref()
-                .filter(|_| node == tree.root_agent_id)
-                .map(|id| product.intents(id))
-                .transpose()?
-                .unwrap_or_default();
-            let transcript = views
-                .unwrap_or_else(SessionViews::empty)
-                .transcript(&intents)
-                .into_iter()
-                .map(|(_, row)| row)
+            let transcript = Self::attachment(tx, tree, node)?
+                .rows
+                .into_values()
                 .collect();
             let roster = tree
                 .preorder_ids()
@@ -589,36 +552,15 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         read: &crate::hosted::cloud::home::wire::AttachmentRead,
     ) -> Result<Option<crate::hosted::cloud::home::wire::AttachmentView>> {
         use crate::hosted::cloud::home::wire::Viewport;
-        use crate::hosted::sessions::projector::SessionViews;
         use plakd_wire_types::views::transcript::TranscriptScope;
-        self.store.coordinate(|tx, tree| {
-            let Some(tree) = tree.as_ref() else {
+        self.store.inspect(|tx, tree| {
+            let Some(tree) = tree else {
                 return Ok(None);
             };
             let Ok(record) = tree.node(node) else {
                 return Ok(None);
             };
-            let id = Self::conversation(tx, tree, node)?;
-            let product = ProductTransaction::new(tx, tree);
-            let views = id
-                .as_deref()
-                .map(|id| product.views(id))
-                .transpose()?
-                .flatten();
-            let intents = id
-                .as_deref()
-                .filter(|_| node == tree.root_agent_id)
-                .map(|id| product.intents(id))
-                .transpose()?
-                .unwrap_or_default();
-            let rows: BTreeMap<_, _> = views
-                .as_ref()
-                .map_or_else(
-                    || SessionViews::empty().transcript(&intents),
-                    |view| view.transcript(&intents),
-                )
-                .into_iter()
-                .collect();
+            let SessionViews { state, rows, .. } = Self::attachment(tx, tree, node)?;
             Viewport {
                 scope: if node == tree.root_agent_id {
                     TranscriptScope::Root
@@ -629,13 +571,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 line: record.line_id.as_ref().map(line_object),
                 node_key: &format!("{}:{node}", tree.tree_id),
                 active: tree.hosted_active_turn(node),
-                latest: views
-                    .as_ref()
-                    .and_then(|view| view.state.last_root_turn.as_ref()),
+                latest: state.last_root_turn.as_ref(),
                 rows,
-                binding: views
-                    .as_ref()
-                    .and_then(|view| view.state.effective_presentation.as_deref())
+                binding: state
+                    .effective_presentation
+                    .as_deref()
                     .and_then(|presentation| binding(record, presentation)),
                 usage: Some(Self::session_usage(tx, tree, node)?),
             }
@@ -654,24 +594,14 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         node: &str,
     ) -> Result<plakd_wire_types::v14::SessionUsageView> {
         use plakd_wire_types::v14::{AgentUsage, SessionUsageView, UsageTotals};
-        let product = ProductTransaction::new(tx, tree);
-        let mut within = std::collections::BTreeSet::new();
+
         let mut view = SessionUsageView::default();
-        // Preorder lists a parent before its children.
-        for id in tree.preorder_ids() {
-            let below = tree.node(&id).is_ok_and(|record| {
-                record
-                    .parent_agent_id
-                    .as_ref()
-                    .is_some_and(|parent| within.contains(parent))
-            });
-            if id != node && !below {
-                continue;
-            }
+        for id in tree.subtree_ids(node) {
             let (recorded, last_turn) = Self::conversation(tx, tree, &id)?
-                .map(|session| product.view_usage(&session))
+                .map(|session| rows::view_state(tx, &session))
                 .transpose()?
                 .flatten()
+                .map(|(_, state)| (state.usage, state.last_turn))
                 .unwrap_or_default();
             let usage = UsageTotals {
                 turns: recorded.turns,
@@ -686,11 +616,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             };
             view.total.add(&usage);
             view.agents.push(AgentUsage {
-                agent_id: id.clone(),
+                agent_id: id,
                 usage,
                 last_turn,
             });
-            within.insert(id);
         }
         Ok(view)
     }
@@ -705,10 +634,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         call_id: &str,
     ) -> Result<Option<crate::hosted::cloud::call_detail::CallTarget>> {
         use crate::hosted::cloud::call_detail::CallTarget;
-        use crate::hosted::sessions::projector::SessionViews;
         use plakd_wire_types::views::transcript::TranscriptRow;
-        self.store.coordinate(|tx, tree| {
-            let Some(tree) = tree.as_ref() else {
+        self.store.inspect(|tx, tree| {
+            let Some(tree) = tree else {
                 return Ok(None);
             };
             let node = agent.unwrap_or(&tree.root_agent_id);
@@ -720,23 +648,15 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 return Ok(Some(CallTarget::no_session_yet()));
             };
             let preview = if agent.is_none() {
-                let id = Self::conversation(tx, tree, node)?;
-                if let Some(id) = id.as_deref() {
-                    let product = ProductTransaction::new(tx, tree);
-                    let views = product.views(id)?.unwrap_or_else(SessionViews::empty);
-                    let intents = product.intents(id)?;
-                    views
-                        .transcript(&intents)
-                        .into_iter()
-                        .find_map(|(_, row)| match row {
-                            TranscriptRow::Tool(tool) if tool.call_id == call_id => {
-                                Some(Box::new(tool))
-                            }
-                            _ => None,
-                        })
-                } else {
-                    None
-                }
+                Self::attachment(tx, tree, node)?
+                    .rows
+                    .into_values()
+                    .find_map(|row| match row {
+                        TranscriptRow::Tool(tool) if tool.call_id == call_id => {
+                            Some(Box::new(tool))
+                        }
+                        _ => None,
+                    })
             } else {
                 None
             };
@@ -757,8 +677,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     ) -> Result<Option<crate::hosted::cloud::home::wire::AgentView>> {
         use crate::hosted::cloud::home::wire::{AgentCursor, Viewport};
         use plakd_wire_types::views::transcript::TranscriptScope;
-        self.store.coordinate(|tx, tree| {
-            let Some(tree) = tree.as_ref() else {
+        self.store.inspect(|tx, tree| {
+            let Some(tree) = tree else {
                 return Ok(None);
             };
             if agent == tree.root_agent_id {
@@ -768,28 +688,28 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 return Ok(None);
             };
             let session = Self::conversation(tx, tree, agent)?;
-            let product = ProductTransaction::new(tx, tree);
+
             let position = session
                 .as_deref()
-                .map(|id| product.view_position(id))
+                .map(|id| rows::view_state(tx, id))
                 .transpose()?
                 .flatten();
             let at = AgentCursor {
                 session: session.as_deref().unwrap_or_default(),
-                cursor: position.map_or(0, |(cursor, _)| cursor),
-                nested: position.map_or(0, |(_, nested)| nested),
+                cursor: position.as_ref().map_or(0, |(cursor, _)| cursor.get()),
+                nested: position
+                    .as_ref()
+                    .map_or(0, |(_, state)| state.nested_revision),
             };
             // An agent that did not move is answered from its cursor alone.
             if let Some(unmoved) = read.unmoved(at) {
                 return Ok(Some(unmoved));
             }
-            let rows = session
-                .as_deref()
-                .map(|id| product.views(id))
-                .transpose()?
-                .flatten()
-                .map(|view| view.rows)
-                .unwrap_or_default();
+            let rows = if position.is_some() {
+                rows::transcript(tx, at.session)?
+            } else {
+                BTreeMap::new()
+            };
             Viewport {
                 scope: TranscriptScope::Agent(agent.to_owned()),
                 revision: tree.revision,
@@ -811,8 +731,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     /// call so an explicit refresh answers even when nothing changed.
     pub fn topology_view(&self) -> Result<Option<plakd_wire_types::views::TreeView>> {
         let paired = self.paired();
-        self.store.coordinate(|tx, tree| {
-            let Some(tree) = tree.as_ref() else {
+        self.store.inspect(|tx, tree| {
+            let Some(tree) = tree else {
                 return Ok(None);
             };
             let session = Self::runner_name(tx, tree)?;
@@ -826,8 +746,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
 
     /// The exact root turn used to fence a non-attached stop at Tree admission.
     pub fn root_turn(&self) -> Result<Option<String>> {
-        self.store.coordinate(|_, tree| {
-            Ok(tree.as_ref().and_then(|tree| {
+        self.store.inspect(|_, tree| {
+            Ok(tree.and_then(|tree| {
                 tree.hosted_active_turn(&tree.root_agent_id)
                     .map(str::to_owned)
             }))
@@ -837,8 +757,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     /// The root's line object, for a delete that first withdraws the
     /// root's unstarted prompt.
     pub fn root_line(&self) -> Result<Option<String>> {
-        self.store.coordinate(|_, tree| {
-            Ok(tree.as_ref().and_then(|tree| {
+        self.store.inspect(|_, tree| {
+            Ok(tree.and_then(|tree| {
                 let root = tree.node(&tree.root_agent_id).ok()?;
                 root.line_id.as_ref().map(line_object)
             }))
@@ -849,15 +769,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     /// enqueues `LineControl::Close` for every non-closed node line so Home can delete
     /// the session without leaving active turns or runner leases behind.
     pub fn close_for_delete(&self, now: i64) -> Result<bool> {
-        self.store.coordinate(|tx, tree| {
-            let Some(tree) = tree.as_ref() else {
+        self.store.inspect(|tx, tree| {
+            let Some(tree) = tree else {
                 return Ok(true);
             };
             let busy = tree.nodes().values().any(|node| node.active_turn)
-                || tree
-                    .commands()
-                    .values()
-                    .any(|cmd| cmd.fact.is_none() && !cmd.withdrawn);
+                || tree.commands().values().any(AgentCommand::unresolved);
             if busy {
                 return Ok(false);
             }
@@ -930,14 +847,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         control: &LineControl,
         now: i64,
     ) -> Result<()> {
-        self.object
-            .bind(tx)
-            .and_then(|protocol| {
-                protocol.enqueue(&line_object(line), id, expect, now, |_| {
-                    Ok(serde_json::to_value(control)?)
-                })
+        self.object.bind(tx).and_then(|protocol| {
+            protocol.enqueue(&line_object(line), id, expect, now, |_| {
+                Ok(serde_json::to_value(control)?)
             })
-            .map_err(product::protocol_error)?;
+        })?;
         Ok(())
     }
 }

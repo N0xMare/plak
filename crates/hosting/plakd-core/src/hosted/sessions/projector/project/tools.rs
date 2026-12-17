@@ -1,10 +1,10 @@
 use super::{
-    ActivityKind, ActivityState, Applier, CallRead, CallTarget, CallView, ProjectError, ResultRead,
-    RowKey, ToolItem, TranscriptRow, compose_counts_subject, projected_tool_subject, settle,
-    tool_row,
+    ActivityKind, ActivityState, CallRead, CallTarget, CallView, ProjectError, ResultRead, RowKey,
+    ToolItem, TranscriptProjector, TranscriptRow, compose_counts_subject, projected_tool_subject,
+    settle, tool_row,
 };
 
-impl Applier<'_> {
+impl TranscriptProjector<'_> {
     pub(super) fn hosted_result(&mut self, call_id: &str, result: &ResultRead) {
         let Some(call) = self.views.state.calls.get_mut(call_id) else {
             return;
@@ -13,6 +13,7 @@ impl Applier<'_> {
             return;
         }
         call.settled = true;
+        self.writes.calls.insert(call_id.to_owned());
         let key = call.key;
         let Some(TranscriptRow::Tool(mut tool)) = self.views.rows.get(&key).cloned() else {
             return;
@@ -38,31 +39,24 @@ impl Applier<'_> {
             return Ok(());
         };
         let key = self.call_key(&call_id, turn_id, || {
-            tool_row(&call_id, &canonical, &exposed, arguments.as_deref())
+            tool_row(&call_id, canonical, exposed, arguments.as_deref())
         });
         self.count(&call_id);
         if result.is_some()
-            && self
-                .views
-                .state
-                .calls
-                .get(&call_id)
-                .is_some_and(|call| call.settled)
+            && let Some(call) = self.views.state.calls.get_mut(&call_id)
         {
-            self.resolved_calls.push(call_id.clone());
+            if call.settled {
+                self.resolved_calls.push(call_id.clone());
+            }
+            call.settled = true;
         }
         let Some(TranscriptRow::Tool(mut tool)) = self.views.rows.get(&key).cloned() else {
-            if result.is_some()
-                && let Some(call) = self.views.state.calls.get_mut(&call_id)
-            {
-                call.settled = true;
-            }
             return Ok(());
         };
         // The committed call block names the canonical tool and its
         // arguments; the effect's facts named only what the model called.
-        if tool.name != canonical {
-            let fresh = tool_row(&call_id, &canonical, &exposed, arguments.as_deref());
+        if tool.name != *canonical {
+            let fresh = tool_row(&call_id, canonical, exposed, arguments.as_deref());
             tool.name = fresh.name;
             tool.kind = fresh.kind;
             tool.exposed_name = fresh.exposed_name;
@@ -70,32 +64,13 @@ impl Applier<'_> {
             tool.wait = tool.wait.or(fresh.wait);
         }
         if tool.subject.is_none() {
-            tool.subject = projected_tool_subject(&canonical, arguments.as_deref());
+            tool.subject = projected_tool_subject(canonical, arguments.as_deref());
         }
-        let call = self.views.state.calls.get_mut(&call_id);
-        if let Some(result) = result.as_ref() {
-            if let Some(call) = call {
-                call.settled = true;
-            }
+        if let Some(result) = result {
             settle(&mut tool, result);
         }
         if tool.kind == ActivityKind::Compose {
-            let mut count = 0;
-            let mut failed = 0;
-            for child in self.views.rows.values().filter_map(TranscriptRow::as_tool) {
-                if child.parent_call_id.as_deref() == Some(&call_id) {
-                    count += 1;
-                    failed += usize::from(matches!(
-                        child.activity_state(),
-                        ActivityState::Failed { .. }
-                    ));
-                }
-            }
-            tool.subject = Some(compose_counts_subject(
-                count,
-                failed,
-                self.views.state.truncated,
-            ));
+            tool.subject = Some(self.views.compose_subject(&call_id));
         }
         self.replace(key, TranscriptRow::Tool(tool));
         Ok(())
@@ -129,6 +104,7 @@ impl Applier<'_> {
                 })
         });
         let key = existing.map_or_else(|| self.next_key(), |(key, _)| key);
+        self.writes.calls.insert(call_id.to_owned());
         self.views.state.calls.insert(
             call_id.to_owned(),
             CallView {
@@ -146,11 +122,29 @@ impl Applier<'_> {
     }
 
     pub(super) fn count(&mut self, call_id: &str) {
+        self.writes.calls.insert(call_id.to_owned());
         if let Some(call) = self.views.state.calls.get_mut(call_id)
             && !call.counted
         {
             call.counted = true;
             self.views.state.counters.tool_calls += 1;
         }
+    }
+}
+
+impl super::SessionViews {
+    pub(super) fn compose_subject(&self, parent: &str) -> String {
+        let mut count = 0;
+        let mut failed = 0;
+        for child in self.rows.values().filter_map(TranscriptRow::as_tool) {
+            if child.parent_call_id.as_deref() == Some(parent) {
+                count += 1;
+                failed += usize::from(matches!(
+                    child.activity_state(),
+                    ActivityState::Failed { .. }
+                ));
+            }
+        }
+        compose_counts_subject(count, failed, self.state.truncated)
     }
 }

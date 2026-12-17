@@ -19,7 +19,7 @@ impl ProductAgentTree {
         let Some(ceiling) = self.attempt_turn_ceiling(agent_id) else {
             return false;
         };
-        self.current_attempt(agent_id)
+        self.attempt(agent_id)
             .is_some_and(|attempt| attempt.usage.turns >= ceiling)
     }
 }

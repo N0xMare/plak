@@ -1,28 +1,17 @@
 //! Durable transcript facts of a wait, derived from its arguments and result.
 
 use plakd_wire_types::topology::WaitAgentsRequest;
-use plakd_wire_types::views::transcript::WaitFacts;
+use plakd_wire_types::views::transcript::{ToolItem, WaitFacts};
 use serde_json::Value;
 
-/// The facts a wait starts with: its requested ceiling. `None` for a call
-/// that is not a wait (`wait_agents`, or a process wait).
-pub(crate) fn wait_started(
-    name: &str,
-    process_label: Option<&str>,
-    args: Option<&Value>,
-) -> Option<WaitFacts> {
-    let timeout_ms = if name == "wait_agents" {
-        args.and_then(|args| serde_json::from_value::<WaitAgentsRequest>(args.clone()).ok())
-            .and_then(|request| request.validate().ok())
-    } else if process_label == Some("process_session_wait") {
-        args.and_then(|args| {
-            ["yield_time_ms", "timeout_ms"]
-                .iter()
-                .find_map(|key| args.get(key).and_then(Value::as_u64))
-        })
-    } else {
+pub(crate) fn wait_started(name: &str, args: Option<&str>) -> Option<WaitFacts> {
+    if name != "wait_agents" {
         return None;
-    };
+    }
+    let timeout_ms = args
+        .and_then(|args| serde_json::from_str(args).ok())
+        .and_then(|args| serde_json::from_value::<WaitAgentsRequest>(args).ok())
+        .and_then(|request| request.validate().ok());
     Some(WaitFacts {
         timeout_ms,
         ..WaitFacts::default()
@@ -32,31 +21,18 @@ pub(crate) fn wait_started(
 /// The facts a wait ends with, from the facts it started with and its own
 /// whole result. A failed wait keeps its timeout and actual wait; its error is
 /// the row's state.
-pub(crate) fn wait_settled(
-    name: &str,
-    started: Option<WaitFacts>,
-    result: Option<&Value>,
-    succeeded: bool,
-    waited_ms: Option<u64>,
-    process_ids: Option<&[String]>,
-) -> Option<WaitFacts> {
-    let mut facts = started?;
+pub(crate) fn wait_settled(tool: &mut ToolItem, succeeded: bool, preview: &str) {
+    let waited_ms = tool.duration_ms();
+    let Some(facts) = &mut tool.wait else {
+        return;
+    };
     facts.waited_ms = waited_ms;
-    if let Some(result) = result.filter(|_| succeeded) {
-        if name == "wait_agents" {
-            agent_wake(&await_receipt(result), &mut facts);
-        } else if let Some([id]) = process_ids {
-            facts.woke_by =
-                super::projection_tools::process_wait_outcome(result, id).map(|outcome| {
-                    if outcome == "still running" {
-                        "timeout".to_owned()
-                    } else {
-                        outcome
-                    }
-                });
-        }
+    if succeeded
+        && tool.name == "wait_agents"
+        && let Ok(result) = serde_json::from_str(preview)
+    {
+        agent_wake(&await_receipt(&result), facts);
     }
-    Some(facts)
 }
 
 pub(crate) fn await_receipt(result: &Value) -> std::borrow::Cow<'_, Value> {

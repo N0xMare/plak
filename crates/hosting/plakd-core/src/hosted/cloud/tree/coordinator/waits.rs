@@ -12,7 +12,7 @@ use crate::orchestration::tree::{MailRecord, OperationRecord, TopologyError};
 use super::super::{TopologyCall, TopologyReply, WAIT_OUTPUT_BYTES, WaitResult, WaitRow};
 use super::{
     Database, Expectations, LineControl, NodeLineId, ProductAgentTree, Result, TopologyErrorCode,
-    TreeCoordinator, TreeStoreError, Value, encode, product,
+    TreeCoordinator, TreeStoreError, Value, encode,
 };
 use crate::hosted::cloud::line::topology::call_identity;
 
@@ -121,16 +121,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     "no pending children or unread mail",
                 )));
             }
-            self.object
-                .bind(tx)
-                .and_then(|protocol| {
-                    protocol.set_timer(
-                        LocalTimerKind::WaitAgent,
-                        &record.operation_id,
-                        wait.deadline,
-                    )
-                })
-                .map_err(product::protocol_error)?;
+            self.object.bind(tx).and_then(|protocol| {
+                protocol.set_timer(
+                    LocalTimerKind::WaitAgent,
+                    &record.operation_id,
+                    wait.deadline,
+                )
+            })?;
             None
         };
         record.tool_name = WAIT.to_owned();
@@ -143,15 +140,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         tx: &D::Tx<'_>,
         tree: &ProductAgentTree,
     ) -> Result<()> {
-        let protocol = self.object.bind(tx).map_err(product::protocol_error)?;
+        let protocol = self.object.bind(tx)?;
         for record in pending_waits(tree) {
-            protocol
-                .set_timer(
-                    LocalTimerKind::WaitAgent,
-                    &record.operation_id,
-                    read_wait(record)?.deadline,
-                )
-                .map_err(product::protocol_error)?;
+            protocol.set_timer(
+                LocalTimerKind::WaitAgent,
+                &record.operation_id,
+                read_wait(record)?.deadline,
+            )?;
         }
         Ok(())
     }
@@ -174,10 +169,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
 
     pub(super) fn expire_wait(&self, timer: &Timer, key: &str, now: i64) -> Result<()> {
         self.store.update_with(|tx, tree| {
-            let protocol = self.object.bind(tx).map_err(product::protocol_error)?;
-            if protocol
-                .take_timer(timer, now)
-                .map_err(product::protocol_error)?
+            let protocol = self.object.bind(tx)?;
+            if protocol.take_timer(timer, now)?
                 && let Some(record) = tree.operations().get(key).cloned()
                 && record.tool_name == WAIT
                 && record.terminal_response.is_none()
@@ -244,12 +237,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 },
                 now,
             )?;
-            self.object
-                .bind(tx)
-                .and_then(|protocol| {
-                    protocol.cancel_timer(LocalTimerKind::WaitAgent, &record.operation_id)
-                })
-                .map_err(product::protocol_error)?;
+            self.object.bind(tx).and_then(|protocol| {
+                protocol.cancel_timer(LocalTimerKind::WaitAgent, &record.operation_id)
+            })?;
             tree.put_hosted_operation(record);
         }
         Ok(())
@@ -258,8 +248,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     fn retire_wait(&self, tx: &D::Tx<'_>, tree: &mut ProductAgentTree, id: &str) -> Result<()> {
         self.object
             .bind(tx)
-            .and_then(|protocol| protocol.cancel_timer(LocalTimerKind::WaitAgent, id))
-            .map_err(product::protocol_error)?;
+            .and_then(|protocol| protocol.cancel_timer(LocalTimerKind::WaitAgent, id))?;
         tree.remove_hosted_operation(id);
         Ok(())
     }

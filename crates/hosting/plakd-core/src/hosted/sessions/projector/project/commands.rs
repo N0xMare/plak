@@ -1,14 +1,16 @@
+use plakous::model::HistorySegmentKind as Kind;
+
 use super::{
-    Anchored, Applier, Delivery, Derived, FeedCommandKind, Lane, NOT_RETAINED_ROW, NoticeScope,
-    OpenTurn, PauseCause, ROUND_PROSE_ORDINAL, ReadActor, ReadItem, ReadPart, RowKey,
-    TranscriptRow, control_error_label, host_owns_subject, item_rows, session_wide, tool_row,
+    Anchored, Delivery, FeedCommandKind, Lane, NoticeScope, OpenTurn, PauseCause,
+    ROUND_PROSE_ORDINAL, ReadActor, ReadItem, ReadPart, RowKey, TranscriptProjector, TranscriptRow,
+    control_error_label, host_owns_subject, session_wide, tool_row,
 };
 use crate::hosted::sessions::projector::LastRootTurn;
 use crate::hosted::sessions::projector::{
     RootContinuationCause, RootContinuationDecision, RootStopAnchor,
 };
 
-impl Applier<'_> {
+impl TranscriptProjector<'_> {
     pub(super) fn command_rejected(
         &mut self,
         command_id: &str,
@@ -70,6 +72,7 @@ impl Applier<'_> {
                         committed_after_prompt: false,
                         history_seen: host_wake,
                     });
+                    self.writes.open_turns.insert(turn_id.to_string());
                     self.views.state.open_turns.insert(
                         turn_id.to_string(),
                         OpenTurn {
@@ -136,9 +139,12 @@ impl Applier<'_> {
                 }
             }
             FeedCommandKind::Cancel => {
-                let open =
-                    turn_id.and_then(|turn| self.views.state.open_turns.get_mut(&turn.to_string()));
-                let host_wake = open.is_some_and(|turn| {
+                let open = turn_id.map(|turn| turn.to_string());
+                let host_wake = open.is_some_and(|id| {
+                    let Some(turn) = self.views.state.open_turns.get_mut(&id) else {
+                        return false;
+                    };
+                    self.writes.open_turns.insert(id);
                     turn.cancel_requested = true;
                     turn.host_wake
                 });
@@ -153,144 +159,108 @@ impl Applier<'_> {
         }
     }
 
-    /// Records where history lands relative to the newest root turn's
-    /// prompt: its first segment is the prompt, anything after is a round.
-    pub(super) fn root_history(
+    /// Fold a whole history range, including the prompt and round evidence,
+    /// without cloning its chunks or buffering derived rows.
+    pub(super) fn history(
         &mut self,
-        turn_id: Option<plakous::model::TurnId>,
-        segment: plakous::model::HistorySegmentKind,
-        items: Option<&[ReadItem]>,
-    ) {
-        let Some(last) = self.views.state.last_root_turn.as_mut() else {
-            return;
-        };
-        let owned = turn_id.is_some_and(|turn| turn.to_string() == last.turn_id);
-        if owned && !last.history_seen {
-            last.history_seen = true;
-            if segment == plakous::model::HistorySegmentKind::RecentIntent {
-                last.prompt = items.and_then(operator_text);
-            }
-            return;
-        }
-        if commits_a_round(segment, items) {
-            last.committed_after_prompt = true;
-        }
-    }
-
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "projection boundaries consume owned event facts rather than retaining borrowed inputs across settlement"
-    )]
-    pub(super) fn items(
-        &mut self,
-        turn_id: Option<String>,
+        turn_id: Option<&str>,
         first_ordinal: u64,
-        items: Option<Vec<ReadItem>>,
-        segment: plakous::model::HistorySegmentKind,
+        segment: Kind,
+        chunks: Option<Vec<&[ReadItem]>>,
     ) {
-        let Some(items) = items else {
-            self.push(TranscriptRow::info(NoticeScope::Session, NOT_RETAINED_ROW));
-            return;
-        };
-        let sent_at_ms = turn_id
+        let first = self
+            .views
+            .state
+            .last_root_turn
             .as_ref()
+            .is_some_and(|last| turn_id == Some(&last.turn_id) && !last.history_seen);
+        let mut prompt = None;
+        let mut committed =
+            chunks.is_none() || !matches!(segment, Kind::Conversation | Kind::RecentIntent);
+        let sent_at_ms = turn_id
             .and_then(|turn| self.views.state.open_turns.get(turn))
             .and_then(|turn| self.intents.submission(&turn.command_id))
             .map(|submission| submission.submitted_at_ms);
-        let round_anchor = if items.iter().any(|item| item.actor == ReadActor::Assistant) {
-            turn_id
-                .as_ref()
-                .and_then(|turn| self.views.state.open_turns.get_mut(turn))
-                .and_then(|turn| turn.round_anchor.take())
-        } else {
-            None
-        };
+        let mut round_anchor = None;
         let mut prose = ROUND_PROSE_ORDINAL;
-        for (index, item) in items.iter().enumerate() {
-            let ordinal = first_ordinal.saturating_add(index as u64);
-            for derived in item_rows(item, ordinal, sent_at_ms) {
-                match derived {
-                    Derived::Row(row) => match (*row, round_anchor) {
-                        (TranscriptRow::User { text, .. }, _) if segment == plakous::model::HistorySegmentKind::Steering => {
-                            // Canonical history proves application, not which
-                            // identically worded submission supplied a timestamp.
-                            self.push(TranscriptRow::Steer { text, sent_at_ms: None });
-                        }
-                        (row, Some(anchor)) if item.actor == ReadActor::Assistant => {
-                            let key = RowKey::new(anchor, Lane::Runtime, prose);
-                            prose = prose.saturating_add(1);
-                            self.replace(key, row);
-                        }
-                        (row, _) => self.push(row),
-                    },
-                    Derived::Call(ReadPart::Call {
-                        call_id,
-                        canonical,
-                        exposed,
-                        arguments,
-                        parent_call_id,
-                        cell_id,
-                        subject,
-                    }) if !self.views.state.calls.contains_key(call_id) => {
-                        let mut tool = tool_row(call_id, canonical, exposed, arguments.as_deref());
-                        tool.parent_call_id.clone_from(parent_call_id);
-                        tool.cell_id.clone_from(cell_id);
-                        if subject.is_some()
-                            && !(tool.subject.is_some() && host_owns_subject(canonical, exposed))
-                        {
-                            tool.subject.clone_from(subject);
-                        }
-                        self.call_key(call_id, turn_id.clone(), || tool);
-                    }
-                    // A result committed in the same item as its call is a
-                    // provider-hosted call's: it has no operation, so the
-                    // segment's commit settles it.
-                    Derived::Call(ReadPart::Result { call_id, result })
-                        if item.parts.iter().any(|part| {
-                            matches!(part, ReadPart::Call { call_id: called, .. } if called == call_id)
-                        }) =>
-                    {
-                        self.hosted_result(call_id, result);
-                    }
-                    Derived::Call(_) => {}
+        for (index, item) in chunks.unwrap_or_default().into_iter().flatten().enumerate() {
+            let assistant = item.actor == ReadActor::Assistant;
+            committed |= assistant || !item.harness_authored;
+            if assistant
+                && round_anchor.is_none()
+                && let Some(turn) = turn_id
+            {
+                round_anchor = self
+                    .views
+                    .state
+                    .open_turns
+                    .get_mut(turn)
+                    .and_then(|open| open.round_anchor.take());
+                if round_anchor.is_some() {
+                    self.writes.open_turns.insert(turn.to_owned());
                 }
+            }
+            let ordinal = first_ordinal.saturating_add(index as u64);
+            prompt = item.project(
+                self,
+                ordinal,
+                sent_at_ms,
+                first && segment == Kind::RecentIntent && index == 0,
+                |this, row| match (row, round_anchor) {
+                    (TranscriptRow::User { text, .. }, _) if segment == Kind::Steering => {
+                        // Application does not identify an identically worded submission.
+                        this.push(TranscriptRow::Steer {
+                            text,
+                            sent_at_ms: None,
+                        });
+                    }
+                    (row, Some(anchor)) if assistant => {
+                        let key = RowKey::new(anchor, Lane::Runtime, prose);
+                        prose = prose.saturating_add(1);
+                        this.replace(key, row);
+                    }
+                    (row, _) => this.push(row),
+                },
+                |this, part| this.history_tool(turn_id, part),
+            );
+        }
+        if let Some(last) = &mut self.views.state.last_root_turn {
+            if first {
+                last.history_seen = true;
+                if segment == Kind::RecentIntent {
+                    last.prompt = prompt;
+                }
+            } else {
+                last.committed_after_prompt |= committed;
             }
         }
     }
-}
 
-/// The text of a prompt segment that is one operator message of text alone.
-fn operator_text(items: &[ReadItem]) -> Option<String> {
-    let [item] = items else {
-        return None;
-    };
-    if item.actor != ReadActor::User || item.harness_authored || item.parts.is_empty() {
-        return None;
-    }
-    let mut text = String::new();
-    for part in &item.parts {
-        let ReadPart::Text(part) = part else {
-            return None;
-        };
-        text.push_str(part);
-    }
-    Some(text)
-}
-
-/// Whether a segment after a prompt is a committed round: model output, a
-/// tool exchange, replay material, a compaction or steering. Harness text
-/// alone is not; a segment whose items were not retained counts.
-fn commits_a_round(
-    segment: plakous::model::HistorySegmentKind,
-    items: Option<&[ReadItem]>,
-) -> bool {
-    use plakous::model::HistorySegmentKind as Kind;
-    match segment {
-        Kind::Conversation | Kind::RecentIntent => items.is_none_or(|items| {
-            items
-                .iter()
-                .any(|item| item.actor == ReadActor::Assistant || !item.harness_authored)
-        }),
-        _ => true,
+    fn history_tool(&mut self, turn_id: Option<&str>, part: &ReadPart) {
+        match part {
+            ReadPart::Call {
+                call_id,
+                canonical,
+                exposed,
+                arguments,
+                parent_call_id,
+                cell_id,
+                subject,
+            } => {
+                self.call_key(call_id, turn_id.map(str::to_owned), || {
+                    let mut tool = tool_row(call_id, canonical, exposed, arguments.as_deref());
+                    tool.parent_call_id.clone_from(parent_call_id);
+                    tool.cell_id.clone_from(cell_id);
+                    if subject.is_some()
+                        && !(tool.subject.is_some() && host_owns_subject(canonical, exposed))
+                    {
+                        tool.subject.clone_from(subject);
+                    }
+                    tool
+                });
+            }
+            ReadPart::Result { call_id, result } => self.hosted_result(call_id, result),
+            _ => {}
+        }
     }
 }

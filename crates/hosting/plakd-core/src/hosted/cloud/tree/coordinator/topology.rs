@@ -4,12 +4,10 @@ use serde_json::{Value, json};
 
 use crate::hosted::cloud::{LocalTimerKind, Timer};
 use crate::hosted::sessions::projector::SubmissionKind;
-use crate::hosted::sessions::projector::{
-    RootInterrupt, RootInterruptCause, RootLossIntent, RootStopAnchor,
-};
+use crate::hosted::sessions::projector::{RootInterrupt, RootInterruptCause, RootStopAnchor};
 use crate::hosted::sessions::{NoticeScope, TranscriptRow, digest_parts};
 use crate::orchestration::protocol::{
-    AgentChangesAction, AttemptScopedRequest, AttemptStatus, MessagePurpose, NodeStatus, StopMode,
+    AgentChangesAction, AttemptStatus, MessagePurpose, NodeStatus, StopMode,
 };
 use crate::orchestration::tree::hosted::{HostedDelivery, HostedRunners, starts_attempt_turn};
 use crate::orchestration::tree::{MailRecord, OperationRecord, TopologyError};
@@ -21,8 +19,8 @@ use super::genesis::seeded_root;
 use super::waits::{ReceiptScope, TOPOLOGY, WAIT, prune_closed_receipts};
 use super::{
     AgentCommand, AgentCommandKind, Database, Envelope, Expectations, LineControl, NodeLineId,
-    ProductAgentTree, ProductTransaction, Receipt, Result, Settlement, TopologyErrorCode,
-    TreeCoordinator, TreeStoreError, decode, encode, product, refusal, topology_error,
+    ProductAgentTree, Receipt, Result, Settlement, TopologyErrorCode, TreeCoordinator,
+    TreeStoreError, decode, encode, refusal, rows, topology_error,
 };
 
 pub(super) const MAX_TOPOLOGY_RECEIPTS: usize = 4096;
@@ -70,23 +68,21 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             false,
             now,
         )?;
-        let product = ProductTransaction::new(tx, tree);
-        let id = product.root_session_id()?;
+
+        let id = rows::root_session_id(tx, tree)?;
         let anchor = RootStopAnchor::Turn { turn_id: turn };
-        if !product
-            .intents(&id)?
+        if !rows::intents(tx, &id)?
             .root_interrupts
             .iter()
             .any(|intent| intent.value.anchor == anchor)
         {
-            let cursor = product.view_cursor(&id)?.unwrap_or(0);
-            product.root_loss(
+            rows::interrupt(
+                tx,
                 &id,
-                cursor,
-                &RootLossIntent::Interrupt(RootInterrupt {
+                &RootInterrupt {
                     anchor,
                     cause: RootInterruptCause::Operator,
-                }),
+                },
             )?;
         }
         if !children.is_empty() {
@@ -96,8 +92,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             } else {
                 ("s", "them")
             };
-            product.post_notice(
+            rows::post_notice(
+                tx,
                 &id,
+                None,
                 TranscriptRow::info(
                     NoticeScope::Tree,
                     format!(
@@ -150,10 +148,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         if wake.is_empty() {
             return Ok(());
         }
-        let product = ProductTransaction::new(tx, tree);
-        let id = product.root_session_id()?;
-        let intents = product.intents(&id)?;
-        if product.views(&id)?.is_some_and(|views| {
+
+        let id = rows::root_session_id(tx, tree)?;
+        let intents = rows::intents(tx, &id)?;
+        if rows::views(tx, &id)?.is_some_and(|views| {
             views.wake_suppressed(&intents) || views.pause_cause(&intents).is_some()
         }) {
             return Ok(());
@@ -166,7 +164,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let base = format!("host-wake:{}", digest_parts(&parts));
         let mut command_id = base.clone();
         let mut retry = 0_u32;
-        while product.submission(&id, &command_id)?.is_some() {
+        while rows::submission(tx, &id, &command_id)?.is_some() {
             retry = retry.saturating_add(1);
             command_id = format!("{base}:{retry}");
         }
@@ -181,24 +179,6 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         };
         self.submit(tx, tree, &submission, now)?;
         Ok(())
-    }
-
-    pub(super) fn control_nodes(
-        &self,
-        tx: &D::Tx<'_>,
-        tree: &mut ProductAgentTree,
-        caller: &str,
-        request: &AttemptScopedRequest,
-        operation: &str,
-        close: bool,
-        now: i64,
-    ) -> Result<std::result::Result<Vec<String>, TopologyError>> {
-        let ids = match tree.hosted_control_scope(caller, request, close) {
-            Ok(ids) => ids,
-            Err(error) => return Ok(Err(error)),
-        };
-        self.apply_control_ids(tx, tree, &ids, operation, close, now)?;
-        Ok(Ok(ids))
     }
 
     pub(super) fn apply_control_ids(
@@ -218,8 +198,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             tree.hosted_withdraw_starts(id);
             self.object
                 .bind(tx)
-                .and_then(|protocol| protocol.cancel_timer(LocalTimerKind::ChildStart, id))
-                .map_err(product::protocol_error)?;
+                .and_then(|protocol| protocol.cancel_timer(LocalTimerKind::ChildStart, id))?;
             if node.session_locator.is_none() {
                 tree.hosted_control_settled(id, close, now.max(0).unsigned_abs());
                 continue;
@@ -423,6 +402,31 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             session: session_runner.as_deref(),
             paired: paired.as_ref(),
         };
+        let changes = |tree: &mut ProductAgentTree, target: &str, action| -> Result<_> {
+            let Some(runner) = runners.session else {
+                return Ok(Err(TopologyError::new(
+                    TopologyErrorCode::MintUnavailable,
+                    "this tree has no runner to run workspace effects on",
+                )));
+            };
+            let stage = match action {
+                AgentChangesAction::Adopt => tree.hosted_begin_adopt(caller, target, runner),
+                AgentChangesAction::Discard => {
+                    match tree.hosted_begin_discard(caller, target, runner) {
+                        Ok((output, None)) => return Ok(Ok(Some(encode(output)?))),
+                        Ok((_, Some(stage))) => Ok(stage),
+                        Err(error) => Err(error),
+                    }
+                }
+            };
+            match stage {
+                Ok(intent) => {
+                    self.park_stage(tx, tree, line, call, record, intent, now)?;
+                    Ok(Ok(None))
+                }
+                Err(error) => Ok(Err(error)),
+            }
+        };
         let result = match &call.tool {
             TopologyTool::SpawnAgent(request) => {
                 match tree.hosted_spawn(caller, request, runners, now.max(0).unsigned_abs()) {
@@ -480,92 +484,34 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             }
             TopologyTool::StopAgent(request) => {
                 let close = request.mode == StopMode::Close;
-                let scope = AttemptScopedRequest {
-                    agent_id: request.agent_id.clone(),
-                    expected_attempt_id: None,
+                let ids = match tree.hosted_control_scope(caller, &request.agent_id, close) {
+                    Ok(ids) => ids,
+                    Err(error) => return Ok(Err(error)),
                 };
                 let discard = close && request.discard_workspace == Some(true);
-                if discard {
-                    if let Err(error) = tree.hosted_control_scope(caller, &scope, true) {
-                        return Ok(Err(error));
-                    }
-                    if tree.own_copy(&request.agent_id).is_none() {
-                        return Ok(Err(TopologyError::new(
-                            TopologyErrorCode::WorkspaceNotOwned,
-                            "agent does not own a forked workspace to discard",
-                        )));
-                    }
+                if discard && tree.own_copy(&request.agent_id).is_none() {
+                    return Ok(Err(TopologyError::new(
+                        TopologyErrorCode::WorkspaceNotOwned,
+                        "agent does not own a forked workspace to discard",
+                    )));
                 }
-                match self.control_nodes(
-                    tx,
-                    tree,
-                    caller,
-                    &scope,
-                    &record.operation_id,
-                    close,
-                    now,
-                )? {
-                    Ok(ids) if discard => {
-                        // The child is closed; discard its copy if it has no
-                        // remaining live work, else report that the stop was
-                        // issued and discard should follow once it settles.
-                        match self.park_effect(
-                            tx,
-                            tree,
-                            line,
-                            call,
-                            record,
-                            now,
-                            |tree, runner| {
-                                let (output, intent) =
-                                    tree.hosted_begin_discard(caller, &request.agent_id, runner)?;
-                                let reply = serde_json::to_value(output).map_err(|_| {
-                                    TopologyError::new(
-                                        TopologyErrorCode::OperationRecoveryRequired,
-                                        "discard receipt is not encodable",
-                                    )
-                                })?;
-                                Ok((reply, intent))
-                            },
-                        )? {
-                            Err(error) if error.code == TopologyErrorCode::LiveWork => {
-                                Ok(Some(json!({
-                                    "agent_ids": ids,
-                                    "mode": "close",
-                                    "discard": "pending_stop",
-                                    "note": "child stop was issued; call apply_agent_changes with action=discard once stopped",
-                                })))
-                            }
-                            other => other,
-                        }
-                    }
-                    Ok(ids) => Ok(Some(
-                        json!({"agent_ids": ids, "mode": if close { "close" } else { "interrupt" }}),
-                    )),
-                    Err(error) => Err(error),
+                self.apply_control_ids(tx, tree, &ids, &record.operation_id, close, now)?;
+                if !discard {
+                    return Ok(Ok(Some(json!({"agent_ids": ids, "mode": request.mode}))));
+                }
+                match changes(tree, &request.agent_id, AgentChangesAction::Discard)? {
+                    Err(error) if error.code == TopologyErrorCode::LiveWork => Ok(Some(json!({
+                        "agent_ids": ids,
+                        "mode": "close",
+                        "discard": "pending_stop",
+                        "note": "child stop was issued; call apply_agent_changes with action=discard once stopped",
+                    }))),
+                    other => other,
                 }
             }
-            TopologyTool::ApplyAgentChanges(request) => match request.action {
-                AgentChangesAction::Adopt => {
-                    self.park_effect(tx, tree, line, call, record, now, |tree, runner| {
-                        tree.hosted_begin_adopt(caller, &request.agent_id, runner)
-                            .map(|(reply, intent)| (reply, Some(intent)))
-                    })?
-                }
-                AgentChangesAction::Discard => {
-                    self.park_effect(tx, tree, line, call, record, now, |tree, runner| {
-                        let (output, intent) =
-                            tree.hosted_begin_discard(caller, &request.agent_id, runner)?;
-                        let reply = serde_json::to_value(output).map_err(|_| {
-                            TopologyError::new(
-                                TopologyErrorCode::OperationRecoveryRequired,
-                                "discard receipt is not encodable",
-                            )
-                        })?;
-                        Ok((reply, intent))
-                    })?
-                }
-            },
+            TopologyTool::ApplyAgentChanges(request) => {
+                changes(tree, &request.agent_id, request.action)?
+            }
             TopologyTool::SubmitResult(request) => match tree.hosted_submit_result(caller, request)
             {
                 Ok(output) => Ok(Some(encode(output)?)),
@@ -668,8 +614,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         if tree.command(&command.command_id).is_none() {
             let id = command.command_id.clone();
             tree.record_command(command).map_err(topology_error)?;
-            let product = ProductTransaction::new(tx, tree);
-            product.enqueue_effect(&self.object, &product.command_effect(&id, None)?, now)?;
+
+            rows::enqueue_effect(tx, &self.object, &rows::command_effect(tx, tree, &id)?, now)?;
         }
         Ok(())
     }
@@ -736,12 +682,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     node.status,
                     NodeStatus::Closed | NodeStatus::RecoveryRequired | NodeStatus::Interrupted
                 ) {
-                    self.object
-                        .bind(tx)
-                        .and_then(|protocol| {
-                            protocol.set_timer(LocalTimerKind::ChildStart, &node.agent_id, now)
-                        })
-                        .map_err(product::protocol_error)?;
+                    self.object.bind(tx).and_then(|protocol| {
+                        protocol.set_timer(LocalTimerKind::ChildStart, &node.agent_id, now)
+                    })?;
                 } else if node.status == NodeStatus::Closed {
                     self.enqueue_control(
                         tx,
@@ -841,18 +784,15 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             .command(command)
             .is_some_and(|known| known.unresolved() && known.turn_id.is_none());
         if node == tree.root_agent_id && waiting {
-            let product = ProductTransaction::new(tx, tree);
-            let session = product.root_session_id()?;
+            let session = rows::root_session_id(tx, tree)?;
             let notice_id = format!("{PROMPT_WAITING_NOTICE}{command}");
-            if product
-                .notice_ids(&session, &notice_id)?
-                .contains(&notice_id)
-            {
+            if rows::notice_ids(tx, &session, &notice_id)?.contains(&notice_id) {
                 return encode(ControlReply::Accepted);
             }
-            product.post_named_notice(
+            rows::post_notice(
+                tx,
                 &session,
-                Some(&notice_id),
+                Some(notice_id),
                 TranscriptRow::warning(
                     NoticeScope::Retry,
                     format!(
@@ -862,7 +802,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     ),
                 ),
             )?;
-            tree.hosted_notices_changed();
+            tree.hosted_transcript_changed();
         }
         encode(ControlReply::Accepted)
     }
@@ -878,12 +818,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         tree: &mut ProductAgentTree,
         starting: &[&str],
     ) -> Result<()> {
-        let product = ProductTransaction::new(tx, tree);
-        let Ok(session) = product.root_session_id() else {
+        let Ok(session) = rows::root_session_id(tx, tree) else {
             return Ok(());
         };
         let mut changed = false;
-        for notice_id in product.notice_ids(&session, PROMPT_WAITING_NOTICE)? {
+        for notice_id in rows::notice_ids(tx, &session, PROMPT_WAITING_NOTICE)? {
             let command = &notice_id[PROMPT_WAITING_NOTICE.len()..];
             let waiting = !starting.contains(&command)
                 && tree
@@ -892,12 +831,14 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             if waiting {
                 continue;
             }
-            product.remove_notice(&session, &notice_id)?;
+            rows::remove_notice(tx, &session, &notice_id)?;
             changed = true;
             // The operator interrupted the prompt before it started.
             if tree.command(command).is_some_and(|known| known.withdrawn) {
-                product.post_notice(
+                rows::post_notice(
+                    tx,
                     &session,
+                    None,
                     TranscriptRow::info(
                         NoticeScope::Queue,
                         crate::hosted::projection_text::PROMPT_WITHDRAWN,
@@ -906,13 +847,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             }
         }
         if changed {
-            tree.hosted_notices_changed();
+            tree.hosted_transcript_changed();
         }
         Ok(())
     }
 
     /// The node of `line` when it sent this message about its own command.
-    fn line_command_node(
+    pub(super) fn line_command_node(
         tree: &ProductAgentTree,
         line: &NodeLineId,
         named: &NodeLineId,
@@ -944,14 +885,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 .collect();
             let withdrew = !commands.is_empty();
             for command in commands {
-                ProductTransaction::new(tx, tree).reject_unready_root(&command, receipt_id)?;
+                rows::reject_unready_root(tx, tree, &command, receipt_id)?;
                 tree.withdraw_command(&command);
             }
             // No runtime turn ran, so no feed fact will carry the refusal:
             // the host writes it as the root's failed-turn row.
             if let Some(reason) = reason {
-                let product = ProductTransaction::new(tx, tree);
-                let session = product.root_session_id()?;
+                let session = rows::root_session_id(tx, tree)?;
                 let text = if withdrew {
                     format!(
                         "{}: {reason}",
@@ -960,8 +900,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 } else {
                     format!("plakd: the session's line stopped: {reason}")
                 };
-                product.post_notice(
+                rows::post_notice(
+                    tx,
                     &session,
+                    None,
                     TranscriptRow::error(NoticeScope::Turn, text).with_remedy(
                         plakd_wire_types::notice_remedy::NoticeRemedy::RecoverSession {},
                     ),
@@ -978,21 +920,18 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         head: SessionLocator,
         now: i64,
     ) -> Result<()> {
-        let product = ProductTransaction::new(tx, tree);
-        let id = product.root_session_id()?;
-        let mut row = product
-            .session(&id)?
-            .ok_or_else(|| TreeStoreError::corrupt("root session missing"))?;
+        let mut row = rows::root_session(tx, tree)?;
         row.locator = Some(head);
-        product.save_session(&row)?;
+        rows::save_session(tx, tree, &row)?;
         for command in tree
             .commands()
             .values()
             .filter(|command| command.recipient == tree.root_agent_id && command.unresolved())
         {
-            product.enqueue_effect(
+            rows::enqueue_effect(
+                tx,
                 &self.object,
-                &product.command_effect(&command.command_id, Some(&id))?,
+                &rows::command_effect(tx, tree, &command.command_id)?,
                 now,
             )?;
         }
@@ -1125,12 +1064,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 continue;
             }
             let follows = if *peer == tree.root_agent_id {
-                let session = ProductTransaction::new(tx, tree).root_session_id()?;
-                ProductTransaction::new(tx, tree)
-                    .session(&session)?
-                    .is_some_and(|session| {
-                        session.composition == CompositionSelection::FollowCatalog
-                    })
+                rows::root_session(tx, tree)?.composition == CompositionSelection::FollowCatalog
             } else {
                 Self::card_composition(tree, peer) == Some(CompositionSelection::FollowCatalog)
             };
@@ -1173,9 +1107,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let Some(conversation) = Self::conversation(tx, tree, id)? else {
             return Ok(None);
         };
-        Ok(ProductTransaction::new(tx, tree)
-            .views(&conversation)?
-            .and_then(|views| views.state.effective_presentation)
+        Ok(rows::view_state(tx, &conversation)?
+            .and_then(|(_, state)| state.effective_presentation)
             .and_then(|presentation| plakd_wire_types::CompositionSelection::parse(&presentation))
             .map(crate::hosted::binding::CompositionSelection::from))
     }
@@ -1187,11 +1120,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         now: i64,
     ) -> Result<Option<super::super::TreeDelivery>> {
         self.store.update_with(|tx, tree| {
-            let protocol = self.object.bind(tx).map_err(product::protocol_error)?;
-            if !protocol
-                .take_timer(timer, now)
-                .map_err(product::protocol_error)?
-            {
+            let protocol = self.object.bind(tx)?;
+            if !protocol.take_timer(timer, now)? {
                 return Ok(None);
             }
             let node = tree.node(id).map_err(topology_error)?;
@@ -1229,13 +1159,10 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             )?;
             // Hand the Start to the very alarm that stages it. An earlier
             // interrupt cancels the timer; a later one may race the Line.
-            let dst = product::line_object(&line);
-            let ack = protocol
-                .ack_watermark(&dst)
-                .map_err(product::protocol_error)?;
+            let dst = super::line_object(&line);
+            let ack = protocol.ack_watermark(&dst)?;
             Ok(protocol
-                .pending(&dst, 1)
-                .map_err(product::protocol_error)?
+                .pending(&dst, 1)?
                 .into_iter()
                 .next()
                 .map(|envelope| super::super::TreeDelivery { envelope, ack }))
@@ -1247,7 +1174,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         tx: &D::Tx<'_>,
         tree: &ProductAgentTree,
     ) -> Result<()> {
-        let protocol = self.object.bind(tx).map_err(product::protocol_error)?;
+        let protocol = self.object.bind(tx)?;
         for node in tree.nodes().values().filter(|node| {
             node.agent_id != tree.root_agent_id
                 && node.status == NodeStatus::Pending
@@ -1256,9 +1183,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             if let Some(line) = &node.line_id
                 && tree.command(&format!("start:{line}")).is_none()
             {
-                protocol
-                    .set_timer(LocalTimerKind::ChildStart, &node.agent_id, 0)
-                    .map_err(product::protocol_error)?;
+                protocol.set_timer(LocalTimerKind::ChildStart, &node.agent_id, 0)?;
             }
         }
         Ok(())

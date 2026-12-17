@@ -1,6 +1,5 @@
-//! Deterministic subjects shared by live tool events and the feed projector.
+//! Deterministic tool subjects from committed arguments.
 
-use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use super::projection_text::redact_text_preview;
@@ -51,126 +50,30 @@ pub(crate) fn process_ids(args: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn process_subject(
-    label: &str,
-    args: &serde_json::Value,
-    locator: Option<plakous::sessions::SessionLocator>,
-    processes: &[plakd_wire_types::views::ProcessView],
-    wait_result: Option<&serde_json::Value>,
-) -> String {
-    if label == "Shell" {
-        return crate::hosted::sessions::bound_subject(&redact_text_preview(
-            &tool_subject_from_args("process_session_start", args).unwrap_or_default(),
-        ));
-    }
-    process_subject_for_ids(
-        label,
-        &process_ids(args),
-        args.get("input")
-            .or_else(|| args.get("chars"))
-            .and_then(serde_json::Value::as_str),
-        locator,
-        processes,
-        wait_result,
-        &HashMap::new(),
-    )
-}
-
-pub(crate) fn process_key(locator: plakous::sessions::SessionLocator, id: &str) -> String {
-    format!("{}:{}:p{id}", locator.session_id(), locator.branch_id())
-}
-
-pub(crate) fn process_subject_for_ids(
-    label: &str,
-    ids: &[String],
-    input: Option<&str>,
-    locator: Option<plakous::sessions::SessionLocator>,
-    processes: &[plakd_wire_types::views::ProcessView],
-    wait_result: Option<&serde_json::Value>,
-    start_commands: &HashMap<String, String>,
-) -> String {
-    let limit = 240 - process_action_label(label, wait_result.is_some()).len() - 1;
-    let subjects = ids
-        .iter()
-        .map(|id| {
-            // A process's command, from its row or its start, is the
-            // runtime's displayed command.
-            let command = locator
-                .and_then(|locator| {
-                    let key = process_key(locator, id);
-                    processes
-                        .iter()
-                        .find(|process| process.id == key && !process.command.is_empty())
-                        .map(|process| process.command.as_str())
-                        .or_else(|| start_commands.get(&key).map(String::as_str))
-                })
-                .map(crate::hosted::projection_text::redacted_job_command);
-            let mut subject = id.clone();
-            if label == "process_session_write" {
-                let _ = write!(subject, " · {} bytes", input.unwrap_or_default().len());
-            } else if let Some(command) = command {
-                let _ = write!(subject, " · {command}");
-            }
-            let outcome = if label == "process_session_wait" {
-                wait_result
-                    .and_then(|result| process_wait_outcome(result, id))
-                    .map_or_default(|outcome| format!(" · {outcome}"))
-            } else {
-                String::new()
-            };
-            format!(
-                "{}{outcome}",
-                crate::hosted::sessions::bound_subject_to(
-                    &redact_text_preview(&subject),
-                    limit - outcome.len()
-                )
-            )
-        })
-        .collect::<Vec<_>>();
-    crate::hosted::sessions::bound_subject_to(&redact_text_preview(&subjects.join(", ")), limit)
-}
-
-pub(crate) fn process_wait_outcome(result: &serde_json::Value, id: &str) -> Option<String> {
-    let result = if let Some(tasks) = result.get("tasks").and_then(serde_json::Value::as_array) {
-        tasks
-            .iter()
-            .find(|task| process_ids(task).iter().any(|task_id| task_id == id))?
-    } else {
-        result
-    };
-    if result.get("status").and_then(serde_json::Value::as_str) == Some("terminated") {
-        return Some("stopped".into());
-    }
-    if let Some(code) = result.get("exit_code").and_then(serde_json::Value::as_i64) {
-        return Some(format!("exited {code}"));
-    }
-    match result.get("status").and_then(serde_json::Value::as_str) {
-        Some("running") => Some("still running".into()),
-        Some("exited") => Some("exited".into()),
-        _ if result.get("status").is_none_or(serde_json::Value::is_null)
-            && result.get("session_id").is_some_and(|id| !id.is_null()) =>
-        {
-            Some("still running".into())
-        }
-        _ => None,
-    }
-}
-
-#[allow(
-    clippy::match_same_arms,
-    reason = "Shell deliberately has no process-action prefix; unknown labels separately fall back to no prefix"
-)]
-fn process_action_label(label: &str, completed: bool) -> &'static str {
-    match label {
-        "Shell" => "",
-        "process_session_wait" if completed => "Waited on process",
+fn process_subject(label: &str, args: &serde_json::Value) -> String {
+    let action = match label {
         "process_session_wait" => "Waiting on process",
         "process_session_read" => "Read output of process",
         "process_session_write" => "Sent input to process",
         "process_session_interrupt" => "Sent interrupt to process",
         "process_session_terminate" => "Stopped process",
         _ => "",
+    };
+    let mut ids = process_ids(args);
+    if label == "process_session_write" {
+        let bytes = args
+            .get("input")
+            .or_else(|| args.get("chars"))
+            .and_then(serde_json::Value::as_str)
+            .map_or(0, str::len);
+        for id in &mut ids {
+            let _ = write!(id, " · {bytes} bytes");
+        }
     }
+    crate::hosted::sessions::bound_subject_to(
+        &redact_text_preview(&ids.join(", ")),
+        240 - action.len() - 1,
+    )
 }
 
 /// One §5.2 collapsed header subject, built from the tool's own arguments.
@@ -182,7 +85,7 @@ fn process_action_label(label: &str, completed: bool) -> &'static str {
 pub(crate) fn tool_subject_from_args(name: &str, args: &serde_json::Value) -> Option<String> {
     let obj = args.as_object()?;
     if let Some(label) = process_label(name, args).filter(|label| *label != "Shell") {
-        return Some(process_subject(label, args, None, &[], None));
+        return Some(process_subject(label, args));
     }
     let first_str = |keys: &[&str]| {
         keys.iter().find_map(|k| {

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use plakous::sessions::feed::{FeedLocator, FeedSeq};
 use serde::{Deserialize, Serialize};
 
-use super::intents::{HostPauseCause, ProductIntents};
+use super::intents::{HostPauseCause, OperatorNotice, ProductIntents};
 use crate::hosted::sessions::TranscriptRow;
 
 pub use plakd_wire_types::views::transcript::{Lane, RowKey};
@@ -495,23 +495,22 @@ impl SessionViews {
     /// merged in key order. A notice older than the oldest kept projector row
     /// of a truncated transcript went with it.
     #[must_use]
-    pub fn transcript(&self, intents: &ProductIntents) -> Vec<(RowKey, TranscriptRow)> {
-        let mut merged: BTreeMap<RowKey, TranscriptRow> = self.rows.clone();
-        for notice in &intents.notices {
-            merged.insert(notice.key(), notice.row.clone());
+    pub(crate) fn transcript(mut self, notices: Vec<OperatorNotice>) -> Self {
+        let floor = self
+            .rows
+            .keys()
+            .find(|key| **key != RowKey::TRUNCATION)
+            .copied();
+        for notice in notices {
+            if !self.state.truncated || Some(notice.key()) >= floor {
+                self.rows.insert(notice.key(), notice.row);
+            }
         }
         if self.state.truncated {
-            let floor = self
-                .rows
-                .keys()
-                .find(|key| **key != RowKey::TRUNCATION)
-                .copied();
-            if let Some(floor) = floor {
-                merged.retain(|key, _| *key >= floor);
-            }
-            merged.insert(RowKey::TRUNCATION, TranscriptRow::Truncated);
+            self.rows
+                .insert(RowKey::TRUNCATION, TranscriptRow::Truncated);
         }
-        merged.into_iter().collect()
+        self
     }
 
     /// Whether child wakes are suppressed: the newest of the suppression

@@ -223,26 +223,22 @@ pub trait ProjectorReads {
     fn read(&self, request: &ReadRequest) -> Option<&ReadValue>;
 }
 
-/// Reads performed ahead of a projector run.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct ReadCache(BTreeMap<ReadRequest, ReadValue>);
-
-impl ReadCache {
-    /// Records a read's value.
-    pub fn insert(&mut self, request: ReadRequest, value: ReadValue) {
-        self.0.insert(request, value);
-    }
-
-    /// Forgets a read, so a test can show a page asking for it.
-    #[cfg(test)]
-    pub(crate) fn remove(&mut self, request: &ReadRequest) {
-        self.0.remove(request);
-    }
-}
+/// Reads performed by Line before publication.
+pub type ReadCache = BTreeMap<ReadRequest, ReadValue>;
 
 impl ProjectorReads for ReadCache {
     fn read(&self, request: &ReadRequest) -> Option<&ReadValue> {
-        self.0.get(request)
+        self.get(request)
+    }
+}
+
+impl ProjectorReads for Vec<(ReadRequest, ReadValue)> {
+    fn read(&self, request: &ReadRequest) -> Option<&ReadValue> {
+        // Line batches are bounded. As in the cache, the last answer wins.
+        self.iter()
+            .rev()
+            .find(|(key, _)| key == request)
+            .map(|(_, value)| value)
     }
 }
 
@@ -302,7 +298,6 @@ const FEED_ITEMS_CHUNK: u64 = 4_096;
 /// at most [`FEED_ITEMS_CHUNK`] items at the record's checkpoint. Only the
 /// first chunk names the first entry and only the last names the last; the
 /// chunks between are checked by ordinal continuity (spec 01 §5.11).
-#[must_use]
 pub(super) fn item_reads(
     branch: BranchId,
     checkpoint: CheckpointId,
@@ -310,23 +305,25 @@ pub(super) fn item_reads(
     count: u64,
     first_entry: EntryId,
     last_entry: EntryId,
-) -> Vec<ReadRequest> {
+) -> impl Iterator<Item = ReadRequest> {
     let end = first_ordinal.saturating_add(count);
-    let mut chunks = Vec::new();
     let mut start = first_ordinal;
-    while start < end {
+    std::iter::from_fn(move || {
+        if start >= end {
+            return None;
+        }
         let chunk = (end - start).min(FEED_ITEMS_CHUNK);
-        chunks.push(ReadRequest::Items {
+        let request = ReadRequest::Items {
             branch,
             checkpoint,
             first_ordinal: start,
             count: chunk,
             first_entry: (start == first_ordinal).then_some(first_entry),
             last_entry: (start + chunk == end).then_some(last_entry),
-        });
+        };
         start += chunk;
-    }
-    chunks
+        Some(request)
+    })
 }
 
 /// Every read the projector may make for `record`, from the record alone.

@@ -128,29 +128,12 @@ pub(crate) fn format_compact_tokens(tokens: u64) -> String {
     }
 }
 
-pub(crate) fn compact_terminal_subject(
-    before: Option<u64>,
-    after: Option<u64>,
-    compacted: bool,
-    successor_fits: bool,
-) -> Option<String> {
-    let sizes = match (before, after) {
-        (Some(before), Some(after)) => Some(format!(
-            "{} → {}",
-            format_compact_tokens(before),
-            format_compact_tokens(after),
-        )),
-        _ => None,
-    };
-    match (sizes, compacted && !successor_fits) {
-        (Some(mut sizes), true) => {
-            sizes.push_str(" · still over capacity");
-            Some(sizes)
-        }
-        (Some(sizes), false) => Some(sizes),
-        (None, true) => Some("still over capacity".to_owned()),
-        (None, false) => None,
-    }
+pub(crate) fn compact_terminal_subject(before: u64, after: u64) -> String {
+    format!(
+        "{} → {}",
+        format_compact_tokens(before),
+        format_compact_tokens(after)
+    )
 }
 
 /// A completed call's state label: `failed` when the call failed, and for a
@@ -174,25 +157,6 @@ pub(crate) fn completed_tool_state(name: &str, result: Option<(bool, &str)>) -> 
         }
         _ => "succeeded".to_owned(),
     }
-}
-
-/// A completed call's detail: its start detail joined with its redacted
-/// result preview. Spec 02 §5.4: readable text, never `Arguments:` / `Result:`
-/// JSON dumps.
-pub(crate) fn completed_tool_detail(
-    name: &str,
-    exposed_name: Option<&str>,
-    started_detail: Option<&str>,
-    preview: Option<&str>,
-) -> Option<String> {
-    preview.and_then(|preview| {
-        crate::hosted::activity::tool_detail_text_for(
-            name,
-            exposed_name,
-            started_detail,
-            Some(&redact_text_preview(preview)),
-        )
-    })
 }
 
 pub(crate) fn compose_counts_subject(count: usize, failed: usize, gap_observed: bool) -> String {

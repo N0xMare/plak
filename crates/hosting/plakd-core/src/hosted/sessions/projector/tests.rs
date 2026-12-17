@@ -7,13 +7,13 @@ use plakous::model::{
     BranchId, CallId, CheckpointId, FinishReason, HistorySegmentKind, SessionId,
     SessionWorkflowRootId, ToolName, TurnId, TurnOrigin,
 };
-use plakous::sessions::SessionLocator;
 use plakous::sessions::feed::{
     FeedBranchTransition, FeedCallerLineage, FeedCancelCause, FeedChange, FeedCommandKind,
     FeedCompactPass, FeedCompactReason, FeedFact, FeedHeader, FeedLocator, FeedOperationKind,
     FeedOperationState, FeedRecord, FeedSeq, FeedTurnOutcome, FeedWorkflowKind,
     FeedWorkflowOutcome,
 };
+use plakous::sessions::{AgentSessions, SessionLocator};
 use proptest::prelude::*;
 
 use super::*;
@@ -850,6 +850,27 @@ fn project_all(feed: &Feed) -> Projection {
     .unwrap()
 }
 
+#[test]
+fn line_answers_match_the_cache_including_duplicate_keys() {
+    let feed = feed_of(&[prompt(1, End::Completed)]);
+    let expected = project_all(&feed);
+    let mut answers: Vec<_> = feed.reads.into_iter().rev().collect();
+    let request = answers
+        .iter()
+        .find(|(key, _)| matches!(key, ReadRequest::Items { .. }))
+        .unwrap()
+        .0;
+    answers.insert(0, (request, ReadValue::Items(None)));
+    let actual = project(
+        SessionViews::empty(),
+        &feed.intents,
+        &feed.records,
+        &answers,
+    )
+    .unwrap();
+    assert_eq!(actual, expected);
+}
+
 /// Terminal usage is fact-derived: a rebuild reports each terminal's usage
 /// identically, a replay reports none, and the session ledger sums every
 /// terminal once, keeping a partial cost partial.
@@ -940,16 +961,21 @@ fn project_paged(
             &feed.reads,
         )
         .unwrap();
-        assert_eq!(projection.writes.expected_cursor, views.cursor);
-        for key in &projection.writes.deletes {
-            stored.remove(key);
+        let writes = &projection.writes;
+        let state = &projection.views.state;
+        assert_eq!(writes.expected_cursor, views.cursor);
+        for (key, existed) in &writes.touched {
+            assert_eq!(*existed, stored.contains_key(key));
+            if let Some(row) = projection.views.rows.get(key) {
+                stored.insert(*key, row.clone());
+            } else if *existed {
+                stored.remove(key);
+            }
         }
-        for (key, row) in &projection.writes.upserts {
-            stored.insert(*key, row.clone());
-        }
-        apply_keyed(&mut stored_calls, &projection.writes.calls);
-        apply_keyed(&mut stored_turns, &projection.writes.open_turns);
-        apply_keyed(&mut stored_processes, &projection.writes.processes);
+        assert_eq!(stored, projection.views.rows);
+        apply_keyed(&mut stored_calls, &writes.calls, &state.calls);
+        apply_keyed(&mut stored_turns, &writes.open_turns, &state.open_turns);
+        apply_keyed(&mut stored_processes, &writes.processes, &state.processes);
         assert_eq!(stored_calls, projection.views.state.calls);
         assert_eq!(stored_turns, projection.views.state.open_turns);
         assert_eq!(stored_processes, projection.views.state.processes);
@@ -959,9 +985,13 @@ fn project_paged(
     (views, stored)
 }
 
-fn apply_keyed<K: Clone + Ord, V: Clone>(stored: &mut BTreeMap<K, V>, changes: &[(K, Option<V>)]) {
-    for (key, value) in changes {
-        if let Some(value) = value {
+fn apply_keyed<K: Clone + Ord, V: Clone>(
+    stored: &mut BTreeMap<K, V>,
+    changes: &BTreeSet<K>,
+    current: &BTreeMap<K, V>,
+) {
+    for key in changes {
+        if let Some(value) = current.get(key) {
             stored.insert(key.clone(), value.clone());
         } else {
             stored.remove(key);
@@ -1419,13 +1449,15 @@ fn a_bound_dropped_call_is_a_settled_tombstone_and_a_late_result_stays_above_the
     fill_to_bound(&mut views, call.key.anchor + 1);
     feed.advance(Vec::new(), Reads::default());
     let bounded = project(
-        views.clone(),
+        views,
         &feed.intents,
         &feed.records[feed.records.len() - 1..],
         &feed.reads,
     )
-    .unwrap()
-    .views;
+    .unwrap();
+    assert_eq!(bounded.writes.touched.get(&call.key), Some(&true));
+    assert!(bounded.writes.calls.contains(&call_id));
+    let bounded = bounded.views;
     assert!(!bounded.rows.contains_key(&call.key));
     assert!(
         bounded.state.calls[&call_id].settled,
@@ -1817,7 +1849,11 @@ fn notices_and_imported_rows_merge_by_anchor() {
         row: TranscriptRow::info(NoticeScope::Settings, "model changed"),
     });
     let views = project_all(&feed).views;
-    let transcript = views.transcript(&feed.intents);
+    let transcript: Vec<_> = views
+        .transcript(feed.intents.notices)
+        .rows
+        .into_iter()
+        .collect();
     assert_eq!(transcript[0].1, TranscriptRow::user("imported"));
     assert_eq!(transcript[1].0, RowKey::new(1, Lane::Product, 0));
     assert!(transcript[2].0.anchor > 1);
@@ -1872,9 +1908,10 @@ fn notices_count_in_the_transcript_bound_alike_incrementally_and_rebuilt() {
     assert_eq!(incremental, rebuilt);
     assert!(rebuilt.state.truncated, "the notices reached the bound");
     let bytes: usize = rebuilt
-        .transcript(&every)
-        .iter()
-        .map(|(_, row)| plakd_wire_types::views::presentation::row_bytes(row))
+        .transcript(every.notices)
+        .rows
+        .values()
+        .map(plakd_wire_types::views::presentation::row_bytes)
         .sum();
     assert!(bytes <= crate::hosted::sessions::MAX_TRANSCRIPT_BYTES);
 }
@@ -2199,8 +2236,8 @@ fn retained_window_rows_cannot_precede_or_evict_the_seeded_canonical_tail() {
     assert_eq!(seed.state.counters, Counters::default());
     let rebuilt = project(seed.clone(), &feed.intents, &feed.records[1..], &feed.reads).unwrap();
     assert_eq!(rebuilt.views.rows, seed.rows);
-    let rows = rebuilt.views.transcript(&ProductIntents::default());
-    assert_eq!(rows.first().unwrap().1, TranscriptRow::Truncated);
+    let rows = rebuilt.views.clone().transcript(Vec::new()).rows;
+    assert_eq!(rows.first_key_value().unwrap().1, &TranscriptRow::Truncated);
     assert!(rows.iter().skip(1).all(|(key, row)|
         key.anchor == live.cursor.get() && matches!(row, TranscriptRow::User { text, .. } if text.starts_with("canonical tail "))
     ));
@@ -2379,6 +2416,26 @@ fn a_read_error_after_applied_records_restarts_from_the_committed_preimage() {
 }
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+/// Run a pilot page through Line's facade reads and Tree's borrowed answers.
+async fn run(
+    sessions: &AgentSessions,
+    views: SessionViews,
+    intents: &ProductIntents,
+    records: &[FeedRecord],
+) -> TestResult<Projection> {
+    let mut reads = ReadCache::default();
+    for record in records {
+        let header = record.header();
+        if header.seq > views.cursor
+            && (views.state.lineage.is_empty() || views.state.applies_own(header))
+        {
+            load_reads(sessions, header.session_id, plan_reads(record), &mut reads).await?;
+        }
+    }
+    let answers = reads.into_iter().collect::<Vec<_>>();
+    Ok(project(views, intents, records, &answers)?)
+}
 
 /// Reads a pilot session's whole feed through the facade, page by page.
 async fn pilot_records(
@@ -3062,7 +3119,10 @@ async fn sibling_records_need_no_reads_and_match_fully_loaded_views() -> TestRes
         &feed.records,
     )
     .await;
-    assert!(matches!(own, Err(RunError::Read(_))));
+    assert!(
+        own.unwrap_err()
+            .is::<plakous::sessions::AgentSessionsError>()
+    );
     Ok(())
 }
 
@@ -3077,12 +3137,10 @@ fn a_stored_process_row_redacts_a_heredoc_secret() {
         &mut feed,
         Some("gh auth login --with-token <<EOF\\nghp_abcdefghijklmnopqrstuvwxyz0123\\nEOF"),
     );
-    let rows = project_all(&feed)
-        .views
-        .transcript(&ProductIntents::default());
+    let rows = project_all(&feed).views.transcript(Vec::new()).rows;
     let subjects: Vec<_> = rows
-        .iter()
-        .filter_map(|(_, row)| match row {
+        .values()
+        .filter_map(|row| match row {
             TranscriptRow::Process(process) => process.subject.clone(),
             _ => None,
         })
@@ -3128,7 +3186,8 @@ fn a_cells_nested_calls_are_rows_under_their_exec_call() {
     };
     let first = uuid(901);
     let second = uuid(902);
-    let touched = apply_nested(
+    let mut writes = ViewWrites::new(cursor);
+    assert!(apply_nested(
         &mut views,
         &feed.intents,
         &[
@@ -3146,7 +3205,8 @@ fn a_cells_nested_calls_are_rows_under_their_exec_call() {
         ],
         Some("native-ptc"),
         false,
-    );
+        &mut writes,
+    ));
     assert_eq!(views.cursor, cursor);
     assert_eq!(
         views.state.effective_presentation.as_deref(),
@@ -3181,7 +3241,7 @@ fn a_cells_nested_calls_are_rows_under_their_exec_call() {
         assert_eq!(key.anchor, parent_key.anchor);
         assert!(*key > parent_key);
         assert!(key.ordinal < 1 << 31);
-        assert!(touched.contains_key(key));
+        assert_eq!(writes.touched.get(key), Some(&false));
     }
     assert_eq!(
         children[0]
@@ -3212,7 +3272,14 @@ fn a_cells_nested_calls_are_rows_under_their_exec_call() {
             text: "a.png".to_owned(),
         },
     );
-    assert!(apply_nested(&mut views, &feed.intents, &[again], None, false).is_empty());
+    assert!(!apply_nested(
+        &mut views,
+        &feed.intents,
+        &[again],
+        None,
+        false,
+        &mut writes
+    ));
     assert_eq!(views.state.nested_revision, 1);
     assert_eq!(
         views.rows[&children[0].0].as_tool().unwrap().finished_at_ms,
@@ -3220,8 +3287,16 @@ fn a_cells_nested_calls_are_rows_under_their_exec_call() {
     );
 
     // The turn's terminal ends the call the cell left running.
-    let ended = apply_nested(&mut views, &feed.intents, &[], None, true);
-    assert_eq!(ended.keys().collect::<Vec<_>>(), [&children[1].0]);
+    let mut ended = ViewWrites::new(cursor);
+    assert!(apply_nested(
+        &mut views,
+        &feed.intents,
+        &[],
+        None,
+        true,
+        &mut ended
+    ));
+    assert_eq!(ended.touched, BTreeMap::from([(children[1].0, true)]));
     let second_row = views.rows[&children[1].0].as_tool().unwrap();
     assert_eq!(second_row.state, "interrupted");
     assert_eq!(views.state.nested_revision, 2);
@@ -3239,10 +3314,16 @@ fn a_cells_nested_calls_are_rows_under_their_exec_call() {
             })),
         },
     );
-    assert_eq!(
-        apply_nested(&mut views, &feed.intents, &[late], None, false).len(),
-        1
-    );
+    let mut answered = ViewWrites::new(cursor);
+    assert!(apply_nested(
+        &mut views,
+        &feed.intents,
+        &[late],
+        None,
+        false,
+        &mut answered
+    ));
+    assert_eq!(answered.touched, ended.touched);
     let second_row = views.rows[&children[1].0].as_tool().unwrap();
     assert_eq!(second_row.state, "succeeded");
     assert_eq!(views.state.nested_revision, 3);
@@ -3256,6 +3337,13 @@ fn a_cells_nested_calls_are_rows_under_their_exec_call() {
     // A step whose parent the views do not hold changes nothing.
     let mut orphan = step(&uuid(903), "exec_command", 13, sent("{}"));
     orphan.parent = uuid(904);
-    assert!(apply_nested(&mut views, &feed.intents, &[orphan], None, false).is_empty());
+    assert!(!apply_nested(
+        &mut views,
+        &feed.intents,
+        &[orphan],
+        None,
+        false,
+        &mut answered
+    ));
     assert_eq!(views.state.nested_revision, 3);
 }

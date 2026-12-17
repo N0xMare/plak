@@ -15,37 +15,21 @@ mod workspaces;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::Arc;
 
-// The tree's only clock is `now_unix_millis`: attempt start and end stamps and
-// candidate seal stamps. Millisecond resolution so
-// `usage.elapsed_ms` is a real measurement rather than whole seconds.
-use crate::orchestration::protocol::MAX_DESCRIPTION_PROMPT_SCHEMA_BYTES;
-use crate::orchestration::protocol::SpawnAgentRequest;
 use plakous::model::PortableToolSchemaV2;
 use serde::{Deserialize, Serialize};
 
-use crate::orchestration::cell_budget::CellAgentBudget;
 use crate::orchestration::epoch::OrchestrationSnapshot;
 use crate::orchestration::protocol::{
     AttemptId, AttemptStatus, CandidateId, DEFAULT_DIRECT_CHILDREN, DEFAULT_GRANT_DEPTH,
-    DEFAULT_TREE_ATTEMPTS, DEFAULT_TREE_NODES, MAX_TREE_ATTEMPTS, MessagePriority, MessagePurpose,
-    NodeStatus, SpawnWorkspace, TemplateName, Tier, TopologyErrorCode, TopologyGrant,
-    WorkspaceMode, WorkspaceStatus, WriterMode,
+    DEFAULT_TREE_NODES, MAX_DESCRIPTION_PROMPT_SCHEMA_BYTES, MessagePriority, MessagePurpose,
+    NodeStatus, SpawnAgentRequest, SpawnWorkspace, TemplateName, Tier, TopologyErrorCode,
+    TopologyGrant, WorkspaceMode, WorkspaceStatus, WriterMode,
 };
 
 pub use crate::orchestration::protocol::{TopologyError, TreeAdmissionState};
 
 const ID_PATTERN_MAX: usize = 64;
-
-impl NodeRecord {
-    /// The status a face shows. A tree no longer pauses on reopen, so it is
-    /// the node's own.
-    #[must_use]
-    pub const fn presentation_status(&self, _state: TreeAdmissionState) -> NodeStatus {
-        self.status
-    }
-}
 
 impl AbandonedChildTurn {
     /// The one line a caller's face shows for this node.
@@ -172,34 +156,14 @@ impl SubmitNudgeBudget {
     pub const fn rounds(self) -> u8 {
         self.0
     }
-
-    /// Whether the attempt has had both asks, so the harness stops here.
-    #[must_use]
-    pub const fn is_exhausted(self) -> bool {
-        self.0 >= Self::CEILING
-    }
-}
-
-impl EpochRebindRefusal {
-    /// The operator sentence for this refusal, which names the state and the
-    /// exact keystrokes that clear it.
-    #[must_use]
-    pub const fn message(self) -> &'static str {
-        match self {
-            Self::PendingSpawns => ProductAgentTree::TREE_EPOCH_REBIND_PENDING_SPAWNS,
-            Self::LiveDescendants => ProductAgentTree::TREE_EPOCH_REBIND_LIVE_DESCENDANTS,
-        }
-    }
 }
 
 /// One durable agent tree: nodes, their grants and attempts, the candidates
 /// they sealed, the workspaces they work in, the mailbox, and the operation
 /// ledger, all under one epoch.
 ///
-/// Every mutation runs under one mutex and never runs a subprocess: what a
-/// mutation owes the VCS leaves as [`Effects`] or a [`MintTicket`] and is run
-/// with the lock released. `revision` advances on every mutation and is the
-/// store's compare-and-swap token.
+/// The coordinator commits row changes and VCS stage intents together.
+/// The runner performs the effects outside that transaction.
 #[derive(Clone, Debug)]
 pub struct ProductAgentTree {
     /// The tree's durable id; one tree per root session.
@@ -214,16 +178,12 @@ pub struct ProductAgentTree {
     /// last `save` wrote. The store's compare-and-swap token;
     /// process-local, never a persisted row.
     pub stored_revision: u64,
-    /// Which host process generation last opened this tree; a reopen under a
-    /// new generation is what pauses admission.
+    /// The coordinator generation that last opened this tree.
     pub host_generation: u64,
-    /// Whether the tree admits new work, is paused after a reopen, or is
-    /// closed for shutdown.
+    /// Whether the tree admits new work.
     pub state: TreeAdmissionState,
     /// Whether one lease or many may write the launch checkout.
     pub writer_mode: WriterMode,
-    /// Models this tree may bind, when the epoch restricts them.
-    pub allowed_tuples: BTreeSet<String>,
     /// The root's own model.
     pub selected_tuple: String,
     /// The checkout the session was launched in; every copy is minted from it
@@ -250,18 +210,8 @@ pub struct ProductAgentTree {
     commands: BTreeMap<String, AgentCommand>,
     /// The tree projector's cursor per runtime session (`agent_feed_cursors`).
     feed_cursors: BTreeMap<String, u64>,
-    /// The part of `pending_spawns` the root reserved: a spawn that binds the
-    /// current epoch, so an epoch append must wait for it. A child's spawn
-    /// binds its own epoch and never blocks an append.
-    root_pending_spawns: u32,
-    /// Attempts one root prompt may open (`max_attempts`). Seeded from
-    /// the host constant; `lower_max_attempts` may only lower it.
-    max_attempts: usize,
-    /// Per-cell agent admissions, one per held epoch. Built from each
-    /// epoch's `max_agents_per_cell` at install, so a config change mid-tree
-    /// never moves a running tree's ceiling. Process-local: a cell cannot
-    /// outlive the process.
-    cell_budgets: BTreeMap<u64, Arc<CellAgentBudget>>,
+    /// Only pending spawns of the root at load block an epoch append.
+    root_pending_spawns: bool,
 }
 
 mod commands;
@@ -271,7 +221,7 @@ mod lineage;
 mod loss_notice;
 mod mailbox;
 mod operator_intents;
-pub use operator_intents::{InterruptCause, submitted_output};
+pub use operator_intents::submitted_output;
 mod retirement_rows;
 pub use retirement_rows::{ChildArchiveReceipt, RetiredChild};
 pub mod text;
@@ -311,10 +261,6 @@ impl ProductAgentTree {
     /// The node's current attempt; the root has none.
     #[must_use]
     pub fn attempt(&self, agent_id: &str) -> Option<&AttemptRecord> {
-        self.current_attempt(agent_id)
-    }
-
-    fn current_attempt(&self, agent_id: &str) -> Option<&AttemptRecord> {
         let attempt_id = self.nodes.get(agent_id)?.attempt_id.as_ref()?;
         self.attempts.get(attempt_id)
     }
@@ -410,57 +356,32 @@ impl ProductAgentTree {
         Ok(())
     }
 
-    fn preorder(&self, id: &str, out: &mut Vec<String>) {
-        out.push(id.to_owned());
-        let mut children: Vec<_> = self
-            .nodes
-            .values()
-            .filter(|node| node.parent_agent_id.as_deref() == Some(id))
-            .map(|node| node.agent_id.clone())
-            .collect();
-        children.sort();
-        for child in children {
-            self.preorder(&child, out);
-        }
-    }
-
     /// Every node id in preorder from the root: the order every projection
     /// and every rendered tree uses.
     pub fn preorder_ids(&self) -> Vec<String> {
+        self.subtree_ids(&self.root_agent_id)
+    }
+
+    pub(crate) fn subtree_ids(&self, node: &str) -> Vec<String> {
         let mut out = Vec::new();
-        self.preorder(&self.root_agent_id, &mut out);
+        self.collect_subtree(node, &mut out);
         out
     }
 
     fn collect_subtree(&self, id: &str, out: &mut Vec<String>) {
         out.push(id.to_owned());
-        let children: Vec<_> = self
+        // Nodes are keyed by agent id, so siblings are already in lexical order.
+        for child in self
             .nodes
             .values()
             .filter(|node| node.parent_agent_id.as_deref() == Some(id))
-            .map(|node| node.agent_id.clone())
-            .collect();
-        for child in children {
-            self.collect_subtree(&child, out);
+        {
+            self.collect_subtree(&child.agent_id, out);
         }
     }
 
     fn bump(&mut self) {
         self.revision = self.revision.saturating_add(1);
-        // a settle, seal, question, mail, or steer wakes a
-        // waiting parent instead of leaving it parked on the next poll tick.
-    }
-
-    /// Lowers this tree's attempt ceiling. A raise is ignored:
-    /// the host constant is the cap, and a tree may only ask for less.
-    pub fn lower_max_attempts(&mut self, value: usize) {
-        self.max_attempts = self.max_attempts.min(value.max(1));
-    }
-
-    /// Attempts remaining before `max_attempts` refuses the next one.
-    #[must_use]
-    pub fn max_attempts(&self) -> usize {
-        self.max_attempts
     }
 }
 
@@ -622,23 +543,14 @@ fn validate_output_json(schema_json: &str, output_json: &str) -> Result<(), Topo
 
 /// `text` truncated on a character boundary.
 pub(crate) fn bounded_text(text: &str, limit: usize) -> String {
-    if text.len() <= limit {
-        return text.to_owned();
-    }
-    let mut end = limit;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
+    text[..text.floor_char_boundary(limit)].to_owned()
 }
 
-pub(crate) use stages::{StageOutcome, stage_outcome};
 pub(crate) use workspaces::MintSettled;
 
 pub use records::{
     AbandonedChildTurn, AttemptFailure, AttemptRecord, BlockedReason, CandidateKind,
-    CandidateRecord, DiscardWorkspaceOutput, EpochRebindRefusal, FoldAnchor, InboxMail,
-    MailDisposition, MailDurableState, MailRecord, NodeRecord, OperationRecord, SpawnAgentOutput,
-    SubmitResultOutput, UnmintTicket, UsageRow, WaitReceiptSettlement, WaitWakeReason,
-    WorkspaceReceipt, WorkspaceRecord, is_spawn_runner_read_refusal,
+    CandidateRecord, DiscardWorkspaceOutput, FoldAnchor, MailDisposition, MailDurableState,
+    MailRecord, NodeRecord, OperationRecord, SpawnAgentOutput, SubmitResultOutput, UsageRow,
+    WorkspaceReceipt, WorkspaceRecord,
 };

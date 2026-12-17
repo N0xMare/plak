@@ -8,7 +8,7 @@ use plakd_wire_types::vcs::{
 };
 use serde_json::{Value, json};
 
-use super::intents::{VcsStageIntent, VcsStageKind};
+use super::intents::{VcsStageIntent, VcsStageKind, encode_call};
 use super::{
     AttemptFailure, AttemptId, AttemptStatus, CandidateId, CandidateKind, CandidateRecord,
     NodeStatus, OperationRecord, ProductAgentTree, TopologyError, TopologyErrorCode as Code,
@@ -18,8 +18,6 @@ use super::{
 /// What a recorded seal answer left behind.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct SealSettled {
-    /// The candidate recorded, if the copy diverged from its base.
-    pub candidate: Option<CandidateId>,
     /// The pin of an empty seal, to drop.
     pub unpin: Option<CandidateId>,
     /// The seal served a reclamation, which runs again now.
@@ -43,10 +41,15 @@ fn adopt_fault_id(workspace_id: &str) -> String {
     format!("plak:vcs_adopt_fault:{workspace_id}")
 }
 
-fn encode_call(call: &VcsCall) -> Result<Value, TopologyError> {
-    serde_json::to_value(call).map_err(|_| {
-        TopologyError::new(Code::OperationRecoveryRequired, "vcs call is not encodable")
-    })
+impl CandidateRecord {
+    pub(super) fn snapshot(&self) -> VcsSnapshot {
+        VcsSnapshot {
+            history_left_base: false,
+            commit: self.commit.clone(),
+            content: self.content.clone(),
+            change_id: self.change_id.clone(),
+        }
+    }
 }
 
 impl ProductAgentTree {
@@ -83,24 +86,6 @@ impl ProductAgentTree {
         })
     }
 
-    fn mark_sealed(&mut self, agent_id: &str, attempt_id: &AttemptId) {
-        let id = sealed_id(attempt_id);
-        let canonical = json!({ "attempt_id": attempt_id }).to_string();
-        self.operations.insert(
-            id.clone(),
-            OperationRecord {
-                operation_id: id,
-                caller_agent_id: agent_id.to_owned(),
-                tool_name: VCS_SEALED.to_owned(),
-                request_digest: plakous::model::sha256_hex(&[canonical.as_bytes()]),
-                canonical_request: canonical,
-                fold: None,
-                terminal_code: None,
-                terminal_response: None,
-            },
-        );
-    }
-
     /// Opens the seal of `agent_id`'s copy: the node goes `sealing` and
     /// the seal stage is returned for the caller to record.
     pub(crate) fn hosted_begin_seal(
@@ -109,7 +94,7 @@ impl ProductAgentTree {
         runner: &str,
         reclaim: bool,
     ) -> Result<Option<VcsStageIntent>, TopologyError> {
-        let Some(row) = self.own_copy(agent_id).cloned() else {
+        let Some(row) = self.own_copy(agent_id) else {
             return Ok(None);
         };
         let Some(base_commit) = row.base_commit.clone() else {
@@ -181,7 +166,12 @@ impl ProductAgentTree {
         let Some(base) = self.workspaces.get(&workspace_id).cloned() else {
             return settled;
         };
-        self.mark_sealed(agent_id, &attempt_id);
+        self.put_hosted_operation(OperationRecord::intent(
+            sealed_id(&attempt_id),
+            agent_id,
+            VCS_SEALED,
+            json!({ "attempt_id": attempt_id }).to_string(),
+        ));
         match sealed {
             Ok(snapshot) if base.base_content.as_ref() == Some(&snapshot.content) => {
                 settled.unpin = Some(candidate_id);
@@ -216,9 +206,8 @@ impl ProductAgentTree {
                     },
                 );
                 if let Some(attempt) = self.attempts.get_mut(&attempt_id) {
-                    attempt.candidate_id = Some(candidate_id.clone());
+                    attempt.candidate_id = Some(candidate_id);
                 }
-                settled.candidate = Some(candidate_id);
             }
             Err(error) => {
                 settled.reclaim = false;
@@ -245,13 +234,9 @@ impl ProductAgentTree {
                 Some(AttemptStatus::RecoveryRequired) => NodeStatus::RecoveryRequired,
                 _ => NodeStatus::Failed,
             };
-            let push = matches!(node.status, NodeStatus::Completed | NodeStatus::Failed);
-            self.bump();
-            if push {
+            if matches!(node.status, NodeStatus::Completed | NodeStatus::Failed) {
                 self.push_hosted_result(agent_id);
             }
-        } else {
-            self.bump();
         }
         settled
     }
@@ -275,20 +260,20 @@ impl ProductAgentTree {
     /// Admits `apply_agent_changes(adopt)`: the latest unadopted candidate
     /// `agent_id` sealed lands in the caller's checkout. Its copy goes
     /// `adopting` and its adopt stage, with a probe that the caller's
-    /// checkout exists, is returned with the receipt.
+    /// checkout exists, is returned for dispatch.
     pub(crate) fn hosted_begin_adopt(
         &mut self,
         caller: &str,
         agent_id: &str,
         runner: &str,
-    ) -> Result<(Value, VcsStageIntent), TopologyError> {
+    ) -> Result<VcsStageIntent, TopologyError> {
         if !self.grant(caller)?.may_adopt {
             return Err(TopologyError::new(
                 Code::NotAuthorized,
                 "caller may not adopt candidates",
             ));
         }
-        let Some(candidate) = self.latest_unadopted(agent_id).cloned() else {
+        let Some(candidate) = self.latest_unadopted(agent_id) else {
             let node = self.node(agent_id)?;
             return Err(if node.workspace_id != Self::copy_workspace_id(agent_id) {
                 TopologyError::new(
@@ -313,17 +298,12 @@ impl ProductAgentTree {
                 "the candidate is not from the caller's subtree",
             ));
         }
-        if candidate.adopted_by.is_some() {
-            return Err(TopologyError::new(
-                Code::AdoptNotApplicable,
-                "the candidate was already adopted",
-            ));
-        }
         let row = self
             .workspaces
             .get(&candidate.workspace_id)
-            .ok_or_else(|| TopologyError::new(Code::CandidateUnknown, "candidate copy is unknown"))?
-            .clone();
+            .ok_or_else(|| {
+                TopologyError::new(Code::CandidateUnknown, "candidate copy is unknown")
+            })?;
         // The status the copy returns to once this adopt settles.
         let resume = match row.status {
             WorkspaceStatus::Active | WorkspaceStatus::Adopted | WorkspaceStatus::CleanRemoved => {
@@ -366,12 +346,7 @@ impl ProductAgentTree {
         } else {
             self.launch_root()
         };
-        let snapshot = VcsSnapshot {
-            history_left_base: false,
-            commit: candidate.commit.clone(),
-            content: candidate.content.clone(),
-            change_id: candidate.change_id.clone(),
-        };
+        let snapshot = candidate.snapshot();
         let namespace = self.vcs_namespace();
         let adopt = OwnedAdopt::of(&AdoptRequest {
             resolution_refusal: None,
@@ -402,18 +377,14 @@ impl ProductAgentTree {
         intent.workspace_id = Some(row.workspace_id.clone());
         intent.resume = Some(resume);
         intent.probe = Some(encode_call(&VcsCall::PathExists { path: target_path })?);
-        if let Some(row) = self.workspaces.get_mut(&row.workspace_id) {
+        let workspace_id = row.workspace_id.clone();
+        if let Some(row) = self.workspaces.get_mut(&workspace_id) {
             row.status = WorkspaceStatus::Adopting;
             row.adopter_agent_id = Some(caller.to_owned());
         }
-        self.operations.remove(&adopt_fault_id(&row.workspace_id));
+        self.operations.remove(&adopt_fault_id(&workspace_id));
         self.bump();
-        let reply = json!({
-            "candidate_id": candidate.candidate_id,
-            "workspace_id": row.workspace_id,
-            "status": "adopting",
-        });
-        Ok((reply, intent))
+        Ok(intent)
     }
 
     /// Records an adopt's answer and returns the outcome the adopter is
@@ -430,55 +401,31 @@ impl ProductAgentTree {
             .clone()
             .unwrap_or_else(|| CandidateId::from_persisted(String::new()));
         let workspace_id = intent.workspace_id.clone().unwrap_or_default();
-        let resume = intent.resume.unwrap_or(WorkspaceStatus::Active);
-        let restore = |tree: &mut Self, status: WorkspaceStatus| {
-            if let Some(row) = tree.workspaces.get_mut(&workspace_id) {
-                row.status = status;
-                row.adopter_agent_id = None;
-            }
-        };
+        let mut status = intent.resume.unwrap_or(WorkspaceStatus::Active);
         let outcome = match landed {
             Ok(landing) => {
-                let candidate = self.candidates.get_mut(&candidate_id);
-                let (commit, content, change_id) = candidate.as_ref().map_or_else(
-                    || (None, None, None),
-                    |row| {
-                        (
-                            Some(row.commit.clone()),
-                            Some(row.content.clone()),
-                            row.change_id.clone(),
-                        )
-                    },
-                );
-                if let Some(record) = candidate {
+                let (files, files_truncated) = landing.receipt_files();
+                let mut candidate = self.candidates.get_mut(&candidate_id);
+                if let Some(record) = &mut candidate {
                     record.adopted_by = Some(intent.agent_id.clone());
                     record.target_before = Some(landing.target_before.clone());
                     record.merged_at = Some(landing.target_after.clone());
                     record.adopted_evidence.clone_from(&intent.evidence);
                 }
-                let reclaimed = resume == WorkspaceStatus::CleanRemoved;
-                restore(
-                    self,
-                    if reclaimed {
-                        WorkspaceStatus::CleanRemoved
-                    } else {
-                        WorkspaceStatus::Adopted
-                    },
-                );
                 // The copy's next seal diverges from what was just adopted,
                 // not from its mint base, or a second adopt would re-apply it.
-                if !reclaimed && let Some(row) = self.workspaces.get_mut(&workspace_id) {
-                    if let Some(base) = &landing.child_base {
-                        row.base_commit = Some(base.commit.clone());
-                        row.base_content = Some(base.content.clone());
-                        row.base_change_id.clone_from(&base.change_id);
-                    } else if commit.is_some() {
-                        row.base_commit = commit;
-                        row.base_content = content;
-                        row.base_change_id = change_id;
+                if status != WorkspaceStatus::CleanRemoved {
+                    status = WorkspaceStatus::Adopted;
+                    if let Some(row) = self.workspaces.get_mut(&workspace_id)
+                        && let Some(base) = landing
+                            .child_base
+                            .or_else(|| candidate.map(|record| record.snapshot()))
+                    {
+                        row.base_commit = Some(base.commit);
+                        row.base_content = Some(base.content);
+                        row.base_change_id = base.change_id;
                     }
                 }
-                let (files, files_truncated) = landing.receipt_files();
                 json!({
                     "purpose": "adopt", "candidate_id": candidate_id, "outcome": "adopted",
                     "target_before": landing.target_before, "target_after": landing.target_after,
@@ -486,14 +433,12 @@ impl ProductAgentTree {
                     "files_truncated": files_truncated,
                 })
             }
-            Err(AdoptFailure::RecoveryRequired(reason)) => {
-                // The landing's effect on the adopter's checkout is unknown:
-                // the copy stays `adopting` until the operator resolves it.
-                return self.adopt_fault(intent, &reason);
-            }
             Err(failure) => {
-                restore(self, resume);
                 let (code, message, paths) = match failure {
+                    // An unknown effect must leave the copy `adopting`.
+                    AdoptFailure::RecoveryRequired(reason) => {
+                        return self.adopt_fault(intent, &reason);
+                    }
                     AdoptFailure::Conflict { paths, .. } => {
                         let listed: Vec<String> = paths
                             .iter()
@@ -517,7 +462,7 @@ impl ProductAgentTree {
                     AdoptFailure::NotApplicable(reason) => {
                         (Code::AdoptNotApplicable, reason, Vec::new())
                     }
-                    AdoptFailure::Unavailable(reason) | AdoptFailure::RecoveryRequired(reason) => (
+                    AdoptFailure::Unavailable(reason) => (
                         Code::MintUnavailable,
                         format!("the candidate could not be landed: {reason}"),
                         Vec::new(),
@@ -529,6 +474,10 @@ impl ProductAgentTree {
                 })
             }
         };
+        if let Some(row) = self.workspaces.get_mut(&workspace_id) {
+            row.status = status;
+            row.adopter_agent_id = None;
+        }
         self.bump();
         outcome
     }
@@ -543,16 +492,7 @@ impl ProductAgentTree {
                 json!({ "workspace_id": workspace_id, "resume": intent.resume }).to_string();
             self.operations.insert(
                 id.clone(),
-                OperationRecord {
-                    operation_id: id,
-                    caller_agent_id: intent.agent_id.clone(),
-                    tool_name: VCS_ADOPT_FAULT.to_owned(),
-                    request_digest: plakous::model::sha256_hex(&[canonical.as_bytes()]),
-                    canonical_request: canonical,
-                    fold: None,
-                    terminal_code: None,
-                    terminal_response: None,
-                },
+                OperationRecord::intent(id, &intent.agent_id, VCS_ADOPT_FAULT, canonical),
             );
         }
         self.bump();
@@ -584,18 +524,12 @@ impl ProductAgentTree {
     }
 
     fn is_strict_ancestor(&self, ancestor: &str, agent: &str) -> bool {
-        let mut current = self
-            .nodes
-            .get(agent)
-            .and_then(|node| node.parent_agent_id.clone());
-        while let Some(id) = current {
-            if id == ancestor {
+        let mut current = self.nodes.get(agent);
+        while let Some(parent) = current.and_then(|node| node.parent_agent_id.as_deref()) {
+            if parent == ancestor {
                 return true;
             }
-            current = self
-                .nodes
-                .get(&id)
-                .and_then(|node| node.parent_agent_id.clone());
+            current = self.nodes.get(parent);
         }
         false
     }

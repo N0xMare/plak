@@ -13,7 +13,7 @@ use super::text::{
 };
 use crate::orchestration::protocol::{
     DEFAULT_LIST_AGENTS_LIMIT, MAX_DIRECT_CHILDREN, MAX_LIST_AGENTS_BYTES, MAX_LIST_AGENTS_LIMIT,
-    MAX_TREE_NODES, TOPOLOGY_PRESENTATION_ORDER, TopologyError,
+    MAX_TREE_NODES, TopologyError,
 };
 
 fn object_schema(properties: Value, required: &[&str]) -> Value {
@@ -141,75 +141,40 @@ pub struct ToolContract {
 }
 
 impl ProductAgentTree {
-    /// The topology tools this caller is granted right now, in wire order.
-    ///
-    /// `spawn_agent` is withheld when the caller's spawn menu is empty: an
-    /// advertised tool that can only fail closed is worse than an absent one.
-    /// `submit_result` is granted only to a child spawned with an
-    /// `output_schema`; every other node settles on its final message.
-    ///
-    /// # Errors
-    ///
-    /// Refuses when `caller_id` is not a node of this tree.
-    pub fn compiled_tool_names(&self, caller_id: &str) -> Result<Vec<&'static str>, TopologyError> {
-        let grant = self.grant(caller_id)?;
-        let node = self.node(caller_id)?;
-        let remaining_depth = node.depth < grant.max_depth;
-        let submits = caller_id != self.root_agent_id && !node.output_schema_json.is_empty();
-        let mut names = grant.compiled_tool_names(remaining_depth, submits);
-        // An empty menu must not advertise spawn_agent. The tree API still
-        // fails closed with template_not_spawnable or template_unknown.
-        let caller_template = node.template.as_ref().map(super::TemplateName::as_str);
-        if self
-            .caller_epoch(caller_id)?
-            .spawnable_template_names(caller_template)
-            .next()
-            .is_none()
-        {
-            names.retain(|name| *name != "spawn_agent");
-        }
-        Ok(names)
-    }
-
     /// The caller's granted topology tools in the Plak vocabulary, with its
     /// own spawn menu and cards.
     ///
     /// # Errors
     /// Refuses an unknown caller or a missing epoch.
     pub fn line_tool_contracts(&self, caller_id: &str) -> Result<Vec<ToolContract>, TopologyError> {
-        let compiled = self.compiled_tool_names(caller_id)?;
-        let epoch = self.caller_epoch(caller_id)?;
+        let grant = self.grant(caller_id)?;
         let node = self.node(caller_id)?;
-        let template = node
-            .template
-            .as_ref()
-            .map(|template| template.as_str().to_owned());
+        let epoch = self.caller_epoch(caller_id)?;
+        let template = node.template.as_ref().map(super::TemplateName::as_str);
         let spawnable: Vec<String> = epoch
-            .spawnable_template_names(template.as_deref())
+            .spawnable_template_names(template)
             .map(|name| name.as_str().to_owned())
             .collect();
+        let submits = caller_id != self.root_agent_id && !node.output_schema_json.is_empty();
         let mut tools = Vec::new();
-        for name in TOPOLOGY_PRESENTATION_ORDER {
-            if !compiled.contains(name) {
+        for name in grant.compiled_tool_names(node.depth < grant.max_depth, submits) {
+            if name == "spawn_agent" && spawnable.is_empty() {
                 continue;
             }
-            let description = match *name {
-                "spawn_agent" => {
-                    let grant = self.grant(caller_id)?;
-                    PLAK_TOPOLOGY_SPAWN_DESCRIPTION_TEMPLATE
-                        .replace("{await}", "wait_agents")
-                        .replace(
-                            "{nodes}",
-                            &MAX_TREE_NODES.min(usize::from(grant.max_nodes)).to_string(),
-                        )
-                        .replace(
-                            "{children}",
-                            &MAX_DIRECT_CHILDREN
-                                .min(usize::from(grant.max_children))
-                                .to_string(),
-                        )
-                        .replace("{cards}", &epoch.template_cards(template.as_deref()))
-                }
+            let description = match name {
+                "spawn_agent" => PLAK_TOPOLOGY_SPAWN_DESCRIPTION_TEMPLATE
+                    .replace("{await}", "wait_agents")
+                    .replace(
+                        "{nodes}",
+                        &MAX_TREE_NODES.min(usize::from(grant.max_nodes)).to_string(),
+                    )
+                    .replace(
+                        "{children}",
+                        &MAX_DIRECT_CHILDREN
+                            .min(usize::from(grant.max_children))
+                            .to_string(),
+                    )
+                    .replace("{cards}", &epoch.template_cards(template)),
                 "message_agent" => PLAK_TOPOLOGY_MESSAGE_DESCRIPTION.to_owned(),
                 "wait_agents" => PLAK_TOPOLOGY_WAIT_DESCRIPTION.to_owned(),
                 "list_agents" => PLAK_TOPOLOGY_LIST_DESCRIPTION_TEMPLATE
@@ -221,7 +186,7 @@ impl ProductAgentTree {
                 _ => PLAK_TOPOLOGY_SUBMIT_DESCRIPTION.to_owned(),
             };
             tools.push(ToolContract {
-                name: (*name).to_owned(),
+                name: name.to_owned(),
                 description,
                 schema: tool_schema(name, &spawnable, &node.output_schema_json),
             });

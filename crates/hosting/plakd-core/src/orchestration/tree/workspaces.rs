@@ -8,11 +8,11 @@ use std::path::{Path, PathBuf};
 
 use plakd_wire_types::vcs::{MintRequest, MintedCopy, OwnedMint, VcsCall, VcsError, VcsSnapshot};
 
-use super::intents::{VcsStageIntent, VcsStageKind};
+use super::intents::{VcsStageIntent, VcsStageKind, encode_call};
 use super::{
-    AttemptFailure, AttemptStatus, CandidateId, DiscardWorkspaceOutput, NodeStatus, NodeWorkspace,
-    ProductAgentTree, TopologyError, TopologyErrorCode as Code, WorkspaceMode, WorkspaceRecord,
-    WorkspaceStatus,
+    AttemptFailure, AttemptStatus, CandidateId, CandidateRecord, DiscardWorkspaceOutput,
+    NodeStatus, NodeWorkspace, OperationRecord, ProductAgentTree, TopologyError,
+    TopologyErrorCode as Code, WorkspaceMode, WorkspaceRecord, WorkspaceStatus,
 };
 
 /// The operation kind that marks a copy retained against reclamation.
@@ -34,12 +34,6 @@ pub(crate) enum MintSettled {
     Orphaned,
     /// The node is gone; nothing to record.
     Ignored,
-}
-
-fn encode_call(call: &VcsCall) -> Result<serde_json::Value, TopologyError> {
-    serde_json::to_value(call).map_err(|_| {
-        TopologyError::new(Code::OperationRecoveryRequired, "vcs call is not encodable")
-    })
 }
 
 impl ProductAgentTree {
@@ -82,10 +76,7 @@ impl ProductAgentTree {
 
     /// Whether `agent_id` works in a fork of its own, minted or minting.
     pub(crate) fn hosted_forked(&self, agent_id: &str) -> bool {
-        self.own_copy(agent_id).is_some()
-            || self.vcs_stage_open(|intent| {
-                intent.stage == VcsStageKind::Mint && intent.agent_id == agent_id
-            })
+        self.own_copy(agent_id).is_some() || self.mint_open(agent_id)
     }
 
     /// The mint stage of a freshly reserved forked child: its copy of the
@@ -255,23 +246,24 @@ impl ProductAgentTree {
             .workspaces
             .get(&Self::copy_workspace_id(agent_id))
             .filter(|row| row.owner_agent_id == caller)
-            .ok_or_else(not_owned)?
-            .clone();
+            .ok_or_else(not_owned)?;
         if row.mode != WorkspaceMode::Fork {
             return Err(TopologyError::new(
                 Code::DiscardNotApplicable,
                 "only a forked copy can be discarded",
             ));
         }
-        let unadopted = self.unadopted_candidates(&row.workspace_id);
-        let output = |status| DiscardWorkspaceOutput {
+        let mut output = DiscardWorkspaceOutput {
             workspace_id: row.workspace_id.clone(),
-            status,
-            discarded_candidates: unadopted.clone(),
+            status: row.status,
+            discarded_candidates: self
+                .unadopted_candidates(&row.workspace_id)
+                .map(|candidate| candidate.candidate_id.clone())
+                .collect(),
         };
         if self.workspace_stage_open(&row.workspace_id) {
             if row.status == WorkspaceStatus::Discarding {
-                return Ok((output(WorkspaceStatus::Discarding), None));
+                return Ok((output, None));
             }
             return Err(TopologyError::new(
                 Code::LiveWork,
@@ -279,7 +271,7 @@ impl ProductAgentTree {
             ));
         }
         if row.status == WorkspaceStatus::Discarded {
-            return Ok((output(WorkspaceStatus::Discarded), None));
+            return Ok((output, None));
         }
         if self.nodes.values().any(|node| {
             node.workspace_id == row.workspace_id
@@ -297,14 +289,19 @@ impl ProductAgentTree {
                 "the copy's agent is still working; wait for it or close it first",
             ));
         }
-        let mut intent = self.unmint_stage(&row.workspace_id, runner)?;
-        intent.stage = VcsStageKind::Unmint;
-        if let Some(row) = self.workspaces.get_mut(&row.workspace_id) {
+        let intent = self.begin_unmint(&output.workspace_id, runner)?;
+        output.status = WorkspaceStatus::Discarding;
+        self.bump();
+        Ok((output, Some(intent)))
+    }
+
+    fn begin_unmint(&mut self, id: &str, runner: &str) -> Result<VcsStageIntent, TopologyError> {
+        let intent = self.unmint_stage(id, runner)?;
+        if let Some(row) = self.workspaces.get_mut(id) {
             row.status = WorkspaceStatus::Discarding;
             row.adopter_agent_id = None;
         }
-        self.bump();
-        Ok((output(WorkspaceStatus::Discarding), Some(intent)))
+        Ok(intent)
     }
 
     /// The node a copy's stages serve: the child it was minted for.
@@ -316,14 +313,10 @@ impl ProductAgentTree {
     }
 
     /// Unadopted work candidates sealed from `workspace_id`.
-    pub(crate) fn unadopted_candidates(&self, workspace_id: &str) -> Vec<CandidateId> {
-        self.candidates
-            .values()
-            .filter(|candidate| {
-                candidate.workspace_id == workspace_id && candidate.adopted_by.is_none()
-            })
-            .map(|candidate| candidate.candidate_id.clone())
-            .collect()
+    fn unadopted_candidates(&self, workspace_id: &str) -> impl Iterator<Item = &CandidateRecord> {
+        self.candidates.values().filter(move |candidate| {
+            candidate.workspace_id == workspace_id && candidate.adopted_by.is_none()
+        })
     }
 
     /// The removal stage of copy `workspace_id`.
@@ -391,14 +384,13 @@ impl ProductAgentTree {
             self.bump();
         }
         self.unadopted_candidates(workspace_id)
-            .into_iter()
             .map(|candidate| {
-                let producer = self
-                    .candidates
-                    .get(&candidate)
-                    .map(|row| row.producing_agent_id.clone())
-                    .unwrap_or_default();
-                self.unpin_stage(&candidate, workspace_id, &producer, runner)
+                self.unpin_stage(
+                    &candidate.candidate_id,
+                    workspace_id,
+                    &candidate.producing_agent_id,
+                    runner,
+                )
             })
             .collect()
     }
@@ -501,12 +493,7 @@ impl ProductAgentTree {
             .values()
             .filter(|candidate| candidate.workspace_id == workspace_id)
             .max_by_key(|candidate| candidate.sealed_at)
-            .map(|candidate| VcsSnapshot {
-                history_left_base: false,
-                commit: candidate.commit.clone(),
-                content: candidate.content.clone(),
-                change_id: candidate.change_id.clone(),
-            })
+            .map(CandidateRecord::snapshot)
             .or_else(|| {
                 Some(VcsSnapshot {
                     history_left_base: false,
@@ -555,21 +542,12 @@ impl ProductAgentTree {
         if let Some(since) = self.teardown_since() {
             return since;
         }
-        let canonical = serde_json::json!({ "since": now }).to_string();
-        self.operations.insert(
+        self.put_hosted_operation(OperationRecord::intent(
             TEARDOWN_ID.to_owned(),
-            super::OperationRecord {
-                operation_id: TEARDOWN_ID.to_owned(),
-                caller_agent_id: self.root_agent_id.clone(),
-                tool_name: VCS_TEARDOWN.to_owned(),
-                request_digest: plakous::model::sha256_hex(&[canonical.as_bytes()]),
-                canonical_request: canonical,
-                fold: None,
-                terminal_code: None,
-                terminal_response: None,
-            },
-        );
-        self.bump();
+            &self.root_agent_id,
+            VCS_TEARDOWN,
+            serde_json::json!({ "since": now }).to_string(),
+        ));
         now
     }
 
@@ -599,39 +577,29 @@ impl ProductAgentTree {
             .collect();
         let mut stages = Vec::new();
         for id in copies {
-            stages.push(self.unmint_stage(&id, runner)?);
-            if let Some(row) = self.workspaces.get_mut(&id) {
-                row.status = WorkspaceStatus::Discarding;
-                row.adopter_agent_id = None;
-            }
+            stages.push(self.begin_unmint(&id, runner)?);
         }
-        let pins: Vec<_> = self
-            .candidates
-            .values()
-            .filter(|candidate| {
-                self.workspaces
-                    .get(&candidate.workspace_id)
-                    .is_none_or(|row| {
-                        matches!(
-                            row.status,
-                            WorkspaceStatus::Discarded | WorkspaceStatus::CleanRemoved
-                        )
-                    })
-                    && !self.vcs_stage_open(|intent| {
-                        intent.stage == VcsStageKind::Unpin
-                            && intent.candidate_id.as_ref() == Some(&candidate.candidate_id)
-                    })
-            })
-            .map(|candidate| {
-                (
-                    candidate.candidate_id.clone(),
-                    candidate.workspace_id.clone(),
-                    candidate.producing_agent_id.clone(),
-                )
-            })
-            .collect();
-        for (candidate, workspace, producer) in pins {
-            stages.push(self.unpin_stage(&candidate, &workspace, &producer, runner)?);
+        let pins = self.candidates.values().filter(|candidate| {
+            self.workspaces
+                .get(&candidate.workspace_id)
+                .is_none_or(|row| {
+                    matches!(
+                        row.status,
+                        WorkspaceStatus::Discarded | WorkspaceStatus::CleanRemoved
+                    )
+                })
+                && !self.vcs_stage_open(|intent| {
+                    intent.stage == VcsStageKind::Unpin
+                        && intent.candidate_id.as_ref() == Some(&candidate.candidate_id)
+                })
+        });
+        for candidate in pins {
+            stages.push(self.unpin_stage(
+                &candidate.candidate_id,
+                &candidate.workspace_id,
+                &candidate.producing_agent_id,
+                runner,
+            )?);
         }
         if !stages.is_empty() {
             self.bump();
@@ -648,22 +616,8 @@ impl ProductAgentTree {
         let caller = self
             .workspaces
             .get(workspace_id)
-            .map(|row| row.owner_agent_id.clone())
-            .unwrap_or_else(|| self.root_agent_id.clone());
-        self.operations.insert(
-            id.clone(),
-            super::OperationRecord {
-                operation_id: id,
-                caller_agent_id: caller,
-                tool_name: VCS_RETAINED.to_owned(),
-                request_digest: plakous::model::sha256_hex(&[canonical.as_bytes()]),
-                canonical_request: canonical,
-                fold: None,
-                terminal_code: None,
-                terminal_response: None,
-            },
-        );
-        self.bump();
+            .map_or(&self.root_agent_id, |row| &row.owner_agent_id);
+        self.put_hosted_operation(OperationRecord::intent(id, caller, VCS_RETAINED, canonical));
     }
 }
 

@@ -69,7 +69,7 @@ pub struct WaitRow {
 /// topology call. A parked adoption's output is `output` alone: it encodes
 /// as that value, so the Line hands the call exactly what the Tree wrote.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(from = "ParkedOutput", into = "ParkedOutput")]
+#[serde(remote = "Self")]
 pub struct WaitResult {
     /// Watched children in request order.
     pub agents: Vec<WaitRow>,
@@ -88,57 +88,30 @@ pub struct WaitResult {
     pub output: Option<Value>,
 }
 
-/// The fields of a wait's output.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct WaitFields {
-    agents: Vec<WaitRow>,
-    mail: Vec<MailRecord>,
-    timed_out: bool,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    omitted_outputs: usize,
-    #[serde(default, skip_serializing_if = "is_zero")]
-    omitted_mail: usize,
-}
-
-/// A parked call's encoded output: a wait's fields, or any other value.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(untagged)]
-enum ParkedOutput {
-    Wait(WaitFields),
-    Other(Value),
-}
-
-impl From<ParkedOutput> for WaitResult {
-    fn from(output: ParkedOutput) -> Self {
-        match output {
-            ParkedOutput::Wait(fields) => Self {
-                agents: fields.agents,
-                mail: fields.mail,
-                timed_out: fields.timed_out,
-                omitted_outputs: fields.omitted_outputs,
-                omitted_mail: fields.omitted_mail,
-                output: None,
-            },
-            ParkedOutput::Other(value) => Self {
-                output: Some(value),
-                ..Self::default()
-            },
+impl Serialize for WaitResult {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match &self.output {
+            Some(value) => value.serialize(serializer),
+            None => Self::serialize(self, serializer),
         }
     }
 }
 
-impl From<WaitResult> for ParkedOutput {
-    fn from(result: WaitResult) -> Self {
-        match result.output {
-            Some(value) => Self::Other(value),
-            None => Self::Wait(WaitFields {
-                agents: result.agents,
-                mail: result.mail,
-                timed_out: result.timed_out,
-                omitted_outputs: result.omitted_outputs,
-                omitted_mail: result.omitted_mail,
-            }),
+impl<'de> Deserialize<'de> for WaitResult {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum ParkedOutput {
+            Wait(#[serde(with = "WaitResult")] WaitResult),
+            Other(Value),
         }
+        Ok(match ParkedOutput::deserialize(deserializer)? {
+            ParkedOutput::Wait(wait) => wait,
+            ParkedOutput::Other(value) => Self {
+                output: Some(value),
+                ..Self::default()
+            },
+        })
     }
 }
 
@@ -351,13 +324,7 @@ impl NestedCallStep {
             Value::String(text) => text,
             value => value.to_string(),
         };
-        if text.len() > MAX_NESTED_TEXT_BYTES {
-            let mut end = MAX_NESTED_TEXT_BYTES;
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            text.truncate(end);
-        }
+        text.truncate(text.floor_char_boundary(MAX_NESTED_TEXT_BYTES));
         text
     }
 }

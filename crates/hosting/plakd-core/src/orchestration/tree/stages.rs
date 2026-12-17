@@ -8,24 +8,6 @@
 use super::intents::{VcsStageIntent, VcsStageKind};
 use super::{ProductAgentTree, TopologyError};
 
-/// What an unfinished step settles as once its answer cannot be learned.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum StageOutcome {
-    /// Run it again under the next step key.
-    Rerun,
-    /// Not provable either way: fault to `recovery_required`.
-    Fault,
-}
-
-/// How a stage whose step outcome is unknown settles: reproducible stages
-/// rerun, ambiguous ones fault (spec 03 §16).
-pub(crate) fn stage_outcome(intent: &VcsStageIntent) -> StageOutcome {
-    match intent.class {
-        super::intents::VcsStageClass::Reproducible => StageOutcome::Rerun,
-        super::intents::VcsStageClass::Ambiguous => StageOutcome::Fault,
-    }
-}
-
 impl ProductAgentTree {
     /// The full tree digest that owns this tree's runner pins and copies.
     #[must_use]
@@ -63,9 +45,7 @@ impl ProductAgentTree {
             }
             salt += 1;
         };
-        self.operations
-            .insert(id.clone(), intent.to_operation(&id)?);
-        self.bump();
+        self.put_vcs_stage(&id, intent)?;
         Ok(id)
     }
 
@@ -80,20 +60,23 @@ impl ProductAgentTree {
     /// Every open stage, by operation id.
     #[must_use]
     pub fn vcs_stages(&self) -> Vec<(String, VcsStageIntent)> {
-        self.operations
-            .values()
-            .filter_map(|row| {
-                VcsStageIntent::from_operation(row)
-                    .ok()
-                    .flatten()
-                    .map(|intent| (row.operation_id.clone(), intent))
-            })
+        self.open_stages()
+            .map(|(id, stage)| (id.to_owned(), stage))
             .collect()
+    }
+
+    fn open_stages(&self) -> impl Iterator<Item = (&str, VcsStageIntent)> {
+        self.operations.values().filter_map(|row| {
+            VcsStageIntent::from_operation(row)
+                .ok()
+                .flatten()
+                .map(|intent| (row.operation_id.as_str(), intent))
+        })
     }
 
     /// Whether an open stage matches `matches`.
     pub(crate) fn vcs_stage_open(&self, matches: impl Fn(&VcsStageIntent) -> bool) -> bool {
-        self.vcs_stages().iter().any(|(_, intent)| matches(intent))
+        self.open_stages().any(|(_, intent)| matches(&intent))
     }
 
     /// Replaces stage `id` with `intent`.
@@ -102,17 +85,8 @@ impl ProductAgentTree {
         id: &str,
         intent: &VcsStageIntent,
     ) -> Result<(), TopologyError> {
-        self.operations
-            .insert(id.to_owned(), intent.to_operation(id)?);
-        self.bump();
+        self.put_hosted_operation(intent.to_operation(id)?);
         Ok(())
-    }
-
-    /// Removes stage `id` once its answer is recorded.
-    pub(crate) fn remove_vcs_stage(&mut self, id: &str) {
-        if self.operations.remove(id).is_some() {
-            self.bump();
-        }
     }
 
     /// Whether an open stage touches `workspace_id`, including an adopt

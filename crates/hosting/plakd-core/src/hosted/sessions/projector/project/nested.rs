@@ -3,10 +3,12 @@
 //! and its row sits under the row of the call that started the cell, at
 //! that row's anchor, after the rows the record derived itself.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use super::{
-    ActivityKind, ActivityState, BTreeMap, Lane, ProductIntents, ROUND_PROSE_ORDINAL, RowKey,
-    SessionViews, TranscriptRow, bound_transcript, compose_counts_subject, counted_notices,
-    put_row, settle_tool_row, tool_row,
+    ActivityKind, ActivityState, Lane, ProductIntents, ROUND_PROSE_ORDINAL, RowKey, SessionViews,
+    TranscriptRow, ViewWrites, bound_transcript, counted_notices, put_row, settle_tool_row,
+    tool_row,
 };
 use crate::hosted::cloud::tree::{NestedCallFact, NestedCallStep};
 
@@ -18,7 +20,7 @@ const NESTED_ORDINAL: u32 = 1 << 30;
 /// without moving the cursor. At a root turn's `terminal`, a nested call
 /// still running is interrupted: its cell cannot answer it any more. A step
 /// whose parent row is gone (trimmed, or never projected) is dropped.
-/// Returns the keys whose rows changed, each with whether it existed.
+/// Records changes in the page journal, returning whether any rows changed.
 #[must_use]
 pub fn apply_nested(
     views: &mut SessionViews,
@@ -26,16 +28,17 @@ pub fn apply_nested(
     steps: &[NestedCallFact],
     presentation: Option<&str>,
     terminal: bool,
-) -> BTreeMap<RowKey, bool> {
-    let mut touched = BTreeMap::new();
+    writes: &mut ViewWrites,
+) -> bool {
+    let touched = &mut writes.touched;
     if let Some(presentation) = presentation
         && views.state.effective_presentation.as_deref() != Some(presentation)
     {
         views.state.effective_presentation = Some(presentation.to_owned());
     }
-    let mut parents = Vec::new();
+    let mut parents = BTreeSet::new();
     for step in steps {
-        let Some(key) = nested_key(views, step, &mut touched) else {
+        let Some(key) = nested_key(views, step, touched) else {
             continue;
         };
         let Some(TranscriptRow::Tool(mut tool)) = views.rows.get(&key).cloned() else {
@@ -60,7 +63,7 @@ pub fn apply_nested(
                 }
                 tool.started_at_ms.get_or_insert(step.at_ms);
                 tool.finished_at_ms = Some(step.at_ms);
-                settle_tool_row(&mut tool, *succeeded, text, None);
+                settle_tool_row(&mut tool, *succeeded, text);
             }
             NestedCallStep::Dropped => {
                 if !running {
@@ -73,9 +76,7 @@ pub fn apply_nested(
         }
         touched.entry(key).or_insert(true);
         put_row(views, key, TranscriptRow::Tool(tool));
-        if !parents.contains(&step.parent) {
-            parents.push(step.parent.clone());
-        }
+        parents.insert(step.parent.clone());
     }
     if terminal {
         let open: Vec<_> = views
@@ -93,27 +94,26 @@ pub fn apply_nested(
             .collect();
         for (key, mut tool) in open {
             "interrupted".clone_into(&mut tool.state);
-            if let Some(parent) = &tool.parent_call_id
-                && !parents.contains(parent)
-            {
-                parents.push(parent.clone());
+            if let Some(parent) = &tool.parent_call_id {
+                parents.insert(parent.clone());
             }
             touched.entry(key).or_insert(true);
             put_row(views, key, TranscriptRow::Tool(tool));
         }
     }
+    if parents.is_empty() {
+        return false;
+    }
     for parent in &parents {
-        count_children(views, parent, &mut touched);
+        count_children(views, parent, touched);
     }
-    if !touched.is_empty() {
-        views.state.nested_revision = views.state.nested_revision.saturating_add(1);
-        bound_transcript(
-            views,
-            &mut touched,
-            &counted_notices(intents, views.cursor.get().saturating_add(1)),
-        );
-    }
-    touched
+    views.state.nested_revision = views.state.nested_revision.saturating_add(1);
+    bound_transcript(
+        views,
+        writes,
+        &counted_notices(intents, views.cursor.get().saturating_add(1)),
+    );
+    true
 }
 
 /// The key of `step`'s row, creating it under its parent's row when this
@@ -181,18 +181,7 @@ fn count_children(views: &mut SessionViews, parent: &str, touched: &mut BTreeMap
     if tool.activity_state() == ActivityState::Running {
         return;
     }
-    let mut count = 0;
-    let mut failed = 0;
-    for child in views.rows.values().filter_map(TranscriptRow::as_tool) {
-        if child.parent_call_id.as_deref() == Some(parent) {
-            count += 1;
-            failed += usize::from(matches!(
-                child.activity_state(),
-                ActivityState::Failed { .. }
-            ));
-        }
-    }
-    let subject = Some(compose_counts_subject(count, failed, views.state.truncated));
+    let subject = Some(views.compose_subject(parent));
     if tool.subject != subject {
         tool.subject = subject;
         touched.entry(key).or_insert(true);

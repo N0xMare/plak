@@ -14,7 +14,7 @@ use plakd_wire_types::vcs::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::intents::{VcsStageIntent, VcsStageKind};
+use super::intents::{VcsStageIntent, VcsStageKind, encode_call};
 use super::{ProductAgentTree, TopologyError, TopologyErrorCode as Code, bounded_text};
 use crate::orchestration::protocol::MessageAgentRequest;
 
@@ -135,12 +135,6 @@ pub(crate) enum RefreshSettled {
     Fault(String),
 }
 
-fn encode_call(call: &VcsCall) -> Result<Value, TopologyError> {
-    serde_json::to_value(call).map_err(|_| {
-        TopologyError::new(Code::OperationRecoveryRequired, "vcs call is not encodable")
-    })
-}
-
 impl ProductAgentTree {
     /// The refresh stage `caller`'s re-task `request` parks on, or `None`
     /// when it is sent at once: opted out with
@@ -183,13 +177,7 @@ impl ProductAgentTree {
                 .saturating_add(2 + MAX_START_LINE_BYTES),
         )?;
         let node = self.node(agent)?;
-        let parent = node.parent_agent_id.as_deref().ok_or_else(|| {
-            TopologyError::new(
-                Code::GrantDenied,
-                "only the recipient's parent may follow up",
-            )
-        })?;
-        let (parent_root, _) = self.node_dirs(parent)?;
+        let (parent_root, _) = self.node_dirs(caller)?;
         let prepare = RefreshRequest {
             parent: parent_root,
             child: row.path.clone(),

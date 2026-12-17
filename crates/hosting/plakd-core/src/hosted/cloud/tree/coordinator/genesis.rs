@@ -1,12 +1,10 @@
-use std::collections::BTreeMap;
-
 use plakous::sessions::SessionLocator;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::hosted::binding::TargetSelection;
-use crate::hosted::product::{ProductTransaction, SessionRow, line_object};
-use crate::hosted::sessions::projector::{OperatorNotice, RowKey, SessionViews};
+use super::rows;
+use crate::hosted::product::{SessionRow, line_object};
+use crate::hosted::sessions::projector::OperatorNotice;
 use crate::hosted::sessions::{SessionNode, TranscriptRow, digest_parts};
 use crate::orchestration::protocol::NodeStatus;
 use crate::orchestration::store::conversations::child_id;
@@ -153,36 +151,29 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             fold: None,
         });
         let now_u64 = now.max(0).unsigned_abs();
-        let product = ProductTransaction::new(tx, &tree);
-        product.save_session(&SessionRow {
-            id: request.session_id.clone(),
-            revision: 0,
-            create_operation_id: operation_id.to_owned(),
-            workspace_root: runner.workspace_root.to_string_lossy().into_owned(),
-            workspace_identity: digest_parts(&[
-                &runner.runner_id,
-                &runner.workspace_root.to_string_lossy(),
-            ]),
-            created_at: now_u64,
-            updated_at: now_u64,
-            account: None,
-            model: None,
-            effort: None,
-            title: None,
-            source_session_id: None,
-            source_operation_id: None,
-            locator: None,
-            composition: request.profile.composition,
-            target: TargetSelection::default(),
-            frozen_tools: None,
-            carry_intent: None,
-            node: SessionNode::genesis(id),
-            root_profile: None,
-            runner: Some(runner.clone()),
-            title_override: None,
-            archived: false,
-            account_choices: BTreeMap::new(),
-        })?;
+
+        rows::save_session(
+            tx,
+            &tree,
+            &SessionRow {
+                id: request.session_id.clone(),
+                revision: 0,
+                create_operation_id: operation_id.to_owned(),
+                workspace_root: runner.workspace_root.to_string_lossy().into_owned(),
+                workspace_identity: digest_parts(&[
+                    &runner.runner_id,
+                    &runner.workspace_root.to_string_lossy(),
+                ]),
+                created_at: now_u64,
+                updated_at: now_u64,
+                title: None,
+                locator: None,
+                composition: request.profile.composition,
+                node: SessionNode::genesis(id),
+                runner: Some(runner.clone()),
+                archived: false,
+            },
+        )?;
         if request.seed.is_some() {
             for (index, row) in request
                 .imported_rows
@@ -191,7 +182,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 .enumerate()
             {
                 if let Ok(ordinal) = u32::try_from(index) {
-                    product.notice(
+                    rows::notice(
+                        tx,
                         &request.session_id,
                         &OperatorNotice::imported(ordinal, row.clone()),
                     )?;
@@ -208,8 +200,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     /// the root line committed a head. The source line's export decides
     /// whether the head is exportable.
     pub fn fork_source(&self) -> Result<Option<ForkSource>> {
-        self.store.coordinate(|tx, tree| {
-            let Some(tree) = tree.as_ref() else {
+        self.store.inspect(|tx, tree| {
+            let Some(tree) = tree else {
                 return Ok(None);
             };
             if tree.nodes().values().any(|node| node.active_turn)
@@ -224,18 +216,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 return Ok(None);
             };
             let context = genesis_context(tree)?;
-            let product = ProductTransaction::new(tx, tree);
-            let session = product
-                .session(&product.root_session_id()?)?
-                .ok_or_else(|| TreeStoreError::corrupt("root product session is missing"))?;
+
+            let session = rows::root_session(tx, tree)?;
             let runner = session
                 .runner
                 .ok_or_else(|| TreeStoreError::corrupt("root session has no runner"))?;
-            let views = product
-                .views(&session.id)?
-                .unwrap_or_else(SessionViews::empty);
-            let intents = product.intents(&session.id)?;
-            let imported_rows = fork_import_rows(&views.transcript(&intents));
+            let views = Self::attachment(tx, tree, &tree.root_agent_id)?;
+            let imported_rows = fork_import_rows(views.rows.into_values());
             Ok(Some(ForkSource {
                 source_line,
                 source_head,
@@ -315,9 +302,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         id: &str,
     ) -> Result<Option<String>> {
         if id == tree.root_agent_id {
-            return ProductTransaction::new(tx, tree)
-                .root_session_id()
-                .map(Some);
+            return rows::root_session_id(tx, tree).map(Some);
         }
         tree.node(id)
             .map_err(topology_error)?
@@ -340,15 +325,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     /// Latest directory projection for Home. A lost publication is repaired
     /// by reading this snapshot again, not by replaying project RPCs.
     pub fn directory(&self) -> Result<Option<DirectoryUpdate>> {
-        self.store.coordinate(|tx, tree| {
-            let Some(tree) = tree.as_ref() else {
+        self.store.inspect(|tx, tree| {
+            let Some(tree) = tree else {
                 return Ok(None);
             };
-            let product = ProductTransaction::new(tx, tree);
-            let id = product.root_session_id()?;
-            let session = product
-                .session(&id)?
-                .ok_or_else(|| TreeStoreError::corrupt("root session missing"))?;
+
+            let session = rows::root_session(tx, tree)?;
             let root = tree.node(&tree.root_agent_id).map_err(topology_error)?;
             let context = genesis_context(tree)?;
             let projection = TreeProjection {
@@ -359,9 +341,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 },
                 revision: tree.revision,
                 body: Some(serde_json::json!({
-                    "session": id,
+                    "session": session.id,
                     "node": session.node,
-                    "title": session.title_override.or(session.title),
+                    "title": session.title,
                     "workspace": session.workspace_root,
                     "runner": session.runner,
                     "profile": context.profile_name,
@@ -407,22 +389,24 @@ fn genesis_context(tree: &ProductAgentTree) -> Result<GenesisContext> {
 /// bounds, prefixed with a single `Truncated` marker when older rows were
 /// omitted so the forked session keeps its recent transcript intact without
 /// risking DO SQLite outbox row limits.
-fn fork_import_rows(transcript: &[(RowKey, TranscriptRow)]) -> Vec<TranscriptRow> {
+fn fork_import_rows(
+    transcript: impl DoubleEndedIterator<Item = TranscriptRow>,
+) -> Vec<TranscriptRow> {
     let mut kept = Vec::new();
     let mut bytes = 0usize;
     let mut omitted = false;
-    for (_, row) in transcript.iter().rev() {
+    for row in transcript.rev() {
         if kept.len() >= FORK_IMPORT_ROWS.saturating_sub(1) {
             omitted = true;
             break;
         }
-        let size = serde_json::to_vec(row).map_or(0, |encoded| encoded.len() + 1);
+        let size = serde_json::to_vec(&row).map_or(0, |encoded| encoded.len() + 1);
         if bytes.saturating_add(size) > FORK_IMPORT_BYTES {
             omitted = true;
             break;
         }
         bytes += size;
-        kept.push(row.clone());
+        kept.push(row);
     }
     kept.reverse();
     if omitted && !matches!(kept.first(), Some(TranscriptRow::Truncated)) {

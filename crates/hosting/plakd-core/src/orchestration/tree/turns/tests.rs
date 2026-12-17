@@ -1,10 +1,9 @@
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use super::super::{AttemptRecord, NodePlacement, NodeRecord, SubmitNudgeBudget, UsageRow};
+use super::super::{AttemptRecord, NodePlacement, NodeRecord};
 use super::*;
 use crate::orchestration::epoch::{OrchestrationSnapshot, RosterInput};
-use crate::orchestration::protocol::{AttemptId, AttemptStatus, TemplateName, WriterMode};
+use crate::orchestration::protocol::{TemplateName, WriterMode};
 
 const ROOT: &str = "root";
 
@@ -29,39 +28,16 @@ fn tree() -> ProductAgentTree {
     .unwrap();
     tree.snapshot = OrchestrationSnapshot::freeze(input);
     for (agent, template) in [("c1", "review"), ("c2", "explore")] {
-        let attempt_id = AttemptId::new(agent, 1);
-        let node = NodeRecord {
+        let mut node = NodeRecord {
             agent_id: agent.to_owned(),
             parent_agent_id: Some(ROOT.to_owned()),
             depth: 1,
             template: Some(TemplateName::parse(template).unwrap()),
-            attempt_id: Some(attempt_id.clone()),
             ..tree.nodes[ROOT].clone()
         };
+        let attempt = AttemptRecord::open(&mut node, 1, 0);
         tree.nodes.insert(agent.to_owned(), node);
-        tree.attempts.insert(
-            attempt_id.clone(),
-            AttemptRecord {
-                output_schema_json: String::new(),
-                schema_digest: String::new(),
-                attempt_id,
-                agent_id: agent.to_owned(),
-                retry_of: None,
-                request_key: None,
-                spawn_identity: None,
-                started_at: 0,
-                ended_at: None,
-                blocked: None,
-                failure: None,
-                usage: UsageRow::default(),
-                status: AttemptStatus::Running,
-                turn_id: None,
-                applied_terminal_read_seqs: BTreeSet::new(),
-                output_json: None,
-                submit_harness_nudge: SubmitNudgeBudget::NONE,
-                candidate_id: None,
-            },
-        );
+        tree.attempts.insert(attempt.attempt_id.clone(), attempt);
     }
     tree
 }

@@ -6,11 +6,21 @@
 //! The canonical request is the payload below, encoded and decoded only
 //! here. It refuses unknown fields: a later field is a tree schema change.
 
+use plakd_wire_types::vcs::VcsCall;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{AttemptId, CandidateId, OperationRecord, TopologyError, TopologyErrorCode};
 use crate::orchestration::protocol::{MessageAgentRequest, WorkspaceStatus};
+
+pub(super) fn encode_call(call: &VcsCall) -> Result<Value, TopologyError> {
+    serde_json::to_value(call).map_err(|_| {
+        TopologyError::new(
+            TopologyErrorCode::OperationRecoveryRequired,
+            "vcs call is not encodable",
+        )
+    })
+}
 
 /// One VCS stage the tree asks its runner to run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -181,16 +191,12 @@ impl VcsStageIntent {
     /// Refuses an intent that cannot be encoded.
     pub fn to_operation(&self, operation_id: &str) -> Result<OperationRecord, TopologyError> {
         let canonical = serde_json::to_string(self).map_err(|_| invalid())?;
-        Ok(OperationRecord {
-            operation_id: operation_id.to_owned(),
-            caller_agent_id: self.agent_id.clone(),
-            tool_name: Self::KIND.to_owned(),
-            request_digest: plakous::model::sha256_hex(&[canonical.as_bytes()]),
-            canonical_request: canonical,
-            fold: None,
-            terminal_code: None,
-            terminal_response: None,
-        })
+        Ok(OperationRecord::intent(
+            operation_id.to_owned(),
+            &self.agent_id,
+            Self::KIND,
+            canonical,
+        ))
     }
 
     /// The intent an operation row carries, or `None` for another kind.

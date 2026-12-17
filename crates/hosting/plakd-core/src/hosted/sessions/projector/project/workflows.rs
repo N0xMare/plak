@@ -1,11 +1,11 @@
 use super::{
-    Anchored, Applier, FeedBranchTransition, FeedChange, FeedFact, FeedLocator, FeedWorkflowKind,
+    Anchored, FeedBranchTransition, FeedChange, FeedFact, FeedLocator, FeedWorkflowKind,
     FeedWorkflowOutcome, LineageStep, NoticeScope, PauseCause, ProductCompactReason, ProjectError,
-    RowKey, Successor, TranscriptRow, WorkflowCompletion, WorkflowSettlement, compact_pass_label,
-    compact_terminal_subject, project, tool_row, workflow_hex,
+    RowKey, Successor, TranscriptProjector, TranscriptRow, WorkflowCompletion, WorkflowSettlement,
+    compact_pass_label, compact_terminal_subject, project, tool_row, workflow_hex,
 };
 
-impl Applier<'_> {
+impl TranscriptProjector<'_> {
     /// A `Branched` record whose source is this session's branch: the source
     /// settles its request, and the successor starts from a copy of these
     /// views with the record applied on its own branch.
@@ -167,12 +167,7 @@ impl Applier<'_> {
                     ..
                 } => {
                     "succeeded".clone_into(&mut tool.state);
-                    tool.subject = compact_terminal_subject(
-                        Some(tokens_before),
-                        Some(tokens_after),
-                        true,
-                        true,
-                    );
+                    tool.subject = Some(compact_terminal_subject(tokens_before, tokens_after));
                     tool.detail = Some(format!(
                         "{} pass · {selected_segments} segments",
                         compact_pass_label(pass)

@@ -35,17 +35,15 @@ use serde_json::{Value, json};
 use crate::hosted::cloud::LocalTimerKind;
 use crate::hosted::cloud::runner::{EFFECT_WINDOW_MS, Link, LinkError, RunnerRoute, digest};
 use crate::orchestration::tree::intents::{
-    HeldMessage, ParkedCall, VcsDispatch, VcsStageIntent, VcsStageKind,
+    HeldMessage, ParkedCall, VcsDispatch, VcsStageClass, VcsStageIntent, VcsStageKind,
 };
 use crate::orchestration::tree::refresh::{RefreshReport, RefreshSettled};
-use crate::orchestration::tree::{
-    AttemptFailure, MintSettled, OperationRecord, StageOutcome, TopologyError, stage_outcome,
-};
+use crate::orchestration::tree::{AttemptFailure, MintSettled, OperationRecord, TopologyError};
 
 use super::super::{TopologyCall, TopologyReply, WaitResult};
 use super::{
-    Database, Expectations, LineControl, NodeLineId, ProductAgentTree, ProductTransaction, Result,
-    TopologyErrorCode, TreeCoordinator, TreeStoreError, encode, product, topology_error,
+    Database, Expectations, LineControl, NodeLineId, ProductAgentTree, Result, TopologyErrorCode,
+    TreeCoordinator, TreeStoreError, encode, rows, topology_error,
 };
 
 /// How long one read may take.
@@ -117,10 +115,8 @@ fn decode<T: DeserializeOwned>(ran: Ran) -> std::result::Result<T, VcsError> {
 impl<D: Database + Send + Sync> TreeCoordinator<D> {
     /// The paired runner name of this tree's session.
     pub(super) fn runner_name(tx: &D::Tx<'_>, tree: &ProductAgentTree) -> Result<Option<String>> {
-        let product = ProductTransaction::new(tx, tree);
-        Ok(product
-            .session(&product.root_session_id()?)?
-            .and_then(|session| session.runner)
+        Ok(rows::root_session(tx, tree)?
+            .runner
             .map(|runner| runner.name))
     }
 
@@ -141,14 +137,14 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         self.object
             .bind(tx)
             .and_then(|protocol| protocol.set_timer(LocalTimerKind::VcsStep, key, at))
-            .map_err(product::protocol_error)
+            .map_err(Into::into)
     }
 
     fn disarm(&self, tx: &D::Tx<'_>, key: &str) -> Result<()> {
         self.object
             .bind(tx)
             .and_then(|protocol| protocol.cancel_timer(LocalTimerKind::VcsStep, key))
-            .map_err(product::protocol_error)
+            .map_err(Into::into)
     }
 
     /// Re-arms every open stage, due now, and every idle copy's
@@ -308,7 +304,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         for _ in 0..STEPS_PER_WAKE {
             let Some(intent) = self
                 .store
-                .coordinate(|_, tree| Ok(tree.as_ref().and_then(|tree| tree.vcs_stage(id))))?
+                .inspect(|_, tree| Ok(tree.and_then(|tree| tree.vcs_stage(id))))?
             else {
                 return self.store.update_with(|tx, _| self.disarm(tx, id));
             };
@@ -534,9 +530,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             RunnerFrame::StaleRequest { .. } => self.next_step(id, host, false),
             RunnerFrame::NotSeen { .. }
             | RunnerFrame::Spent { .. }
-            | RunnerFrame::Expired { .. } => match stage_outcome(&intent) {
-                StageOutcome::Rerun => self.next_step(id, host, true),
-                StageOutcome::Fault => {
+            | RunnerFrame::Expired { .. } => match intent.class {
+                VcsStageClass::Reproducible => self.next_step(id, host, true),
+                VcsStageClass::Ambiguous => {
                     let reason = "the runner can no longer tell whether it ran";
                     self.fault(id, &intent, reason, host)?;
                     Ok(false)
@@ -611,7 +607,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             if tree.vcs_stage(id).is_none() {
                 return Ok(());
             }
-            tree.remove_vcs_stage(id);
+            tree.remove_hosted_operation(id);
             self.disarm(tx, id)?;
             let reply = tree.adopt_fault(intent, reason);
             self.answer_parked(tx, tree, intent.parked.as_ref(), reply, now)?;
@@ -680,7 +676,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         if tree.vcs_stage(id).is_none() {
             return Ok(());
         }
-        tree.remove_vcs_stage(id);
+        tree.remove_hosted_operation(id);
         self.disarm(tx, id)?;
         let runner = intent.runner.as_str();
         let agent = intent.agent_id.as_str();
@@ -829,41 +825,6 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             },
             now,
         )
-    }
-
-    /// Admits an adopt or discard with `admit`: its stage is recorded with
-    /// the call parked on it. An admission with nothing to run answers at
-    /// once.
-    #[expect(clippy::too_many_arguments, reason = "one topology call's context")]
-    pub(super) fn park_effect(
-        &self,
-        tx: &D::Tx<'_>,
-        tree: &mut ProductAgentTree,
-        line: &NodeLineId,
-        call: &TopologyCall,
-        record: &OperationRecord,
-        now: i64,
-        admit: impl FnOnce(
-            &mut ProductAgentTree,
-            &str,
-        )
-            -> std::result::Result<(Value, Option<VcsStageIntent>), TopologyError>,
-    ) -> Result<std::result::Result<Option<Value>, TopologyError>> {
-        let Some(runner) = Self::runner_name(tx, tree)? else {
-            return Ok(Err(TopologyError::new(
-                TopologyErrorCode::MintUnavailable,
-                "this tree has no runner to run workspace effects on",
-            )));
-        };
-        let (reply, intent) = match admit(tree, &runner) {
-            Ok(admitted) => admitted,
-            Err(error) => return Ok(Err(error)),
-        };
-        let Some(intent) = intent else {
-            return Ok(Ok(Some(reply)));
-        };
-        self.park_stage(tx, tree, line, call, record, intent, now)?;
-        Ok(Ok(None))
     }
 
     /// Records `intent` with `call` parked on it until it settles.

@@ -4,20 +4,14 @@
 //!
 //! Every snapshot read goes through the epoch accessors here: spawn authority
 //! by the caller's epoch, a node's bind, reopen and lifecycle by its own,
-//! housekeeping and the root's surfaces by the current one. Today's flows
-//! write only the defaults (no line, epoch 0, the local runner, no
-//! provenance, no ancestors) and never append an epoch; the switch, the line
-//! integration and the runner steps fill them in.
+//! housekeeping and the root's surfaces by the current one.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{
-    CellAgentBudget, OrchestrationSnapshot, ProductAgentTree, TopologyError, TopologyErrorCode,
-};
+use super::{OrchestrationSnapshot, ProductAgentTree, TopologyError, TopologyErrorCode};
 
 /// The L0 agent-line identity a node maps to for life: the canonical
 /// lowercase hyphenated UUID of the branch that started the line, the same
@@ -72,8 +66,7 @@ impl std::fmt::Display for NodeLineId {
     }
 }
 
-/// Where a node's tools run. The default is the host's own local runner and
-/// the node's `path`, which is every node today.
+/// Where a node's tools run.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodePlacement {
@@ -81,14 +74,6 @@ pub struct NodePlacement {
     pub runner_id: Option<String>,
     /// The workspace on that runner; `None` means the node's `path`.
     pub workspace: Option<NodeWorkspace>,
-}
-
-impl NodePlacement {
-    /// Whether this is today's placement: the local runner, at `path`.
-    #[must_use]
-    pub fn is_local(&self) -> bool {
-        self.runner_id.is_none() && self.workspace.is_none()
-    }
 }
 
 /// A node's workspace on its runner: the registered root and the working
@@ -237,58 +222,33 @@ impl ProductAgentTree {
     /// Refuses an unknown caller as `grant_denied`, and a caller whose
     /// epoch the tree does not hold.
     pub fn caller_epoch(&self, caller_id: &str) -> Result<&OrchestrationSnapshot, TopologyError> {
-        let epoch_no = self.caller_epoch_no(caller_id)?;
-        self.epoch_snapshot(epoch_no).ok_or_else(epoch_not_held)
-    }
-
-    pub(super) fn caller_epoch_no(&self, caller_id: &str) -> Result<u64, TopologyError> {
         self.node(caller_id)?;
-        self.epoch_no_of(caller_id).ok_or_else(epoch_not_held)
+        let (_, epoch) = self.spawn_epoch(caller_id)?;
+        Ok(epoch)
     }
 
-    /// Every epoch the tree holds, header first.
-    pub(crate) fn retained_epochs(
+    pub(super) fn spawn_epoch(
         &self,
-    ) -> impl Iterator<Item = (u64, &OrchestrationSnapshot)> + '_ {
-        std::iter::once((0, &self.snapshot)).chain(
-            self.lineage
-                .epochs
-                .successors
-                .iter()
-                .map(|(number, snapshot)| (*number, snapshot)),
-        )
+        caller: &str,
+    ) -> Result<(u64, &OrchestrationSnapshot), TopologyError> {
+        let number = self.epoch_no_of(caller).ok_or_else(epoch_not_held)?;
+        let epoch = self.epoch_snapshot(number).ok_or_else(epoch_not_held)?;
+        Ok((number, epoch))
     }
 
-    /// Whether every retained epoch's digest still matches its contents:
-    /// the reopen gate, so an edited roster in any epoch is caught.
-    #[must_use]
-    pub fn epoch_digests_match(&self) -> bool {
-        self.retained_epochs()
-            .all(|(_, snapshot)| snapshot.digest_matches())
-    }
-
-    /// Epochs a non-root node still references.
-    fn node_epochs(&self) -> BTreeSet<u64> {
-        self.nodes
-            .values()
-            .filter(|node| node.agent_id != self.root_agent_id)
-            .map(|node| node.epoch_no)
-            .collect()
-    }
-
-    /// The next epoch's number and the epochs an append of `snapshot` would
-    /// keep referenced, or the refusal [`Self::append_epoch`] would give.
-    pub(super) fn check_appendable(
-        &self,
-        snapshot: &OrchestrationSnapshot,
-    ) -> Result<(u64, BTreeSet<u64>), TopologyError> {
+    /// Moves the root to a new epoch. Descendants keep their original grants
+    /// and snapshots, even once finished. An append never lifts a stop.
+    ///
+    /// # Errors
+    /// Refuses a bad digest, a pending root spawn or too many referenced epochs.
+    pub fn append_epoch(&mut self, snapshot: OrchestrationSnapshot) -> Result<u64, TopologyError> {
         if !snapshot.digest_matches() {
             return Err(TopologyError::new(
                 TopologyErrorCode::SchemaMismatch,
                 "a tree epoch's digest does not match its roster",
             ));
         }
-        if self.root_pending_spawns > 0 {
+        if self.root_pending_spawns {
             return Err(TopologyError::new(
                 TopologyErrorCode::GrantDenied,
                 Self::TREE_EPOCH_REBIND_PENDING_SPAWNS,
@@ -300,7 +260,12 @@ impl ProductAgentTree {
             .current
             .checked_add(1)
             .ok_or_else(epoch_not_held)?;
-        let mut referenced = self.node_epochs();
+        let mut referenced: BTreeSet<_> = self
+            .nodes
+            .values()
+            .filter(|node| node.agent_id != self.root_agent_id)
+            .map(|node| node.epoch_no)
+            .collect();
         referenced.insert(next);
         if referenced.len() > MAX_REFERENCED_EPOCHS {
             return Err(TopologyError::new(
@@ -312,42 +277,12 @@ impl ProductAgentTree {
                 ),
             ));
         }
-        Ok((next, referenced))
-    }
-
-    /// Appends `snapshot` as the tree's next epoch and makes it current.
-    ///
-    /// The root moves to it: its bind, its spawn ceilings and the
-    /// per-prompt attempt bound come from the new epoch, and future root
-    /// spawns bind its roster. Every other node keeps the epoch it was
-    /// spawned under, with its cards, grant ceilings and cell budget, so
-    /// live descendants do not block an append. A root spawn
-    /// mid-reservation does, because its node would otherwise bind an epoch
-    /// chosen before the append; a child's spawn binds the child's own epoch
-    /// and does not. The admission state is kept: an append is not a resume
-    /// and does not lift a stop. Successor epochs no node references any
-    /// more are folded away first; epoch 0 is the header and stays.
-    ///
-    /// Returns the new epoch's number.
-    ///
-    /// # Errors
-    ///
-    /// Refuses a snapshot whose digest does not match its contents, a
-    /// pending root spawn, and an append that would reference more than
-    /// [`MAX_REFERENCED_EPOCHS`] epochs.
-    pub fn append_epoch(&mut self, snapshot: OrchestrationSnapshot) -> Result<u64, TopologyError> {
-        let (next, referenced) = self.check_appendable(&snapshot)?;
         self.lineage
             .epochs
             .successors
             .retain(|number, _| referenced.contains(number));
-        self.cell_budgets
-            .retain(|number, _| *number == 0 || referenced.contains(number));
-        self.cell_budgets
-            .insert(next, Arc::new(CellAgentBudget::for_snapshot(&snapshot)));
         self.selected_tuple.clone_from(&snapshot.root_tuple);
-        let root_id = self.root_agent_id.clone();
-        if let Some(root) = self.nodes.get_mut(&root_id) {
+        if let Some(root) = self.nodes.get_mut(&self.root_agent_id) {
             if !snapshot.root_account.is_empty() {
                 root.account.clone_from(&snapshot.root_account);
             }
@@ -362,41 +297,6 @@ impl ProductAgentTree {
         Ok(next)
     }
 
-    /// The per-cell agent budget of `caller_id`'s epoch. Shared by every
-    /// topology tool built for that caller: the extensions are rebuilt per
-    /// caller and per turn, so a counter owned by one set would enforce
-    /// nothing, and a cell keeps the budget its epoch gave it.
-    ///
-    /// # Errors
-    ///
-    /// Refuses an unknown caller and a caller whose epoch the tree does not
-    /// hold.
-    pub fn cell_budget(&self, caller_id: &str) -> Result<Arc<CellAgentBudget>, TopologyError> {
-        let epoch_no = self.caller_epoch_no(caller_id)?;
-        self.cell_budgets
-            .get(&epoch_no)
-            .map(Arc::clone)
-            .ok_or_else(epoch_not_held)
-    }
-
-    /// Gives every held epoch a cell budget, keeping the ones already built.
-    pub(super) fn ensure_cell_budgets(&mut self) {
-        for (number, snapshot) in &self.lineage.epochs.successors {
-            self.cell_budgets
-                .entry(*number)
-                .or_insert_with(|| Arc::new(CellAgentBudget::for_snapshot(snapshot)));
-        }
-    }
-}
-
-fn epoch_not_held() -> TopologyError {
-    TopologyError::new(
-        TopologyErrorCode::OperationRecoveryRequired,
-        "this node's tree epoch is not held",
-    )
-}
-
-impl ProductAgentTree {
     /// Where this tree came from, when it was forked or imported.
     #[must_use]
     pub fn forked_from(&self) -> Option<&ForkedFrom> {
@@ -409,6 +309,13 @@ impl ProductAgentTree {
     pub fn runner_ancestors(&self) -> &BTreeMap<String, BTreeSet<String>> {
         &self.lineage.runner_ancestors
     }
+}
+
+fn epoch_not_held() -> TopologyError {
+    TopologyError::new(
+        TopologyErrorCode::OperationRecoveryRequired,
+        "this node's tree epoch is not held",
+    )
 }
 
 #[cfg(test)]

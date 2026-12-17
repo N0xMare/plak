@@ -66,7 +66,7 @@ fn node_view(tree: &ProductAgentTree, id: &str, runners: HostedRunners<'_>) -> O
         agent_id: node.agent_id.clone(),
         parent_agent_id: node.parent_agent_id.clone(),
         depth: node.depth,
-        status: node.presentation_status(tree.state),
+        status: node.status,
         attempt_status: attempt.map(|attempt| attempt.status),
         attempt_seq: node
             .attempt_id
@@ -144,8 +144,7 @@ fn node_view(tree: &ProductAgentTree, id: &str, runners: HostedRunners<'_>) -> O
         fault: None,
         waiting_on: None,
         dormancy: plakd_wire_types::views::NodeDormancy {
-            closed: node.parent_agent_id.is_some()
-                && node.presentation_status(tree.state) == NodeStatus::Closed,
+            closed: node.parent_agent_id.is_some() && node.status == NodeStatus::Closed,
             ..Default::default()
         },
         interrupt_cause: None,

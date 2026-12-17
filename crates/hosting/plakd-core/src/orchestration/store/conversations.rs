@@ -1,7 +1,11 @@
 //! Exact node-to-conversation association, written with the tree CAS.
 
-use super::sql::Sql;
-use super::sql::{self, OptionalExtension as _, params};
+use super::cells;
+use crate::hosted::cloud::sql::{
+    self,
+    Bind::{Null, Text},
+    Sql,
+};
 use plakous::sessions::SessionLocator;
 use sha2::{Digest as _, Sha256};
 
@@ -38,9 +42,9 @@ pub(super) fn write_head(
     if locator.is_none() && line.is_none() {
         tx.run(
             "DELETE FROM node_session_heads WHERE tree_id=?1 AND agent_id=?2",
-            params![tree, agent],
+            &[Text(tree), Text(agent)],
         )?;
-        tx.clear_cell_row("node_session_heads", sql::Bind::bind(&agent))?;
+        cells::clear(tx, "node_session_heads", Text(agent))?;
         return Ok(());
     }
     let child_id = if let Some(locator) = locator.filter(|_| child) {
@@ -52,15 +56,23 @@ pub(super) fn write_head(
         None
     };
     let root_locator = locator.filter(|_| !child);
-    tx.write_cell_row(
+    cells::write(
+        tx,
         "node_session_heads",
+        Text(agent),
         2,
         "INSERT INTO node_session_heads(tree_id,agent_id,line_id,root_locator,child_id)
          VALUES(?1,?2,?3,?4,?5) ON CONFLICT(tree_id,agent_id) DO UPDATE SET
          line_id=excluded.line_id,root_locator=excluded.root_locator,child_id=excluded.child_id
          WHERE line_id IS NOT excluded.line_id OR root_locator IS NOT excluded.root_locator
             OR child_id IS NOT excluded.child_id",
-        params![tree, agent, line, root_locator, child_id],
+        &[
+            Text(tree),
+            Text(agent),
+            line.map_or(Null, Text),
+            root_locator.map_or(Null, Text),
+            child_id.as_deref().map_or(Null, Text),
+        ],
     )?;
     Ok(())
 }
@@ -75,48 +87,43 @@ fn write_child(
     let session = locator.session_id().to_string();
     let branch = locator.branch_id().to_string();
     let id = child_id(tree, agent, &session, &branch);
-    let previous: Option<(String, String, Option<String>)> = tx
-        .one(
-            "SELECT c.id,c.locator,c.line_id FROM node_session_heads h
+    let previous = tx.optional(
+        "SELECT c.id,c.locator,c.line_id FROM node_session_heads h
              JOIN child_conversations c ON c.id=h.child_id WHERE h.tree_id=?1 AND h.agent_id=?2",
-            params![tree, agent],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?;
+        &[Text(tree), Text(agent)],
+        |row| Ok(row.clone()),
+    )?;
     let locator = locator.to_string();
-    if previous
-        .as_ref()
-        .is_some_and(|(previous_id, previous_locator, previous_line)| {
-            previous_id == &id && previous_locator == &locator && previous_line.as_deref() == line
-        })
-    {
-        return Ok(id);
-    }
-    let predecessor = previous
-        .map(|(previous_id, _, _)| previous_id)
-        .filter(|prior| prior != &id);
-    let changed = tx
-        .write_cell_row(
-            "child_conversations", 1,
-            "INSERT INTO child_conversations(id,tree_id,agent_id,runtime_session,runtime_branch,
+    let predecessor = if let Some(row) = previous {
+        let prior = cells::text(tx, &row, 0)?;
+        let prior_locator = cells::text(tx, &row, 1)?;
+        let prior_line = cells::optional_text(tx, &row, 2)?;
+        if prior == id && prior_locator == locator && prior_line.as_deref() == line {
+            return Ok(id);
+        }
+        (prior != id).then_some(prior)
+    } else {
+        None
+    };
+    let changed = cells::write(
+        tx, "child_conversations", Text(&id), 1,
+        "INSERT INTO child_conversations(id,tree_id,agent_id,runtime_session,runtime_branch,
              locator,line_id,predecessor_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
              ON CONFLICT(id) DO UPDATE SET locator=excluded.locator,line_id=excluded.line_id
              WHERE tree_id=excluded.tree_id AND agent_id=excluded.agent_id
                AND runtime_session=excluded.runtime_session AND runtime_branch=excluded.runtime_branch",
-            params![id, tree, agent, session, branch, locator, line, predecessor],
-        )?;
+        &[Text(&id), Text(tree), Text(agent), Text(&session), Text(&branch), Text(&locator), line.map_or(Null, Text), predecessor.as_deref().map_or(Null, Text)],
+    )?;
     if changed != 1 {
         return Err(NodeHeadError::Invalid(
             "child conversation identity conflicts with retained history",
         ));
     }
-    if tx.hosted() {
-        tx.run(
-            "INSERT INTO conversation_ids VALUES(?1,'child') ON CONFLICT(id) DO UPDATE SET role=excluded.role WHERE role='child'",
-            params![id],
-        ).and_then(|changed| {
-            if changed == 1 { Ok(()) } else { Err(sql::Error::Shape) }
-        })?;
+    if tx.run(
+        "INSERT INTO conversation_ids VALUES(?1,'child') ON CONFLICT(id) DO UPDATE SET role=excluded.role WHERE role='child'",
+        &[Text(&id)],
+    )? != 1 {
+        return Err(sql::Error::Shape.into());
     }
     Ok(id)
 }
@@ -150,22 +157,19 @@ const SETTLED_CHILD_OPEN_TURNS: &str = concat!(
     " AND (?1 IS NULL OR c.tree_id=?1)"
 );
 
-pub(super) fn discard_hosted_settled_views(tx: &impl Sql, tree: &str) -> sql::Result<()> {
-    let ids = tx.scan(SETTLED_CHILD_OPEN_TURNS, params![tree], |row| {
-        row.get::<String>(0)
-    })?;
-    for id in ids {
-        let id = id?;
+pub(super) fn discard_hosted_settled_views(tx: &impl Sql, tree: &str) -> Result<(), sql::Error> {
+    for row in cells::scan(tx, SETTLED_CHILD_OPEN_TURNS, &[Text(tree)])? {
+        let id = cells::text(tx, &row, 0)?;
         for table in VIEW_TABLES {
             tx.run(
                 &format!("DELETE FROM {table} WHERE session_id=?1"),
-                params![id],
+                &[Text(&id)],
             )?;
             let owner = format!("{table}:{id}");
             let prefix = format!("{owner}:");
             tx.run(
                 "DELETE FROM tree_cell_chunks WHERE owner=?1 OR substr(owner,1,length(?2))=?2",
-                params![owner, prefix],
+                &[Text(&owner), Text(&prefix)],
             )?;
         }
     }

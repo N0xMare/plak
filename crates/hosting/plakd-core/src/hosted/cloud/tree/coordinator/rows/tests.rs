@@ -4,13 +4,16 @@ use std::path::Path;
 use plakd_wire_types::topology::WriterMode;
 use plakous::sessions::{AgentSessions, SessionLocator, SessionOperationId, feed::FeedSeq};
 
-use crate::hosted::binding::{CompositionSelection, TargetSelection};
-use crate::hosted::cloud::Delivery;
-use crate::hosted::cloud::sql::{self, Bind, Database as _, NativeDatabase, Sql};
+use crate::hosted::binding::CompositionSelection;
+use crate::hosted::cloud::sql::{self, NativeDatabase};
+use crate::hosted::cloud::{Acknowledgement, Delivery, Receipt, Settlement};
+use crate::hosted::product::{CommandEffect, EffectOutcome, line_object};
 use crate::hosted::sessions::SessionNode;
-use crate::hosted::sessions::projector::{Lane, RowKey, SubmissionKind};
+use crate::hosted::sessions::projector::{Lane, RowKey, Submission, SubmissionKind, ViewWrites};
 use crate::orchestration::epoch::OrchestrationSnapshot;
-use crate::orchestration::tree::{AgentCommand, NodeLineId, NodePlacement, PersistedTree};
+use crate::orchestration::tree::{
+    AgentCommand, AgentCommandKind, NodeLineId, NodePlacement, PersistedTree,
+};
 
 use super::*;
 
@@ -77,7 +80,7 @@ impl Line {
                         let effect: CommandEffect = serde_json::from_value(envelope.body.clone())?;
                         protocol.sql().run(
                             "INSERT INTO applied VALUES(?1)",
-                            &[Bind::Text(&effect.command.command_id)],
+                            &[Text(&effect.command.command_id)],
                         )?;
                         Ok(serde_json::to_value(EffectOutcome::Accepted)?)
                     },
@@ -167,23 +170,12 @@ fn fixture(path: &Path) -> (ProductAgentTree, SessionRow, Submission, String) {
         workspace_identity: "/checkout".to_owned(),
         created_at: 1,
         updated_at: 1,
-        account: None,
-        model: None,
-        effort: None,
         title: None,
-        source_session_id: None,
-        source_operation_id: None,
         locator: Some(root_locator),
         composition: CompositionSelection::default(),
-        target: TargetSelection::default(),
-        frozen_tools: None,
-        carry_intent: None,
         node: SessionNode::genesis(ROOT),
-        root_profile: None,
         runner: None,
-        title_override: None,
         archived: false,
-        account_choices: BTreeMap::new(),
     };
     let submission = Submission {
         command_id: "z-root".to_owned(),
@@ -238,16 +230,16 @@ async fn coordinator_store_replays_ordered_root_and_child_effects_after_reset() 
     let (tree, row, submission, _) = fixture(directory.path());
     let (store, object) = open(&path);
     let (_, staged) = store
-        .save_product_with(&tree, store.claim(), |product| {
-            assert_eq!(product.save_session(&row)?, 1);
-            product.submit(ROOT, &submission)?;
+        .save_with(&tree, store.claim(), |tx| {
+            assert_eq!(save_session(tx, &tree, &row)?, 1);
+            submit(tx, ROOT, &submission)?;
             let staged = [
-                product.command_effect(&submission.command_id, Some(ROOT))?,
-                product.command_effect("a-child", None)?,
-                product.command_effect("b-child", None)?,
+                command_effect(tx, &tree, &submission.command_id)?,
+                command_effect(tx, &tree, "a-child")?,
+                command_effect(tx, &tree, "b-child")?,
             ];
             for effect in &staged {
-                product.enqueue_effect(&object, effect, 50)?;
+                enqueue_effect(tx, &object, effect, 50)?;
             }
             Ok(staged)
         })
@@ -303,17 +295,24 @@ async fn coordinator_store_replays_ordered_root_and_child_effects_after_reset() 
     assert_eq!(outcome, EffectOutcome::Accepted);
 
     let tree = reopened.load(ROOT).unwrap().unwrap().into_rows();
-    let duplicate = reopened.save_product_with(&tree, reopened.claim(), |product| {
-        product.enqueue_effect(&object, &staged[1], 50)
+    let duplicate = reopened.save_with(&tree, reopened.claim(), |tx| {
+        enqueue_effect(tx, &object, &staged[1], 50)
     });
     assert_eq!(
         duplicate.unwrap_err().kind,
         crate::orchestration::tree::TreeStoreErrorKind::MessageIdInUse
     );
-    let aborted = reopened.save_product_with(&tree, reopened.claim(), |product| {
-        let (result, effect) = product.acknowledge_receipt(&object, &first, 60)?;
+    let aborted = reopened.save_with(&tree, reopened.claim(), |tx| {
+        let result = object
+            .bind(tx)?
+            .acknowledge(&first, 60, |_, frame, receipt| {
+                assert_eq!(
+                    settle_effect(tx, &tree, frame, receipt).unwrap(),
+                    (staged[1].clone(), outcome)
+                );
+                Ok(())
+            })?;
         assert_eq!(result, Acknowledgement::Settled);
-        assert_eq!(effect, Some((staged[1].clone(), outcome)));
         Err::<(), _>(TreeStoreError::unavailable(
             "publication aborted after receipt settlement",
         ))
@@ -326,7 +325,7 @@ async fn coordinator_store_replays_ordered_root_and_child_effects_after_reset() 
             .read_with(|tx| {
                 Ok(tx.optional(
                 "SELECT identity FROM identity_bindings WHERE identity=?1 AND kind='delivery'",
-                &[Bind::Text(&format!("plak:effect-receipt:{id}"))], |_| Ok(()),
+                &[Text(&format!("plak:effect-receipt:{id}"))], |_| Ok(()),
             )?.is_some())
             })
             .unwrap()
@@ -339,12 +338,16 @@ async fn coordinator_store_replays_ordered_root_and_child_effects_after_reset() 
     assert!(!has_product_receipt("a-child"));
     let acknowledge = |receipt: &Receipt| {
         reopened
-            .save_product_with(&tree, reopened.claim(), |product| {
-                product.acknowledge_receipt(&object, receipt, 60)
+            .save_with(&tree, reopened.claim(), |tx| {
+                Ok(object
+                    .bind(tx)?
+                    .acknowledge(receipt, 60, |_, frame, receipt| {
+                        settle_effect(tx, &tree, frame, receipt).unwrap();
+                        Ok(())
+                    })?)
             })
             .unwrap()
             .1
-            .0
     };
     assert_eq!(acknowledge(&second), Acknowledgement::Skipped);
     assert!(!has_product_receipt("b-child"));
@@ -357,8 +360,8 @@ async fn coordinator_store_replays_ordered_root_and_child_effects_after_reset() 
     assert!(has_product_receipt("a-child"));
     assert_eq!(acknowledge(&first), Acknowledgement::Skipped);
     let (_, applied_again) = reopened
-        .save_product_with(&tree, reopened.claim(), |product| {
-            product.acknowledge_effect(&staged[1], &first.msg_id, outcome)
+        .save_with(&tree, reopened.claim(), |tx| {
+            acknowledge_effect(tx, &tree, &staged[1], &first.msg_id, outcome)
         })
         .unwrap();
     assert!(!applied_again);
@@ -379,11 +382,13 @@ async fn an_unknown_effect_receipt_is_terminal() {
     let (mut tree, row, submission, _) = fixture(directory.path());
     let (store, _) = open(&path);
     let (revision, effect) = store
-        .save_product_with(&tree, store.claim(), |product| {
-            product.save_session(&row)?;
-            product.submit(ROOT, &submission)?;
-            let effect = product.command_effect("a-child", None)?;
-            assert!(product.acknowledge_effect(
+        .save_with(&tree, store.claim(), |tx| {
+            save_session(tx, &tree, &row)?;
+            submit(tx, ROOT, &submission)?;
+            let effect = command_effect(tx, &tree, "a-child")?;
+            assert!(acknowledge_effect(
+                tx,
+                &tree,
                 &effect,
                 "receipt",
                 EffectOutcome::OutcomeUnknown
@@ -395,15 +400,15 @@ async fn an_unknown_effect_receipt_is_terminal() {
     for outcome in [EffectOutcome::Accepted, EffectOutcome::Rejected] {
         assert!(
             store
-                .save_product_with(&tree, store.claim(), |product| {
-                    product.acknowledge_effect(&effect, "receipt", outcome)
+                .save_with(&tree, store.claim(), |tx| {
+                    acknowledge_effect(tx, &tree, &effect, "receipt", outcome)
                 })
                 .is_err()
         );
     }
     let (_, repeated) = store
-        .save_product_with(&tree, store.claim(), |product| {
-            product.acknowledge_effect(&effect, "receipt", EffectOutcome::OutcomeUnknown)
+        .save_with(&tree, store.claim(), |tx| {
+            acknowledge_effect(tx, &tree, &effect, "receipt", EffectOutcome::OutcomeUnknown)
         })
         .unwrap();
     assert!(!repeated);
@@ -424,13 +429,19 @@ async fn coordinator_store_rolls_back_tree_and_product_on_cursor_or_receipt_conf
     );
     let writes = ViewWrites::between(&SessionViews::empty(), &view);
     let (revision, effect) = store
-        .save_product_with(&tree, store.claim(), |product| {
-            product.save_session(&row)?;
-            product.submit(ROOT, &submission)?;
-            product.save_views(ROOT, &writes, &view.state)?;
-            product.save_views(&child, &writes, &view.state)?;
-            let effect = product.command_effect(&submission.command_id, Some(ROOT))?;
-            assert!(product.acknowledge_effect(&effect, "receipt", EffectOutcome::Accepted)?);
+        .save_with(&tree, store.claim(), |tx| {
+            save_session(tx, &tree, &row)?;
+            submit(tx, ROOT, &submission)?;
+            save_views(tx, ROOT, tree.node(ROOT).unwrap(), &writes, &view, false)?;
+            save_views(tx, &child, tree.node(CHILD).unwrap(), &writes, &view, false)?;
+            let effect = command_effect(tx, &tree, &submission.command_id)?;
+            assert!(acknowledge_effect(
+                tx,
+                &tree,
+                &effect,
+                "receipt",
+                EffectOutcome::Accepted
+            )?);
             Ok(effect)
         })
         .unwrap();
@@ -443,24 +454,27 @@ async fn coordinator_store_rolls_back_tree_and_product_on_cursor_or_receipt_conf
     edited.title = Some("do not publish".to_owned());
     tree.append_epoch(OrchestrationSnapshot::unpinned("next"))
         .unwrap();
-    let stale = store.save_product_with(&tree, store.claim(), |product| {
-        product.save_session(&edited)?;
-        product.save_views(ROOT, &writes, &view.state)
+    let stale = store.save_with(&tree, store.claim(), |tx| {
+        save_session(tx, &tree, &edited)?;
+        save_views(tx, ROOT, tree.node(ROOT).unwrap(), &writes, &view, false)
     });
     assert!(stale.is_err());
-    let contradiction = store.save_product_with(&tree, store.claim(), |product| {
-        product.save_session(&edited)?;
-        product.acknowledge_effect(&effect, "receipt", EffectOutcome::Rejected)
+    let contradiction = store.save_with(&tree, store.claim(), |tx| {
+        save_session(tx, &tree, &edited)?;
+        acknowledge_effect(tx, &tree, &effect, "receipt", EffectOutcome::Rejected)
     });
     assert!(contradiction.is_err());
     // A line projection writes rows only with an advancing cursor: a reader
     // that compares the cursor alone never misses a row change.
     let mut rewrite = ViewWrites::between(&view, &view);
-    rewrite.upserts.clone_from(&writes.upserts);
-    let unmoved = store.save_product_with(&tree, store.claim(), |product| {
-        assert_eq!(product.view_cursor(ROOT)?, Some(view.cursor.get()));
-        assert_eq!(product.view_cursor("absent")?, None);
-        product.save_line_views(ROOT, ROOT, &rewrite, &view.state)
+    rewrite.touched.clone_from(&writes.touched);
+    let unmoved = store.save_with(&tree, store.claim(), |tx| {
+        assert_eq!(
+            view_state(tx, ROOT)?.map(|(seq, _)| seq.get()),
+            Some(view.cursor.get())
+        );
+        assert_eq!(view_state(tx, "absent")?.map(|(seq, _)| seq.get()), None);
+        save_views(tx, ROOT, tree.node(ROOT).unwrap(), &rewrite, &view, false)
     });
     assert!(
         unmoved
@@ -475,8 +489,8 @@ async fn coordinator_store_rolls_back_tree_and_product_on_cursor_or_receipt_conf
     assert_eq!(store.product_session(ROOT).unwrap().unwrap().title, None);
     assert_eq!(store.product_views(ROOT).unwrap().unwrap(), view);
     let (_, repeated) = store
-        .save_product_with(&tree, store.claim(), |product| {
-            product.acknowledge_effect(&effect, "receipt", EffectOutcome::Accepted)
+        .save_with(&tree, store.claim(), |tx| {
+            acknowledge_effect(tx, &tree, &effect, "receipt", EffectOutcome::Accepted)
         })
         .unwrap();
     assert!(!repeated);

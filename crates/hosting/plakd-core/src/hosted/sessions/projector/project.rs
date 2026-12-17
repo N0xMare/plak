@@ -3,8 +3,6 @@
 //! no clock, configuration, environment or event: the same records over the
 //! same intents produce the same views, page by page or all at once.
 
-use std::collections::BTreeMap;
-
 use plakd_wire_types::views::presentation::{ActivityKind, ActivityState, row_bytes};
 use plakd_wire_types::views::transcript::{ProcessNotice, ProcessOutcome};
 use plakous::sessions::feed::{
@@ -23,7 +21,6 @@ use super::views::{
     SessionViews, WorkflowCompletion, WorkflowSettlement,
 };
 use super::{compaction_call_id, intents};
-use crate::hosted::projection_rows::{Derived, item_rows};
 use crate::hosted::projection_text::{
     abandoned_turn_operator_detail, abandoned_turn_operator_line, compact_terminal_subject,
     completed_tool_state, compose_counts_subject, host_owns_subject, projected_tool_subject,
@@ -42,7 +39,6 @@ mod turns;
 mod workflows;
 mod writes;
 
-use super::view_writes::changed_entries;
 use super::{Successor, ViewWrites};
 pub use nested::apply_nested;
 use writes::{bound_transcript, counted_notices, put_row};
@@ -128,90 +124,69 @@ pub struct ProjectedTurnUsage {
 /// not loaded into `reads`. On error the owned views are dropped; retry from
 /// the last committed views, not a partially applied page.
 pub fn project(
-    views: SessionViews,
+    mut views: SessionViews,
     intents: &ProductIntents,
     records: &[FeedRecord],
     reads: &dyn ProjectorReads,
 ) -> Result<Projection, ProjectError> {
-    let expected_cursor = views.cursor;
-    let calls = views.state.calls.clone();
-    let open_turns = views.state.open_turns.clone();
-    let processes = views.state.processes.clone();
-    let mut next = views;
-    let mut touched = BTreeMap::new();
-    let mut successors = Vec::new();
+    let mut writes = ViewWrites::new(views.cursor);
     let mut terminal_usages = Vec::new();
     let mut abandonments = Vec::new();
     for record in records {
         let header = record.header();
-        if header.seq <= next.cursor {
+        if header.seq <= views.cursor {
             continue;
         }
-        match next.state.runtime_session_id {
-            Some(session) if session != header.session_id => {
-                return Err(ProjectError::ForeignSession);
-            }
-            Some(_) => {}
-            None => next.state.runtime_session_id = Some(header.session_id),
+        if *views
+            .state
+            .runtime_session_id
+            .get_or_insert(header.session_id)
+            != header.session_id
+        {
+            return Err(ProjectError::ForeignSession);
         }
-        let mut applier = Applier {
-            views: &mut next,
+        let mut projector = TranscriptProjector {
+            views: &mut views,
             intents,
             reads,
             record,
             ordinal: 0,
-            touched: &mut touched,
+            writes: &mut writes,
             terminal_usages: &mut terminal_usages,
             abandonments: &mut abandonments,
             resolved_calls: Vec::new(),
         };
-        if let Some(successor) = applier.apply()? {
-            successors.push(successor);
+        if let Some(successor) = projector.apply()? {
+            projector.writes.successors.push(successor);
         }
         // A record can name the same call in both its canonical history and
         // operation facts. Retire tombstones only after all those facts ran.
-        for call_id in applier.resolved_calls {
-            if next.state.calls.get(&call_id).is_some_and(|call| {
+        for call_id in projector.resolved_calls {
+            if views.state.calls.get(&call_id).is_some_and(|call| {
                 call.turn_id
                     .as_ref()
-                    .is_some_and(|turn| !next.state.open_turns.contains_key(turn))
+                    .is_some_and(|turn| !views.state.open_turns.contains_key(turn))
             }) {
-                next.state.calls.remove(&call_id);
+                views.state.calls.remove(&call_id);
             }
         }
-        next.cursor = header.seq;
-        if next
+        views.cursor = header.seq;
+        if views
             .state
             .history_through
             .is_some_and(|through| header.seq.get() >= through)
         {
-            next.state.history_through = None;
+            views.state.history_through = None;
         }
         bound_transcript(
-            &mut next,
-            &mut touched,
+            &mut views,
+            &mut writes,
             &counted_notices(intents, header.seq.get()),
         );
     }
-    next.consume_before_retention(intents);
-    let writes = ViewWrites {
-        expected_cursor,
-        cursor: next.cursor,
-        calls: changed_entries(&calls, &next.state.calls),
-        open_turns: changed_entries(&open_turns, &next.state.open_turns),
-        processes: changed_entries(&processes, &next.state.processes),
-        successors,
-        upserts: touched
-            .keys()
-            .filter_map(|key| next.rows.get(key).map(|row| (*key, row.clone())))
-            .collect(),
-        deletes: touched
-            .iter()
-            .filter_map(|(key, existed)| (*existed && !next.rows.contains_key(key)).then_some(*key))
-            .collect(),
-    };
+    views.consume_before_retention(intents);
     Ok(Projection {
-        views: next,
+        views,
         writes,
         terminal_usages,
         abandonments,
@@ -240,38 +215,37 @@ pub fn rebuild_behind_retention(
     views.state.history_through = (views.cursor < tail).then_some(tail.get());
     let mut ordinal = 0_u32;
     for (index, item) in history.iter().enumerate() {
-        for row in item_rows(item, index as u64, None)
-            .into_iter()
-            .filter_map(|derived| match derived {
-                Derived::Row(row) => Some(*row),
-                Derived::Call(_) => None,
-            })
-        {
-            let key = RowKey::new(tail.get(), Lane::Runtime, ordinal);
-            ordinal = ordinal.saturating_add(1);
-            put_row(&mut views, key, row);
-        }
+        item.project(
+            &mut views,
+            index as u64,
+            None,
+            false,
+            |views, row| {
+                let key = RowKey::new(tail.get(), Lane::Runtime, ordinal);
+                ordinal = ordinal.saturating_add(1);
+                put_row(views, key, row);
+            },
+            |_, _| {},
+        );
     }
     views.state.truncated = true;
-    let mut touched = BTreeMap::new();
-    bound_transcript(&mut views, &mut touched, &[]);
+    bound_transcript(&mut views, &mut ViewWrites::new(tail), &[]);
     views
 }
 
-struct Applier<'a> {
+struct TranscriptProjector<'a> {
     views: &'a mut SessionViews,
     intents: &'a ProductIntents,
     reads: &'a dyn ProjectorReads,
     record: &'a FeedRecord,
     ordinal: u32,
-    // Whether each touched key existed before this page's first mutation.
-    touched: &'a mut BTreeMap<RowKey, bool>,
+    writes: &'a mut ViewWrites,
     terminal_usages: &'a mut Vec<ProjectedTurnUsage>,
     abandonments: &'a mut Vec<ProjectedAbandonment>,
     resolved_calls: Vec<String>,
 }
 
-impl Applier<'_> {
+impl<'a> TranscriptProjector<'a> {
     fn seq(&self) -> u64 {
         self.record.header().seq.get()
     }
@@ -308,56 +282,66 @@ impl Applier<'_> {
     /// A record on this session's branch: its change and every fact.
     fn apply_own(&mut self) -> Result<(), ProjectError> {
         let header = *self.record.header();
-        let locator = |checkpoint_id| FeedLocator {
-            session_id: header.session_id,
-            branch_id: header.branch_id,
-            checkpoint_id,
-        };
-        match header.change {
-            FeedChange::Created { genesis, .. } => {
-                self.views.state.head = Some(locator(genesis));
-                self.views.state.head_working = false;
-                self.views.state.released = false;
-            }
-            FeedChange::Advanced {
-                checkpoint, head, ..
-            } => {
-                self.views.state.head = Some(locator(checkpoint));
-                self.views.state.head_working = head == FeedHeadKind::Working;
-                self.views.state.released = false;
-            }
-            FeedChange::Branched { target, .. } => {
-                self.views.state.head = Some(locator(target));
-                self.views.state.head_working = false;
-                self.views.state.released = false;
-            }
-            FeedChange::LeaseReleased { .. } => self.views.state.released = true,
-            _ => {}
+        if let Some(checkpoint_id) = record_checkpoint(self.record) {
+            self.views.state.head = Some(FeedLocator {
+                session_id: header.session_id,
+                branch_id: header.branch_id,
+                checkpoint_id,
+            });
+            self.views.state.head_working = matches!(
+                header.change,
+                FeedChange::Advanced {
+                    head: FeedHeadKind::Working,
+                    ..
+                }
+            );
+            self.views.state.released = false;
+        } else if matches!(header.change, FeedChange::LeaseReleased { .. }) {
+            self.views.state.released = true;
         }
+        let mut history = Vec::new();
+        let mut terminal = false;
         for fact in self.record.facts() {
+            match fact {
+                FeedFact::TurnTerminal { .. } => terminal = true,
+                FeedFact::HistoryAppended {
+                    turn_id: Some(turn),
+                    ..
+                } => history.push(*turn),
+                _ => {}
+            }
             self.apply_fact(fact)?;
         }
-        self.fenced_abandonment()
+        // A fenced turn's closure appends history after its terminal, with
+        // neither an open turn nor another terminal fact of its own.
+        if !terminal
+            && let Some(turn) = history
+                .into_iter()
+                .find(|turn| !self.views.state.open_turns.contains_key(&turn.to_string()))
+        {
+            self.project_recovery_abandonment(turn)?;
+        }
+        Ok(())
     }
 
-    fn read(&self, request: ReadRequest) -> Result<&ReadValue, ProjectError> {
+    fn read(&self, request: ReadRequest) -> Result<&'a ReadValue, ProjectError> {
         self.reads
             .read(&request)
             .ok_or(ProjectError::MissingRead(request))
     }
 
-    fn call_read(&self, target: CallTarget) -> Result<CallRead, ProjectError> {
+    fn call_read(&self, target: CallTarget) -> Result<&'a CallRead, ProjectError> {
         let header = self.record.header();
         let Some(checkpoint) = record_checkpoint(self.record) else {
-            return Ok(CallRead::NotRetained);
+            return Ok(&CallRead::NotRetained);
         };
         match self.read(ReadRequest::Call {
             branch: header.branch_id,
             checkpoint,
             target,
         })? {
-            ReadValue::Call(call) => Ok(call.clone()),
-            _ => Ok(CallRead::NotRetained),
+            ReadValue::Call(call) => Ok(call),
+            _ => Ok(&CallRead::NotRetained),
         }
     }
 
@@ -393,42 +377,35 @@ impl Applier<'_> {
                 last_entry,
                 tool_results,
             } => {
-                let header = self.record.header();
-                let checkpoint = record_checkpoint(self.record);
+                let mut chunks = None;
                 if derives_rows(*segment)
-                    && let Some(checkpoint) = checkpoint
+                    && let Some(checkpoint) = record_checkpoint(self.record)
                 {
-                    // A range read in several chunks is retained only whole.
-                    let mut items = Some(Vec::new());
+                    // Validate the entire range before emitting even its first row.
+                    chunks = Some(Vec::new());
                     for request in item_reads(
-                        header.branch_id,
+                        self.record.header().branch_id,
                         checkpoint,
                         *first_ordinal,
                         *count,
                         *first_entry,
                         *last_entry,
                     ) {
-                        let chunk = match self.read(request)? {
-                            ReadValue::Items(chunk) => chunk.as_ref(),
-                            _ => None,
-                        };
-                        items = items.zip(chunk).map(|(mut items, chunk)| {
-                            items.extend(chunk.iter().cloned());
-                            items
-                        });
+                        match (&mut chunks, self.read(request)?) {
+                            (Some(chunks), ReadValue::Items(Some(items))) => {
+                                chunks.push(items.as_slice());
+                            }
+                            _ => chunks = None,
+                        }
                     }
-                    self.root_history(*turn_id, *segment, items.as_deref());
-                    self.items(
-                        turn_id.map(|turn| turn.to_string()),
-                        *first_ordinal,
-                        items,
-                        *segment,
-                    );
-                } else {
-                    self.root_history(*turn_id, *segment, None);
+                    if chunks.is_none() {
+                        self.push(TranscriptRow::info(NoticeScope::Session, NOT_RETAINED_ROW));
+                    }
                 }
+                let turn = turn_id.map(|turn| turn.to_string());
+                self.history(turn.as_deref(), *first_ordinal, *segment, chunks);
                 for call_id in tool_results {
-                    self.tool_result(*call_id, turn_id.map(|turn| turn.to_string()))?;
+                    self.tool_result(*call_id, turn.clone())?;
                 }
                 Ok(())
             }
@@ -499,7 +476,7 @@ impl Applier<'_> {
 }
 
 fn settle(tool: &mut ToolItem, result: &ResultRead) {
-    settle_tool_row(tool, result.succeeded, &result.text, None);
+    settle_tool_row(tool, result.succeeded, &result.text);
 }
 
 fn workflow_hex(bytes: &[u8]) -> String {
@@ -565,17 +542,18 @@ mod image_row_tests {
                 )),
             ],
         };
-        let rows = item_rows(&item, 0, Some(7));
-        let [Derived::Row(row)] = rows.as_slice() else {
-            panic!("one user row")
-        };
+        let mut rows = Vec::new();
+        let prompt = item.project(&mut rows, 0, Some(7), true, Vec::push, |_, _| {
+            panic!("unexpected tool")
+        });
+        assert_eq!(prompt, None);
         assert_eq!(
-            **row,
-            TranscriptRow::User {
+            rows,
+            [TranscriptRow::User {
                 text: "what is this?\n[image: png 1280x720 412 KB]\n[image: webp 2.0 MB]"
                     .to_owned(),
                 sent_at_ms: Some(7),
-            }
+            }]
         );
     }
 }

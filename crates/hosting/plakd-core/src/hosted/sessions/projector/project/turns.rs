@@ -1,13 +1,13 @@
 use crate::hosted::sessions::projector::{LastRootOutcome, LastRootTurn};
 
 use super::{
-    Anchored, Applier, FeedCancelCause, FeedFact, FeedTurnOutcome, NoticeScope, PauseCause,
-    ProjectError, ProjectedAbandonment, ReadRequest, ReadValue, RowKey, TerminalRead,
+    Anchored, FeedCancelCause, FeedTurnOutcome, NoticeScope, PauseCause, ProjectError,
+    ProjectedAbandonment, ReadRequest, ReadValue, RowKey, TerminalRead, TranscriptProjector,
     TranscriptRow, abandoned_turn_operator_detail, abandoned_turn_operator_line,
     completed_tool_state, record_checkpoint,
 };
 
-impl Applier<'_> {
+impl TranscriptProjector<'_> {
     pub(super) fn turn_terminal(
         &mut self,
         turn_id: plakous::model::TurnId,
@@ -18,6 +18,9 @@ impl Applier<'_> {
         let turn = turn_id.to_string();
         self.project_last_terminal(&turn, command_id, outcome);
         let open_turn = self.views.state.open_turns.remove(&turn);
+        if open_turn.is_some() {
+            self.writes.open_turns.insert(turn.clone());
+        }
         // The operator's interrupt: a requested cancel, or any cancel of a
         // turn an accepted operator cancel named (its in-flight work may be
         // settled by an abandonment closure; the live row is the marker).
@@ -186,35 +189,9 @@ impl Applier<'_> {
         Ok(())
     }
 
-    /// Spec 02 §4.2: the commit that closes a fenced root turn carries no
-    /// fact of its own. Its note on the turn's history, in a record with no
-    /// `TurnTerminal`, after the turn's own terminal took it off the open
-    /// turns, marks the record; the notice is derived from the abandonment
-    /// the turn's `RecoveryRequired` terminal record now carries, unless the
-    /// terminal already published it.
-    pub(super) fn fenced_abandonment(&mut self) -> Result<(), ProjectError> {
-        let facts = self.record.facts();
-        if facts
-            .iter()
-            .any(|fact| matches!(fact, FeedFact::TurnTerminal { .. }))
-        {
-            return Ok(());
-        }
-        let Some(turn_id) = facts.iter().find_map(|fact| match fact {
-            FeedFact::HistoryAppended {
-                turn_id: Some(turn),
-                ..
-            } if !self.views.state.open_turns.contains_key(&turn.to_string()) => Some(*turn),
-            _ => None,
-        }) else {
-            return Ok(());
-        };
-        self.project_recovery_abandonment(turn_id).map(drop)
-    }
-
     /// The report can already be present when the reopen finalizes the
     /// recorded terminal decision and abandons its unfinished work together.
-    fn project_recovery_abandonment(
+    pub(super) fn project_recovery_abandonment(
         &mut self,
         turn_id: plakous::model::TurnId,
     ) -> Result<bool, ProjectError> {
@@ -233,35 +210,35 @@ impl Applier<'_> {
         else {
             return Ok(false);
         };
-        let report = report.clone();
         self.views.state.last_projected_abandonment = Some(turn_id);
         self.push(TranscriptRow::warning(
             NoticeScope::Recovery,
-            abandoned_turn_operator_line(&report),
+            abandoned_turn_operator_line(report),
         ));
         if self.views.state.branch() == Some(header.branch_id) {
             self.abandonments.push(ProjectedAbandonment {
                 session_id: header.session_id,
                 turn_id,
-                report,
+                report: report.clone(),
             });
         }
         Ok(true)
     }
 
     fn settle_turn_calls(&mut self, turn: &str, interrupted: bool, completed: bool) {
-        let open: Vec<(String, RowKey, bool)> = self
+        let open: Vec<(RowKey, bool)> = self
             .views
             .state
             .calls
-            .iter()
+            .iter_mut()
             .filter(|(_, call)| call.turn_id.as_deref() == Some(turn) && !call.settled)
-            .map(|(id, call)| (id.clone(), call.key, call.operated))
-            .collect();
-        for (call_id, key, operated) in open {
-            if let Some(call) = self.views.state.calls.get_mut(&call_id) {
+            .map(|(id, call)| {
                 call.settled = true;
-            }
+                self.writes.calls.insert(id.clone());
+                (call.key, call.operated)
+            })
+            .collect();
+        for (key, operated) in open {
             if let Some(TranscriptRow::Tool(mut tool)) = self.views.rows.get(&key).cloned() {
                 tool.state = if interrupted {
                     "cancelled".to_owned()
@@ -275,14 +252,18 @@ impl Applier<'_> {
         }
         // Provisional terminal presentation must retain both the row key and
         // counted bit, including a tombstone for an already truncated row.
-        self.views.state.calls.retain(|_, call| {
-            !call.counted
+        self.views.state.calls.retain(|id, call| {
+            let keep = !call.counted
                 || call.turn_id.as_deref() != Some(turn)
                 || self.views.rows.get(&call.key).is_none_or(|row| {
                     row.as_tool().is_some_and(|tool| {
                         matches!(tool.state.as_str(), "interrupted" | "cancelled")
                     })
-                })
+                });
+            if !keep {
+                self.writes.calls.insert(id.clone());
+            }
+            keep
         });
     }
 
