@@ -418,6 +418,7 @@ impl Client {
 
     /// This client with every exchange taken by `relay` instead of its own
     /// connections, keeping its limits, policy, identity and observer.
+    #[cfg(feature = "fault-injection")]
     pub(in crate::transport) fn with_relay_hook(&self, relay: Arc<dyn Relay>) -> Self {
         self.with_inner(|inner| {
             inner.relay = Some(relay);
