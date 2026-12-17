@@ -6,15 +6,21 @@
 //! three hook functions. It does no I/O. Persisted `RouteId` and `ProtocolId`
 //! strings in the rows are frozen so exact reopen keeps working.
 
+pub mod catalog;
+pub mod models;
+pub mod openrouter;
+pub mod pins;
+
 use std::collections::BTreeMap;
 use std::fmt;
 
 use plakous_model::{ModelError, ModelPreparationContext, ReasoningEffort};
 
-use crate::auth::custody::{KeyHeaderForm, UpstreamPin};
+use crate::auth::custody::KeyHeaderForm;
 use crate::codec::LowerError;
 use crate::oauth::OAuthProvider;
 use crate::transport::{HeaderName, HeaderValue, Headers};
+use pins::UpstreamPin;
 
 /// The wire grammar a route speaks, which selects its codec.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
