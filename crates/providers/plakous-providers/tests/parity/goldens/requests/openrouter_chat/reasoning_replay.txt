@@ -1,0 +1,37 @@
+=== request 1
+GET /api/v1/models HTTP/1.1
+accept: application/json
+authorization: <credential:authorization>
+host: <loopback>
+
+
+=== request 2
+GET /api/v1/models/vendor/model-v1/endpoints HTTP/1.1
+accept: application/json
+authorization: <credential:authorization>
+host: <loopback>
+
+
+=== request 3
+POST /api/v1/chat/completions HTTP/1.1
+accept: text/event-stream
+content-type: application/json
+authorization: <credential:authorization>
+x-openrouter-metadata: enabled
+host: <loopback>
+content-length: 401
+
+{"model":"vendor/model-v1","messages":[{"role":"user","content":"Answer the parity fixture."}],"max_tokens":64,"provider":{"allow_fallbacks":false,"require_parameters":true,"data_collection":"deny","zdr":true},"plugins":[{"id":"context-compression","enabled":false}],"session_id":"931920df8ab9d48fe0fe2018dfb7af01455f05d1f52551dc66c1d4943bda7b47","stream":true,"stream_options":{"include_usage":true}}
+=== request 4
+POST /api/v1/chat/completions HTTP/1.1
+accept: text/event-stream
+content-type: application/json
+authorization: <credential:authorization>
+x-openrouter-metadata: enabled
+host: <loopback>
+content-length: 519
+
+{"model":"vendor/model-v1","messages":[{"role":"user","content":"Answer the parity fixture."},{"role":"assistant","content":"thought through","reasoning":"parity reasoning"},{"role":"user","content":"Continue."}],"max_tokens":64,"provider":{"allow_fallbacks":false,"require_parameters":true,"data_collection":"deny","zdr":true},"plugins":[{"id":"context-compression","enabled":false}],"session_id":"931920df8ab9d48fe0fe2018dfb7af01455f05d1f52551dc66c1d4943bda7b47","stream":true,"stream_options":{"include_usage":true}}
+=== outcome
+turn 1: completed: Stop
+turn 2: completed: Stop

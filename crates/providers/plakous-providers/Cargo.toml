@@ -177,6 +177,13 @@ path = "tests/xai/platform_execution.rs"
 required-features = ["xai"]
 
 [[test]]
+name = "parity"
+path = "tests/parity/main.rs"
+required-features = [
+    "anthropic", "fault-injection", "openai", "openai-compat", "openrouter", "xai",
+]
+
+[[test]]
 name = "gateway"
 path = "tests/gateway/main.rs"
 required-features = ["fault-injection", "gateway-client", "gateway-server"]

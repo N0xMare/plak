@@ -1,0 +1,12 @@
+=== request 1
+POST /v1/messages HTTP/1.1
+x-api-key: <credential:x-api-key>
+anthropic-version: 2023-06-01
+content-type: application/json
+accept: text/event-stream
+host: <loopback>
+content-length: 433
+
+{"model":"claude-sonnet-5","max_tokens":64,"messages":[{"role":"user","content":[{"type":"text","text":"Answer the parity fixture."},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="},"cache_control":{"type":"ephemeral","ttl":"1h"}}]}],"thinking":{"type":"adaptive"},"output_config":{"effort":"low"},"stream":true}
+=== outcome
+turn 1: completed: Stop

@@ -1,0 +1,2 @@
+=== outcome
+turn 1: refused at preparation: model preparation failed: Messages does not admit projected free-form local tools

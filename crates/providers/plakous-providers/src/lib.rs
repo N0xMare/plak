@@ -9,6 +9,18 @@
 pub mod anthropic;
 #[cfg(feature = "auth")]
 pub mod auth;
+#[cfg(all(
+    feature = "auth",
+    feature = "exchange",
+    any(not(target_arch = "wasm32"), feature = "gateway-client")
+))]
+pub mod codec;
+#[cfg(all(
+    feature = "auth",
+    feature = "exchange",
+    any(not(target_arch = "wasm32"), feature = "gateway-client")
+))]
+pub mod dispatch;
 #[cfg(feature = "exchange")]
 pub mod exchange;
 pub mod families;
@@ -27,6 +39,12 @@ pub mod hosted_retrieval;
     ),
 ))]
 mod native_auth_fixture;
+#[cfg(all(
+    feature = "auth",
+    feature = "exchange",
+    any(not(target_arch = "wasm32"), feature = "gateway-client")
+))]
+pub mod oauth;
 #[cfg(feature = "openai")]
 pub mod openai;
 #[cfg(all(
@@ -39,6 +57,18 @@ pub mod openai_compat;
     feature = "openrouter"
 ))]
 pub mod openrouter;
+#[cfg(all(
+    feature = "auth",
+    feature = "exchange",
+    any(not(target_arch = "wasm32"), feature = "gateway-client")
+))]
+pub mod registry;
+#[cfg(all(
+    feature = "auth",
+    feature = "exchange",
+    any(not(target_arch = "wasm32"), feature = "gateway-client")
+))]
+pub mod seam;
 #[cfg(all(
     test,
     not(target_arch = "wasm32"),

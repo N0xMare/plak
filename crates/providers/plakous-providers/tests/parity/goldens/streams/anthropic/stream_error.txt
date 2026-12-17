@@ -1,0 +1,3 @@
+=== fixture tests/anthropic/fixtures/stream_error.sse
+=== events
+error: ProviderError at Stream

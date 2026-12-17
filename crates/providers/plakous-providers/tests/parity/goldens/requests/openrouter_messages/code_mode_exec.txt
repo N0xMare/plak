@@ -1,0 +1,16 @@
+=== request 1
+GET /api/v1/models HTTP/1.1
+accept: application/json
+authorization: <credential:authorization>
+host: <loopback>
+
+
+=== request 2
+GET /api/v1/models/vendor/model-v1/endpoints HTTP/1.1
+accept: application/json
+authorization: <credential:authorization>
+host: <loopback>
+
+
+=== outcome
+turn 1: refused at preparation: model preparation failed: OpenRouter Messages request lowering failed

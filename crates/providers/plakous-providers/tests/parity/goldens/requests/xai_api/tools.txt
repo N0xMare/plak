@@ -1,0 +1,21 @@
+=== request 1
+POST /v1/responses HTTP/1.1
+accept: text/event-stream
+content-type: application/json
+authorization: <credential:authorization>
+host: <loopback>
+content-length: 496
+
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"Answer the parity fixture.","type":"input_text"}],"role":"user","type":"message"}],"max_output_tokens":64,"model":"grok-4.6","parallel_tool_calls":false,"reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto","tools":[{"description":"Look up a value","name":"lookup","parameters":{"additionalProperties":false,"properties":{"q":{"type":"string"}},"required":["q"],"type":"object"},"type":"function"}]}
+=== request 2
+POST /v1/responses HTTP/1.1
+accept: text/event-stream
+content-type: application/json
+authorization: <credential:authorization>
+host: <loopback>
+content-length: 819
+
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"Answer the parity fixture.","type":"input_text"}],"role":"user","type":"message"},{"arguments":"{\"q\":\"first\"}","call_id":"call_parity_1","id":"fc_parity_0","name":"lookup","status":"completed","type":"function_call"},{"call_id":"call_parity_1","output":"result for {\"q\":\"first\"}","type":"function_call_output"},{"content":[{"text":"Continue.","type":"input_text"}],"role":"user","type":"message"}],"max_output_tokens":64,"model":"grok-4.6","parallel_tool_calls":false,"reasoning":{"effort":"low"},"store":false,"stream":true,"tool_choice":"auto","tools":[{"description":"Look up a value","name":"lookup","parameters":{"additionalProperties":false,"properties":{"q":{"type":"string"}},"required":["q"],"type":"object"},"type":"function"}]}
+=== outcome
+turn 1: completed: ToolCalls
+turn 2: completed: Stop

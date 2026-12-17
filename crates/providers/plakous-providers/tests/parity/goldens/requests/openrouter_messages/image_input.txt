@@ -1,0 +1,25 @@
+=== request 1
+GET /api/v1/models HTTP/1.1
+accept: application/json
+authorization: <credential:authorization>
+host: <loopback>
+
+
+=== request 2
+GET /api/v1/models/vendor/model-v1/endpoints HTTP/1.1
+accept: application/json
+authorization: <credential:authorization>
+host: <loopback>
+
+
+=== request 3
+POST /api/v1/messages HTTP/1.1
+accept: text/event-stream
+content-type: application/json
+authorization: <credential:authorization>
+host: <loopback>
+content-length: 625
+
+{"model":"vendor/model-v1","max_tokens":64,"messages":[{"role":"user","content":[{"type":"text","text":"Answer the parity fixture."},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg=="},"cache_control":{"type":"ephemeral"}}]}],"thinking":{"type":"disabled"},"provider":{"allow_fallbacks":false,"require_parameters":true,"data_collection":"deny","zdr":true},"plugins":[{"id":"context-compression","enabled":false}],"session_id":"931920df8ab9d48fe0fe2018dfb7af01455f05d1f52551dc66c1d4943bda7b47","stream":true}
+=== outcome
+turn 1: completed: Stop

@@ -1,0 +1,12 @@
+=== request 1
+POST /v1/responses HTTP/1.1
+accept: text/event-stream
+content-type: application/json
+authorization: <credential:authorization>
+openai-project: proj_parity
+host: <loopback>
+content-length: 383
+
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"Answer the parity fixture.","type":"input_text"}],"role":"user","type":"message"}],"max_output_tokens":64,"model":"gpt-5.6-luna","prompt_cache_key":"931920df8ab9d48fe0fe2018dfb7af01455f05d1f52551dc66c1d4943bda7b47","reasoning":{"effort":"low","summary":"auto"},"store":false,"stream":true,"tool_choice":"none"}
+=== outcome
+turn 1: completed: Stop

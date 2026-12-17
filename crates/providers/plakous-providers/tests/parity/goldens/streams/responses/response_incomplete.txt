@@ -1,0 +1,9 @@
+=== fixture tests/responses/fixtures/response_incomplete.sse via openai_platform
+=== events
+{"ResponseStarted":{"metadata":{"actual_model":"gpt-5.6-luna"},"plan_digest":{"algorithm":"Sha256","bytes":[66,201,4,213,221,55,34,6,246,34,24,123,165,203,21,29,60,243,239,19,206,43,142,215,218,149,70,169,66,124,86,26],"domain":"RequestPlan","version":4},"response_id":"resp_incomplete"}}
+{"BlockStarted":{"block":{"Text":{"phase":"Final"}},"item_id":"<uuid-1>","location":{"block_index":0,"item_index":0}}}
+{"TextDelta":{"bytes":[112,97,114,116,105,97,108],"location":{"block_index":0,"item_index":0}}}
+{"BlockCompleted":{"location":{"block_index":0,"item_index":0}}}
+error: {"context":{"model":"gpt-5.6-luna","phase":"Terminal","protocol":"openai.responses","retryability":{"Unsafe":{"risk":"DuplicateInferenceOrBilling"}},"route":"openai.platform"},"kind":"OutputLimit","message":"Responses provider stopped at the output bound before the response was complete"}
+=== terminal
+none

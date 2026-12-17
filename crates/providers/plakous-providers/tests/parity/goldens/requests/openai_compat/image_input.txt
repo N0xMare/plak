@@ -1,0 +1,2 @@
+=== outcome
+turn 1: refused at preparation: image context measurement requires a documented dialect bound

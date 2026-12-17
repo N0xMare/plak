@@ -1,0 +1,343 @@
+//! The seam between routes and the model runtime.
+//!
+//! [`RouteModel`] is the one `LanguageModel` implementation every route row
+//! shares: it lowers a plan once with the route's codec, lets the route's
+//! hooks finalize the body and add headers, seals the prepared-call record
+//! and hands the sealed bytes to [`dispatch::run`]. [`connect`] builds one
+//! from a [`ConnectRequest`] naming a registry row. This is the only module
+//! that names `PreparedCallRecord`, `RuntimeModelAuthority` and
+//! `ConfiguredLanguageModel`.
+
+use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use plakous_model::subscription_limit::{SubscriptionRequestClass, SubscriptionRequestGate};
+use plakous_model::{
+    Clock, CompiledProviderConfiguration, ConfiguredLanguageModel, CountObservation, Digest,
+    DigestDomain, LanguageModel, ModelPreparationContext, ModelPreparationError,
+    ModelPreparationErrorKind, PreparedCallRecord, PreparedModelCall, PreparedModelProjection,
+    PreparedOutputLimit, PreparedTokenProjection, ProtocolId, ProviderConfigurationError,
+    ResolvedModelDescriptor, RuntimeModelAuthority, RuntimeModelAuthorityError,
+    RuntimeModelAuthorityOperation, StandardIntegrationAuthority, Timestamp, ValidatedRequestPlan,
+};
+use serde_json::{Map, Value};
+
+use crate::auth::custody::{
+    AccountFacts, CredentialCustodian, CustodySlot, CustodyStatus, IdentityDigest,
+};
+use crate::codec::{self, LowerCx, Lowered, WireCodec};
+use crate::dispatch::{self, Dispatch, DispatchGuard, GuardError};
+use crate::registry::{self, HeaderList, RequestCx, RouteSpec};
+use crate::transport::RouteTransport;
+
+/// One configured route and model: the only `LanguageModel` implementation.
+pub struct RouteModel {
+    spec: &'static RouteSpec,
+    codec: &'static dyn WireCodec,
+    guard: DispatchGuard,
+    transport: RouteTransport,
+    descriptor: ResolvedModelDescriptor,
+    model: String,
+    max_output: NonZeroU32,
+    /// The account the route connected to, as the custodian names it.
+    account: IdentityDigest,
+    /// The same account as the runtime's model binding.
+    account_binding: Digest,
+    credential_authority: Digest,
+    wire_identity: BTreeMap<String, String>,
+    extensions: Map<String, Value>,
+}
+
+impl RouteModel {
+    /// The route row.
+    #[must_use]
+    pub const fn spec(&self) -> &'static RouteSpec {
+        self.spec
+    }
+
+    fn request_cx<'a>(
+        &'a self,
+        context: &'a ModelPreparationContext,
+        body: &'a [u8],
+    ) -> RequestCx<'a> {
+        RequestCx {
+            spec: self.spec,
+            model: &self.model,
+            body,
+            wire_identity: &self.wire_identity,
+            context,
+        }
+    }
+
+    /// Fresh authority from the custodian's current facts.
+    async fn authority(
+        &self,
+        checked_at: Timestamp,
+    ) -> Result<RuntimeModelAuthority, RuntimeModelAuthorityError> {
+        let facts = self
+            .guard
+            .facts()
+            .await
+            .map_err(|_| RuntimeModelAuthorityError::Unreachable)?;
+        authority_from(
+            &self.descriptor,
+            &facts,
+            self.account,
+            self.account_binding,
+            self.credential_authority,
+            checked_at,
+        )
+    }
+
+    /// Seals the record of one lowered body, as `exchange::model` does today.
+    fn seal(
+        &self,
+        plan: &ValidatedRequestPlan,
+        context: &ModelPreparationContext,
+        lowered: &Lowered,
+    ) -> Result<PreparedCallRecord, ModelPreparationError> {
+        let invalid = |message: &str| {
+            ModelPreparationError::rejected(
+                ModelPreparationErrorKind::InvalidConfiguration,
+                message,
+            )
+        };
+        let record = &self.spec.record;
+        let body = lowered.body.as_slice();
+        let digest = Digest::sha256(DigestDomain::Blob, 1, &[record.wire_domain, body])
+            .map_err(|error| invalid(&error.to_string()))?;
+        let output = lowered
+            .output_limit
+            .map(|tokens| {
+                PreparedOutputLimit::enforced_wire_maximum(
+                    tokens,
+                    record.output_field,
+                    digest,
+                    record.lowering_revision,
+                )
+            })
+            .transpose()?;
+        let size =
+            u64::try_from(body.len()).map_err(|_| invalid("the request body is too large"))?;
+        let measurement = self
+            .descriptor
+            .context_contract()
+            .and_then(|contract| contract.measurements().first());
+        let observation = match (measurement, record.missing_measurement) {
+            (Some(measurement), _) => Some(
+                CountObservation::new(measurement.certificate_id(), measurement.revision(), size)
+                    .map_err(|error| invalid(&error.to_string()))?,
+            ),
+            (None, Some(message)) => return Err(invalid(message)),
+            (None, None) => None,
+        };
+        let tokens = PreparedTokenProjection::new(digest, size, observation)?.with_wire_analysis(
+            body,
+            record.image_maximum,
+            context,
+        )?;
+        let projection = PreparedModelProjection::new(
+            &self.descriptor,
+            plan,
+            context,
+            ProtocolId::new(record.family).map_err(|error| invalid(&error.to_string()))?,
+            record.lowering_revision,
+            record.projection_revision,
+            record.accounting_revision,
+            digest,
+            size,
+            tokens,
+            lowered.cache_use,
+            output,
+        )?;
+        PreparedCallRecord::for_prepared(&self.descriptor, plan, projection, context)
+    }
+}
+
+/// Runtime authority from `facts`, for the account the route connected to.
+fn authority_from(
+    descriptor: &ResolvedModelDescriptor,
+    facts: &AccountFacts,
+    account: IdentityDigest,
+    account_binding: Digest,
+    credential_authority: Digest,
+    checked_at: Timestamp,
+) -> Result<RuntimeModelAuthority, RuntimeModelAuthorityError> {
+    match facts.account_binding {
+        Some(current) if current != account => {
+            return Err(RuntimeModelAuthorityError::AccountChanged);
+        }
+        _ => {}
+    }
+    let (CustodyStatus::Ready, Some(_), Some(generation)) =
+        (facts.status, facts.account_binding, facts.generation)
+    else {
+        return Err(RuntimeModelAuthorityError::AwaitingCredential);
+    };
+    RuntimeModelAuthority::new(
+        descriptor,
+        account_binding,
+        credential_authority,
+        generation.get(),
+        checked_at,
+        None,
+    )
+}
+
+impl LanguageModel for RouteModel {
+    fn revalidate_runtime_authority(
+        self: Arc<Self>,
+        checked_at: Timestamp,
+    ) -> RuntimeModelAuthorityOperation {
+        Box::pin(async move { self.authority(checked_at).await })
+    }
+
+    fn prepare_call(
+        self: Arc<Self>,
+        plan: ValidatedRequestPlan,
+        context: ModelPreparationContext,
+    ) -> Result<PreparedModelCall, ModelPreparationError> {
+        let mut lowered = self.codec.lower(
+            &plan,
+            &LowerCx {
+                compat: &self.spec.compat,
+                descriptor: &self.descriptor,
+                context: &context,
+                model: &self.model,
+                max_output: self.max_output,
+                wire_identity: &self.wire_identity,
+                extensions: &self.extensions,
+            },
+        )?;
+        if let Some(finalize) = self.spec.hooks.finalize_body {
+            let body = finalize(
+                &self.request_cx(&context, &lowered.body),
+                lowered.body.clone(),
+            )?;
+            lowered.body = body;
+        }
+        let record = self.seal(&plan, &context, &lowered)?;
+        let mut headers = HeaderList::new();
+        (self.spec.hooks.headers)(&self.request_cx(&context, &lowered.body), &mut headers)?;
+        let dispatch = Dispatch {
+            spec: self.spec,
+            codec: self.codec,
+            lowered: Arc::new(lowered),
+            headers,
+            guard: self.guard.for_call(),
+            transport: self.transport.clone(),
+            class: SubscriptionRequestClass::Inference,
+        };
+        Ok(PreparedModelCall::new(record, move |call| {
+            dispatch::run(dispatch, call)
+        }))
+    }
+}
+
+/// Everything [`connect`] needs to configure one route and model.
+pub struct ConnectRequest {
+    /// The persisted route id of a [`registry::ROUTES`] row.
+    pub route: String,
+    /// The wire model id.
+    pub model: String,
+    /// The resolved model.
+    pub descriptor: ResolvedModelDescriptor,
+    /// The compiled provider configuration for `descriptor`.
+    pub configuration: CompiledProviderConfiguration,
+    /// Who holds the credential.
+    pub custodian: Arc<dyn CredentialCustodian>,
+    /// The custodied account.
+    pub slot: CustodySlot,
+    /// Meters every physical attempt, when present.
+    pub gate: Option<Arc<dyn SubscriptionRequestGate>>,
+    /// Direct or through a credential gateway.
+    pub transport: RouteTransport,
+    /// The wall clock initial authority is observed at.
+    pub clock: Arc<dyn Clock>,
+    /// The route's account binding, as the runtime's model binding digest.
+    pub account_binding: Digest,
+    /// The route's credential authority binding.
+    pub credential_authority: Digest,
+    /// The configured output maximum.
+    pub max_output: NonZeroU32,
+    /// Route-supplied top-level body members, emitted as given.
+    pub extensions: Map<String, Value>,
+}
+
+/// A connected route. Side ports (retrieval, images) and the re-resolver
+/// join this value as their packages land.
+#[non_exhaustive]
+pub struct Connected {
+    /// The configured model.
+    pub model: ConfiguredLanguageModel,
+}
+
+/// Why [`connect`] refused. Nothing was sent upstream.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ConnectError {
+    /// No registry row has this route id.
+    #[error("the route is not in this build")]
+    UnknownRoute,
+    /// This build carries no codec for the row's grammar.
+    #[error("the route's wire codec is not in this build")]
+    NoCodec,
+    /// The row's compat flags belong to another grammar.
+    #[error("the route's compat flags do not match its grammar")]
+    CompatMismatch,
+    /// The credential could not be read or is not ready.
+    #[error("the route's credential is not available")]
+    Credential(#[from] GuardError),
+    /// Initial authority could not be established.
+    #[error(transparent)]
+    Authority(#[from] RuntimeModelAuthorityError),
+    /// The configuration does not belong to the model.
+    #[error(transparent)]
+    Configuration(#[from] ProviderConfigurationError),
+}
+
+/// Configures the route `request` names over its custodian.
+///
+/// # Errors
+/// Refuses an unknown route, a missing codec, and a credential that is not
+/// ready.
+pub async fn connect(request: ConnectRequest) -> Result<Connected, ConnectError> {
+    let spec = registry::route(&request.route).ok_or(ConnectError::UnknownRoute)?;
+    if spec.compat.api() != spec.api {
+        return Err(ConnectError::CompatMismatch);
+    }
+    let codec = codec::for_api(spec.api).ok_or(ConnectError::NoCodec)?;
+    let guard = DispatchGuard::new(request.custodian, request.slot, request.gate);
+    let facts = guard.facts().await?;
+    let account = facts.account_binding.ok_or(GuardError::NotReady)?;
+    let authority = authority_from(
+        &request.descriptor,
+        &facts,
+        account,
+        request.account_binding,
+        request.credential_authority,
+        request.clock.now(),
+    )?;
+    let model = RouteModel {
+        spec,
+        codec,
+        guard,
+        transport: request.transport,
+        descriptor: request.descriptor,
+        model: request.model,
+        max_output: request.max_output,
+        account,
+        account_binding: request.account_binding,
+        credential_authority: request.credential_authority,
+        wire_identity: facts.wire_identity,
+        extensions: request.extensions,
+    };
+    let model = ConfiguredLanguageModel::new(
+        &StandardIntegrationAuthority::release_owned(),
+        Arc::new(model),
+        request.configuration,
+        authority,
+    )?;
+    Ok(Connected { model })
+}

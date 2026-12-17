@@ -1,0 +1,51 @@
+=== request 1
+POST /v1/messages?beta=true HTTP/1.1
+authorization: <credential:authorization>
+anthropic-beta: claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05,tool-provenance-2026-10-26,thinking-token-count-2026-05-13,advanced-tool-use-2025-11-20,mid-conversation-system-clear-at-2026-08-21,effort-2025-11-24,thinking-binding-controls-2026-08-01,thinking-display-updates-2026-08-18,extended-cache-ttl-2025-04-11,cache-diagnosis-2026-04-07
+user-agent: claude-cli/2.1.341 (external, cli)
+anthropic-dangerous-direct-browser-access: true
+x-app: cli
+x-stainless-arch: x64
+x-stainless-lang: js
+x-stainless-os: Linux
+x-stainless-package-version: 0.128.0
+x-stainless-retry-count: 0
+x-stainless-runtime: node
+x-stainless-runtime-version: v26.12.1
+x-stainless-timeout: 600
+x-client-request-id: <uuid-1>
+x-claude-code-session-id: <uuid-2>
+anthropic-version: 2023-06-01
+content-type: application/json
+accept: application/json
+host: <loopback>
+content-length: 993
+
+{"model":"claude-sonnet-5","max_tokens":64,"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.341.65c; cc_entrypoint=cli; cch=30e50; cc_prompt_id=<uuid-3>; cc_turn_origin=human;"},{"type":"text","text":"You are Claude Code, Anthropic's official CLI for Claude."}],"messages":[{"role":"user","content":[{"type":"text","text":"Answer the parity fixture.","cache_control":{"type":"ephemeral","ttl":"1h"}}]}],"tools":[{"name":"lookup","description":"Look up a value","input_schema":{"additionalProperties":false,"properties":{"q":{"type":"string"}},"required":["q"],"type":"object"},"cache_control":{"type":"ephemeral","ttl":"1h"}}],"tool_choice":{"type":"auto"},"metadata":{"user_id":"{\"account_uuid\":\"<uuid-4>\",\"device_id\":\"abababababababababababababababababababababababababababababababab\",\"session_id\":\"<uuid-2>\"}"},"diagnostics":{"previous_message_id":null},"stream":true}
+=== request 2
+POST /v1/messages?beta=true HTTP/1.1
+authorization: <credential:authorization>
+anthropic-beta: claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,context-management-2025-06-27,prompt-caching-scope-2026-01-05,tool-provenance-2026-10-26,thinking-token-count-2026-05-13,advanced-tool-use-2025-11-20,mid-conversation-system-clear-at-2026-08-21,effort-2025-11-24,thinking-binding-controls-2026-08-01,thinking-display-updates-2026-08-18,extended-cache-ttl-2025-04-11,cache-diagnosis-2026-04-07
+user-agent: claude-cli/2.1.341 (external, cli)
+anthropic-dangerous-direct-browser-access: true
+x-app: cli
+x-stainless-arch: x64
+x-stainless-lang: js
+x-stainless-os: Linux
+x-stainless-package-version: 0.128.0
+x-stainless-retry-count: 0
+x-stainless-runtime: node
+x-stainless-runtime-version: v26.12.1
+x-stainless-timeout: 600
+x-client-request-id: <uuid-5>
+x-claude-code-session-id: <uuid-2>
+anthropic-version: 2023-06-01
+content-type: application/json
+accept: application/json
+host: <loopback>
+content-length: 1487
+
+{"model":"claude-sonnet-5","max_tokens":64,"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.341.65c; cc_entrypoint=cli; cch=c2fa0; cc_prompt_id=<uuid-6>; cc_turn_origin=human;"},{"type":"text","text":"You are Claude Code, Anthropic's official CLI for Claude."}],"messages":[{"role":"user","content":[{"type":"text","text":"Answer the parity fixture."}]},{"role":"assistant","content":[{"type":"tool_use","id":"call_parity_1","name":"lookup","input":{"q":"first"}},{"type":"tool_use","id":"call_parity_2","name":"lookup","input":{"q":"second"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_parity_1","content":[{"type":"text","text":"result for {\"q\":\"first\"}"}]},{"type":"tool_result","tool_use_id":"call_parity_2","content":[{"type":"text","text":"result for {\"q\":\"second\"}"}]},{"type":"text","text":"Continue.","cache_control":{"type":"ephemeral","ttl":"1h"}}]}],"tools":[{"name":"lookup","description":"Look up a value","input_schema":{"additionalProperties":false,"properties":{"q":{"type":"string"}},"required":["q"],"type":"object"},"cache_control":{"type":"ephemeral","ttl":"1h"}}],"tool_choice":{"type":"auto"},"metadata":{"user_id":"{\"account_uuid\":\"<uuid-4>\",\"device_id\":\"abababababababababababababababababababababababababababababababab\",\"session_id\":\"<uuid-2>\"}"},"diagnostics":{"previous_message_id":null},"stream":true}
+=== outcome
+turn 1: completed: ToolCalls
+turn 2: completed: Stop

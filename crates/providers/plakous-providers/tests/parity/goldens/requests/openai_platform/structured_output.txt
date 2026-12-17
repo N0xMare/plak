@@ -1,0 +1,2 @@
+=== outcome
+configuration refused: effective provider behavior is unsupported

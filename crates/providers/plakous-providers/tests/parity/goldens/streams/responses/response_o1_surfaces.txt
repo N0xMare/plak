@@ -1,0 +1,17 @@
+=== fixture tests/responses/fixtures/response_o1_surfaces.sse via openai_platform
+=== events
+{"ResponseStarted":{"metadata":{"actual_model":"gpt-5.6-luna"},"plan_digest":{"algorithm":"Sha256","bytes":[66,201,4,213,221,55,34,6,246,34,24,123,165,203,21,29,60,243,239,19,206,43,142,215,218,149,70,169,66,124,86,26],"domain":"RequestPlan","version":4},"response_id":"resp_o1"}}
+{"BlockStarted":{"block":{"Text":{"phase":"Final"}},"item_id":"<uuid-1>","location":{"block_index":0,"item_index":0}}}
+{"TextDelta":{"bytes":[68,111,99,115],"location":{"block_index":0,"item_index":0}}}
+{"CitationAdded":{"citation":{"range":{"end":4,"start":0,"unit":"UnicodeScalar"},"source":{"annotation_id":"msg_o1:0:0","source_id":"https://example.test/docs","title":"Docs","uri":"https://example.test/docs"},"target":{"block_index":0,"item":"<uuid-1>"}},"item_id":"<uuid-1>","location":{"block_index":1,"item_index":0}}}
+{"BlockCompleted":{"location":{"block_index":0,"item_index":0}}}
+{"BlockStarted":{"block":{"ToolCall":{"call_id":"<uuid-2>","correlation":{"caller_lineage":"direct","container_id":null,"remote_call_id":"call_first"},"owner":"Local","state":"Requested","tool":"lookup"}},"item_id":"<uuid-3>","location":{"block_index":0,"item_index":1}}}
+{"BlockStarted":{"block":{"ToolCall":{"call_id":"<uuid-4>","correlation":{"caller_lineage":"direct","container_id":null,"remote_call_id":"call_second"},"owner":"Local","state":"Requested","tool":"lookup"}},"item_id":"<uuid-5>","location":{"block_index":0,"item_index":2}}}
+{"ToolInputDelta":{"bytes":[123,34,113,34,58,34,115,101,99,111,110,100,34,125],"location":{"block_index":0,"item_index":2}}}
+{"ToolInputDelta":{"bytes":[123,34,113,34,58,34,102,105,114,115,116,34,125],"location":{"block_index":0,"item_index":1}}}
+{"BlockCompleted":{"location":{"block_index":0,"item_index":2}}}
+{"BlockCompleted":{"location":{"block_index":0,"item_index":1}}}
+{"BlockStarted":{"block":{"Complete":{"ToolCall":{"arguments":null,"call_id":"<uuid-6>","canonical_name":"write_code","correlation":{"caller_lineage":"direct","container_id":null,"remote_call_id":"custom_call_one"},"exposed_name":"write_code","owner":"Local","raw_arguments":"print(1)","state":"Requested"}}},"item_id":"<uuid-7>","location":{"block_index":0,"item_index":3}}}
+error: {"context":{"model":"gpt-5.6-luna","phase":"Terminal","protocol":"openai.responses","retryability":{"Unsafe":{"risk":"DuplicateInferenceOrBilling"}},"route":"openai.platform"},"kind":"InvalidEvent","message":"Responses raw output disagreed with canonical semantics"}
+=== terminal
+none

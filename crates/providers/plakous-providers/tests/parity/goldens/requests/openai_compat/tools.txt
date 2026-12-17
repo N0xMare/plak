@@ -1,0 +1,21 @@
+=== request 1
+POST /v1/chat/completions HTTP/1.1
+accept: text/event-stream
+content-type: application/json
+authorization: <credential:authorization>
+host: <loopback>
+content-length: 374
+
+{"model":"parity-compat-model","messages":[{"role":"user","content":"Answer the parity fixture."}],"tools":[{"type":"function","function":{"name":"lookup","description":"Look up a value","parameters":{"additionalProperties":false,"properties":{"q":{"type":"string"}},"required":["q"],"type":"object"}}}],"max_tokens":64,"stream":true,"stream_options":{"include_usage":true}}
+=== request 2
+POST /v1/chat/completions HTTP/1.1
+accept: text/event-stream
+content-type: application/json
+authorization: <credential:authorization>
+host: <loopback>
+content-length: 638
+
+{"model":"parity-compat-model","messages":[{"role":"user","content":"Answer the parity fixture."},{"role":"assistant","tool_calls":[{"id":"call_parity_1","type":"function","function":{"name":"lookup","arguments":"{\"q\":\"first\"}"}}]},{"role":"tool","content":"result for {\"q\":\"first\"}","tool_call_id":"call_parity_1"},{"role":"user","content":"Continue."}],"tools":[{"type":"function","function":{"name":"lookup","description":"Look up a value","parameters":{"additionalProperties":false,"properties":{"q":{"type":"string"}},"required":["q"],"type":"object"}}}],"max_tokens":64,"stream":true,"stream_options":{"include_usage":true}}
+=== outcome
+turn 1: completed: ToolCalls
+turn 2: completed: Stop

@@ -1,0 +1,21 @@
+=== request 1
+POST /v1/responses HTTP/1.1
+accept: text/event-stream
+content-type: application/json
+authorization: <credential:authorization>
+host: <loopback>
+content-length: 255
+
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"Answer the parity fixture.","type":"input_text"}],"role":"user","type":"message"}],"max_output_tokens":64,"model":"grok-4.6","reasoning":{"effort":"low"},"store":false,"stream":true}
+=== request 2
+POST /v1/responses HTTP/1.1
+accept: text/event-stream
+content-type: application/json
+authorization: <credential:authorization>
+host: <loopback>
+content-length: 607
+
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"Answer the parity fixture.","type":"input_text"}],"role":"user","type":"message"},{"encrypted_content":"parity-ciphertext","id":"rs_parity","status":"completed","summary":[],"type":"reasoning"},{"content":[{"annotations":[],"text":"thought through","type":"output_text"}],"id":"msg_parity","role":"assistant","status":"completed","type":"message"},{"content":[{"text":"Continue.","type":"input_text"}],"role":"user","type":"message"}],"max_output_tokens":64,"model":"grok-4.6","reasoning":{"effort":"low"},"store":false,"stream":true}
+=== outcome
+turn 1: completed: Stop
+turn 2: completed: Stop

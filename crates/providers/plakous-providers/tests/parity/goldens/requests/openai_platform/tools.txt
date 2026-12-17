@@ -1,0 +1,23 @@
+=== request 1
+POST /v1/responses HTTP/1.1
+accept: text/event-stream
+content-type: application/json
+authorization: <credential:authorization>
+openai-project: proj_parity
+host: <loopback>
+content-length: 618
+
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"Answer the parity fixture.","type":"input_text"}],"role":"user","type":"message"}],"max_output_tokens":64,"model":"gpt-5.6-luna","parallel_tool_calls":false,"prompt_cache_key":"931920df8ab9d48fe0fe2018dfb7af01455f05d1f52551dc66c1d4943bda7b47","reasoning":{"effort":"low","summary":"auto"},"store":false,"stream":true,"tool_choice":"auto","tools":[{"description":"Look up a value","name":"lookup","parameters":{"additionalProperties":false,"properties":{"q":{"type":"string"}},"required":["q"],"type":"object"},"strict":false,"type":"function"}]}
+=== request 2
+POST /v1/responses HTTP/1.1
+accept: text/event-stream
+content-type: application/json
+authorization: <credential:authorization>
+openai-project: proj_parity
+host: <loopback>
+content-length: 941
+
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"Answer the parity fixture.","type":"input_text"}],"role":"user","type":"message"},{"arguments":"{\"q\":\"first\"}","call_id":"call_parity_1","id":"fc_parity_0","name":"lookup","status":"completed","type":"function_call"},{"call_id":"call_parity_1","output":"result for {\"q\":\"first\"}","type":"function_call_output"},{"content":[{"text":"Continue.","type":"input_text"}],"role":"user","type":"message"}],"max_output_tokens":64,"model":"gpt-5.6-luna","parallel_tool_calls":false,"prompt_cache_key":"931920df8ab9d48fe0fe2018dfb7af01455f05d1f52551dc66c1d4943bda7b47","reasoning":{"effort":"low","summary":"auto"},"store":false,"stream":true,"tool_choice":"auto","tools":[{"description":"Look up a value","name":"lookup","parameters":{"additionalProperties":false,"properties":{"q":{"type":"string"}},"required":["q"],"type":"object"},"strict":false,"type":"function"}]}
+=== outcome
+turn 1: completed: ToolCalls
+turn 2: completed: Stop

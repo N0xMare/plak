@@ -1,0 +1,35 @@
+=== request 1
+GET /api/v1/models HTTP/1.1
+accept: application/json
+authorization: <credential:authorization>
+host: <loopback>
+
+
+=== request 2
+GET /api/v1/models/vendor/model-v1/endpoints HTTP/1.1
+accept: application/json
+authorization: <credential:authorization>
+host: <loopback>
+
+
+=== request 3
+POST /api/v1/messages HTTP/1.1
+accept: text/event-stream
+content-type: application/json
+authorization: <credential:authorization>
+host: <loopback>
+content-length: 697
+
+{"model":"vendor/model-v1","max_tokens":64,"messages":[{"role":"user","content":[{"type":"text","text":"Answer the parity fixture.","cache_control":{"type":"ephemeral"}}]}],"tools":[{"name":"lookup","description":"Look up a value","input_schema":{"additionalProperties":false,"properties":{"q":{"type":"string"}},"required":["q"],"type":"object"},"cache_control":{"type":"ephemeral"}}],"tool_choice":{"type":"auto"},"thinking":{"type":"disabled"},"provider":{"allow_fallbacks":false,"require_parameters":true,"data_collection":"deny","zdr":true},"plugins":[{"id":"context-compression","enabled":false}],"session_id":"931920df8ab9d48fe0fe2018dfb7af01455f05d1f52551dc66c1d4943bda7b47","stream":true}
+=== request 4
+POST /api/v1/messages HTTP/1.1
+accept: text/event-stream
+content-type: application/json
+authorization: <credential:authorization>
+host: <loopback>
+content-length: 991
+
+{"model":"vendor/model-v1","max_tokens":64,"messages":[{"role":"user","content":[{"type":"text","text":"Answer the parity fixture."}]},{"role":"assistant","content":[{"type":"tool_use","id":"call_parity_1","name":"lookup","input":{"q":"first"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_parity_1","content":[{"type":"text","text":"result for {\"q\":\"first\"}"}]},{"type":"text","text":"Continue.","cache_control":{"type":"ephemeral"}}]}],"tools":[{"name":"lookup","description":"Look up a value","input_schema":{"additionalProperties":false,"properties":{"q":{"type":"string"}},"required":["q"],"type":"object"},"cache_control":{"type":"ephemeral"}}],"tool_choice":{"type":"auto"},"thinking":{"type":"disabled"},"provider":{"allow_fallbacks":false,"require_parameters":true,"data_collection":"deny","zdr":true},"plugins":[{"id":"context-compression","enabled":false}],"session_id":"931920df8ab9d48fe0fe2018dfb7af01455f05d1f52551dc66c1d4943bda7b47","stream":true}
+=== outcome
+turn 1: completed: ToolCalls
+turn 2: completed: Stop

@@ -1,0 +1,13 @@
+=== fixture tests/messages/fixtures/stream_openrouter_v1.sse
+=== events
+{"ResponseStarted":{"metadata":{"actual_model":"claude-sonnet-5","provider_request_id":"gen-sanitized-request-01"},"plan_digest":{"algorithm":"Sha256","bytes":[132,76,125,233,163,124,254,180,87,82,90,197,7,51,203,131,80,132,193,98,133,68,54,121,163,243,166,170,198,185,115,158],"domain":"RequestPlan","version":1},"response_id":"gen-sanitized-request-01"}}
+{"Usage":{"usage":{"cache_write_tokens":0,"cached_input_tokens":0,"cost_micros":null,"input_tokens":0,"output_tokens":0,"reasoning_tokens":0}}}
+{"BlockStarted":{"block":{"Text":{"phase":null}},"item_id":"<uuid-1>","location":{"block_index":0,"item_index":0}}}
+{"TextDelta":{"bytes":[79,75],"location":{"block_index":0,"item_index":0}}}
+{"BlockCompleted":{"location":{"block_index":0,"item_index":0}}}
+{"Usage":{"usage":{"cache_write_tokens":0,"cached_input_tokens":0,"cost_micros":null,"input_tokens":17,"output_tokens":2,"reasoning_tokens":0}}}
+{"ResponseCompleted":{"finish":{"detail":"stop_reason=max_tokens","reason":"Length"},"metadata":{"actual_model":"claude-sonnet-5","provider_request_id":"gen-sanitized-request-01"},"output":[{"actor":"Assistant","blocks":[{"Text":{"phase":null,"text":"OK"}}],"id":"<uuid-1>","provenance":"ModelOutput"}],"plan_digest":{"algorithm":"Sha256","bytes":[132,76,125,233,163,124,254,180,87,82,90,197,7,51,203,131,80,132,193,98,133,68,54,121,163,243,166,170,198,185,115,158],"domain":"RequestPlan","version":1},"response_id":"gen-sanitized-request-01","usage":{"cache_write_tokens":0,"cached_input_tokens":0,"cost_micros":null,"input_tokens":17,"output_tokens":2,"reasoning_tokens":0}}}
+=== terminal
+{"finish":{"detail":"stop_reason=max_tokens","reason":"Length"},"metadata":{"actual_model":"claude-sonnet-5","provider_request_id":"gen-sanitized-request-01"},"output":[{"actor":"Assistant","blocks":[{"Text":{"phase":null,"text":"OK"}}],"id":"<uuid-1>","provenance":"ModelOutput"}],"plan_digest":{"algorithm":"Sha256","bytes":[132,76,125,233,163,124,254,180,87,82,90,197,7,51,203,131,80,132,193,98,133,68,54,121,163,243,166,170,198,185,115,158],"domain":"RequestPlan","version":1},"response_id":"gen-sanitized-request-01","usage":{"cache_write_tokens":0,"cached_input_tokens":0,"cost_micros":null,"input_tokens":17,"output_tokens":2,"reasoning_tokens":0}}
+reported model: claude-sonnet-5
+stop: MaxTokens

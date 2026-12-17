@@ -1,0 +1,14 @@
+=== fixture tests/messages/fixtures/stream_unknown_blocks.sse
+=== events
+{"ResponseStarted":{"metadata":{"actual_model":"claude-sonnet-5"},"plan_digest":{"algorithm":"Sha256","bytes":[132,76,125,233,163,124,254,180,87,82,90,197,7,51,203,131,80,132,193,98,133,68,54,121,163,243,166,170,198,185,115,158],"domain":"RequestPlan","version":1},"response_id":"msg_unknown_fixture"}}
+{"Usage":{"usage":{"cache_write_tokens":0,"cached_input_tokens":0,"cost_micros":null,"input_tokens":4,"output_tokens":0,"reasoning_tokens":0}}}
+{"BlockStarted":{"block":{"Text":{"phase":null}},"item_id":"<uuid-1>","location":{"block_index":0,"item_index":0}}}
+{"TextDelta":{"bytes":[65,110,115,119,101,114,32,114,101,116,97,105,110,101,100,46],"location":{"block_index":0,"item_index":0}}}
+{"BlockCompleted":{"location":{"block_index":0,"item_index":0}}}
+{"Usage":{"usage":{"cache_write_tokens":0,"cached_input_tokens":0,"cost_micros":null,"input_tokens":4,"output_tokens":3,"reasoning_tokens":0}}}
+{"Diagnostic":{"message":"Messages skipped 1 unfamiliar informational content block(s)."}}
+{"ResponseCompleted":{"finish":{"detail":"stop_reason=end_turn","reason":"Stop"},"metadata":{"actual_model":"claude-sonnet-5"},"output":[{"actor":"Assistant","blocks":[{"Text":{"phase":null,"text":"Answer retained."}}],"id":"<uuid-1>","provenance":"ModelOutput"}],"plan_digest":{"algorithm":"Sha256","bytes":[132,76,125,233,163,124,254,180,87,82,90,197,7,51,203,131,80,132,193,98,133,68,54,121,163,243,166,170,198,185,115,158],"domain":"RequestPlan","version":1},"response_id":"msg_unknown_fixture","usage":{"cache_write_tokens":0,"cached_input_tokens":0,"cost_micros":null,"input_tokens":4,"output_tokens":3,"reasoning_tokens":0}}}
+=== terminal
+{"finish":{"detail":"stop_reason=end_turn","reason":"Stop"},"metadata":{"actual_model":"claude-sonnet-5"},"output":[{"actor":"Assistant","blocks":[{"Text":{"phase":null,"text":"Answer retained."}}],"id":"<uuid-1>","provenance":"ModelOutput"}],"plan_digest":{"algorithm":"Sha256","bytes":[132,76,125,233,163,124,254,180,87,82,90,197,7,51,203,131,80,132,193,98,133,68,54,121,163,243,166,170,198,185,115,158],"domain":"RequestPlan","version":1},"response_id":"msg_unknown_fixture","usage":{"cache_write_tokens":0,"cached_input_tokens":0,"cost_micros":null,"input_tokens":4,"output_tokens":3,"reasoning_tokens":0}}
+reported model: claude-sonnet-5
+stop: EndTurn

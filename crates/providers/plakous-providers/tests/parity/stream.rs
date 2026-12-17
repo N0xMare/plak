@@ -1,0 +1,291 @@
+//! Stream parity: every checked-in `.sse` fixture, decoded the way its
+//! route decodes it, to the `ModelEvent` sequence and terminal response.
+//!
+//! Messages fixtures run through the public Messages projector with a fixed
+//! clock and identity sequence. Responses has no public terminal projection,
+//! so its fixtures are served by a loopback peer to the route that owns the
+//! dialect: the `OpenAI` Platform route for the `OpenAI` fixtures and the
+//! `OpenRouter` Responses route for the `OpenRouter` one. The fixture's
+//! reported model is rewritten to the route's model, the only edit.
+
+use std::fmt::Write as _;
+use std::path::Path;
+use std::sync::Arc;
+
+use futures_util::StreamExt as _;
+use plakous_model::{
+    CancellationToken, Digest, DigestDomain, EffectiveProviderConfigurationId, FixedClock,
+    ModelCallContext, ModelId, ModelPreparationContext, ProtocolId,
+    SelectedProviderConfigurationId, SequenceIdGenerator, Timestamp, ValidationMode,
+};
+use plakous_providers::families::messages::{
+    MessagesRequestPolicy, MessagesRequestPolicyInput, MessagesStreamDialectHooks,
+    MessagesStreamExtensions, MessagesStreamProjector, PreparedMessagesStreamBinding,
+    ToolOwnership,
+};
+
+use super::TestResult;
+use super::golden::{self, Canon};
+use super::plans::Plan;
+use super::routes::Route;
+
+fn read(relative: &str) -> TestResult<String> {
+    Ok(std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(relative),
+    )?)
+}
+
+fn stem(relative: &str) -> &str {
+    Path::new(relative)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or(relative)
+}
+
+fn messages_binding(openrouter: bool) -> TestResult<PreparedMessagesStreamBinding> {
+    let selected: SelectedProviderConfigurationId =
+        serde_json::from_value(serde_json::to_value(Digest::sha256(
+            DigestDomain::SelectedProviderConfiguration,
+            5,
+            &[b"plakous-parity-messages-selected"],
+        )?)?)?;
+    let effective: EffectiveProviderConfigurationId =
+        serde_json::from_value(serde_json::to_value(Digest::sha256(
+            DigestDomain::EffectiveProviderConfiguration,
+            5,
+            &[b"plakous-parity-messages-effective"],
+        )?)?)?;
+    let digest = Digest::sha256(DigestDomain::RequestPlan, 1, &[b"plakous-parity-messages"])?;
+    let policy = MessagesRequestPolicy::new(MessagesRequestPolicyInput {
+        protocol: ProtocolId::new(if openrouter {
+            "openrouter.messages.v1"
+        } else {
+            "anthropic.messages"
+        })?,
+        requested_model: ModelId::new("claude-sonnet-5")?,
+        expected_reported_model: None,
+        descriptor_binding: digest,
+        semantic_descriptor_binding: digest,
+        account_binding: digest,
+        selected_provider_configuration: selected,
+        effective_provider_configuration: effective,
+        maximum_output_tokens: 128,
+        minimum_thinking_budget: None,
+        api_version: "2023-06-01".into(),
+        beta_header: String::new(),
+    });
+    let mut dialect = MessagesStreamDialectHooks::client_tools_only();
+    if openrouter {
+        dialect = dialect.with_extensions(MessagesStreamExtensions::OpenRouterV1);
+    }
+    Ok(PreparedMessagesStreamBinding::new(
+        policy,
+        digest,
+        ToolOwnership::default(),
+        dialect,
+    ))
+}
+
+/// Decodes one Messages fixture in 7-byte chunks.
+fn messages_golden(relative: &str) -> TestResult<String> {
+    let source = read(relative)?;
+    let openrouter = stem(relative).contains("openrouter");
+    let mut projector = MessagesStreamProjector::new(
+        messages_binding(openrouter)?,
+        Arc::new(FixedClock::new(Timestamp::new(1_800_000_000, 0)?)),
+        Arc::new(SequenceIdGenerator::new(
+            (1_u128..=256).map(uuid::Uuid::from_u128),
+        )?),
+    )?;
+    let mut canon = Canon::default();
+    let mut out = format!("=== fixture {relative}\n=== events\n");
+    let mut failed = false;
+    for chunk in source.as_bytes().chunks(7) {
+        match projector.push(chunk) {
+            Ok(events) => {
+                for line in events
+                    .iter()
+                    .filter_map(|event| golden::event(&mut canon, event))
+                {
+                    let _ = writeln!(out, "{line}");
+                }
+            }
+            Err(error) => {
+                let _ = writeln!(out, "error: {:?} at {:?}", error.kind(), error.phase());
+                failed = true;
+                break;
+            }
+        }
+    }
+    if !failed {
+        match projector.finish_eof() {
+            Ok(events) => {
+                for line in events
+                    .iter()
+                    .filter_map(|event| golden::event(&mut canon, event))
+                {
+                    let _ = writeln!(out, "{line}");
+                }
+                out.push_str("=== terminal\n");
+                match projector.into_terminal_projection() {
+                    Ok(terminal) => {
+                        let (response, reported, stop) = terminal.into_parts();
+                        let _ = writeln!(
+                            out,
+                            "{}",
+                            golden::event(&mut canon, &response).unwrap_or_default()
+                        );
+                        let _ = writeln!(out, "reported model: {reported}");
+                        let _ = writeln!(out, "stop: {:?}", stop.reason());
+                    }
+                    Err(error) => {
+                        let _ = writeln!(out, "error: {:?} at {:?}", error.kind(), error.phase());
+                    }
+                }
+            }
+            Err(error) => {
+                let _ = writeln!(out, "eof error: {:?} at {:?}", error.kind(), error.phase());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Serves one Responses fixture to `route` and records the stream.
+async fn responses_golden(route: Route, relative: &str, reported: &str) -> TestResult<String> {
+    let mut body = read(relative)?.replace(
+        &format!("\"model\":\"{reported}\""),
+        &format!("\"model\":\"{}\"", route.model()),
+    );
+    // A fixture saved without its final blank line gets one, as the
+    // decoder's own test of the same fixture does.
+    if !body.ends_with("\n\n") {
+        body.push('\n');
+    }
+    let peer = route.peer(vec![body]).await?;
+    let configured = route.configure(Plan::StreamFixture, &peer).await?;
+    let now = route.now();
+    let request =
+        Plan::StreamFixture.request(&configured, Plan::StreamFixture.history()?, 0, now)?;
+    let attempt = request.metadata().attempt_id();
+    let plan = configured
+        .registered()
+        .descriptor()
+        .validate_request(request, ValidationMode::Strict)?;
+    let model = configured.model();
+    let authority = model.clone().revalidate_runtime_authority(now).await?;
+    let prepared = model.prepare_call(
+        plan,
+        ModelPreparationContext::new(authority, now)
+            .with_cache_affinity(super::affinity().map_err(|_| "fixed cache affinity")?),
+    )?;
+    let mut canon = Canon::default();
+    let mut out = format!("=== fixture {relative} via {}\n=== events\n", route.name());
+    let mut terminal = None;
+    match prepared
+        .start(ModelCallContext::new(
+            attempt,
+            CancellationToken::new(),
+            None,
+        ))
+        .await
+    {
+        Err(error) => {
+            let line = golden::event(&mut canon, &error).unwrap_or_default();
+            let _ = writeln!(out, "start error: {line}");
+        }
+        Ok(mut stream) => {
+            while let Some(event) = stream.next().await {
+                match event {
+                    Ok(event) => {
+                        if let plakous_model::ModelEvent::ResponseCompleted(response) = &event {
+                            terminal = Some(response.clone());
+                        }
+                        if let Some(line) = golden::event(&mut canon, &event) {
+                            let _ = writeln!(out, "{line}");
+                        }
+                    }
+                    Err(error) => {
+                        let line = golden::event(&mut canon, &error).unwrap_or_default();
+                        let _ = writeln!(out, "error: {line}");
+                    }
+                }
+            }
+        }
+    }
+    out.push_str("=== terminal\n");
+    let terminal = terminal
+        .and_then(|terminal| golden::event(&mut canon, &terminal))
+        .unwrap_or_else(|| "none".to_owned());
+    let _ = writeln!(out, "{terminal}");
+    Ok(out)
+}
+
+const MESSAGES_FIXTURES: &[&str] = &[
+    "tests/anthropic/fixtures/stream_error.sse",
+    "tests/messages/fixtures/stream_citations_deltas.sse",
+    "tests/messages/fixtures/stream_citations_initial.sse",
+    "tests/messages/fixtures/stream_openrouter_interleaved_tool.sse",
+    "tests/messages/fixtures/stream_openrouter_v1.sse",
+    "tests/messages/fixtures/stream_unknown_blocks.sse",
+    "tests/messages/fixtures/stream_unknown_direct_tool.sse",
+    "tests/messages/fixtures/stream_unknown_hosted.sse",
+];
+
+const RESPONSES_FIXTURES: &[&str] = &[
+    "tests/openai/fixtures/response_callers.sse",
+    "tests/openai/fixtures/response_mixed.sse",
+    "tests/openai/fixtures/response_text.sse",
+    "tests/responses/fixtures/response_failed.sse",
+    "tests/responses/fixtures/response_incomplete.sse",
+    "tests/responses/fixtures/response_mixed.sse",
+    "tests/responses/fixtures/response_o1_surfaces.sse",
+];
+
+fn golden_path(relative: &str) -> String {
+    let directory = Path::new(relative)
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str())
+        .unwrap_or("fixtures");
+    format!("streams/{directory}/{}.txt", stem(relative))
+}
+
+fn collect(results: Vec<TestResult>) -> TestResult {
+    let failures: Vec<_> = results
+        .into_iter()
+        .filter_map(|result| result.err().map(|error| error.to_string()))
+        .collect();
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n\n").into())
+    }
+}
+
+#[test]
+fn messages_stream_parity() -> TestResult {
+    collect(
+        MESSAGES_FIXTURES
+            .iter()
+            .map(|relative| golden::check(&golden_path(relative), &messages_golden(relative)?))
+            .collect(),
+    )
+}
+
+#[tokio::test]
+async fn responses_stream_parity() -> TestResult {
+    let mut results = Vec::new();
+    for relative in RESPONSES_FIXTURES {
+        let golden = responses_golden(Route::OpenAiPlatform, relative, "gpt-5.4").await?;
+        results.push(golden::check(&golden_path(relative), &golden));
+    }
+    let relative = "fixtures/openrouter/responses-basic-usage-sparse.sse";
+    let golden = responses_golden(Route::OpenRouterResponses, relative, "openai/o4-mini").await?;
+    results.push(golden::check(
+        "streams/openrouter/responses-basic-usage-sparse.txt",
+        &golden,
+    ));
+    collect(results)
+}

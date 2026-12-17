@@ -1,0 +1,12 @@
+=== request 1
+POST /v1/responses HTTP/1.1
+accept: text/event-stream
+content-type: application/json
+authorization: <credential:authorization>
+openai-project: proj_parity
+host: <loopback>
+content-length: 1019
+
+{"include":["reasoning.encrypted_content"],"input":[{"content":[{"text":"Run the parity program.","type":"input_text"}],"role":"user","type":"message"},{"call_id":"call_parity_exec","input":"text(\"parity\");","name":"exec","type":"custom_tool_call"},{"call_id":"call_parity_exec","output":"parity","type":"custom_tool_call_output"},{"content":[{"text":"Continue after the program.","type":"input_text"}],"role":"user","type":"message"}],"max_output_tokens":64,"model":"gpt-5.6-luna","parallel_tool_calls":false,"prompt_cache_key":"931920df8ab9d48fe0fe2018dfb7af01455f05d1f52551dc66c1d4943bda7b47","reasoning":{"effort":"low","summary":"auto"},"store":false,"stream":true,"tool_choice":"auto","tools":[{"description":"Run a program","format":{"definition":"\nstart: pragma_source | plain_source\npragma_source: PRAGMA_LINE NEWLINE SOURCE\nplain_source: SOURCE\n\nPRAGMA_LINE: /[ \\t]*\\/\\/ @exec:[^\\r\\n]*/\nNEWLINE: /\\r?\\n/\nSOURCE: /[\\s\\S]+/\n","syntax":"lark","type":"grammar"},"name":"exec","type":"custom"}]}
+=== outcome
+turn 1: completed: Stop
