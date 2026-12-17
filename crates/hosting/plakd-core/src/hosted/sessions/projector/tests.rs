@@ -871,11 +871,10 @@ fn line_answers_match_the_cache_including_duplicate_keys() {
     assert_eq!(actual, expected);
 }
 
-/// Terminal usage is fact-derived: a rebuild reports each terminal's usage
-/// identically, a replay reports none, and the session ledger sums every
-/// terminal once, keeping a partial cost partial.
+/// The session ledger sums every terminal once, keeping a partial cost
+/// partial, and a replay adds nothing.
 #[test]
-fn terminal_usage_is_fact_derived_and_the_ledger_sums_it_once() {
+fn the_ledger_sums_each_terminal_once() {
     let mut feed = Feed::new();
     let terminal = |turn: u64, outcome, usage: TurnUsage| FeedFact::TurnTerminal {
         turn_id: id(turn),
@@ -903,14 +902,6 @@ fn terminal_usage_is_fact_derived_and_the_ledger_sums_it_once() {
     feed.advance(vec![terminal(92, completed, unpriced)], Reads::default());
     let live = project_all(&feed);
     assert_eq!(
-        live.terminal_usages
-            .iter()
-            .map(|usage| (usage.turn_id, usage.committed_at_ms, usage.usage))
-            .collect::<Vec<_>>(),
-        [(id(91), 2_000, priced), (id(92), 3_000, unpriced)]
-    );
-    assert_eq!(project_all(&feed).terminal_usages, live.terminal_usages);
-    assert_eq!(
         live.views.state.usage,
         SessionUsage {
             turns: 2,
@@ -931,7 +922,6 @@ fn terminal_usage_is_fact_derived_and_the_ledger_sums_it_once() {
         &feed.reads,
     )
     .unwrap();
-    assert_eq!(replay.terminal_usages, [] as [ProjectedTurnUsage; 0]);
     assert_eq!(replay.views.state.usage, live.views.state.usage);
 }
 
@@ -2247,7 +2237,6 @@ fn retained_window_rows_cannot_precede_or_evict_the_seeded_canonical_tail() {
         rebuilt.views.state.processes.len(),
         live.state.processes.len()
     );
-    assert_eq!(rebuilt.terminal_usages.len(), 1);
     for end in 2..=feed.records.len() {
         let retained = project(
             seed.clone(),
@@ -2314,7 +2303,6 @@ fn retained_history_frontier_survives_an_interrupted_replay() {
     )
     .unwrap();
     assert_eq!(resumed.views.state.history_through, None);
-    assert_eq!(resumed.terminal_usages.len(), 1);
     assert_eq!(resumed.views.state.counters, live.state.counters);
     assert_eq!(
         resumed

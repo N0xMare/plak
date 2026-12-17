@@ -25,8 +25,7 @@ pub use intents::{
 #[cfg(test)]
 use project::rebuild_behind_retention;
 pub use project::{
-    NOT_RETAINED_ROW, ProjectError, ProjectedAbandonment, ProjectedTurnUsage, Projection,
-    apply_nested, project,
+    NOT_RETAINED_ROW, ProjectError, ProjectedAbandonment, Projection, apply_nested, project,
 };
 pub use reads::{
     CallRead, CallTarget, JobEnd, ProjectorReads, ReadActor, ReadCache, ReadItem, ReadPart,

@@ -83,8 +83,6 @@ pub struct Projection {
     pub views: SessionViews,
     /// The writes that turn the stored views into them.
     pub writes: ViewWrites,
-    /// Terminal usage observations, emitted only after this run wins its CAS.
-    pub terminal_usages: Vec<ProjectedTurnUsage>,
     /// Fenced turns whose abandonment this run applied, emitted only after
     /// it wins its CAS.
     pub abandonments: Vec<ProjectedAbandonment>,
@@ -102,21 +100,6 @@ pub struct ProjectedAbandonment {
     pub report: plakous::agent::AbandonedTurnReport,
 }
 
-/// A terminal's exact usage and stable feed identity, independent of live results.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ProjectedTurnUsage {
-    /// Runtime session named by the terminal's feed record.
-    pub session_id: plakous::model::SessionId,
-    /// Branch on which the terminal committed.
-    pub branch_id: plakous::model::BranchId,
-    /// Stable telemetry key, including for rebuilt and recovered terminals.
-    pub turn_id: plakous::model::TurnId,
-    /// Terminal commit time, never the applying process's clock.
-    pub committed_at_ms: u64,
-    /// Exact terminal ledger aggregate, including partial reported usage.
-    pub usage: plakous::agent::TurnUsage,
-}
-
 /// Applies `records` to `views`. A record at or below the cursor is skipped,
 /// so a replayed page changes nothing.
 ///
@@ -132,7 +115,6 @@ pub fn project(
     reads: &dyn ProjectorReads,
 ) -> Result<Projection, ProjectError> {
     let mut writes = ViewWrites::new(views.cursor);
-    let mut terminal_usages = Vec::new();
     let mut abandonments = Vec::new();
     for record in records {
         let header = record.header();
@@ -154,7 +136,6 @@ pub fn project(
             record,
             ordinal: 0,
             writes: &mut writes,
-            terminal_usages: &mut terminal_usages,
             abandonments: &mut abandonments,
             resolved_calls: Vec::new(),
         };
@@ -190,7 +171,6 @@ pub fn project(
     Ok(Projection {
         views,
         writes,
-        terminal_usages,
         abandonments,
     })
 }
@@ -243,7 +223,6 @@ struct TranscriptProjector<'a> {
     record: &'a FeedRecord,
     ordinal: u32,
     writes: &'a mut ViewWrites,
-    terminal_usages: &'a mut Vec<ProjectedTurnUsage>,
     abandonments: &'a mut Vec<ProjectedAbandonment>,
     resolved_calls: Vec<String>,
 }
@@ -437,17 +416,9 @@ impl<'a> TranscriptProjector<'a> {
                     *outcome,
                     *steering_settled_unapplied,
                 )?;
-                let header = self.record.header();
-                // Inherited terminals rebuild the view, not a second usage event.
-                if self.views.state.branch() == Some(header.branch_id) {
+                // An inherited terminal stays on its source's ledger.
+                if self.views.state.branch() == Some(self.record.header().branch_id) {
                     self.views.state.usage.record(usage);
-                    self.terminal_usages.push(ProjectedTurnUsage {
-                        session_id: header.session_id,
-                        branch_id: header.branch_id,
-                        turn_id: *turn_id,
-                        committed_at_ms: header.committed_at_ms,
-                        usage: *usage,
-                    });
                 }
                 Ok(())
             }
