@@ -380,7 +380,7 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertEqual(result.returncode, 0, result.stderr)
         builds = [call for call in calls if call['args'][0] == 'build']
         self.assertEqual(len(builds), len(BUILDS))
-        shim = self.root / 'tools/gate/sccache-wrapper.sh'
+        shim = self.root.resolve() / 'tools/gate/sccache-wrapper.sh'
         self.assertTrue(all(call['rustc_wrapper'] == str(shim) for call in builds))
         self.assertEqual(cache_log.read_text().splitlines(), ['/tmp rustc --version'] * len(BUILDS))
 
