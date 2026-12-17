@@ -190,18 +190,6 @@ impl SseDecoder {
         self.line.is_empty() && self.data.is_none() && self.event.is_none()
     }
 
-    /// Returns unfinished physical line bytes retained between newline delimiters.
-    #[must_use]
-    pub fn unfinished_line(&self) -> &[u8] {
-        &self.line
-    }
-
-    /// Returns whether event or data fields are staged without a blank-line dispatch.
-    #[must_use]
-    pub fn has_undelivered_event(&self) -> bool {
-        self.data.is_some() || self.event.is_some()
-    }
-
     /// Returns the buffer capacity retained between fragments.
     #[must_use]
     pub fn retained_bytes(&self) -> usize {

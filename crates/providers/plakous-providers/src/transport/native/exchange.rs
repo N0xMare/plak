@@ -55,7 +55,7 @@ impl Client {
         };
         #[cfg(feature = "fault-injection")]
         if self.inner.dial.is_none() {
-            return self.dispatch_fixture(parts, &control).await;
+            return self.dispatch_fixture(&parts, &control).await;
         }
         self.dispatch(&parts, &control).await
     }

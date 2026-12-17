@@ -11,10 +11,9 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use http::{HeaderMap, Version};
 
 use super::{BodySource, ConnectionTask, ResponseBody};
-use crate::transport::response_fields::{content_length, validate_response_headers};
 use crate::transport::{
-    ErrorKind, ExchangeControl, Failure, Headers, LimitKind, Limits, Phase, Request, Response,
-    StatusCode, TransmissionFact, WireProtocol,
+    ErrorKind, ExchangeControl, Failure, Headers, Limits, Request, Response, StatusCode,
+    WireProtocol,
 };
 
 /// A boxed hook future.
@@ -22,19 +21,6 @@ pub(in crate::transport) type HookFuture<'a, T> = Pin<Box<dyn Future<Output = T>
 
 /// Takes a client's whole exchange instead of its own connections.
 pub(in crate::transport) trait Relay: Send + Sync {
-    #[cfg(all(
-        feature = "gateway-client",
-        any(
-            feature = "openai",
-            feature = "xai",
-            feature = "anthropic",
-            feature = "openrouter"
-        )
-    ))]
-    fn gateway(&self) -> Option<&crate::transport::relay::RelayClient> {
-        None
-    }
-
     /// Performs the exchange under the client's `limits`, applying the
     /// client's gateway-hop `faults` to each relay request it sends.
     fn execute<'a>(
@@ -72,8 +58,8 @@ pub(in crate::transport) trait FrameSource: Send {
 }
 
 /// A response another exchange path produced (a credential gateway relay):
-/// its head, and a body read from `source`. A malformed head is a response
-/// failure after possible transmission.
+/// its head, already validated against `limits`, and a body read from
+/// `source`.
 #[allow(
     dead_code,
     reason = "the credential gateway relay client builds its responses here"
@@ -84,26 +70,8 @@ pub(in crate::transport) fn hooked_response(
     source: Box<dyn FrameSource>,
     control: ExchangeControl,
     limits: &Limits,
-) -> Result<Response, Failure> {
-    let failure = |kind| {
-        Failure::new(
-            Phase::ResponseHead,
-            TransmissionFact::MayHaveTransmitted,
-            kind,
-        )
-    };
-    validate_response_headers(&headers, limits).map_err(failure)?;
-    if status == StatusCode::SWITCHING_PROTOCOLS {
-        return Err(failure(ErrorKind::InvalidResponse));
-    }
-    if content_length(&headers).is_some_and(|length| {
-        length > u64::try_from(limits.max_response_body_bytes).unwrap_or(u64::MAX)
-    }) {
-        return Err(failure(ErrorKind::LimitExceeded(
-            LimitKind::ResponseBodyBytes,
-        )));
-    }
-    Ok(Response {
+) -> Response {
+    Response {
         status,
         version: Version::HTTP_11,
         headers: Headers::new(headers),
@@ -116,5 +84,5 @@ pub(in crate::transport) fn hooked_response(
             None,
             limits,
         ),
-    })
+    }
 }

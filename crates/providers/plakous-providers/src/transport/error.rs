@@ -287,7 +287,7 @@ impl Failure {
         Self::new(phase, transmission, kind)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "dispatch"))]
     pub(crate) const fn for_test(
         phase: Phase,
         transmission: TransmissionFact,
@@ -559,24 +559,6 @@ impl Failure {
     #[must_use]
     pub const fn kind(self) -> ErrorKind {
         self.kind
-    }
-
-    /// One failure with exactly these facts, for classifier tests.
-    ///
-    /// A provider adapter decides what a transport failure means, and that
-    /// decision is worth a test of its own. Producing a real one needs a peer
-    /// that misbehaves in a specific way, which is a physical fixture per case;
-    /// this lets a classifier be asked the question directly. It builds no
-    /// exchange and reads nothing, so it cannot stand in for a physical test of
-    /// the transport itself.
-    #[doc(hidden)]
-    #[must_use]
-    pub const fn for_classifier_test(
-        phase: Phase,
-        transmission: TransmissionFact,
-        kind: ErrorKind,
-    ) -> Self {
-        Self::new(phase, transmission, kind)
     }
 }
 

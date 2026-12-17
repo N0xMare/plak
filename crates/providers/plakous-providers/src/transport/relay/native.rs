@@ -101,33 +101,6 @@ impl crate::transport::native::hooks::Dialer for Dial {
 }
 
 impl Client {
-    #[cfg(any(
-        feature = "openai",
-        feature = "xai",
-        feature = "anthropic",
-        feature = "openrouter"
-    ))]
-    pub(crate) fn journals_relay(&self) -> bool {
-        self.gateway_relay()
-            .is_some_and(RelayClient::journal_protocol)
-    }
-
-    #[cfg(any(
-        feature = "openai",
-        feature = "xai",
-        feature = "anthropic",
-        feature = "openrouter"
-    ))]
-    pub(crate) async fn recover_relay(
-        &self,
-        locator: &plakous_model::ModelJournalLocator,
-    ) -> Result<super::RelayResponse, plakous_model::ModelJournalRecovery> {
-        self.gateway_relay()
-            .ok_or(plakous_model::ModelJournalRecovery::Unknown)?
-            .recover_transmission(locator, self.limits())
-            .await
-    }
-
     /// Returns this client relaying every exchange through a credential
     /// gateway (spec 01 §13.1), keeping its limits, policy, identity and
     /// observer. Custodied credential fields ([`super::custodied_placeholder`]) go
@@ -151,16 +124,6 @@ impl crate::transport::RouteTransport {
 }
 
 impl crate::transport::native::hooks::Relay for RelayClient {
-    #[cfg(any(
-        feature = "openai",
-        feature = "xai",
-        feature = "anthropic",
-        feature = "openrouter"
-    ))]
-    fn gateway(&self) -> Option<&Self> {
-        Some(self)
-    }
-
     fn execute<'a>(
         &'a self,
         limits: &'a Limits,
@@ -281,7 +244,7 @@ async fn exchange_hop(
                     Box::new(response.frames),
                     control.clone(),
                     limits,
-                )?;
+                );
                 Answer::Relayed(test_hop::relayed(fault, response))
             }
             Answer::Refused(refusal) => Answer::Refused(refusal),

@@ -40,12 +40,6 @@ impl CancellationToken {
         self.inner.cancelled.load(Ordering::Acquire)
     }
 
-    /// Waits for cancellation, including cancellation before this call.
-    #[cfg(target_arch = "wasm32")]
-    pub async fn host_cancelled(&self) {
-        self.cancelled().await;
-    }
-
     pub(in crate::transport) async fn cancelled(&self) {
         loop {
             let notified = self.inner.notify.notified();

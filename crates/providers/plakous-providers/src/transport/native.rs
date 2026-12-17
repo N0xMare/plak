@@ -213,19 +213,6 @@ async fn resolve(
 }
 
 impl Client {
-    #[cfg(all(
-        feature = "gateway-client",
-        any(
-            feature = "openai",
-            feature = "xai",
-            feature = "anthropic",
-            feature = "openrouter"
-        )
-    ))]
-    pub(crate) fn gateway_relay(&self) -> Option<&crate::transport::relay::RelayClient> {
-        self.inner.relay.as_ref()?.gateway()
-    }
-
     /// Publishes completion of a caller-owned lookup to the observer.
     pub fn observe_lookup_finished(&self) {
         if let Some(observer) = &self.observer {
@@ -430,7 +417,7 @@ impl Client {
     }
 
     /// This client dialing `dialer` for every fresh connection.
-    #[allow(dead_code, reason = "the credential gateway relay client installs it")]
+    #[cfg(feature = "gateway-client")]
     pub(in crate::transport) fn with_dialer(&self, dialer: Arc<dyn Dialer>) -> Self {
         self.with_inner(|inner| {
             inner.dial = Some(dialer);

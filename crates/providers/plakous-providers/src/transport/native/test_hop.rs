@@ -44,13 +44,13 @@ impl Fixture {
             Self::Throttle(host, delay) if *host == parts.origin.host() => {
                 let mut headers = HeaderMap::new();
                 headers.insert(http::header::RETRY_AFTER, delay.clone());
-                hooked_response(
+                Ok(hooked_response(
                     StatusCode::TOO_MANY_REQUESTS,
                     headers,
                     Box::new(Frames::Reply(None)),
                     control.clone(),
                     client.limits(),
-                )
+                ))
             }
             Self::UpstreamReset {
                 remaining,
@@ -91,14 +91,13 @@ pub(in crate::transport) async fn select(
     limits: &Limits,
 ) -> Result<Selection, Failure> {
     let reply = |status, headers, body| {
-        hooked_response(
+        BeforeSend::Answer(Box::new(hooked_response(
             status,
             headers,
             Box::new(Frames::Reply(body)),
             control.clone(),
             limits,
-        )
-        .map(|answer| BeforeSend::Answer(Box::new(answer)))
+        )))
     };
     let action = match faults {
         Some(Fixture::Connect) => BeforeSend::Fail(Failure::new(
@@ -111,7 +110,7 @@ pub(in crate::transport) async fn select(
             TransmissionFact::RequestIncomplete,
             ErrorKind::Protocol,
         )),
-        Some(Fixture::Unmarked) => reply(StatusCode::SERVICE_UNAVAILABLE, HeaderMap::new(), None)?,
+        Some(Fixture::Unmarked) => reply(StatusCode::SERVICE_UNAVAILABLE, HeaderMap::new(), None),
         Some(Fixture::Refusal(refusal)) => {
             let mut headers = HeaderMap::new();
             headers.insert(ERROR_HEADER, HeaderValue::from_static(refusal.code()));
@@ -128,7 +127,7 @@ pub(in crate::transport) async fn select(
             .map_err(invalid)?;
             let status = StatusCode::from_u16(refusal.http_status())
                 .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-            reply(status, headers, Some(body.into()))?
+            reply(status, headers, Some(body.into()))
         }
         _ => BeforeSend::Send,
     };

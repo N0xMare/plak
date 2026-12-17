@@ -149,7 +149,7 @@ impl Origin {
 
     /// The nominal plain-HTTP origin of a credential gateway hop. Its host
     /// never resolves (`.invalid`); a gateway client dials its own endpoint.
-    #[allow(dead_code, reason = "the credential gateway relay client dials it")]
+    #[cfg(feature = "gateway-client")]
     pub(in crate::transport) fn gateway() -> Self {
         Self {
             authority: Authority::from_static("gateway.invalid"),
