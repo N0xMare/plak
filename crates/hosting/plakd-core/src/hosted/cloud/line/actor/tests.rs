@@ -227,7 +227,7 @@ fn redelivery_delay(actor: &LineActor<FakeHost>) -> i64 {
 }
 
 #[test]
-fn failed_deliveries_back_off_to_the_cap_and_a_settled_one_resets() {
+fn failed_redeliveries_back_off_to_the_cap_and_a_settled_one_resets() {
     let (open, gate) = oneshot::channel();
     drop(open);
     let actor = actor(gate);
@@ -244,9 +244,18 @@ fn failed_deliveries_back_off_to_the_cap_and_a_settled_one_resets() {
             )
         })
         .unwrap();
-    actor.host().failing.set(10);
+    actor.host().failing.set(13);
+    // Deliveries that fail before the redelivery is due, as each commit of
+    // a turn tries one, keep its schedule.
+    for _ in 0..3 {
+        assert!(actor.flush().now_or_never().is_some());
+        assert_eq!(redelivery_delay(&actor), 2_000);
+    }
+    // Each failed due redelivery backs the next one off.
     let mut delays = Vec::new();
     for _ in 0..10 {
+        let due = actor.host().now.get() + redelivery_delay(&actor);
+        actor.host().now.set(due);
         assert!(actor.flush().now_or_never().is_some());
         delays.push(redelivery_delay(&actor));
     }
@@ -273,6 +282,8 @@ fn failed_deliveries_back_off_to_the_cap_and_a_settled_one_resets() {
         })
         .unwrap();
     actor.host().failing.set(1);
+    let due = actor.host().now.get() + redelivery_delay(&actor);
+    actor.host().now.set(due);
     assert!(actor.flush().now_or_never().is_some());
     assert_eq!(redelivery_delay(&actor), 2_000);
 }

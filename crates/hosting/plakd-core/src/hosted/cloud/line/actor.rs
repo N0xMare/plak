@@ -166,7 +166,7 @@ pub trait LineHost {
     /// instead of awaiting delivery.
     fn wake_flush(&self);
 
-    /// Counts one failed outbox delivery and returns the consecutive
+    /// Counts one failed due redelivery and returns the consecutive
     /// failures so far. The count outlives the activation: a line waiting on
     /// its redelivery alarm is released, and the next one must back off
     /// further, not start again.
@@ -1961,7 +1961,7 @@ impl<H: LineHost> LineActor<H> {
     }
 
     /// Delivers committed facts to the tree, acknowledging receipts in order.
-    /// Failures move the redelivery deadline; the alarm retries.
+    /// A failed due redelivery backs the next one off; the alarm retries.
     pub async fn flush(&self) {
         if self.flushing.replace(true) {
             self.flush_again.set(true);
@@ -2041,10 +2041,18 @@ impl<H: LineHost> LineActor<H> {
         Ok(self.state()?.is_none_or(|state| state.turn.is_none()))
     }
 
-    /// Moves the head's redelivery back by the consecutive failures.
+    /// Moves the head's redelivery back by the consecutive failures once a
+    /// due redelivery failed. A delivery that fails earlier, as each commit
+    /// of a turn tries one, keeps the schedule: an outage the turn's end
+    /// runs into costs the next scheduled retry, and only one that outlasts
+    /// scheduled retries backs off further.
     fn retry(&self, tree: &str, seq: i64) -> Result<()> {
+        let now = self.host.now_ms();
+        if !self.transaction(|protocol| protocol.redelivery_due(tree, now))? {
+            return Ok(());
+        }
         let failures = self.host.delivery_failed();
-        let deadline = self.host.now_ms() + redelivery_delay_ms(failures);
+        let deadline = now + redelivery_delay_ms(failures);
         self.transaction(|protocol| protocol.retry_at(tree, seq, deadline).map(|_| ()))
     }
 }

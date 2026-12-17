@@ -388,7 +388,27 @@ export class TreeDriver extends DurableObject {
             this.heldTopology = (this.heldTopology ?? 0) + 1;
             return { kind: "retry_later" };
         }
+        // A short outage: refused as a tree that is not admitted refuses,
+        // until a while after it refused the awaited terminal.
+        const outage = this.outage;
+        if (outage && (outage.until === null || Date.now() < outage.until)) {
+            outage.refused++;
+            if (outage.until === null && factsOf(parsed.map(envelope => envelope.body))
+                .some(fact => fact.turn_terminal?.command_id === outage.command)) outage.until = Date.now() + outage.after;
+            return { kind: "retry_later" };
+        }
         return JSON.stringify(this.deliver(stream, parsed, ack));
+    }
+
+    /** Refuses a line's facts from now until `after` ms after it refused `command`'s terminal. */
+    testOutageUntilTerminal(command, after) {
+        this.outage = { command, after, refused: 0, until: null };
+    }
+
+    /** The outage's end and the deliveries it refused, once it ended. */
+    testOutage() {
+        const outage = this.outage;
+        return outage?.until !== null && Date.now() >= outage?.until ? outage : null;
     }
 
     /** Holds every topology call a line delivers until released. */
@@ -1020,6 +1040,42 @@ export const failed_admission = {
         const all = factsOf(await tree.facts()).filter(fact => fact.turn_terminal);
         check(all.length === 3, "one terminal per admitted turn", all.length);
         console.log("line failed admission passed: " + JSON.stringify({ constructed, call }));
+    },
+};
+
+// A tree outage that spans a turn's end, refusing its terminal and the
+// commits after it for 250 ms, delays the terminal by about the first
+// redelivery, not by a backoff the turn's own commits built up: every
+// commit's delivery fails while the tree refuses, and only failed scheduled
+// redeliveries back off further.
+export const delivery_backoff = {
+    async test(_ctrl, env) {
+        initSync({ module: wasm });
+        const operation = "tree:t1:delivery-backoff:create";
+        const id = line_for_operation(operation);
+        const key = "line:" + id;
+        const tree = env.TREE.getByName(TREE);
+        const stub = () => env.LINE.getByName(key);
+        check(applied(await tree.send(key, "create", {}, create(id, operation, null, "tools_openrouter")))?.line === id,
+            "create");
+        await waitFor("created", async () => (await stub().testState()).state.created);
+        // Kept warm, as a line in use is: the redelivery runs on its alarm.
+        await stub().testWarm(600_000);
+        const outages = {};
+        const turn = async (command, prompt) => {
+            await tree.testOutageUntilTerminal(command, 250);
+            check(applied(await tree.send(key, command, { attempt: ATTEMPT }, submit(id, command, prompt)))
+                === "accepted", command);
+            const outage = await waitFor(command + " outage", () => tree.testOutage(), 30_000);
+            // The first redelivery is due 2 s after the first refused one.
+            const terminal = await waitFor(command + " terminal after the outage",
+                async () => terminals(await tree.facts(), command)[0], 8_000);
+            check(JSON.stringify(terminal.outcome).includes("complet"), command + " completed", terminal);
+            outages[command] = { refused: outage.refused, waited_ms: Date.now() - outage.until };
+        };
+        await turn("cmd-text", "the tree is out as this turn ends");
+        await turn("cmd-tool", "call:fetch_url " + JSON.stringify({ url: "https://docs.example/page" }));
+        console.log("line delivery backoff passed: " + JSON.stringify(outages));
     },
 };
 

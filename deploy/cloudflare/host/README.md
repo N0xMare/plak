@@ -239,11 +239,17 @@ each and checks that its durable state and the alarm resume it with one
 dispatch per turn. Its `failed_admission` stage fails a line's startup after
 the generation advance, once from its constructor and once from a call after
 a release, and checks that the object is reset and the next call admits
-again from committed state and serves its turn. The harnesses set
-`LINE_WARM_MS` to `0`; the runner harness's `warm` stage gives one root and
-one child line a window and checks that the root's follow-up turns reuse its
-session after its channel went back, that it releases with no timer or alarm
-once the window ends, and that the child releases at once.
+again from committed state and serves its turn. Its `delivery_backoff` stage
+has the tree refuse a line's facts from a turn's start until 250 ms after it
+refused the turn's terminal, for a text turn and a turn with a tool call, and
+checks that the terminal arrives within the first redelivery's few seconds:
+only failed scheduled redeliveries back the line off, not the turn's own
+commits. The
+harnesses set `LINE_WARM_MS` to `0`; the runner harness's `warm` stage
+gives one root and one child line a window and checks that the root's
+follow-up turns reuse its session after its channel went back, that it
+releases with no timer or alarm once the window ends, and that the child
+releases at once.
 The reset controls live only in the harness's `TestLine` subclass;
 `check-config.py` refuses a `LINE_TEST_HOOKS` variable.
 

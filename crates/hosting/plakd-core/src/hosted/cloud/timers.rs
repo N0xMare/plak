@@ -185,6 +185,20 @@ impl<S: Sql> ObjectTransaction<'_, S> {
         Ok(deleted == 1)
     }
 
+    /// Whether the stream's redelivery is due at `now`, or none is armed.
+    pub(super) fn redelivery_due(&self, dst: &str, now: i64) -> Result<bool> {
+        let deadline = self.tx.optional(
+            concat!(
+                "SELECT ",
+                sql_i64!("deadline"),
+                " FROM object_protocol_timer WHERE kind=?1 AND key=?2 AND generation=?3"
+            ),
+            &[Text(REDELIVERY), Text(dst), U64(self.object.generation())],
+            |row| row.i64(0),
+        )?;
+        Ok(deadline.is_none_or(|deadline| deadline <= now))
+    }
+
     pub(super) fn arm_redelivery(&self, dst: &str, seq: i64, deadline: i64) -> Result<()> {
         self.set(REDELIVERY, dst, deadline, Some(seq))
     }

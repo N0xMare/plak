@@ -45,6 +45,10 @@ workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:h
 # constructor and from a call after a release, admits again and serves.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:failed_admission"
+# A tree outage that ends as a turn ends delays its terminal by the first
+# redelivery only, for a text turn and a turn with a tool call.
+rm -rf "$line/durable" && mkdir "$line/durable"
+workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:delivery_backoff"
 # MCP over a service binding and Code Mode cells suspended to SQLite; the
 # retired `code_mode` switch offers a new line nothing.
 rm -rf "$line/durable" && mkdir "$line/durable"

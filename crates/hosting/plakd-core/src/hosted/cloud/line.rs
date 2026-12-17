@@ -1636,7 +1636,7 @@ pub struct DeliveryRetry {
 }
 
 impl DeliveryRetry {
-    /// Counts one failed delivery in `database` and returns the consecutive
+    /// Counts one failed due redelivery in `database` and returns the consecutive
     /// failures so far, 1 when the count cannot be read.
     pub fn failed(&self, database: &impl super::sql::Database) -> u32 {
         self.settled.set(false);
