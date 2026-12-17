@@ -6,78 +6,42 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use js_sys::{Function, Promise};
-use std::num::{NonZeroU32, NonZeroU64};
 
-use plakd_core::hosted::account::{AccountRef, Vertical, VerticalRoute as _};
-use plakd_core::hosted::binding::{CompositionSelection, ResolvedProtocol};
 use plakd_core::hosted::cloud::call_detail::{self, CanonicalRead};
 use plakd_core::hosted::cloud::home::{HistoryBatch, HistoryToolReply};
+use plakd_core::hosted::cloud::home::{McpListingEntry, McpListingReport};
 use plakd_core::hosted::cloud::line::actor::{ConfigureFailure, SeedFailure, SetupTimes};
 use plakd_core::hosted::cloud::line::actor::{
     HostError, LineActor, LineCut, LineHost, LocalFuture,
 };
 use plakd_core::hosted::cloud::line::cell_heap::{self, CellHeap};
-use plakd_core::hosted::cloud::line::codemode::{self, CellJournal, NestedTool};
+use plakd_core::hosted::cloud::line::codemode::{self, CellJournal};
 use plakd_core::hosted::cloud::line::history::{self, HistoryPort, HistoryRequest};
 use plakd_core::hosted::cloud::line::jobs::{self, Watched};
 use plakd_core::hosted::cloud::line::link::RunnerTools;
-use plakd_core::hosted::cloud::line::policy::{self, LineProjectionAdmission};
-use plakd_core::hosted::cloud::line::tools::{ListingHome, Transport, Unresolved};
+use plakd_core::hosted::cloud::line::setup::{self, SetupHost, host_error, refused, transient};
+use plakd_core::hosted::cloud::line::tools::{ListingHome, Transport};
 use plakd_core::hosted::cloud::line::topology::{self, TopologyPort};
 use plakd_core::hosted::cloud::line::{
-    self, DeliveryRetry, ExportReply, LineBinding, LineExport, LineHistory, composition, construct,
+    self, DeliveryRetry, ExportReply, LineBinding, LineExport, LineHistory,
 };
 use plakd_core::hosted::cloud::runner::RunnerRoute;
 use plakd_core::hosted::cloud::sql::{Database as _, Error as SqlError};
 use plakd_core::hosted::cloud::tree::{HistorySeed, LineDeltas};
 use plakd_core::hosted::cloud::{Delivery, Envelope, Error as ObjectError};
-use plakd_core::hosted::line_settings::{Followed, OpenAiCompatRoute, api_row_mode};
-use plakd_core::hosted::tool_plan::{OptionalTool, image_gen_takes_size};
 use plakd_wire_types::HostedSettings;
-use plakous::agent::{AgentBuilder, AgentRequestPolicy, ModelReresolver};
-use plakous::anthropic::{ANTHROPIC_PLATFORM_ORIGIN, AnthropicApiModel, AnthropicKeySource};
-use plakous::api_key::CredentialProviderTag;
-use plakous::codemode::{CodeMode, CodeModeTools};
-use plakous::external_agents::{AmpExternalAgent, ExternalAgentsPack};
-use plakous::gateway::{GatewayCustody, SensitiveBytes};
-use plakous::mcp::{McpError, McpErrorKind};
-use plakous::model::LineId;
-use plakous::model::{
-    CachePolicy, CapabilityRequirement, Clock, ConfiguredLanguageModel, ConfiguredTool,
-    GenerationLimits, LocalDurabilityDisposition, ModelAdapterProfileId, OutputBoundDisposition,
-    ParallelToolDisposition, ProcessingTierDisposition, ProviderBehaviorConfiguration,
-    ProviderProfileRevisionId, ProviderStorageDisposition, ReasoningEffort,
-    ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningPolicy,
-    ReasoningSummaryDisposition, RetentionDisposition, SelectedProviderConfiguration,
-    SessionLineage, Timestamp, ToolCallerDisposition, ToolExecutionDisposition,
-};
-use plakous::openai::{
-    CredentialAuthorityId, CredentialReference, OPENAI_PLATFORM_ORIGIN,
-    OPENAI_RESPONSES_ADAPTER_REVISION, OpenAiPlatformModelBuilder, OpenAiPlatformModelFacts,
-    PlatformProjectPolicy, PlatformStoragePolicy,
-};
-use plakous::openrouter::{
-    OpenRouterChatClient, OpenRouterCredentialBinding, OpenRouterRetentionPolicy,
-};
+use plakous::agent::AgentBuilder;
+use plakous::codemode::CellStore;
+use plakous::gateway::SensitiveBytes;
+use plakous::model::{Clock, LineId};
+use plakous::runtime::{Runtime, WasmRuntime, WasmUtcClock};
 use plakous::sessions::{
     AgentSessions, AgentSessionsErrorKind, CreateSessionOutcome, CreateSessionRequest,
     OpenedSession, SessionBackend, SessionLocator, SessionOperationId, SessionRuntimeBinding,
 };
 use plakous::subscriptions::{
-    CatalogKey, CatalogShare, CodexCatalogSnapshot, GatewayCodexCatalog, GatewaySubscriptionError,
-    GatewaySubscriptionRoute, NativeProvider, NativeToolMode, ShareFuture,
-    TurnScopedSubscriptionRequestGate, XaiCatalogSnapshot, gateway_route_selection,
-};
-use plakous::tools::web::{
-    FetchUrlLimits, FetchUrlPack, ImageGenFuture, ImageGenPack, ImageGenPort, ImageGenRequest,
-    RetrievalKind, RetrievalOptions, RetrievalPort, WebTool, WebToolPack,
-};
-use plakous::tools::{
-    ExecutionBackendDescriptor, FilesToolPack, JobConfig, LocalJobHost, ProbeError, ToolPack as _,
-    ToolRegistryBuilder, WorkspacePolicy, WorkspaceProbe,
-};
-use plakous::xai::{
-    XaiApiModel, XaiApiModelStatus, XaiPlatformApiKeyAuthority, XaiPlatformKeySource,
+    CatalogKey, CatalogShare, CodexCatalogSnapshot, ShareFuture, SubscriptionGateClock,
+    XaiCatalogSnapshot,
 };
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -85,9 +49,6 @@ use wasm_bindgen_futures::JsFuture;
 use crate::database::DoDatabase;
 use crate::gateway::{GatewayBindingTransport, McpFetchTransport, PublicFetchTransport};
 use crate::runner::RunnerConfig;
-use plakd_core::hosted::cloud::home::{McpListingEntry, McpListingReport};
-use plakous::runtime::{WasmRuntime, WasmUtcClock};
-use plakous::tools::{DeferredCatalog, DeferredTool, deferred_for_role, partition_by_exposure};
 
 #[wasm_bindgen]
 extern "C" {
@@ -187,29 +148,6 @@ struct Host {
     deliveries: DeliveryRetry,
 }
 
-/// What decoding one tool-result image may cost in the isolate: 60 MiB of
-/// decoded pixels, which takes a 5120 x 2880 RGBA screenshot, and the
-/// library's edge bound. A decode holds the source (at most the 16 MiB
-/// workspace file bound), the pixels and a 2048-pixel downscale at once:
-/// measured in workerd, a 16 MiB source at the cap peaks at 94 MiB of wasm
-/// memory, which leaves the 128 MiB isolate room for the JavaScript heap.
-const TOOL_IMAGE_DECODE: plakous::tools::DecodeLimits =
-    plakous::tools::DecodeLimits::new(60 * 1024 * 1024, 16_384);
-
-/// A configuration no retry can change.
-fn refused(reason: impl std::fmt::Display) -> ConfigureFailure {
-    ConfigureFailure::Refused(reason.to_string())
-}
-
-/// A configuration step that may succeed later.
-fn transient(error: impl std::fmt::Display) -> ConfigureFailure {
-    ConfigureFailure::Transient(host_error(error.to_string()))
-}
-
-fn host_error(message: impl Into<String>) -> HostError {
-    message.into().into()
-}
-
 impl Host {
     /// The exact settings revision the line's tree was created under, read
     /// from Home. Home keeps revisions pinned by live trees.
@@ -233,41 +171,36 @@ impl Host {
     }
 }
 
-/// The Codex and `SuperGrok` catalogs Home shares among its lines (spec 02
-/// §4.7). A failed read or offer only means a live catalog read.
-struct HomeCatalogShare<'a>(&'a LinePlatform);
-
 /// A platform read of Home's shared catalog under a key.
 type ShareRead = fn(&LinePlatform, &str) -> Result<Promise, JsValue>;
 /// A platform offer of a catalog to Home under a key.
 type ShareOffer = fn(&LinePlatform, &str, &str);
 
-impl HomeCatalogShare<'_> {
-    fn read<'a, S: serde::de::DeserializeOwned>(
-        &'a self,
-        key: &'a CatalogKey,
-        read: ShareRead,
-    ) -> ShareFuture<'a, Option<S>> {
-        Box::pin(async move {
-            let key = serde_json::to_string(key).ok()?;
-            let reply = JsFuture::from(read(self.0, &key).ok()?).await.ok()?;
-            serde_json::from_str(&reply.as_string()?).ok()
-        })
-    }
+/// Reads the catalog Home shares under `key`; a failed read only means a
+/// live catalog read.
+fn share_read<'a, S: serde::de::DeserializeOwned>(
+    platform: &'a LinePlatform,
+    key: &'a CatalogKey,
+    read: ShareRead,
+) -> ShareFuture<'a, Option<S>> {
+    Box::pin(async move {
+        let key = serde_json::to_string(key).ok()?;
+        let reply = JsFuture::from(read(platform, &key).ok()?).await.ok()?;
+        serde_json::from_str(&reply.as_string()?).ok()
+    })
+}
 
-    fn offer<S: serde::Serialize>(
-        &self,
-        key: &CatalogKey,
-        snapshot: &S,
-        offer: ShareOffer,
-    ) -> ShareFuture<'static, ()> {
-        if let (Ok(key), Ok(snapshot)) =
-            (serde_json::to_string(key), serde_json::to_string(snapshot))
-        {
-            offer(self.0, &key, &snapshot);
-        }
-        Box::pin(async {})
+/// Offers Home a catalog to share under `key`, in the background.
+fn share_offer<S: serde::Serialize>(
+    platform: &LinePlatform,
+    key: &CatalogKey,
+    snapshot: &S,
+    offer: ShareOffer,
+) -> ShareFuture<'static, ()> {
+    if let (Ok(key), Ok(snapshot)) = (serde_json::to_string(key), serde_json::to_string(snapshot)) {
+        offer(platform, &key, &snapshot);
     }
+    Box::pin(async {})
 }
 
 /// Home's MCP listings, read and recorded over the line's platform.
@@ -295,9 +228,10 @@ impl ListingHome for HomeListings {
     }
 }
 
-impl CatalogShare<CodexCatalogSnapshot> for HomeCatalogShare<'_> {
+/// The Codex catalog Home shares among its lines (spec 02 §4.7).
+impl CatalogShare<CodexCatalogSnapshot> for Host {
     fn get<'a>(&'a self, key: &'a CatalogKey) -> ShareFuture<'a, Option<CodexCatalogSnapshot>> {
-        self.read(key, LinePlatform::codex_catalog)
+        share_read(&self.platform, key, LinePlatform::codex_catalog)
     }
 
     fn put<'a>(
@@ -305,13 +239,19 @@ impl CatalogShare<CodexCatalogSnapshot> for HomeCatalogShare<'_> {
         key: &'a CatalogKey,
         snapshot: &'a CodexCatalogSnapshot,
     ) -> ShareFuture<'a, ()> {
-        self.offer(key, snapshot, LinePlatform::share_codex_catalog)
+        share_offer(
+            &self.platform,
+            key,
+            snapshot,
+            LinePlatform::share_codex_catalog,
+        )
     }
 }
 
-impl CatalogShare<XaiCatalogSnapshot> for HomeCatalogShare<'_> {
+/// The `SuperGrok` catalog Home shares among its lines (spec 02 §4.7).
+impl CatalogShare<XaiCatalogSnapshot> for Host {
     fn get<'a>(&'a self, key: &'a CatalogKey) -> ShareFuture<'a, Option<XaiCatalogSnapshot>> {
-        self.read(key, LinePlatform::grok_catalog)
+        share_read(&self.platform, key, LinePlatform::grok_catalog)
     }
 
     fn put<'a>(
@@ -319,7 +259,70 @@ impl CatalogShare<XaiCatalogSnapshot> for HomeCatalogShare<'_> {
         key: &'a CatalogKey,
         snapshot: &'a XaiCatalogSnapshot,
     ) -> ShareFuture<'a, ()> {
-        self.offer(key, snapshot, LinePlatform::share_grok_catalog)
+        share_offer(
+            &self.platform,
+            key,
+            snapshot,
+            LinePlatform::share_grok_catalog,
+        )
+    }
+}
+
+impl SetupHost for Host {
+    fn gateway(&self, label: &str) -> Transport {
+        Arc::new(GatewayBindingTransport {
+            label: label.to_owned(),
+        })
+    }
+
+    fn gateway_key(&self) -> SensitiveBytes {
+        SensitiveBytes::new(self.gateway_key.as_bytes().to_vec())
+    }
+
+    fn mcp(&self, binding: &str) -> Transport {
+        Arc::new(McpFetchTransport {
+            binding: binding.to_owned(),
+        })
+    }
+
+    fn web(&self) -> Transport {
+        Arc::new(PublicFetchTransport)
+    }
+
+    fn spawn(&self, work: futures_util::future::LocalBoxFuture<'static, ()>) {
+        wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
+            self.runtime.clone(),
+            Arc::new(WasmUtcClock),
+            work,
+        ));
+    }
+
+    fn runtime(&self) -> Arc<dyn Runtime + Send + Sync> {
+        self.runtime.clone()
+    }
+
+    fn gate_clock(&self) -> Arc<dyn SubscriptionGateClock> {
+        self.runtime.clone()
+    }
+
+    fn utc(&self) -> Arc<dyn Clock> {
+        Arc::new(WasmUtcClock)
+    }
+
+    fn secret(&self, name: &str) -> Option<String> {
+        self.tools.secret(name)
+    }
+
+    fn cell_store(&self) -> Result<Arc<dyn CellStore>, HostError> {
+        Ok(Arc::new(CellJournal::new(DoDatabase::new(
+            self.sql.clone(),
+        )?)))
+    }
+
+    fn listings(&self) -> Rc<dyn ListingHome> {
+        Rc::new(HomeListings(JsCast::unchecked_into(JsValue::clone(
+            &self.platform,
+        ))))
     }
 }
 
@@ -353,19 +356,15 @@ impl LineHost for Host {
             let os = runner
                 .placement()
                 .and_then(|placement| self.runners.os(&placement.runner));
-            configure(
-                &self.gateway_key,
-                self.runtime.clone(),
+            setup::configure(
+                self,
                 binding,
                 &settings,
                 &self.topology,
                 &self.history,
                 runner,
                 os,
-                &self.tools,
-                &self.sql,
-                &self.database,
-                &HomeCatalogShare(&self.platform),
+                &self.tools.tools,
                 existing_line,
                 setup,
             )
@@ -626,1532 +625,6 @@ fn serve_history(
             let _ = reply.send(answer);
         }
     });
-}
-
-/// Builds the line's agent over the account's route, custodied by the
-/// gateway through the installed private binding. Gateway v3 is required by
-/// the custody client; nothing falls back to direct Fetch. The settings
-/// template supplies effort, the prompt and the turn bounds; the route
-/// supplies the output bound; the tree supplies the granted tools.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the line's host inputs are distinct and each is used once"
-)]
-async fn configure(
-    gateway_key: &str,
-    runtime: Arc<WasmRuntime>,
-    binding: &LineBinding,
-    settings: &HostedSettings,
-    topology: &TopologyPort,
-    history: &HistoryPort,
-    runner: RunnerTools,
-    os: Option<String>,
-    line_tools: &LineTools,
-    sql: &Function,
-    database: &DoDatabase,
-    catalog_share: &HomeCatalogShare<'_>,
-    existing_line: bool,
-    setup: &SetupTimes,
-) -> Result<AgentBuilder, ConfigureFailure> {
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "a millisecond timestamp fits i64"
-    )]
-    let now = || js_sys::Date::now() as i64;
-    let account: AccountRef = binding
-        .account
-        .parse()
-        .map_err(|_| refused("invalid line account"))?;
-    // A route that requires an effort names its model's published efforts.
-    let efforts = match account.vertical() {
-        Vertical::OpenAi if OpenAiPlatformModelFacts::from_model_id(&binding.model).is_none() => {
-            return Err(refused("model is not a reviewed OpenAI Platform model"));
-        }
-        Vertical::Anthropic => Some(
-            AnthropicApiModel::bundled(&binding.model)
-                .map_err(|_| refused("model is not a reviewed Anthropic API model"))?
-                .efforts()
-                .to_vec(),
-        ),
-        Vertical::XaiApi => Some(
-            xai_model(&binding.model)
-                .ok_or_else(|| refused("model is not a reviewed xAI API model"))?
-                .efforts()
-                .to_vec(),
-        ),
-        Vertical::Claude if plakous::anthropic::claude_enrollment(&binding.model).is_none() => {
-            return Err(refused(
-                "model is not an enrolled Claude subscription model",
-            ));
-        }
-        Vertical::Grok if plakous::xai::grok_max_output_tokens(&binding.model).is_none() => {
-            return Err(refused("model is not an enrolled Grok subscription model"));
-        }
-        // OpenAI Platform and OpenRouter name no efforts here; the
-        // subscription catalog, read through the gateway, admits the model and
-        // its efforts when the route configures.
-        // A compatible Chat endpoint binds a model literal without an
-        // effort or a catalog; the settings' `openai_compat` table admits it.
-        Vertical::OpenAi
-        | Vertical::OpenRouter
-        | Vertical::Claude
-        | Vertical::Codex
-        | Vertical::Grok
-        | Vertical::OpenAiCompat => None,
-    };
-    let gateway = GatewayCustody::with_http_transport(
-        Arc::new(GatewayBindingTransport {
-            label: binding.label.clone(),
-        }),
-        SensitiveBytes::new(gateway_key.as_bytes().to_vec()),
-        credential_headers,
-    )
-    .map_err(transient)?;
-    // The settings' tools replace the deployment's `LINE_TOOLS`. A definition
-    // no retry can fix refuses the line; a secret the deployment has yet to
-    // configure may appear later.
-    let settings_tools = line_tools
-        .tools
-        .for_settings(settings.line_tools.as_ref(), &|name| {
-            line_tools.secret(name)
-        })
-        .map_err(|reason| match reason {
-            Unresolved::Invalid(reason) => refused(reason),
-            Unresolved::MissingSecret(reason) => transient(reason),
-        })?;
-    let line_tools = settings_tools.as_ref().unwrap_or(&line_tools.tools);
-    let utc: Arc<dyn Clock> = Arc::new(WasmUtcClock);
-    let template = binding.template.as_deref();
-    let external_agents = !binding.spawned_child && line_tools.external_agents(template);
-    // Each construction has its own subscription gate, as each native
-    // session resolution did: auth and catalog reads draw on it, and each
-    // root turn and compaction claims its own inference allowance from it.
-    let subscription_gate = Arc::new(TurnScopedSubscriptionRequestGate::new(
-        construct::subscription_request_limits().map_err(refused)?,
-        runtime.clone(),
-    ));
-    // A line keeps the composition it first resolved. Until it records one,
-    // `plakous-default` follows the model row's tool mode, which a Codex
-    // row reads from the account's catalog.
-    let follows_row = template
-        .and_then(|name| settings.templates.get(name))
-        .is_some_and(|template| {
-            matches!(
-                template.composition.into(),
-                CompositionSelection::FollowCatalog
-            )
-        });
-    // The Codex route configures from the catalog read for the row, so one
-    // configure reads it once.
-    let mut codex_catalog = None;
-    let followed = match composition::pinned(database).map_err(transient)? {
-        Some(pinned) => Followed::Pinned(pinned),
-        None if follows_row && account.vertical() == Vertical::Codex => {
-            let since = now();
-            let catalog = GatewayCodexCatalog::read_shared(
-                &gateway,
-                utc.clone(),
-                account.as_str(),
-                subscription_gate.clone(),
-                catalog_share,
-            )
-            .await;
-            setup.add("catalog", since, now());
-            let catalog = catalog.map_err(subscription_failure)?;
-            let mode = catalog
-                .tool_mode(&binding.model)
-                .map_err(subscription_failure)?
-                .unwrap_or(NativeToolMode::Direct);
-            codex_catalog = Some(catalog);
-            Followed::Row(mode)
-        }
-        None => Followed::Row(api_row_mode(account.vertical(), &binding.model)),
-    };
-    let line = construct::resolve(settings, binding, account.clone(), followed).map_err(refused)?;
-    // Pin composition and discovery in one transaction so a new line defers
-    // its optional tools for life while an older line keeps presenting them.
-    let (_, deferring) = composition::pin_with_discovery(
-        database,
-        line.composition,
-        matches!(followed, Followed::Row(_)),
-    )
-    .map_err(transient)?;
-    if let Some(efforts) = efforts
-        && !line.effort.is_some_and(|effort| efforts.contains(&effort))
-    {
-        return Err(refused(
-            "this route requires a template effort the model publishes",
-        ));
-    }
-    // A `code-mode-js` or `code-mode-py` line presents only its cells'
-    // `exec` and `wait`; every tool its cells call registers apart, in
-    // `cell_tools`.
-    let mode = match line.composition {
-        CompositionSelection::CodeModeJs => Some(CodeMode::Js),
-        CompositionSelection::CodeModePy => Some(CodeMode::Py),
-        CompositionSelection::Direct | CompositionSelection::FollowCatalog => None,
-    };
-    let ptc = mode.map(|mode| CodeModeTools {
-        mode,
-        custom: policy::custom_exec(account.vertical()),
-    });
-    let mut tools = ToolRegistryBuilder::default();
-    let mut cell_tools = ToolRegistryBuilder::default();
-    let mut nested = Vec::new();
-    // The external agent tools a PTC line's cells call by their own names.
-    let mut agents = Vec::new();
-    // The names a cell's call of which the line answers again from its
-    // record after a reset: the topology and runner coding tools.
-    let mut replay_safe = std::collections::BTreeSet::new();
-    let mut coding = std::collections::BTreeSet::new();
-    let line_registry = if ptc.is_some() {
-        &mut cell_tools
-    } else {
-        &mut tools
-    };
-    for registration in
-        topology::topology_registrations(&binding.tools, topology).map_err(refused)?
-    {
-        nested.push(codemode::topology_tool(registration.definition(), topology));
-        replay_safe.insert(registration.name().as_str().to_owned());
-        line_registry.register(registration).map_err(refused)?;
-    }
-    // The optional packs' and MCP servers' tools, each under its deferred
-    // namespace; the line's exposure decides which it presents.
-    let mut candidates = Vec::new();
-    // The external agent tools' names.
-    let mut amp_names = std::collections::BTreeSet::new();
-    // Root lines may read the home's session history; spawned children stay
-    // scoped to their delegated task without cross-session history exposure.
-    if !binding.spawned_child {
-        for registration in history::history_registrations(history).map_err(refused)? {
-            candidates.push(DeferredTool::new("sessions", registration).returning_json());
-        }
-    }
-    // A root line whose template opts in may hand work to Amp with the
-    // gateway's `amp` token; the line holds no token. Registration sends
-    // nothing: each call reads the account's facts, so a gateway without a
-    // ready token answers that call alone and the line starts as before.
-    if external_agents {
-        let amp = AmpExternalAgent::through_gateway(&gateway).map_err(refused)?;
-        let mut pack = ExternalAgentsPack::new(vec![Arc::new(amp)]).map_err(refused)?;
-        if let Some(mode) = line_tools.external_agent_default_mode() {
-            pack = pack.with_default_agent_mode(mode);
-        }
-        for registration in pack.registrations().map_err(refused)? {
-            // The line's menu presents nested-eligible tools.
-            let registration = registration.nested_eligible();
-            amp_names.insert(registration.name().as_str().to_owned());
-            candidates.push(DeferredTool::new("amp", registration).returning_json());
-        }
-    }
-    // A line on its runner gets the coding tools, which run there.
-    let on_runner = runner.runner.is_some();
-    if on_runner {
-        // A cell calls them too; the line's runner journal answers a call id
-        // it already ran with that run's answer.
-        for registration in
-            construct::register_coding(FilesToolPack::default(), line_registry).map_err(refused)?
-        {
-            replay_safe.insert(registration.name().as_str().to_owned());
-            coding.insert(registration.name().as_str().to_owned());
-            nested.push(codemode::runner_tool(&registration).map_err(refused)?);
-        }
-    }
-    let ports = register_optional_tools(
-        &line.optional_tools,
-        account.vertical(),
-        settings,
-        &mut candidates,
-    )?;
-    // The tree enforces each topology call's grant; a fenced child's tier
-    // keeps it from writing files.
-    // A cell's nested calls are admitted under the same policy.
-    let tool_policy = if binding.spawned_child {
-        policy::tier_policy(binding.tier)
-    } else {
-        Arc::new(plakous::tools::AlwaysAllowPolicy)
-    };
-    // Each nested call a cell makes shows as its own row in the tree.
-    let cell_rows = codemode::cell_rows(topology, &utc);
-    // A server Home keeps a listing for builds its tools at once; any other
-    // is listed live, all at once. A server that cannot be listed is left
-    // out degraded; a definition no request can fix refuses the line.
-    let since = now();
-    let listings: Rc<dyn ListingHome> = Rc::new(HomeListings(JsCast::unchecked_into(
-        JsValue::clone(catalog_share.0),
-    )));
-    let refresh_runtime = runtime.clone();
-    let pinned_mcp = if existing_line {
-        composition::pinned_mcp(database).map_err(transient)?
-    } else {
-        None
-    };
-    let (mcp, bound_mcp) = line_tools
-        .mcp_tools(
-            template,
-            existing_line,
-            pinned_mcp.as_ref(),
-            &gateway,
-            &|binding| -> Transport {
-                Arc::new(McpFetchTransport {
-                    binding: binding.to_owned(),
-                })
-            },
-            &listings,
-            &move |work| {
-                wasm_bindgen_futures::spawn_local(plakous::runtime::scope(
-                    refresh_runtime.clone(),
-                    Arc::new(WasmUtcClock),
-                    work,
-                ));
-            },
-        )
-        .await
-        .map_err(|error| match error.downcast_ref::<McpError>() {
-            Some(mcp) if mcp.kind() == McpErrorKind::Definition => refused(&error),
-            _ => transient(&error),
-        })?;
-    if !existing_line {
-        composition::set_mcp(database, &bound_mcp).map_err(transient)?;
-    }
-    if !mcp.is_empty() {
-        setup.add("mcp", since, now());
-    }
-    let mut mcp_nested = std::collections::BTreeMap::new();
-    for candidate in mcp {
-        mcp_nested.insert(
-            candidate.tool.registration().name().as_str().to_owned(),
-            candidate.nested,
-        );
-        candidates.push(candidate.tool);
-    }
-    // A line that defers splits its candidates by the template's exposure;
-    // an older line presents them all, as it always did.
-    let (eager, deferred) = if deferring {
-        partition_by_exposure(candidates, &line_tools.exposure(template))
-    } else {
-        let all = candidates
-            .into_iter()
-            .map(|tool| tool.registration().clone());
-        (all.collect(), Vec::new())
-    };
-    for registration in eager {
-        let name = registration.name().as_str().to_owned();
-        if let Some(tool) = mcp_nested.remove(&name) {
-            nested.push(tool);
-        } else if ptc.is_some() && amp_names.contains(&name) {
-            // A PTC line's cells call the external agent tools by their own
-            // names, `spawn` and `send` included.
-            agents.push(codemode::external_agent_tool(&registration).map_err(refused)?);
-        }
-        line_registry.register(registration).map_err(refused)?;
-    }
-    // A fenced child's catalog keeps only its read-only tools, so neither a
-    // search nor a call ever names a mutating one.
-    let role = if binding.spawned_child {
-        policy::coding_role(binding.tier)
-    } else {
-        plakous::tools::CodingRole::Mutate
-    };
-    let deferred = Arc::new(
-        deferred_for_role(
-            DeferredCatalog::new(deferred, tool_policy.clone()).map_err(refused)?,
-            role,
-        )
-        .map_err(refused)?,
-    );
-    let deferred_cells = if ptc.is_some() {
-        NestedTool::deferred(&deferred).map_err(refused)?
-    } else {
-        if !deferred.is_empty() {
-            for registration in deferred.registrations().map_err(refused)? {
-                tools.register(registration).map_err(refused)?;
-            }
-        }
-        Vec::new()
-    };
-    // The cells bind once their tools' surface compiles with the route.
-    let cells = if let Some(ptc) = ptc {
-        // A cell calls the topology, MCP and external agent tools by their
-        // own names and gets their results as values; it calls the coding
-        // tools under the route's names.
-        let direct = nested
-            .into_iter()
-            .filter(|tool| !coding.contains(tool.name()))
-            .chain(agents)
-            .collect();
-        let cells = codemode::CodeModeLine::new(
-            ptc,
-            Arc::new(CellJournal::new(
-                DoDatabase::new(sql.clone()).map_err(transient)?,
-            )),
-            &utc,
-            &tool_policy,
-            &cell_rows,
-            line_tools.cell_heap(),
-            replay_safe,
-            direct,
-        )
-        .with_deferred(deferred_cells, &deferred)
-        .map_err(refused)?;
-        let cell_registry = cell_tools.freeze();
-        for registration in cells.registrations(&cell_registry).map_err(refused)? {
-            tools.register(registration).map_err(refused)?;
-        }
-        Some((cells, cell_registry))
-    } else {
-        None
-    };
-    let registry = tools.freeze();
-    // Every registered tool is presented directly and executed locally, in
-    // the canonical-name order of the agent's exposure map.
-    let mut presented: Vec<ConfiguredTool> = registry
-        .definitions()
-        .iter()
-        .map(|definition| {
-            ConfiguredTool::new(
-                definition.clone(),
-                ToolExecutionDisposition::Local,
-                ToolCallerDisposition::DirectOnly,
-            )
-        })
-        .collect();
-    presented.sort_by(|left, right| left.definition().name().cmp(right.definition().name()));
-    let route = Route {
-        gateway: &gateway,
-        utc: utc.clone(),
-        account: &account,
-        model: &binding.model,
-        effort: line.effort,
-        processing_tier: line.processing_tier().map_err(refused)?,
-        protocol: line.protocol,
-        tools: presented,
-        subscription_gate,
-        codex_catalog,
-        catalog_share,
-        full_window: line.full_window,
-        retrieval: ports.retrieval.is_some(),
-        lineage: if binding.spawned_child {
-            SessionLineage::SpawnedChild
-        } else {
-            SessionLineage::Root
-        },
-    };
-    // Each route refuses what the settings fix and defers what the gateway,
-    // its custody or discovery may recover.
-    let since = now();
-    let configured = match account.vertical() {
-        Vertical::OpenAi => openai(route).await,
-        Vertical::Anthropic => anthropic(route).await,
-        Vertical::XaiApi => xai(route).await,
-        Vertical::Claude => claude(route).await,
-        Vertical::Codex => codex(route).await,
-        Vertical::Grok => grok(route).await,
-        Vertical::OpenRouter => openrouter(route).await,
-        Vertical::OpenAiCompat => openai_compat(route, line.openai_compat.as_ref())
-            .await
-            .map(|model| (model, RoutePorts::default())),
-    };
-    setup.add("route", since, now());
-    let (configured, mut route_ports) = configured?;
-    let reresolution = route_ports.reresolution.take();
-    ports.connect(route_ports)?;
-    let (workspace, backend) = match &runner.runner {
-        Some(runner) => (
-            Arc::new(
-                WorkspacePolicy::on_runner(
-                    std::path::Path::new(&runner.placement.root),
-                    std::path::Path::new(&runner.placement.cwd),
-                    &RunnerValidated,
-                )
-                .map_err(refused)?,
-            ),
-            serde_json::from_value::<ExecutionBackendDescriptor>(runner.descriptor.clone())
-                .map_err(refused)?,
-        ),
-        None => (
-            Arc::new(WorkspacePolicy::without_workspace()),
-            ExecutionBackendDescriptor::without_tools(),
-        ),
-    };
-    let sources = match &runner.runner {
-        Some(runner) => runner.sources.registered().map_err(refused)?,
-        None => Vec::new(),
-    };
-    let job_config = JobConfig::default();
-    let bind_cells = cells
-        .as_ref()
-        .map(|(cells, _)| |surface: &plakous::tools::CompiledSurface| cells.bind(surface));
-    let line_plan = construct::harness_plan(
-        &line,
-        settings.subagents,
-        &configured,
-        &registry,
-        &workspace,
-        &backend,
-        runner.placement(),
-        os.as_deref(),
-        !binding.spawned_child,
-        on_runner.then(|| construct::Coding {
-            role: if binding.spawned_child {
-                policy::coding_role(binding.tier)
-            } else {
-                plakous::tools::CodingRole::Mutate
-            },
-            sources: &sources,
-            job_config,
-        }),
-        cells
-            .as_ref()
-            .zip(bind_cells.as_ref())
-            .map(|((_, registry), bind)| construct::Cells { registry, bind }),
-        &deferred,
-    )
-    .map_err(refused)?;
-    let effective = configured.configuration().effective();
-    // Native subscription sessions capped each turn's observation budget
-    // from the route's admitted input ceiling.
-    let subscription_input_ceiling = account.vertical().capability().native_provider().map(|_| {
-        effective
-            .descriptor()
-            .context_contract()
-            .map_or(0, |contract| contract.capacity().rule().input_ceiling())
-    });
-    let config = construct::agent_config(settings, subscription_input_ceiling);
-    let effective = effective.behavior();
-    let reasoning = match effective.reasoning_effort {
-        ReasoningEffortDisposition::Disabled => ReasoningPolicy::Disabled,
-        ReasoningEffortDisposition::Enabled(effort) => ReasoningPolicy::Enabled {
-            effort: Some(effort),
-            requirement: CapabilityRequirement::Required,
-        },
-    };
-    let policy = AgentRequestPolicy::new(
-        GenerationLimits::new(effective.output_bound.bound(), Vec::new()).map_err(refused)?,
-        reasoning,
-    )
-    .with_context_admission_requirement(effective.context_evidence_requirement);
-    // The settings revision is pinned, so the trigger is fixed for the line.
-    let trigger = line.compaction_trigger_percent;
-    let mut builder = AgentBuilder::new(configured, registry, workspace)
-        .tool_policy(tool_policy)
-        .harness_plan(line_plan.plan)
-        .config(config)
-        .compaction_trigger_percent(Some(Arc::new(move || trigger)))
-        .request_policy(policy)
-        .runtime(runtime)
-        .clock(utc)
-        .image_normalizer(Arc::new(plakous::tools::ToolImageDecoder::new(
-            TOOL_IMAGE_DECODE,
-        )))
-        .job_config(job_config);
-    // Past its catalog window a Codex or Grok line resolves its model again
-    // through the gateway, on this construction's subscription gate.
-    if let Some((reresolver, admitted_until)) = reresolution {
-        builder = builder.model_reresolver(reresolver, admitted_until);
-    }
-    if let Some(projection) = line_plan.projection {
-        builder = builder
-            .projection_admission(Arc::new(LineProjectionAdmission::new(projection.clone())))
-            .tool_projection(projection);
-    }
-    if let Some(runner) = runner.runner {
-        let backend = plakous::tools::runner::RunnerBackend::new(runner.descriptor, runner.link)
-            .map_err(refused)?;
-        // A job host lets a released session hand its promoted jobs to the
-        // runner instead of stopping them.
-        builder = plakous::agent::select_runner_backend(builder, Arc::new(backend))
-            .job_host(Arc::new(LocalJobHost::new()));
-    }
-    Ok(builder)
-}
-
-/// The runner already validated the line's root and cwd when the line was
-/// placed: each is canonical there, and is taken as is. A runner path is a
-/// Unix path, absolute when rooted; `std` calls no path absolute on wasm32.
-struct RunnerValidated;
-
-impl WorkspaceProbe for RunnerValidated {
-    fn canonicalize(
-        &self,
-        path: &std::path::Path,
-    ) -> Result<Option<std::path::PathBuf>, ProbeError> {
-        Ok(path.has_root().then(|| path.to_path_buf()))
-    }
-
-    fn is_file(&self, _path: &std::path::Path) -> Result<bool, ProbeError> {
-        Err(ProbeError::Unavailable)
-    }
-
-    fn tree_bytes(&self, _path: &std::path::Path) -> Result<Option<u64>, ProbeError> {
-        Err(ProbeError::Unavailable)
-    }
-}
-
-/// Registers the line's planned optional tools as native `plakd` bound them:
-/// the hosted-retrieval wrappers in the route's vocabulary under the home's
-/// `[tools.web_search]` and `[tools.x_search]` options, then `fetch_url`
-/// over the isolate's public Fetch, then `image_gen`. The route's retrieval
-/// and image ports exist only once the route is configured over the frozen
-/// registry, so the wrappers and `image_gen` call through deferred ports the
-/// route connects.
-fn register_optional_tools(
-    optional: &[OptionalTool],
-    vertical: Vertical,
-    settings: &HostedSettings,
-    tools: &mut Vec<DeferredTool>,
-) -> Result<DeferredPorts, ConfigureFailure> {
-    let mut wrappers = Vec::new();
-    let mut fetch_url = false;
-    let mut image_gen = false;
-    for tool in optional {
-        match tool {
-            OptionalTool::WebSearch => wrappers.push(WebTool::WebSearch),
-            OptionalTool::WebFetch => wrappers.push(WebTool::WebFetch),
-            OptionalTool::XSearch => wrappers.push(WebTool::XSearch),
-            OptionalTool::FetchUrl => fetch_url = true,
-            OptionalTool::ImageGen => image_gen = true,
-        }
-    }
-    let mut ports = DeferredPorts::default();
-    if !wrappers.is_empty() {
-        let port = Arc::new(DeferredRetrieval {
-            kinds: wrappers.iter().map(|tool| tool.kind()).collect(),
-            port: std::sync::OnceLock::new(),
-        });
-        let options = RetrievalOptions {
-            web_search_max_uses: settings.tools.web_search_max_uses,
-            allowed_domains: settings.tools.web_search_allowed_domains.clone(),
-            blocked_domains: settings.tools.web_search_blocked_domains.clone(),
-            allowed_x_handles: settings.tools.x_search_allowed_handles.clone(),
-        };
-        let pack = WebToolPack::new(wrappers, port.clone())
-            .map_err(refused)?
-            .with_options(options);
-        for registration in pack.registrations().map_err(refused)? {
-            tools.push(DeferredTool::new("web", registration));
-        }
-        ports.retrieval = Some(port);
-    }
-    if fetch_url {
-        let pack = FetchUrlPack::over_fetch(
-            FetchUrlLimits::default(),
-            &format!("plak/{}", plakous::VERSION),
-            Arc::new(PublicFetchTransport),
-        )
-        .map_err(refused)?;
-        for registration in pack.registrations().map_err(refused)? {
-            tools.push(DeferredTool::new("web", registration));
-        }
-    }
-    if image_gen {
-        let port = Arc::new(DeferredImage {
-            takes_size: image_gen_takes_size(vertical),
-            port: std::sync::OnceLock::new(),
-        });
-        for registration in ImageGenPack::new(port.clone())
-            .registrations()
-            .map_err(refused)?
-        {
-            tools.push(DeferredTool::new("image", registration));
-        }
-        ports.image_gen = Some(port);
-    }
-    Ok(ports)
-}
-
-/// The deferred ports a line's optional tools call through.
-#[derive(Default)]
-struct DeferredPorts {
-    retrieval: Option<Arc<DeferredRetrieval>>,
-    image_gen: Option<Arc<DeferredImage>>,
-}
-
-impl DeferredPorts {
-    /// Connects the configured route's ports. A planned tool the route has
-    /// no port for refuses the line rather than leaving the tool dead.
-    fn connect(&self, route: RoutePorts) -> Result<(), ConfigureFailure> {
-        if let Some(deferred) = &self.retrieval {
-            let port = route
-                .retrieval
-                .filter(|port| {
-                    deferred
-                        .kinds
-                        .iter()
-                        .all(|kind| port.kinds().contains(kind))
-                })
-                .ok_or_else(|| {
-                    refused("this route has no hosted retrieval for the line's tools")
-                })?;
-            let _ = deferred.port.set(port);
-        }
-        if let Some(deferred) = &self.image_gen {
-            let port = route
-                .image_gen
-                .ok_or_else(|| refused("this route has no image generation"))?;
-            // `image_gen`'s schema was shaped before the port existed.
-            if port.takes_size() != deferred.takes_size {
-                return Err(refused(
-                    "this route's image generation does not match the tool it presents",
-                ));
-            }
-            let _ = deferred.port.set(port);
-        }
-        Ok(())
-    }
-}
-
-/// The route's retrieval port, set once the route is configured; the web
-/// tools registered before it call through it.
-struct DeferredRetrieval {
-    /// The retrievals the line's wrappers ask for.
-    kinds: Vec<RetrievalKind>,
-    port: std::sync::OnceLock<Arc<dyn RetrievalPort>>,
-}
-
-impl RetrievalPort for DeferredRetrieval {
-    fn kinds(&self) -> &[RetrievalKind] {
-        &self.kinds
-    }
-
-    fn retrieve(
-        &self,
-        request: plakous::tools::web::RetrievalRequest,
-        control: plakous::tools::OperationContext,
-    ) -> plakous::tools::web::RetrievalFuture {
-        match self.port.get() {
-            Some(port) => port.retrieve(request, control),
-            None => Box::pin(std::future::ready(Err(
-                plakous::tools::web::RetrievalError::new(
-                    plakous::tools::web::RetrievalErrorKind::Unavailable,
-                    "the route's hosted retrieval is not configured",
-                ),
-            ))),
-        }
-    }
-}
-
-/// The route's image port, set once the route is configured; `image_gen`,
-/// registered before it, reads its limits and calls through it. Whether it
-/// takes a size is the route's, known before the port.
-struct DeferredImage {
-    takes_size: bool,
-    port: std::sync::OnceLock<Arc<dyn ImageGenPort>>,
-}
-
-impl ImageGenPort for DeferredImage {
-    fn max_edit_images(&self) -> usize {
-        self.port.get().map_or(0, |port| port.max_edit_images())
-    }
-
-    fn takes_size(&self) -> bool {
-        self.takes_size
-    }
-
-    fn generate(
-        &self,
-        request: ImageGenRequest,
-        control: plakous::tools::OperationContext,
-    ) -> ImageGenFuture {
-        match self.port.get() {
-            Some(port) => port.generate(request, control),
-            None => Box::pin(std::future::ready(Err(
-                plakous::tools::web::RetrievalError::new(
-                    plakous::tools::web::RetrievalErrorKind::Unavailable,
-                    "the route's image generation is not configured",
-                ),
-            ))),
-        }
-    }
-}
-
-/// The ports a configured route serves the line's optional tools with.
-#[derive(Default)]
-struct RoutePorts {
-    retrieval: Option<Arc<dyn RetrievalPort>>,
-    image_gen: Option<Arc<dyn ImageGenPort>>,
-    /// A Codex or Grok route's hook past its catalog window, with the
-    /// window's end; routes without a window have none.
-    reresolution: Option<(Arc<dyn ModelReresolver>, Timestamp)>,
-}
-
-impl RoutePorts {
-    /// An API-key route's hosted retrieval and, where it has one, its image
-    /// port. Both are plain handles on the configured route; the line drops
-    /// the ones its tools do not use.
-    fn hosted(
-        retrieval: impl RetrievalPort + 'static,
-        image_gen: Option<Arc<dyn ImageGenPort>>,
-    ) -> Self {
-        Self {
-            retrieval: Some(Arc::new(retrieval)),
-            image_gen,
-            reresolution: None,
-        }
-    }
-}
-
-/// A configured route and its ports.
-type Configured = (ConfiguredLanguageModel, RoutePorts);
-
-/// The exact route inputs shared by every hosted provider.
-struct Route<'a> {
-    gateway: &'a GatewayCustody,
-    utc: Arc<dyn Clock>,
-    account: &'a AccountRef,
-    model: &'a str,
-    effort: Option<ReasoningEffort>,
-    /// The named Codex tier the template selected, else Standard.
-    processing_tier: ProcessingTierDisposition,
-    /// The wire the template resolved; `OpenRouter` alone selects among
-    /// several.
-    protocol: ResolvedProtocol,
-    tools: Vec<ConfiguredTool>,
-    subscription_gate: Arc<TurnScopedSubscriptionRequestGate>,
-    /// A Codex account's catalog, where configure already read it.
-    codex_catalog: Option<GatewayCodexCatalog>,
-    /// Where a Codex or `SuperGrok` catalog read adopts and offers Home's
-    /// shared catalog.
-    catalog_share: &'a HomeCatalogShare<'a>,
-    lineage: SessionLineage,
-    /// `[api] full_window`: a direct API route binds its model's full
-    /// input window instead of its working window.
-    full_window: bool,
-    /// Whether the line uses the route's hosted retrieval, which `OpenRouter`
-    /// builds only on request.
-    retrieval: bool,
-}
-
-fn effort_disposition(effort: Option<ReasoningEffort>) -> ReasoningEffortDisposition {
-    effort.map_or(
-        ReasoningEffortDisposition::Disabled,
-        ReasoningEffortDisposition::Enabled,
-    )
-}
-
-/// `OpenAI` Platform Responses for a reviewed model, stateless and without
-/// provider storage, bounded by the model's own output limit and its working
-/// window, or its full input window under `[api] full_window`.
-async fn openai(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
-    let Route {
-        gateway,
-        utc,
-        account,
-        model,
-        effort,
-        tools,
-        full_window,
-        ..
-    } = route;
-    let facts = OpenAiPlatformModelFacts::from_model_id(model)
-        .ok_or_else(|| refused("model is not a reviewed OpenAI Platform model"))?;
-    let window = if full_window {
-        let listing = plakous::openai::openai_api_bundled_listing().map_err(refused)?;
-        plakous::openai::openai_api_models(&listing)
-            .map_err(refused)?
-            .into_iter()
-            .find(|listed| listed.id() == model)
-            .map(|listed| listed.max_input_tokens())
-            .ok_or_else(|| refused("model has no reviewed full input window"))?
-    } else {
-        facts.context_window()
-    };
-    let reference =
-        CredentialReference::application(account.credential_reference()).map_err(refused)?;
-    let authority =
-        CredentialAuthorityId::new(account.source_authority("plak/openai/environment-or-file"))
-            .map_err(refused)?;
-    let source = Arc::new(
-        gateway
-            .key_source(
-                account.as_str(),
-                CredentialProviderTag::OpenAiPlatform,
-                OPENAI_PLATFORM_ORIGIN,
-                Some(reference.as_str().to_owned()),
-                authority,
-            )
-            .map_err(refused)?,
-    );
-    let authority = OpenAiPlatformModelBuilder::new(
-        reference,
-        source,
-        facts,
-        PlatformStoragePolicy::Stateless,
-        PlatformProjectPolicy::DefaultProject,
-    )
-    .clock(utc.clone())
-    .context_envelope(NonZeroU64::new(window).ok_or_else(|| refused("zero context"))?)
-    .seal()
-    .map_err(refused)?;
-    let output = NonZeroU32::new(facts.max_output_tokens())
-        .ok_or_else(|| refused("model has no output limit"))?;
-    let behavior = ProviderBehaviorConfiguration {
-        reasoning_effort: effort_disposition(effort),
-        reasoning_summary: if effort.is_some() {
-            ReasoningSummaryDisposition::Auto
-        } else {
-            ReasoningSummaryDisposition::Omit
-        },
-        reasoning_include: ReasoningIncludeDisposition::EncryptedContent,
-        ..ProviderBehaviorConfiguration::stateless_local_tools(
-            tools,
-            OutputBoundDisposition::Enforced(output),
-            RetentionDisposition::RouteContract {
-                profile: authority.descriptor().profile().clone(),
-                revision: ProviderProfileRevisionId::new(OPENAI_RESPONSES_ADAPTER_REVISION)
-                    .map_err(refused)?,
-            },
-        )
-    };
-    let selected = authority
-        .selected_configuration(behavior)
-        .map_err(refused)?;
-    let retrieval_effort =
-        effort.and_then(|effort| plakous::openai::lowest_responses_effort(&[effort]));
-    let (model, retrieval, images) = plakous::openai::configured_with_gateway_and_ports(
-        gateway,
-        utc,
-        authority,
-        selected,
-        retrieval_effort,
-    )
-    .await
-    .map_err(transient)?;
-    Ok((model, RoutePorts::hosted(retrieval, Some(Arc::new(images)))))
-}
-
-/// The reviewed xAI API model `id`, when it is usable.
-fn xai_model(id: &str) -> Option<XaiApiModel> {
-    let listed = plakous::xai::xai_api_bundled_listing().ok()?;
-    plakous::xai::xai_api_models(&listed)
-        .ok()?
-        .into_iter()
-        .find(|model| model.id() == id && *model.status() == XaiApiModelStatus::Usable)
-}
-
-/// The admitted facts and the input window a line binds, with that window:
-/// a changed review or window changes the line's configuration identity.
-fn bound_window(facts: &str, window: u64) -> Result<(Vec<u8>, NonZeroU64), ConfigureFailure> {
-    let evidence = format!("plak.cloud.model-binding.v1;{facts};window:{window};").into_bytes();
-    let window = NonZeroU64::new(window).ok_or_else(|| refused("zero context"))?;
-    Ok((evidence, window))
-}
-
-/// Behavior shared by the direct API-key routes: the template's effort,
-/// local tools only, no provider storage, the model's own output bound and
-/// the `kind` route's API-key retention contract.
-fn api_key_behavior(
-    kind: &str,
-    effort: Option<ReasoningEffort>,
-    output: u32,
-    tools: Vec<ConfiguredTool>,
-    reasoning_include: ReasoningIncludeDisposition,
-    storage: ProviderStorageDisposition,
-) -> Result<ProviderBehaviorConfiguration, ConfigureFailure> {
-    let effort = effort.ok_or_else(|| refused("this route requires a reasoning effort"))?;
-    Ok(ProviderBehaviorConfiguration {
-        reasoning_effort: ReasoningEffortDisposition::Enabled(effort),
-        reasoning_include,
-        storage,
-        ..ProviderBehaviorConfiguration::stateless_local_tools(
-            tools,
-            OutputBoundDisposition::Enforced(
-                NonZeroU32::new(output).ok_or_else(|| refused("model has no output limit"))?,
-            ),
-            RetentionDisposition::RouteContract {
-                profile: ModelAdapterProfileId::new(format!("{kind}.platform.api-key"))
-                    .map_err(refused)?,
-                revision: ProviderProfileRevisionId::new("platform-api-key-retention-v1")
-                    .map_err(refused)?,
-            },
-        )
-    })
-}
-
-/// Anthropic Messages for a reviewed model with adaptive thinking at the
-/// template's effort and required prompt caching, bounded by the model's
-/// output limit and its input
-/// window below the long-context price threshold, or its full input window
-/// under `[api] full_window`.
-async fn anthropic(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
-    let Route {
-        gateway,
-        utc,
-        account,
-        model,
-        effort,
-        tools,
-        full_window,
-        ..
-    } = route;
-    let model = AnthropicApiModel::bundled(model).map_err(refused)?;
-    let window = if full_window {
-        model.max_input_tokens()
-    } else {
-        model
-            .price_threshold_input_tokens()
-            .map_or(model.max_input_tokens(), |threshold| {
-                threshold.min(model.max_input_tokens())
-            })
-    };
-    let source: Arc<AnthropicKeySource> = Arc::new(
-        gateway
-            .key_source(
-                account.as_str(),
-                CredentialProviderTag::AnthropicPlatform,
-                ANTHROPIC_PLATFORM_ORIGIN,
-                None,
-                (),
-            )
-            .map_err(refused)?,
-    );
-    // Every bundled model caches natively: the line's stable prefix is
-    // cached as a Claude subscription line's is.
-    let behavior = ProviderBehaviorConfiguration {
-        cache: CachePolicy::Enabled {
-            requirement: CapabilityRequirement::Required,
-        },
-        ..api_key_behavior(
-            "anthropic",
-            effort,
-            model.max_tokens(),
-            tools,
-            ReasoningIncludeDisposition::Omit,
-            ProviderStorageDisposition::OmittedRouteContract,
-        )?
-    };
-    let authority = account.source_authority("plak/anthropic");
-    let (evidence, window) = bound_window(&model.facts_digest(), window)?;
-    let (model, port) = plakous::anthropic::configured_with_gateway_and_retrieval(
-        gateway, utc, source, &authority, &model, &evidence, behavior, window,
-    )
-    .await
-    .map_err(transient)?;
-    Ok((model, RoutePorts::hosted(port, None)))
-}
-
-/// xAI Platform Responses for a reviewed model, stateless with encrypted
-/// reasoning replay, bounded by its reserved output and its input window
-/// below the long-context price threshold, or its full input window under
-/// `[api] full_window`.
-async fn xai(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
-    let Route {
-        gateway,
-        utc,
-        account,
-        model,
-        effort,
-        tools,
-        full_window,
-        ..
-    } = route;
-    let model = xai_model(model).ok_or_else(|| refused("model is not a reviewed xAI model"))?;
-    let window = if full_window {
-        model.max_input_tokens()
-    } else {
-        model.working_window()
-    };
-    let authority = XaiPlatformApiKeyAuthority::new(
-        "plak/xai-api",
-        &account.source_authority("plak/xai/environment-or-file"),
-        1,
-    )
-    .map_err(refused)?;
-    let source: Arc<XaiPlatformKeySource> = Arc::new(
-        gateway
-            .key_source(
-                account.as_str(),
-                CredentialProviderTag::XaiPlatform,
-                "https://api.x.ai",
-                None,
-                authority.clone(),
-            )
-            .map_err(refused)?,
-    );
-    // The exact route's own integration contract is its retention.
-    let provisional = plakous::xai::xai_platform_selection_for(
-        model.id(),
-        api_key_behavior(
-            "xai-api",
-            effort,
-            model.max_tokens(),
-            tools,
-            ReasoningIncludeDisposition::EncryptedContent,
-            ProviderStorageDisposition::DisabledOnWire,
-        )?,
-    )
-    .map_err(refused)?;
-    let mut behavior = provisional.behavior().clone();
-    behavior.retention = RetentionDisposition::RouteContract {
-        profile: provisional.route().integration_profile().clone(),
-        revision: provisional.route().integration_revision().clone(),
-    };
-    let selected =
-        plakous::xai::xai_platform_selection_for(model.id(), behavior).map_err(refused)?;
-    let (evidence, window) = bound_window(&model.facts_digest(), window)?;
-    let retrieval_effort = plakous::xai::lowest_responses_effort(model.efforts());
-    let (configured, retrieval, images) = plakous::xai::configured_with_gateway_and_ports(
-        gateway,
-        utc,
-        authority,
-        source,
-        window,
-        selected,
-        &evidence,
-        retrieval_effort,
-    )
-    .await
-    .map_err(transient)?;
-    Ok((
-        configured,
-        RoutePorts::hosted(retrieval, Some(Arc::new(images))),
-    ))
-}
-
-/// The credential header names the gateway injects for each subscription
-/// account kind; API-key routes resolve no credential fields here.
-fn credential_headers(kind: &str) -> Option<&'static [&'static str]> {
-    use plakous::gateway::pins::{anthropic, openai, xai};
-    match kind {
-        "claude" => Some(anthropic::CLAUDE_CREDENTIAL_HEADERS),
-        "codex" => Some(openai::CODEX_CREDENTIAL_HEADERS),
-        "grok" => Some(xai::SUPERGROK_CREDENTIAL_HEADERS),
-        _ => None,
-    }
-}
-
-/// The provider behavior shared by the subscription routes: the template's
-/// effort, local tools only, no provider storage, the route's own
-/// integration contract as retention, and the dialect choices of `shape`.
-fn subscription_selection(
-    provider: NativeProvider,
-    model: &str,
-    effort: Option<ReasoningEffort>,
-    processing_tier: ProcessingTierDisposition,
-    tools: Vec<ConfiguredTool>,
-    SubscriptionShape {
-        summary,
-        include,
-        cache,
-        output_bound,
-        storage,
-        parallel,
-    }: SubscriptionShape,
-) -> Result<SelectedProviderConfiguration, ConfigureFailure> {
-    // A request without tools has no parallel calls to allow.
-    let parallel_tools = if parallel && !tools.is_empty() {
-        ParallelToolDisposition::Enabled
-    } else {
-        ParallelToolDisposition::Disabled
-    };
-    let route = gateway_route_selection(provider, model).map_err(refused)?;
-    let retention = RetentionDisposition::RouteContract {
-        profile: route.integration_profile().clone(),
-        revision: route.integration_revision().clone(),
-    };
-    SelectedProviderConfiguration::new(
-        route,
-        ProviderBehaviorConfiguration {
-            processing_tier,
-            reasoning_effort: effort_disposition(effort),
-            reasoning_summary: summary,
-            reasoning_include: include,
-            cache,
-            parallel_tools,
-            storage,
-            ..ProviderBehaviorConfiguration::stateless_local_tools(tools, output_bound, retention)
-        },
-    )
-    .map_err(refused)
-}
-
-/// A subscription route's configure failure: a selection the resolved model
-/// or this build cannot compile is refused; the gateway's custody, the
-/// login, its compatibility acceptance and the live catalog may recover.
-fn subscription_failure(error: GatewaySubscriptionError) -> ConfigureFailure {
-    match error {
-        GatewaySubscriptionError::Account
-        | GatewaySubscriptionError::Unavailable
-        | GatewaySubscriptionError::ParallelTools { .. }
-        | GatewaySubscriptionError::Configuration(_) => refused(error),
-        _ => transient(error),
-    }
-}
-
-/// A configured subscription route and the retrieval and image ports its
-/// resolution built over the same login.
-fn subscription_ports(route: GatewaySubscriptionRoute) -> Configured {
-    (
-        route.configured,
-        RoutePorts {
-            retrieval: Some(route.retrieval),
-            image_gen: route.image_gen,
-            reresolution: route.reresolution,
-        },
-    )
-}
-
-/// The dialect choices that differ between subscription routes.
-struct SubscriptionShape {
-    summary: ReasoningSummaryDisposition,
-    include: ReasoningIncludeDisposition,
-    cache: CachePolicy,
-    output_bound: OutputBoundDisposition,
-    storage: ProviderStorageDisposition,
-    /// The route allows parallel tool calls: Claude always, and Codex where
-    /// its catalog's standard (not Responses Lite) rows require it.
-    parallel: bool,
-}
-
-/// Claude subscription Messages for an enrolled model, with required prompt
-/// caching and parallel tool calls, bounded by the model's enrolled output
-/// limit.
-async fn claude(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
-    let Route {
-        gateway,
-        utc,
-        account,
-        model,
-        effort,
-        processing_tier,
-        tools,
-        subscription_gate,
-        lineage,
-        ..
-    } = route;
-    let output = NonZeroU32::new(plakous::anthropic::claude_max_output_tokens(model))
-        .ok_or_else(|| refused("model has no output limit"))?;
-    let selected = subscription_selection(
-        NativeProvider::Claude,
-        model,
-        effort,
-        processing_tier,
-        tools,
-        SubscriptionShape {
-            summary: ReasoningSummaryDisposition::Omit,
-            include: ReasoningIncludeDisposition::Omit,
-            cache: CachePolicy::Enabled {
-                requirement: CapabilityRequirement::Required,
-            },
-            output_bound: OutputBoundDisposition::Enforced(output),
-            storage: ProviderStorageDisposition::OmittedRouteContract,
-            parallel: true,
-        },
-    )?;
-    plakous::subscriptions::claude_with_gateway(
-        gateway,
-        utc,
-        account.as_str(),
-        subscription_gate,
-        &selected,
-        lineage,
-    )
-    .await
-    .map(subscription_ports)
-    .map_err(subscription_failure)
-}
-
-/// Codex subscription Responses for a catalog-admitted model, stateless with
-/// encrypted reasoning replay; the route carries no output bound.
-async fn codex(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
-    let Route {
-        gateway,
-        utc,
-        account,
-        model,
-        effort,
-        processing_tier,
-        tools,
-        subscription_gate,
-        codex_catalog,
-        catalog_share,
-        ..
-    } = route;
-    let build = |parallel: bool, tools: Vec<ConfiguredTool>| {
-        subscription_selection(
-            NativeProvider::Codex,
-            model,
-            effort,
-            processing_tier.clone(),
-            tools,
-            SubscriptionShape {
-                summary: if effort.is_some() {
-                    ReasoningSummaryDisposition::Auto
-                } else {
-                    ReasoningSummaryDisposition::Omit
-                },
-                include: ReasoningIncludeDisposition::EncryptedContent,
-                cache: CachePolicy::Disabled,
-                output_bound: OutputBoundDisposition::NoRequestBound,
-                storage: ProviderStorageDisposition::DisabledOnWire,
-                parallel,
-            },
-        )
-    };
-    // Enrolled Responses-Lite Codex models do not advertise ParallelTools and
-    // require parallel: false. Prefer parallel: false so every release-enrolled
-    // Lite model configures in one call; configure again with the behavior the
-    // catalog row admits only when it rejects that choice.
-    let catalog = match codex_catalog {
-        Some(catalog) => catalog,
-        None => GatewayCodexCatalog::read_shared(
-            gateway,
-            utc,
-            account.as_str(),
-            subscription_gate,
-            catalog_share,
-        )
-        .await
-        .map_err(subscription_failure)?,
-    };
-    let selected = build(false, tools.clone())?;
-    match catalog.configure(&selected).await {
-        Ok(configured) => Ok(subscription_ports(configured)),
-        Err(GatewaySubscriptionError::ParallelTools { admitted: true }) => {
-            let selected = build(true, tools)?;
-            catalog
-                .configure(&selected)
-                .await
-                .map(subscription_ports)
-                .map_err(subscription_failure)
-        }
-        Err(error) => Err(subscription_failure(error)),
-    }
-}
-
-/// `SuperGrok` subscription Responses for a catalog-admitted model, stateless
-/// with encrypted reasoning replay, bounded by its enrolled output limit.
-async fn grok(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
-    /// The product's Responses output ceiling for subscription routes.
-    const RESPONSE_OUTPUT_CEILING: u32 = 32_768;
-    let Route {
-        gateway,
-        utc,
-        account,
-        model,
-        effort,
-        processing_tier,
-        tools,
-        subscription_gate,
-        catalog_share,
-        ..
-    } = route;
-    let output = plakous::xai::grok_max_output_tokens(model)
-        .map(|ceiling| ceiling.min(RESPONSE_OUTPUT_CEILING))
-        .and_then(NonZeroU32::new)
-        .ok_or_else(|| refused("model has no enrolled output limit"))?;
-    let selected = subscription_selection(
-        NativeProvider::Xai,
-        model,
-        effort,
-        processing_tier,
-        tools,
-        SubscriptionShape {
-            summary: ReasoningSummaryDisposition::Concise,
-            include: ReasoningIncludeDisposition::EncryptedContent,
-            cache: CachePolicy::Disabled,
-            output_bound: OutputBoundDisposition::Enforced(output),
-            storage: ProviderStorageDisposition::DisabledOnWire,
-            parallel: false,
-        },
-    )?;
-    plakous::subscriptions::grok_with_gateway(
-        gateway,
-        utc,
-        account.as_str(),
-        subscription_gate,
-        &selected,
-        catalog_share,
-    )
-    .await
-    .map(subscription_ports)
-    .map_err(subscription_failure)
-}
-
-/// `OpenRouter` on the template's wire (Chat, Responses or Messages) under
-/// `OpenRouter`'s gateway-default retention with Plak's attribution, as native
-/// `plakd` ran it, for a discovered model one of whose endpoints admits the
-/// complete request and the template's effort, bounded by the route's
-/// reported output and input limits for that wire.
-async fn openrouter(route: Route<'_>) -> Result<Configured, ConfigureFailure> {
-    use plakous::openrouter::{
-        OPENROUTER_CHAT_PROTOCOL_ID, OPENROUTER_MESSAGES_PROTOCOL_ID,
-        OPENROUTER_RESPONSES_PROTOCOL_ID,
-    };
-    let Route {
-        gateway,
-        utc,
-        account,
-        model,
-        effort,
-        protocol,
-        tools,
-        retrieval,
-        ..
-    } = route;
-    let authority = OpenRouterCredentialBinding::platform(
-        "plak.openrouter",
-        account.source_authority("plak.product-secrets.openrouter.v1"),
-    )
-    .map_err(refused)?;
-    let router = OpenRouterChatClient::connect_gateway(
-        gateway,
-        utc,
-        Arc::new(
-            gateway
-                .key_source(
-                    account.as_str(),
-                    CredentialProviderTag::OpenRouterPlatform,
-                    "https://openrouter.ai",
-                    None,
-                    authority,
-                )
-                .map_err(refused)?,
-        ),
-        OpenRouterRetentionPolicy::gateway_default(),
-    )
-    .map_err(refused)?
-    .with_plak_attribution()
-    .map_err(refused)?;
-    // Discovery reads OpenRouter through the gateway, which may recover;
-    // what the discovered model admits is the settings' to change.
-    let evidence = router.discover_exact(model).await.map_err(transient)?;
-    let enumerated = evidence
-        .reasoning()
-        .and_then(|reasoning| reasoning.supported_efforts());
-    let budget = evidence
-        .reasoning()
-        .is_some_and(plakous::openrouter::OpenRouterReasoningFacts::supports_max_tokens);
-    construct::openrouter_effort(effort, enumerated, budget).map_err(refused)?;
-    let context = evidence.context_length();
-    // Chat sends an explicit reasoning disable to a model that reasons by
-    // default, so its bounds are read with reasoning on the wire.
-    let disables_reasoning = protocol == ResolvedProtocol::Chat
-        && effort.is_none()
-        && evidence
-            .reasoning()
-            .is_some_and(|reasoning| reasoning.default_enabled() && !reasoning.mandatory());
-    let reasoning = effort.is_some() || disables_reasoning;
-    let protocol_id = match protocol {
-        ResolvedProtocol::Chat => OPENROUTER_CHAT_PROTOCOL_ID,
-        ResolvedProtocol::Responses => OPENROUTER_RESPONSES_PROTOCOL_ID,
-        ResolvedProtocol::Messages => OPENROUTER_MESSAGES_PROTOCOL_ID,
-    };
-    if !evidence
-        .gateway_admits(protocol_id, reasoning)
-        .map_err(refused)?
-    {
-        return Err(refused(format!(
-            "no OpenRouter endpoint of `{model}` admits the complete {protocol_id} request \
-             the Plak agent sends"
-        )));
-    }
-    let output = evidence
-        .gateway_output_bound(protocol_id, reasoning)
-        .map_err(refused)?;
-    let input = evidence
-        .gateway_maximum_projected_input(protocol_id, reasoning, output)
-        .map_err(refused)?;
-    let wire = construct::openrouter_wire(protocol, effort.is_some());
-    let behavior = ProviderBehaviorConfiguration {
-        reasoning_effort: effort_disposition(effort),
-        replay: wire.replay,
-        ..ProviderBehaviorConfiguration::stateless_local_tools(
-            tools,
-            OutputBoundDisposition::DerivedFromRoute(output),
-            RetentionDisposition::RouteContract {
-                profile: ModelAdapterProfileId::new(wire.profile).map_err(refused)?,
-                revision: ProviderProfileRevisionId::new(wire.revision).map_err(refused)?,
-            },
-        )
-    };
-    let port: Option<Arc<dyn RetrievalPort>> = if retrieval {
-        Some(Arc::new(plakous::openrouter::OpenRouterRetrievalPort::new(
-            router.retrieval(evidence.clone()).map_err(refused)?,
-        )))
-    } else {
-        None
-    };
-    let configured = match protocol {
-        ResolvedProtocol::Chat => router
-            .configured_gateway_managed_behavior(
-                evidence,
-                router
-                    .custom_context_contract(context, input)
-                    .map_err(refused)?,
-                behavior,
-            )
-            .map_err(refused),
-        ResolvedProtocol::Responses => router
-            .configured_responses_gateway_managed_behavior(
-                evidence,
-                router
-                    .custom_responses_context_contract(context, input)
-                    .map_err(refused)?,
-                behavior,
-            )
-            .map_err(refused),
-        ResolvedProtocol::Messages => router
-            .configured_messages_gateway_managed_behavior(
-                evidence,
-                router
-                    .custom_messages_context_contract(context, input)
-                    .map_err(refused)?,
-                behavior,
-            )
-            .map_err(refused),
-    }?;
-    Ok((
-        configured,
-        RoutePorts {
-            retrieval: port,
-            ..RoutePorts::default()
-        },
-    ))
-}
-
-/// Chat Completions on the home's operator-configured compatible server
-/// (`llama.cpp`, vLLM, Ollama and the like), which a Worker cannot reach
-/// itself: every exchange relays through the gateway. The gateway must pin
-/// this exact endpoint, and it alone holds the optional bearer. The model is
-/// a literal bounded by the operator's declared window and output.
-async fn openai_compat(
-    route: Route<'_>,
-    compat: Option<&OpenAiCompatRoute>,
-) -> Result<ConfiguredLanguageModel, ConfigureFailure> {
-    let Route {
-        gateway,
-        utc,
-        account,
-        model,
-        tools,
-        ..
-    } = route;
-    let compat = compat.ok_or_else(|| refused("the line has no openai_compat endpoint"))?;
-    let client = plakous::openai_compat::connect_gateway(
-        gateway,
-        utc,
-        compat.endpoint.clone(),
-        account.as_str(),
-    )
-    .await
-    .map_err(|_| {
-        transient(
-            "the gateway does not hold this home's openai_compat endpoint; set the same \
-             base_url under [openai_compat] in gateway.toml and restart the gateway",
-        )
-    })?;
-    client
-        .configure(
-            model,
-            compat.context_window,
-            compat.max_output_tokens,
-            compat.profile,
-            tools,
-            LocalDurabilityDisposition::DurableRequired,
-        )
-        .map_err(refused)
 }
 
 /// One admitted Line object activation.
