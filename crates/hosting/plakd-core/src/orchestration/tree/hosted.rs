@@ -714,7 +714,8 @@ impl ProductAgentTree {
     }
 
     /// Whether `caller`'s message to `target` re-tasks it: the target is
-    /// the caller's child, idle, with a finished attempt.
+    /// the caller's child, idle, with a finished attempt or one that needs
+    /// recovery, which reopens on the same conversation.
     pub(super) fn hosted_retasks(&self, caller: &str, target: &str) -> bool {
         let Some(node) = self.nodes.get(target) else {
             return false;
@@ -723,7 +724,10 @@ impl ProductAgentTree {
             && self.hosted_active_turn(target).is_none()
             && matches!(
                 node.status,
-                NodeStatus::Completed | NodeStatus::Failed | NodeStatus::Interrupted
+                NodeStatus::Completed
+                    | NodeStatus::Failed
+                    | NodeStatus::Interrupted
+                    | NodeStatus::RecoveryRequired
             )
     }
 

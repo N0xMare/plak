@@ -121,6 +121,10 @@ pub const PLAK_CHILD_SUBMIT_NUDGE_REMINDER_TEMPLATE: &str = "Your previous turn 
 /// subagents still run; `{agents}`.
 pub const PLAK_CHILD_LIVE_SUBAGENTS_NUDGE_TEMPLATE: &str = "Your previous turn ended while your subagents {agents} are still working, so your assignment is not finished. Wait for them with wait_agents and use their results, or stop the ones you no longer need with stop_agent, then finish your assignment. If you keep ending your turn with subagents still working, they are closed.";
 
+/// The host's note on a re-task of a child whose previous attempt ended
+/// needing recovery.
+pub const PLAK_CHILD_REOPENED_AFTER_RECOVERY_NOTE: &str = "Host note: your previous attempt stopped needing recovery. The outcome of its last tool call is unknown and the host did not run it again. Inspect whatever that call may have changed before you continue.";
+
 /// Second submit harness nudge; `{schema}`.
 pub const PLAK_CHILD_SUBMIT_NUDGE_FORCE_TEMPLATE: &str = "Required: call submit_result now (top-level tool, or inside a cell when that is the only callable path) with a schema-valid result object. Ending this turn without it ends the assignment as completed_without_submission.\n\nResult schema:\n{schema}";
 

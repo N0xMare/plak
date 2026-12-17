@@ -4957,3 +4957,65 @@ fn a_failed_childs_result_says_why_and_a_quota_refusal_blocks_it() {
         }
     }
 }
+
+#[test]
+fn a_parent_reopens_its_child_that_needs_recovery_on_the_same_conversation() {
+    use crate::orchestration::protocol::{AttemptStatus, NodeStatus};
+    use crate::orchestration::tree::AgentCommandKind;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let (child, start) = running(&tree, dir, 110, spawn());
+    send(
+        &tree,
+        &child,
+        2,
+        facts(
+            "c1",
+            2,
+            vec![ended(
+                &start.command.command_id,
+                turn(1),
+                FeedTurnOutcome::RecoveryRequired,
+            )],
+        ),
+        120,
+    );
+    assert_eq!(status(&tree, "c1"), NodeStatus::RecoveryRequired);
+    let reopened = tool(
+        &tree,
+        2,
+        "reopen",
+        TopologyTool::MessageAgent(mail_to("c1", "check what landed, then finish")),
+    );
+    assert!(
+        matches!(&reopened, Settlement::Applied(body) if body["result"]["disposition"] == "started"),
+        "{reopened:?}"
+    );
+    assert_eq!(status(&tree, "c1"), NodeStatus::Pending);
+    let prior = tree
+        .store
+        .update_with(|_, rows| {
+            Ok(rows
+                .attempts()
+                .values()
+                .find(|attempt| attempt.attempt_id.to_string() == "c1-a1")
+                .map(|attempt| attempt.status))
+        })
+        .unwrap();
+    assert_eq!(prior, Some(AttemptStatus::RecoveryRequired));
+    let effect = effects(&tree, 130)
+        .into_iter()
+        .find(|effect| effect.command.kind == AgentCommandKind::Followup)
+        .expect("the reopen starts a turn");
+    assert_eq!(effect.line_id, start.line_id, "the same conversation");
+    let text = &effect.command.text;
+    assert!(
+        text.starts_with(crate::hosted::child_prompts::PLAK_CHILD_REOPENED_AFTER_RECOVERY_NOTE)
+            && text.contains("check what landed, then finish"),
+        "{text}"
+    );
+}

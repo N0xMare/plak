@@ -565,7 +565,21 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 let attempt = tree
                     .attempt(&mail.to)
                     .ok_or_else(|| TreeStoreError::corrupt("followup attempt missing"))?;
-                let text = self.assignment(tx, tree, &mail.to, &node.prompt, Some(&mail.body))?;
+                let mut text =
+                    self.assignment(tx, tree, &mail.to, &node.prompt, Some(&mail.body))?;
+                // A child reopened from recovery is told its last tool
+                // call's outcome is unknown; nothing replays it.
+                if attempt
+                    .retry_of
+                    .as_ref()
+                    .and_then(|id| tree.attempts().get(id))
+                    .is_some_and(|prior| prior.status == AttemptStatus::RecoveryRequired)
+                {
+                    text = format!(
+                        "{}\n\n{text}",
+                        crate::hosted::child_prompts::PLAK_CHILD_REOPENED_AFTER_RECOVERY_NOTE
+                    );
+                }
                 (
                     format!("followup:{}", attempt.attempt_id),
                     AgentCommandKind::Followup,
