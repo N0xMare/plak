@@ -15,6 +15,13 @@ use crate::families::responses::{ResponsesAttemptDialectData, attempt::decode_jo
 
 // The model owns the client and ID source for the lifetime of recovery. The
 // journal decoder must always use that same model's attempt and descriptor.
+#[cfg(all(
+    feature = "gateway-client",
+    any(
+        feature = "openai-native-auth",
+        all(feature = "xai-native-auth", not(target_arch = "wasm32"))
+    )
+))]
 macro_rules! responses_recovery {
     ($model:ident, $client:expr, $ids:expr) => {
         fn recover_round(
@@ -38,6 +45,13 @@ macro_rules! responses_recovery {
         }
     };
 }
+#[cfg(all(
+    feature = "gateway-client",
+    any(
+        feature = "openai-native-auth",
+        all(feature = "xai-native-auth", not(target_arch = "wasm32"))
+    )
+))]
 pub(crate) use responses_recovery;
 
 // Existing direct-call journals store {"live":{},"seen":[]}. Keep the

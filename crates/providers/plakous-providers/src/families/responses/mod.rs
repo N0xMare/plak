@@ -75,7 +75,15 @@ mod model_host;
         )
     )
 ))]
-pub(crate) use model_host::journal::{recover_responses_round, responses_recovery};
+pub(crate) use model_host::journal::recover_responses_round;
+#[cfg(all(
+    feature = "gateway-client",
+    any(
+        feature = "openai-native-auth",
+        all(feature = "xai-native-auth", not(target_arch = "wasm32"))
+    )
+))]
+pub(crate) use model_host::journal::responses_recovery;
 mod request;
 mod response;
 mod retrieval;

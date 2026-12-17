@@ -259,7 +259,7 @@ async fn a_configured_post_pin_without_a_key_relays_without_credentials() {
     assert!(injected.omits_credentials());
     assert_eq!(
         format!("{injected:?}"),
-        "Injection { values: 0, holding: false, cut: false, guarded: false, reuse_upstream: false, resumable: true, omit_custodied: true }"
+        "Injection { values: 0, holding: false, cut: false, guarded: false, resumable: true, omit_custodied: true }"
     );
     // The pin, the custodied names and the fence are checked all the same.
     for (request, refusal) in [
@@ -320,7 +320,7 @@ async fn injection_checks_the_pin_row_names_and_fence_before_lowering_the_key() 
         .unwrap();
     assert_eq!(
         format!("{injected:?}"),
-        "Injection { values: 1, holding: false, cut: false, guarded: false, reuse_upstream: true, resumable: true, omit_custodied: false }"
+        "Injection { values: 1, holding: false, cut: false, guarded: false, resumable: true, omit_custodied: false }"
     );
     let mut catalog = envelope(
         "openai/work",
@@ -336,7 +336,10 @@ async fn injection_checks_the_pin_row_names_and_fence_before_lowering_the_key() 
         )
         .await
         .unwrap();
-    assert!(format!("{injected:?}").contains("reuse_upstream: false"));
+    assert_eq!(
+        format!("{injected:?}"),
+        "Injection { values: 1, holding: false, cut: false, guarded: false, resumable: false, omit_custodied: false }"
+    );
 
     let custody = &custody;
     let refused = |envelope| async move {
