@@ -1,26 +1,35 @@
 pub use crate::responses_images::XaiImagePort;
 pub use crate::responses_retrieval::XaiRetrievalPort;
-pub use plakous_providers::xai::XAI_PLATFORM_REVIEW_DUE_AT_UNIX_SECONDS;
-pub use plakous_providers::xai::{
-    ApiKey, GrokCodingProfile, SUPERGROK_ALLOW_TOOL_RESULT_IMAGES,
+pub use plakous_providers::routes::supergrok_oauth::{
+    SUPERGROK_ALLOW_TOOL_RESULT_IMAGES, SUPERGROK_HOSTED_RETRIEVAL,
     SUPERGROK_REFERENCE_CLIENT_VERSION, SUPERGROK_RESPONSES_ORIGIN, SUPERGROK_RESPONSES_PATH,
-    SuperGrokResponsesDialect, XAI_PLATFORM_GROK_46_CONTEXT_TOKENS, XAI_PLATFORM_GROK_46_MODEL,
-    XAI_PLATFORM_MAX_OUTPUT_TOKENS, XaiApiModel, XaiApiModelError, XaiApiModelStatus, XaiAuthError,
-    XaiGrokSubscriptionRoute, XaiListedModel, XaiModel, XaiModelError, XaiPlatformApiKeyAuthority,
-    XaiPlatformApiKeyRequest, XaiPlatformBuildError, XaiPlatformKeyGeneration,
-    XaiPlatformKeySource, XaiPlatformModel, XaiResolvedModel, XaiRouteError,
-    accept_xai_listed_models, list_xai_api_models, supergrok_tool_image_adapter_revision,
+    SuperGrokResponsesDialect, XaiGrokSubscriptionRoute, grok_max_output_tokens,
+    supergrok_tool_image_adapter_revision,
+};
+pub use plakous_providers::routes::xai_api::{
+    ApiKey, XAI_API_HOSTED_RETRIEVAL, XAI_IMAGE_MODEL, XAI_PLATFORM_GROK_46_CONTEXT_TOKENS,
+    XAI_PLATFORM_GROK_46_MODEL, XAI_PLATFORM_MAX_OUTPUT_TOKENS,
+    XAI_PLATFORM_REVIEW_DUE_AT_UNIX_SECONDS, XaiApiModel, XaiApiModelError, XaiApiModelStatus,
+    XaiImages, XaiListedModel, XaiPlatformApiKeyAuthority, XaiPlatformApiKeyRequest,
+    XaiPlatformBuildError, XaiPlatformKeyGeneration, XaiPlatformKeySource, XaiPlatformModel,
+    XaiRetrieval, accept_xai_listed_models, list_xai_api_models, lowest_responses_effort,
     xai_api_bundled_listing, xai_api_key_fingerprint, xai_api_key_generation, xai_api_models,
     xai_platform_selection, xai_platform_selection_for,
 };
-pub use plakous_providers::xai::{SUPERGROK_HOSTED_RETRIEVAL, XAI_API_HOSTED_RETRIEVAL};
-pub use plakous_providers::xai::{XAI_IMAGE_MODEL, XaiImages};
-pub use plakous_providers::xai::{XaiRetrieval, lowest_responses_effort};
+/// A configured xAI route model.
+pub type XaiLanguageModel = plakous_providers::seam::RouteModel;
+/// An exact xAI model id.
+pub type XaiModel = plakous_model::ModelId;
+/// A resolved xAI model's descriptor.
+pub type XaiResolvedModel = plakous_model::ResolvedModelDescriptor;
+/// The `SuperGrok` compatibility profile.
+#[cfg(feature = "grok")]
+pub type GrokCodingProfile =
+    plakous_providers::routes::supergrok_oauth::XaiSubscriptionIntegrationProfile;
 
 #[cfg(feature = "grok")]
-pub use plakous_providers::xai::{
-    StandardXaiHttpConfig, XaiLanguageModel, XaiLanguageModelConfigError,
-    compile_supergrok_subscription_configuration, grok_max_output_tokens,
+pub use plakous_providers::routes::supergrok_oauth::{
+    StandardXaiHttpConfig, compile_supergrok_subscription_configuration,
 };
 
 /// Configures the exact xAI Platform route over the host's v3 credential gateway.

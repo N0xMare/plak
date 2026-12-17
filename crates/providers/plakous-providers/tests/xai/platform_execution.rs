@@ -687,16 +687,7 @@ async fn local_tool_and_encrypted_reasoning_round_trip_reconstructs_exact_bindin
         })
         .ok_or("tool call")?;
     assert_eq!(call.arguments(), Some(&serde_json::json!({"q":"fixture"})));
-    let candidate = output
-        .family_artifact_candidate()
-        .ok_or("maintained adapter omitted replay artifact")?;
-    let active = ActiveFamilyArtifact::new(
-        candidate.family(),
-        candidate.schema_revision(),
-        candidate.codec_revision(),
-        candidate.binding(),
-        candidate.bytes().to_vec(),
-    )?;
+    assert!(output.family_artifact_candidate().is_none());
     input.extend_from_slice(output.output());
     input.push(ConversationItem::new(
         EntryId::from_str("00000000-0000-4000-8000-000000000202")?,
@@ -720,7 +711,7 @@ async fn local_tool_and_encrypted_reasoning_round_trip_reconstructs_exact_bindin
     let events = execute_request(
         &reopened,
         tool_request(&reopened, input.clone(), 302)?,
-        Some(active.clone()),
+        None,
         CancellationToken::new(),
     )
     .await?;
@@ -747,62 +738,47 @@ async fn local_tool_and_encrypted_reasoning_round_trip_reconstructs_exact_bindin
                 && item["encrypted_content"] == "synthetic-xai-ciphertext"),
         "encrypted replay was omitted: {body}"
     );
-    // Canonical projection explicitly declares omission for the reasoning
-    // envelope when the managed artifact cannot authorize native replay.
+    // Canonical projection keeps the envelope as replay-only reasoning, which
+    // history strips at the first rewritten position.
     assert!(
         input
             .iter()
             .flat_map(ConversationItem::blocks)
             .any(|block| {
-                matches!(block, ContentBlock::Opaque(opaque)
-            if opaque.fallback() == &OpaqueFallback::Omit
-                && opaque.replay().payload().get().contains("synthetic-xai-ciphertext"))
+                matches!(block, ContentBlock::Reasoning(reasoning)
+            if reasoning.visibility() == ReasoningVisibility::OpaqueReplay
+                && reasoning.replay().is_some_and(|replay| replay
+                    .payload()
+                    .get()
+                    .contains("synthetic-xai-ciphertext")))
             })
     );
     *source.key.lock().unwrap() = Some("different-synthetic-account-key".into());
-    for retained_artifact in [None, Some(active)] {
-        let (client, origin, peer) = endpoint(response(XAI_PLATFORM_GROK_46_MODEL, 200)).await?;
-        let changed = configured(source.clone(), selection.clone(), client, origin).await?;
-        let before = source.resolves.load(Ordering::SeqCst);
-        let has_artifact = retained_artifact.is_some();
-        let result = execute_request(
-            &changed,
-            tool_request(&changed, input.clone(), 303)?,
-            retained_artifact,
-            CancellationToken::new(),
+    // A rotated key changes the replay scope: no encrypted item crosses it.
+    let (client, origin, peer) = endpoint(response(XAI_PLATFORM_GROK_46_MODEL, 200)).await?;
+    let changed = configured(source.clone(), selection.clone(), client, origin).await?;
+    let result = execute_request(
+        &changed,
+        tool_request(&changed, input.clone(), 303)?,
+        None,
+        CancellationToken::new(),
+    )
+    .await;
+    assert!(result?.iter().all(Result::is_ok));
+    let wire = peer.await??;
+    let end = wire
+        .windows(4)
+        .position(|part| part == b"\r\n\r\n")
+        .ok_or("headers")?;
+    let body: serde_json::Value = serde_json::from_slice(&wire[end + 4..])?;
+    assert!(!body.to_string().contains("synthetic-xai-ciphertext"));
+    let projected = body["input"].as_array().ok_or("input")?;
+    assert!(!projected.iter().any(|item| item["type"] == "reasoning"));
+    assert!(
+        projected.iter().any(
+            |item| item["type"] == "function_call_output" && item["output"] == "fixture result"
         )
-        .await;
-        if has_artifact {
-            assert!(
-                result.is_err(),
-                "foreign managed artifact must refuse preparation"
-            );
-            assert_eq!(source.resolves.load(Ordering::SeqCst), before);
-            assert!(
-                !peer.is_finished(),
-                "foreign managed artifact reached the network"
-            );
-            peer.abort();
-            let _ = peer.await;
-        } else {
-            assert!(result?.iter().all(Result::is_ok));
-            let wire = peer.await??;
-            let end = wire
-                .windows(4)
-                .position(|part| part == b"\r\n\r\n")
-                .ok_or("headers")?;
-            let body: serde_json::Value = serde_json::from_slice(&wire[end + 4..])?;
-            assert!(!body.to_string().contains("synthetic-xai-ciphertext"));
-            let projected = body["input"].as_array().ok_or("input")?;
-            assert!(!projected.iter().any(|item| item["type"] == "reasoning"));
-            assert!(
-                projected
-                    .iter()
-                    .any(|item| item["type"] == "function_call_output"
-                        && item["output"] == "fixture result")
-            );
-        }
-    }
+    );
     Ok(())
 }
 
@@ -918,15 +894,16 @@ async fn unsupported_behavior_refuses_before_credentials_and_reviews_never_expir
         XAI_PLATFORM_REVIEW_DUE_AT_UNIX_SECONDS + 10 * 365 * 86_400,
         0,
     )?;
-    XaiPlatformModel::preflight_configuration(&selected(ReasoningEffort::Low)?)?;
-    assert_eq!(source.grants.load(Ordering::SeqCst), 0);
     let model = Arc::new(XaiPlatformModel::new(
         authority(),
         source.clone(),
         NonZeroU64::new(65_536).unwrap(),
         selected(ReasoningEffort::Low)?,
         Arc::new(FixedClock::new(decade_past_review)),
-    )?);
+    )?)
+    .configured()
+    .await?
+    .model();
     let runtime = model
         .revalidate_runtime_authority(decade_past_review)
         .await?;
@@ -984,52 +961,10 @@ async fn key_revoked_after_preparation_is_fenced_at_dispatch() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn hosted_code_witness_remains_non_executable() -> TestResult {
-    let profile = ModelAdapterProfileId::new(XAI_PLATFORM_GROK_46_HOSTED_CODE_PROFILE)?;
-    let revision = ProviderProfileRevisionId::new(XAI_PLATFORM_GROK_46_HOSTED_CODE_REVISION)?;
-    let mut behavior = selected(ReasoningEffort::Low)?.behavior().clone();
-    behavior.hosted_tools = vec![HostedTool::CodeInterpreter];
-    behavior.retention = RetentionDisposition::RouteContract {
-        profile: profile.clone(),
-        revision: revision.clone(),
-    };
-    let selection = SelectedProviderConfiguration::new(
-        ProviderRouteSelection::new(
-            ProtocolId::new(XaiDialect::PlatformResponses2026_08.protocol_id())?,
-            RouteId::new(XaiRouteKind::PlatformApiKey.route_id())?,
-            profile,
-            revision,
-            ModelAdapterProfileId::new(XAI_PLATFORM_API_KEY_AUTH_PROFILE)?,
-            ProviderProfileRevisionId::new(XAI_PLATFORM_API_KEY_AUTH_REVISION)?,
-            ProviderAuthorityClassId::new(XAI_PLATFORM_API_KEY_AUTHORITY_CLASS)?,
-            CredentialSelectionId::new(XAI_PLATFORM_API_KEY_CREDENTIAL_SELECTION)?,
-            ModelId::new(XAI_PLATFORM_GROK_46_MODEL)?,
-        ),
-        behavior,
-    )?;
-    assert!(matches!(
-        compile_xai_platform_grok_46_hosted_code_configuration(
-            &selection,
-            XaiPlatformHostedCodeWitness::reviewed_grok_46()?,
-            &authority()
-        ),
-        Err(XaiPlatformConfigurationError::HostedCodeProductExtensionDisabled)
-    ));
-    Ok(())
-}
-
 #[tokio::test]
 async fn public_constructor_keeps_caller_capacity_distinct_from_maintained_adapter() -> TestResult {
     let source = Arc::new(Source::new());
-    let configured = XaiPlatformModel::from_behavior(
-        authority(),
-        source.clone(),
-        NonZeroU64::new(65_536).unwrap(),
-        selected(ReasoningEffort::Low)?.behavior().clone(),
-        clock(),
-    )
-    .await?;
+    let configured = from_behavior(source.clone()).await?;
     let descriptor = configured.registered().descriptor();
     assert_eq!(descriptor.integration_class(), IntegrationClass::Standard);
     assert!(matches!(
@@ -1040,27 +975,25 @@ async fn public_constructor_keeps_caller_capacity_distinct_from_maintained_adapt
             .evidence_class(),
         ContextEvidenceClass::CustomEnvelope { .. }
     ));
-    let same = XaiPlatformModel::from_behavior(
-        authority(),
-        source.clone(),
-        NonZeroU64::new(65_536).unwrap(),
-        selected(ReasoningEffort::Low)?.behavior().clone(),
-        clock(),
-    )
-    .await?;
+    let same = from_behavior(source.clone()).await?;
     assert_eq!(configured.configuration(), same.configuration());
     *source.key.lock().unwrap() = Some("rotated-synthetic-key".to_owned());
-    let rotated = XaiPlatformModel::from_behavior(
-        authority(),
-        source.clone(),
-        NonZeroU64::new(65_536).unwrap(),
-        selected(ReasoningEffort::Low)?.behavior().clone(),
-        clock(),
-    )
-    .await?;
+    let rotated = from_behavior(source.clone()).await?;
     assert_ne!(configured.configuration(), rotated.configuration());
     assert_eq!(source.resolves.load(Ordering::SeqCst), 0);
     Ok(())
+}
+
+async fn from_behavior(source: Arc<Source>) -> TestResult<ConfiguredLanguageModel> {
+    Ok(Arc::new(XaiPlatformModel::new(
+        authority(),
+        source,
+        NonZeroU64::new(65_536).unwrap(),
+        selected(ReasoningEffort::Low)?,
+        clock(),
+    )?)
+    .configured()
+    .await?)
 }
 
 fn x_search_query() -> ResponsesRetrievalQuery {
@@ -1143,7 +1076,7 @@ async fn a_revoked_key_refuses_the_side_request_before_the_socket() -> TestResul
         .err()
         .ok_or("a revoked key searched")?;
     assert_eq!(error.kind(), ResponsesRetrievalErrorKind::Unauthorized);
-    assert_eq!(error.physical_requests(), 1);
+    assert_eq!(error.physical_requests(), 0);
     assert_eq!(source.resolves.load(Ordering::SeqCst), 0);
     peer.abort();
     Ok(())
@@ -1176,9 +1109,16 @@ async fn the_api_route_never_claims_the_grok_version_gate_as_contract_drift() ->
                 .await
                 .map(drop)
         } else {
-            let images = model.images();
-            images
-                .generate(&images.request("a red square"), &CancellationToken::new())
+            let request = ImageRequest {
+                model: XAI_IMAGE_MODEL.into(),
+                flavor: ImageFlavor::Xai,
+                prompt: "a red square".into(),
+                size: None,
+                edit_from: Vec::new(),
+            };
+            model
+                .images()
+                .generate(&request, &CancellationToken::new())
                 .await
                 .map(drop)
         };

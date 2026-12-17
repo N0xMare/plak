@@ -11,10 +11,9 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 /// Exact read-only billing path in the reviewed official Grok Build source.
-#[cfg(feature = "xai-native-auth")]
-pub(in crate::xai) const GROK_SUBSCRIPTION_USAGE_PATH: &str = "/v1/billing?format=credits";
+pub const USAGE_PATH: &str = "/v1/billing?format=credits";
 /// Maximum body accepted by the usage control-plane decoder.
-pub(in crate::xai) const MAX_GROK_SUBSCRIPTION_USAGE_BODY_BYTES: usize = 256 * 1024;
+pub const MAX_USAGE_BODY_BYTES: usize = 256 * 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -83,7 +82,7 @@ pub fn decode_grok_subscription_usage(
     body: &[u8],
     observed_at: Timestamp,
 ) -> Result<SubscriptionUsageSnapshot, SubscriptionUsageValueError> {
-    if body.is_empty() || body.len() > MAX_GROK_SUBSCRIPTION_USAGE_BODY_BYTES {
+    if body.is_empty() || body.len() > MAX_USAGE_BODY_BYTES {
         return Err(SubscriptionUsageValueError::Collection);
     }
     let response: BillingResponse =

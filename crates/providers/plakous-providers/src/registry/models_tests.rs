@@ -12,7 +12,10 @@ const OLD_TABLES: [(&str, &str); 3] = [
         "openai_api",
         include_str!("../../tests/openai/fixtures/reviewed_models.json"),
     ),
-    ("xai_api", include_str!("../xai/api_models.json")),
+    (
+        "xai_api",
+        include_str!("../../tests/xai/fixtures/reviewed_models.json"),
+    ),
 ];
 
 fn merged_json() -> Value {
@@ -161,7 +164,10 @@ fn registry_openai_rows_match_the_old_loader() {
 #[test]
 fn registry_xai_rows_match_the_old_loader() {
     let tables = bundled().unwrap();
-    let old = crate::xai::xai_api_models(&crate::xai::xai_api_bundled_listing().unwrap()).unwrap();
+    let old = crate::routes::xai_api::xai_api_models(
+        &crate::routes::xai_api::xai_api_bundled_listing().unwrap(),
+    )
+    .unwrap();
     let rows: Vec<_> = tables.rows(ModelTable::XaiApi).collect();
     assert_eq!(rows.len(), old.len());
     for (row, old) in rows.iter().zip(&old) {
@@ -173,50 +179,52 @@ fn registry_xai_rows_match_the_old_loader() {
             old.price_threshold_input_tokens()
         );
         // The old loader withholds efforts from ids it does not drive.
-        if *old.status() == crate::xai::XaiApiModelStatus::Usable {
+        if *old.status() == crate::routes::xai_api::XaiApiModelStatus::Usable {
             assert_eq!(row.efforts(), old.efforts(), "{}", old.id());
         }
     }
 }
 
-#[cfg(feature = "xai-native-auth")]
+#[cfg(feature = "xai")]
 #[test]
-fn registry_supergrok_rows_match_the_enrollments() {
+fn registry_supergrok_rows_keep_the_reviewed_enrollments() {
+    use crate::routes::supergrok_oauth as grok;
+    use plakous_model::ReasoningEffort::{High, Low, Medium, XHigh};
+    let build = "5163763e703c319e4554c2f455535c5adb6e51e8";
+    let reference = "grok-build-5163763e703c319e4554c2f455535c5adb6e51e8";
+    let fast = "grok-4.7-build-fast-enrollment.2026-09-26.r1";
+    let grok_47 = "grok-4.7-model-enrollment.2026-09-21.r1";
+    let expected = [
+        ("grok-4.7-build-fast", 4, 85, fast, fast, &[][..]),
+        ("grok-4.7", 4, 85, grok_47, grok_47, &["grok-4.7-build"][..]),
+        ("grok-4.6", 4, 80, build, reference, &[][..]),
+        ("grok-4.5", 3, 80, build, reference, &[][..]),
+    ];
     let tables = bundled().unwrap();
-    let ids: Vec<_> = tables
-        .rows(ModelTable::SuperGrok)
-        .map(ModelRow::id)
-        .collect();
-    assert_eq!(
-        ids,
-        crate::xai::subscription_coding_model_ids().collect::<Vec<_>>()
-    );
-    // Revisions and evidence ids are private to the xAI module; its source
-    // must state each one the row carries.
-    let source = include_str!("../xai/native_auth.rs");
-    for row in tables.rows(ModelTable::SuperGrok) {
+    let rows: Vec<_> = tables.rows(ModelTable::SuperGrok).collect();
+    assert_eq!(rows.len(), expected.len());
+    assert!(grok::subscription_coding_model_ids().eq(expected.iter().map(|row| row.0)));
+    for (row, (id, efforts, compact, source, revision, served)) in rows.into_iter().zip(expected) {
         let ModelRow::SuperGrok(row) = row else {
             panic!("table")
         };
+        assert_eq!(row.id, id);
+        assert_eq!(row.efforts, [Low, Medium, High, XHigh][..efforts]);
         assert_eq!(
-            row.efforts,
-            crate::xai::subscription_model_reasoning_effort_options(&row.id)
+            grok::subscription_model_reasoning_effort_options(id),
+            row.efforts
         );
+        assert_eq!(grok::grok_max_output_tokens(id), Some(128_000));
+        assert_eq!(row.auto_compact_percent, Some(compact));
+        assert_eq!(row.catalog_source_revision, source);
+        assert_eq!(row.reference_revision, revision);
         assert_eq!(
-            Some(row.max_tokens),
-            crate::xai::grok_max_output_tokens(&row.id)
+            row.capacity_evidence_id,
+            format!("xai-{id}-subscription-capacity")
         );
-        for text in [
-            &row.capacity_evidence_id,
-            &row.catalog_source_revision,
-            &row.reference_revision,
-        ]
-        .into_iter()
-        .chain(&row.same_served_models)
-        {
-            assert!(source.contains(&format!("\"{text}\"")), "{text}");
-        }
+        assert_eq!(row.same_served_models, served);
     }
+    assert!(!grok::is_subscription_coding_model_id("grok-build-0.1"));
 }
 
 #[test]

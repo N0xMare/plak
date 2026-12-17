@@ -4,10 +4,7 @@ use super::{
     OPENAI_CODEX_SOURCE_REVISION as SOURCE,
 };
 use crate::auth::{
-    custody::{
-        AccountFacts, CredentialCustodian, CredentialFields, CustodyError, CustodyFuture,
-        CustodySlot, CustodyStatus, ExpectedFence, RefreshRequest, login,
-    },
+    custody::{AccountFacts, CredentialCustodian, CustodyError, CustodySlot, login},
     subscription_limit::SubscriptionRequestGate,
 };
 use crate::exchange::family::Client;
@@ -111,71 +108,7 @@ impl From<CustodyError> for Error {
     }
 }
 
-// Keep the gateway's fence errors intact for the dispatch guard.
-impl login::CustodiedError for CustodyError {
-    fn transport() -> Self {
-        Self::Unavailable
-    }
-    fn lifecycle(_: CustodyStatus) -> Self {
-        Self::Unavailable
-    }
-    fn refused(error: Self) -> Self {
-        error
-    }
-    fn from_custody(error: Self) -> Self {
-        error
-    }
-}
-
-struct Remote {
-    account: login::CustodiedAccount<CustodyError>,
-    clock: Arc<dyn Clock>,
-}
-
-impl CredentialCustodian for Remote {
-    fn facts<'a>(&'a self, slot: &'a CustodySlot) -> CustodyFuture<'a, AccountFacts> {
-        Box::pin(async move {
-            let facts = self.account.facts();
-            if &facts.slot != slot {
-                return Err(CustodyError::UnknownAccount);
-            }
-            Ok(facts)
-        })
-    }
-
-    fn refresh<'a>(
-        &'a self,
-        slot: &'a CustodySlot,
-        request: RefreshRequest,
-    ) -> CustodyFuture<'a, AccountFacts> {
-        use crate::oauth::{OAuthProvider, codex::Codex};
-        Box::pin(async move {
-            let facts = self.facts(slot).await?;
-            if let RefreshRequest::IfDue { expected } = request
-                && facts.expected_fence() == Some(expected)
-                && login::ready_and_not_due(
-                    &facts,
-                    self.clock.now().seconds(),
-                    Codex.refresh_lead().as_secs(),
-                )
-            {
-                return Ok(facts);
-            }
-            self.account.refresh(request).await
-        })
-    }
-
-    fn fields<'a>(
-        &'a self,
-        slot: &'a CustodySlot,
-        expected: &'a ExpectedFence,
-    ) -> CustodyFuture<'a, CredentialFields> {
-        Box::pin(async move {
-            self.facts(slot).await?.check_fence(expected)?;
-            self.account.fields(expected).await
-        })
-    }
-}
+use super::super::custodied::Remote;
 
 pub struct CodexSubscriptionCredentialManager {
     pub(super) slot: CustodySlot,
@@ -210,6 +143,7 @@ impl CodexSubscriptionCredentialManager {
         let remote = Arc::new(Remote {
             account,
             clock: clock.clone(),
+            provider: &crate::oauth::codex::Codex,
         });
         Ok(Self {
             slot,
@@ -258,10 +192,12 @@ pub use native::*;
 mod native {
     use super::{
         AccountFacts, Arc, CODEX_OAUTH, Client, Clock, CodexCompatibilityAcceptance,
-        CodexSubscriptionCredentialManager, CodexSubscriptionIntegrationProfile, CredentialFields,
-        CustodyError, CustodySlot, Error, ExpectedFence, Origin, PROFILE, RefreshRequest, login,
+        CodexSubscriptionCredentialManager, CodexSubscriptionIntegrationProfile, CustodyError,
+        CustodySlot, Error, Origin, PROFILE, login,
     };
-    use crate::auth::custody::{IdentityDigest, local};
+    use crate::auth::custody::{
+        CredentialFields, ExpectedFence, IdentityDigest, RefreshRequest, local,
+    };
     use crate::auth::{
         CredentialFence, CredentialSlotId, CredentialStatus, OfflineCredentialLifecycle as State,
         PrivateCredentialStore as Store, PrivateStoreError, ReadyCredentialLease,

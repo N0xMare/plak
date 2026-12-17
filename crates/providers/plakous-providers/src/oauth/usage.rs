@@ -358,7 +358,7 @@ async fn read(
         #[cfg(feature = "openai")]
         "codex" => crate::routes::codex_oauth::decode_codex_subscription_usage(body, observed()),
         #[cfg(feature = "xai")]
-        "grok" => crate::xai::decode_grok_subscription_usage(body, observed()),
+        "grok" => crate::routes::supergrok_oauth::decode_grok_subscription_usage(body, observed()),
         #[cfg(feature = "anthropic")]
         "claude" => {
             let mut snapshot = crate::anthropic::decode_claude_subscription_usage(body, observed())

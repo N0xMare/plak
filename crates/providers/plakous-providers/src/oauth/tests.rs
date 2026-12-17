@@ -138,7 +138,7 @@ async fn check_native(dir: &Path, kind: &str) {
             .status()
             .await
             .unwrap(),
-        "grok" => crate::xai::XaiOfflineSelectedSlot::open_explicit(path, slot)
+        "grok" => crate::routes::supergrok_oauth::XaiOfflineSelectedSlot::open_explicit(path, slot)
             .unwrap()
             .status()
             .unwrap(),

@@ -99,4 +99,29 @@ pub mod transport;
     any(not(target_arch = "wasm32"), feature = "gateway-client"),
     feature = "xai"
 ))]
-pub mod xai;
+pub mod xai {
+    //! Temporary facade imports until the subscription and gateway cutovers.
+    #[cfg(all(
+        feature = "xai-native-auth",
+        feature = "gateway-client",
+        not(target_arch = "wasm32")
+    ))]
+    pub use crate::routes::supergrok_oauth::usage_probe;
+    pub use crate::routes::supergrok_oauth::{
+        CREDENTIAL_HEADERS as SUPERGROK_CREDENTIAL_HEADERS, SUPERGROK_HOSTED_RETRIEVAL,
+        SUPERGROK_REFERENCE_CLIENT_VERSION, SUPERGROK_RESPONSES_DIALECT,
+        UPSTREAM_PINS as SUPERGROK_UPSTREAM_PINS, XAI_GROK_BUILD_SOURCE_REVISION,
+        XAI_GROK_COMPATIBILITY_PROFILE, XAI_RESPONSES_ADAPTER_REVISION, grok_max_output_tokens,
+    };
+    #[cfg(feature = "xai-native-auth")]
+    pub use crate::routes::supergrok_oauth::{
+        StandardXaiHttpConfig, XaiCatalogSnapshot, XaiCompatibilityAcceptance,
+        XaiModelResolutionEvidence, XaiNativeAuthError, XaiNativeAuthManager,
+        XaiNativeCatalogReceipt, XaiSubscriptionIntegrationProfile,
+        compile_supergrok_subscription_configuration,
+    };
+    pub use crate::routes::xai_api::*;
+    pub use crate::routes::xai_api::{
+        CREDENTIAL_HEADERS as XAI_API_CREDENTIAL_HEADERS, UPSTREAM_PINS as XAI_API_UPSTREAM_PINS,
+    };
+}

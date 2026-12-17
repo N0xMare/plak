@@ -467,6 +467,10 @@ pub static ROUTES: &[&RouteSpec] = &[
     #[cfg(feature = "openai-native-auth")]
     &crate::routes::codex_oauth::CODEX_OAUTH,
     // xAI API and SuperGrok OAuth.
+    #[cfg(feature = "xai")]
+    &crate::routes::xai_api::SPEC,
+    #[cfg(feature = "xai")]
+    &crate::routes::supergrok_oauth::SPEC,
     // OpenRouter Chat, Responses and Messages; custom compatible endpoint.
     #[cfg(feature = "openrouter")]
     &crate::routes::openrouter::CHAT,

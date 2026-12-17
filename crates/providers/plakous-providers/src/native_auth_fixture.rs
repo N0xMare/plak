@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crate::auth::{CredentialStatus, PrivateCredentialStore};
-use crate::test_http::{TestEndpoint, read_request, response};
+use crate::test_http::{TestEndpoint, read_request};
 pub(crate) use crate::test_http::{TestError, TestResult};
 use plakous_model::{
     SubscriptionUsageCredentialState as State, SubscriptionUsageRead as Read,
@@ -67,74 +67,6 @@ pub(crate) fn exchange<T>(
 
 pub(crate) fn json_reply(body: &serde_json::Value) -> Vec<u8> {
     crate::test_http::http_response("200 OK", body.to_string().as_bytes())
-}
-
-/// Usage must classify the first response, never refresh or retry it.
-pub(crate) async fn usage_failures(
-    peer: &TestEndpoint,
-    read: impl AsyncFn() -> Read,
-) -> TestResult {
-    for (status, media, expected) in [
-        ("401 Unauthorized", "application/json", Reason::Unauthorized),
-        ("403 Forbidden", "application/json", Reason::Unauthorized),
-        (
-            "429 Too Many Requests",
-            "application/json",
-            Reason::RateLimited,
-        ),
-        (
-            "503 Service Unavailable",
-            "application/json",
-            Reason::ProviderUnavailable,
-        ),
-        ("200 OK", "text/plain", Reason::InvalidResponse),
-        ("200 OK", "application/json", Reason::InvalidResponse),
-    ] {
-        let reply = response(status, media, b"not-json", "");
-        let (result, _) = exchange(peer, [reply], read()).await?;
-        assert!(
-            matches!(result, Read::Unavailable { reason, .. } if reason == expected),
-            "{status} {media}"
-        );
-    }
-    Ok(())
-}
-
-#[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
-pub(crate) fn private_slot() -> TestResult<(tempfile::TempDir, std::path::PathBuf)> {
-    use std::os::unix::fs::PermissionsExt as _;
-    let directory = tempfile::tempdir()?;
-    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))?;
-    let path = directory.path().join("credential.json");
-    Ok((directory, path))
-}
-
-#[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
-pub(crate) fn signing_input(
-    algorithm: jsonwebtoken::Algorithm,
-    kid: &str,
-    claims: &serde_json::Value,
-) -> TestResult<String> {
-    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-    let mut header = jsonwebtoken::Header::new(algorithm);
-    header.kid = Some(kid.to_owned());
-    Ok(format!(
-        "{}.{}",
-        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header)?),
-        URL_SAFE_NO_PAD.encode(serde_json::to_vec(claims)?)
-    ))
-}
-
-#[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
-pub(crate) fn subscription_gate()
--> TestResult<std::sync::Arc<crate::auth::subscription_limit::InMemorySubscriptionRequestGate>> {
-    use crate::auth::subscription_limit::{
-        InMemorySubscriptionRequestGate, SubscriptionRequestLimits, SystemSubscriptionGateClock,
-    };
-    Ok(std::sync::Arc::new(InMemorySubscriptionRequestGate::new(
-        SubscriptionRequestLimits::new(4, 4, 4, 1_000_000, Some(Duration::from_secs(300)), 0)?,
-        std::sync::Arc::new(SystemSubscriptionGateClock::default()),
-    )))
 }
 
 /// Subscription fixture clock anchored just after the compiled review, advancing

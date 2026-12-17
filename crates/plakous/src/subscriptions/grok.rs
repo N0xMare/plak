@@ -12,10 +12,11 @@ use super::{
     SubscriptionResolutionEvidence, SubscriptionUsageRead, Timestamp, credential_refresh_observer,
     run_blocking, unix_now,
 };
-use plakous_providers::transport::Client;
-use plakous_providers::xai::{
-    self, StandardXaiHttpConfig, XaiNativeAuthError as AuthError, XaiNativeAuthManager as Manager,
+use plakous_providers::routes::supergrok_oauth::{
+    self as xai, StandardXaiHttpConfig, XaiNativeAuthError as AuthError,
+    XaiNativeAuthManager as Manager,
 };
+use plakous_providers::transport::Client;
 
 pub(super) fn xai_native_http_config() -> Result<StandardXaiHttpConfig, NativeSubscriptionError> {
     let defaults = StandardXaiHttpConfig::default();
@@ -93,16 +94,12 @@ impl Dialect for Manager {
         Ok(self)
     }
 
-    fn begin(
-        self: Arc<Self>,
-        _: NativeLoginMode,
-    ) -> impl Future<Output = super::online::StartedLogin> {
+    async fn begin(self: Arc<Self>, _: NativeLoginMode) -> super::online::StartedLogin {
         // Grok Build always presents a paste code, even on the local machine.
-        std::future::ready(
-            self.begin_remote_browser_login()
-                .map(|login| Box::new(login) as _)
-                .map_err(map_xai_error),
-        )
+        self.begin_remote_browser_login()
+            .await
+            .map(|login| Box::new(login) as _)
+            .map_err(map_xai_error)
     }
 }
 
@@ -120,14 +117,13 @@ pub(super) fn map_xai_error(error: AuthError) -> NativeSubscriptionError {
     login_error!(error,
         AuthError::Custodied => Refusal::GatewayCustody,
         AuthError::CatalogUnavailable | AuthError::RequestedModelNotAdmitted
-            | AuthError::Model(_) | AuthError::LanguageModel(_) => Refusal::ModelUnavailable,
+            | AuthError::Model => Refusal::ModelUnavailable,
         AuthError::Request => Refusal::Transport(None),
         AuthError::Lookup(error) => error.exhaustion().map_or(Refusal::Internal, |(attempts, cause, retry_after)| Refusal::ModelLookup { attempts, cause, retry_after }),
         AuthError::LoginSigningKeys => Refusal::LoginSigningKeys,
         AuthError::AccountReplacementRefused => Refusal::AccountReplacementRefused,
         AuthError::RandomnessUnavailable | AuthError::AuthorizationDenied
-            | AuthError::InvalidTokenResponse(_) | AuthError::InvalidIdToken(_) | AuthError::InvalidJwks
-            | AuthError::UnknownSigningKey | AuthError::AccountChanged | AuthError::SelectionChanged
+            | AuthError::AccountChanged | AuthError::SelectionChanged
             | AuthError::InvalidStoredCredential | AuthError::HttpStatus(_) => Refusal::Authentication,
     )
 }

@@ -1,4 +1,5 @@
 //! The shared catalog admits rows. Keep the document only for sharing and display metadata.
+use super::super::custodied::AdmittedLogin;
 use super::{
     CODEX_CREDENTIAL_HEADERS, CODEX_OAUTH, CodexSubscriptionCredentialManager as Manager,
     NativeCodexAuthError as Error, OPENAI_CODEX_REFERENCE_CLIENT_VERSION as VERSION,
@@ -9,10 +10,7 @@ use super::{
 };
 use crate::auth::{
     CompatibilityDrift,
-    custody::{
-        AccountFacts, CredentialCustodian, CredentialFields, CustodyError, CustodyFuture,
-        CustodySlot, ExpectedFence, IdentityDigest, RefreshRequest, login,
-    },
+    custody::{AccountFacts, IdentityDigest, RefreshRequest, login},
     subscription_limit::CatalogRequestDispatch,
 };
 use crate::exchange::time::Instant;
@@ -37,6 +35,7 @@ use crate::{
     registry::HeaderList,
     seam::RouteModel,
 };
+use plakous_model::ReasoningEffort;
 use plakous_model::{
     Capability, CapabilityConstraints, CapabilitySet, CapacityCertificate, CapacityRule,
     CompiledProviderConfiguration, ContextContract, ContextEvidenceSource, CountCertificateKind,
@@ -47,7 +46,6 @@ use plakous_model::{
     SelectedProviderConfiguration, StandardIntegrationAuthority, Support, Timestamp,
     ToolPresentationMode,
 };
-use plakous_model::{Clock, ReasoningEffort};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
@@ -536,6 +534,7 @@ impl CodexModelResolver {
             custodian: manager.custodian()?,
             clock: manager.clock.clone(),
             receipt,
+            bearer_only: false,
         };
         let guard = DispatchGuard::new(Arc::new(login), manager.slot.clone(), manager.gate.clone());
         let origin = crate::transport::Origin::parse(spec.origin).map_err(|_| Error::Validation)?;
@@ -809,42 +808,5 @@ impl CodexModelResolver {
             },
             facts,
         )
-    }
-}
-
-struct AdmittedLogin {
-    custodian: Arc<dyn CredentialCustodian>,
-    clock: Arc<dyn Clock>,
-    receipt: Receipt,
-}
-impl AdmittedLogin {
-    fn check(&self, facts: AccountFacts) -> Result<AccountFacts, CustodyError> {
-        if self.receipt.continues(&facts, self.clock.now().seconds()) {
-            Ok(facts)
-        } else {
-            Err(CustodyError::AccountChanged)
-        }
-    }
-}
-impl CredentialCustodian for AdmittedLogin {
-    fn facts<'a>(&'a self, slot: &'a CustodySlot) -> CustodyFuture<'a, AccountFacts> {
-        Box::pin(async move { self.check(self.custodian.facts(slot).await?) })
-    }
-    fn refresh<'a>(
-        &'a self,
-        slot: &'a CustodySlot,
-        request: RefreshRequest,
-    ) -> CustodyFuture<'a, AccountFacts> {
-        Box::pin(async move { self.check(self.custodian.refresh(slot, request).await?) })
-    }
-    fn fields<'a>(
-        &'a self,
-        slot: &'a CustodySlot,
-        expected: &'a ExpectedFence,
-    ) -> CustodyFuture<'a, CredentialFields> {
-        Box::pin(async move {
-            self.facts(slot).await?.check_fence(expected)?;
-            self.custodian.fields(slot, expected).await
-        })
     }
 }

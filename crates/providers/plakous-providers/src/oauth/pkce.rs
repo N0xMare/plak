@@ -155,10 +155,21 @@ impl Attempt {
         format!("{}?{query}", pins.authorize).into()
     }
     pub fn pasted(self, input: &str) -> Result<Authorization, OAuthError> {
+        let code = self.code(input)?;
+        self.authorize(code)
+    }
+    /// Checks a paste without consuming this attempt.
+    pub fn check(&self, input: &str) -> Result<(), OAuthError> {
+        if Instant::now() >= self.deadline {
+            return Err(OAuthError::Expired);
+        }
+        self.code(input).map(drop)
+    }
+    fn code(&self, input: &str) -> Result<SecretString, OAuthError> {
         let state = self.binding.expose_state();
-        let code = match self.provider.kind() {
+        match self.provider.kind() {
             "claude" => {
-                parse_claude_oauth_authorization_input(input, state).ok_or(OAuthError::Malformed)?
+                parse_claude_oauth_authorization_input(input, state).ok_or(OAuthError::Malformed)
             }
             "grok" => self.correlate(
                 parse_remote_authorization_input(
@@ -170,10 +181,9 @@ impl Attempt {
                     ),
                 )
                 .map_err(|_| OAuthError::Malformed)?,
-            )?,
-            _ => return Err(OAuthError::UnsupportedMode),
-        };
-        self.authorize(code)
+            ),
+            _ => Err(OAuthError::UnsupportedMode),
+        }
     }
     pub(super) fn correlate(
         &self,

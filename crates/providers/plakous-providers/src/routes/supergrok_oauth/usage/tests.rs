@@ -45,7 +45,7 @@ fn keeps_reported_balances_when_no_allowance_percentage_is_reported()
     Ok(())
 }
 
-/// Redacted shape of the live unified-billing SuperGrok body: a named
+/// Redacted shape of the live unified-billing `SuperGrok` body: a named
 /// weekly period with start and end, zero balances, and no usage figure.
 /// proto3 omits a true 0.0 `creditUsagePercent`, so this is 0% used.
 #[test]
