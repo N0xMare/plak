@@ -200,12 +200,6 @@ impl WireProtocol {
 pub enum ConnectionUse {
     /// A connection opened for this exchange.
     Fresh,
-    /// An idle connection kept from an earlier, cleanly finished exchange.
-    Reused,
-    /// A connection opened for this exchange after a reused one failed
-    /// with its TLS stream having accepted no byte of the request, so the
-    /// peer can hold at most an incomplete prefix of it.
-    ReplacedStale,
 }
 
 impl ConnectionUse {
@@ -214,8 +208,6 @@ impl ConnectionUse {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Fresh => "fresh",
-            Self::Reused => "reused",
-            Self::ReplacedStale => "replaced_stale",
         }
     }
 }
@@ -233,7 +225,6 @@ pub struct Failure {
     protocol: Option<WireProtocol>,
     http2_io: bool,
     connection: Option<ConnectionUse>,
-    idle_age: Option<std::time::Duration>,
     connect_attempts: Option<ConnectAttempts>,
     request_body_bytes_written: Option<u64>,
     gateway_unreachable: bool,
@@ -312,7 +303,6 @@ impl Failure {
             protocol: None,
             http2_io: false,
             connection: None,
-            idle_age: None,
             connect_attempts: None,
             request_body_bytes_written: None,
             gateway_unreachable: false,
@@ -443,19 +433,10 @@ impl Failure {
         self
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(in crate::transport) const fn with_idle_age(
-        mut self,
-        age: Option<std::time::Duration>,
-    ) -> Self {
-        self.idle_age = age;
-        self
-    }
-
-    /// Age of the pooled connection at checkout, including a stale replacement.
+    /// Direct connections never have a checkout age.
     #[must_use]
     pub const fn idle_age(self) -> Option<std::time::Duration> {
-        self.idle_age
+        None
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -609,7 +590,7 @@ impl fmt::Debug for Failure {
             .field("alpn", &self.protocol.map(WireProtocol::alpn))
             .field("http2_io", &self.http2_io)
             .field("connection", &self.connection)
-            .field("idle_age", &self.idle_age)
+            .field("idle_age", &self.idle_age())
             .field("connect_attempts", &self.connect_attempts)
             .finish()
     }
@@ -622,9 +603,6 @@ impl fmt::Display for Failure {
             "HTTP transport failed in {:?} ({:?}, {:?})",
             self.phase, self.transmission, self.kind
         )?;
-        if let Some(age) = self.idle_age {
-            write!(formatter, " [idle at checkout: {} ms]", age.as_millis())?;
-        }
         if let Some(attempts) = self.connect_attempts {
             write!(
                 formatter,

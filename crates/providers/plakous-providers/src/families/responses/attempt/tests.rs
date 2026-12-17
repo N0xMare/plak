@@ -550,10 +550,7 @@ fn wire_authorization() -> TestResult<ResponsesAuthorizationAdapter<WireDialect,
     )?)
 }
 
-type WireAttempt = (
-    ResponsesHttpService<WireDialect, WireGuard>,
-    ResponsesAttempt,
-);
+type WireAttempt = (ResponsesHttpService, ResponsesAttempt);
 
 fn default_wire_attempt(client: Client, dialect: Arc<WireDialect>) -> TestResult<WireAttempt> {
     wire_service_and_attempt(
@@ -897,7 +894,7 @@ fn prepared_model_host_with_grok(
 
 type PreparedModelHostFixture = (
     PreparedResponsesModelExecution,
-    Arc<ResponsesHttpService<WireDialect, WireGuard>>,
+    Arc<ResponsesHttpService>,
     ModelCallContext,
     CancellationToken,
     Digest,

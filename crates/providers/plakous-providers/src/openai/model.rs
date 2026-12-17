@@ -341,7 +341,7 @@ struct CodexDispatchTarget {
 }
 
 #[cfg(feature = "openai-native-auth")]
-type CodexDispatchService = Arc<ResponsesHttpService<CodexResponsesDialect, CodexDispatchGuard>>;
+type CodexDispatchService = Arc<ResponsesHttpService>;
 
 #[cfg(feature = "openai-native-auth")]
 fn codex_authorization() -> Result<

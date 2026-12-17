@@ -534,8 +534,13 @@ impl ResponsesFamilySseDecoder {
                 };
                 match part {
                     "output_text" => {
-                        self.lifecycle
-                            .output_text_delta(output_index, content_index, &delta)?;
+                        self.lifecycle.update_text(
+                            output_index,
+                            content_index,
+                            "output_text",
+                            None,
+                            TextUpdate::Delta(&delta),
+                        )?;
                         Event::OutputTextDelta {
                             output_index,
                             content_index,
@@ -543,8 +548,13 @@ impl ResponsesFamilySseDecoder {
                         }
                     }
                     "refusal" => {
-                        self.lifecycle
-                            .refusal_delta(output_index, content_index, &delta)?;
+                        self.lifecycle.update_text(
+                            output_index,
+                            content_index,
+                            "refusal",
+                            None,
+                            TextUpdate::Delta(&delta),
+                        )?;
                         Event::RefusalDelta {
                             output_index,
                             content_index,
@@ -560,8 +570,13 @@ impl ResponsesFamilySseDecoder {
                 let content_index = required_u32(object, "content_index")?;
                 if kind == "response.refusal.done" {
                     let refusal = required_string(object, "refusal")?.to_owned();
-                    self.lifecycle
-                        .refusal_done(output_index, content_index, &refusal)?;
+                    self.lifecycle.update_text(
+                        output_index,
+                        content_index,
+                        "refusal",
+                        None,
+                        TextUpdate::Done(&refusal),
+                    )?;
                     Event::RefusalDone {
                         output_index,
                         content_index,
@@ -569,8 +584,13 @@ impl ResponsesFamilySseDecoder {
                     }
                 } else {
                     let text = required_string(object, "text")?.to_owned();
-                    self.lifecycle
-                        .output_text_done(output_index, content_index, &text)?;
+                    self.lifecycle.update_text(
+                        output_index,
+                        content_index,
+                        "output_text",
+                        None,
+                        TextUpdate::Done(&text),
+                    )?;
                     Event::OutputTextDone {
                         output_index,
                         content_index,
@@ -616,11 +636,12 @@ impl ResponsesFamilySseDecoder {
                 let item_id = self.correlated_item_id(object, output_index)?;
                 if kind.ends_with("delta") {
                     let delta = required_string(object, "delta")?.to_owned();
-                    self.lifecycle.reasoning_content_text_delta(
+                    self.lifecycle.update_text(
                         output_index,
                         content_index,
+                        "reasoning_text",
                         item_id.as_deref(),
-                        &delta,
+                        TextUpdate::Delta(&delta),
                     )?;
                     Event::ReasoningTextDelta {
                         output_index,
@@ -630,11 +651,12 @@ impl ResponsesFamilySseDecoder {
                     }
                 } else {
                     let text = required_string(object, "text")?.to_owned();
-                    self.lifecycle.reasoning_content_text_done(
+                    self.lifecycle.update_text(
                         output_index,
                         content_index,
+                        "reasoning_text",
                         item_id.as_deref(),
-                        &text,
+                        TextUpdate::Done(&text),
                     )?;
                     Event::ReasoningTextDone {
                         output_index,
@@ -959,6 +981,7 @@ mod bom;
 mod decoder;
 mod framing;
 mod lifecycle;
+use lifecycle::TextUpdate;
 mod limits;
 
 pub use decoder::ResponsesFamilySseDecoder;

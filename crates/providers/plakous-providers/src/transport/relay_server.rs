@@ -36,7 +36,6 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 
 use crate::gateway::protocol::frame::{WireFailureKind, WirePhase, WireTransmission};
 use crate::gateway::protocol::header::WireHeader;
-use crate::transport::native::pool::{Pool, PoolScope, PoolUse};
 use crate::transport::{
     CancellationToken, Client, ErrorKind, ExchangeControl, Failure, Origin, Phase, Request,
     SensitiveBytes, TransmissionFact, sensitive_header_value,
@@ -54,7 +53,6 @@ use stream::Chunker;
 /// The largest upstream request body a relay request may carry by default.
 pub const DEFAULT_MAX_REQUEST_BODY_BYTES: usize = 32_000_000;
 const RELAY_BUFFER_BUDGET_BYTES: usize = 512 * 1024 * 1024;
-const MAX_UPSTREAM_IDLE_KEYS: usize = 64;
 const MAX_RELAY_DURATION: Duration = Duration::from_secs(3600);
 const DEFAULT_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
 const DEFAULT_REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -97,7 +95,6 @@ pub struct Injection {
     hold: Option<Box<dyn std::any::Any + Send>>,
     cut: Option<CancellationToken>,
     relay_guard: Option<Box<dyn std::any::Any + Send>>,
-    reuse_upstream: bool,
     resumable: bool,
 }
 
@@ -111,7 +108,6 @@ impl Injection {
             hold: None,
             cut: None,
             relay_guard: None,
-            reuse_upstream: false,
             resumable: false,
         }
     }
@@ -134,17 +130,7 @@ impl Injection {
         self.omit_custodied
     }
 
-    /// Allows this relay to reuse an upstream TLS connection within the
-    /// validated credential fence. Only set this for inference with
-    /// request-scoped credentials, after validating the pin and exact fence.
-    #[must_use]
-    pub const fn reuse_upstream(mut self) -> Self {
-        self.reuse_upstream = true;
-        self.resumable = true;
-        self
-    }
-
-    /// Allows resumable delivery for an inference pin without socket reuse.
+    /// Allows resumable delivery for an inference pin.
     #[must_use]
     pub const fn resumable(mut self) -> Self {
         self.resumable = true;
@@ -186,7 +172,6 @@ impl std::fmt::Debug for Injection {
             .field("holding", &self.hold.is_some())
             .field("cut", &self.cut.is_some())
             .field("guarded", &self.relay_guard.is_some())
-            .field("reuse_upstream", &self.reuse_upstream)
             .field("resumable", &self.resumable)
             .field("omit_custodied", &self.omit_custodied)
             .finish()
@@ -377,7 +362,6 @@ impl<S> Clone for RelayServer<S> {
 struct ServerInner<S> {
     service: Arc<S>,
     upstream: Client,
-    upstream_pool: Arc<Pool>,
     instance: UuidText,
     max_request_body_bytes: usize,
     header_read_timeout: Duration,
@@ -406,7 +390,6 @@ impl<S: GatewayService> RelayServer<S> {
             inner: Arc::new(ServerInner {
                 service,
                 upstream,
-                upstream_pool: Arc::new(Pool::new(Some(MAX_UPSTREAM_IDLE_KEYS))),
                 instance,
                 max_request_body_bytes: DEFAULT_MAX_REQUEST_BODY_BYTES,
                 header_read_timeout: DEFAULT_HEADER_READ_TIMEOUT,
@@ -449,7 +432,6 @@ impl<S: GatewayService> RelayServer<S> {
         let mut next = ServerInner {
             service: Arc::clone(&inner.service),
             upstream: inner.upstream.clone(),
-            upstream_pool: Arc::clone(&inner.upstream_pool),
             instance: inner.instance.clone(),
             max_request_body_bytes: inner.max_request_body_bytes,
             header_read_timeout: inner.header_read_timeout,
@@ -815,7 +797,6 @@ impl<S: GatewayService> ServerInner<S> {
             hold,
             cut,
             relay_guard,
-            reuse_upstream,
             resumable,
         } = self.service.inject(principal, version, envelope).await?;
         let mut values = values.into_iter();
@@ -842,15 +823,6 @@ impl<S: GatewayService> ServerInner<S> {
             return Err(GatewayRefusal::Internal {});
         }
         let origin = self.dial_origin(origin_text)?;
-        let pool_scope = (reuse_upstream && !origin.is_plain_http()).then(|| {
-            Arc::new(PoolScope {
-                logical_origin: origin_text.to_owned(),
-                version,
-                account: envelope.account.as_str().to_owned(),
-                account_binding: envelope.expected.account_binding.as_str().to_owned(),
-                generation: envelope.expected.generation,
-            })
-        });
         let limits = upstream_limits(self.upstream.limits(), envelope);
         let upstream = self
             .upstream
@@ -877,7 +849,6 @@ impl<S: GatewayService> ServerInner<S> {
         Ok(Prepared {
             upstream,
             request,
-            pool_scope,
             hold,
             cut,
             relay_guard,
@@ -919,7 +890,6 @@ impl<S: GatewayService> ServerInner<S> {
         let Prepared {
             upstream,
             request,
-            pool_scope,
             hold,
             cut,
             relay_guard,
@@ -935,10 +905,6 @@ impl<S: GatewayService> ServerInner<S> {
             cancellation.clone(),
         )
         .with_body_deadline(body_deadline);
-        let pool = pool_scope.map(|scope| PoolUse {
-            pool: &self.upstream_pool,
-            scope: Some(scope),
-        });
         let outcome = tokio::select! {
             biased;
             () = sink.closed() => {
@@ -950,7 +916,7 @@ impl<S: GatewayService> ServerInner<S> {
                 let _ = send(&sink, &Frame::End(RelayEnd::Cancelled {})).await;
                 Some(None)
             }
-            result = upstream.execute_with_pool(request, control, pool) => Some(Some(result)),
+            result = upstream.execute(request, control) => Some(Some(result)),
         };
         // The upstream request body has finished uploading (or failed/aborted);
         // release both the custodian lease and the buffered request budget
@@ -1116,10 +1082,6 @@ async fn stream(
     }
 }
 
-/// Gives a nearly-finished upstream response body a short bounded window to
-/// reach clean EOF after the caller disconnects (for example on a protocol
-/// typed-terminal cutoff) so the upstream connection returns to the pool
-/// cleanly instead of RST-abandoning.
 async fn journal_full(
     sender: &Sink,
     cut: Option<&CancellationToken>,
@@ -1179,7 +1141,6 @@ async fn drain_upstream_eof(
 struct Prepared {
     upstream: Client,
     request: Request,
-    pool_scope: Option<Arc<PoolScope>>,
     hold: Option<Box<dyn std::any::Any + Send>>,
     cut: Option<CancellationToken>,
     relay_guard: Option<Box<dyn std::any::Any + Send>>,

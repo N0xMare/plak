@@ -16,7 +16,7 @@ impl RequestIo {
     fn observe_write(&self, result: &Poll<io::Result<usize>>) {
         match result {
             Poll::Ready(Ok(n)) if *n > 0 => {
-                let progress = self.slot.current();
+                let progress = &self.progress;
                 progress.started.store(true, Ordering::Release);
                 if !progress.http2 {
                     progress.record_write_progress();
@@ -28,7 +28,7 @@ impl RequestIo {
     }
 
     fn record_error(&self, error: &io::Error) {
-        let _ = self.slot.current().wire_io.set(IoDetail::from_error(error));
+        let _ = self.progress.wire_io.set(IoDetail::from_error(error));
     }
 }
 
@@ -42,7 +42,7 @@ impl AsyncRead for RequestIo {
         let result = Pin::new(&mut self.stream).poll_read(cx, buf);
         match &result {
             Poll::Ready(Ok(())) if available != 0 && available == buf.remaining() => {
-                let _ = self.slot.current().wire_io.set(IoDetail::EOF);
+                let _ = self.progress.wire_io.set(IoDetail::EOF);
             }
             Poll::Ready(Err(error)) => self.record_error(error),
             _ => {}
@@ -80,7 +80,7 @@ impl AsyncWrite for RequestIo {
         let result = Pin::new(&mut self.stream).poll_flush(cx);
         match &result {
             Poll::Ready(Ok(())) => {
-                let progress = self.slot.current();
+                let progress = &self.progress;
                 if !progress.http2
                     && progress.started.load(Ordering::Acquire)
                     && progress.consumed.load(Ordering::Acquire)

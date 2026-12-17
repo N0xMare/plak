@@ -18,8 +18,8 @@ use super::{
     StatusCode, StreamProgress,
 };
 
-impl<D: Send + Sync + 'static, G: Send + 'static> FamilyExchangeHooks
-    for crate::exchange::family::HttpGeneration<Arc<ResponsesHttpHooks<D, G>>, ResponsesAttempt>
+impl FamilyExchangeHooks
+    for crate::exchange::family::HttpGeneration<Arc<ResponsesHttpHooks>, ResponsesAttempt>
 {
     type Result = AttemptResult;
     type Terminal = AttemptResult;
@@ -93,7 +93,7 @@ impl<D: Send + Sync + 'static, G: Send + 'static> FamilyExchangeHooks
             // Each new preflight obtains fresh authority rather than reusing a lease.
             return Reauthorization::Send(None);
         }
-        let Some(hook) = self.service.policy.authorization.credential_rejected else {
+        let Some(hook) = &self.service.policy.renew else {
             return Reauthorization::End;
         };
         let attempt = &self.attempt;
@@ -104,11 +104,7 @@ impl<D: Send + Sync + 'static, G: Send + 'static> FamilyExchangeHooks
         let deadline = attempt
             .hard_deadline
             .map_or(deadline, |hard| deadline.min(time::from_model(hard)));
-        match preflight(&attempt.cancellation, deadline, || {
-            hook(self.service.policy.dialect.as_ref())
-        })
-        .await
-        {
+        match preflight(&attempt.cancellation, deadline, hook).await {
             Ok(()) => Reauthorization::Send(Some(started)),
             Err(PreflightFailure::Cancelled) => Reauthorization::Cancelled,
             Err(PreflightFailure::Deadline) => Reauthorization::Deadline,

@@ -3,7 +3,6 @@
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::exchange::family::{Client, Response};
 use crate::families::chat_completions::{
@@ -18,26 +17,22 @@ use crate::transport::{
     sensitive_header_value,
 };
 use plakous_model::{
-    CapabilityConstraints, CapabilitySet, CapacityRule, Clock, CompiledProviderConfiguration,
+    CapabilityConstraints, CapabilitySet, CapacityRule, CompiledProviderConfiguration,
     ConfiguredLanguageModel, ContextContract, ContextContractError, ContextEvidenceClass,
     CredentialSelectionId, Digest, DigestDomain, FactProvenance, FactSource, FamilyPolicyEnvelope,
-    FeatureSupport, LanguageModel, ModelAdapterProfileId, ModelFamilyId, ModelId,
-    ModelImplementationIdentity, ModelPreparationContext, ModelPreparationError,
-    ModelPreparationErrorKind, NamespaceId, PreparedModelCall, ProtocolId,
-    ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
-    ProviderRouteSelection, ProviderSemanticEvidence, ResolvedModelDescriptor,
-    ResolvedProviderAuthorityBinding, RuntimeModelAuthority, RuntimeModelAuthorityError,
-    RuntimeModelAuthorityOperation, SelectedProviderConfiguration, Support, Timestamp,
+    FeatureSupport, ModelAdapterProfileId, ModelFamilyId, ModelId, ModelImplementationIdentity,
+    ModelPreparationContext, ModelPreparationError, ModelPreparationErrorKind, NamespaceId,
+    PreparedModelCall, ProtocolId, ProviderAuthorityClassId, ProviderBehaviorConfiguration,
+    ProviderProfileRevisionId, ProviderRouteSelection, ProviderSemanticEvidence,
+    ResolvedModelDescriptor, ResolvedProviderAuthorityBinding, RuntimeModelAuthority,
+    RuntimeModelAuthorityError, SelectedProviderConfiguration, Support, Timestamp,
     ValidatedRequestPlan,
 };
 use serde::Serialize;
 use thiserror::Error;
 
 use crate::openrouter::wire::{self, GatewayProjection, rejection};
-use crate::openrouter::{
-    OpenRouterChatRoute, OpenRouterKeyGeneration, OpenRouterRetentionPolicy,
-    OpenRouterRoutingPolicy,
-};
+use crate::openrouter::{OpenRouterChatRoute, OpenRouterRetentionPolicy, OpenRouterRoutingPolicy};
 
 /// Exact OpenRouter Chat Completions resource path.
 pub const OPENROUTER_CHAT_COMPLETIONS_PATH: &str = "/api/v1/chat/completions";
@@ -610,42 +605,10 @@ impl fmt::Debug for OpenRouterChatTarget {
 }
 
 /// Immutable HTTP and decoder bounds for an OpenRouter Chat executable.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct OpenRouterChatHttpConfig {
-    /// Per-exchange timeout up to the response head; the streamed body is
-    /// bounded by the client's per-pull idle limit only.
-    pub operation_timeout: Duration,
-    /// Bounded model-event channel capacity.
-    pub event_channel_capacity: usize,
-    /// Bounded provider error body size.
-    pub maximum_error_body_bytes: usize,
-    /// Chat SSE and output bounds.
-    pub stream_limits: ChatStreamLimits,
-}
-
-impl Default for OpenRouterChatHttpConfig {
-    fn default() -> Self {
-        Self {
-            operation_timeout: Duration::from_secs(5 * 60),
-            event_channel_capacity: 64,
-            maximum_error_body_bytes: 64 * 1024,
-            stream_limits: ChatStreamLimits::default(),
-        }
-    }
-}
-
-/// First-class Chat model. Its `LanguageModel` implementation is below the
-/// target/configuration construction so all selected authority is immutable.
-pub struct OpenRouterChatLanguageModel {
-    target: OpenRouterChatTarget,
-    client: Client,
-    config: OpenRouterChatHttpConfig,
-    configuration: CompiledProviderConfiguration,
-    /// Generation admitted with the compiled runtime authority. Dispatch
-    /// refuses a later lookup before bearer resolution.
-    generation: OpenRouterKeyGeneration,
-    clock: Arc<dyn Clock>,
-}
+pub type OpenRouterChatHttpConfig = wire::HttpConfig<ChatStreamLimits>;
+/// Chat target and its sealed credential generation.
+pub type OpenRouterChatLanguageModel =
+    crate::exchange::model::canonical::Model<wire::Gateway<OpenRouterChatTarget, ChatStreamLimits>>;
 
 impl OpenRouterChatLanguageModel {
     /// Builds the curated GatewayManaged Custom target from complete behavior.
@@ -787,11 +750,14 @@ impl OpenRouterChatLanguageModel {
         }
         let configuration = compile_chat_configuration(&target, selected, &runtime)?;
         Ok(Self {
-            target,
+            route: wire::Gateway {
+                target,
+                config,
+                generation,
+            },
             client,
-            config,
             configuration,
-            generation,
+            authority: runtime,
             clock,
         })
     }
@@ -799,41 +765,22 @@ impl OpenRouterChatLanguageModel {
     /// Re-reads authority and refuses when it no longer names the generation
     /// admitted above. The sealed model and its dispatch fence stay on one grant.
     fn seal_admitted_authority(&self) -> Result<RuntimeModelAuthority, OpenRouterChatBuildError> {
-        let authority = self.target.runtime_authority(self.clock.now())?;
-        if authority.credential_generation() != self.generation.generation_number() {
+        let authority = self.route.target.runtime_authority(self.clock.now())?;
+        if authority.credential_generation() != self.route.generation.generation_number() {
             return Err(OpenRouterChatBuildError::Configuration);
         }
         Ok(authority)
     }
 
-    /// Returns the immutable selected/effective configuration binding.
-    #[must_use]
-    pub const fn configuration(&self) -> &CompiledProviderConfiguration {
-        &self.configuration
-    }
-}
-
-impl fmt::Debug for OpenRouterChatLanguageModel {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("OpenRouterChatLanguageModel")
-            .field("target", &self.target)
-            .field("config", &self.config)
-            .field("configuration", &self.configuration)
-            .finish_non_exhaustive()
-    }
-}
-
-impl OpenRouterChatLanguageModel {
     fn request_policy(
         &self,
         plan: &ValidatedRequestPlan,
         context: &ModelPreparationContext,
         output_bound: std::num::NonZeroU32,
     ) -> Result<ChatRequestPolicy, ModelPreparationError> {
-        let descriptor = self.target.descriptor();
-        let identity = self.target.route.identity();
-        let router = match self.target.routing() {
+        let descriptor = self.route.target.descriptor();
+        let identity = self.route.target.route.identity();
+        let router = match self.route.target.routing() {
             OpenRouterChatRoutingPolicy::StrictPinned(_) => {
                 return Err(rejection(
                     ModelPreparationErrorKind::InvalidConfiguration,
@@ -860,7 +807,7 @@ impl OpenRouterChatLanguageModel {
         };
         let reasoning_policy = plan.request().reasoning();
         let disabled_reasoning_wire =
-            openrouter_disabled_reasoning_wire(self.target.evidence(), reasoning_policy);
+            openrouter_disabled_reasoning_wire(self.route.target.evidence(), reasoning_policy);
         let policy = ChatRequestPolicy::new(
             descriptor.protocol().clone(),
             descriptor.requested_model().clone(),
@@ -870,10 +817,10 @@ impl OpenRouterChatLanguageModel {
             self.configuration.effective_identity(),
             output_bound.get(),
             ChatOutputLimitField::MaxTokens,
-            self.target.reasoning_replay,
+            self.route.target.reasoning_replay,
             router,
             reasoning_policy,
-            self.target.reasoning_alias,
+            self.route.target.reasoning_alias,
         )
         .map_err(|_| {
             rejection(
@@ -899,44 +846,29 @@ impl OpenRouterChatLanguageModel {
     }
 }
 
-impl LanguageModel for OpenRouterChatLanguageModel {
-    wire::gateway_authority!(OpenRouterChatBuildError);
+impl crate::exchange::model::canonical::Route for OpenRouterChatLanguageModel {
+    wire::gateway_authority!(OpenRouterChatBuildError, "OpenRouter Chat");
 
-    fn prepare_call(
+    fn lower(
         self: Arc<Self>,
         plan: ValidatedRequestPlan,
         context: ModelPreparationContext,
     ) -> Result<PreparedModelCall, ModelPreparationError> {
-        let descriptor = self.target.descriptor();
-        OPENROUTER_CHAT_WIRE.admit_plan(
-            &self.generation,
-            descriptor,
-            &self.configuration,
-            &plan,
-            &context,
-        )?;
+        let descriptor = self.route.target.descriptor();
         if context.active_family_artifact().is_some() {
             return Err(rejection(
                 ModelPreparationErrorKind::InvalidRequest,
                 "stateless Chat has no aggregate family artifact",
             ));
         }
-        let identity = self.target.route.identity();
-        let output_bound =
-            OPENROUTER_CHAT_WIRE.admit_route(identity, &self.configuration, &context)?;
+        let identity = self.route.target.route.identity();
+        let output_bound = OPENROUTER_CHAT_WIRE.output_bound(&self.configuration)?;
         let policy = self.request_policy(&plan, &context, output_bound)?;
         let replay_target = policy.replay_target();
         let stream_reasoning = policy.reasoning();
         let stream_reasoning_replay = policy.reasoning_replay();
         let stream_reasoning_alias = policy.reasoning_alias();
         let lowered = lower_request(&plan, &policy).map_err(chat_lowering_error)?;
-        let record = OPENROUTER_CHAT_WIRE.prepare_record(
-            descriptor,
-            &plan,
-            &context,
-            lowered.body(),
-            output_bound,
-        )?;
         let stream_binding = PreparedChatStreamBinding::new(
             plan.digest(),
             descriptor.protocol().clone(),
@@ -945,49 +877,31 @@ impl LanguageModel for OpenRouterChatLanguageModel {
             stream_reasoning,
             stream_reasoning_replay,
             stream_reasoning_alias,
-            self.config.stream_limits,
+            self.route.config.stream_limits,
         )
         .with_extensions(ChatStreamExtensions::OpenRouterV1);
         let operation = GatewayProjection::prepare_http::<ChatWire>(
-            self.target.target_identity(),
+            self.route.target.target_identity(),
             &plan,
             lowered.operation_digest(),
             lowered.replay_safety(),
             lowered.body(),
             stream_binding,
         );
-        let hooks = OpenRouterChatHooks {
-            target: self.target.clone(),
-            clock: Arc::clone(&self.clock),
-            generation: self.generation.clone(),
-        };
-        let execution = OPENROUTER_CHAT_WIRE.execution(
-            &self.client,
+        OPENROUTER_CHAT_WIRE.prepare(
+            &self,
             identity,
-            &self.clock,
-            self.config.operation_timeout,
-            self.config.maximum_error_body_bytes,
-            self.config.event_channel_capacity,
             &plan,
-        )?;
-        Ok(wire::prepare_model_call(
-            record,
-            descriptor.clone(),
-            execution,
+            &context,
+            output_bound,
             operation,
-            hooks,
             None,
             VecDeque::new(),
-        ))
+        )
     }
 }
 
-#[derive(Clone)]
-struct OpenRouterChatHooks {
-    target: OpenRouterChatTarget,
-    clock: Arc<dyn Clock>,
-    generation: OpenRouterKeyGeneration,
-}
+type OpenRouterChatHooks = wire::Hooks<OpenRouterChatTarget>;
 
 impl ChatHttpHooks<ChatWire> for OpenRouterChatHooks {
     type ErrorMetadata = wire::GatewayErrorMetadata;
@@ -1120,8 +1034,8 @@ fn openrouter_request_id<'a>(
 
 const OPENROUTER_CHAT_WIRE: GatewayProjection = GatewayProjection {
     label: "Chat",
+    wire_domain: b"plakous-openrouter/chat-wire-v1",
     wire: crate::exchange::model::WireProjection {
-        wire_domain: b"plakous-openrouter/chat-wire-v1",
         family_id: CHAT_COMPLETIONS_FAMILY_ID,
         lowering_revision: OPENROUTER_CHAT_LOWERING_REVISION,
         projection_revision: OPENROUTER_CHAT_PROJECTION_REVISION,

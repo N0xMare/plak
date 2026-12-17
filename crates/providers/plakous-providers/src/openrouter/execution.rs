@@ -6,15 +6,13 @@ use std::time::Duration;
 
 use crate::exchange::family::Client;
 use crate::families::responses::api_key::{
-    Preparation, Wire, dispatch_available, fingerprint_matches, prepare, request_authority, seal,
-    stateless_stream_body,
+    Dialect, Wire, dispatch_available, fingerprint_matches, seal, stateless_stream_body,
 };
 use crate::families::responses::{
     ResponsesAttemptDialectData, ResponsesAttemptTarget, ResponsesAuthorizationAdapter,
-    ResponsesCanonicalDialectData, ResponsesDispatchRejection, ResponsesHttpService,
+    ResponsesCanonicalPolicy, ResponsesDispatchRejection, ResponsesHttpService,
     ResponsesPreflightFuture, ResponsesPreflightRequest, ResponsesProviderErrorPolicy,
-    ResponsesReplayKind, ResponsesRequestAuthority, ResponsesResponseLimits,
-    ResponsesRevalidationRequest, canonical_local_tools,
+    ResponsesReplayKind, ResponsesResponseLimits, ResponsesRevalidationRequest,
     is_unprojected_string_custom_tool_definition,
 };
 use crate::families::responses::{
@@ -22,13 +20,11 @@ use crate::families::responses::{
 };
 use crate::transport::{HeaderName, Origin, sensitive_header_value};
 use plakous_model::{
-    CapabilityRequirement, Clock, CompiledProviderConfiguration, ConfiguredLanguageModel,
-    CredentialSelectionId, LanguageModel, ModelAdapterProfileId, ModelPreparationContext,
-    ModelPreparationError, ModelPreparationErrorKind, OutputBoundDisposition, PreparedModelCall,
-    ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
-    ProviderRouteSelection, ReasoningEffortDisposition, ReasoningPolicy, ResolvedModelDescriptor,
-    RuntimeModelAuthorityError, RuntimeModelAuthorityOperation, SelectedProviderConfiguration,
-    Timestamp, ValidatedRequestPlan,
+    CapabilityRequirement, ConfiguredLanguageModel, CredentialSelectionId, ModelAdapterProfileId,
+    ModelPreparationContext, ModelPreparationError, ModelPreparationErrorKind,
+    OutputBoundDisposition, ProviderAuthorityClassId, ProviderBehaviorConfiguration,
+    ProviderProfileRevisionId, ProviderRouteSelection, ReasoningEffortDisposition, ReasoningPolicy,
+    RuntimeModelAuthorityError, SelectedProviderConfiguration, Timestamp, ValidatedRequestPlan,
 };
 use thiserror::Error;
 
@@ -109,7 +105,7 @@ pub enum OpenRouterResponsesLanguageModelConfigError {
     Configuration,
 }
 
-struct OpenRouterResponsesExecution {
+pub struct OpenRouterResponsesExecution {
     target: OpenRouterResponsesTarget,
     client: Client,
     generation: OpenRouterKeyGeneration,
@@ -121,19 +117,8 @@ struct OpenRouterDispatchGuard {
 
 /// OpenRouter model backed exclusively by shared Responses request, attempt,
 /// stream, terminal projection, and artifact hosts.
-pub struct OpenRouterResponsesLanguageModel {
-    #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
-    client: Client,
-    #[cfg(not(target_arch = "wasm32"))]
-    probe: plakous_model::ReachabilityProbe,
-    target: OpenRouterResponsesTarget,
-    config: OpenRouterResponsesHttpConfig,
-    attempt_data: ResponsesAttemptDialectData,
-    service: Arc<ResponsesHttpService<OpenRouterResponsesExecution, OpenRouterDispatchGuard>>,
-    descriptor: ResolvedModelDescriptor,
-    configuration: CompiledProviderConfiguration,
-    clock: Arc<dyn Clock>,
-}
+pub type OpenRouterResponsesLanguageModel =
+    crate::families::responses::model::ApiModel<OpenRouterResponsesExecution>;
 
 impl OpenRouterResponsesLanguageModel {
     /// Builds a configured GatewayManaged Custom model from complete behavior.
@@ -168,7 +153,7 @@ impl OpenRouterResponsesLanguageModel {
             Self::new(target, selected, client)
                 .map_err(|_| crate::openrouter::OpenRouterResponsesBuildError::Configuration)?,
         );
-        let authority = model.target.runtime_authority(model.clock.now())?;
+        let authority = model.target().runtime_authority(model.clock.now())?;
         ConfiguredLanguageModel::custom(model.clone(), model.configuration.clone(), authority)
             .map_err(crate::openrouter::OpenRouterResponsesBuildError::from)
     }
@@ -276,21 +261,17 @@ impl OpenRouterResponsesLanguageModel {
                 .map_err(|_| OpenRouterResponsesLanguageModelConfigError::SharedBinding)?,
             descriptor.route().clone(),
         );
-        #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
-        let journal_client = client.clone();
         let service = Arc::new(
-            ResponsesHttpService::guarded(client, execution, attempt_data.clone(), authorization)
+            ResponsesHttpService::guarded(client, execution.clone(), attempt_data, authorization)
                 .map_err(|_| OpenRouterResponsesLanguageModelConfigError::SharedBinding)?,
         );
         let clock = Arc::clone(&target.route().clock);
         Ok(Self {
-            #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
-            client: journal_client,
             #[cfg(not(target_arch = "wasm32"))]
             probe,
-            target,
-            config,
-            attempt_data,
+            execution,
+            capacity: config.event_channel_capacity,
+            timeout: config.operation_timeout,
             service,
             descriptor,
             configuration,
@@ -300,14 +281,8 @@ impl OpenRouterResponsesLanguageModel {
 
     /// Returns the exact admitted target.
     #[must_use]
-    pub const fn target(&self) -> &OpenRouterResponsesTarget {
-        &self.target
-    }
-
-    /// Returns the exact selected-to-effective provider configuration.
-    #[must_use]
-    pub const fn configuration(&self) -> &CompiledProviderConfiguration {
-        &self.configuration
+    pub fn target(&self) -> &OpenRouterResponsesTarget {
+        &self.execution.target
     }
 }
 
@@ -315,50 +290,54 @@ impl fmt::Debug for OpenRouterResponsesLanguageModel {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("OpenRouterResponsesLanguageModel")
-            .field("target", &self.target)
-            .field("config", &self.config)
+            .field("target", &self.execution.target)
+            .field("timeout", &self.timeout)
             .field("execution", &"shared Responses host")
             .finish_non_exhaustive()
     }
 }
 
-impl LanguageModel for OpenRouterResponsesLanguageModel {
-    #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
-    crate::families::responses::responses_recovery!(
-        self,
-        self.client,
-        crate::families::responses::CanonicalIdSources::with_clock(Arc::clone(&self.clock))
-    );
-    #[cfg(not(target_arch = "wasm32"))]
-    fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
-        Some(self.probe.clone())
-    }
-
-    fn revalidate_runtime_authority(
-        self: Arc<Self>,
+impl crate::families::responses::model::ApiRoute for OpenRouterResponsesLanguageModel {
+    const DIALECT: Dialect = Dialect {
+        label: "OpenRouter",
+        canonical: ResponsesCanonicalPolicy::openrouter(),
+        output: ResponsesReplayKind::new(
+            crate::openrouter::dialect::OPENROUTER_OUTPUT_ITEM_REPLAY_KIND,
+            crate::openrouter::dialect::OPENROUTER_OUTPUT_ITEM_REPLAY_VERSION,
+        ),
+        previous: None,
+        revisions: (
+            OPENROUTER_ADAPTER_REVISION,
+            OPENROUTER_PROJECTION_REVISION,
+            OPENROUTER_ACCOUNTING_REVISION,
+        ),
+        gateway_managed: true,
+        journal: cfg!(not(target_arch = "wasm32")),
+    };
+    fn revalidate(
+        &self,
         checked_at: Timestamp,
-    ) -> RuntimeModelAuthorityOperation {
-        Box::pin(async move {
-            self.target
-                .runtime_authority(checked_at)
-                .map_err(|error| match error {
-                    crate::openrouter::OpenRouterResponsesBuildError::StaleEvidence => {
-                        RuntimeModelAuthorityError::Stale
-                    }
-                    crate::openrouter::OpenRouterResponsesBuildError::Authentication(_) => {
-                        RuntimeModelAuthorityError::Unavailable
-                    }
-                    _ => RuntimeModelAuthorityError::ForeignAuthority,
-                })
-        })
+    ) -> Result<plakous_model::RuntimeModelAuthority, RuntimeModelAuthorityError> {
+        self.execution
+            .target
+            .runtime_authority(checked_at)
+            .map_err(|error| match error {
+                crate::openrouter::OpenRouterResponsesBuildError::StaleEvidence => {
+                    RuntimeModelAuthorityError::Stale
+                }
+                crate::openrouter::OpenRouterResponsesBuildError::Authentication(_) => {
+                    RuntimeModelAuthorityError::Unavailable
+                }
+                _ => RuntimeModelAuthorityError::ForeignAuthority,
+            })
     }
 
-    fn prepare_call(
-        self: Arc<Self>,
-        plan: ValidatedRequestPlan,
-        context: ModelPreparationContext,
-    ) -> Result<PreparedModelCall, ModelPreparationError> {
-        self.admit_preparation(&plan, &context)?;
+    fn admit(
+        &self,
+        plan: &ValidatedRequestPlan,
+        context: &ModelPreparationContext,
+    ) -> Result<(), ModelPreparationError> {
+        self.admit_preparation(plan, context)?;
         let request = plan.request();
         if request
             .tools()
@@ -370,46 +349,7 @@ impl LanguageModel for OpenRouterResponsesLanguageModel {
                 "OpenRouter does not admit custom tools",
             ));
         }
-        let canonical_tools = canonical_local_tools(request);
-        let canonical = ResponsesCanonicalDialectData::openrouter(
-            self.descriptor.requested_model().clone(),
-            canonical_tools,
-        )
-        .map_err(|_| {
-            rejection(
-                ModelPreparationErrorKind::InvalidConfiguration,
-                "OpenRouter canonical projection facts are invalid",
-            )
-        })?;
-        let authority = self.request_authority(&plan, &context)?;
-        let prepared = prepare(Preparation {
-            label: "OpenRouter",
-            descriptor: &self.descriptor,
-            plan,
-            context: &context,
-            attempt: &self.attempt_data,
-            canonical,
-            authority,
-            output_item_replay: ResponsesReplayKind::new(
-                crate::openrouter::dialect::OPENROUTER_OUTPUT_ITEM_REPLAY_KIND,
-                crate::openrouter::dialect::OPENROUTER_OUTPUT_ITEM_REPLAY_VERSION,
-            ),
-            previous_response_replay: None,
-            adapter_revision: OPENROUTER_ADAPTER_REVISION,
-            projection_revision: OPENROUTER_PROJECTION_REVISION,
-            accounting_revision: OPENROUTER_ACCOUNTING_REVISION,
-            cache_use: crate::families::responses::model::cache_use(
-                context.active_family_artifact(),
-                context.cache_affinity(),
-            ),
-            observation_capacity: self.config.event_channel_capacity,
-            clock: Arc::clone(&self.clock),
-            service: Arc::clone(&self.service),
-            operation_timeout: self.config.operation_timeout,
-        })?;
-        #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
-        let prepared = prepared.with_deferred_dispatch(self.client.journals_relay());
-        Ok(prepared)
+        Ok(())
     }
 }
 
@@ -419,7 +359,8 @@ impl OpenRouterResponsesLanguageModel {
         plan: &ValidatedRequestPlan,
         context: &ModelPreparationContext,
     ) -> Result<(), ModelPreparationError> {
-        self.target
+        self.execution
+            .target
             .runtime_authority(context.prepared_at())
             .map_err(|_| {
                 rejection(
@@ -439,7 +380,7 @@ impl OpenRouterResponsesLanguageModel {
         context
             .authority()
             .validate(&self.descriptor, context.prepared_at())?;
-        let route = self.target.route();
+        let route = self.execution.target.route();
         if context.authority().account_binding() != route.identity().account_binding()
             || context.authority().credential_authority_binding()
                 != route.identity().credential_authority_binding()
@@ -447,33 +388,6 @@ impl OpenRouterResponsesLanguageModel {
             return Err(RuntimeModelAuthorityError::ForeignAuthority.into());
         }
         Ok(())
-    }
-
-    fn request_authority(
-        &self,
-        plan: &ValidatedRequestPlan,
-        context: &ModelPreparationContext,
-    ) -> Result<ResponsesRequestAuthority, ModelPreparationError> {
-        request_authority(
-            &self.descriptor,
-            plan,
-            context,
-            ResponsesSemanticRevisions::FIRST,
-        )
-        .map_err(|error| {
-            let kind = if matches!(
-                error,
-                crate::families::responses::ResponsesReplayError::IncompleteAuthority
-            ) {
-                ModelPreparationErrorKind::InvalidConfiguration
-            } else {
-                ModelPreparationErrorKind::InvalidRequest
-            };
-            rejection(
-                kind,
-                "OpenRouter request authority does not match the operation",
-            )
-        })
     }
 }
 

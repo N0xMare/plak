@@ -87,7 +87,6 @@ pub(super) fn transport_behavior_identity(
     limits: &Limits,
     policy: TransportPolicy,
     trust: TlsConfigIdentity,
-    pooled: bool,
     address_policy: Option<AddressPolicy>,
 ) -> TransportBehaviorIdentity {
     let mut hasher = framed_identity_hasher(b"plakous-http/transport-behavior-v1");
@@ -98,14 +97,6 @@ pub(super) fn transport_behavior_identity(
             TransportPolicy::WebPkiHttp2Preferred => b"webpki-http2-preferred",
             TransportPolicy::WebPkiHttp1Only => b"webpki-http1-only",
             TransportPolicy::CallerTlsHttp2Preferred => b"caller-tls-http2-preferred",
-        },
-    );
-    update_identity_frame(
-        &mut hasher,
-        if pooled {
-            b"pooled-connections"
-        } else {
-            b"one-shot-connections"
         },
     );
     for value in [
@@ -151,14 +142,6 @@ fn framed_identity_hasher(domain: &[u8]) -> Sha256 {
 fn update_identity_frame(hasher: &mut Sha256, bytes: &[u8]) {
     hasher.update((bytes.len() as u128).to_be_bytes());
     hasher.update(bytes);
-}
-
-pub(super) fn credential_scope(route: &str, account: &[u8], credential: &[u8]) -> [u8; 32] {
-    let mut hasher = framed_identity_hasher(b"plakous-http/direct-credential-scope-v1");
-    for field in [route.as_bytes(), account, credential] {
-        update_identity_frame(&mut hasher, field);
-    }
-    hasher.finalize().into()
 }
 
 pub(super) fn default_tls_config() -> Result<ClientConfig, ConfigError> {

@@ -137,26 +137,22 @@ async fn drain(client: &Client, origin: &str, path: &str, auth: HeaderValue) {
 }
 
 #[tokio::test]
-async fn drained_relays_reuse_one_tls_handshake_but_unmarked_relays_do_not() {
+async fn each_relay_negotiates_fresh_tls() {
     let peer = TlsPeer::start().await;
     let reusable = peer.relay(Service::new(), peer.upstream());
     drain(&via(&reusable), LOGICAL, "/v1/x", placeholder(7)).await;
     drain(&via(&reusable), LOGICAL, "/v1/x", placeholder(7)).await;
-    assert_eq!(peer.counts(), (1, 2), "two relays, one upstream handshake");
+    assert_eq!(peer.counts(), (2, 2), "two relays, two upstream handshakes");
 
     let one_shot = peer.relay(Service::new(), peer.upstream().pooled());
     for _ in 0..2 {
         drain(&via(&one_shot), LOGICAL, "/v1/one-shot", placeholder(7)).await;
     }
-    assert_eq!(
-        peer.counts(),
-        (3, 4),
-        "unmarked relays do not use either pool"
-    );
+    assert_eq!(peer.counts(), (4, 4), "unmarked relays are also one-shot");
 }
 
 #[tokio::test]
-async fn an_aborted_stream_on_a_reused_socket_is_discarded() {
+async fn an_aborted_stream_on_a_fresh_socket_is_discarded() {
     let peer = TlsPeer::start().await;
     let client = via(&peer.relay(Service::new(), peer.upstream()));
     drain(&client, LOGICAL, "/v1/x", placeholder(7)).await;
@@ -165,14 +161,14 @@ async fn an_aborted_stream_on_a_reused_socket_is_discarded() {
         .unwrap()
         .into_body();
     assert_eq!(body.next_chunk().await.unwrap().unwrap().as_ref(), EVENT);
-    assert_eq!(peer.counts(), (1, 2));
+    assert_eq!(peer.counts(), (2, 2));
     drop(body);
     tokio::time::timeout(Duration::from_secs(5), peer.aborted.notified())
         .await
         .unwrap();
 
     drain(&client, LOGICAL, "/v1/x", placeholder(7)).await;
-    assert_eq!(peer.counts(), (2, 3));
+    assert_eq!(peer.counts(), (3, 3));
 }
 
 #[tokio::test]
@@ -181,7 +177,6 @@ async fn clean_close_and_truncated_responses_never_park_a_socket() {
     let server = peer.relay(Service::new(), peer.upstream());
     let client = via(&server);
     drain(&client, LOGICAL, "/v1/x", placeholder(7)).await;
-    assert_eq!(server.inner.upstream_pool.idle_count(), 1);
 
     let mut body = send(&client, LOGICAL, "/v1/truncated", placeholder(7))
         .await
@@ -192,19 +187,17 @@ async fn clean_close_and_truncated_responses_never_park_a_socket() {
     assert_eq!(failure.phase(), Phase::ResponseBody);
     assert_eq!(failure.kind(), ErrorKind::Protocol);
     assert_eq!(failure.transmission(), TransmissionFact::MayHaveTransmitted);
-    assert_eq!(peer.counts(), (1, 2));
-    assert_eq!(server.inner.upstream_pool.idle_count(), 0);
+    assert_eq!(peer.counts(), (2, 2));
 
     drain(&client, LOGICAL, "/v1/x", placeholder(7)).await;
     drain(&client, LOGICAL, "/v1/close", placeholder(7)).await;
-    assert_eq!(peer.counts(), (2, 4));
-    assert_eq!(server.inner.upstream_pool.idle_count(), 0);
+    assert_eq!(peer.counts(), (4, 4));
     drain(&client, LOGICAL, "/v1/x", placeholder(7)).await;
-    assert_eq!(peer.counts(), (3, 5));
+    assert_eq!(peer.counts(), (5, 5));
 }
 
 #[tokio::test]
-async fn upstream_origin_and_tls_configuration_each_partition_the_pool() {
+async fn upstream_origin_and_tls_configuration_are_checked_per_request() {
     let peer = TlsPeer::start().await;
     let server = peer.relay(Service::new(), peer.upstream());
     let client = via(&server);
@@ -213,12 +206,9 @@ async fn upstream_origin_and_tls_configuration_each_partition_the_pool() {
     }
     assert_eq!(
         peer.counts(),
-        (2, 3),
+        (3, 3),
         "distinct logical origins, even on the same test dial target"
     );
-
-    // Keep the pool and both TLS configurations alive. Production never
-    // substitutes one gateway's upstream client; this exercises the key itself.
     let other_config = server
         .clone()
         .rebuild(|inner| inner.upstream = peer.upstream());
@@ -233,7 +223,7 @@ async fn upstream_origin_and_tls_configuration_each_partition_the_pool() {
     assert_eq!(failure.kind(), ErrorKind::Tls);
     assert_eq!(failure.transmission(), TransmissionFact::NotStarted);
     drain(&client, LOGICAL, "/v1/x", placeholder(7)).await;
-    assert_eq!(peer.counts(), (4, 5));
+    assert_eq!(peer.counts(), (6, 5));
 }
 
 #[tokio::test]
@@ -257,28 +247,12 @@ async fn a_saturated_gateway_buffer_budget_refuses_before_the_upstream() {
 }
 
 #[tokio::test]
-async fn the_gateway_reuses_after_a_tool_step_but_not_at_the_thirty_second_idle_bound() {
-    let peer = TlsPeer::start().await;
-    let server = peer.relay(Service::new(), peer.upstream());
-    let client = via(&server);
-    drain(&client, LOGICAL, "/v1/x", placeholder(7)).await;
-    server.inner.upstream_pool.age(Duration::from_secs(8));
-    drain(&client, LOGICAL, "/v1/x", placeholder(7)).await;
-    assert_eq!(peer.counts(), (1, 2));
-    server.inner.upstream_pool.age(Duration::from_secs(30));
-    drain(&client, LOGICAL, "/v1/x", placeholder(7)).await;
-    assert_eq!(peer.counts(), (2, 3));
-}
-
-#[tokio::test]
 async fn a_gateway_audits_upstream_eof_without_sending_diagnostics_to_the_caller() {
     let peer = TlsPeer::start().await;
     let service = Service::new();
     let server = peer.relay(service.clone(), peer.upstream());
     let client = via(&server);
     drain(&client, LOGICAL, "/v1/x", placeholder(7)).await;
-    let idle = Duration::from_secs(1);
-    server.inner.upstream_pool.age(idle);
 
     let failure = send(&client, LOGICAL, "/v1/drop", placeholder(7))
         .await
@@ -291,19 +265,19 @@ async fn a_gateway_audits_upstream_eof_without_sending_diagnostics_to_the_caller
         .await
         .unwrap();
     let audit = service.upstream_failure.lock().unwrap().unwrap();
-    assert_eq!(audit.connection_use(), Some(ConnectionUse::Reused));
-    assert!(audit.idle_age().is_some_and(|age| age >= idle));
+    assert_eq!(audit.connection_use(), Some(ConnectionUse::Fresh));
+    assert!(audit.idle_age().is_none());
     assert_eq!(
         audit.wire_protocol(),
         Some(crate::transport::WireProtocol::Http1)
     );
     assert_eq!(audit.request_body_bytes_written(), Some(13));
     assert_eq!(audit.transport_error_class(), "eof");
-    assert_eq!(peer.counts(), (1, 2));
+    assert_eq!(peer.counts(), (2, 2));
 }
 
 #[tokio::test]
-async fn a_gateway_does_not_retry_an_injected_or_peer_failure_on_reuse() {
+async fn a_gateway_does_not_retry_an_injected_or_peer_failure() {
     let peer = TlsPeer::start().await;
     let upstream = peer.upstream().with_fixture(Fixture::UpstreamReset {
         remaining: Arc::new(AtomicUsize::new(2)),
@@ -319,12 +293,12 @@ async fn a_gateway_does_not_retry_an_injected_or_peer_failure_on_reuse() {
     assert_eq!(failure.transmission(), TransmissionFact::MayHaveTransmitted);
     assert_eq!(
         peer.counts(),
-        (1, 2),
+        (2, 2),
         "there was no replay after the injected reset"
     );
 
     drain(&client, LOGICAL, "/v1/x", placeholder(7)).await;
-    assert_eq!(peer.counts(), (2, 3), "the faulted socket was discarded");
+    assert_eq!(peer.counts(), (3, 3), "the faulted socket was discarded");
     let failure = send(&client, LOGICAL, "/v1/drop", placeholder(7))
         .await
         .unwrap_err();
@@ -332,13 +306,13 @@ async fn a_gateway_does_not_retry_an_injected_or_peer_failure_on_reuse() {
     assert_eq!(failure.transmission(), TransmissionFact::MayHaveTransmitted);
     assert_eq!(
         peer.counts(),
-        (2, 4),
+        (4, 4),
         "the peer read the whole request before dropping the socket"
     );
 }
 
 #[tokio::test]
-async fn warm_sockets_do_not_bypass_permits_or_cross_authority_fences() {
+async fn repeated_requests_do_not_bypass_permits_or_cross_authority_fences() {
     let peer = TlsPeer::start().await;
     let service = Service::new();
     let server = peer.relay(service.clone(), peer.upstream());
@@ -377,7 +351,7 @@ async fn warm_sockets_do_not_bypass_permits_or_cross_authority_fences() {
     drain(&client, LOGICAL, "/v1/x", placeholder(7)).await;
     assert_eq!(
         peer.counts(),
-        (2, 3),
+        (3, 3),
         "different slots with the same fence do not share"
     );
 
@@ -385,7 +359,7 @@ async fn warm_sockets_do_not_bypass_permits_or_cross_authority_fences() {
     drain(&client, LOGICAL, "/v1/x", placeholder(8)).await;
     assert_eq!(
         peer.counts(),
-        (3, 4),
+        (4, 4),
         "the same slot's new generation does not reuse"
     );
 }
@@ -403,11 +377,11 @@ async fn a_new_account_binding_in_the_same_slot_does_not_reuse_the_socket() {
         sensitive_header_value(custodied_placeholder(ACCOUNT, new_binding.as_str(), 7)).unwrap();
     drain(&client, LOGICAL, "/v1/x", authorization.clone()).await;
     drain(&client, LOGICAL, "/v1/x", authorization).await;
-    assert_eq!(peer.counts(), (2, 3));
+    assert_eq!(peer.counts(), (3, 3));
 }
 
 #[tokio::test]
-async fn each_gateway_protocol_version_reuses_only_its_own_socket() {
+async fn each_gateway_protocol_version_opens_fresh_sockets() {
     use crate::gateway::protocol::{PREVIOUS_VERSION, PROTOCOL_VERSION};
 
     let peer = TlsPeer::start().await;
@@ -426,16 +400,16 @@ async fn each_gateway_protocol_version_reuses_only_its_own_socket() {
     for client in [&previous, &current, &previous, &current] {
         drain(client, LOGICAL, "/v1/x", placeholder(7)).await;
     }
-    assert_eq!(peer.counts(), (2, 4));
+    assert_eq!(peer.counts(), (4, 4));
 }
 
 #[tokio::test]
-async fn typed_terminal_cutoff_drains_clean_eof_and_reuses_pooled_tls_socket() {
+async fn typed_terminal_cutoff_drains_clean_eof_and_audits_completion() {
     // Upstream sends the terminal SSE event, pauses 15ms, then finishes with
     // chunked EOF (0\r\n\r\n) on a keep-alive TLS connection. The caller drops
     // the body immediately upon reading the terminal event (simulating
     // typed_terminal_cutoff). The relay server must drain EOF within its
-    // bounded window, park the TLS connection, and audit Complete (not Abandoned).
+    // bounded window, and audit Complete (not Abandoned).
     let Endpoint {
         listener,
         acceptor,
@@ -499,7 +473,7 @@ async fn typed_terminal_cutoff_drains_clean_eof_and_reuses_pooled_tls_socket() {
     assert_eq!(body.next_chunk().await.unwrap().unwrap().as_ref(), EVENT);
     drop(body);
 
-    // Wait for the server pump to finish EOF drain, park socket, and audit Complete.
+    // Wait for the server pump to finish EOF drain, and audit Complete.
     tokio::time::timeout(Duration::from_secs(2), async {
         while service.audited.lock().unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -512,20 +486,13 @@ async fn typed_terminal_cutoff_drains_clean_eof_and_reuses_pooled_tls_socket() {
         [super::super::RelayOutcome::Complete],
         "clean EOF after caller cutoff must audit Complete, not Abandoned"
     );
-    assert_eq!(
-        server.inner.upstream_pool.idle_count(),
-        1,
-        "upstream TLS socket must return cleanly to the pool"
-    );
-
-    // Second turn must reuse that exact TLS handshake!
     drain(&client, LOGICAL, "/v1/stream", placeholder(7)).await;
     assert_eq!(
         (
             accepts.load(Ordering::SeqCst),
             requests.load(Ordering::SeqCst)
         ),
-        (1, 2),
-        "second turn after terminal cutoff must reuse the pooled TLS connection"
+        (2, 2),
+        "second turn after terminal cutoff opens a fresh connection"
     );
 }

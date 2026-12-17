@@ -523,11 +523,10 @@ mod shared_host_model {
             allow(dead_code, reason = "hosted side requests stay native")
         )]
         execution: Arc<SuperGrokResponsesExecution>,
-        service: Arc<ResponsesHttpService<SuperGrokResponsesExecution, SuperGrokDispatchGuard>>,
+        service: Arc<ResponsesHttpService>,
     }
 
-    type DispatchService =
-        Arc<ResponsesHttpService<SuperGrokResponsesExecution, SuperGrokDispatchGuard>>;
+    type DispatchService = Arc<ResponsesHttpService>;
 
     fn supergrok_authorization() -> Result<
         ResponsesAuthorizationAdapter<SuperGrokResponsesExecution, SuperGrokDispatchGuard>,

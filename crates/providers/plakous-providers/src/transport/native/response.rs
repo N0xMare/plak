@@ -9,14 +9,6 @@ use http::{Response as WireResponse, Version};
 use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
 
-/// Maximum time [`ResponseBody::close_after_protocol_terminal`] waits to drain
-/// the trailing framing/EOF so cleanly finishing responses can reuse pooled
-/// TLS connections without stalling on hung peers.
-pub(super) const PROTOCOL_TERMINAL_DRAIN_BOUND: Duration = Duration::from_millis(75);
-/// Maximum trailing bytes drained after a protocol terminal before closing the
-/// connection instead of returning it to the pool.
-const PROTOCOL_TERMINAL_DRAIN_MAX_BYTES: usize = 16 * 1024;
-
 use crate::transport::ExchangeTerminal;
 use crate::transport::observation::Observation;
 use crate::transport::response_fields::{content_length, validate_response_headers};
@@ -26,8 +18,8 @@ use crate::transport::{
 };
 
 use super::{
-    BodySource, ConnectionTask, IdleConnection, Limits, RELEASE_READY_BOUND, RequestProgress,
-    Response, ResponseBody, Reuse, body_pull_deadline, fixed_phase_deadline,
+    BodySource, ConnectionTask, Limits, RequestProgress, Response, ResponseBody,
+    body_pull_deadline, fixed_phase_deadline,
 };
 
 impl Response {
@@ -49,8 +41,7 @@ impl Response {
         &self.headers
     }
 
-    /// Whether the exchange ran on a fresh, reused or stale-replaced
-    /// connection; `None` for a response injected without a connection.
+    /// Connection metadata, absent for responses injected without a connection.
     #[must_use]
     pub const fn connection_use(&self) -> Option<ConnectionUse> {
         self.connection
@@ -101,15 +92,13 @@ impl ResponseBody {
                         failure.transmission(),
                         ErrorKind::Internal,
                     )
-                    .with_connection_use(self.connection_use)
-                    .with_idle_age(self.idle_age)));
+                    .with_connection_use(self.connection_use)));
                 }
             }
             None => {
                 if !self.observation.finish(ExchangeTerminal::Complete) {
                     return Some(Err(self.fail(ErrorKind::Internal).await));
                 }
-                self.park().await;
             }
         }
         result
@@ -190,7 +179,12 @@ impl ResponseBody {
                 }
                 None => {
                     self.terminal = true;
-                    return self.finish_clean_eof().await;
+                    return self
+                        .connection
+                        .abort_and_join()
+                        .await
+                        .err()
+                        .map(|failure| Err(failure.with_connection_use(self.connection_use)));
                 }
             }
         }
@@ -209,10 +203,6 @@ impl ResponseBody {
     /// Closes after the consumer has validated its protocol terminal.
     /// This only enriches observation; it grants no retry or task-success authority.
     ///
-    /// A pooled client performs a short, bounded drain for the trailing framing
-    /// and EOF so cleanly terminating responses return their connection to the
-    /// pool without stalling on a peer that keeps the stream open.
-    ///
     /// # Errors
     /// Returns a cleanup or required-observation failure, just like [`Self::close`].
     pub async fn close_after_protocol_terminal(self) -> Result<(), Failure> {
@@ -230,178 +220,29 @@ impl ResponseBody {
                 }
             }
         }
-        let drain_deadline = body_pull_deadline(&self.control, self.limits.response_body_timeout)
-            .min(tokio::time::Instant::now() + PROTOCOL_TERMINAL_DRAIN_BOUND);
-        let keep = !self.terminal
-            && terminal == ExchangeTerminal::ProtocolComplete
-            && self.may_keep_connection()
-            && self.drain_to_protocol_eof(drain_deadline).await;
         self.terminal = true;
-        let result = if keep {
-            let wait_until =
-                (tokio::time::Instant::now() < drain_deadline).then_some(drain_deadline);
-            self.release_connection(wait_until).await
-        } else {
-            self.connection.abort_and_join().await
-        }
-        .map_err(|failure| {
-            failure
-                .with_connection_use(self.connection_use)
-                .with_idle_age(self.idle_age)
-        });
+        let result = self
+            .connection
+            .abort_and_join()
+            .await
+            .map_err(|failure| failure.with_connection_use(self.connection_use));
         let captured = self.observation.finish(match result {
             Ok(()) => terminal,
             Err(failure) => ExchangeTerminal::Failed(failure),
         });
         if result.is_ok() && !captured {
-            self.reusable = false;
-            let _ = self.connection.abort_and_join().await;
             return Err(Failure::new(
                 Phase::Cleanup,
                 TransmissionFact::MayHaveTransmitted,
                 ErrorKind::Internal,
             )
-            .with_connection_use(self.connection_use)
-            .with_idle_age(self.idle_age));
+            .with_connection_use(self.connection_use));
         }
-        self.park().await;
         result
-    }
-
-    /// Whether a clean end may return the connection to its pool: the
-    /// request went out whole, so no part of it is still being sent, and the
-    /// exchange was not cancelled.
-    fn may_keep_connection(&self) -> bool {
-        self.reuse
-            .as_ref()
-            .is_some_and(|reuse| reuse.slot.current().is_complete())
-            && !self.control.cancellation().is_cancelled()
-    }
-
-    /// Drains up to [`PROTOCOL_TERMINAL_DRAIN_MAX_BYTES`] until the wire body
-    /// reaches a clean EOF, or gives up at `deadline` / cancellation.
-    async fn drain_to_protocol_eof(&mut self, deadline: tokio::time::Instant) -> bool {
-        let mut drained = 0_usize;
-        if let Some(pending) = self.pending.take() {
-            if pending.len() > PROTOCOL_TERMINAL_DRAIN_MAX_BYTES {
-                return false;
-            }
-            drained = pending.len();
-        }
-        let incoming = match &mut self.incoming {
-            BodySource::Wire(incoming) => incoming,
-            BodySource::Hooked(_) | BodySource::Closed => return false,
-        };
-        let cancellation = self.control.cancellation().clone();
-        loop {
-            let frame = tokio::select! {
-                biased;
-                () = cancellation.cancelled() => return false,
-                frame = incoming.frame() => frame,
-                () = tokio::time::sleep_until(deadline) => return false,
-            };
-            match frame {
-                None => return true,
-                Some(Ok(frame)) => match frame.into_data() {
-                    Ok(data) => {
-                        let Some(next_drained) = drained.checked_add(data.len()) else {
-                            return false;
-                        };
-                        let Some(total) = self.bytes_seen.checked_add(data.len()) else {
-                            return false;
-                        };
-                        if next_drained > PROTOCOL_TERMINAL_DRAIN_MAX_BYTES
-                            || total > self.limits.max_response_body_bytes
-                        {
-                            return false;
-                        }
-                        drained = next_drained;
-                        self.bytes_seen = total;
-                    }
-                    Err(frame) => match frame.into_trailers() {
-                        Ok(trailers)
-                            if validate_response_headers(&trailers, &self.limits).is_ok() => {}
-                        _ => return false,
-                    },
-                },
-                Some(Err(_)) => return false,
-            }
-        }
-    }
-
-    async fn finish_clean_eof(&mut self) -> Option<Result<PublicBytes, Failure>> {
-        let result = if self.may_keep_connection() {
-            let deadline = body_pull_deadline(&self.control, self.limits.response_body_timeout)
-                .min(tokio::time::Instant::now() + RELEASE_READY_BOUND);
-            self.release_connection(Some(deadline)).await
-        } else {
-            self.connection.abort_and_join().await
-        };
-        result.err().map(|failure| {
-            Err(failure
-                .with_connection_use(self.connection_use)
-                .with_idle_age(self.idle_age))
-        })
-    }
-
-    /// Takes the connection back from its supervisor once the body ended
-    /// cleanly, keeping it only when it can carry another request. With
-    /// `wait_until`, readiness may wait until that deadline (cut short by
-    /// cancellation); without it only readiness already at hand counts.
-    async fn release_connection(
-        &mut self,
-        wait_until: Option<tokio::time::Instant>,
-    ) -> Result<(), Failure> {
-        if !self.connection.release().await? || self.connection.panicked() {
-            return self.connection.abort_and_join().await;
-        }
-        let ready = if let Some(deadline) = wait_until {
-            let cancellation = self.control.cancellation().clone();
-            tokio::select! {
-                biased;
-                () = cancellation.cancelled() => false,
-                ready = self.connection.ready() => ready,
-                () = tokio::time::sleep_until(deadline) => false,
-            }
-        } else {
-            self.connection.ready_now()
-        };
-        if ready {
-            self.reusable = true;
-            return Ok(());
-        }
-        self.connection.abort_and_join().await
-    }
-
-    /// Hands a released connection to its pool, or closes it when the pool
-    /// is gone.
-    async fn park(&mut self) {
-        if !std::mem::take(&mut self.reusable) {
-            return;
-        }
-        let Some(reuse) = self.reuse.take() else {
-            return;
-        };
-        let Some(pool) = reuse.pool.upgrade() else {
-            let _ = self.connection.abort_and_join().await;
-            return;
-        };
-        let connection = std::mem::replace(&mut self.connection, ConnectionTask::closed());
-        pool.checkin(
-            reuse.key,
-            IdleConnection {
-                connection,
-                slot: reuse.slot,
-                protocol: self.protocol,
-                since: Instant::now(),
-            },
-        );
     }
 
     async fn fail(&mut self, kind: ErrorKind) -> Failure {
         self.terminal = true;
-        self.reuse = None;
-        self.reusable = false;
         if let BodySource::Hooked(source) = &mut self.incoming {
             if self.control.cancellation().is_cancelled() {
                 source.cancel().await;
@@ -416,8 +257,7 @@ impl ResponseBody {
                 kind,
             )
             .with_wire_protocol(self.protocol)
-            .with_connection_use(self.connection_use)
-            .with_idle_age(self.idle_age),
+            .with_connection_use(self.connection_use),
         )
     }
 
@@ -553,7 +393,6 @@ pub(super) async fn response_from_wire(
     control: ExchangeControl,
     protocol: WireProtocol,
     connection_use: Option<ConnectionUse>,
-    reuse: Option<Reuse>,
     limits: &Limits,
 ) -> Result<Response, Failure> {
     let (parts, incoming) = response.into_parts();
@@ -608,7 +447,6 @@ pub(super) async fn response_from_wire(
             control,
             protocol,
             connection_use,
-            reuse,
             limits,
         ),
     })
@@ -622,7 +460,6 @@ impl ResponseBody {
         control: ExchangeControl,
         protocol: WireProtocol,
         connection_use: Option<ConnectionUse>,
-        reuse: Option<Reuse>,
         limits: &Limits,
     ) -> Self {
         Self {
@@ -632,10 +469,7 @@ impl ResponseBody {
             control,
             protocol,
             connection_use,
-            idle_age: None,
             request_progress: None,
-            reuse,
-            reusable: false,
             limits: limits.clone(),
             bytes_seen: 0,
             pending: None,

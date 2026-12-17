@@ -1,7 +1,4 @@
-use std::future::{Future, poll_fn};
-use std::pin::Pin;
 use std::sync::Arc;
-use std::task::Poll;
 use std::time::Duration;
 
 use crate::exchange::attempt::{
@@ -9,75 +6,67 @@ use crate::exchange::attempt::{
 };
 use crate::exchange::family::{Client, Response};
 use crate::families::chat_completions::{
-    ChatAttempt, ChatAttemptError, ChatAttemptProtocolError, ChatHttpAttemptService,
-    ChatHttpErrorHead, ChatHttpHooks, ChatHttpResponseHead, ChatHttpSafety, ChatOperationBinding,
-    ChatOutputLimitField, ChatReasoningReplay, ChatRequestPolicy, ChatStreamError,
-    ChatStreamExtensions, PreparedChatHttpOperation, PreparedChatStreamBinding,
-    ReasoningAliasPolicy, call_chat_operation, lower_request,
+    ChatAttempt, ChatAttemptError, ChatAttemptProtocolError, ChatHttpErrorHead, ChatHttpHooks,
+    ChatHttpResponseHead, ChatHttpSafety, ChatOperationBinding, ChatOutputLimitField,
+    ChatReasoningReplay, ChatRequestPolicy, ChatStreamError, ChatStreamExtensions,
+    PreparedChatHttpOperation, PreparedChatStreamBinding, ReasoningAliasPolicy, lower_request,
 };
 use crate::transport::{
     HeaderMap, HeaderName, HeaderValue, Method, Origin, Request, SensitiveBytes,
 };
-use futures_util::{Stream, stream};
 use plakous_model::{
-    Clock, CompiledProviderConfiguration, LanguageModel, ModelError, ModelErrorContext,
-    ModelErrorKind, ModelErrorPhase, ModelHttpStatus, ModelPreparationContext,
-    ModelPreparationError, ModelPreparationErrorKind, ModelRetryRisk, ModelRetryability,
-    ModelStream, PreparedCacheUse, PreparedModelCall, ResolvedModelDescriptor,
-    RuntimeModelAuthority, RuntimeModelAuthorityOperation, SystemIdGenerator, Timestamp,
-    ValidatedRequestPlan,
+    ModelError, ModelErrorContext, ModelErrorKind, ModelErrorPhase, ModelHttpStatus,
+    ModelPreparationContext, ModelPreparationError, ModelPreparationErrorKind, ModelRetryRisk,
+    ModelRetryability, PreparedCacheUse, PreparedModelCall, ResolvedModelDescriptor,
+    RuntimeModelAuthority, RuntimeModelAuthorityError, Timestamp, ValidatedRequestPlan,
 };
 
 use super::{ACCOUNTING, ChatProfile, Endpoint, FAMILY, LOWERING, PROJECTION};
 
-pub(super) struct ChatModel {
-    pub(super) clock: Arc<dyn Clock>,
+use crate::exchange::model::{canonical, stream};
+pub(super) type ChatModel = canonical::Model<Compat>;
+pub(super) struct Compat {
     pub(super) endpoint: Endpoint,
-    pub(super) client: Client,
     pub(super) authorization: Option<HeaderValue>,
-    pub(super) descriptor: ResolvedModelDescriptor,
-    pub(super) authority: RuntimeModelAuthority,
-    pub(super) configuration: CompiledProviderConfiguration,
     pub(super) profile: ChatProfile,
 }
-
-impl std::fmt::Debug for ChatModel {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CompatibleChatModel")
-            .field("descriptor", &self.descriptor)
-            .finish_non_exhaustive()
-    }
-}
-
-impl LanguageModel for ChatModel {
-    fn revalidate_runtime_authority(
-        self: Arc<Self>,
+impl canonical::Route for ChatModel {
+    const FOREIGN: &'static str = "foreign compatible Chat request";
+    const MATCHES: fn(
+        &plakous_model::ModelRequest,
+        &plakous_model::ProviderBehaviorConfiguration,
+    ) -> bool = |request, behavior| {
+        request.reasoning() == plakous_model::ReasoningPolicy::Disabled
+            && request.cache() == behavior.cache
+            && request.output() == &behavior.output
+            && (request.tool_choice() == &behavior.tool_choice
+                || *request.tool_choice() == plakous_model::ToolChoice::None)
+            && request.tools() == behavior.tools
+            && request.hosted_tools().is_empty()
+            && request.native().entries().is_empty()
+            && request.limits().stop_sequences().is_empty()
+    };
+    fn revalidate(
+        &self,
         checked_at: Timestamp,
-    ) -> RuntimeModelAuthorityOperation {
-        Box::pin(async move {
-            RuntimeModelAuthority::new(
-                &self.descriptor,
-                self.authority.account_binding(),
-                self.authority.credential_authority_binding(),
-                self.authority.credential_generation(),
-                checked_at,
-                None,
-            )
-        })
+    ) -> Result<RuntimeModelAuthority, RuntimeModelAuthorityError> {
+        RuntimeModelAuthority::new(
+            self.descriptor(),
+            self.authority.account_binding(),
+            self.authority.credential_authority_binding(),
+            self.authority.credential_generation(),
+            checked_at,
+            None,
+        )
     }
 
-    fn prepare_call(
+    fn lower(
         self: Arc<Self>,
         plan: ValidatedRequestPlan,
         context: ModelPreparationContext,
     ) -> Result<PreparedModelCall, ModelPreparationError> {
-        let descriptor = &self.descriptor;
+        let descriptor = self.descriptor();
         let request = plan.request();
-        descriptor.validate_plan_binding(&plan)?;
-        descriptor.validate_plan_admission(request, &plan)?;
-        context
-            .authority()
-            .validate(descriptor, context.prepared_at())?;
         let behavior = self.configuration.selected().behavior();
         let output = request.limits().max_output_tokens().filter(|bound| {
             behavior
@@ -91,25 +80,7 @@ impl LanguageModel for ChatModel {
                 "foreign compatible Chat request",
             )
         };
-        if context.authority().account_binding() != self.authority.account_binding()
-            || context.authority().credential_authority_binding()
-                != self.authority.credential_authority_binding()
-            || context.authority().credential_generation() != self.authority.credential_generation()
-            || request.selected_provider_configuration_id()
-                != self.configuration.selected_identity()
-            || request.effective_provider_configuration_id()
-                != self.configuration.effective_identity()
-            || request.reasoning() != plakous_model::ReasoningPolicy::Disabled
-            || request.cache() != behavior.cache
-            || request.output() != &behavior.output
-            || (request.tool_choice() != &behavior.tool_choice
-                && *request.tool_choice() != plakous_model::ToolChoice::None)
-            || request.tools() != behavior.tools
-            || !request.hosted_tools().is_empty()
-            || !request.native().entries().is_empty()
-            || !request.limits().stop_sequences().is_empty()
-            || context.active_family_artifact().is_some()
-        {
+        if context.active_family_artifact().is_some() {
             return Err(invalid());
         }
         let output = output.ok_or_else(invalid)?;
@@ -130,7 +101,7 @@ impl LanguageModel for ChatModel {
         .map_err(|_| invalid())?
         .with_tool_choice_none_omits_tools(true)
         .with_tool_choice_auto_uses_default(true)
-        .with_tool_strict_field(self.profile.strict_tool_schemas);
+        .with_tool_strict_field(self.route.profile.strict_tool_schemas);
         let lowered = lower_request(&plan, &policy).map_err(|error| {
             use crate::families::chat_completions::ChatRequestErrorKind as Kind;
             let kind = match error.kind() {
@@ -142,7 +113,6 @@ impl LanguageModel for ChatModel {
         })?;
         let body = lowered.body();
         let wire = crate::exchange::model::WireProjection {
-            wire_domain: LOWERING.as_bytes(),
             family_id: FAMILY,
             lowering_revision: LOWERING,
             projection_revision: PROJECTION,
@@ -154,6 +124,7 @@ impl LanguageModel for ChatModel {
             &plan,
             &context,
             body,
+            LOWERING.as_bytes(),
             output,
             PreparedCacheUse::None,
             Some("foreign compatible Chat request"),
@@ -170,7 +141,7 @@ impl LanguageModel for ChatModel {
             crate::families::chat_completions::ChatStreamLimits::default(),
         )
         .with_extensions(ChatStreamExtensions::Compatible {
-            reasoning_field: self.profile.reasoning_field,
+            reasoning_field: self.route.profile.reasoning_field,
         });
         let operation = PreparedChatHttpOperation::new(
             ChatOperationBinding::new(
@@ -182,73 +153,36 @@ impl LanguageModel for ChatModel {
             Arc::<[u8]>::from(body),
             stream_binding,
         );
-        Ok(PreparedModelCall::new(record, move |call_context| {
-            Box::pin(async move {
-                let (attempt, receiver) = ChatAttempt::with_event_channel(
-                    operation.binding().clone(),
-                    call_context,
-                    std::num::NonZeroUsize::MIN,
-                );
-                let mut service = ChatHttpAttemptService::new(
-                    self.client.clone(),
-                    self.endpoint.origin.clone(),
-                    operation,
-                    Hooks(Arc::clone(&self)),
-                    Arc::clone(&self.clock),
-                    Arc::new(SystemIdGenerator),
-                    Duration::from_secs(300),
-                    8192,
-                    false,
-                );
-                let future =
-                    Box::pin(async move { call_chat_operation(&mut service, attempt).await });
-                let joined = stream::unfold(
-                    (Some(future), receiver, None, None, self),
-                    |mut state| async move {
-                        let item = poll_fn(|cx| {
-                            if let Some(future) = &mut state.0
-                                && let Poll::Ready(result) = future.as_mut().poll(cx)
-                            {
-                                state.0 = None;
-                                state.2 = result.err();
-                            }
-                            loop {
-                                match Pin::new(&mut state.1).poll_next(cx) {
-                                    Poll::Ready(Some(Ok(event))) => {
-                                        return Poll::Ready(Some(Ok(event)));
-                                    }
-                                    Poll::Ready(Some(Err(error))) => state.3 = Some(error),
-                                    _ => break,
-                                }
-                            }
-                            if state.0.is_some() {
-                                return Poll::Pending;
-                            }
-                            Poll::Ready(
-                                state
-                                    .2
-                                    .take()
-                                    .map(|error| attempt_error(&state.4.descriptor, &error))
-                                    .or_else(|| {
-                                        state.3.take().map(|error| {
-                                            model_error(
-                                                &state.4.descriptor,
-                                                ModelErrorKind::Protocol,
-                                                error.http_status(),
-                                                None,
-                                            )
-                                        })
-                                    })
-                                    .map(Err),
-                            )
-                        })
-                        .await;
-                        item.map(|event| (event, state))
-                    },
-                );
-                Ok(Box::pin(joined) as ModelStream)
-            })
-        }))
+        let execution = stream::Execution {
+            client: self.client.clone(),
+            origin: self.route.endpoint.origin.clone(),
+            clock: Arc::clone(&self.clock),
+            timeout: Duration::from_secs(300),
+            error_bytes: 8192,
+            event_capacity: 1,
+            turn_rooted: false,
+        };
+        let errors = stream::Errors {
+            attempt: attempt_error,
+            observation: |descriptor, error| {
+                model_error(
+                    descriptor,
+                    ModelErrorKind::Protocol,
+                    error.http_status(),
+                    None,
+                )
+            },
+        };
+        Ok(stream::prepare_model_call(
+            errors,
+            record,
+            descriptor.clone(),
+            execution,
+            operation,
+            Hooks(self),
+            None,
+            std::collections::VecDeque::new(),
+        ))
     }
 }
 
@@ -265,7 +199,7 @@ impl ChatHttpHooks<crate::families::chat_completions::ChatWire> for Hooks {
         _attempt: &ChatAttempt,
         operation: &PreparedChatHttpOperation,
     ) -> Result<Request, ChatAttemptProtocolError> {
-        if origin != self.0.endpoint.origin
+        if origin != self.0.route.endpoint.origin
             || operation.binding().target() != self.0.authority.account_binding()
         {
             return Err(ChatAttemptProtocolError::new(
@@ -281,7 +215,7 @@ impl ChatHttpHooks<crate::families::chat_completions::ChatWire> for Hooks {
             HeaderName::from_static("content-type"),
             HeaderValue::from_static("application/json"),
         );
-        if let Some(authorization) = &self.0.authorization {
+        if let Some(authorization) = &self.0.route.authorization {
             headers.insert(
                 HeaderName::from_static("authorization"),
                 authorization.clone(),
@@ -290,7 +224,7 @@ impl ChatHttpHooks<crate::families::chat_completions::ChatWire> for Hooks {
         Request::new(
             origin,
             Method::POST,
-            &self.0.endpoint.path,
+            &self.0.route.endpoint.path,
             headers,
             SensitiveBytes::new(operation.body().to_vec()).into_bytes(),
             client.limits(),

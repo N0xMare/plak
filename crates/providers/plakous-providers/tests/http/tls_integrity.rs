@@ -3,9 +3,8 @@
 //! The peer authenticates every record and checks every body byte
 //! against a position- and request-dependent pattern, so a corrupted, lost,
 //! duplicated or reordered record or plaintext byte fails the test. Uploads
-//! run on fresh and reused pooled connections, with and without an observer,
-//! with peer-initiated TLS 1.3 key updates during the body and while the
-//! connection idles in the pool, and around cancellation and write deadlines.
+//! run with and without an observer, with peer-initiated TLS 1.3 key updates
+//! during the body, and around cancellation and write deadlines.
 
 use std::error::Error;
 use std::io;
@@ -443,8 +442,6 @@ fn upload_request(origin: &Origin, seed: u64, length: usize) -> TestResult<Reque
     )?)
 }
 
-/// Uploads one body and reads the whole response, so a pooled connection
-/// returns to its pool.
 async fn upload(
     client: &Client,
     origin: &Origin,
@@ -474,46 +471,39 @@ fn control() -> ExchangeControl {
     ExchangeControl::new(Instant::now() + Duration::from_secs(30))
 }
 
-/// Runs every size on an unpooled client, then on one pooled client, so all
-/// pooled uploads after the first reuse one connection.
-async fn sizes_on_fresh_and_reused(
+async fn upload_sizes(
     peer: Peer,
     observed: bool,
     sizes: &[usize],
     seed: &mut u64,
-) -> TestResult<(usize, usize)> {
+) -> TestResult<usize> {
     let server = Server::start(peer)?;
     let unpooled = server.client(observed)?;
     let pooled = unpooled.pooled();
-    let mut reused = 0;
     for &size in sizes {
         *seed += 1;
         upload(&unpooled, &server.origin, *seed, size, control()).await?;
     }
     for &size in sizes {
         *seed += 1;
-        if upload(&pooled, &server.origin, *seed, size, control()).await?
-            == Some(ConnectionUse::Reused)
-        {
-            reused += 1;
-        }
+        assert_eq!(
+            upload(&pooled, &server.origin, *seed, size, control()).await?,
+            Some(ConnectionUse::Fresh)
+        );
     }
     drop(pooled);
     drop(unpooled);
-    let ended = server.ended(sizes.len() + 1).await?;
+    let ended = server.ended(2 * sizes.len()).await?;
     let corruption = server.corruption();
     assert!(
         corruption.is_empty(),
         "{peer:?} observed={observed}: {corruption:?}; all ends {ended:?}"
     );
     assert_eq!(server.served(), 2 * sizes.len(), "{ended:?}");
-    assert_eq!(reused, sizes.len() - 1, "{peer:?} observed={observed}");
-    Ok((2 * sizes.len(), reused))
+    Ok(2 * sizes.len())
 }
 
-/// Concurrent pooled uploads, several rounds, so connections are reused
-/// while others are mid-body.
-async fn concurrent_pooled(peer: Peer, sizes: &[usize], seed: &mut u64) -> TestResult<usize> {
+async fn concurrent_uploads(peer: Peer, sizes: &[usize], seed: &mut u64) -> TestResult<usize> {
     let server = Server::start(peer)?;
     let pooled = server.client(true)?.pooled();
     let mut uploads = 0;
@@ -539,7 +529,7 @@ async fn concurrent_pooled(peer: Peer, sizes: &[usize], seed: &mut u64) -> TestR
     Ok(uploads)
 }
 
-/// Cancels, drops or deadlines a pooled upload at many points of its body
+/// Cancels, drops or deadlines a upload at many points of its body
 /// write, then retries the same request and sends another, as the product's
 /// retry paths do. Every connection must stay authentic.
 async fn interrupted_then_retried(peer: Peer, seed: &mut u64) -> TestResult<usize> {
@@ -618,11 +608,10 @@ async fn large_bodies_stay_authentic_through_a_slow_tls_reader() -> TestResult {
     for pace in PACES {
         for key_update in [false, true] {
             let peer = Peer { pace, key_update };
-            sizes_on_fresh_and_reused(peer, key_update, &[100 * KIB, MIB, 3 * MIB], &mut seed)
-                .await?;
+            upload_sizes(peer, key_update, &[100 * KIB, MIB, 3 * MIB], &mut seed).await?;
         }
     }
-    concurrent_pooled(
+    concurrent_uploads(
         Peer {
             pace: Pace::Trickle,
             key_update: true,
@@ -659,19 +648,15 @@ async fn tls_integrity_reproducer_matrix() -> TestResult {
     let sizes = [100 * KIB, 512 * KIB, MIB, 2 * MIB, 3 * MIB];
     let mut seed = 10_000;
     let mut exchanges = 0;
-    let mut reused = 0;
     let mut interrupted = 0;
     for pace in PACES {
         for key_update in [false, true] {
             for observed in [false, true] {
                 let peer = Peer { pace, key_update };
-                let (count, again) =
-                    sizes_on_fresh_and_reused(peer, observed, &sizes, &mut seed).await?;
-                exchanges += count;
-                reused += again;
+                exchanges += upload_sizes(peer, observed, &sizes, &mut seed).await?;
             }
             let peer = Peer { pace, key_update };
-            exchanges += concurrent_pooled(peer, &sizes, &mut seed).await?;
+            exchanges += concurrent_uploads(peer, &sizes, &mut seed).await?;
             interrupted += interrupted_then_retried(peer, &mut seed).await?;
             exchanges += 1 + 2 * 7;
         }
@@ -695,7 +680,7 @@ async fn tls_integrity_reproducer_matrix() -> TestResult {
         assert!(corruption.is_empty(), "TLS 1.2 {pace:?}: {corruption:?}");
     }
     eprintln!(
-        "reproducer matrix: {exchanges} complete exchanges, {reused} on reused connections, \
+        "reproducer matrix: {exchanges} complete exchanges, \
          {interrupted} interrupted mid-write, 0 corrupt"
     );
     Ok(())

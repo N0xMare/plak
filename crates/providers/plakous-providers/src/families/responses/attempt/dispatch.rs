@@ -26,13 +26,12 @@ use super::{
     ResponsesContentPart, ResponsesFamilySseDecoder, ResponsesFamilyStreamError,
     ResponsesFamilyStreamEvent, ResponsesHttpService, ResponsesHttpStatusClass,
     ResponsesObservation, ResponsesOutputItem, ResponsesPhysicalDispatchBinding,
-    ResponsesPreflightFn, ResponsesPreflightRequest, ResponsesPreparedPhysicalRequest,
-    ResponsesProjectError, ResponsesProviderError, ResponsesProviderErrorClass,
-    ResponsesProviderRequestBinding, ResponsesResponse, ResponsesRevalidationRequest,
-    ResponsesStreamEventKind, RetryPolicy, StatusCode, TERMINAL_RESPONSE_DIGEST_REVISION,
-    monotonic_now, mpsc, parse_provider_error_with_policy, physical_request_digest,
-    project_terminal_response_with_model_binding, provider_error_object, request_body_digest,
-    retry_after_seconds,
+    ResponsesPreflightRequest, ResponsesPreparedPhysicalRequest, ResponsesProjectError,
+    ResponsesProviderError, ResponsesProviderErrorClass, ResponsesProviderRequestBinding,
+    ResponsesResponse, ResponsesStreamEventKind, RetryPolicy, StatusCode,
+    TERMINAL_RESPONSE_DIGEST_REVISION, monotonic_now, mpsc, parse_provider_error_with_policy,
+    physical_request_digest, project_terminal_response_with_model_binding, provider_error_object,
+    request_body_digest, retry_after_seconds,
 };
 use super::{ResponsesProviderErrorPolicy, ResponsesResponseLimits};
 
@@ -43,17 +42,14 @@ type RequestLog = (String, String, usize);
     clippy::result_large_err,
     reason = "the attempt error is returned once per attempt from a future that already holds it"
 )]
-pub(super) async fn execute_admitted<D: Send + Sync + 'static, G: Send + 'static>(
-    service: &ResponsesHttpService<D, G>,
+pub(super) async fn execute_admitted(
+    service: &ResponsesHttpService,
     attempt: &mut ResponsesAttempt,
     generation: Generation,
     request_log: &mut Option<RequestLog>,
 ) -> AttemptResult {
-    let dialect = service.policy.dialect.as_ref();
     let data = &service.policy.data;
-    let authorization = service.policy.authorization;
-    let (prepared, dispatch_binding) =
-        prepare_dispatch(dialect, authorization.preflight, attempt).await?;
+    let (prepared, dispatch_binding) = prepare_dispatch(&service.policy.preflight, attempt).await?;
     *request_log = Some(RetryFailure::request_log(&prepared.request));
     let ResponsesPreparedPhysicalRequest {
         request,
@@ -97,23 +93,12 @@ pub(super) async fn execute_admitted<D: Send + Sync + 'static, G: Send + 'static
             request,
             &attempt.cancellation,
             response_head_guard,
-            |response_head_guard| {
-                (authorization.revalidate)(
-                    dialect,
-                    ResponsesRevalidationRequest {
-                        authority: &attempt.authority,
-                        binding: &dispatch_binding,
-                        cancellation: &attempt.cancellation,
-                        deadline: attempt.deadline,
-                        response_head_guard,
-                    },
-                )
-            },
-            authorization.transport_failed,
+            |guard| guard.authorize(attempt, &dispatch_binding),
+            Some(|guard, failure| guard.failed(failure)),
         )
         .await
         .map_err(|rejection| {
-            finish_definite_rejection(attempt);
+            finish_physical(attempt, PhysicalRequestOutcome::DefiniteRejection);
             if attempt.cancellation.is_cancelled() {
                 return attempt.cancelled_error();
             }
@@ -138,11 +123,11 @@ pub(super) async fn execute_admitted<D: Send + Sync + 'static, G: Send + 'static
     let response = match head {
         AuthorizedHead::Ready(response) => response,
         AuthorizedHead::Cancelled => {
-            finish_after_authorization(attempt);
+            finish_physical(attempt, PhysicalRequestOutcome::AmbiguousPostSend);
             return Err(attempt.cancelled_error());
         }
         AuthorizedHead::Deadline => {
-            finish_after_authorization(attempt);
+            finish_physical(attempt, PhysicalRequestOutcome::AmbiguousPostSend);
             return Err(attempt.deadline_error());
         }
     };
@@ -177,13 +162,12 @@ pub(super) async fn execute_admitted<D: Send + Sync + 'static, G: Send + 'static
     clippy::result_large_err,
     reason = "closed attempt errors retain physical authority"
 )]
-async fn prepare_dispatch<D: Send + Sync + 'static, G: Send + 'static>(
-    dialect: &D,
-    preflight: ResponsesPreflightFn<D, G>,
+async fn prepare_dispatch(
+    preflight: &super::Preflight,
     attempt: &mut ResponsesAttempt,
 ) -> Result<
     (
-        ResponsesPreparedPhysicalRequest<G>,
+        ResponsesPreparedPhysicalRequest<Box<dyn super::HeadGuard>>,
         ResponsesPhysicalDispatchBinding,
     ),
     ResponsesAttemptError,
@@ -207,11 +191,11 @@ async fn prepare_dispatch<D: Send + Sync + 'static, G: Send + 'static>(
     let prepared = crate::exchange::family::preflight(
         &attempt.cancellation,
         time::from_model(attempt.deadline),
-        || preflight(dialect, request),
+        || preflight(request),
     )
     .await
     .map_err(|error| {
-        finish_before_dispatch(attempt);
+        attempt.core.close();
         match error {
             PreflightFailure::Rejected(rejection) => ResponsesAttemptError::Preflight {
                 physical: attempt.physical(),
@@ -227,7 +211,7 @@ async fn prepare_dispatch<D: Send + Sync + 'static, G: Send + 'static>(
         || request_body_digest(prepared.request.body().as_ref()).ok()
             != Some(attempt.binding.operation().request_body())
     {
-        finish_before_dispatch(attempt);
+        attempt.core.close();
         return Err(attempt.request_binding_error());
     }
     ensure_running(attempt)?;
@@ -238,7 +222,7 @@ async fn prepare_dispatch<D: Send + Sync + 'static, G: Send + 'static>(
         &prepared.header_bindings,
     )
     .map_err(|_| {
-        finish_before_dispatch(attempt);
+        attempt.core.close();
         attempt.request_binding_error()
     })?;
     let dispatch_binding = ResponsesPhysicalDispatchBinding {
@@ -252,7 +236,7 @@ async fn prepare_dispatch<D: Send + Sync + 'static, G: Send + 'static>(
         .core
         .physical_request_started()
         .map_err(|source| fail_observation(attempt, source))?;
-    ensure_running_after_start(attempt)?;
+    ensure_running(attempt)?;
     Ok((prepared, dispatch_binding))
 }
 
@@ -990,18 +974,6 @@ pub(super) fn fail_observation(
     }
 }
 
-pub(super) fn finish_before_dispatch(attempt: &mut ResponsesAttempt) {
-    attempt.core.close();
-}
-
-pub(super) fn finish_definite_rejection(attempt: &mut ResponsesAttempt) {
-    finish_physical(attempt, PhysicalRequestOutcome::DefiniteRejection);
-}
-
-pub(super) fn finish_after_authorization(attempt: &mut ResponsesAttempt) {
-    finish_physical(attempt, PhysicalRequestOutcome::AmbiguousPostSend);
-}
-
 /// Closes a failed generation. When the logical attempt may still retry it
 /// stays open; the retry loop fails it if it ends.
 #[allow(
@@ -1027,34 +999,21 @@ pub(super) fn finish_physical(attempt: &mut ResponsesAttempt, outcome: PhysicalR
     clippy::result_large_err,
     reason = "closed attempt errors retain exact physical dispatch and terminal facts"
 )]
-pub(super) fn ensure_running(attempt: &mut ResponsesAttempt) -> Result<(), ResponsesAttemptError> {
-    if attempt.cancellation.is_cancelled() {
-        finish_before_dispatch(attempt);
-        return Err(attempt.cancelled_error());
+fn ensure_running(attempt: &mut ResponsesAttempt) -> Result<(), ResponsesAttemptError> {
+    let cancelled = attempt.cancellation.is_cancelled();
+    if !cancelled && monotonic_now() < attempt.deadline {
+        return Ok(());
     }
-    if monotonic_now() >= attempt.deadline {
-        finish_before_dispatch(attempt);
-        return Err(attempt.deadline_error());
+    if attempt.physical.is_some() {
+        finish_physical(attempt, PhysicalRequestOutcome::DefiniteRejection);
+    } else {
+        attempt.core.close();
     }
-    Ok(())
-}
-
-#[allow(
-    clippy::result_large_err,
-    reason = "closed attempt errors retain exact physical dispatch and terminal facts"
-)]
-pub(super) fn ensure_running_after_start(
-    attempt: &mut ResponsesAttempt,
-) -> Result<(), ResponsesAttemptError> {
-    if attempt.cancellation.is_cancelled() {
-        finish_definite_rejection(attempt);
-        return Err(attempt.cancelled_error());
-    }
-    if monotonic_now() >= attempt.deadline {
-        finish_definite_rejection(attempt);
-        return Err(attempt.deadline_error());
-    }
-    Ok(())
+    Err(if cancelled {
+        attempt.cancelled_error()
+    } else {
+        attempt.deadline_error()
+    })
 }
 
 fn classify_error_body(

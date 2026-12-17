@@ -114,7 +114,6 @@ pub(in crate::transport) fn hooked_response(
             control,
             WireProtocol::Http1,
             None,
-            None,
             limits,
         ),
     })

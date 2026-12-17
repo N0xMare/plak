@@ -2,21 +2,20 @@
 
 use crate::exchange::family::Client;
 use crate::families::responses::api_key::{
-    Preparation, Wire, artifact_cache, dispatch_available, fingerprint_matches, prepare,
-    request_authority, request_matches_configuration, seal, stateless_stream_body,
+    Dialect, Wire, dispatch_available, fingerprint_matches, request_matches_configuration, seal,
+    stateless_stream_body,
 };
 use crate::families::responses::{
-    LifecycleDialectPolicy, ProjectorLimits, ResponseModelBinding, ResponsesDialectProfile,
+    LifecycleDialectPolicy, ResponseModelBinding, ResponsesDialectProfile,
     ResponsesSemanticRevisions, ResponsesStorageMode, ResponsesStreamLimits,
 };
 use crate::families::responses::{
     ResponsesAttemptDialectData, ResponsesAttemptTarget, ResponsesAuthorizationAdapter,
-    ResponsesCanonicalDialectData, ResponsesCanonicalPolicy, ResponsesDispatchRejection,
-    ResponsesHttpService, ResponsesPreflightFuture, ResponsesPreflightRequest,
-    ResponsesProviderErrorPolicy, ResponsesReplayKind, ResponsesReplayProjection,
-    ResponsesRequestPolicy, ResponsesResponseLimits, ResponsesRevalidationRequest,
-    ResponsesStreamCapabilities, ResponsesStreamDialectData, ResponsesUsagePolicy,
-    canonical_local_tools, compile_provider_configuration,
+    ResponsesCanonicalPolicy, ResponsesDispatchRejection, ResponsesHttpService,
+    ResponsesPreflightFuture, ResponsesPreflightRequest, ResponsesProviderErrorPolicy,
+    ResponsesReplayKind, ResponsesReplayProjection, ResponsesRequestPolicy,
+    ResponsesResponseLimits, ResponsesRevalidationRequest, ResponsesStreamCapabilities,
+    ResponsesStreamDialectData, ResponsesUsagePolicy, compile_provider_configuration,
 };
 use crate::transport::HeaderName;
 use crate::transport::Origin;
@@ -35,11 +34,10 @@ use plakous_model::ProviderBehaviorConfiguration;
 use plakous_model::{
     Clock, CompiledProviderConfiguration, ConfiguredLanguageModel, ContextAdmissionRequirement,
     LanguageModel, LocalDurabilityDisposition, ModelPreparationContext, ModelPreparationError,
-    ModelPreparationErrorKind, OutputBoundDisposition, PreparedModelCall, ProviderSemanticEvidence,
+    ModelPreparationErrorKind, OutputBoundDisposition, ProviderSemanticEvidence,
     ReasoningEffortDisposition, ReplayKindId, ResolvedModelDescriptor,
     ResolvedProviderAuthorityBinding, RuntimeModelAuthority, RuntimeModelAuthorityError,
-    RuntimeModelAuthorityOperation, SelectedProviderConfiguration, Timestamp, ToolPresentationMode,
-    ValidatedRequestPlan,
+    SelectedProviderConfiguration, Timestamp, ToolPresentationMode, ValidatedRequestPlan,
 };
 use std::{num::NonZeroU64, sync::Arc, time::Duration};
 
@@ -49,7 +47,7 @@ const CONTENT_TYPE: HeaderName = HeaderName::from_static("content-type");
 const AUTHORIZATION: HeaderName = HeaderName::from_static("authorization");
 const TIMEOUT: Duration = Duration::from_secs(300);
 
-struct PlatformExecution {
+pub struct PlatformExecution {
     source: Arc<XaiPlatformKeySource>,
     grant: XaiPlatformKeyGeneration,
     model: String,
@@ -60,13 +58,7 @@ struct PlatformExecution {
 
 /// Exact Grok 4.6 API-key model with explicitly caller-declared input bounds.
 /// Uses only local function tools and stateless, encrypted reasoning replay.
-pub struct XaiPlatformModel {
-    execution: Arc<PlatformExecution>,
-    descriptor: ResolvedModelDescriptor,
-    configuration: CompiledProviderConfiguration,
-    attempt_data: ResponsesAttemptDialectData,
-    service: Arc<ResponsesHttpService<PlatformExecution, XaiPlatformKeyGeneration>>,
-}
+pub type XaiPlatformModel = crate::families::responses::model::ApiModel<PlatformExecution>;
 impl XaiPlatformModel {
     /// Binds the exact Platform route through the host's credential gateway.
     /// # Errors
@@ -334,22 +326,27 @@ impl XaiPlatformModel {
             model: descriptor.requested_model().as_str().to_owned(),
             client: client.clone(),
             origin,
-            clock,
+            clock: Arc::clone(&clock),
         });
+        #[cfg(not(target_arch = "wasm32"))]
+        let probe = crate::exchange::bind_reachability_probe(
+            client.clone(),
+            execution.origin.clone(),
+            descriptor.route().clone(),
+        );
         let service = Arc::new(
-            ResponsesHttpService::guarded(
-                client,
-                execution.clone(),
-                attempt_data.clone(),
-                authorization,
-            )
-            .map_err(|_| XaiPlatformBuildError::Transport)?,
+            ResponsesHttpService::guarded(client, execution.clone(), attempt_data, authorization)
+                .map_err(|_| XaiPlatformBuildError::Transport)?,
         );
         Ok(Self {
             execution,
             descriptor,
             configuration,
-            attempt_data,
+            clock,
+            capacity: 64,
+            timeout: TIMEOUT,
+            #[cfg(not(target_arch = "wasm32"))]
+            probe,
             service,
         })
     }
@@ -423,11 +420,6 @@ impl XaiPlatformModel {
     pub const fn descriptor(&self) -> &ResolvedModelDescriptor {
         &self.descriptor
     }
-    /// Returns the complete selected and effective provider configuration.
-    #[must_use]
-    pub const fn configuration(&self) -> &CompiledProviderConfiguration {
-        &self.configuration
-    }
     /// Joins the model, compiled configuration, and current credential authority.
     pub async fn configured(
         self: Arc<Self>,
@@ -447,49 +439,38 @@ impl XaiPlatformModel {
     }
 }
 
-impl LanguageModel for XaiPlatformModel {
-    #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
-    crate::families::responses::responses_recovery!(
-        self,
-        self.execution.client,
-        crate::families::responses::CanonicalIdSources::with_clock(Arc::clone(
-            &self.execution.clock
-        ))
-    );
-    #[cfg(not(target_arch = "wasm32"))]
-    fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
-        let origin = self.execution.origin.clone();
-        Some(crate::exchange::bind_reachability_probe(
-            self.execution.client.clone(),
-            origin,
-            self.descriptor.route().clone(),
-        ))
-    }
-
-    fn revalidate_runtime_authority(
-        self: Arc<Self>,
+impl crate::families::responses::model::ApiRoute for XaiPlatformModel {
+    const DIALECT: Dialect = Dialect {
+        label: "xAI Platform",
+        canonical: ResponsesCanonicalPolicy::xai_platform(),
+        output: ResponsesReplayKind::new(REPLAY_KIND, 1),
+        previous: None,
+        revisions: (XAI_PLATFORM_EXECUTION_REVISION, PROJECTION, ACCOUNTING),
+        gateway_managed: false,
+        journal: cfg!(not(target_arch = "wasm32")),
+    };
+    fn revalidate(
+        &self,
         checked_at: Timestamp,
-    ) -> RuntimeModelAuthorityOperation {
-        Box::pin(async move {
-            check_grant(&self.execution).map_err(|_| RuntimeModelAuthorityError::Unavailable)?;
-            let runtime = runtime_authority(&self.descriptor, &self.execution.grant, checked_at)
-                .map_err(|_| RuntimeModelAuthorityError::ForeignAuthority)?;
-            self.configuration
-                .seal_runtime_authority(&self.descriptor, runtime.clone(), checked_at)
-                .map_err(|_| RuntimeModelAuthorityError::ForeignAuthority)?;
-            Ok(runtime)
-        })
+    ) -> Result<RuntimeModelAuthority, RuntimeModelAuthorityError> {
+        check_grant(&self.execution).map_err(|_| RuntimeModelAuthorityError::Unavailable)?;
+        let runtime = runtime_authority(&self.descriptor, &self.execution.grant, checked_at)
+            .map_err(|_| RuntimeModelAuthorityError::ForeignAuthority)?;
+        self.configuration
+            .seal_runtime_authority(&self.descriptor, runtime.clone(), checked_at)
+            .map_err(|_| RuntimeModelAuthorityError::ForeignAuthority)?;
+        Ok(runtime)
     }
-    fn prepare_call(
-        self: Arc<Self>,
-        plan: ValidatedRequestPlan,
-        context: ModelPreparationContext,
-    ) -> Result<PreparedModelCall, ModelPreparationError> {
-        self.descriptor.validate_plan_binding(&plan)?;
+    fn admit(
+        &self,
+        plan: &ValidatedRequestPlan,
+        context: &ModelPreparationContext,
+    ) -> Result<(), ModelPreparationError> {
+        self.descriptor.validate_plan_binding(plan)?;
         crate::families::responses::model::admit_configuration(
             &self.descriptor,
             &self.configuration,
-            &plan,
+            plan,
             request_matches_configuration,
             "xAI Platform request provider configuration is foreign",
             "xAI Platform request behavior differs from compiled configuration",
@@ -507,45 +488,7 @@ impl LanguageModel for XaiPlatformModel {
         {
             return Err(RuntimeModelAuthorityError::ForeignAuthority.into());
         }
-        let request = plan.request();
-        let canonical_tools = canonical_local_tools(request);
-        let canonical = ResponsesCanonicalDialectData::new(
-            self.descriptor.requested_model().clone(),
-            ResponsesCanonicalPolicy::xai_platform(),
-            ProjectorLimits::default(),
-            1024 * 1024,
-            canonical_tools,
-        )
-        .map_err(|_| rejection("xAI Platform canonical projection is invalid"))?;
-        let authority = request_authority(
-            &self.descriptor,
-            &plan,
-            &context,
-            ResponsesSemanticRevisions::FIRST,
-        )
-        .map_err(|_| rejection("xAI Platform request authority is invalid"))?;
-        let prepared = prepare(Preparation {
-            label: "xAI Platform",
-            descriptor: &self.descriptor,
-            plan,
-            context: &context,
-            attempt: &self.attempt_data,
-            canonical,
-            authority,
-            output_item_replay: ResponsesReplayKind::new(REPLAY_KIND, 1),
-            previous_response_replay: None,
-            adapter_revision: XAI_PLATFORM_EXECUTION_REVISION,
-            projection_revision: PROJECTION,
-            accounting_revision: ACCOUNTING,
-            cache_use: artifact_cache(&context),
-            observation_capacity: 64,
-            clock: Arc::clone(&self.execution.clock),
-            service: Arc::clone(&self.service),
-            operation_timeout: TIMEOUT,
-        })?;
-        #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
-        let prepared = prepared.with_deferred_dispatch(self.execution.client.journals_relay());
-        Ok(prepared)
+        Ok(())
     }
 }
 fn request_policy() -> ResponsesRequestPolicy {

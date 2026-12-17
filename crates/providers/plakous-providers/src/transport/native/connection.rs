@@ -14,35 +14,17 @@ use crate::transport::{
 };
 
 use super::{
-    ConnectionSettings, ConnectionState, ConnectionTask, DirectConnection, Limits, ProgressSlot,
-    RequestIo, Sender, TaskGuard, TaskRegistry, TrackedExecutor, WireStream,
-    abort_direct_connection, phase_deadline,
+    ConnectionState, ConnectionTask, DirectConnection, Limits, RequestIo, RequestProgress, Sender,
+    TaskGuard, TaskRegistry, TrackedExecutor, WireStream, abort_direct_connection, phase_deadline,
 };
-
-impl Sender {
-    pub(super) fn is_ready(&self) -> bool {
-        match self {
-            Self::Http1(sender) => sender.is_ready(),
-            Self::Http2(sender) => sender.is_ready(),
-        }
-    }
-
-    pub(super) async fn ready(&mut self) -> bool {
-        match self {
-            Self::Http1(sender) => sender.ready().await.is_ok(),
-            Self::Http2(sender) => sender.ready().await.is_ok(),
-        }
-    }
-}
 
 pub(super) async fn establish(
     stream: WireStream,
     protocol: WireProtocol,
     limits: &Limits,
-    slot: Arc<ProgressSlot>,
+    progress: Arc<RequestProgress>,
 ) -> Result<ConnectionTask, Failure> {
-    let io = TokioIo::new(RequestIo { stream, slot });
-    let settings = ConnectionSettings::new(limits);
+    let io = TokioIo::new(RequestIo { stream, progress });
     let internal = || {
         Failure::new(
             Phase::Tls,
@@ -63,10 +45,16 @@ pub(super) async fn establish(
         let mut builder = http2::Builder::new(TrackedExecutor {
             registry: Arc::clone(&registry),
         });
-        let receive_window = u32::try_from(settings.receive_window).map_err(|_| internal())?;
+        let receive_window = u32::try_from(
+            limits
+                .max_response_body_bytes
+                .min(limits.max_response_chunk_bytes)
+                .clamp(1, 1024 * 1024),
+        )
+        .map_err(|_| internal())?;
         builder
             .max_header_list_size(
-                u32::try_from(settings.max_response_header_bytes).map_err(|_| internal())?,
+                u32::try_from(limits.max_response_header_bytes).map_err(|_| internal())?,
             )
             .initial_stream_window_size(receive_window)
             .initial_connection_window_size(receive_window);
@@ -77,8 +65,8 @@ pub(super) async fn establish(
     } else {
         let mut builder = http1::Builder::new();
         builder
-            .max_headers(settings.max_response_headers)
-            .max_buf_size(settings.max_response_header_bytes);
+            .max_headers(limits.max_response_headers)
+            .max_buf_size(limits.max_response_header_bytes);
         let (sender, connection) = builder.handshake(io).await.map_err(handshake_failure)?;
         let mut connection = ConnectionTask::new(tokio::spawn(connection), None);
         connection.sender = Some(Sender::Http1(sender));
@@ -87,12 +75,6 @@ pub(super) async fn establish(
 }
 
 impl DirectConnection {
-    pub(super) fn is_running(&self) -> bool {
-        self.handle
-            .as_ref()
-            .is_some_and(|handle| !handle.is_finished())
-    }
-
     pub(super) async fn abort_and_join(mut self) -> Result<(), Failure> {
         abort_direct_connection(self.handle.take(), self.registry.take()).await
     }

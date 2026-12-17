@@ -9,8 +9,7 @@ use super::{
     ResponsesProviderErrorPolicy, ResponsesReplayProjection, ResponsesRequestAuthority,
     ResponsesRequestPolicy, ResponsesResponseLimits, ResponsesSemanticRevisions,
     ResponsesStorageMode, ResponsesStreamDialectData, ResponsesStreamLimits,
-    ResponsesWireOccurrenceCounts, header_name_requires_secret, inspect_wire_occurrences,
-    parse_unique_json_value, validate_header_authority,
+    header_name_requires_secret, validate_header_authority,
 };
 
 pub(super) fn request_body_digest(bytes: &[u8]) -> Result<Digest, ResponsesAttemptBuildError> {
@@ -29,30 +28,6 @@ pub(super) fn prepared_wire_digest(bytes: &[u8]) -> Result<Digest, ResponsesAtte
         &[b"responses-prepared-wire-body-v1", bytes],
     )
     .map_err(|_| ResponsesAttemptBuildError::Binding)
-}
-
-pub(super) struct PreparedWireInspection {
-    pub(super) enforced_output_tokens: Option<NonZeroU32>,
-    pub(super) wire_occurrence_counts: Option<ResponsesWireOccurrenceCounts>,
-}
-
-pub(super) fn inspect_serialized_body(
-    bytes: &[u8],
-    require_wire_occurrences: bool,
-) -> Result<PreparedWireInspection, ResponsesAttemptBuildError> {
-    let body = std::str::from_utf8(bytes)
-        .ok()
-        .and_then(|body| parse_unique_json_value(body).ok())
-        .ok_or(ResponsesAttemptBuildError::Binding)?;
-    let wire_occurrence_counts = if require_wire_occurrences {
-        Some(inspect_wire_occurrences(&body).map_err(|_| ResponsesAttemptBuildError::Binding)?)
-    } else {
-        None
-    };
-    Ok(PreparedWireInspection {
-        enforced_output_tokens: exact_serialized_output_limit(&body)?,
-        wire_occurrence_counts,
-    })
 }
 
 pub(super) fn exact_serialized_output_limit(

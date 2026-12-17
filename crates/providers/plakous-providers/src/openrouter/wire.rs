@@ -1,119 +1,96 @@
 //! Shared OpenRouter Chat and Messages preparation, delivery and error policy.
 
 use std::collections::VecDeque;
-use std::future::Future;
+
 use std::num::NonZeroU32;
-use std::task::Poll;
 
 use crate::exchange::attempt::{
     ExchangeBreak, FailureRisk, PhysicalRequestOutcome, ProviderRefusal, TerminalFacts,
 };
-use crate::exchange::family::{
-    FamilyAttemptError, FamilyAttemptEventReceiver, FamilyAttemptProtocolError, FamilyWire,
-};
+use crate::exchange::family::{FamilyAttemptError, FamilyAttemptProtocolError, FamilyWire};
 use crate::transport::{HeaderMap, HeaderName, HeaderValue, StatusCode};
-use futures_util::{Stream, StreamExt};
+#[cfg(test)]
+use futures_util::StreamExt;
 use plakous_model::{
     CompiledProviderConfiguration, Digest, ModelDiagnostic, ModelError, ModelErrorContext,
-    ModelErrorKind, ModelErrorPhase, ModelEvent, ModelHttpStatus, ModelPreparationContext,
+    ModelErrorKind, ModelErrorPhase, ModelHttpStatus, ModelPreparationContext,
     ModelPreparationError, ModelPreparationErrorKind, ModelRetryRisk, ModelRetryability,
-    PreparedCallRecord, ResolvedModelDescriptor, RuntimeModelAuthorityError, ValidatedRequestPlan,
+    ResolvedModelDescriptor, RuntimeModelAuthorityError, ValidatedRequestPlan,
 };
 
+use crate::exchange::model::{canonical::Model, stream};
 use crate::openrouter::{OpenRouterChatRouteIdentity, OpenRouterKeyGeneration};
+use std::sync::Arc;
+
+/// HTTP bounds and the selected family's decoder limits.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HttpConfig<S> {
+    /// Per-exchange timeout up to the response head.
+    pub operation_timeout: std::time::Duration,
+    /// Bounded model-event channel capacity.
+    pub event_channel_capacity: usize,
+    /// Bounded provider error body size.
+    pub maximum_error_body_bytes: usize,
+    /// Family-specific SSE bounds.
+    pub stream_limits: S,
+}
+
+impl<S: Default> Default for HttpConfig<S> {
+    fn default() -> Self {
+        Self {
+            operation_timeout: std::time::Duration::from_secs(300),
+            event_channel_capacity: 64,
+            maximum_error_body_bytes: 64 * 1024,
+            stream_limits: S::default(),
+        }
+    }
+}
+
+pub struct Gateway<T, S> {
+    pub(super) target: T,
+    pub(super) config: HttpConfig<S>,
+    pub(super) generation: OpenRouterKeyGeneration,
+}
+
+#[derive(Clone)]
+pub(super) struct Hooks<T> {
+    pub(super) target: T,
+    pub(super) generation: OpenRouterKeyGeneration,
+    pub(super) clock: Arc<dyn plakous_model::Clock>,
+}
 
 // Chat and Messages must prepare the credential custodian before checking
 // the target. Responses uses its own dispatch preflight instead.
 macro_rules! gateway_authority {
-    ($error:ident) => {
+    ($error:ident, $label:literal) => {
+        const FOREIGN: &'static str = concat!($label, " request configuration is foreign");
+        const GENERATION_CHANGED: Option<&'static str> =
+            Some(concat!($label, " credential generation changed"));
+        const MATCHES: fn(&plakous_model::ModelRequest, &ProviderBehaviorConfiguration) -> bool =
+            $crate::openrouter::execution::request_matches_configuration;
         #[cfg(not(target_arch = "wasm32"))]
-        fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
-            let origin = Origin::parse(self.target.route.identity().origin().as_str()).ok()?;
-            Some($crate::exchange::bind_reachability_probe(
-                self.client.clone(),
-                origin,
-                self.target.descriptor().route().clone(),
-            ))
+        fn probe_origin(&self) -> Option<Origin> {
+            Origin::parse(self.route.target.route.identity().origin().as_str()).ok()
         }
-
-        fn revalidate_runtime_authority(
-            self: Arc<Self>,
+        async fn prepare_authority(&self) -> Result<(), RuntimeModelAuthorityError> {
+            self.route.target.route.prepare_authority().await
+        }
+        fn revalidate(
+            &self,
             checked_at: Timestamp,
-        ) -> RuntimeModelAuthorityOperation {
-            Box::pin(async move {
-                self.target.route.prepare_authority().await?;
-                self.target
-                    .runtime_authority(checked_at)
-                    .map_err(|error| match error {
-                        $error::StaleEvidence => RuntimeModelAuthorityError::Stale,
-                        $error::Authentication(_) => RuntimeModelAuthorityError::Unavailable,
-                        _ => RuntimeModelAuthorityError::ForeignAuthority,
-                    })
-            })
+        ) -> Result<RuntimeModelAuthority, RuntimeModelAuthorityError> {
+            self.route
+                .target
+                .runtime_authority(checked_at)
+                .map_err(|error| match error {
+                    $error::StaleEvidence => RuntimeModelAuthorityError::Stale,
+                    $error::Authentication(_) => RuntimeModelAuthorityError::Unavailable,
+                    _ => RuntimeModelAuthorityError::ForeignAuthority,
+                })
         }
     };
 }
 pub(super) use gateway_authority;
-
-pub(in crate::openrouter) struct GatewayExecution {
-    pub(in crate::openrouter) client: crate::exchange::family::Client,
-    pub(in crate::openrouter) origin: crate::transport::Origin,
-    pub(in crate::openrouter) clock: std::sync::Arc<dyn plakous_model::Clock>,
-    pub(in crate::openrouter) timeout: std::time::Duration,
-    pub(in crate::openrouter) error_bytes: usize,
-    pub(in crate::openrouter) event_capacity: usize,
-    pub(in crate::openrouter) turn_rooted: bool,
-}
-
-pub(in crate::openrouter) fn prepare_model_call<W, H>(
-    record: PreparedCallRecord,
-    descriptor: ResolvedModelDescriptor,
-    execution: GatewayExecution,
-    operation: crate::exchange::family::PreparedFamilyHttpOperation<W>,
-    hooks: H,
-    redispatch: Option<crate::exchange::family::FamilyRedispatchFn<W, H>>,
-    diagnostics: VecDeque<ModelDiagnostic>,
-) -> plakous_model::PreparedModelCall
-where
-    W: GatewayWire + Unpin,
-    H: crate::exchange::family::FamilyHttpHooks<W>,
-{
-    use crate::exchange::family::{FamilyAttempt, FamilyHttpAttemptService, call_family_operation};
-    plakous_model::PreparedModelCall::new(record, move |call_context| {
-        Box::pin(async move {
-            let capacity = std::num::NonZeroUsize::new(execution.event_capacity)
-                .unwrap_or(std::num::NonZeroUsize::MIN);
-            let (attempt, receiver) = FamilyAttempt::<W>::with_event_channel(
-                operation.binding().clone(),
-                call_context,
-                capacity,
-            );
-            let mut service = FamilyHttpAttemptService::new(
-                execution.client,
-                execution.origin,
-                operation,
-                hooks,
-                execution.clock,
-                std::sync::Arc::new(plakous_model::SystemIdGenerator),
-                execution.timeout,
-                execution.error_bytes,
-                execution.turn_rooted,
-            );
-            if let Some(redispatch) = redispatch {
-                service = service.with_retry(redispatch);
-            }
-            let operation = async move {
-                call_family_operation(&mut service, attempt)
-                    .await
-                    .map(|_| ())
-            };
-            Ok(
-                Box::pin(joined_stream(descriptor, diagnostics, operation, receiver))
-                    as plakous_model::ModelStream,
-            )
-        })
-    })
-}
 
 pub(in crate::openrouter) fn valid_transport_bounds(
     timeout: std::time::Duration,
@@ -302,40 +279,11 @@ pub(in crate::openrouter) fn classify_response_head<W: FamilyWire>(
 pub(in crate::openrouter) struct GatewayProjection {
     /// The wire name in rejection messages: `Chat` or `Messages`.
     pub(in crate::openrouter) label: &'static str,
+    pub(super) wire_domain: &'static [u8],
     pub(super) wire: crate::exchange::model::WireProjection,
 }
 
 impl GatewayProjection {
-    pub(super) fn execution(
-        &self,
-        client: &crate::exchange::family::Client,
-        identity: &OpenRouterChatRouteIdentity,
-        clock: &std::sync::Arc<dyn plakous_model::Clock>,
-        timeout: std::time::Duration,
-        error_bytes: usize,
-        event_capacity: usize,
-        plan: &ValidatedRequestPlan,
-    ) -> Result<GatewayExecution, ModelPreparationError> {
-        let origin = crate::transport::Origin::parse(identity.origin().as_str()).map_err(|_| {
-            rejection(
-                ModelPreparationErrorKind::InvalidConfiguration,
-                format!("OpenRouter {} origin is invalid", self.label),
-            )
-        })?;
-        Ok(GatewayExecution {
-            client: client.clone(),
-            origin,
-            clock: std::sync::Arc::clone(clock),
-            timeout,
-            error_bytes,
-            event_capacity,
-            turn_rooted: matches!(
-                plan.request().metadata().root(),
-                plakous_model::ModelOperationRoot::Turn(_)
-            ),
-        })
-    }
-
     pub(in crate::openrouter) fn prepare_http<W: FamilyWire>(
         target: Digest,
         plan: &ValidatedRequestPlan,
@@ -347,57 +295,14 @@ impl GatewayProjection {
         use crate::exchange::family::{FamilyOperationBinding, PreparedFamilyHttpOperation};
         PreparedFamilyHttpOperation::new(
             FamilyOperationBinding::new(target, plan.digest(), operation, replay),
-            std::sync::Arc::<[u8]>::from(body),
+            Arc::<[u8]>::from(body),
             stream,
         )
     }
-    /// Admits a plan to this wire's compiled configuration: its descriptor
-    /// binding, its selected and effective identities, its behavior, its plan
-    /// admission and the preparation authority.
-    pub(in crate::openrouter) fn admit_plan(
+    pub(super) fn output_bound(
         &self,
-        generation: &OpenRouterKeyGeneration,
-        descriptor: &ResolvedModelDescriptor,
         configuration: &CompiledProviderConfiguration,
-        plan: &ValidatedRequestPlan,
-        context: &ModelPreparationContext,
-    ) -> Result<(), ModelPreparationError> {
-        if context.authority().credential_generation() != generation.generation_number() {
-            return Err(rejection(
-                ModelPreparationErrorKind::InvalidConfiguration,
-                format!("OpenRouter {} credential generation changed", self.label),
-            ));
-        }
-        descriptor.validate_plan_binding(plan)?;
-        let foreign = format!("OpenRouter {} request configuration is foreign", self.label);
-        crate::families::responses::model::admit_configuration(
-            descriptor,
-            configuration,
-            plan,
-            crate::openrouter::execution::request_matches_configuration,
-            &foreign,
-            &foreign,
-        )?;
-        context
-            .authority()
-            .validate(descriptor, context.prepared_at())?;
-        Ok(())
-    }
-
-    /// Admits the route the preparation authority names and returns the
-    /// configuration's enforced output bound.
-    pub(in crate::openrouter) fn admit_route(
-        &self,
-        identity: &OpenRouterChatRouteIdentity,
-        configuration: &CompiledProviderConfiguration,
-        context: &ModelPreparationContext,
     ) -> Result<NonZeroU32, ModelPreparationError> {
-        if context.authority().account_binding() != identity.account_binding()
-            || context.authority().credential_authority_binding()
-                != identity.credential_authority_binding()
-        {
-            return Err(RuntimeModelAuthorityError::ForeignAuthority.into());
-        }
         configuration
             .selected()
             .behavior()
@@ -415,24 +320,72 @@ impl GatewayProjection {
     }
 
     /// Measures one lowered body and seals its prepared-call record.
-    pub(in crate::openrouter) fn prepare_record(
+    pub(super) fn prepare<T: Clone, S, W: GatewayWire + Unpin>(
         &self,
-        descriptor: &ResolvedModelDescriptor,
+        model: &Model<Gateway<T, S>>,
+        identity: &OpenRouterChatRouteIdentity,
         plan: &ValidatedRequestPlan,
         context: &ModelPreparationContext,
-        body: &[u8],
-        output_bound: NonZeroU32,
-    ) -> Result<PreparedCallRecord, ModelPreparationError> {
-        self.wire.record(
-            descriptor,
+        output: NonZeroU32,
+        operation: crate::exchange::family::PreparedFamilyHttpOperation<W>,
+        redispatch: Option<crate::exchange::family::FamilyRedispatchFn<W, Hooks<T>>>,
+        diagnostics: VecDeque<ModelDiagnostic>,
+    ) -> Result<plakous_model::PreparedModelCall, ModelPreparationError>
+    where
+        Hooks<T>: crate::exchange::family::FamilyHttpHooks<W>,
+    {
+        let record = self.wire.record(
+            model.descriptor(),
             plan,
             context,
-            body,
-            output_bound,
+            operation.body(),
+            self.wire_domain,
+            output,
             crate::families::responses::model::cache_use(None, context.cache_affinity()),
             None,
             ModelPreparationError::from,
-        )
+        )?;
+        let origin = crate::transport::Origin::parse(identity.origin().as_str()).map_err(|_| {
+            rejection(
+                ModelPreparationErrorKind::InvalidConfiguration,
+                format!("OpenRouter {} origin is invalid", self.label),
+            )
+        })?;
+        let config = &model.route.config;
+        let execution = stream::Execution {
+            client: model.client.clone(),
+            origin,
+            clock: Arc::clone(&model.clock),
+            timeout: config.operation_timeout,
+            error_bytes: config.maximum_error_body_bytes,
+            event_capacity: config.event_channel_capacity,
+            turn_rooted: matches!(
+                plan.request().metadata().root(),
+                plakous_model::ModelOperationRoot::Turn(_)
+            ),
+        };
+        let hooks = Hooks {
+            target: model.route.target.clone(),
+            clock: Arc::clone(&model.clock),
+            generation: model.route.generation.clone(),
+        };
+        Ok(stream::prepare_model_call(
+            errors(),
+            record,
+            model.descriptor().clone(),
+            execution,
+            operation,
+            hooks,
+            redispatch,
+            diagnostics,
+        ))
+    }
+}
+
+pub(super) fn errors<W: GatewayWire>() -> stream::Errors<W> {
+    stream::Errors {
+        attempt: model_error,
+        observation: W::observation_error,
     }
 }
 
@@ -483,51 +436,6 @@ impl GatewayWire for crate::families::messages::MessagesWire {
             format!("OpenRouter Messages protocol failed: {error}"),
         )
     }
-}
-
-pub(super) fn joined_stream<W: GatewayWire>(
-    descriptor: ResolvedModelDescriptor,
-    mut diagnostics: VecDeque<ModelDiagnostic>,
-    operation: impl Future<Output = Result<(), FamilyAttemptError<W>>>,
-    mut receiver: FamilyAttemptEventReceiver<W>,
-) -> impl Stream<Item = Result<ModelEvent, ModelError>> {
-    let mut operation = Box::pin(operation);
-    let mut observation_error = None;
-    let mut terminal = Poll::Pending;
-    let mut finished = false;
-    futures_util::stream::poll_fn(move |cx| {
-        if finished {
-            return Poll::Ready(None);
-        }
-        if let Some(diagnostic) = diagnostics.pop_front() {
-            return Poll::Ready(Some(Ok(ModelEvent::Diagnostic(diagnostic))));
-        }
-        // Polling the operation can enqueue a prefix and its error together.
-        // Drain both before publishing the operation's fact-bearing terminal.
-        for after_poll in [false, true] {
-            while let Poll::Ready(Some(event)) = receiver.poll_next_unpin(cx) {
-                match event {
-                    Ok(event) => return Poll::Ready(Some(Ok(event))),
-                    Err(error) => observation_error = Some(error),
-                }
-            }
-            if terminal.is_ready() || after_poll {
-                break;
-            }
-            terminal = operation.as_mut().poll(cx);
-        }
-        let Poll::Ready(result) = &terminal else {
-            return Poll::Pending;
-        };
-        finished = true;
-        let error = match result {
-            Err(error) => Some(model_error(&descriptor, error)),
-            Ok(()) => observation_error
-                .as_ref()
-                .map(|error| W::observation_error(&descriptor, error)),
-        };
-        Poll::Ready(error.map(Err))
-    })
 }
 
 // OpenRouter commits HTTP 200 before upstream refusals. Acceptance alone

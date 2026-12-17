@@ -415,13 +415,14 @@ impl ChatClient {
         )?;
         let configuration = CompiledProviderConfiguration::new(selected, effective)?;
         let model = Arc::new(wire::ChatModel {
-            endpoint: self.endpoint.clone(),
+            route: wire::Compat {
+                endpoint: self.endpoint.clone(),
+                authorization: self.authorization.clone(),
+                profile,
+            },
             client: self.client.clone(),
-            authorization: self.authorization.clone(),
-            descriptor,
             authority: authority.clone(),
             configuration: configuration.clone(),
-            profile,
             clock: Arc::clone(&self.clock),
         });
         Ok(ConfiguredLanguageModel::custom(

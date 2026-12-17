@@ -280,16 +280,12 @@ impl std::fmt::Debug for PreparedResponsesModelExecution {
 /// Nonterminal events in the returned stream are explicitly observational;
 /// callers must validate the self-contained `ResponseCompleted` aggregate
 /// directly instead of gating it on incremental-event assembly.
-pub fn start_prepared_responses_model_call<D, G>(
+pub fn start_prepared_responses_model_call(
     prepared: PreparedResponsesModelExecution,
-    service: Arc<ResponsesHttpService<D, G>>,
+    service: Arc<ResponsesHttpService>,
     context: ModelCallContext,
     deadline: Instant,
-) -> StartModelCall
-where
-    D: Send + Sync + 'static,
-    G: Send + 'static,
-{
+) -> StartModelCall {
     Box::pin(async move {
         let PreparedResponsesModelExecution {
             attempt,
@@ -315,8 +311,7 @@ where
             cancellation.clone(),
             deadline,
         )
-        .with_ordinary_round(context.ordinary_round())
-        .with_dispatch_fence(&context)
+        .with_dispatch_context(&context)
         .with_dispatch_deadlines(
             context.dispatch_timeout().map_or_else(
                 || deadline.saturating_duration_since(Instant::now()),
@@ -536,59 +531,14 @@ impl ResponsesJoinedModelStream {
         })?;
         let (_, _, terminal, facts, _, _) = response.into_parts();
         let terminal_retryability = retryability_from_facts(facts, RetryClass::Never);
-        let projection = match terminal {
-            ResponsesAttemptTerminal::Completed(projection) => projection,
-            ResponsesAttemptTerminal::Incomplete(projection)
-                if self.canonical.policy().allows_grok_length_text()
-                    && grok_length_text_terminal(&projection) =>
-            {
-                projection
-            }
-            ResponsesAttemptTerminal::Incomplete(projection) => {
-                if self.content_filter_retry.is_some()
-                    && facts.failure_risk() != FailureRisk::HostedEffect
-                    && projection
-                        .response()
-                        .incomplete_details()
-                        .and_then(|details| details.reason())
-                        == Some("content_filter")
-                {
-                    return Err(model_error(
-                        &self.descriptor,
-                        if self.content_filter_retry == Some(true) {
-                            ModelErrorKind::ContentFilteredIncomplete
-                        } else {
-                            ModelErrorKind::Policy
-                        },
-                        ModelErrorPhase::Terminal,
-                        terminal_retryability,
-                        "stream disconnected before completion: Incomplete response returned, reason: content_filter",
-                    ));
-                }
-                let (kind, message) = incomplete_terminal_failure(&projection);
-                return Err(model_error(
-                    &self.descriptor,
-                    kind,
-                    ModelErrorPhase::Terminal,
-                    retryability_from_facts(facts, RetryClass::Never),
-                    message,
-                ));
-            }
-            ResponsesAttemptTerminal::Failed(projection) => {
-                return Err(provider_terminal_error(
-                    &self.descriptor,
-                    projection.response().error(),
-                    facts,
-                ));
-            }
-            ResponsesAttemptTerminal::ProviderError(error) => {
-                return Err(provider_terminal_error(
-                    &self.descriptor,
-                    Some(&error),
-                    facts,
-                ));
-            }
-        };
+        let projection = terminal_projection(
+            terminal,
+            &self.descriptor,
+            &self.canonical,
+            facts,
+            self.content_filter_retry,
+            false,
+        )?;
         let canonical = project_canonical_terminal(
             &projection,
             &self.canonical,
@@ -816,6 +766,65 @@ impl Drop for ResponsesJoinedModelStream {
     }
 }
 
+fn terminal_projection(
+    terminal: ResponsesAttemptTerminal,
+    descriptor: &ResolvedModelDescriptor,
+    canonical: &ResponsesCanonicalDialectData,
+    facts: TerminalFacts,
+    filter_retry: Option<bool>,
+    journal: bool,
+) -> Result<ResponsesTerminalProjection, ModelError> {
+    use ResponsesAttemptTerminal::{Completed, Failed, Incomplete, ProviderError};
+    match terminal {
+        Completed(projection) => Ok(projection),
+        Incomplete(projection)
+            if canonical.policy().allows_grok_length_text()
+                && grok_length_text_terminal(&projection) =>
+        {
+            Ok(projection)
+        }
+        Incomplete(projection) => {
+            let (mut kind, mut message) = incomplete_terminal_failure(&projection);
+            if let Some(sampling) = filter_retry
+                && (journal || facts.failure_risk() != FailureRisk::HostedEffect)
+                && projection
+                    .response()
+                    .incomplete_details()
+                    .and_then(|details| details.reason())
+                    == Some("content_filter")
+            {
+                kind = if sampling {
+                    ModelErrorKind::ContentFilteredIncomplete
+                } else {
+                    ModelErrorKind::Policy
+                };
+                if !journal {
+                    message = "stream disconnected before completion: Incomplete response returned, reason: content_filter";
+                }
+            }
+            // A journal can classify a recorded round but never authorize a retry.
+            let retryability = if journal {
+                ModelRetryability::Permanent
+            } else {
+                retryability_from_facts(facts, RetryClass::Never)
+            };
+            Err(model_error(
+                descriptor,
+                kind,
+                ModelErrorPhase::Terminal,
+                retryability,
+                message,
+            ))
+        }
+        Failed(projection) => Err(provider_terminal_error(
+            descriptor,
+            projection.response().error(),
+            facts,
+        )),
+        ProviderError(error) => Err(provider_terminal_error(descriptor, Some(&error), facts)),
+    }
+}
+
 fn seal_terminal(
     projection: ResponsesTerminalProjection,
     canonical: plakous_model::ModelResponse,
@@ -825,17 +834,18 @@ fn seal_terminal(
     descriptor: &ResolvedModelDescriptor,
     retryability: ModelRetryability,
 ) -> Result<plakous_model::ModelResponse, ModelError> {
+    let invalid = |diagnostic| {
+        model_error(
+            descriptor,
+            ModelErrorKind::InvalidEvent,
+            ModelErrorPhase::Terminal,
+            retryability,
+            diagnostic,
+        )
+    };
     let canonical_output = canonical.output();
-    let covered_projection =
-        covered_projection_after_output(plan, canonical_output).map_err(|_| {
-            model_error(
-                descriptor,
-                ModelErrorKind::InvalidEvent,
-                ModelErrorPhase::Terminal,
-                retryability,
-                "Responses canonical output coverage could not be sealed",
-            )
-        })?;
+    let covered_projection = covered_projection_after_output(plan, canonical_output)
+        .map_err(|_| invalid("Responses canonical output coverage could not be sealed"))?;
     if descriptor.integration_class() == plakous_model::IntegrationClass::Custom {
         return Ok(canonical);
     }
@@ -849,13 +859,13 @@ fn seal_terminal(
                 canonical_output.len(),
             )
         }) {
-        Ok(candidate) => Some(candidate),
+        Ok(candidate) => candidate,
         // A plain canonical response may contain no provider-native replay,
         // continuation, or cache fact. In that case the correct family
         // artifact is absence; canonical terminal authority remains complete.
         Err(crate::families::responses::ResponsesProjectError::Artifact(
             crate::families::responses::ResponsesArtifactError::EmptyArtifact,
-        )) => None,
+        )) => return Ok(canonical),
         Err(error) => {
             let diagnostic = match error {
                 crate::families::responses::ResponsesProjectError::InvalidTerminal(_) => {
@@ -908,30 +918,12 @@ fn seal_terminal(
                 }
                 _ => "Responses terminal artifact could not be sealed",
             };
-            return Err(model_error(
-                descriptor,
-                ModelErrorKind::InvalidEvent,
-                ModelErrorPhase::Terminal,
-                retryability,
-                diagnostic,
-            ));
+            return Err(invalid(diagnostic));
         }
     };
-    let response = canonical;
-    match candidate {
-        None => Ok(response),
-        Some(candidate) => response
-            .with_family_artifact_candidate(candidate)
-            .map_err(|_| {
-                model_error(
-                    descriptor,
-                    ModelErrorKind::InvalidEvent,
-                    ModelErrorPhase::Terminal,
-                    retryability,
-                    "Responses artifact candidate did not match its terminal",
-                )
-            }),
-    }
+    canonical
+        .with_family_artifact_candidate(candidate)
+        .map_err(|_| invalid("Responses artifact candidate did not match its terminal"))
 }
 
 fn covered_projection_after_output(

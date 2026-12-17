@@ -2,9 +2,10 @@ use super::*;
 use crate::exchange::attempt::{PhysicalRequestOutcome, TerminalFacts};
 use crate::families::chat_completions::ChatAttemptError;
 use crate::openrouter::wire::{
-    body_reports_context_overflow, joined_stream, model_error, post_send_status_outcome,
+    body_reports_context_overflow, model_error, post_send_status_outcome,
 };
 use crate::transport::{HeaderMap, StatusCode};
+use plakous_model::Clock;
 use plakous_model::{ModelErrorContext, ModelEvent, ModelRetryRisk, ModelRetryability};
 use plakous_model::{ModelErrorKind, ModelHttpStatus};
 use std::num::NonZeroU32;
@@ -671,7 +672,13 @@ async fn joined_error_follows_prefix_queued_by_the_same_operation_poll()
         operation_completed.fetch_add(1, Ordering::SeqCst);
         Err(ChatAttemptError::protocol(observation, facts))
     };
-    let mut stream = joined_stream(test_descriptor(), VecDeque::new(), operation, receiver);
+    let mut stream = crate::exchange::model::stream::joined_stream(
+        wire::errors(),
+        test_descriptor(),
+        VecDeque::new(),
+        operation,
+        receiver,
+    );
     assert!(matches!(
         stream.next().await,
         Some(Ok(ModelEvent::ResponseStarted(_)))

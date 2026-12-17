@@ -201,7 +201,7 @@ fn every_counter_and_the_aggregate_are_checked_and_bounded() {
     );
 
     let mut individual = ResponsesWireOccurrenceCounts::empty();
-    individual.counts[ResponsesWireOccurrence::Message.index()] = MAX_TOTAL_OCCURRENCES;
+    individual.counts[ResponsesWireOccurrence::Message as usize] = MAX_TOTAL_OCCURRENCES;
     assert_eq!(
         individual.increment(ResponsesWireOccurrence::Message),
         Err(WireAccountingError::ResourceLimit)

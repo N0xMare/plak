@@ -233,8 +233,8 @@ impl ExchangeControl {
             .min()
     }
 
-    /// Bypasses idle pool checkout for this exchange without changing the
-    /// client's identity or preventing clean check-in of the new connection.
+    /// Requires a fresh connection. Native exchanges always open one;
+    /// host fetch must reject this if it cannot guarantee one.
     #[must_use]
     pub const fn with_fresh_connection(mut self, fresh: bool) -> Self {
         self.fresh_connection = fresh;
@@ -242,9 +242,8 @@ impl ExchangeControl {
     }
 
     #[cfg(any(
-        not(target_arch = "wasm32"),
         feature = "gateway-client",
-        feature = "exchange"
+        all(feature = "exchange", target_arch = "wasm32")
     ))]
     pub(in crate::transport) const fn fresh_connection(&self) -> bool {
         self.fresh_connection

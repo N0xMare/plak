@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::hooks::{FrameSource, HookFuture, Relay};
 use super::test_hop::HopFaults;
-use super::{BodySource, PoolUse, RequestParts};
+use super::{BodySource, RequestParts};
 use crate::transport::{
     Bytes, Client, ErrorKind, ExchangeControl, Failure, Limits, Origin, Phase, Request, Response,
     TransmissionFact,
@@ -152,12 +152,11 @@ impl Client {
         &self,
         mut parts: RequestParts,
         control: &ExchangeControl,
-        pool: Option<PoolUse<'_>>,
     ) -> Result<Response, Failure> {
         let path = parts.path_and_query.as_str();
         if let Some(origin) = gateway_oauth_fixture(&parts.origin, &parts.method, path)? {
             parts.origin = origin;
-            return self.dispatch(&parts, control, pool).await;
+            return self.dispatch(&parts, control).await;
         }
         if let Some(origin) = gateway_api_fixture(&parts.origin, &parts.method, path)? {
             parts.origin = origin;
@@ -167,7 +166,7 @@ impl Client {
             .as_ref()
             .filter(|plan| plan.path.as_deref().is_none_or(|p| p == path))
         else {
-            return self.dispatch(&parts, control, pool).await;
+            return self.dispatch(&parts, control).await;
         };
         match &plan.point {
             Point::Connect => {
@@ -188,7 +187,7 @@ impl Client {
                 ))
             }
             Point::Stall(delay) => {
-                let mut response = self.dispatch(&parts, control, None).await?;
+                let mut response = self.dispatch(&parts, control).await?;
                 let source = std::mem::replace(&mut response.body.incoming, BodySource::Closed);
                 response.body.incoming = BodySource::Hooked(Box::new(DelayedBody {
                     source,
@@ -197,7 +196,7 @@ impl Client {
                 Ok(response)
             }
             #[cfg(all(test, feature = "gateway-client", feature = "gateway-server"))]
-            Point::Relay(fixture) => fixture.upstream(self, &parts, control, pool).await,
+            Point::Relay(fixture) => fixture.upstream(self, &parts, control).await,
         }
     }
 

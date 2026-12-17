@@ -20,7 +20,7 @@ macro_rules! messages_recovery {
             Box::pin(async move {
                 Box::pin($crate::anthropic::journal::recover(
                     &self.client,
-                    self.resolved.descriptor(),
+                    self.resolved().descriptor(),
                     prepared,
                     locator,
                     cancellation,

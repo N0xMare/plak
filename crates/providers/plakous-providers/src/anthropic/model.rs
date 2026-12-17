@@ -27,8 +27,8 @@ use plakous_model::{
     ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
     ProviderRouteSelection, ProviderSemanticEvidence, ReasoningEffortDisposition,
     ResolvedModelDescriptor, ResolvedProviderAuthorityBinding, RuntimeModelAuthority,
-    RuntimeModelAuthorityError, RuntimeModelAuthorityOperation, SelectedProviderConfiguration,
-    Support, SystemIdGenerator, Timestamp, ValidatedRequestPlan,
+    RuntimeModelAuthorityError, SelectedProviderConfiguration, Support, SystemIdGenerator,
+    Timestamp, ValidatedRequestPlan,
 };
 use std::{fmt, num::NonZeroU64, sync::Arc};
 
@@ -42,12 +42,10 @@ const DEFAULT_TIMEOUT_SECS: u64 = 120;
 mod test_support;
 
 /// Production API-key model with an explicit caller-owned input envelope.
-pub struct AnthropicLanguageModel {
+pub type AnthropicLanguageModel = crate::exchange::model::canonical::Model<ApiRoute>;
+pub struct ApiRoute {
     resolved: ResolvedAnthropicMessages,
     source: Arc<AnthropicKeySource>,
-    client: Client,
-    authority: RuntimeModelAuthority,
-    configuration: plakous_model::CompiledProviderConfiguration,
     dial_origin: Option<Origin>,
 }
 
@@ -397,13 +395,20 @@ impl AnthropicLanguageModel {
             binding,
         )
         .map_err(configuration_error)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+        #[cfg(target_arch = "wasm32")]
+        let clock = Arc::clone(resolved.clock());
         let model = Arc::new(Self {
-            resolved,
-            source,
+            route: ApiRoute {
+                resolved,
+                source,
+                dial_origin,
+            },
             client,
+            clock,
             authority: authority.clone(),
             configuration: configuration.clone(),
-            dial_origin,
         });
         let configured = ConfiguredLanguageModel::new(
             &plakous_model::StandardIntegrationAuthority::release_owned(),
@@ -415,39 +420,10 @@ impl AnthropicLanguageModel {
         Ok((configured, model))
     }
 
-    fn validate_preparation(
-        &self,
-        plan: &ValidatedRequestPlan,
-        context: &ModelPreparationContext,
-        checked_at: Timestamp,
-    ) -> Result<(), ModelPreparationError> {
-        let request = plan.request();
-        if request.selected_provider_configuration_id() != self.configuration.selected_identity()
-            || request.effective_provider_configuration_id()
-                != self.configuration.effective_identity()
-            || !request_matches_configuration(request, self.configuration.selected().behavior())
-        {
-            return Err(rejection(
-                ModelPreparationErrorKind::InvalidConfiguration,
-                "Anthropic API request differs from compiled configuration",
-            ));
-        }
-        self.resolved
-            .descriptor()
-            .validate_plan_admission(request, plan)?;
-        context
-            .authority()
-            .validate(self.resolved.descriptor(), checked_at)?;
-        if !self.authority.same_selected_authority(context.authority()) {
-            return Err(RuntimeModelAuthorityError::ForeignAuthority.into());
-        }
-        Ok(())
-    }
-
     /// Returns the complete resolved provider binding.
     #[must_use]
     pub const fn resolved(&self) -> &ResolvedAnthropicMessages {
-        &self.resolved
+        &self.route.resolved
     }
 }
 
@@ -457,21 +433,20 @@ impl AnthropicLanguageModel {
     pub(in crate::anthropic) async fn side_request_credential(
         self: &Arc<Self>,
     ) -> Result<crate::transport::HeaderValue, AnthropicError> {
-        self.source
+        self.route
+            .source
             .prepare()
             .await
             .map_err(crate::anthropic::route::api_key_error)?;
-        #[cfg(not(target_arch = "wasm32"))]
-        let now = SystemClock.now();
-        #[cfg(target_arch = "wasm32")]
-        let now = self.resolved.clock().now();
+        let now = self.clock.now();
         Arc::clone(self)
             .revalidate_runtime_authority(now)
             .await
             .map_err(|_| configuration_error("Anthropic API admission is no longer current"))?;
-        self.resolved
+        self.route
+            .resolved
             .route()
-            .current_key_credential(self.source.as_ref())
+            .current_key_credential(self.route.source.as_ref())
             .and_then(crate::anthropic::http::anthropic_api_key_header)
     }
 
@@ -479,79 +454,100 @@ impl AnthropicLanguageModel {
         &self.client
     }
 
+    async fn authorize_dispatch(
+        &self,
+        plan: &ValidatedRequestPlan,
+        context: &ModelPreparationContext,
+        route: &AnthropicPlatformRoute,
+    ) -> Result<(), ModelError> {
+        let at = self.clock.now();
+        self.validate_preparation(plan, context, at).map_err(|_| {
+            ModelError::new(
+                ModelErrorKind::InvalidRequest,
+                "Anthropic API prepared configuration is no longer valid",
+            )
+        })?;
+        self.resolved().ensure_current_admission(at).map_err(|_| {
+            ModelError::new(ModelErrorKind::Unavailable, "Anthropic admission expired")
+        })?;
+        let unavailable = || {
+            ModelError::new(
+                ModelErrorKind::Authentication,
+                "Anthropic API credential changed or unavailable",
+            )
+        };
+        let source = self.route.source.as_ref();
+        source.prepare().await.map_err(|error| match error {
+            crate::auth::api_key::ApiKeyError::Unreachable => ModelError::new(
+                ModelErrorKind::Transport,
+                "Anthropic API credential custodian could not be reached",
+            ),
+            _ => unavailable(),
+        })?;
+        route
+            .validate_current_key(source)
+            .map_err(|_| unavailable())
+    }
+
     pub(in crate::anthropic) fn dial_origin(&self) -> Result<Origin, AnthropicError> {
-        match &self.dial_origin {
+        match &self.route.dial_origin {
             Some(origin) => Ok(origin.clone()),
-            None => Origin::parse(self.resolved.route().origin()).map_err(configuration_error),
+            None => {
+                Origin::parse(self.route.resolved.route().origin()).map_err(configuration_error)
+            }
         }
     }
 }
 
-impl fmt::Debug for AnthropicLanguageModel {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AnthropicLanguageModel")
-            .field("resolved", &self.resolved)
-            .finish_non_exhaustive()
-    }
-}
-
-impl LanguageModel for AnthropicLanguageModel {
+impl crate::exchange::model::canonical::Route for AnthropicLanguageModel {
+    const MATCHES: fn(&plakous_model::ModelRequest, &ProviderBehaviorConfiguration) -> bool =
+        request_matches_configuration;
+    const FOREIGN: &'static str = "Anthropic API request differs from compiled configuration";
     #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
     super::journal::messages_recovery!();
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
-        let origin = self
-            .dial_origin
-            .clone()
-            .or_else(|| Origin::parse(self.resolved.route().origin()).ok())?;
-        Some(crate::exchange::bind_reachability_probe(
-            self.client.clone(),
-            origin,
-            self.resolved.descriptor().route().clone(),
-        ))
+    fn probe_origin(&self) -> Option<Origin> {
+        self.dial_origin().ok()
     }
-
-    fn revalidate_runtime_authority(
-        self: Arc<Self>,
+    fn revalidate(
+        &self,
         checked_at: Timestamp,
-    ) -> RuntimeModelAuthorityOperation {
-        Box::pin(async move {
-            self.resolved
-                .ensure_current_admission(checked_at)
-                .map_err(|_| RuntimeModelAuthorityError::Stale)?;
-            self.resolved
-                .route()
-                .validate_current_key(self.source.as_ref())
-                .map_err(|_| RuntimeModelAuthorityError::Stale)?;
-            self.authority
-                .validate(self.resolved.descriptor(), checked_at)?;
-            Ok(self.authority.clone())
-        })
+    ) -> Result<RuntimeModelAuthority, RuntimeModelAuthorityError> {
+        self.route
+            .resolved
+            .ensure_current_admission(checked_at)
+            .map_err(|_| RuntimeModelAuthorityError::Stale)?;
+        self.route
+            .resolved
+            .route()
+            .validate_current_key(self.route.source.as_ref())
+            .map_err(|_| RuntimeModelAuthorityError::Stale)?;
+        self.authority
+            .validate(self.route.resolved.descriptor(), checked_at)?;
+        Ok(self.authority.clone())
     }
-    fn prepare_call(
+    fn lower(
         self: Arc<Self>,
         plan: ValidatedRequestPlan,
         context: ModelPreparationContext,
     ) -> Result<PreparedModelCall, ModelPreparationError> {
-        #[cfg(not(target_arch = "wasm32"))]
-        let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-        #[cfg(target_arch = "wasm32")]
-        let clock = Arc::clone(self.resolved.clock());
-        self.validate_preparation(&plan, &context, context.prepared_at())?;
-        self.resolved
+        let clock = Arc::clone(&self.clock);
+        self.route
+            .resolved
             .ensure_current_admission(clock.now())
             .map_err(|error| rejection(ModelPreparationErrorKind::InvalidConfiguration, error))?;
-        self.resolved
+        self.route
+            .resolved
             .route()
-            .validate_current_key(self.source.as_ref())
+            .validate_current_key(self.route.source.as_ref())
             .map_err(|_| {
                 rejection(
                     ModelPreparationErrorKind::InvalidConfiguration,
                     "Anthropic API credential changed or unavailable",
                 )
             })?;
-        let prepared = MessagesRequestTranslator::new(self.resolved.clone())
+        let prepared = MessagesRequestTranslator::new(self.route.resolved.clone())
             .require_exact_thinking_replay()
             .with_completed_history_prefix(context.completed_history_prefix())
             .with_session_id(context.cache_affinity().map(ModelCacheAffinity::session))
@@ -569,7 +565,7 @@ impl LanguageModel for AnthropicLanguageModel {
             )
         })?;
         let (record, deadline) = messages_record(
-            self.resolved.descriptor(),
+            self.route.resolved.descriptor(),
             &plan,
             &context,
             prepared.body(),
@@ -579,9 +575,9 @@ impl LanguageModel for AnthropicLanguageModel {
             DEFAULT_TIMEOUT_SECS,
             "Anthropic context measurement unavailable",
         )?;
-        let descriptor = self.resolved.descriptor().clone();
+        let descriptor = self.route.resolved.descriptor().clone();
         let model = self.clone();
-        let route = self.resolved.route().clone();
+        let route = self.route.resolved.route().clone();
         let ids = Arc::new(SystemIdGenerator);
         #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
         let decoder = super::journal::decoder(&self.client, &prepared);
@@ -606,38 +602,8 @@ impl LanguageModel for AnthropicLanguageModel {
                         "Anthropic API deadline elapsed before dispatch",
                     ));
                 }
-                model
-                    .validate_preparation(&plan, &context, clock.now())
-                    .map_err(|_| {
-                        ModelError::new(
-                            ModelErrorKind::InvalidRequest,
-                            "Anthropic API prepared configuration is no longer valid",
-                        )
-                    })?;
-                model
-                    .resolved
-                    .ensure_current_admission(clock.now())
-                    .map_err(|_| {
-                        ModelError::new(ModelErrorKind::Unavailable, "Anthropic admission expired")
-                    })?;
-                let unavailable = |_| {
-                    ModelError::new(
-                        ModelErrorKind::Authentication,
-                        "Anthropic API credential changed or unavailable",
-                    )
-                };
-                model.source.prepare().await.map_err(|error| match error {
-                    crate::auth::api_key::ApiKeyError::Unreachable => ModelError::new(
-                        ModelErrorKind::Transport,
-                        "Anthropic API credential custodian could not be reached",
-                    ),
-                    error => unavailable(error),
-                })?;
-                route
-                    .validate_current_key(model.source.as_ref())
-                    .map_err(|_| unavailable(crate::auth::api_key::ApiKeyError::Unavailable))?;
-                let retry_clock = Arc::clone(&clock);
-                let factory = match &model.dial_origin {
+                model.authorize_dispatch(&plan, &context, &route).await?;
+                let factory = match &model.route.dial_origin {
                     Some(origin) => AnthropicLocalHttpServiceFactory::with_runtime(
                         model.client.clone(),
                         origin.clone(),
@@ -659,53 +625,34 @@ impl LanguageModel for AnthropicLanguageModel {
                 .map_err(|error| {
                     ModelError::new(ModelErrorKind::InvalidRequest, error.to_string())
                 })?;
-                let factory = {
-                    let retry_model = Arc::clone(&model);
-                    let retry_plan = plan.clone();
-                    let retry_context = context.clone();
-                    factory.with_retry(Arc::new(move |route| {
-                        let retry_model = Arc::clone(&retry_model);
-                        let retry_plan = retry_plan.clone();
-                        let retry_context = retry_context.clone();
-                        let retry_clock = Arc::clone(&retry_clock);
-                        Box::pin(async move {
-                            let checked_at = retry_clock.now();
-                            retry_model
-                                .validate_preparation(&retry_plan, &retry_context, checked_at)
-                                .map_err(|_| {
-                                    AnthropicError::new(
+                let factory = factory.with_retry(Arc::new(move |route| {
+                    let model = Arc::clone(&model);
+                    let plan = plan.clone();
+                    let context = context.clone();
+                    Box::pin(async move {
+                        model
+                            .authorize_dispatch(&plan, &context, &route)
+                            .await
+                            .map_err(|error| {
+                                let (kind, message) = match error.kind() {
+                                    ModelErrorKind::InvalidRequest => (
                                         AnthropicErrorKind::InvalidConfiguration,
-                                        AnthropicErrorPhase::Connect,
                                         "Anthropic retry admission changed",
-                                    )
-                                })?;
-                            retry_model
-                                .resolved
-                                .ensure_current_admission(checked_at)
-                                .map_err(|_| {
-                                    AnthropicError::new(
+                                    ),
+                                    ModelErrorKind::Unavailable => (
                                         AnthropicErrorKind::InvalidConfiguration,
-                                        AnthropicErrorPhase::Connect,
                                         "Anthropic retry admission expired",
-                                    )
-                                })?;
-                            let changed = |_| {
-                                AnthropicError::new(
-                                    AnthropicErrorKind::Authentication,
-                                    AnthropicErrorPhase::Connect,
-                                    "Anthropic retry credential changed",
-                                )
-                            };
-                            retry_model.source.prepare().await.map_err(changed)?;
-                            route
-                                .validate_current_key(retry_model.source.as_ref())
-                                .map_err(|_| {
-                                    changed(crate::auth::api_key::ApiKeyError::Unavailable)
-                                })?;
-                            Ok(crate::anthropic::AnthropicRetryGrant::for_api_key(route))
-                        })
-                    }))
-                };
+                                    ),
+                                    _ => (
+                                        AnthropicErrorKind::Authentication,
+                                        "Anthropic retry credential changed",
+                                    ),
+                                };
+                                AnthropicError::new(kind, AnthropicErrorPhase::Connect, message)
+                            })?;
+                        Ok(crate::anthropic::AnthropicRetryGrant::for_api_key(route))
+                    })
+                }));
                 start_anthropic_messages_model_call(factory, descriptor, call_context).await
             })
         });
@@ -762,7 +709,6 @@ pub(super) fn messages_record(
     missing_measurement: &str,
 ) -> Result<(PreparedCallRecord, AnthropicHttpDeadline), ModelPreparationError> {
     let wire = crate::exchange::model::WireProjection {
-        wire_domain,
         family_id: "messages",
         lowering_revision,
         projection_revision: PROJECTION_REVISION,
@@ -774,6 +720,7 @@ pub(super) fn messages_record(
         plan,
         context,
         body,
+        wire_domain,
         max_tokens,
         PreparedCacheUse::None,
         Some(missing_measurement),

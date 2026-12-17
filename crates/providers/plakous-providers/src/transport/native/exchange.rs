@@ -1,22 +1,19 @@
 //! The private request path of `Client`: execution, dispatch, connect and exchange.
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use http::Request as WireRequest;
 use rustls::pki_types::ServerName;
 use tokio_rustls::TlsConnector;
 
-use super::pool::TlsConfigKey;
 use crate::transport::{
     ConnectionUse, ErrorKind, ExchangeControl, Failure, Origin, Phase, Request, TransmissionFact,
     WireProtocol,
 };
 
 use super::{
-    Client, ConnectionSettings, Exchanged, Live, Pool, PoolKey, PoolScope, PoolUse, ProgressSlot,
-    RequestBody, RequestParts, Response, Reuse, Sender, TaskGuard, WireStream, establish,
+    Client, RequestBody, RequestParts, Response, Sender, TaskGuard, WireStream, establish,
     request_error_kind, resolve, response_from_wire, wait_response, wait_task,
 };
 
@@ -25,7 +22,6 @@ impl Client {
         &self,
         request: Request,
         control: ExchangeControl,
-        pool: Option<PoolUse<'_>>,
     ) -> Result<Response, Failure> {
         self.admit(&request)?;
         if control.cancellation().is_cancelled() {
@@ -59,9 +55,9 @@ impl Client {
         };
         #[cfg(feature = "fault-injection")]
         if self.inner.dial.is_none() {
-            return self.dispatch_fixture(parts, &control, pool).await;
+            return self.dispatch_fixture(parts, &control).await;
         }
-        self.dispatch(&parts, &control, pool).await
+        self.dispatch(&parts, &control).await
     }
 
     /// Validates the request; a direct exchange also refuses any custodied
@@ -78,80 +74,6 @@ impl Client {
             return Ok(());
         }
         refuse_custodied(request)
-    }
-
-    /// Sends the request on an idle pooled connection when there is one,
-    /// replacing that once with a fresh connection when it proves stale.
-    pub(super) async fn dispatch(
-        &self,
-        parts: &RequestParts,
-        control: &ExchangeControl,
-        pool: Option<PoolUse<'_>>,
-    ) -> Result<Response, Failure> {
-        let pool = pool.map(|PoolUse { pool, scope }| (pool, self.pool_key(&parts.origin, scope)));
-        let mut connection_use = ConnectionUse::Fresh;
-        let mut idle_age = None;
-        if let Some((pool, key)) = &pool
-            && !control.fresh_connection()
-            && let Some((idle, age)) = pool.checkout(key)
-        {
-            idle_age = Some(age);
-            let progress = parts.progress(idle.protocol);
-            idle.slot.replace(Arc::clone(&progress));
-            let live = Live {
-                connection: idle.connection,
-                slot: idle.slot,
-                progress,
-                protocol: idle.protocol,
-            };
-            match self
-                .exchange(
-                    live,
-                    parts,
-                    control,
-                    ConnectionUse::Reused,
-                    Some((pool, key)),
-                )
-                .await
-            {
-                Ok(mut response) => {
-                    response.body.idle_age = idle_age;
-                    return Ok(response);
-                }
-                Err(Exchanged::Stale(_)) => connection_use = ConnectionUse::ReplacedStale,
-                Err(Exchanged::Failed(failure)) => return Err(failure.with_idle_age(idle_age)),
-            }
-        }
-        let live = self.connect(parts, control).await.map_err(|failure| {
-            failure
-                .with_connection_use(connection_use)
-                .with_idle_age(idle_age)
-        })?;
-        let pool = pool.as_ref().map(|(pool, key)| (*pool, key));
-        self.exchange(live, parts, control, connection_use, pool)
-            .await
-            .map(|mut response| {
-                response.body.idle_age = idle_age;
-                response
-            })
-            .map_err(|(Exchanged::Stale(failure) | Exchanged::Failed(failure))| {
-                failure.with_idle_age(idle_age)
-            })
-    }
-
-    fn pool_key(&self, origin: &Origin, scope: Option<Arc<PoolScope>>) -> PoolKey {
-        PoolKey {
-            scope,
-            credential_scope: self.inner.credential_scope,
-            runtime: tokio::runtime::Handle::current().id(),
-            host: origin.host().to_owned(),
-            port: origin.port(),
-            plain_http: origin.is_plain_http(),
-            address_policy: self.inner.address_policy,
-            tls_config: TlsConfigKey(Arc::clone(&self.inner.tls_config)),
-            policy: self.inner.policy,
-            settings: ConnectionSettings::new(&self.inner.limits),
-        }
     }
 
     /// Resolves, connects and, for HTTPS, verifies TLS/ALPN for a fresh
@@ -235,19 +157,21 @@ impl Client {
         Ok((Box::new(tls_stream), protocol))
     }
 
-    async fn connect(
+    pub(super) async fn dispatch(
         &self,
         parts: &RequestParts,
         control: &ExchangeControl,
-    ) -> Result<Live, Failure> {
-        let (stream, protocol) = self.connect_stream(&parts.origin, control).await?;
+    ) -> Result<Response, Failure> {
+        let (stream, protocol) = self
+            .connect_stream(&parts.origin, control)
+            .await
+            .map_err(|e| e.with_connection_use(ConnectionUse::Fresh))?;
         let progress = parts.progress(protocol);
-        let slot = ProgressSlot::new(Arc::clone(&progress));
-        let wire_slot = Arc::clone(&slot);
+        let wire_progress = Arc::clone(&progress);
         let limits = self.inner.limits.clone();
-        let connection = wait_task(
+        let mut connection = wait_task(
             TaskGuard::new(tokio::spawn(async move {
-                establish(stream, protocol, &limits, wire_slot).await
+                establish(stream, protocol, &limits, wire_progress).await
             })),
             control,
             self.inner.limits.tls_timeout,
@@ -255,41 +179,16 @@ impl Client {
             TransmissionFact::NotStarted,
         )
         .await
-        .map_err(|failure| failure.with_wire_protocol(protocol))?;
-        Ok(Live {
-            connection,
-            slot,
-            progress,
-            protocol,
-        })
-    }
-
-    /// Sends the request on one negotiated connection and validates the head.
-    ///
-    /// Only a reused connection fails [`Exchanged::Stale`]: its stream
-    /// reports a protocol error before accepting any request plaintext.
-    /// The peer can have received at most an incomplete request prefix.
-    async fn exchange(
-        &self,
-        live: Live,
-        parts: &RequestParts,
-        control: &ExchangeControl,
-        connection_use: ConnectionUse,
-        pool: Option<(&Arc<Pool>, &PoolKey)>,
-    ) -> Result<Response, Exchanged> {
-        let Live {
-            mut connection,
-            slot,
-            progress,
-            protocol,
-        } = live;
+        .map_err(|failure| {
+            failure
+                .with_wire_protocol(protocol)
+                .with_connection_use(ConnectionUse::Fresh)
+        })?;
         let failed = |failure: Failure| {
-            Exchanged::Failed(
-                progress
-                    .diagnose_failure(failure)
-                    .with_wire_protocol(protocol)
-                    .with_connection_use(connection_use),
-            )
+            progress
+                .diagnose_failure(failure)
+                .with_wire_protocol(protocol)
+                .with_connection_use(ConnectionUse::Fresh)
         };
         let limits = &self.inner.limits;
         if protocol == WireProtocol::Http2 && parts.body.is_empty() {
@@ -312,10 +211,6 @@ impl Client {
                     limits,
                 )
                 .await
-                .map(|(response, mut connection)| {
-                    connection.sender = Some(Sender::Http1(sender));
-                    (response, connection)
-                })
             }
             Some(Sender::Http2(mut sender)) => {
                 *wire_request.uri_mut() = parts.http2_target().map_err(failed)?;
@@ -341,29 +236,13 @@ impl Client {
                 ErrorKind::Internal,
             )),
         };
-        let (wire_response, connection) = match sent {
-            Ok(sent) => sent,
-            Err(failure)
-                if connection_use == ConnectionUse::Reused
-                    && failure.kind() == ErrorKind::Protocol
-                    && !progress.started.load(Ordering::Acquire) =>
-            {
-                return Err(Exchanged::Stale(failure));
-            }
-            Err(failure) => return Err(failed(failure)),
-        };
-        let reuse = pool.map(|(pool, key)| Reuse {
-            pool: Arc::downgrade(pool),
-            key: key.clone(),
-            slot,
-        });
+        let (wire_response, connection) = sent.map_err(failed)?;
         let mut response = response_from_wire(
             wire_response,
             connection,
             control.clone(),
             protocol,
-            Some(connection_use),
-            reuse,
+            Some(ConnectionUse::Fresh),
             limits,
         )
         .await

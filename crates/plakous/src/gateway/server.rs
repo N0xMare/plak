@@ -196,7 +196,7 @@ impl LocalCustody {
         let (kind, slot) = self.kind(&envelope.account)?;
         let (origin, path_and_query) = envelope::split_upstream_url(&envelope.url)
             .map_err(|_| GatewayRefusal::EnvelopeInvalid {})?;
-        let (credential_headers, pool_inference) = match &kind.configured {
+        let (credential_headers, inference) = match &kind.configured {
             Some(pin)
                 if pin.methods.contains(&envelope.method.as_str()) && envelope.url == pin.url =>
             {
@@ -240,9 +240,7 @@ impl LocalCustody {
                 .collect::<Result<Vec<_>, _>>()?;
             Injection::new(values)
         };
-        let injection = if pool_inference {
-            injection.reuse_upstream()
-        } else if kind.configured.is_some() {
+        let injection = if inference || kind.configured.is_some() {
             injection.resumable()
         } else {
             injection
@@ -389,9 +387,8 @@ impl LocalCustody {
 
 /// The HTTP/1.1 client a product gateway uses for its upstream hop.
 ///
-/// The client has streaming-inference limits. The relay server owns its
-/// upstream connection pool and only uses it for eligible requests. Each relay
-/// narrows them to the caller's own, so a bound here only ever shortens a
+/// The client has streaming-inference limits. Each relay opens its own connection
+/// and narrows the limits to the caller’s own, so a bound here only ever shortens a
 /// caller's: the default 30-second head and idle bounds would cut every
 /// model stream that a caller allows to stay silent longer. A product
 /// gateway passes it to [`RelayServer::new`]; plakd does not name the HTTP

@@ -1,6 +1,7 @@
 use crate::families::messages::{MessagesAttemptError, MessagesOperationBinding};
-use crate::openrouter::wire::{joined_stream, model_error, retry_delay};
+use crate::openrouter::wire::{model_error, retry_delay};
 use plakous_model::ModelErrorKind;
+use plakous_model::{Clock, LanguageModel};
 
 #[test]
 fn long_retry_after_advice_saturates_instead_of_dropping() {
@@ -442,7 +443,8 @@ async fn replay_strip_diagnostic_precedes_physical_operation_poll()
         operation_polled.store(true, Ordering::SeqCst);
         Poll::Pending
     });
-    let mut stream = joined_stream(
+    let mut stream = crate::exchange::model::stream::joined_stream(
+        wire::errors(),
         crate::openrouter::chat::test_descriptor(),
         VecDeque::from([ModelDiagnostic::new(
             "incompatible Messages thinking replay was stripped",

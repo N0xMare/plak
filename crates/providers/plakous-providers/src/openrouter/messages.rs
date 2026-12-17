@@ -5,7 +5,6 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
 
 use crate::exchange::attempt::PhysicalRequestBinding;
 use crate::exchange::family::{Client, Response};
@@ -21,22 +20,21 @@ use crate::transport::{
     sensitive_header_value,
 };
 use plakous_model::{
-    CapabilitySet, Clock, CompiledProviderConfiguration, ConfiguredLanguageModel, ContextContract,
+    CapabilitySet, CompiledProviderConfiguration, ConfiguredLanguageModel, ContextContract,
     ContextEvidenceClass, CredentialSelectionId, Digest, DigestDomain, FactProvenance, FactSource,
-    FamilyPolicyEnvelope, LanguageModel, ModelAdapterProfileId, ModelDiagnostic, ModelFamilyId,
+    FamilyPolicyEnvelope, ModelAdapterProfileId, ModelDiagnostic, ModelFamilyId,
     ModelImplementationIdentity, ModelPreparationContext, ModelPreparationError,
     ModelPreparationErrorKind, NamespaceId, PreparedModelCall, ProtocolId,
     ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
     ProviderRouteSelection, ProviderSemanticEvidence, ResolvedModelDescriptor,
     ResolvedProviderAuthorityBinding, RuntimeModelAuthority, RuntimeModelAuthorityError,
-    RuntimeModelAuthorityOperation, SelectedProviderConfiguration, Timestamp, ValidatedRequestPlan,
+    SelectedProviderConfiguration, Timestamp, ValidatedRequestPlan,
 };
 use thiserror::Error;
 
 use crate::openrouter::wire::{self, GatewayProjection, rejection};
 use crate::openrouter::{
-    OpenRouterChatModelEvidence, OpenRouterChatRoute, OpenRouterKeyGeneration,
-    OpenRouterRetentionPolicy,
+    OpenRouterChatModelEvidence, OpenRouterChatRoute, OpenRouterRetentionPolicy,
 };
 
 /// Exact OpenRouter Messages resource path.
@@ -60,9 +58,6 @@ const CREDENTIAL_SELECTION: &str = "openrouter-product-key-generation";
 pub(in crate::openrouter) const LOWERING_REVISION: &str = "openrouter-messages-lowering-v1";
 const PROJECTION_REVISION: &str = "openrouter-messages-canonical-v2";
 const ACCOUNTING_REVISION: &str = "openrouter-messages-wire-v1";
-const DEFAULT_TIMEOUT: Duration = Duration::from_secs(300);
-const DEFAULT_EVENT_CAPACITY: usize = 64;
-const DEFAULT_ERROR_BODY_LIMIT: usize = 64 * 1024;
 
 /// Gateway-managed routing makes no endpoint or cross-wire claim.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -192,34 +187,10 @@ impl fmt::Debug for OpenRouterMessagesTarget {
 }
 
 /// Explicit HTTP bounds for one OpenRouter Messages exchange.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct OpenRouterMessagesHttpConfig {
-    operation_timeout: Duration,
-    event_channel_capacity: usize,
-    maximum_error_body_bytes: usize,
-}
-
-impl Default for OpenRouterMessagesHttpConfig {
-    fn default() -> Self {
-        Self {
-            operation_timeout: DEFAULT_TIMEOUT,
-            event_channel_capacity: DEFAULT_EVENT_CAPACITY,
-            maximum_error_body_bytes: DEFAULT_ERROR_BODY_LIMIT,
-        }
-    }
-}
-
-/// Production dynamic OpenRouter Messages model using the shared family host.
-pub struct OpenRouterMessagesLanguageModel {
-    target: OpenRouterMessagesTarget,
-    client: Client,
-    config: OpenRouterMessagesHttpConfig,
-    configuration: CompiledProviderConfiguration,
-    /// Generation admitted with the compiled runtime authority. Dispatch
-    /// refuses a later lookup before bearer resolution.
-    generation: OpenRouterKeyGeneration,
-    clock: Arc<dyn Clock>,
-}
+pub type OpenRouterMessagesHttpConfig = wire::HttpConfig<()>;
+/// Messages target and its sealed credential generation.
+pub type OpenRouterMessagesLanguageModel =
+    crate::exchange::model::canonical::Model<wire::Gateway<OpenRouterMessagesTarget, ()>>;
 
 impl OpenRouterMessagesLanguageModel {
     /// Builds a complete Custom model from explicit behavior.
@@ -308,11 +279,14 @@ impl OpenRouterMessagesLanguageModel {
         }
         let configuration = compile_configuration(&target, selected, &runtime)?;
         Ok(Self {
-            target,
+            route: wire::Gateway {
+                target,
+                config,
+                generation,
+            },
             client,
-            config,
             configuration,
-            generation,
+            authority: runtime,
             clock,
         })
     }
@@ -322,39 +296,21 @@ impl OpenRouterMessagesLanguageModel {
     fn seal_admitted_authority(
         &self,
     ) -> Result<RuntimeModelAuthority, OpenRouterMessagesBuildError> {
-        let authority = self.target.runtime_authority(self.clock.now())?;
-        if authority.credential_generation() != self.generation.generation_number() {
+        let authority = self.route.target.runtime_authority(self.clock.now())?;
+        if authority.credential_generation() != self.route.generation.generation_number() {
             return Err(OpenRouterMessagesBuildError::Configuration);
         }
         Ok(authority)
     }
 
-    /// Returns exact selected/effective configuration authority.
-    pub const fn configuration(&self) -> &CompiledProviderConfiguration {
-        &self.configuration
-    }
-}
-
-impl fmt::Debug for OpenRouterMessagesLanguageModel {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("OpenRouterMessagesLanguageModel")
-            .field("target", &self.target)
-            .field("config", &self.config)
-            .field("configuration", &self.configuration)
-            .finish_non_exhaustive()
-    }
-}
-
-impl OpenRouterMessagesLanguageModel {
     fn request_policy(
         &self,
         plan: &ValidatedRequestPlan,
         context: &ModelPreparationContext,
         output_bound: std::num::NonZeroU32,
     ) -> Result<MessagesRequestPolicy, ModelPreparationError> {
-        let descriptor = self.target.descriptor();
-        let identity = self.target.route.identity();
+        let descriptor = self.route.target.descriptor();
+        let identity = self.route.target.route.identity();
         let retention = identity.retention_policy();
         let router = MessagesRouterPolicy::gateway_managed(
             retention
@@ -406,25 +362,16 @@ impl OpenRouterMessagesLanguageModel {
     }
 }
 
-impl LanguageModel for OpenRouterMessagesLanguageModel {
-    wire::gateway_authority!(OpenRouterMessagesBuildError);
+impl crate::exchange::model::canonical::Route for OpenRouterMessagesLanguageModel {
+    wire::gateway_authority!(OpenRouterMessagesBuildError, "OpenRouter Messages");
 
-    fn prepare_call(
+    fn lower(
         self: Arc<Self>,
         plan: ValidatedRequestPlan,
         context: ModelPreparationContext,
     ) -> Result<PreparedModelCall, ModelPreparationError> {
-        let descriptor = self.target.descriptor();
-        OPENROUTER_MESSAGES_WIRE.admit_plan(
-            &self.generation,
-            descriptor,
-            &self.configuration,
-            &plan,
-            &context,
-        )?;
-        let identity = self.target.route.identity();
-        let output_bound =
-            OPENROUTER_MESSAGES_WIRE.admit_route(identity, &self.configuration, &context)?;
+        let identity = self.route.target.route.identity();
+        let output_bound = OPENROUTER_MESSAGES_WIRE.output_bound(&self.configuration)?;
         let policy = self.request_policy(&plan, &context, output_bound)?;
         let lowered = lower_request_with_active_artifact(
             &plan,
@@ -438,13 +385,6 @@ impl LanguageModel for OpenRouterMessagesLanguageModel {
             .iter()
             .map(ModelDiagnostic::new)
             .collect::<VecDeque<_>>();
-        let record = OPENROUTER_MESSAGES_WIRE.prepare_record(
-            descriptor,
-            &plan,
-            &context,
-            lowered.body(),
-            output_bound,
-        )?;
         let stream = PreparedMessagesStreamBinding::new(
             policy,
             plan.digest(),
@@ -453,45 +393,27 @@ impl LanguageModel for OpenRouterMessagesLanguageModel {
                 .with_extensions(MessagesStreamExtensions::OpenRouterV1),
         );
         let operation = GatewayProjection::prepare_http::<MessagesWire>(
-            self.target.target_identity(),
+            self.route.target.target_identity(),
             &plan,
             lowered.operation_digest(),
             lowered.replay_safety(),
             lowered.body(),
             stream,
         );
-        let hooks = OpenRouterMessagesHooks {
-            target: self.target.clone(),
-            clock: Arc::clone(&self.clock),
-            generation: self.generation.clone(),
-        };
-        let execution = OPENROUTER_MESSAGES_WIRE.execution(
-            &self.client,
+        OPENROUTER_MESSAGES_WIRE.prepare(
+            &self,
             identity,
-            &self.clock,
-            self.config.operation_timeout,
-            self.config.maximum_error_body_bytes,
-            self.config.event_channel_capacity,
             &plan,
-        )?;
-        Ok(wire::prepare_model_call(
-            record,
-            descriptor.clone(),
-            execution,
+            &context,
+            output_bound,
             operation,
-            hooks,
             Some(revalidate_hooks),
             replay_diagnostics,
-        ))
+        )
     }
 }
 
-#[derive(Clone)]
-struct OpenRouterMessagesHooks {
-    target: OpenRouterMessagesTarget,
-    clock: Arc<dyn Clock>,
-    generation: OpenRouterKeyGeneration,
-}
+type OpenRouterMessagesHooks = wire::Hooks<OpenRouterMessagesTarget>;
 
 impl MessagesHttpHooks<MessagesWire> for OpenRouterMessagesHooks {
     type ErrorMetadata = wire::GatewayErrorMetadata;
@@ -622,8 +544,8 @@ fn revalidate_messages_authority(
 
 const OPENROUTER_MESSAGES_WIRE: GatewayProjection = GatewayProjection {
     label: "Messages",
+    wire_domain: b"plakous-openrouter/messages-wire-v1",
     wire: crate::exchange::model::WireProjection {
-        wire_domain: b"plakous-openrouter/messages-wire-v1",
         family_id: MESSAGES_FAMILY_ID,
         lowering_revision: LOWERING_REVISION,
         projection_revision: PROJECTION_REVISION,

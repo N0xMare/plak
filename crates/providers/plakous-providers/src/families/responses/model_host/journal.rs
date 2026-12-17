@@ -1,13 +1,11 @@
 use plakous_model::{
-    CancellationToken, Digest, ModelDispatchFence, ModelErrorKind, ModelErrorPhase,
-    ModelJournalLocator, ModelJournalRecovery, ModelRetryability, PreparedCallRecord,
-    ResolvedModelDescriptor,
+    CancellationToken, Digest, ModelDispatchFence, ModelJournalLocator, ModelJournalRecovery,
+    PreparedCallRecord, ResolvedModelDescriptor,
 };
 
 use super::{
     CanonicalIdSources, ResponsesAttemptTerminal, ResponsesCanonicalDialectData,
-    grok_length_text_terminal, incomplete_terminal_failure, model_error,
-    project_canonical_terminal, provider_terminal_error,
+    project_canonical_terminal,
 };
 use crate::exchange::{
     attempt::{ObservationSnapshot, ProviderAcceptance, ReplaySafety, TerminalFacts},
@@ -129,58 +127,23 @@ pub(crate) async fn recover_responses_round(
             Ok(terminal) => terminal,
             Err(error) => return ModelJournalRecovery::Failure(Box::new(error), None),
         };
-        let terminal = match terminal {
-            ResponsesAttemptTerminal::Completed(terminal) => terminal,
-            ResponsesAttemptTerminal::Incomplete(terminal)
-                if decoder.canonical.policy().allows_grok_length_text()
-                    && grok_length_text_terminal(&terminal) =>
-            {
-                terminal
-            }
-            ResponsesAttemptTerminal::Incomplete(terminal) => {
-                let (mut kind, message) = incomplete_terminal_failure(&terminal);
-                if decoder.content_filter_retry.is_some()
-                    && terminal
-                        .response()
-                        .incomplete_details()
-                        .and_then(|details| details.reason())
-                        == Some("content_filter")
-                {
-                    kind = if decoder.content_filter_retry == Some(true) {
-                        ModelErrorKind::ContentFilteredIncomplete
-                    } else {
-                        ModelErrorKind::Policy
-                    };
-                }
-                return ModelJournalRecovery::Failure(
-                    Box::new(model_error(
-                        descriptor,
-                        kind,
-                        ModelErrorPhase::Terminal,
-                        ModelRetryability::Permanent,
-                        message,
-                    )),
-                    terminal.usage(),
-                );
-            }
-            ResponsesAttemptTerminal::Failed(terminal) => {
-                return ModelJournalRecovery::Failure(
-                    Box::new(provider_terminal_error(
-                        descriptor,
-                        terminal.response().error(),
-                        accepted,
-                    )),
-                    terminal.usage(),
-                );
-            }
-            ResponsesAttemptTerminal::ProviderError(error) => {
-                return ModelJournalRecovery::Failure(
-                    Box::new(provider_terminal_error(descriptor, Some(&error), accepted)),
-                    None,
-                );
-            }
+        let usage = match &terminal {
+            ResponsesAttemptTerminal::Completed(t)
+            | ResponsesAttemptTerminal::Incomplete(t)
+            | ResponsesAttemptTerminal::Failed(t) => t.usage(),
+            ResponsesAttemptTerminal::ProviderError(_) => None,
         };
-        let usage = terminal.usage();
+        let terminal = match super::terminal_projection(
+            terminal,
+            descriptor,
+            &decoder.canonical,
+            accepted,
+            decoder.content_filter_retry,
+            true,
+        ) {
+            Ok(projection) => projection,
+            Err(error) => return ModelJournalRecovery::Failure(Box::new(error), usage),
+        };
         let Ok(canonical) =
             project_canonical_terminal(&terminal, &decoder.canonical, projection.plan(), None, ids)
         else {

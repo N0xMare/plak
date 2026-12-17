@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
@@ -12,7 +12,6 @@ use bytes::Bytes;
 use http::{HeaderMap, Uri, Version};
 use hyper::body::Incoming;
 use hyper::client::conn::{http1, http2};
-use pool::{ConnectionSettings, IdleConnection, Pool, PoolKey, PoolScope, PoolUse};
 use rustls::ClientConfig;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
@@ -41,7 +40,8 @@ use response::{request_error_kind, response_from_wire, response_wait_deadline, w
 
 #[cfg(test)]
 mod address_tests;
-pub(in crate::transport) mod pool;
+#[cfg(test)]
+mod direct_tests;
 #[cfg(feature = "fault-injection")]
 mod test_dial;
 #[cfg(feature = "fault-injection")]
@@ -66,9 +66,6 @@ pub(in crate::transport) mod test_tls;
 
 const HTTP1_MINIMUM_BUFFER_BYTES: usize = 8_192;
 const TRANSPORT_BEHAVIOR_REVISION: u32 = 7;
-/// How long a cleanly finished exchange waits for its HTTP/1.1 connection to
-/// accept another request before giving up on keeping it.
-const RELEASE_READY_BOUND: Duration = Duration::from_secs(1);
 
 fn webpki_config(alpn: &[&[u8]]) -> Result<ClientConfig, ConfigError> {
     let mut config = default_tls_config()?;
@@ -132,7 +129,7 @@ impl Limits {
 }
 
 /// An immutable HTTPS client: one physical exchange per [`Self::execute`], on
-/// a fresh connection unless the client is [`Self::pooled`].
+/// a fresh connection with no transport retries.
 #[derive(Clone)]
 pub struct Client {
     inner: Arc<ClientInner>,
@@ -148,9 +145,6 @@ struct ClientInner {
     trust_identity: Option<TlsConfigIdentity>,
     behavior_identity: Option<TransportBehaviorIdentity>,
     tls_config: Arc<ClientConfig>,
-    /// Idle connections, shared with every client derived from this one.
-    pool: Option<Arc<Pool>>,
-    credential_scope: Option<[u8; 32]>,
     address_policy: Option<AddressPolicy>,
     resolver: Resolver,
     connector: connect::Connector,
@@ -334,8 +328,8 @@ impl Client {
         trust_identity: Option<TlsConfigIdentity>,
     ) -> Result<Self, ConfigError> {
         limits.validate()?;
-        let behavior_identity = trust_identity
-            .map(|trust| transport_behavior_identity(&limits, policy, trust, false, None));
+        let behavior_identity =
+            trust_identity.map(|trust| transport_behavior_identity(&limits, policy, trust, None));
         Ok(Self {
             observer: None,
             #[cfg(feature = "fault-injection")]
@@ -346,8 +340,6 @@ impl Client {
                 trust_identity,
                 behavior_identity,
                 tls_config,
-                pool: None,
-                credential_scope: None,
                 address_policy: None,
                 resolver: Resolver::System,
                 connector: connect::Connector::default(),
@@ -358,7 +350,7 @@ impl Client {
     }
 
     /// Rebuilds this client with new phase limits, keeping TLS, policy, the
-    /// attached observer and any connection pool, which the two then share.
+    /// attached observer.
     /// Inference SSE uses this so the body stall can wait the operation
     /// deadline without replacing the caller's TLS trust.
     ///
@@ -374,13 +366,13 @@ impl Client {
     }
 
     /// Returns this client with `policy` deciding which resolved addresses a
-    /// fresh connection may use, keeping TLS, limits, observer and any pool.
+    /// fresh connection may use, keeping TLS, limits and observer.
     ///
     /// The policy is applied on every connection, to the exact address then
     /// connected: only admitted resolved addresses are raced, and a refused
     /// host name or a resolution with no admitted address fails
     /// [`ErrorKind::AddressRefused`] in [`Phase::Resolution`] before any
-    /// connection is attempted. Pooled connections are kept per policy. A
+    /// connection is attempted. A
     /// caller following redirects sends each hop through this client, so every
     /// hop is checked. `None` races every resolved address.
     #[must_use]
@@ -402,55 +394,33 @@ impl Client {
         self.with_inner(|inner| inner.resolver = resolver)
     }
 
-    /// Keeps cleanly finished connections for reuse.
-    ///
-    /// Unless scoped by [`Self::with_credential_scope`], the pool belongs to
-    /// this client and its derivatives. A connection
-    /// carries one exchange at a time and is reusable for at most 30 seconds
-    /// after a clean, fully read response. Inference routes use pooling.
-    /// One-shot endpoints such as OAuth, catalogs and discovery stay unpooled.
+    /// Shares immutable `WebPKI` configuration across inference clients.
+    /// Each request still opens its own verified connection.
     #[must_use]
     pub fn pooled(&self) -> Self {
         self.with_inner(|inner| {
-            inner.pool = Some(Arc::new(Pool::new(None)));
-            inner.share_scoped_pool();
-            inner.refresh_identity();
-        })
-    }
-
-    /// Partitions pooled connections by exact route, account and credential authority.
-    ///
-    /// Supply existing opaque binding digests, never key or token bytes.
-    /// A pooled built-in TLS client with standard direct dialing may share
-    /// its pool with independently built clients in exactly the same scope.
-    /// Unpooled clients remain unpooled.
-    #[must_use]
-    pub fn with_credential_scope(
-        &self,
-        route: &'static str,
-        account_binding: &[u8],
-        credential_binding: &[u8],
-    ) -> Self {
-        self.with_inner(|inner| {
-            inner.credential_scope = Some(identity::credential_scope(
-                route,
-                account_binding,
-                credential_binding,
-            ));
-            if inner.policy == TransportPolicy::CallerTlsHttp2Preferred {
-                let mut config = (*inner.tls_config).clone();
-                config.resumption = rustls::client::Resumption::disabled();
-                inner.tls_config = Arc::new(config);
-            } else {
-                inner.share_scoped_pool();
+            if let Some(config) = shared_webpki(inner.policy) {
+                inner.tls_config = config;
             }
         })
     }
 
-    /// Whether this client keeps cleanly finished connections for reuse.
+    /// Isolates credentials even for caller TLS configurations by disabling
+    /// ticket reuse. With one connection per request no scope key is retained.
     #[must_use]
-    pub fn is_pooled(&self) -> bool {
-        self.inner.pool.is_some()
+    pub fn with_credential_scope(
+        &self,
+        _route: &'static str,
+        _account_binding: &[u8],
+        _credential_binding: &[u8],
+    ) -> Self {
+        self.with_inner(|inner| {
+            if inner.policy == TransportPolicy::CallerTlsHttp2Preferred {
+                let mut config = (*inner.tls_config).clone();
+                config.resumption = rustls::client::Resumption::disabled();
+                inner.tls_config = Arc::new(config);
+            }
+        })
     }
 
     /// This client with every exchange taken by `relay` instead of its own
@@ -464,9 +434,6 @@ impl Client {
     pub(in crate::transport) fn with_dialer(&self, dialer: Arc<dyn Dialer>) -> Self {
         self.with_inner(|inner| {
             inner.dial = Some(dialer);
-            if inner.pool.is_some() {
-                inner.pool = Some(Arc::new(Pool::new(None)));
-            }
         })
     }
 
@@ -518,13 +485,7 @@ impl Client {
 
     /// Performs exactly one physical HTTPS exchange.
     ///
-    /// The request goes out on one connection and is never redirected. An
-    /// unpooled client opens a fresh connection for it. A [`Self::pooled`]
-    /// client first takes an idle connection it kept; if that connection
-    /// fails with a protocol error before the stream accepts any request
-    /// plaintext, the peer can have received at most an incomplete request
-    /// prefix. The connection is replaced once within the same exchange,
-    /// reporting [`ConnectionUse::ReplacedStale`]. No other failure is retried.
+    /// Each request opens a fresh connection. Nothing redirects or retries it.
     /// Dropping this future aborts any owned connection task. Cancellation
     /// and timeouts abort and join owned work before returning.
     ///
@@ -537,24 +498,10 @@ impl Client {
         request: Request,
         control: ExchangeControl,
     ) -> Result<Response, Failure> {
-        let pool = self
-            .inner
-            .pool
-            .as_ref()
-            .map(|pool| PoolUse { pool, scope: None });
-        self.execute_with_pool(request, control, pool).await
-    }
-
-    pub(in crate::transport) async fn execute_with_pool(
-        &self,
-        request: Request,
-        control: ExchangeControl,
-        pool: Option<PoolUse<'_>>,
-    ) -> Result<Response, Failure> {
         let mut observation = Observation::start(self.observer.as_ref(), request.body())?;
         // Observation failure cleanup must not duplicate the large physical
         // exchange future inside every caller's async stack.
-        match Box::pin(self.execute_inner(request, control, pool)).await {
+        match Box::pin(self.execute_inner(request, control)).await {
             Ok(mut response) => {
                 if !observation.head(response.status.as_u16(), response.connection) {
                     let _ = response.body.close().await;
@@ -581,32 +528,11 @@ impl Client {
 impl ClientInner {
     fn refresh_identity(&mut self) {
         self.behavior_identity = self.trust_identity.map(|trust| {
-            transport_behavior_identity(
-                &self.limits,
-                self.policy,
-                trust,
-                self.pool.is_some(),
-                self.address_policy,
-            )
+            transport_behavior_identity(&self.limits, self.policy, trust, self.address_policy)
         });
-    }
-
-    fn share_scoped_pool(&mut self) {
-        if self.credential_scope.is_some()
-            && self.pool.is_some()
-            && self.dial.is_none()
-            && self.relay.is_none()
-            && matches!(self.resolver, Resolver::System)
-            && let Some(config) = shared_webpki(self.policy)
-        {
-            self.tls_config = config;
-            self.pool = Some(pool::shared_pool());
-        }
     }
 }
 
-/// One validated request, kept whole so a stale reused connection can be
-/// replaced by a fresh one carrying the identical request.
 struct RequestParts {
     origin: Origin,
     method: http::Method,
@@ -654,34 +580,12 @@ impl RequestParts {
     }
 }
 
-/// A negotiated connection about to carry one exchange.
-struct Live {
-    connection: ConnectionTask,
-    slot: Arc<ProgressSlot>,
-    progress: Arc<RequestProgress>,
-    protocol: WireProtocol,
-}
-
-enum Exchanged {
-    /// A reused connection failed before accepting any byte of the request.
-    Stale(Failure),
-    Failed(Failure),
-}
-
-/// Where a cleanly finished exchange returns its connection.
-struct Reuse {
-    pool: Weak<Pool>,
-    key: PoolKey,
-    slot: Arc<ProgressSlot>,
-}
-
 impl fmt::Debug for Client {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("Client")
             .field("limits", &self.inner.limits)
             .field("policy", &self.inner.policy)
-            .field("pooled", &self.inner.pool.is_some())
             .field("tls_config", &"<redacted>")
             .finish_non_exhaustive()
     }
@@ -704,13 +608,7 @@ pub struct ResponseBody {
     control: ExchangeControl,
     protocol: WireProtocol,
     connection_use: Option<ConnectionUse>,
-    idle_age: Option<Duration>,
     request_progress: Option<Arc<RequestProgress>>,
-    /// Where a clean end returns the connection; `None` once that cannot happen.
-    reuse: Option<Reuse>,
-    /// The connection came back from its supervisor ready for another request
-    /// and waits only for the terminal observation before it is pooled.
-    reusable: bool,
     limits: Limits,
     bytes_seen: usize,
     pending: Option<Bytes>,
@@ -841,28 +739,11 @@ impl RequestProgress {
     }
 }
 
-/// A pooled connection gets a fresh progress tracker for each exchange.
-struct ProgressSlot(Mutex<Arc<RequestProgress>>);
-
-impl ProgressSlot {
-    fn new(progress: Arc<RequestProgress>) -> Arc<Self> {
-        Arc::new(Self(Mutex::new(progress)))
-    }
-
-    fn current(&self) -> Arc<RequestProgress> {
-        Arc::clone(&self.0.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-
-    fn replace(&self, progress: Arc<RequestProgress>) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = progress;
-    }
-}
-
 // H1 flush follows Hyper draining its full buffered request. Body polling alone
 // cannot establish this: Hyper may still be blocked writing the returned frame.
 struct RequestIo {
     stream: WireStream,
-    slot: Arc<ProgressSlot>,
+    progress: Arc<RequestProgress>,
 }
 
 type WireStream = Box<dyn DialedIo>;
@@ -894,9 +775,8 @@ struct DirectConnection {
 enum ConnectionState {
     Direct(DirectConnection),
     Supervised {
-        handle: JoinHandle<Result<Option<DirectConnection>, Failure>>,
+        handle: JoinHandle<Result<(), Failure>>,
         stop: CancellationToken,
-        release: CancellationToken,
     },
 }
 
@@ -926,84 +806,10 @@ impl ConnectionTask {
             return self;
         };
         let stop = CancellationToken::new();
-        let release = CancellationToken::new();
-        let handle = tokio::spawn(supervise_connection(
-            direct,
-            control,
-            stop.clone(),
-            release.clone(),
-        ));
+        let handle = tokio::spawn(supervise_connection(direct, control, stop.clone()));
         Self {
-            state: Some(ConnectionState::Supervised {
-                handle,
-                stop,
-                release,
-            }),
+            state: Some(ConnectionState::Supervised { handle, stop }),
             sender: self.sender.take(),
-        }
-    }
-
-    /// Whether an idle connection can take another request right now.
-    fn is_ready(&self) -> bool {
-        matches!(&self.state, Some(ConnectionState::Direct(direct)) if direct.is_running())
-            && self.sender.as_ref().is_some_and(Sender::is_ready)
-    }
-
-    /// Whether a released connection can take another request right now,
-    /// without waiting for it.
-    fn ready_now(&mut self) -> bool {
-        let ready = std::pin::pin!(self.ready());
-        matches!(
-            ready.poll(&mut Context::from_waker(Waker::noop())),
-            Poll::Ready(true)
-        )
-    }
-
-    /// Whether a task this connection spawned for its streams panicked.
-    fn panicked(&self) -> bool {
-        matches!(
-            &self.state,
-            Some(ConnectionState::Direct(DirectConnection { registry: Some(registry), .. }))
-                if registry.panicked()
-        )
-    }
-
-    /// Waits until a released connection can take another request; `false`
-    /// once it closed instead.
-    async fn ready(&mut self) -> bool {
-        if !matches!(&self.state, Some(ConnectionState::Direct(direct)) if direct.is_running()) {
-            return false;
-        }
-        match self.sender.as_mut() {
-            Some(sender) => sender.ready().await,
-            None => false,
-        }
-    }
-
-    /// Takes the driver back from the supervisor without stopping it.
-    /// `false` when the supervisor already stopped it, after cancellation,
-    /// the deadline or the connection's own end.
-    async fn release(&mut self) -> Result<bool, Failure> {
-        match self.state.take() {
-            None => Ok(false),
-            Some(ConnectionState::Direct(direct)) => {
-                self.state = Some(ConnectionState::Direct(direct));
-                Ok(true)
-            }
-            Some(ConnectionState::Supervised {
-                handle, release, ..
-            }) => {
-                release.cancel();
-                match handle.await {
-                    Ok(Ok(Some(direct))) => {
-                        self.state = Some(ConnectionState::Direct(direct));
-                        Ok(true)
-                    }
-                    Ok(Ok(None)) => Ok(false),
-                    Ok(Err(failure)) => Err(failure),
-                    Err(_) => Err(cleanup_failure()),
-                }
-            }
         }
     }
 
@@ -1016,26 +822,19 @@ impl ConnectionTask {
             ConnectionState::Direct(direct) => direct.abort_and_join().await,
             ConnectionState::Supervised { handle, stop, .. } => {
                 stop.cancel();
-                match handle.await {
-                    Ok(Ok(Some(direct))) => direct.abort_and_join().await,
-                    Ok(Ok(None)) => Ok(()),
-                    Ok(Err(failure)) => Err(failure),
-                    Err(_) => Err(cleanup_failure()),
-                }
+                handle.await.map_err(|_| cleanup_failure())?
             }
         }
     }
 }
 
 /// Owns a driver while its response body is read: stops it at once on
-/// cancellation or the body deadline, and on the owner's stop. On the owner's
-/// release it hands a still-running driver back instead.
+/// cancellation, the body deadline or the owner's stop.
 async fn supervise_connection(
-    mut direct: DirectConnection,
+    direct: DirectConnection,
     control: ExchangeControl,
     stop: CancellationToken,
-    release: CancellationToken,
-) -> Result<Option<DirectConnection>, Failure> {
+) -> Result<(), Failure> {
     let cancellation = control.cancellation().clone();
     // Head-phase waits stop the connection at the head deadline themselves;
     // a streaming body is stopped by its owner's idle bound instead.
@@ -1046,62 +845,14 @@ async fn supervise_connection(
             None => std::future::pending().await,
         }
     };
-    let Some(handle) = direct.handle.as_mut() else {
-        return Ok(None);
-    };
-    let mut main_result = None;
-    let mut released = false;
+    // A clean H2 GOAWAY can finish the dispatcher before its accepted
+    // response stream. Only the body owner or its control ends that work.
     tokio::select! {
-        biased;
         () = stop.cancelled() => {}
         () = cancellation.cancelled() => {}
         () = expired() => {}
-        () = release.cancelled() => released = true,
-        result = handle => main_result = Some(result),
     }
-    if released {
-        return Ok(Some(direct));
-    }
-    if direct.registry.is_some() && matches!(main_result, Some(Ok(Ok(())))) {
-        // A healthy H2 dispatcher can end on GOAWAY while accepted response
-        // streams still use executor-owned connection work. The body owner,
-        // cancellation or deadline decides when that work may be stopped.
-        tokio::select! {
-            () = stop.cancelled() => {}
-            () = cancellation.cancelled() => {}
-            () = expired() => {}
-            () = release.cancelled() => {}
-        }
-    }
-    let handle = direct.handle.take();
-    let (extra_handles, pruned_panic) = direct.registry.take().map_or_else(
-        || (Vec::new(), false),
-        |registry| (registry.take_handles(), registry.panicked()),
-    );
-    if main_result.is_none()
-        && let Some(handle) = &handle
-    {
-        handle.abort();
-    }
-    for extra in &extra_handles {
-        extra.abort();
-    }
-    let main_failed = match (main_result, handle) {
-        (Some(Err(error)), _) => !error.is_cancelled(),
-        (Some(Ok(_)), _) | (None, None) => false,
-        (None, Some(handle)) => matches!(handle.await, Err(error) if !error.is_cancelled()),
-    };
-    let mut extra_failed = false;
-    for extra in extra_handles {
-        if matches!(extra.await, Err(error) if !error.is_cancelled()) {
-            extra_failed = true;
-        }
-    }
-    if main_failed || extra_failed || pruned_panic {
-        Err(cleanup_failure())
-    } else {
-        Ok(None)
-    }
+    direct.abort_and_join().await
 }
 
 async fn abort_direct_connection(
@@ -1160,8 +911,8 @@ impl TaskRegistry {
             Err(poisoned) => poisoned.into_inner(),
         };
         if !self.closing.load(Ordering::Acquire) {
-            // A pooled connection spawns stream work for every exchange it
-            // carries. Finished work is dropped here, its panic remembered.
+            // Hyper spawns tasks for H2 stream work. Finished work is
+            // dropped here, its panic remembered.
             let mut context = Context::from_waker(Waker::noop());
             handles.retain_mut(|handle| {
                 if !handle.is_finished() {

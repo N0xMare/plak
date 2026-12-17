@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use crate::exchange::family::Client;
 use crate::families::responses::api_key::{
-    Preparation, Wire, artifact_cache, dispatch_available, fingerprint_matches, prepare,
-    request_authority, request_matches_configuration, seal, stateless_stream_body,
+    Dialect, Wire, dispatch_available, fingerprint_matches, request_matches_configuration, seal,
+    stateless_stream_body,
 };
 use crate::families::responses::{
     LifecycleDialectPolicy, ResponsesDialectProfile, ResponsesSemanticRevisions,
@@ -14,26 +14,25 @@ use crate::families::responses::{
 };
 use crate::families::responses::{
     ResponsesAttemptDialectData, ResponsesAttemptTarget, ResponsesAuthorizationAdapter,
-    ResponsesCanonicalDialectData, ResponsesDispatchRejection, ResponsesHttpService,
+    ResponsesCanonicalPolicy, ResponsesDispatchRejection, ResponsesHttpService,
     ResponsesPreflightFuture, ResponsesPreflightRequest, ResponsesProviderErrorPolicy,
     ResponsesReplayKind, ResponsesReplayProjection, ResponsesResponseLimits,
     ResponsesRevalidationRequest, ResponsesStreamCapabilities, ResponsesStreamDialectData,
-    ResponsesUsagePolicy, canonical_local_tools,
+    ResponsesUsagePolicy,
 };
 use crate::transport::{HeaderMap, HeaderValue, Method, Request, SensitiveBytes};
 use crate::transport::{HeaderName, Origin, sensitive_header_value};
 use plakous_model::{
-    Clock, CompiledProviderConfiguration, LanguageModel, ModelPreparationContext,
-    ModelPreparationError, ModelPreparationErrorKind, PreparedModelCall, ProviderSemanticEvidence,
-    ReplayKindId, ResolvedModelDescriptor, ResolvedProviderAuthorityBinding, RuntimeModelAuthority,
-    RuntimeModelAuthorityError, RuntimeModelAuthorityOperation, SelectedProviderConfiguration,
-    Timestamp, ValidatedRequestPlan,
+    CompiledProviderConfiguration, LanguageModel, ModelPreparationContext, ModelPreparationError,
+    ModelPreparationErrorKind, ProviderSemanticEvidence, ReplayKindId, ResolvedModelDescriptor,
+    ResolvedProviderAuthorityBinding, RuntimeModelAuthority, RuntimeModelAuthorityError,
+    SelectedProviderConfiguration, Timestamp, ValidatedRequestPlan,
 };
 use thiserror::Error;
 
 use crate::openai::{
     OPENAI_RESPONSES_ADAPTER_REVISION, OpenAiKeyGeneration, OpenAiPlatformConfigurationAuthority,
-    PlatformProjectPolicy, StandardOpenAiHttpConfig, compile_openai_platform_configuration,
+    PlatformProjectPolicy, compile_openai_platform_configuration,
     config::OPENAI_PLATFORM_RESPONSES_PATH, config::OPENAI_RESPONSES_DIALECT_REVISION,
     openai_platform_request_policy,
 };
@@ -48,7 +47,7 @@ const HEADER_AUTHORIZATION: HeaderName = HeaderName::from_static("authorization"
 const HEADER_PROJECT: HeaderName = HeaderName::from_static("openai-project");
 const HEADER_REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 
-struct PlatformExecution {
+pub struct PlatformExecution {
     authority: OpenAiPlatformConfigurationAuthority,
     client: Client,
     dial_origin: Origin,
@@ -60,20 +59,7 @@ struct PlatformDispatchGuard {
 }
 
 /// Exact Platform API-key model using stateless Responses and local replay.
-pub struct OpenAiPlatformModel {
-    #[cfg(not(target_arch = "wasm32"))]
-    probe: plakous_model::ReachabilityProbe,
-    authority: OpenAiPlatformConfigurationAuthority,
-    config: StandardOpenAiHttpConfig,
-    attempt_data: ResponsesAttemptDialectData,
-    service: Arc<ResponsesHttpService<PlatformExecution, PlatformDispatchGuard>>,
-    descriptor: ResolvedModelDescriptor,
-    configuration: CompiledProviderConfiguration,
-    generation: OpenAiKeyGeneration,
-    clock: Arc<dyn Clock>,
-    client: Client,
-    dial_origin: Origin,
-}
+pub type OpenAiPlatformModel = crate::families::responses::model::ApiModel<PlatformExecution>;
 
 impl OpenAiPlatformModel {
     /// Constructs the official Platform executor. Caller context bounds must be explicit.
@@ -210,7 +196,7 @@ impl OpenAiPlatformModel {
         mut authority: OpenAiPlatformConfigurationAuthority,
         selected: SelectedProviderConfiguration,
         transport: &crate::transport::RouteTransport,
-        clock: Arc<dyn Clock>,
+        clock: Arc<dyn plakous_model::Clock>,
     ) -> Result<Self, OpenAiPlatformBuildError> {
         Self::validate_wasm_configuration(&authority, &selected)?;
         authority.set_clock(clock);
@@ -364,30 +350,20 @@ impl OpenAiPlatformModel {
             execution.dial_origin.clone(),
             descriptor.route().clone(),
         );
-        let model_client = client.clone();
-        let side_origin = execution.dial_origin.clone();
         let service = Arc::new(
-            ResponsesHttpService::guarded(client, execution, attempt_data.clone(), authorization)
+            ResponsesHttpService::guarded(client, execution.clone(), attempt_data, authorization)
                 .map_err(|_| OpenAiPlatformBuildError::SharedBinding)?,
         );
-        let generation = authority
-            .target()
-            .route()
-            .platform_generation_grant()
-            .map_err(|_| OpenAiPlatformBuildError::Configuration)?;
         Ok(Self {
             #[cfg(not(target_arch = "wasm32"))]
             probe,
-            authority,
-            config,
-            attempt_data,
-            service,
+            execution,
             descriptor,
             configuration,
-            generation,
+            service,
             clock,
-            client: model_client,
-            dial_origin: side_origin,
+            capacity: config.event_channel_capacity(),
+            timeout: config.operation_timeout(),
         })
     }
 
@@ -409,8 +385,8 @@ impl OpenAiPlatformModel {
         crate::openai::OpenAiImages::new(Arc::clone(self))
     }
 
-    pub(in crate::openai) const fn client(&self) -> &Client {
-        &self.client
+    pub(in crate::openai) fn client(&self) -> &Client {
+        &self.execution.client
     }
 
     pub(in crate::openai) fn requested_model(&self) -> &str {
@@ -438,9 +414,9 @@ impl OpenAiPlatformModel {
             .revalidate_runtime_authority(self.clock.now())
             .await
             .map_err(|_| "OpenAI API admission is no longer current")?;
-        let route = self.authority.target().route();
+        let route = self.execution.authority.target().route();
         let authorization = route
-            .platform_bearer_header(&self.generation)
+            .platform_bearer_header(&self.execution.generation)
             .map_err(|_| "OpenAI API key generation is no longer current")?;
         let mut headers = HeaderMap::new();
         headers.insert(HEADER_ACCEPT, HeaderValue::from_static(accept));
@@ -449,19 +425,19 @@ impl OpenAiPlatformModel {
             HeaderValue::from_static("application/json"),
         );
         headers.insert(HEADER_AUTHORIZATION, authorization);
-        if let PlatformProjectPolicy::Project(project) = self.authority.project() {
+        if let PlatformProjectPolicy::Project(project) = self.execution.authority.project() {
             headers.insert(
                 HEADER_PROJECT,
                 HeaderValue::from_str(project.as_str()).map_err(|_| "OpenAI project is invalid")?,
             );
         }
         Request::new(
-            self.dial_origin.clone(),
+            self.execution.dial_origin.clone(),
             Method::POST,
             path,
             headers,
             SensitiveBytes::new(body.to_vec()).into_bytes(),
-            self.client.limits(),
+            self.execution.client.limits(),
         )
         .map_err(|_| "OpenAI side request could not be built")
     }
@@ -482,80 +458,80 @@ impl OpenAiPlatformModel {
             authority,
         )?)
     }
-
-    /// Returns the exact selected-to-effective configuration used by execution.
-    #[must_use]
-    pub const fn configuration(&self) -> &CompiledProviderConfiguration {
-        &self.configuration
-    }
 }
 
-impl LanguageModel for OpenAiPlatformModel {
-    #[cfg(feature = "gateway-client")]
-    crate::families::responses::responses_recovery!(
-        self,
-        self.client,
-        crate::families::responses::CanonicalIdSources::with_clock(Arc::clone(&self.clock))
-    );
-    #[cfg(not(target_arch = "wasm32"))]
-    fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
-        Some(self.probe.clone())
-    }
-
-    fn revalidate_runtime_authority(
-        self: Arc<Self>,
+impl crate::families::responses::model::ApiRoute for OpenAiPlatformModel {
+    const DIALECT: Dialect = Dialect {
+        label: "Platform",
+        canonical: ResponsesCanonicalPolicy::openai_platform(),
+        output: ResponsesReplayKind::new("responses.output_item", 1),
+        previous: Some(ResponsesReplayKind::new("openai.previous_response_id", 1)),
+        revisions: (
+            OPENAI_RESPONSES_ADAPTER_REVISION,
+            PLATFORM_PROJECTION_REVISION,
+            PLATFORM_ACCOUNTING_REVISION,
+        ),
+        gateway_managed: false,
+        journal: true,
+    };
+    fn revalidate(
+        &self,
         checked_at: Timestamp,
-    ) -> RuntimeModelAuthorityOperation {
-        Box::pin(async move {
-            self.authority
-                .target()
-                .validate_current_route_evidence()
-                .map_err(|_| RuntimeModelAuthorityError::Stale)?;
-            self.authority
-                .target()
-                .route()
-                .revalidate_platform_generation(&self.generation)
-                .map_err(|_| RuntimeModelAuthorityError::ForeignAuthority)?;
-            let runtime = fresh_runtime_authority(&self.authority, &self.descriptor, checked_at)
-                .map_err(|_| RuntimeModelAuthorityError::Unavailable)?;
-            let current = compile_platform_configuration(
-                &self.authority,
-                self.configuration.selected(),
-                &runtime,
-            )
+    ) -> Result<RuntimeModelAuthority, RuntimeModelAuthorityError> {
+        self.execution
+            .authority
+            .target()
+            .validate_current_route_evidence()
+            .map_err(|_| RuntimeModelAuthorityError::Stale)?;
+        self.execution
+            .authority
+            .target()
+            .route()
+            .revalidate_platform_generation(&self.execution.generation)
             .map_err(|_| RuntimeModelAuthorityError::ForeignAuthority)?;
-            if current != self.configuration {
-                return Err(RuntimeModelAuthorityError::ForeignAuthority);
-            }
-            self.configuration
-                .seal_runtime_authority(&self.descriptor, runtime.clone(), checked_at)
-                .map_err(|_| RuntimeModelAuthorityError::ForeignAuthority)?;
-            Ok(runtime)
-        })
+        let runtime =
+            fresh_runtime_authority(&self.execution.authority, &self.descriptor, checked_at)
+                .map_err(|_| RuntimeModelAuthorityError::Unavailable)?;
+        let current = compile_platform_configuration(
+            &self.execution.authority,
+            self.configuration.selected(),
+            &runtime,
+        )
+        .map_err(|_| RuntimeModelAuthorityError::ForeignAuthority)?;
+        if current != self.configuration {
+            return Err(RuntimeModelAuthorityError::ForeignAuthority);
+        }
+        self.configuration
+            .seal_runtime_authority(&self.descriptor, runtime.clone(), checked_at)
+            .map_err(|_| RuntimeModelAuthorityError::ForeignAuthority)?;
+        Ok(runtime)
     }
 
-    fn prepare_call(
-        self: Arc<Self>,
-        plan: ValidatedRequestPlan,
-        context: ModelPreparationContext,
-    ) -> Result<PreparedModelCall, ModelPreparationError> {
-        self.authority
+    fn admit(
+        &self,
+        plan: &ValidatedRequestPlan,
+        context: &ModelPreparationContext,
+    ) -> Result<(), ModelPreparationError> {
+        self.execution
+            .authority
             .target()
             .validate_current_route_evidence()
             .map_err(|_| rejection("Platform route evidence is stale"))?;
-        self.authority
+        self.execution
+            .authority
             .target()
-            .validate_plan(&plan)
+            .validate_plan(plan)
             .map_err(|_| rejection("Platform plan belongs to another target"))?;
         crate::families::responses::model::admit_configuration(
             &self.descriptor,
             &self.configuration,
-            &plan,
+            plan,
             request_matches_configuration,
             "Platform request provider configuration is foreign",
             "local request behavior differs from compiled configuration",
         )?;
-        self.authority
+        self.execution
+            .authority
             .target()
             .validate_request_intent(plan.request())
             .map_err(|_| rejection("Platform request intent is not admitted"))?;
@@ -573,45 +549,7 @@ impl LanguageModel for OpenAiPlatformModel {
         {
             return Err(RuntimeModelAuthorityError::ForeignAuthority.into());
         }
-        let request = plan.request();
-        let canonical_tools = canonical_local_tools(request);
-        let canonical = ResponsesCanonicalDialectData::openai_platform(
-            self.descriptor.requested_model().clone(),
-            canonical_tools,
-        )
-        .map_err(|_| rejection("Platform canonical projection is invalid"))?;
-        let authority = request_authority(
-            &self.descriptor,
-            &plan,
-            &context,
-            ResponsesSemanticRevisions::FIRST,
-        )
-        .map_err(|_| rejection("Platform request authority is invalid"))?;
-        let prepared = prepare(Preparation {
-            label: "Platform",
-            descriptor: &self.descriptor,
-            plan,
-            context: &context,
-            attempt: &self.attempt_data,
-            canonical,
-            authority,
-            output_item_replay: ResponsesReplayKind::new("responses.output_item", 1),
-            previous_response_replay: Some(ResponsesReplayKind::new(
-                "openai.previous_response_id",
-                1,
-            )),
-            adapter_revision: OPENAI_RESPONSES_ADAPTER_REVISION,
-            projection_revision: PLATFORM_PROJECTION_REVISION,
-            accounting_revision: PLATFORM_ACCOUNTING_REVISION,
-            cache_use: artifact_cache(&context),
-            observation_capacity: self.config.event_channel_capacity(),
-            clock: Arc::clone(&self.clock),
-            service: Arc::clone(&self.service),
-            operation_timeout: self.config.operation_timeout(),
-        })?;
-        #[cfg(feature = "gateway-client")]
-        let prepared = prepared.with_deferred_dispatch(self.client.journals_relay());
-        Ok(prepared)
+        Ok(())
     }
 }
 

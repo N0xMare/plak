@@ -14,19 +14,17 @@ use crate::transport::{
 use plakous_model::{
     CapabilityRequirement, Clock, CompiledProviderConfiguration, Digest, ModelCacheAffinity,
     ModelPreparationContext, ModelPreparationError, ModelPreparationErrorKind, ModelRequest,
-    PreparedCacheUse, PreparedCallError, PreparedCallRecord, PreparedModelCall,
-    PreparedModelProjection, PreparedOutputLimit, PreparedTokenProjection, ProtocolId,
+    PreparedCacheUse, PreparedCallError, PreparedModelCall, PreparedOutputLimit,
     ProviderBehaviorConfiguration, ReasoningEffortDisposition, ReasoningPolicy,
     ResolvedModelDescriptor, ValidatedRequestPlan,
 };
 
 use crate::families::responses::{
-    CanonicalIdSources, PreparedResponsesAttempt, ResponsesArtifactReplayBridge,
-    ResponsesAttemptDialectData, ResponsesCredentialAuthority, ResponsesDispatchRejection,
-    ResponsesHeaderBinding, ResponsesHttpService, ResponsesPhysicalRequestBinding,
-    ResponsesPreparedPhysicalRequest, ResponsesReplayError, ResponsesReplayKind,
-    ResponsesRequestAuthority, ResponsesSemanticRevisions, ResponsesStoragePolicy,
-    prepare_responses_attempt, start_prepared_responses_model_call,
+    CanonicalIdSources, ResponsesArtifactReplayBridge, ResponsesCredentialAuthority,
+    ResponsesDispatchRejection, ResponsesHeaderBinding, ResponsesHttpService,
+    ResponsesPhysicalRequestBinding, ResponsesPreparedPhysicalRequest, ResponsesReplayError,
+    ResponsesReplayKind, ResponsesRequestAuthority, ResponsesSemanticRevisions,
+    ResponsesStoragePolicy, prepare_responses_attempt, start_prepared_responses_model_call,
 };
 
 const RESPONSES_FAMILY: &str = "responses-family";
@@ -34,42 +32,15 @@ const HEADER_ACCEPT: HeaderName = HeaderName::from_static("accept");
 const HEADER_CONTENT_TYPE: HeaderName = HeaderName::from_static("content-type");
 const HEADER_AUTHORIZATION: HeaderName = HeaderName::from_static("authorization");
 
-/// Facts for one API-key Responses preparation. Revisions are the route's own constants.
-pub struct Preparation<'a, D, G> {
-    /// Route name prefixed onto this skeleton's preparation errors.
+/// Replay and projection policy for an admitted API-key route.
+pub struct Dialect {
     pub label: &'static str,
-    /// Admitted model.
-    pub descriptor: &'a ResolvedModelDescriptor,
-    /// Validated plan. Moved into the prepared execution.
-    pub plan: ValidatedRequestPlan,
-    /// Preparation context, including authority and any active artifact.
-    pub context: &'a ModelPreparationContext,
-    /// Dialect attempt data, including the execution identity.
-    pub attempt: &'a ResponsesAttemptDialectData,
-    /// Route canonical constructor output.
-    pub canonical: crate::families::responses::ResponsesCanonicalDialectData,
-    /// Authority from [`request_authority`].
-    pub authority: ResponsesRequestAuthority,
-    /// Output-item replay kind for an active artifact.
-    pub output_item_replay: ResponsesReplayKind<'static>,
-    /// Previous-response replay kind, when this route has one.
-    pub previous_response_replay: Option<ResponsesReplayKind<'static>>,
-    /// Adapter revision constant.
-    pub adapter_revision: &'static str,
-    /// Projection revision constant.
-    pub projection_revision: &'static str,
-    /// Accounting revision constant.
-    pub accounting_revision: &'static str,
-    /// Cache use the route already classified.
-    pub cache_use: PreparedCacheUse,
-    /// Observation channel capacity.
-    pub observation_capacity: usize,
-    /// Clock for canonical item ids.
-    pub clock: Arc<dyn Clock>,
-    /// Attempt service bound to this route's execution and guard.
-    pub service: Arc<ResponsesHttpService<D, G>>,
-    /// Operation timeout. The start closure uses `now + timeout`.
-    pub operation_timeout: Duration,
+    pub canonical: crate::families::responses::ResponsesCanonicalPolicy,
+    pub output: ResponsesReplayKind<'static>,
+    pub previous: Option<ResponsesReplayKind<'static>>,
+    pub revisions: (&'static str, &'static str, &'static str),
+    pub gateway_managed: bool,
+    pub journal: bool,
 }
 
 /// Exact POST facts for one API-key Responses dispatch. The caller owns the origin.
@@ -94,54 +65,66 @@ pub struct Wire<G> {
     pub guard: G,
 }
 
-/// Lowers one API-key Responses call and returns its one-shot start closure.
-///
-/// The closure's deadline is `Instant::now()` plus [`Preparation::operation_timeout`].
-///
-/// # Errors
-///
-/// Returns [`ModelPreparationError`]. Messages from this skeleton start with
-/// the route [`Preparation::label`].
-pub fn prepare<D, G>(
-    preparation: Preparation<'_, D, G>,
-) -> Result<PreparedModelCall, ModelPreparationError>
-where
-    D: Send + Sync + 'static,
-    G: Send + 'static,
-{
-    let Preparation {
-        label,
-        descriptor,
-        plan,
-        context,
-        attempt,
-        canonical,
-        authority,
-        output_item_replay,
-        previous_response_replay,
-        adapter_revision,
-        projection_revision,
-        accounting_revision,
-        cache_use,
-        observation_capacity,
-        clock,
-        service,
-        operation_timeout,
-    } = preparation;
+/// Lowers an admitted call once, before constructing its one-shot dispatch.
+pub fn prepare(
+    dialect: &Dialect,
+    descriptor: &ResolvedModelDescriptor,
+    plan: ValidatedRequestPlan,
+    context: &ModelPreparationContext,
+    service: Arc<ResponsesHttpService>,
+    clock: Arc<dyn Clock>,
+    observation_capacity: usize,
+    operation_timeout: Duration,
+    cache_use: PreparedCacheUse,
+) -> Result<PreparedModelCall, ModelPreparationError> {
+    use crate::families::responses::{
+        ProjectorLimits, ResponsesCanonicalDialectData, canonical_local_tools,
+    };
+    let label = dialect.label;
     let request = plan.request();
+    let canonical = ResponsesCanonicalDialectData::new(
+        descriptor.requested_model().clone(),
+        dialect.canonical,
+        ProjectorLimits::default(),
+        1024 * 1024,
+        canonical_local_tools(request),
+    )
+    .map_err(|_| {
+        labeled(
+            label,
+            ModelPreparationErrorKind::InvalidConfiguration,
+            "canonical projection is invalid",
+        )
+    })?;
+    let authority = request_authority(
+        descriptor,
+        &plan,
+        context,
+        ResponsesSemanticRevisions::FIRST,
+    )
+    .map_err(|error| {
+        let kind = if dialect.gateway_managed
+            && !matches!(error, ResponsesReplayError::IncompleteAuthority)
+        {
+            ModelPreparationErrorKind::InvalidRequest
+        } else {
+            ModelPreparationErrorKind::InvalidConfiguration
+        };
+        labeled(label, kind, "request authority is invalid")
+    })?;
     let replay = active_replay(
         label,
         context,
         request,
         &authority,
-        output_item_replay,
-        previous_response_replay,
+        dialect.output,
+        dialect.previous,
     )?;
     let prepared_attempt = prepare_responses_attempt(
         authority,
         request,
         replay.as_ref().map(ResponsesArtifactReplayBridge::context),
-        attempt,
+        &service.policy.data,
     )
     .map_err(|error| {
         ModelPreparationError::rejected(
@@ -149,14 +132,29 @@ where
             format!("{label} Responses request lowering failed: {error}"),
         )
     })?;
-    let record = seal_prepared_record(
-        label,
+    let (lowering_revision, projection_revision, accounting_revision) = dialect.revisions;
+    let wire = crate::exchange::model::WireProjection {
+        family_id: RESPONSES_FAMILY,
+        lowering_revision,
+        projection_revision,
+        accounting_revision,
+        image_maximum: Some(plakous_model::CONSERVATIVE_IMAGE_MAX_TOKENS),
+    };
+    let digest = prepared_attempt.wire_digest();
+    let record = wire.seal(
         descriptor,
         &plan,
         context,
-        &prepared_attempt,
-        (adapter_revision, projection_revision, accounting_revision),
+        &prepared_attempt.body(),
+        digest,
+        enforced_output_limit(
+            prepared_attempt.enforced_output_tokens(),
+            digest,
+            lowering_revision,
+        )?,
         cache_use,
+        None,
+        ModelPreparationError::from,
     )?;
     let artifact_binding = prepared_attempt.authority().artifact_binding().clone();
     let execution = crate::families::responses::PreparedResponsesModelExecution::new(
@@ -166,7 +164,7 @@ where
         CanonicalIdSources::with_clock(Arc::clone(&clock)),
         plan,
         artifact_binding,
-        Arc::clone(&clock),
+        clock,
         descriptor.clone(),
         observation_capacity,
         None,
@@ -305,20 +303,6 @@ pub fn configuration_matches(
             == configuration.effective_identity()
 }
 
-/// OpenAI Platform and xAI Platform: cache use is the active artifact, or none.
-///
-/// Runtime affinity alone is not cache use on these two routes.
-#[must_use]
-pub fn artifact_cache(context: &ModelPreparationContext) -> PreparedCacheUse {
-    context
-        .active_family_artifact()
-        .map_or(PreparedCacheUse::None, |artifact| {
-            PreparedCacheUse::ActiveFamilyArtifact {
-                artifact: artifact.integrity(),
-            }
-        })
-}
-
 /// Request authority for a stateless API-key Responses operation.
 ///
 /// `revisions` is the route's semantic revision triple, passed through unchanged.
@@ -412,81 +396,6 @@ fn active_replay(
                 "active Responses artifact is not reusable",
             )
         })
-}
-
-fn seal_prepared_record(
-    label: &str,
-    descriptor: &ResolvedModelDescriptor,
-    plan: &ValidatedRequestPlan,
-    context: &ModelPreparationContext,
-    attempt: &PreparedResponsesAttempt,
-    revisions: (&str, &str, &str),
-    cache_use: PreparedCacheUse,
-) -> Result<PreparedCallRecord, ModelPreparationError> {
-    let (adapter_revision, projection_revision, accounting_revision) = revisions;
-    let wire_digest = attempt.wire_digest();
-    let wire_size = u64::try_from(attempt.wire_size()).map_err(|_| {
-        labeled(
-            label,
-            ModelPreparationErrorKind::ResourceLimit,
-            "prepared request exceeds addressable size",
-        )
-    })?;
-    let count_observation = descriptor
-        .context_contract()
-        .and_then(|contract| contract.measurements().first())
-        .map(|certificate| {
-            plakous_model::CountObservation::new(
-                certificate.certificate_id(),
-                certificate.revision(),
-                wire_size,
-            )
-            .map_err(|_| {
-                labeled(
-                    label,
-                    ModelPreparationErrorKind::InvalidConfiguration,
-                    "wire measurement is invalid",
-                )
-            })
-        })
-        .transpose()?;
-    let body = attempt.body();
-    let token_projection = PreparedTokenProjection::new(wire_digest, wire_size, count_observation)
-        .map_err(ModelPreparationError::from)?
-        .with_wire_analysis(
-            body.as_ref(),
-            Some(plakous_model::CONSERVATIVE_IMAGE_MAX_TOKENS),
-            context,
-        )?;
-    let output_limit = enforced_output_limit(
-        attempt.enforced_output_tokens(),
-        wire_digest,
-        adapter_revision,
-    )
-    .map_err(ModelPreparationError::from)?;
-    let family = ProtocolId::new(RESPONSES_FAMILY).map_err(|_| {
-        labeled(
-            label,
-            ModelPreparationErrorKind::InvalidConfiguration,
-            "Responses family identity is invalid",
-        )
-    })?;
-    let projection = PreparedModelProjection::new(
-        descriptor,
-        plan,
-        context,
-        family,
-        adapter_revision,
-        projection_revision,
-        accounting_revision,
-        wire_digest,
-        wire_size,
-        token_projection,
-        cache_use,
-        output_limit,
-    )
-    .map_err(ModelPreparationError::from)?;
-    PreparedCallRecord::for_prepared(descriptor, plan, projection, context)
 }
 
 fn enforced_output_limit(

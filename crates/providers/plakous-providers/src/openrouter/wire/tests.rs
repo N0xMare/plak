@@ -9,7 +9,8 @@ async fn successful_delivery_does_not_hide_an_observed_protocol_error()
     sender.try_send(Err(
         ChatAttemptProtocolError::new("context").with_context_overflow()
     ))?;
-    let mut stream = joined_stream(
+    let mut stream = stream::joined_stream(
+        errors(),
         crate::openrouter::chat::test_descriptor(),
         VecDeque::new(),
         std::future::ready(Ok(())),

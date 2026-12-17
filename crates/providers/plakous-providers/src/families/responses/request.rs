@@ -368,51 +368,32 @@ pub struct ResponsesRequestPolicy {
 }
 
 impl ResponsesRequestPolicy {
+    const STATELESS: Self = Self {
+        service_tier: ServiceTierPolicy::StandardOnly,
+        max_output_tokens: MaxOutputTokensPolicy::Emit,
+        function_strict: FunctionStrictPolicy::Omit,
+        custom_tools: CustomToolPolicy::Reject,
+        tool_choice: ToolChoiceFieldPolicy::WhenToolsPresent,
+        storage: ResponsesStoragePolicy::Stateless,
+        store_field: StoreFieldPolicy::Emit,
+        prompt_cache: PromptCachePolicy::Unsupported,
+        structured_output: StructuredOutputPolicy::Unsupported,
+        image_input: true,
+        tool_result_images: true,
+        parallel_tool_calls: false,
+        parallel_tool_calls_field: ParallelToolCallsFieldPolicy::WhenToolsPresent,
+        reasoning_effort: ReasoningEffortPolicy::AllNamed,
+        reasoning_summary: ReasoningSummaryPolicy::Omit,
+        reasoning_include: ReasoningIncludePolicy::Omit,
+        replay: ResponsesReplayPolicy::Strict,
+        instruction_placement: InstructionPlacementPolicy::TopLevelInstructions,
+    };
+
     /// Narrows tool-result images independently of user image input.
     #[must_use]
     pub const fn with_tool_result_images(mut self, allowed: bool) -> Self {
         self.tool_result_images = allowed;
         self
-    }
-
-    /// Builds an explicit closed policy from admitted route/model facts.
-    #[must_use]
-    pub(in crate::families::responses) const fn new(
-        max_output_tokens: MaxOutputTokensPolicy,
-        function_strict: FunctionStrictPolicy,
-        custom_tools: CustomToolPolicy,
-        tool_choice: ToolChoiceFieldPolicy,
-        storage: ResponsesStoragePolicy,
-        store_field: StoreFieldPolicy,
-        prompt_cache: PromptCachePolicy,
-        structured_output: StructuredOutputPolicy,
-        image_input: bool,
-        parallel_tool_calls: bool,
-        reasoning_effort: ReasoningEffortPolicy,
-        reasoning_summary: ReasoningSummaryPolicy,
-        reasoning_include: ReasoningIncludePolicy,
-        replay: ResponsesReplayPolicy,
-    ) -> Self {
-        Self {
-            service_tier: ServiceTierPolicy::StandardOnly,
-            max_output_tokens,
-            function_strict,
-            custom_tools,
-            tool_choice,
-            storage,
-            store_field,
-            prompt_cache,
-            structured_output,
-            image_input,
-            tool_result_images: true,
-            parallel_tool_calls,
-            parallel_tool_calls_field: ParallelToolCallsFieldPolicy::WhenToolsPresent,
-            reasoning_effort,
-            reasoning_summary,
-            reasoning_include,
-            replay,
-            instruction_placement: InstructionPlacementPolicy::TopLevelInstructions,
-        }
     }
 
     /// OpenAI Platform request deltas after route/model admission.
@@ -426,22 +407,18 @@ impl ResponsesRequestPolicy {
         image_input: bool,
         parallel_tool_calls: bool,
     ) -> Self {
-        Self::new(
-            MaxOutputTokensPolicy::Emit,
-            FunctionStrictPolicy::IncludeFalse,
-            CustomToolPolicy::StringSchema,
-            ToolChoiceFieldPolicy::Always,
+        Self {
             storage,
-            StoreFieldPolicy::Emit,
-            PromptCachePolicy::AffinityKey,
-            StructuredOutputPolicy::StrictJsonSchema,
             image_input,
             parallel_tool_calls,
-            ReasoningEffortPolicy::AllNamed,
-            ReasoningSummaryPolicy::Auto,
-            ReasoningIncludePolicy::Omit,
-            ResponsesReplayPolicy::Strict,
-        )
+            function_strict: FunctionStrictPolicy::IncludeFalse,
+            custom_tools: CustomToolPolicy::StringSchema,
+            tool_choice: ToolChoiceFieldPolicy::Always,
+            prompt_cache: PromptCachePolicy::AffinityKey,
+            structured_output: StructuredOutputPolicy::StrictJsonSchema,
+            reasoning_summary: ReasoningSummaryPolicy::Auto,
+            ..Self::STATELESS
+        }
     }
 
     /// Stateless OpenAI Platform execution retains encrypted reasoning for exact local replay.
@@ -465,26 +442,16 @@ impl ResponsesRequestPolicy {
         parallel_tool_calls: bool,
         encrypted_reasoning_include: &'static str,
     ) -> Self {
-        let policy = Self::new(
-            MaxOutputTokensPolicy::Omit,
-            FunctionStrictPolicy::IncludeFalse,
-            CustomToolPolicy::StringSchema,
-            ToolChoiceFieldPolicy::Always,
-            ResponsesStoragePolicy::Stateless,
-            StoreFieldPolicy::Emit,
-            PromptCachePolicy::AffinityKey,
-            StructuredOutputPolicy::StrictJsonSchema,
-            image_input,
-            parallel_tool_calls,
-            ReasoningEffortPolicy::AllNamed,
-            ReasoningSummaryPolicy::Auto,
-            ReasoningIncludePolicy::Always(encrypted_reasoning_include),
-            ResponsesReplayPolicy::Strict,
-        );
         Self {
             service_tier: ServiceTierPolicy::CodexNamed,
+            max_output_tokens: MaxOutputTokensPolicy::Omit,
+            reasoning_include: ReasoningIncludePolicy::Always(encrypted_reasoning_include),
             instruction_placement: InstructionPlacementPolicy::CodexDeveloperInstructions,
-            ..policy
+            ..Self::openai_platform(
+                ResponsesStoragePolicy::Stateless,
+                image_input,
+                parallel_tool_calls,
+            )
         }
     }
 
@@ -519,26 +486,12 @@ impl ResponsesRequestPolicy {
     /// Stateless SuperGrok request deltas, including its exact encrypted-reasoning selector.
     #[must_use]
     pub const fn supergrok_stateless() -> Self {
-        let policy = Self::new(
-            MaxOutputTokensPolicy::Emit,
-            FunctionStrictPolicy::Omit,
-            CustomToolPolicy::Reject,
-            ToolChoiceFieldPolicy::WhenToolsPresent,
-            ResponsesStoragePolicy::Stateless,
-            StoreFieldPolicy::Emit,
-            PromptCachePolicy::Unsupported,
-            StructuredOutputPolicy::Unsupported,
-            true,
-            false,
-            ReasoningEffortPolicy::AllNamed,
-            ReasoningSummaryPolicy::Concise,
-            ReasoningIncludePolicy::Always("reasoning.encrypted_content"),
-            ResponsesReplayPolicy::Strict,
-        );
         Self {
             parallel_tool_calls_field: ParallelToolCallsFieldPolicy::Omit,
             instruction_placement: InstructionPlacementPolicy::InputSystemMessageFirst,
-            ..policy
+            reasoning_summary: ReasoningSummaryPolicy::Concise,
+            reasoning_include: ReasoningIncludePolicy::Always("reasoning.encrypted_content"),
+            ..Self::STATELESS
         }
     }
 
@@ -548,53 +501,29 @@ impl ResponsesRequestPolicy {
     /// not select a stream lifecycle profile or authorize physical dispatch.
     #[must_use]
     pub const fn xai_platform_stateless(encrypted_reasoning_include: &'static str) -> Self {
-        Self::new(
-            MaxOutputTokensPolicy::Emit,
-            FunctionStrictPolicy::Omit,
-            CustomToolPolicy::Reject,
-            ToolChoiceFieldPolicy::WhenToolsPresent,
-            ResponsesStoragePolicy::Stateless,
-            StoreFieldPolicy::Emit,
-            PromptCachePolicy::Unsupported,
-            StructuredOutputPolicy::Unsupported,
-            true,
-            false,
-            ReasoningEffortPolicy::NoneThroughXHigh,
-            ReasoningSummaryPolicy::Omit,
-            ReasoningIncludePolicy::WhenEnabled(encrypted_reasoning_include),
-            ResponsesReplayPolicy::Strict,
-        )
+        Self {
+            reasoning_effort: ReasoningEffortPolicy::NoneThroughXHigh,
+            reasoning_include: ReasoningIncludePolicy::WhenEnabled(encrypted_reasoning_include),
+            ..Self::STATELESS
+        }
     }
 
     /// Stateless OpenRouter Responses beta request deltas after exact route admission.
     ///
-    /// OpenRouter requires an explicit output bound, always emits `tool_choice`,
-    /// emits function `strict: null` (not omitted), omits parallel-tool fields,
-    /// disables provider storage on wire, and requests encrypted reasoning only
-    /// when reasoning is enabled. GatewaySession is `session_id` only.
+    /// OpenRouter requires an explicit output bound and `strict: null`.
+    /// GatewaySession is `session_id` only.
     /// The route-owned `provider` routing object is applied separately by the
     /// dialect after this family lowering step.
     #[must_use]
     pub const fn openrouter_stateless() -> Self {
-        let policy = Self::new(
-            MaxOutputTokensPolicy::Emit,
-            FunctionStrictPolicy::IncludeNull,
-            CustomToolPolicy::Reject,
-            ToolChoiceFieldPolicy::WhenToolsPresent,
-            ResponsesStoragePolicy::Stateless,
-            StoreFieldPolicy::Emit,
-            PromptCachePolicy::GatewaySession,
-            StructuredOutputPolicy::Unsupported,
-            false,
-            false,
-            ReasoningEffortPolicy::LowMediumHigh,
-            ReasoningSummaryPolicy::Omit,
-            ReasoningIncludePolicy::Omit,
-            ResponsesReplayPolicy::DropUnreplayableReasoning,
-        );
         Self {
+            function_strict: FunctionStrictPolicy::IncludeNull,
+            prompt_cache: PromptCachePolicy::GatewaySession,
+            image_input: false,
+            reasoning_effort: ReasoningEffortPolicy::LowMediumHigh,
+            replay: ResponsesReplayPolicy::DropUnreplayableReasoning,
             parallel_tool_calls_field: ParallelToolCallsFieldPolicy::Omit,
-            ..policy
+            ..Self::STATELESS
         }
     }
 

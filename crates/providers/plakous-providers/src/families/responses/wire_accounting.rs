@@ -59,23 +59,6 @@ impl ResponsesWireOccurrence {
         Self::OpaqueReplay,
         Self::InputImage,
     ];
-
-    const fn index(self) -> usize {
-        match self {
-            Self::Message => 0,
-            Self::InputText => 1,
-            Self::OutputText => 2,
-            Self::Refusal => 3,
-            Self::FunctionCall => 4,
-            Self::FunctionCallOutput => 5,
-            Self::FunctionTool => 6,
-            Self::SchemaNode => 7,
-            Self::ReasoningReplay => 8,
-            Self::ReasoningSummary => 9,
-            Self::OpaqueReplay => 10,
-            Self::InputImage => 11,
-        }
-    }
 }
 
 /// Checked occurrence vector derived from one exact serialized Responses body.
@@ -102,7 +85,7 @@ impl ResponsesWireOccurrenceCounts {
     /// Returns the checked count for one closed wire shape.
     #[must_use]
     pub const fn count(self, occurrence: ResponsesWireOccurrence) -> u32 {
-        self.counts[occurrence.index()]
+        self.counts[occurrence as usize]
     }
 
     /// Returns the checked aggregate count across every closed wire shape.
@@ -122,19 +105,12 @@ impl ResponsesWireOccurrenceCounts {
         &mut self,
         occurrence: ResponsesWireOccurrence,
     ) -> Result<(), WireAccountingError> {
-        let count = self
-            .counts
-            .get_mut(occurrence.index())
-            .ok_or(WireAccountingError::ResourceLimit)?;
-        *count = count
-            .checked_add(1)
-            .filter(|count| *count <= MAX_TOTAL_OCCURRENCES)
-            .ok_or(WireAccountingError::ResourceLimit)?;
-        self.total = self
-            .total
-            .checked_add(1)
-            .filter(|total| *total <= MAX_TOTAL_OCCURRENCES)
-            .ok_or(WireAccountingError::ResourceLimit)?;
+        let count = &mut self.counts[occurrence as usize];
+        if *count >= MAX_TOTAL_OCCURRENCES || self.total >= MAX_TOTAL_OCCURRENCES {
+            return Err(WireAccountingError::ResourceLimit);
+        }
+        *count += 1;
+        self.total += 1;
         Ok(())
     }
 }

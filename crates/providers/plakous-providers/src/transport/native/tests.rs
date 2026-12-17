@@ -325,7 +325,6 @@ async fn completed_http2_dispatcher_does_not_abort_active_connection_task() {
         },
         ExchangeControl::new(Instant::now() + Duration::from_secs(5)),
         stop.clone(),
-        crate::transport::CancellationToken::new(),
     );
     tokio::pin!(supervisor);
     std::future::poll_fn(|cx| {

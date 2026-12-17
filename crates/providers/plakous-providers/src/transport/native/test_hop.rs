@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::hooks::{FrameSource, HookFuture, hooked_response};
 use super::test_dial::Point;
-use super::{BodySource, Client, PoolUse, RequestParts, Response};
+use super::{BodySource, Client, RequestParts, Response};
 use crate::gateway::protocol::refusal::{GatewayRefusal, RefusalBody};
 use crate::gateway::protocol::{ERROR_HEADER, call};
 use crate::transport::{
@@ -39,7 +39,6 @@ impl Fixture {
         client: &Client,
         parts: &RequestParts,
         control: &ExchangeControl,
-        pool: Option<PoolUse<'_>>,
     ) -> Result<Response, Failure> {
         match self {
             Self::Throttle(host, delay) if *host == parts.origin.host() => {
@@ -60,10 +59,10 @@ impl Fixture {
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
                 == Ok(1) =>
             {
-                let response = client.dispatch(parts, control, pool).await?;
+                let response = client.dispatch(parts, control).await?;
                 Ok(cut(response, *after_bytes))
             }
-            _ => client.dispatch(parts, control, pool).await,
+            _ => client.dispatch(parts, control).await,
         }
     }
 }
@@ -161,7 +160,6 @@ enum Frames {
 }
 
 fn cut(mut response: Response, at: usize) -> Response {
-    response.body.reuse = None;
     let source = std::mem::replace(&mut response.body.incoming, BodySource::Closed);
     response.body.incoming = BodySource::Hooked(Box::new(Frames::Reset(source, at)));
     response

@@ -20,12 +20,11 @@ pub mod catalog;
 pub mod family;
 #[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
 pub mod lookup;
-#[cfg(all(
-    any(not(target_arch = "wasm32"), feature = "gateway-client"),
-    any(
-        feature = "anthropic",
-        feature = "openrouter",
-        feature = "openai-compat"
+#[cfg(any(
+    feature = "responses",
+    all(
+        any(not(target_arch = "wasm32"), feature = "gateway-client"),
+        any(feature = "anthropic", feature = "openai-compat")
     )
 ))]
 pub(crate) mod model;

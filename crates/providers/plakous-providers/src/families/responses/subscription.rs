@@ -92,11 +92,11 @@ pub(crate) struct Execution {
 impl Execution {
     // Capture the prepared attempt now, but pick up the current service only
     // on first poll: an intervening renewal may have replaced its receipt.
-    pub(crate) fn prepare_call<D: Send + Sync + 'static, G: Send + 'static>(
+    pub(crate) fn prepare_call(
         self,
         record: PreparedCallRecord,
         deadline: impl FnOnce() -> crate::exchange::time::Instant + Send + 'static,
-        current_service: impl FnOnce() -> Result<Arc<ResponsesHttpService<D, G>>, AuthorityError>
+        current_service: impl FnOnce() -> Result<Arc<ResponsesHttpService>, AuthorityError>
         + Send
         + 'static,
     ) -> Result<PreparedModelCall, ModelPreparationError> {

@@ -315,17 +315,9 @@ struct ItemLifecycle {
     added: Value,
     done: Option<Value>,
     content: BTreeMap<u32, ContentLifecycle>,
-    reasoning_summaries: BTreeMap<u32, ReasoningLifecycle>,
+    reasoning_summaries: BTreeMap<u32, ContentLifecycle>,
     function_arguments: String,
     function_arguments_done: Option<String>,
-}
-
-#[derive(Clone, Debug)]
-struct ReasoningLifecycle {
-    added: Value,
-    done: Option<Value>,
-    text: String,
-    text_done: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -334,6 +326,12 @@ struct ContentLifecycle {
     done: Option<Value>,
     text: String,
     text_done: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum TextUpdate<'a> {
+    Delta(&'a str),
+    Done(&'a str),
 }
 
 impl ResponsesLifecycle {
@@ -800,187 +798,47 @@ impl ResponsesLifecycle {
         Ok(())
     }
 
-    /// Accepts `response.output_text.delta`.
-    ///
-    /// # Errors
-    ///
-    /// Lifecycle errors.
-    pub fn output_text_delta(
+    pub(super) fn update_text(
         &mut self,
         output_index: u32,
         content_index: u32,
-        delta: &str,
+        kind: &'static str,
+        item_id: Option<&str>,
+        update: TextUpdate<'_>,
     ) -> Result<(), ResponsesLifecycleError> {
         let policy = self.policy;
-        let state = self.item_mut(output_index)?;
-        if state.done.is_some() {
-            return Err(invalid_lifecycle("text delta followed item completion"));
+        let item = self.item_mut(output_index)?;
+        if kind == "reasoning_text" {
+            if !policy.reasoning_content_text {
+                return Err(invalid_lifecycle("reasoning content text is not admitted"));
+            }
+            validate_reasoning_content_target(item, item_id)?;
         }
-        let content = state
+        let part = item
             .content
             .get_mut(&content_index)
-            .ok_or_else(|| invalid_lifecycle("text delta preceded content-part addition"))?;
-        if content.done.is_some() || (policy.content_text_done && content.text_done.is_some()) {
-            return Err(invalid_lifecycle(if policy.content_text_done {
-                "text delta followed text or content-part completion"
-            } else {
-                "text delta followed content-part completion"
-            }));
-        }
-        if content.added.get("type").and_then(Value::as_str) != Some("output_text") {
-            return Err(invalid_lifecycle("text delta targets a non-text part"));
-        }
-        content.text.push_str(delta);
-        Ok(())
-    }
-
-    /// Accepts `response.output_text.done` (OpenRouter).
-    ///
-    /// # Errors
-    ///
-    /// Lifecycle errors.
-    pub fn output_text_done(
-        &mut self,
-        output_index: u32,
-        content_index: u32,
-        text: &str,
-    ) -> Result<(), ResponsesLifecycleError> {
-        self.content_text_done(output_index, content_index, "output_text", text)
-    }
-
-    /// Accepts `response.refusal.delta` (OpenRouter).
-    ///
-    /// # Errors
-    ///
-    /// Lifecycle errors.
-    pub fn refusal_delta(
-        &mut self,
-        output_index: u32,
-        content_index: u32,
-        delta: &str,
-    ) -> Result<(), ResponsesLifecycleError> {
-        let state = self.item_mut(output_index)?;
-        if state.done.is_some() {
-            return Err(invalid_lifecycle("refusal delta followed item completion"));
-        }
-        let content = state
-            .content
-            .get_mut(&content_index)
-            .ok_or_else(|| invalid_lifecycle("refusal delta preceded content-part addition"))?;
-        if content.done.is_some() || content.text_done.is_some() {
+            .ok_or_else(|| invalid_lifecycle("text event preceded content-part addition"))?;
+        if item.done.is_some() || part.done.is_some() || item_kind(&part.added) != Some(kind) {
             return Err(invalid_lifecycle(
-                "refusal delta followed text or content-part completion",
+                "text event targets an inactive or foreign part",
             ));
         }
-        if content.added.get("type").and_then(Value::as_str) != Some("refusal") {
-            return Err(invalid_lifecycle(
-                "refusal delta targets a non-refusal part",
-            ));
+        match update {
+            TextUpdate::Delta(delta)
+                if part.text_done.is_none()
+                    || (kind == "output_text" && !policy.content_text_done) =>
+            {
+                part.text.push_str(delta);
+            }
+            TextUpdate::Done(text) if part.text_done.is_none() && part.text == text => {
+                part.text_done = Some(text.to_owned());
+            }
+            _ => {
+                return Err(invalid_lifecycle(
+                    "text event disagrees with its content-part lifecycle",
+                ));
+            }
         }
-        content.text.push_str(delta);
-        Ok(())
-    }
-
-    /// Accepts `response.refusal.done` (OpenRouter).
-    ///
-    /// # Errors
-    ///
-    /// Lifecycle errors.
-    pub fn refusal_done(
-        &mut self,
-        output_index: u32,
-        content_index: u32,
-        refusal: &str,
-    ) -> Result<(), ResponsesLifecycleError> {
-        self.content_text_done(output_index, content_index, "refusal", refusal)
-    }
-
-    /// Accepts `response.reasoning_text.delta` for an active reasoning content part.
-    pub fn reasoning_content_text_delta(
-        &mut self,
-        output_index: u32,
-        content_index: u32,
-        item_id: Option<&str>,
-        delta: &str,
-    ) -> Result<(), ResponsesLifecycleError> {
-        if !self.policy.reasoning_content_text {
-            return Err(invalid_lifecycle("reasoning content text is not admitted"));
-        }
-        let state = self.item_mut(output_index)?;
-        validate_reasoning_content_target(state, item_id)?;
-        let content = state.content.get_mut(&content_index).ok_or_else(|| {
-            invalid_lifecycle("reasoning text delta preceded content-part addition")
-        })?;
-        if state.done.is_some()
-            || content.done.is_some()
-            || content.text_done.is_some()
-            || content.added.get("type").and_then(Value::as_str) != Some("reasoning_text")
-        {
-            return Err(invalid_lifecycle(
-                "reasoning text delta targets an inactive reasoning content part",
-            ));
-        }
-        content.text.push_str(delta);
-        Ok(())
-    }
-
-    /// Accepts `response.reasoning_text.done` for an active reasoning content part.
-    pub fn reasoning_content_text_done(
-        &mut self,
-        output_index: u32,
-        content_index: u32,
-        item_id: Option<&str>,
-        text: &str,
-    ) -> Result<(), ResponsesLifecycleError> {
-        if !self.policy.reasoning_content_text {
-            return Err(invalid_lifecycle("reasoning content text is not admitted"));
-        }
-        let state = self.item_mut(output_index)?;
-        validate_reasoning_content_target(state, item_id)?;
-        let content = state.content.get_mut(&content_index).ok_or_else(|| {
-            invalid_lifecycle("reasoning text completion preceded content-part addition")
-        })?;
-        if state.done.is_some()
-            || content.done.is_some()
-            || content.text_done.is_some()
-            || content.added.get("type").and_then(Value::as_str) != Some("reasoning_text")
-            || content.text != text
-        {
-            return Err(invalid_lifecycle(
-                "reasoning text completion disagrees with accumulated deltas",
-            ));
-        }
-        content.text_done = Some(text.to_owned());
-        Ok(())
-    }
-
-    fn content_text_done(
-        &mut self,
-        output_index: u32,
-        content_index: u32,
-        expected_kind: &'static str,
-        text: &str,
-    ) -> Result<(), ResponsesLifecycleError> {
-        let state = self.item_mut(output_index)?;
-        if state.done.is_some() {
-            return Err(invalid_lifecycle(
-                "text completion followed item completion",
-            ));
-        }
-        let content = state
-            .content
-            .get_mut(&content_index)
-            .ok_or_else(|| invalid_lifecycle("text completion preceded content-part addition"))?;
-        if content.done.is_some()
-            || content.text_done.is_some()
-            || content.added.get("type").and_then(Value::as_str) != Some(expected_kind)
-            || content.text != text
-        {
-            return Err(invalid_lifecycle(
-                "text completion disagrees with its content-part lifecycle",
-            ));
-        }
-        content.text_done = Some(text.to_owned());
         Ok(())
     }
 
@@ -1017,7 +875,7 @@ impl ResponsesLifecycle {
         let text = required_string(object, "text")?.to_owned();
         state.reasoning_summaries.insert(
             summary_index,
-            ReasoningLifecycle {
+            ContentLifecycle {
                 added: part.clone(),
                 done: None,
                 text,
@@ -1062,7 +920,7 @@ impl ResponsesLifecycle {
                 state
                     .reasoning_summaries
                     .entry(summary_index)
-                    .or_insert_with(|| ReasoningLifecycle {
+                    .or_insert_with(|| ContentLifecycle {
                         added: serde_json::json!({"type":"summary_text","text":""}),
                         done: None,
                         text: String::new(),
@@ -1081,7 +939,7 @@ impl ResponsesLifecycle {
                     }
                     state.reasoning_summaries.insert(
                         summary_index,
-                        ReasoningLifecycle {
+                        ContentLifecycle {
                             added: serde_json::json!({"type":"summary_text","text":""}),
                             done: None,
                             text: String::new(),

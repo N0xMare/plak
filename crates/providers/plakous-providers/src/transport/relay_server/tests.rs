@@ -310,7 +310,7 @@ impl GatewayService for Service {
             let injection = if path == "/v1/one-shot" {
                 injection
             } else {
-                injection.reuse_upstream()
+                injection.resumable()
             };
             let injection = if self.guard_relays.load(Ordering::SeqCst) {
                 self.relay_guards.fetch_add(1, Ordering::SeqCst);
@@ -394,7 +394,7 @@ fn endpoint(server: RelayServer<Service>, peer: Peer) -> GatewayEndpoint {
 }
 
 mod caller_hop;
-mod pooling;
+mod upstream;
 
 fn relayed(endpoint: GatewayEndpoint) -> Client {
     Client::new_http1(Limits::default())

@@ -39,9 +39,9 @@ use dispatch::{
     classify_status, in_band_refusal, status_outcome,
 };
 use identity::{
-    authority_target, dialect_execution_identity, host_behavior_identity, inspect_serialized_body,
-    lowered_replay_safety, physical_request_digest, prepared_wire_digest, request_body_digest,
-    target_identity,
+    authority_target, dialect_execution_identity, exact_serialized_output_limit,
+    host_behavior_identity, lowered_replay_safety, physical_request_digest, prepared_wire_digest,
+    request_body_digest, target_identity,
 };
 use plakous_model::{
     AttemptId, CancellationToken, Digest, DigestDomain, ModelOperationRoot, ModelProviderRequestId,
@@ -66,7 +66,7 @@ use crate::families::responses::request::{
 use crate::families::responses::response::{
     ResponsesContentPart, ResponsesOutputItem, ResponsesProviderError, ResponsesProviderErrorClass,
     ResponsesProviderErrorPolicy, ResponsesResponse, ResponsesResponseLimits,
-    parse_provider_error_with_policy, parse_unique_json_value, provider_error_object,
+    parse_provider_error_with_policy, provider_error_object,
 };
 use crate::families::responses::stream::{
     ResponsesFamilySseDecoder, ResponsesFamilyStreamError, ResponsesFamilyStreamEvent,
@@ -377,11 +377,14 @@ pub fn prepare_responses_attempt(
         None => lowered,
     };
     let body = Bytes::from(lowered.body_bytes()?);
-    let inspection = inspect_serialized_body(
-        &body,
-        data.request_policy
-            .requires_closed_wire_occurrence_accounting(),
-    )?;
+    // Inspect the same final JSON value serialized above, including router fields.
+    let enforced_output_tokens = exact_serialized_output_limit(lowered.body())?;
+    let wire_occurrence_counts = data
+        .request_policy
+        .requires_closed_wire_occurrence_accounting()
+        .then(|| inspect_wire_occurrences(lowered.body()))
+        .transpose()
+        .map_err(|_| ResponsesAttemptBuildError::Binding)?;
     let wire_digest = prepared_wire_digest(&body)?;
     let request_body = request_body_digest(&body)?;
     let replay_safety = lowered_replay_safety(&lowered)?;
@@ -396,8 +399,8 @@ pub fn prepare_responses_attempt(
         authority,
         body,
         wire_digest,
-        enforced_output_tokens: inspection.enforced_output_tokens,
-        wire_occurrence_counts: inspection.wire_occurrence_counts,
+        enforced_output_tokens,
+        wire_occurrence_counts,
         operation,
         retry_permitted,
         named_service_tier: matches!(
@@ -560,12 +563,11 @@ pub struct ResponsesAttempt {
 }
 
 impl ResponsesAttempt {
-    pub(super) const fn with_ordinary_round(mut self, ordinary_round: bool) -> Self {
-        self.ordinary_round = ordinary_round;
-        self
-    }
-
-    pub(super) fn with_dispatch_fence(mut self, context: &plakous_model::ModelCallContext) -> Self {
+    pub(super) fn with_dispatch_context(
+        mut self,
+        context: &plakous_model::ModelCallContext,
+    ) -> Self {
+        self.ordinary_round = context.ordinary_round();
         self.dispatch_fence = context.dispatch_fence().cloned();
         self.dispatch_parking = context.dispatch_parking().cloned();
         self
@@ -1134,21 +1136,65 @@ const fn request_and_terminal_storage_agree(
 }
 
 /// A family HTTP service with a route-bound preflight and response-head lease.
-pub type ResponsesHttpService<D, G> =
-    crate::exchange::family::HttpService<Arc<ResponsesHttpHooks<D, G>>>;
+pub type ResponsesHttpService = crate::exchange::family::HttpService<Arc<ResponsesHttpHooks>>;
 
-/// Immutable Responses-specific hooks for each physical generation.
-pub struct ResponsesHttpHooks<D, G> {
-    dialect: Arc<D>,
-    data: ResponsesAttemptDialectData,
-    authorization: ResponsesAuthorizationAdapter<D, G>,
+// Erase only the credential lease. The family exchange, retries and streaming
+// future then have one code path regardless of the provider's grant type.
+trait HeadGuard: Send {
+    fn authorize(
+        &mut self,
+        attempt: &ResponsesAttempt,
+        binding: &ResponsesPhysicalDispatchBinding,
+    ) -> Result<(), ResponsesDispatchRejection>;
+    fn failed(&mut self, failure: HttpFailure);
 }
 
-impl<D, G> ResponsesHttpService<D, G>
-where
-    D: Send + Sync + 'static,
-    G: Send + 'static,
-{
+struct Lease<D, G> {
+    dialect: Arc<D>,
+    adapter: ResponsesAuthorizationAdapter<D, G>,
+    guard: G,
+}
+
+impl<D: Send + Sync, G: Send> HeadGuard for Lease<D, G> {
+    fn authorize(
+        &mut self,
+        attempt: &ResponsesAttempt,
+        binding: &ResponsesPhysicalDispatchBinding,
+    ) -> Result<(), ResponsesDispatchRejection> {
+        (self.adapter.revalidate)(
+            &self.dialect,
+            ResponsesRevalidationRequest {
+                authority: &attempt.authority,
+                binding,
+                cancellation: &attempt.cancellation,
+                deadline: attempt.deadline,
+                response_head_guard: &mut self.guard,
+            },
+        )
+    }
+
+    fn failed(&mut self, failure: HttpFailure) {
+        if let Some(settle) = self.adapter.transport_failed {
+            settle(&mut self.guard, failure);
+        }
+    }
+}
+
+type Preflight = dyn for<'a> Fn(ResponsesPreflightRequest<'a>) -> ResponsesPreflightFuture<'a, Box<dyn HeadGuard>>
+    + Send
+    + Sync;
+type Renew = dyn Fn() -> futures_util::future::BoxFuture<'static, Result<(), ResponsesDispatchRejection>>
+    + Send
+    + Sync;
+
+/// Immutable Responses-specific hooks for each physical generation.
+pub struct ResponsesHttpHooks {
+    pub(super) data: ResponsesAttemptDialectData,
+    preflight: Box<Preflight>,
+    renew: Option<Box<Renew>>,
+}
+
+impl ResponsesHttpService {
     /// Binds a strict provider-blind HTTP client and closed dialect functions.
     ///
     /// `G` is a subscription/unmetered request lease retained through response
@@ -1158,7 +1204,7 @@ where
     ///
     /// Rejects a client or authorization adapter whose exact bound behavior
     /// differs from the admitted dialect data.
-    pub fn guarded(
+    pub fn guarded<D: Send + Sync + 'static, G: Send + 'static>(
         client: Client,
         dialect: Arc<D>,
         data: ResponsesAttemptDialectData,
@@ -1167,12 +1213,37 @@ where
         if host_behavior_identity(&client, &authorization)? != data.host_behavior {
             return Err(ResponsesAttemptBuildError::DialectIdentity);
         }
+        let renew = authorization.credential_rejected.map(|hook| {
+            let dialect = Arc::clone(&dialect);
+            Box::new(move || {
+                let dialect = Arc::clone(&dialect);
+                Box::pin(async move { hook(&dialect).await })
+                    as futures_util::future::BoxFuture<'static, _>
+            }) as Box<Renew>
+        });
+        let preflight: Box<Preflight> = Box::new(move |input| {
+            let dialect = Arc::clone(&dialect);
+            Box::pin(async move {
+                let prepared = (authorization.preflight)(&dialect, input).await?;
+                Ok(ResponsesPreparedPhysicalRequest {
+                    response_head_guard: Box::new(Lease {
+                        dialect,
+                        adapter: authorization,
+                        guard: prepared.response_head_guard,
+                    }) as Box<dyn HeadGuard>,
+                    physical: prepared.physical,
+                    request: prepared.request,
+                    credential_authority: prepared.credential_authority,
+                    header_bindings: prepared.header_bindings,
+                })
+            })
+        });
         Ok(Self {
             client,
             policy: Arc::new(ResponsesHttpHooks {
-                dialect,
                 data,
-                authorization,
+                preflight,
+                renew,
             }),
         })
     }
@@ -1230,14 +1301,13 @@ where
     }
 }
 
-impl<D, G> fmt::Debug for ResponsesHttpService<D, G> {
+impl fmt::Debug for ResponsesHttpService {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("ResponsesHttpService")
             .field("client", &self.client)
             .field("dialect", &"<closed dialect data>")
             .field("data", &self.policy.data)
-            .field("authorization", &self.policy.authorization)
             .finish()
     }
 }
