@@ -5,12 +5,7 @@
 //! [`ChatScope`] carries them, so [`ChatCodec::stream`] is the real decoder
 //! and [`WireCodec::decoder`] refuses at the first frame.
 
-#![allow(
-    dead_code,
-    reason = "WP12 wires the codec into the OpenRouter and compatible routes"
-)]
-
-pub(crate) mod compat;
+pub mod compat;
 mod lower;
 mod stream;
 

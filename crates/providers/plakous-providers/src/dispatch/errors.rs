@@ -151,12 +151,20 @@ pub fn body_reports_usage_limit(body: &[u8]) -> bool {
     let Ok(value) = serde_json::from_slice::<Value>(body) else {
         return false;
     };
-    let error = value.get("error").unwrap_or(&value);
+    value_reports_usage_limit(&value)
+}
+
+pub(crate) fn value_reports_usage_limit(value: &Value) -> bool {
+    let error = value.get("error").unwrap_or(value);
     let labels = [error.get("code"), error.get("type"), value.get("type")];
     error.get("code").and_then(Value::as_u64) == Some(402)
         || labels
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .any(|label| USAGE_LIMIT_LABELS.contains(&label))
+            .any(terminal_usage_error)
+}
+
+pub(crate) fn terminal_usage_error(label: &str) -> bool {
+    USAGE_LIMIT_LABELS.contains(&label)
 }

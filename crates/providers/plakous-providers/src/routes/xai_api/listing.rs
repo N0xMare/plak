@@ -10,10 +10,10 @@ use serde_json::Value;
 
 use super::model::{XaiPlatformKeySource, bearer, xai_api_key_generation};
 use super::{MODELS_PATH, ORIGIN};
-use crate::exchange::catalog::reviewed as catalog;
-use crate::exchange::family::Client;
+use crate::dispatch::Client;
+use crate::registry::catalog;
 use crate::registry::models::{ModelRow, ModelTable, XaiApiRow, bundled};
-use crate::transport::{HeaderValue, Origin};
+use crate::transport::{HeaderMap, Origin};
 
 const USABLE_PROFILES: &[&str] = &["grok-4.3", "grok-4.5", "grok-4.6", "grok-4.7"];
 const NOT_CODING_MARKERS: &[&str] = &["imagine", "image", "video", "tts", "embed", "audio", "flux"];
@@ -175,13 +175,10 @@ pub fn xai_api_bundled_listing() -> Result<Vec<XaiListedModel>, XaiApiModelError
 /// Returns an error when the bundled table is malformed.
 pub fn xai_api_models(listed: &[XaiListedModel]) -> Result<Vec<XaiApiModel>, XaiApiModelError> {
     let rows = xai_rows()?;
-    crate::exchange::catalog::classify_listed(
-        listed,
-        &rows,
-        |row| &row.id,
-        |row| &row.id,
-        |listed, reviewed| Ok(classify(listed, reviewed.copied())),
-    )
+    Ok(listed
+        .iter()
+        .map(|model| classify(model, rows.iter().copied().find(|row| row.id == model.id)))
+        .collect())
 }
 
 /// The same id checks a fetched page uses, for cached rows.
@@ -287,7 +284,7 @@ pub async fn list_xai_api_models(
     >,
     transport: &crate::transport::RouteTransport,
 ) -> Result<Vec<XaiListedModel>, XaiApiModelError> {
-    let client = crate::exchange::catalog::listing::client(
+    let client = catalog::client(
         transport,
         #[cfg(not(target_arch = "wasm32"))]
         observer,
@@ -314,23 +311,19 @@ pub async fn list_xai_api_models_over(
     let field = bearer(source, &grant).map_err(|_| unavailable())?;
     let authorization = crate::transport::sensitive_header_value(field.into_header_bytes())
         .map_err(|_| unavailable())?;
-    listing(client, origin, authorization).await
-}
-
-async fn listing(
-    client: &Client,
-    origin: Origin,
-    authorization: HeaderValue,
-) -> Result<Vec<XaiListedModel>, XaiApiModelError> {
-    catalog::bearer_listing(
-        client,
-        origin,
-        MODELS_PATH,
-        authorization,
-        list_error,
-        parse_page,
-    )
-    .await
+    let mut headers = HeaderMap::new();
+    headers.insert("authorization", authorization);
+    let get = catalog::Get {
+        pins: super::UPSTREAM_PINS,
+        origin: ORIGIN,
+        path: MODELS_PATH,
+    };
+    let budget = catalog::budget().map_err(|_| list_error("deadline is invalid"))?;
+    let body = get
+        .send(client, &origin, headers, budget, false)
+        .await
+        .map_err(|cause| list_error(&cause.to_string()))?;
+    parse_page(&body)
 }
 
 /// Non-secret 16-hex-digit fingerprint of the key the route would send.
@@ -347,11 +340,7 @@ pub fn xai_api_key_fingerprint(source: &XaiPlatformKeySource) -> Result<String, 
 #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
 #[must_use]
 pub fn models_probe() -> crate::auth::custody::ProbeRead {
-    crate::auth::custody::ProbeRead::new(
-        ORIGIN,
-        MODELS_PATH,
-        crate::exchange::catalog::json_headers(),
-    )
+    crate::auth::custody::ProbeRead::new(ORIGIN, MODELS_PATH, catalog::json_headers())
 }
 
 fn classify(listed: &XaiListedModel, reviewed: Option<&XaiApiRow>) -> XaiApiModel {
@@ -440,11 +429,18 @@ fn narrowed_efforts(listed: &XaiListedModel, reviewed: &XaiApiRow) -> Vec<Reason
         return reviewed.efforts.clone();
     }
     // live_exceeds already refused any name outside the reviewed ladder.
-    crate::exchange::catalog::efforts_from(&listed.efforts, EFFORT_LADDER)
+    EFFORT_LADDER
+        .iter()
+        .filter(|(name, _)| listed.efforts.iter().any(|listed| listed == name))
+        .map(|(_, effort)| *effort)
+        .collect()
 }
 
 fn effort_from(name: &str) -> Option<ReasoningEffort> {
-    crate::exchange::catalog::effort_from(name, EFFORT_LADDER)
+    EFFORT_LADDER
+        .iter()
+        .find(|(candidate, _)| *candidate == name)
+        .map(|(_, effort)| *effort)
 }
 
 fn list_error(reason: &str) -> XaiApiModelError {

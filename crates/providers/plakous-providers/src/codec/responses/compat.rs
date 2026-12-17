@@ -6,7 +6,7 @@ use plakous_model::{
 use serde_json::Value;
 
 use crate::codec::{ProviderErrorFacts, is_error_code};
-use crate::exchange::attempt::terminal_usage_error;
+use crate::dispatch::errors::terminal_usage_error;
 use crate::registry::{CacheKey, Instructions, ResponsesCompat, StrictField};
 
 const ALL: &[ReasoningEffort] = &[
@@ -19,7 +19,7 @@ const ALL: &[ReasoningEffort] = &[
     ReasoningEffort::Ultra,
 ];
 
-pub(crate) const OPENAI: ResponsesCompat = ResponsesCompat {
+pub const OPENAI: ResponsesCompat = ResponsesCompat {
     service_tiers: &[],
     max_output_tokens: true,
     function_strict: StrictField::False,
@@ -40,13 +40,13 @@ pub(crate) const OPENAI: ResponsesCompat = ResponsesCompat {
     request_id: true,
 };
 
-pub(crate) const STORE_RESPONSES: ResponsesCompat = ResponsesCompat {
+pub const STORE_RESPONSES: ResponsesCompat = ResponsesCompat {
     stored_continuation: true,
     reasoning_include: None,
     ..OPENAI
 };
 
-pub(crate) const CODEX: ResponsesCompat = ResponsesCompat {
+pub const CODEX: ResponsesCompat = ResponsesCompat {
     service_tiers: &["priority", "ultrafast"],
     max_output_tokens: false,
     reasoning_include_always: true,
@@ -54,7 +54,7 @@ pub(crate) const CODEX: ResponsesCompat = ResponsesCompat {
     ..OPENAI
 };
 
-pub(crate) const XAI: ResponsesCompat = ResponsesCompat {
+pub const XAI: ResponsesCompat = ResponsesCompat {
     function_strict: StrictField::Omit,
     custom_tools: false,
     tool_choice_always: false,
@@ -71,7 +71,7 @@ pub(crate) const XAI: ResponsesCompat = ResponsesCompat {
     ..OPENAI
 };
 
-pub(crate) const SUPERGROK: ResponsesCompat = ResponsesCompat {
+pub const SUPERGROK: ResponsesCompat = ResponsesCompat {
     parallel_tool_calls_field: false,
     instructions: Instructions::InputSystemFirst,
     reasoning_efforts: ALL,
@@ -80,7 +80,7 @@ pub(crate) const SUPERGROK: ResponsesCompat = ResponsesCompat {
     ..XAI
 };
 
-pub(crate) const OPENROUTER: ResponsesCompat = ResponsesCompat {
+pub const OPENROUTER: ResponsesCompat = ResponsesCompat {
     function_strict: StrictField::Null,
     prompt_cache: CacheKey::GatewaySession,
     reasoning_efforts: &[

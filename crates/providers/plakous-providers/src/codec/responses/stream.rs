@@ -19,7 +19,9 @@ use serde_json::{Value, json, value::to_raw_value};
 use super::{Responses, compat, lower, replay};
 use crate::codec::{DecodeCx, DecodeError, StreamDecoder, ToolCallAssembler};
 use crate::registry::{Compat, Instructions, ResponsesCompat};
-use crate::transport::{SseDecoder, SseLimits, SseMessage};
+use crate::transport::SseMessage;
+#[cfg(test)]
+use crate::transport::{SseDecoder, SseLimits};
 
 const MAX_ITEMS: u32 = 1024;
 const MAX_BLOCKS: usize = 4096;
@@ -960,12 +962,14 @@ fn reasoning(
 
 /// Byte boundary for transports that have not already framed SSE. A BOM
 /// can straddle reads; EOF never dispatches a partial last event.
+#[cfg(test)]
 pub(crate) struct Framer {
     sse: SseDecoder,
     prefix: Vec<u8>,
     started: bool,
 }
 
+#[cfg(test)]
 impl Framer {
     pub(crate) fn new(limits: SseLimits) -> Self {
         Self {

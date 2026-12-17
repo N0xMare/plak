@@ -399,7 +399,7 @@ impl Case {
         )
         .with_ordinary_round()
         .with_dispatch_timeout(Duration::from_secs(1));
-        let client = crate::transport::Client::new_http1(Limits {
+        let client = Client::new_http1(Limits {
             response_body_timeout: Duration::from_millis(300),
             ..Limits::for_streaming_inference()
         })

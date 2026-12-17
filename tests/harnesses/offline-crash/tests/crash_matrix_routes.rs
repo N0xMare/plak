@@ -23,10 +23,10 @@ use plakous::model::{
     Actor, Capability, CapabilityConstraints, CapabilitySet, ConfiguredTool, ContentBlock,
     ConversationItem, ConversationView, Digest, DigestDomain, EffectiveProviderConfigurationId,
     FactProvenance, FactSource, FeatureSupport, ModelAdapterProfileId, ModelFamilyId, ModelId,
-    ModelRequest, ModelResponse, ProtocolId, Provenance, ReasoningPolicy, RequestMetadata,
-    ResolvedModelDescriptor, RouteId, SelectedProviderConfigurationId, Support, Timestamp,
-    ToolCallerDisposition, ToolConcurrency, ToolDefinition, ToolEffect, ToolExecutionDisposition,
-    ToolInputContract, ToolOutputContract, ValidationMode,
+    ModelPreparationContext, ModelRequest, ModelResponse, ProtocolId, Provenance, RequestMetadata,
+    ResolvedModelDescriptor, RouteId, RuntimeModelAuthority, SelectedProviderConfigurationId,
+    Support, Timestamp, ToolCallerDisposition, ToolConcurrency, ToolDefinition, ToolEffect,
+    ToolExecutionDisposition, ToolInputContract, ToolOutputContract, ValidationMode,
 };
 use plakous::sessions::{
     AgentSessions, AgentSessionsErrorKind, CompactReason, CompactSessionOutcome,
@@ -44,16 +44,8 @@ use plakous_offline_crash_harness::{
     BoundaryController, parallel_effect_registration, scripted_pi_runtime_binding,
     scripted_runtime_binding_with_cursor, scripted_runtime_binding_with_extensions,
 };
-use plakous_providers::families::chat_completions::{
-    ChatOutputLimitField, ChatReasoningReplay, ChatRequestPolicy, ReasoningAliasPolicy,
-    lower_request as lower_chat_request,
-};
-use plakous_providers::families::messages::{
-    MessagesRequestPolicy, ToolOwnership, lower_request as lower_messages_request,
-};
-use plakous_providers::families::responses::{
-    ResponsesRequestConfig, ResponsesRequestPolicy, ResponsesStoragePolicy, lower_responses_request,
-};
+use plakous_providers::codec::{self, LowerCx, chat, messages, responses};
+use plakous_providers::registry::Compat;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -1491,11 +1483,11 @@ fn lower_on(wire: Wire, items: &[ConversationItem]) -> TestResult<Vec<u8>> {
     let family_id = ModelFamilyId::new(family)?;
     let model_id = ModelId::new(model)?;
     let descriptor = ResolvedModelDescriptor::new_custom(
-        protocol_id.clone(),
+        protocol_id,
         RouteId::new(route)?,
-        model_id.clone(),
+        model_id,
         None,
-        Some(family_id.clone()),
+        Some(family_id),
         ModelAdapterProfileId::new(format!("{route}.adapter"))?,
         CapabilitySet::new(features, BTreeMap::new()),
     );
@@ -1512,64 +1504,28 @@ fn lower_on(wire: Wire, items: &[ConversationItem]) -> TestResult<Vec<u8>> {
     )
     .tools(declared_tools(items)?)
     .build()?;
-    let plan = descriptor.validate_request(request.clone(), ValidationMode::Strict)?;
+    let plan = descriptor.validate_request(request, ValidationMode::Strict)?;
     let account = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"crash-matrix-routes"])?;
-    match wire {
-        Wire::Messages => {
-            let policy = MessagesRequestPolicy::new(
-                plakous_providers::families::messages::MessagesRequestPolicyInput {
-                    protocol: protocol_id,
-                    requested_model: model_id.clone(),
-                    expected_reported_model: Some(model_id),
-                    descriptor_binding: plan.binding_digest(),
-                    semantic_descriptor_binding: descriptor.semantic_binding_digest()?,
-                    account_binding: account,
-                    selected_provider_configuration: selected,
-                    effective_provider_configuration: effective,
-                    maximum_output_tokens: 8_192,
-                    minimum_thinking_budget: None,
-                    api_version: "2023-06-01".into(),
-                    beta_header: String::new(),
-                },
-            );
-            Ok(
-                lower_messages_request(&plan, &policy, ToolOwnership::default())?
-                    .body()
-                    .to_vec(),
-            )
-        }
-        Wire::ChatCompletions => {
-            let policy = ChatRequestPolicy::new(
-                protocol_id,
-                model_id,
-                plan.binding_digest(),
-                account,
-                selected,
-                effective,
-                8_192,
-                ChatOutputLimitField::MaxCompletionTokens,
-                ChatReasoningReplay::VisibleOnly,
-                None,
-                ReasoningPolicy::Disabled,
-                ReasoningAliasPolicy::EitherBindFirst,
-            )?;
-            Ok(lower_chat_request(&plan, &policy)?.body().to_vec())
-        }
-        Wire::Responses => {
-            let config = ResponsesRequestConfig::new(
-                &protocol_id,
-                Some(&family_id),
-                &model_id,
-                ResponsesRequestPolicy::openai_platform(
-                    ResponsesStoragePolicy::Stateless,
-                    false,
-                    false,
-                ),
-                None,
-            );
-            Ok(lower_responses_request(&request, config)?.body_bytes()?)
-        }
-    }
+    let now = Timestamp::new(11, 0)?;
+    let authority = RuntimeModelAuthority::new(&descriptor, account, account, 1, now, None)?;
+    let compat = match wire {
+        Wire::Messages => Compat::Messages(messages::ANTHROPIC),
+        Wire::Responses => Compat::Responses(responses::compat::OPENAI),
+        Wire::ChatCompletions => Compat::Chat(chat::compat::compatible(false, true)),
+    };
+    let cx = LowerCx {
+        compat: &compat,
+        descriptor: &descriptor,
+        model,
+        context: &ModelPreparationContext::new(authority, now),
+        max_output: 8192.try_into()?,
+        wire_identity: &BTreeMap::new(),
+        extensions: &serde_json::Map::new(),
+    };
+    Ok(codec::for_api(compat.api())
+        .ok_or("missing wire codec")?
+        .lower(&plan, &cx)?
+        .body)
 }
 
 /// Gives every tool call and result the remote correlation a real route's

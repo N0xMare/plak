@@ -118,7 +118,7 @@ impl RelayClient {
     ) -> Result<(Live, RelayTransmission), Failure> {
         let deadline = (Instant::now() + LIVE_BOUND).min(
             control
-                .relay_deadline()
+                .body_deadline()
                 .unwrap_or_else(|| Instant::now() + LIVE_BOUND),
         );
         let request = Reserve {

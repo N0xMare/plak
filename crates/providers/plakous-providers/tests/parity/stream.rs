@@ -1,13 +1,8 @@
 //! Stream parity: every checked-in `.sse` fixture, decoded the way its
 //! route decodes it, to the `ModelEvent` sequence and terminal response.
-//!
-//! Messages fixtures run through the public Messages projector with a fixed
-//! clock and identity sequence. Responses has no public terminal projection,
-//! so its fixtures are served by a loopback peer to the route that owns the
-//! dialect: the `OpenAI` Platform route for the `OpenAI` fixtures and the
-//! `OpenRouter` Responses route for the `OpenRouter` one. The fixture's
-//! reported model is rewritten to the route's model, the only edit.
+//! Responses also run through dispatch to check retry events between attempts.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
@@ -15,14 +10,18 @@ use std::sync::Arc;
 use futures_util::StreamExt as _;
 use plakous_model::{
     CancellationToken, Digest, DigestDomain, EffectiveProviderConfigurationId, FixedClock,
-    ModelCallContext, ModelId, ModelPreparationContext, ProtocolId,
-    SelectedProviderConfigurationId, SequenceIdGenerator, Timestamp, ValidationMode,
+    ModelCallContext, ModelErrorKind, ModelEvent, ModelId, ModelPreparationContext,
+    ModelProviderRequestId, ModelResponse, ProtocolId, SelectedProviderConfigurationId,
+    SequenceIdGenerator, Timestamp, ValidationMode,
 };
-use plakous_providers::families::messages::{
-    MessagesRequestPolicy, MessagesRequestPolicyInput, MessagesStreamDialectHooks,
-    MessagesStreamExtensions, MessagesStreamProjector, PreparedMessagesStreamBinding,
-    ToolOwnership,
+use plakous_providers::codec::{
+    DecodeCx, DecodeError, LowerCx, StreamDecoder, WireCodec,
+    chat::ChatCodec,
+    messages::{Binding, Dialect, MessagesDecoder},
+    responses::ResponsesCodec,
 };
+use plakous_providers::routes::{openai_api, openrouter};
+use plakous_providers::transport::{SseDecoder, SseLimits};
 
 use super::TestResult;
 use super::golden::{self, Canon};
@@ -42,7 +41,7 @@ fn stem(relative: &str) -> &str {
         .unwrap_or(relative)
 }
 
-fn messages_binding(openrouter: bool) -> TestResult<PreparedMessagesStreamBinding> {
+fn messages_binding(openrouter: bool) -> TestResult<Binding> {
     let selected: SelectedProviderConfigurationId =
         serde_json::from_value(serde_json::to_value(Digest::sha256(
             DigestDomain::SelectedProviderConfiguration,
@@ -56,7 +55,12 @@ fn messages_binding(openrouter: bool) -> TestResult<PreparedMessagesStreamBindin
             &[b"plakous-parity-messages-effective"],
         )?)?)?;
     let digest = Digest::sha256(DigestDomain::RequestPlan, 1, &[b"plakous-parity-messages"])?;
-    let policy = MessagesRequestPolicy::new(MessagesRequestPolicyInput {
+    Ok(Binding {
+        dialect: if openrouter {
+            Dialect::OpenRouter
+        } else {
+            Dialect::Anthropic
+        },
         protocol: ProtocolId::new(if openrouter {
             "openrouter.messages.v1"
         } else {
@@ -64,88 +68,82 @@ fn messages_binding(openrouter: bool) -> TestResult<PreparedMessagesStreamBindin
         })?,
         requested_model: ModelId::new("claude-sonnet-5")?,
         expected_reported_model: None,
-        descriptor_binding: digest,
-        semantic_descriptor_binding: digest,
-        account_binding: digest,
-        selected_provider_configuration: selected,
-        effective_provider_configuration: effective,
-        maximum_output_tokens: 128,
-        minimum_thinking_budget: None,
-        api_version: "2023-06-01".into(),
+        semantic_descriptor: digest,
+        account: digest,
+        selected,
+        effective,
         beta_header: String::new(),
-    });
-    let mut dialect = MessagesStreamDialectHooks::client_tools_only();
-    if openrouter {
-        dialect = dialect.with_extensions(MessagesStreamExtensions::OpenRouterV1);
-    }
-    Ok(PreparedMessagesStreamBinding::new(
-        policy,
-        digest,
-        ToolOwnership::default(),
-        dialect,
-    ))
+        plan: digest,
+        owners: BTreeMap::new(),
+        diagnostics: Vec::new(),
+    })
 }
 
-/// Decodes one Messages fixture in 7-byte chunks.
+fn decode(
+    mut decoder: Box<dyn StreamDecoder>,
+    source: &str,
+    events: &mut Vec<ModelEvent>,
+) -> TestResult<Result<ModelResponse, DecodeError>> {
+    let mut sse = SseDecoder::new(SseLimits::default());
+    let mut frames = Vec::new();
+    for chunk in source.as_bytes().chunks(7) {
+        frames.extend(sse.push(chunk)?);
+    }
+    frames.extend(sse.finish()?);
+    for frame in frames {
+        if let Err(error) = decoder.push(frame, events) {
+            return Ok(Err(error));
+        }
+    }
+    let result = decoder.finish();
+    if let Ok(response) = &result {
+        events.push(ModelEvent::ResponseCompleted(response.clone()));
+    }
+    Ok(result)
+}
+
 fn messages_golden(relative: &str) -> TestResult<String> {
-    let source = read(relative)?;
-    let openrouter = stem(relative).contains("openrouter");
-    let mut projector = MessagesStreamProjector::new(
-        messages_binding(openrouter)?,
+    let decoder = MessagesDecoder::new(
+        messages_binding(stem(relative).contains("openrouter"))?,
         Arc::new(FixedClock::new(Timestamp::new(1_800_000_000, 0)?)),
         Arc::new(SequenceIdGenerator::new(
             (1_u128..=256).map(uuid::Uuid::from_u128),
         )?),
-    )?;
+        None,
+    );
+    let mut events = Vec::new();
+    let result = decode(Box::new(decoder), &read(relative)?, &mut events)?;
     let mut canon = Canon::default();
     let mut out = format!("=== fixture {relative}\n=== events\n");
-    let mut failed = false;
-    for chunk in source.as_bytes().chunks(7) {
-        match projector.push(chunk) {
-            Ok(events) => {
-                for line in events
-                    .iter()
-                    .filter_map(|event| golden::event(&mut canon, event))
-                {
-                    let _ = writeln!(out, "{line}");
-                }
-            }
-            Err(error) => {
-                let _ = writeln!(out, "error: {:?} at {:?}", error.kind(), error.phase());
-                failed = true;
-                break;
-            }
-        }
+    for line in events
+        .iter()
+        .filter_map(|event| golden::event(&mut canon, event))
+    {
+        writeln!(out, "{line}")?;
     }
-    if !failed {
-        match projector.finish_eof() {
-            Ok(events) => {
-                for line in events
-                    .iter()
-                    .filter_map(|event| golden::event(&mut canon, event))
-                {
-                    let _ = writeln!(out, "{line}");
-                }
-                out.push_str("=== terminal\n");
-                match projector.into_terminal_projection() {
-                    Ok(terminal) => {
-                        let (response, reported, stop) = terminal.into_parts();
-                        let _ = writeln!(
-                            out,
-                            "{}",
-                            golden::event(&mut canon, &response).unwrap_or_default()
-                        );
-                        let _ = writeln!(out, "reported model: {reported}");
-                        let _ = writeln!(out, "stop: {:?}", stop.reason());
-                    }
-                    Err(error) => {
-                        let _ = writeln!(out, "error: {:?} at {:?}", error.kind(), error.phase());
-                    }
-                }
-            }
-            Err(error) => {
-                let _ = writeln!(out, "eof error: {:?} at {:?}", error.kind(), error.phase());
-            }
+    match result {
+        Ok(response) => {
+            let reported = response.actual_model().ok_or("missing reported model")?;
+            let stop = match response.finish().detail() {
+                Some("stop_reason=end_turn") => "EndTurn",
+                Some("stop_reason=tool_use") => "ToolUse",
+                Some("stop_reason=max_tokens") => "MaxTokens",
+                other => return Err(format!("unexpected finish {other:?}").into()),
+            };
+            writeln!(
+                out,
+                "=== terminal\n{}",
+                golden::event(&mut canon, &response).unwrap()
+            )?;
+            writeln!(out, "reported model: {reported}\nstop: {stop}")?;
+        }
+        Err(error) => {
+            let kind = match error.into_model_error().kind() {
+                ModelErrorKind::Unavailable => "ProviderError",
+                ModelErrorKind::InvalidEvent => "InvalidEvent",
+                other => return Err(format!("unexpected stream error {other:?}").into()),
+            };
+            writeln!(out, "error: {kind} at Stream")?;
         }
     }
     Ok(out)
@@ -162,7 +160,7 @@ async fn responses_golden(route: Route, relative: &str, reported: &str) -> TestR
     if !body.ends_with("\n\n") {
         body.push('\n');
     }
-    let peer = route.peer(vec![body]).await?;
+    let peer = route.peer(vec![body.clone()]).await?;
     let configured = route.configure(Plan::StreamFixture, &peer).await?;
     let now = route.now();
     let request =
@@ -174,11 +172,38 @@ async fn responses_golden(route: Route, relative: &str, reported: &str) -> TestR
         .validate_request(request, ValidationMode::Strict)?;
     let model = configured.model();
     let authority = model.clone().revalidate_runtime_authority(now).await?;
-    let prepared = model.prepare_call(
-        plan,
-        ModelPreparationContext::new(authority, now)
-            .with_cache_affinity(super::affinity().map_err(|_| "fixed cache affinity")?),
+    let context = ModelPreparationContext::new(authority, now)
+        .with_cache_affinity(super::affinity().map_err(|_| "fixed cache affinity")?);
+    let spec = if matches!(route, Route::OpenRouterResponses) {
+        &openrouter::RESPONSES
+    } else {
+        &openai_api::OPENAI_API
+    };
+    let (lowered, factory) = ResponsesCodec.lower_with_decoder(
+        &plan,
+        &LowerCx {
+            compat: &spec.compat,
+            descriptor: configured.registered().descriptor(),
+            context: &context,
+            model: route.model(),
+            max_output: 64.try_into()?,
+            wire_identity: &BTreeMap::new(),
+            extensions: &serde_json::Map::new(),
+        },
     )?;
+    let decoder = factory.ok_or("missing Responses binding")?(
+        &DecodeCx {
+            compat: &spec.compat,
+            protocol: spec.protocol,
+            model: route.model(),
+            account: Some(context.authority().account_binding()),
+            output_limit: lowered.output_limit,
+        },
+        Some(ModelProviderRequestId::new("req_parity")?),
+    );
+    let mut direct = Vec::new();
+    let result = decode(decoder, &body, &mut direct)?;
+    let prepared = model.prepare_call(plan, context)?;
     let mut canon = Canon::default();
     let mut out = format!("=== fixture {relative} via {}\n=== events\n", route.name());
     let mut terminal = None;
@@ -198,7 +223,7 @@ async fn responses_golden(route: Route, relative: &str, reported: &str) -> TestR
             while let Some(event) = stream.next().await {
                 match event {
                     Ok(event) => {
-                        if let plakous_model::ModelEvent::ResponseCompleted(response) = &event {
+                        if let ModelEvent::ResponseCompleted(response) = &event {
                             terminal = Some(response.clone());
                         }
                         if let Some(line) = golden::event(&mut canon, &event) {
@@ -213,12 +238,81 @@ async fn responses_golden(route: Route, relative: &str, reported: &str) -> TestR
             }
         }
     }
+    let mut direct_canon = Canon::default();
+    let events: Vec<_> = direct
+        .iter()
+        .filter_map(|event| golden::event(&mut direct_canon, event))
+        .collect();
+    let first_attempt: Vec<_> = out
+        .lines()
+        .skip(2)
+        .take_while(|line| !line.starts_with("{\"Retry\"") && !line.starts_with("error:"))
+        .collect();
+    assert_eq!(events, first_attempt, "{relative}");
+    assert_eq!(result.is_ok(), terminal.is_some(), "{relative}");
     out.push_str("=== terminal\n");
     let terminal = terminal
         .and_then(|terminal| golden::event(&mut canon, &terminal))
         .unwrap_or_else(|| "none".to_owned());
     let _ = writeln!(out, "{terminal}");
     Ok(out)
+}
+
+/// Chat records the decoded tool call in the next request's messages.
+#[tokio::test]
+async fn chat_stream_parity() -> TestResult {
+    let route = Route::OpenRouterChat;
+    let body = route.body(&Plan::Tools.replies()[0]);
+    let peer = route.peer(vec![body.clone()]).await?;
+    let configured = route.configure(Plan::Tools, &peer).await?;
+    let now = route.now();
+    let authority = configured
+        .model()
+        .clone()
+        .revalidate_runtime_authority(now)
+        .await?;
+    let descriptor = configured.registered().descriptor();
+    let cx = LowerCx {
+        compat: &openrouter::CHAT.compat,
+        descriptor,
+        context: &ModelPreparationContext::new(authority, now),
+        model: route.model(),
+        max_output: 64.try_into()?,
+        wire_identity: &BTreeMap::new(),
+        extensions: &serde_json::Map::new(),
+    };
+    let history = Plan::Tools.history()?;
+    let plan = descriptor.validate_request(
+        Plan::Tools.request(&configured, history.clone(), 0, now)?,
+        ValidationMode::Strict,
+    )?;
+    let (lowered, factory) = ChatCodec.lower_with_decoder(&plan, &cx)?;
+    let decoder = factory.ok_or("missing Chat binding")?(
+        &DecodeCx {
+            compat: cx.compat,
+            protocol: openrouter::CHAT.protocol,
+            model: cx.model,
+            account: Some(cx.context.authority().account_binding()),
+            output_limit: lowered.output_limit,
+        },
+        None,
+    );
+    let response = decode(decoder, &body, &mut Vec::new())??;
+    let next = Plan::next_history(history, response.output(), 1)?;
+    let plan = descriptor.validate_request(
+        Plan::Tools.request(&configured, next, 1, now)?,
+        ValidationMode::Strict,
+    )?;
+    let actual: serde_json::Value = serde_json::from_slice(&ChatCodec.lower(&plan, &cx)?.body)?;
+    let golden = read("tests/parity/goldens/requests/openrouter_chat/tools.txt")?;
+    let expected: serde_json::Value = serde_json::from_str(
+        golden
+            .lines()
+            .rfind(|line| line.starts_with('{'))
+            .ok_or("missing Chat request")?,
+    )?;
+    assert_eq!(actual["messages"], expected["messages"]);
+    Ok(())
 }
 
 const MESSAGES_FIXTURES: &[&str] = &[

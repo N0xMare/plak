@@ -106,7 +106,7 @@ impl RouteModel {
         )
     }
 
-    /// Seals the record of one lowered body, as `exchange::model` does today.
+    /// Seals the record of one lowered body, for all three codecs.
     fn seal(
         &self,
         plan: &ValidatedRequestPlan,
@@ -483,12 +483,17 @@ pub async fn open(
     }
     codec::for_api(spec.api).ok_or(ConnectError::NoCodec)?;
     let facts = request.custodian.facts(&request.slot).await;
-    open_ready(request, options, facts.map_err(GuardError::from)?, None)
+    open_ready(
+        request,
+        options.clone(),
+        facts.map_err(GuardError::from)?,
+        None,
+    )
 }
 
 fn open_ready(
     request: OpenRequest,
-    options: &ConnectOptions,
+    options: ConnectOptions,
     facts: AccountFacts,
     configuration: Option<(
         plakous_model::SelectedProviderConfigurationId,
@@ -526,7 +531,7 @@ fn open_ready(
         credential_authority: request.credential_authority,
         wire_identity: facts.wire_identity,
         extensions: request.extensions,
-        endpoint: options.endpoint.clone(),
+        endpoint: options.endpoint,
         lineage: options.lineage,
         authority_valid_for: options.authority_valid_for,
         configuration,
@@ -577,8 +582,9 @@ pub fn connect_ready(
         max_output,
         extensions,
     };
-    let (model, authority) = open_ready(opened, &options, facts, Some(config_ids))?;
-    let model = if options.custom {
+    let custom = options.custom;
+    let (model, authority) = open_ready(opened, options, facts, Some(config_ids))?;
+    let model = if custom {
         ConfiguredLanguageModel::custom(model, configuration, authority)?
     } else {
         ConfiguredLanguageModel::new(

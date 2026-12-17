@@ -13,13 +13,11 @@ use crate::auth::custody::{
     CustodyStatus, ExpectedFence, IdentityDigest, KeyHeaderForm, PinQuery, RefreshRequest,
     UpstreamPin,
 };
+pub use crate::codec::responses::ResponsesProviderConfigurationError;
+use crate::codec::responses::configuration::compile_provider_configuration;
 use crate::codec::{self, responses::compat, side::SideRoute};
+use crate::dispatch::Client;
 use crate::dispatch::DispatchGuard;
-use crate::exchange::family::Client;
-pub use crate::families::responses::ResponsesProviderConfigurationError;
-use crate::families::responses::{
-    ResponsesRequestPolicy, ResponsesStoragePolicy, compile_provider_configuration,
-};
 use crate::registry::{
     Api, AuthSpec, Compat, HeaderList, RecordSpec, RouteHooks, RouteSpec, pins::pin,
 };
@@ -548,22 +546,12 @@ impl OpenAiPlatformModel {
         let evidence = ProviderSemanticEvidence::new(1, bytes).map_err(|_| Build::Configuration)?;
         let stable = ResolvedProviderAuthorityBinding::new(&descriptor, &runtime, evidence)
             .map_err(|_| Build::Configuration)?;
-        let (spec, policy) = match config.storage {
-            PlatformStoragePolicy::Stateless => (
-                &OPENAI_API,
-                ResponsesRequestPolicy::openai_platform_stateless(),
-            ),
-            PlatformStoragePolicy::StoreResponses => (
-                &STORED,
-                ResponsesRequestPolicy::openai_platform(
-                    ResponsesStoragePolicy::ProviderStored,
-                    true,
-                    false,
-                ),
-            ),
+        let spec = match config.storage {
+            PlatformStoragePolicy::Stateless => &OPENAI_API,
+            PlatformStoragePolicy::StoreResponses => &STORED,
         };
         let configuration =
-            compile_provider_configuration(&selected, descriptor.clone(), stable, policy)?;
+            compile_provider_configuration(&selected, descriptor.clone(), stable, spec.compat)?;
         let slot = CustodySlot::new(spec.account_kind).map_err(|_| Build::Configuration)?;
         let account = IdentityDigest::from_bytes(*account_binding.bytes());
         let mut facts = AccountFacts::signed_out(slot.clone());

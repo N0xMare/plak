@@ -200,6 +200,8 @@ impl LongStreamReplayBudget {
 pub struct Jitter(u32);
 
 impl Jitter {
+    /// The sample that waits half the computed backoff.
+    pub const SHORTEST: Self = Self(0);
     /// The sample that waits the whole computed backoff.
     pub const LONGEST: Self = Self(u32::MAX);
 

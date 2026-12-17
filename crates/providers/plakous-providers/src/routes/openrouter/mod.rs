@@ -26,7 +26,7 @@ use serde_json::{Map, Value, json};
 
 use crate::codec::LowerError;
 pub use crate::codec::side::{RetrievalRequest, Retrieved, SideError, SideErrorKind};
-use crate::exchange::family::Client;
+use crate::dispatch::Client;
 use crate::registry::catalog::CatalogError;
 use crate::registry::openrouter::{
     Endpoint, ModelEvidence, OPENROUTER_CATALOG_PINS, OPENROUTER_KEY_PIN, OPENROUTER_ORIGIN,
@@ -737,7 +737,7 @@ pub enum OpenRouterBuildError {
     RuntimeAuthority(#[from] plakous_model::RuntimeModelAuthorityError),
     /// The Responses behavior does not compile for the route.
     #[error(transparent)]
-    ResponsesConfiguration(#[from] crate::families::responses::ResponsesProviderConfigurationError),
+    ResponsesConfiguration(#[from] crate::codec::responses::ResponsesProviderConfigurationError),
     /// The route refused.
     #[error(transparent)]
     Connect(#[from] ConnectError),

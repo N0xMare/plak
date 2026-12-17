@@ -7,12 +7,14 @@ use plakous_model::CancellationToken;
 
 use crate::codec::side::{self, Hosted, Query, SideRoute};
 pub use crate::codec::side::{
-    ImageFlavor, ImageRequest, ImageSource, lowest_effort as lowest_responses_effort,
+    ImageFlavor as ResponsesImageFlavor, ImageRequest as ResponsesImageRequest,
+    ImageSource as ResponsesImageSource, ResponsesRetrievalQuery,
+    Retrieved as ResponsesRetrievalOutcome, SideError as ResponsesRetrievalError,
+    SideErrorKind as ResponsesRetrievalErrorKind, SideUsage as ResponsesRetrievalUsage,
+    Source as ResponsesRetrievalSource,
 };
-pub use crate::families::responses::{
-    ResponsesImageFlavor, ResponsesImageRequest, ResponsesImageSource, ResponsesRetrievalError,
-    ResponsesRetrievalErrorKind, ResponsesRetrievalOutcome, ResponsesRetrievalQuery,
-    ResponsesRetrievalSource, ResponsesRetrievalUsage,
+pub use crate::codec::side::{
+    ImageFlavor, ImageRequest, ImageSource, lowest_effort as lowest_responses_effort,
 };
 
 /// The xAI image model.
@@ -24,25 +26,6 @@ pub struct XaiRetrieval {
     pub(crate) route: Arc<SideRoute>,
     pub(crate) model: String,
     pub(crate) effort: Option<&'static str>,
-}
-
-fn error(e: &side::SideError) -> ResponsesRetrievalError {
-    use ResponsesRetrievalErrorKind as R;
-    use side::SideErrorKind as S;
-    let kind = match e.kind {
-        S::InvalidRequest => R::InvalidRequest,
-        S::Unauthorized => R::Unauthorized,
-        S::Rejected => R::Rejected,
-        S::Unavailable => R::Unavailable,
-        S::InvalidResponse => R::InvalidResponse,
-        S::Cancelled => R::Cancelled,
-    };
-    let mut result =
-        ResponsesRetrievalError::new(kind, e.message.as_str()).with_physical_requests(e.physical);
-    if let Some(status) = e.status {
-        result = result.with_status(status);
-    }
-    result
 }
 
 impl XaiRetrieval {
@@ -83,28 +66,7 @@ impl XaiRetrieval {
             hosted: Hosted::Xai(self.effort),
             query,
         };
-        let result = self
-            .route
-            .retrieve(&request, cancellation)
-            .await
-            .map_err(|e| error(&e))?;
-        Ok(ResponsesRetrievalOutcome {
-            text: result.text,
-            sources: result
-                .sources
-                .into_iter()
-                .map(|s| ResponsesRetrievalSource {
-                    url: s.url,
-                    title: s.title,
-                })
-                .collect(),
-            usage: ResponsesRetrievalUsage {
-                input_tokens: result.usage.input_tokens,
-                output_tokens: result.usage.output_tokens,
-                hosted_requests: result.usage.hosted_requests,
-            },
-            exchanges: result.exchanges,
-        })
+        self.route.retrieve(&request, cancellation).await
     }
 }
 
@@ -121,9 +83,6 @@ impl XaiImages {
         request: &ImageRequest,
         cancellation: &CancellationToken,
     ) -> Result<Vec<u8>, ResponsesRetrievalError> {
-        self.0
-            .image(request, cancellation)
-            .await
-            .map_err(|e| error(&e))
+        self.0.image(request, cancellation).await
     }
 }

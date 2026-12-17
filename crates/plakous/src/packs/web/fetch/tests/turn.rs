@@ -306,7 +306,7 @@ async fn run_turn_case(peer: &Peer, case: (bool, bool, bool, bool)) -> TestResul
     )?;
     let model = Arc::new(
         ScriptedModel::new(
-            descriptor,
+            descriptor.clone(),
             [
                 scenario(ContentBlock::ToolCall(call), FinishReason::ToolCalls, 1000)?,
                 scenario(
@@ -319,6 +319,7 @@ async fn run_turn_case(peer: &Peer, case: (bool, bool, bool, bool)) -> TestResul
         .with_runtime_authority(authority.clone())
         .with_context_observation(CountObservation::new("test-counter", "v1", 64)?),
     );
+    let context = plakous_model::ModelPreparationContext::new(authority.clone(), time);
     let configured = ConfiguredLanguageModel::custom(model.clone(), configuration, authority)?;
     let workspace = tempfile::tempdir()?;
     let normalizer = Arc::new(RecordingNormalizer {
@@ -353,7 +354,9 @@ async fn run_turn_case(peer: &Peer, case: (bool, bool, bool, bool)) -> TestResul
     assert_eq!(plans.len(), 2);
     let decoded = accepts_images && route_images && visual;
     assert_model_content(
-        plans[1].request(),
+        &plans[1],
+        &descriptor,
+        &context,
         decoded && normalize_ok,
         decoded && !normalize_ok,
     )?;
@@ -366,24 +369,28 @@ async fn run_turn_case(peer: &Peer, case: (bool, bool, bool, bool)) -> TestResul
 }
 
 fn assert_model_content(
-    request: &plakous_model::ModelRequest,
+    plan: &plakous_model::ValidatedRequestPlan,
+    descriptor: &ResolvedModelDescriptor,
+    context: &plakous_model::ModelPreparationContext,
     images: bool,
     failed: bool,
 ) -> TestResult {
-    let protocol = ProtocolId::new("test.fetch")?;
-    let family = ModelFamilyId::new("test.fetch")?;
-    let model_id = ModelId::new("test.fetch")?;
-    let lowered = plakous_providers::families::responses::lower_responses_request(
-        request,
-        plakous_providers::families::responses::ResponsesRequestConfig::new(
-            &protocol,
-            Some(&family),
-            &model_id,
-            plakous_providers::families::responses::ResponsesRequestPolicy::supergrok_stateless(),
-            None,
-        ),
+    use plakous_providers::codec::{LowerCx, WireCodec as _, responses::ResponsesCodec};
+    let request = plan.request();
+    let lowered = ResponsesCodec.lower(
+        plan,
+        &LowerCx {
+            compat: &plakous_providers::routes::supergrok_oauth::SPEC.compat,
+            descriptor,
+            context,
+            model: descriptor.requested_model().as_str(),
+            max_output: 8192.try_into()?,
+            wire_identity: &Default::default(),
+            extensions: &Default::default(),
+        },
     )?;
-    let output = lowered.body()["input"]
+    let body: Value = serde_json::from_slice(&lowered.body)?;
+    let output = body["input"]
         .as_array()
         .ok_or("missing wire input")?
         .iter()

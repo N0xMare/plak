@@ -609,7 +609,7 @@ fn in_band_error(scope: &ChatScope, error: &Value, provider: Option<&Value>) -> 
             .filter_map(Value::as_str)
             .any(|l| names.contains(&l))
     };
-    let kind = if crate::exchange::attempt::value_reports_usage_limit(error) {
+    let kind = if crate::dispatch::errors::value_reports_usage_limit(error) {
         ModelErrorKind::QuotaExceeded
     } else if plakous_model::provider_rejection_is_context_overflow(code, message) {
         ModelErrorKind::ContextLimit

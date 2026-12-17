@@ -14,10 +14,10 @@ use crate::auth::custody::{
     AccountFacts, CredentialCustodian, CredentialFields, CustodyError, CustodyFuture, CustodySlot,
     CustodyStatus, ExpectedFence, IdentityDigest, KeyHeaderForm, RefreshRequest,
 };
+use crate::codec::responses::configuration::compile_provider_configuration;
 use crate::codec::{self, side::SideRoute};
+use crate::dispatch::Client;
 use crate::dispatch::DispatchGuard;
-use crate::exchange::family::Client;
-use crate::families::responses::{ResponsesRequestPolicy, compile_provider_configuration};
 use crate::seam::RouteModel;
 use crate::transport::{Limits, Origin, RouteTransport};
 use plakous_model::{
@@ -57,7 +57,6 @@ pub const XAI_PLATFORM_API_KEY_CREDENTIAL_SELECTION: &str = "primary";
 pub const XAI_PLATFORM_GROK_46_PROFILE: &str = PROFILE;
 /// The reviewed lowering revision.
 pub const XAI_PLATFORM_EXECUTION_REVISION: &str = EXECUTION_REVISION;
-const ENCRYPTED_REASONING: &str = "reasoning.encrypted_content";
 
 /// Caller-owned account and key-source authority, digested and never shown.
 #[derive(Clone, Eq, PartialEq)]
@@ -637,7 +636,7 @@ impl XaiPlatformModel {
                 &selected,
                 descriptor.clone(),
                 stable,
-                ResponsesRequestPolicy::xai_platform_stateless(ENCRYPTED_REASONING),
+                SPEC.compat,
             )?)
         })()
         .map_err(|_| Build::Configuration)?;

@@ -1,6 +1,5 @@
 //! The parity harness owns the histories, tools, peer replies and UUID
-//! normalization. Supply a descriptor directly rather than going through the
-//! old HTTP route, which would test the family decoder instead of this codec.
+//! normalization. Supply a descriptor directly to exercise the codec without HTTP.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -10,18 +9,16 @@ use plakous_model::*;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::codec::{DecodeError, ReplaySafety};
+use crate::codec::{DecodeError, ReplaySafety, canon as golden};
 use crate::registry::{Instructions, ResponsesCompat};
 use crate::transport::SseLimits;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-#[path = "../../../tests/parity/golden.rs"]
-mod golden;
 #[path = "../../../tests/parity/plans.rs"]
 mod plans;
-#[path = "../../../tests/parity/sse.rs"]
-mod sse;
+#[path = "../../../tests/parity/replies.rs"]
+mod replies;
 
 use plans::Plan;
 

@@ -1,11 +1,11 @@
 //! One normalization from every protocol family's isolated side request.
 
-use plakous_providers::exchange::side_request;
+use plakous_providers::codec::side;
 use plakous_tools::{
     RetrievalError, RetrievalErrorKind, RetrievalOutcome, RetrievalSource, RetrievalUsage,
 };
 
-pub(crate) fn outcome(value: side_request::RetrievalOutcome) -> RetrievalOutcome {
+pub(crate) fn outcome(value: side::Retrieved) -> RetrievalOutcome {
     RetrievalOutcome {
         text: value.text,
         sources: value
@@ -24,15 +24,15 @@ pub(crate) fn outcome(value: side_request::RetrievalOutcome) -> RetrievalOutcome
     }
 }
 
-pub(crate) fn error_of(error: &side_request::RetrievalError) -> RetrievalError {
-    use side_request::RetrievalErrorKind as Kind;
+pub(crate) fn error_of(error: &side::SideError) -> RetrievalError {
+    use side::SideErrorKind as Kind;
     let kind = match error.kind() {
         Kind::InvalidRequest => RetrievalErrorKind::InvalidRequest,
         Kind::Unauthorized => RetrievalErrorKind::Unauthorized,
         Kind::Rejected => RetrievalErrorKind::Rejected,
         Kind::Cancelled => RetrievalErrorKind::Cancelled,
         Kind::InvalidResponse => RetrievalErrorKind::InvalidResponse,
-        _ => RetrievalErrorKind::Unavailable,
+        Kind::Unavailable => RetrievalErrorKind::Unavailable,
     };
     RetrievalError::new(kind, error.message())
 }

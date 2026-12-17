@@ -2,11 +2,6 @@
 //! call: the decoder needs the admitted tools and plan identity, neither of
 //! which is on the wire or in `DecodeCx`.
 
-#![allow(
-    dead_code,
-    reason = "Wave 2 adds the codec before the Wave 3 route cutover"
-)]
-
 use std::sync::Arc;
 
 use plakous_model::{ModelProviderRequestId, ResolvedModelDescriptor, ValidatedRequestPlan};
@@ -17,13 +12,19 @@ use super::{
 };
 use crate::registry::{Api, Compat};
 
-pub(crate) mod compat;
+pub mod compat;
+mod limits;
+pub use limits::{ResponsesStreamLimitError, ResponsesStreamLimits};
+#[cfg(any(feature = "openai", feature = "xai", feature = "openrouter"))]
+pub(crate) mod configuration;
+#[cfg(any(feature = "openai", feature = "xai", feature = "openrouter"))]
+pub use configuration::ResponsesProviderConfigurationError;
 mod lower;
 mod replay;
 pub(crate) mod stream;
 
 /// Static wire-codec entry point for the Responses grammar.
-pub(crate) struct ResponsesCodec;
+pub struct ResponsesCodec;
 
 struct Unbound;
 

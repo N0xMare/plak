@@ -1,34 +1,14 @@
 //! Credential-free `OpenAI` Platform Responses codec/projector evidence.
 
+use plakous_model::ContentBlock;
+use plakous_providers::routes::openai_api::OPENAI_API;
 use std::error::Error;
-
-use plakous_providers::families::responses::{
-    LifecycleDialectPolicy, ResponsesDialectProfile, ResponsesStreamLimits,
-};
-use plakous_providers::families::responses::{
-    ResponsesContentPart, ResponsesFamilySseDecoder, ResponsesFamilyStreamError,
-    ResponsesOutputItem, ResponsesResponseLimits, ResponsesResponseStatus,
-    ResponsesStreamCapabilities, ResponsesStreamDialectData, ResponsesStreamEventKind,
-    ResponsesUsagePolicy,
-};
+#[path = "../../responses/fixture.rs"]
+mod fixture;
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 
 const MODEL: &str = "gpt-5.6-sol";
-
-fn decoder() -> ResponsesFamilySseDecoder {
-    ResponsesFamilySseDecoder::new(
-        ResponsesStreamDialectData::new(
-            ResponsesDialectProfile::openai_platform(),
-            LifecycleDialectPolicy::openai_platform_api(),
-            MODEL,
-            ResponsesUsagePolicy::DeriveTotalWhenOmitted,
-            ResponsesResponseLimits::default(),
-            ResponsesStreamCapabilities::codex(),
-        ),
-        ResponsesStreamLimits::default(),
-    )
-}
 
 #[test]
 fn platform_codec_projects_exact_terminal_without_dispatch() -> TestResult {
@@ -65,42 +45,36 @@ fn platform_codec_projects_exact_terminal_without_dispatch() -> TestResult {
         ),
         MODEL, native
     );
-    let mut codec = decoder();
-    let events = codec.push(stream.as_bytes())?;
+    let response = fixture::decode(&OPENAI_API, MODEL, &stream)?;
     assert_eq!(
-        codec.finish()?,
-        [] as [ResponsesStreamEventKind<
-            plakous_providers::families::responses::ResponsesResponse,
-            plakous_providers::families::responses::ResponsesProviderError,
-        >; 0]
+        response.actual_model().map(plakous_model::ModelId::as_str),
+        Some(MODEL)
     );
-    let response = events
-        .iter()
-        .find_map(|event| match event {
-            ResponsesStreamEventKind::ResponseCompleted(response) => Some(response),
-            _ => None,
-        })
-        .ok_or("OpenAI golden omitted terminal projection")?;
-
-    assert_eq!(response.status(), &ResponsesResponseStatus::Completed);
-    assert_eq!(response.model(), MODEL);
-    assert_eq!(response.native(), &native);
-    assert!(matches!(
-        response.output(),
-        [ResponsesOutputItem::Message { content, .. }]
-            if matches!(content.as_slice(), [ResponsesContentPart::OutputText { text, .. }] if text == "codec ok")
-    ));
+    assert_eq!(response.response_id(), Some("resp_platform_golden"));
+    assert!(
+        matches!(response.output()[0].blocks(), [ContentBlock::Text(text), ..] if text.text() == "codec ok")
+    );
+    assert_eq!(replay(&response)?, native["output"][0]);
     let usage = response.usage().ok_or("OpenAI golden omitted usage")?;
-    assert_eq!(usage.input_tokens(), Some(11));
-    assert_eq!(usage.output_tokens(), Some(3));
-    assert_eq!(usage.total_tokens(), Some(14));
-    assert_eq!(usage.cached_input_tokens(), Some(2));
-    assert_eq!(usage.reasoning_tokens(), Some(1));
-
-    let mut wrong_model = stream.replace(MODEL, "foreign-model");
-    wrong_model = wrong_model.replacen("foreign-model", MODEL, 1);
-    assert!(decoder().push(wrong_model.as_bytes()).is_err());
+    assert_eq!((usage.input_tokens(), usage.output_tokens()), (11, 3));
+    assert_eq!(
+        (usage.cached_input_tokens(), usage.reasoning_tokens()),
+        (2, 1)
+    );
+    let wrong = stream
+        .replace(MODEL, "foreign-model")
+        .replacen("foreign-model", MODEL, 1);
+    assert!(fixture::decode(&OPENAI_API, MODEL, &wrong).is_err());
     Ok(())
+}
+
+fn replay(response: &plakous_model::ModelResponse) -> TestResult<serde_json::Value> {
+    let envelope = match response.output()[0].blocks().last() {
+        Some(ContentBlock::Opaque(item)) => item.replay(),
+        Some(ContentBlock::Reasoning(item)) => item.replay().ok_or("missing reasoning replay")?,
+        _ => return Err("missing native replay".into()),
+    };
+    Ok(serde_json::from_str(envelope.payload().get())?)
 }
 
 const STREAMED_CIPHERTEXT: &str = "synthetic-streamed-ciphertext";
@@ -174,55 +148,16 @@ fn platform_stream_keeps_terminal_reasoning_ciphertext_when_only_that_field_chan
 {
     let stream =
         platform_reasoning_stream(&reasoning_item(TERMINAL_CIPHERTEXT, &serde_json::json!([])));
-    let mut codec = decoder();
-    let events = codec.push(stream.as_bytes())?;
-    assert_eq!(
-        codec.finish()?,
-        [] as [ResponsesStreamEventKind<
-            plakous_providers::families::responses::ResponsesResponse,
-            plakous_providers::families::responses::ResponsesProviderError,
-        >; 0]
-    );
-    let done = events.iter().find_map(|event| match event {
-        ResponsesStreamEventKind::OutputItemDone { item, .. } => Some(item),
-        _ => None,
-    });
-    let done = done.ok_or("fixture omitted output_item.done")?;
-    assert_eq!(done.kind(), "reasoning");
-    assert_eq!(done.native()["encrypted_content"], STREAMED_CIPHERTEXT);
-    let response = events.iter().find_map(|event| match event {
-        ResponsesStreamEventKind::ResponseCompleted(response) => Some(response),
-        _ => None,
-    });
-    let response = response.ok_or("fixture omitted response.completed")?;
-    let item = response
-        .output()
-        .first()
-        .ok_or("terminal omitted reasoning")?;
-    assert_eq!(item.kind(), "reasoning");
-    assert_eq!(item.native()["encrypted_content"], TERMINAL_CIPHERTEXT);
-    assert_eq!(
-        response.native()["output"][0]["encrypted_content"],
-        TERMINAL_CIPHERTEXT
-    );
+    let response = fixture::decode(&OPENAI_API, MODEL, &stream)?;
+    assert_eq!(replay(&response)?["encrypted_content"], TERMINAL_CIPHERTEXT);
     Ok(())
 }
 
 #[test]
-fn platform_stream_rejects_reasoning_terminal_that_changes_another_field() -> TestResult {
-    let mut terminal = reasoning_item(TERMINAL_CIPHERTEXT, &serde_json::json!([]));
-    terminal["summary"] = serde_json::json!([{"type": "summary_text", "text": "changed"}]);
-    let stream = platform_reasoning_stream(&terminal);
-    match decoder().push(stream.as_bytes()) {
-        Err(error) => {
-            assert_eq!(
-                error,
-                ResponsesFamilyStreamError::Lifecycle(
-                    "terminal response changed a completed provider item"
-                )
-            );
-            Ok(())
-        }
-        Ok(_) => Err("reasoning field change was accepted".into()),
-    }
+fn platform_stream_rejects_reasoning_terminal_that_changes_another_field() {
+    let terminal = reasoning_item(
+        TERMINAL_CIPHERTEXT,
+        &serde_json::json!([{"type":"summary_text", "text":"changed"}]),
+    );
+    assert!(fixture::decode(&OPENAI_API, MODEL, &platform_reasoning_stream(&terminal)).is_err());
 }

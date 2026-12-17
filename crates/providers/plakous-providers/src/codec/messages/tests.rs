@@ -33,11 +33,9 @@ use serde_json::{Map, Value, json};
 
 use super::stream::MessagesDecoder;
 use super::{Binding, Dialect, prepare};
-use crate::codec::{LowerCx, ReplaySafety, StreamDecoder, WireCodec as _};
+use crate::codec::{LowerCx, ReplaySafety, StreamDecoder, WireCodec as _, canon};
 use crate::registry::{Compat, MessagesCompat};
 use crate::transport::{SseDecoder, SseLimits};
-
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn crate_path(relative: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(relative)
@@ -46,77 +44,6 @@ fn crate_path(relative: &str) -> PathBuf {
 fn golden(relative: &str) -> String {
     std::fs::read_to_string(crate_path("tests/parity/goldens").join(relative))
         .unwrap_or_else(|error| panic!("golden {relative}: {error}"))
-}
-
-/// The oracle's normalization (`tests/parity/golden.rs`): UUIDs numbered
-/// by first appearance, `*_ms` timings and activity dropped.
-#[derive(Default)]
-struct Canon(BTreeMap<String, usize>);
-
-impl Canon {
-    fn text(&mut self, text: &str) -> String {
-        let bytes = text.as_bytes();
-        let mut out = String::with_capacity(text.len());
-        let mut index = 0;
-        while index < bytes.len() {
-            if let Some(uuid) = uuid_at(bytes, index) {
-                let next = self.0.len() + 1;
-                let number = *self.0.entry(uuid.to_ascii_lowercase()).or_insert(next);
-                let _ = write!(out, "<uuid-{number}>");
-                index += 36;
-            } else {
-                let character = text[index..].chars().next().unwrap();
-                out.push(character);
-                index += character.len_utf8();
-            }
-        }
-        out
-    }
-
-    fn event<T: serde::Serialize>(&mut self, value: &T) -> Option<String> {
-        let mut value = serde_json::to_value(value).unwrap();
-        if value.get("StreamActivity").is_some() {
-            return None;
-        }
-        normalize(&mut value);
-        Some(self.text(&value.to_string()))
-    }
-}
-
-fn uuid_at(bytes: &[u8], start: usize) -> Option<&str> {
-    let candidate = bytes.get(start..start + 36)?;
-    if (start > 0 && bytes[start - 1].is_ascii_hexdigit())
-        || bytes.get(start + 36).is_some_and(u8::is_ascii_hexdigit)
-    {
-        return None;
-    }
-    let shaped = candidate.iter().enumerate().all(|(offset, byte)| {
-        if matches!(offset, 8 | 13 | 18 | 23) {
-            *byte == b'-'
-        } else {
-            byte.is_ascii_hexdigit()
-        }
-    });
-    shaped
-        .then(|| std::str::from_utf8(candidate).ok())
-        .flatten()
-}
-
-fn normalize(value: &mut Value) {
-    match value {
-        Value::Object(object) => {
-            object.remove("family_artifact_candidate");
-            for (key, field) in object.iter_mut() {
-                if key.ends_with("_ms") && field.is_number() {
-                    *field = Value::String("<ms>".to_owned());
-                } else {
-                    normalize(field);
-                }
-            }
-        }
-        Value::Array(items) => items.iter_mut().for_each(normalize),
-        _ => {}
-    }
 }
 
 /// `<uuid-N>` placeholders without their numbering.
@@ -270,10 +197,10 @@ fn stream_parity(fixture: &str) -> Result<(), String> {
         &source,
         &mut events,
     );
-    let mut canon = Canon::default();
+    let mut canon = canon::Canon::default();
     let actual: Vec<String> = events
         .iter()
-        .filter_map(|event| canon.event(event))
+        .filter_map(|event| canon::event(&mut canon, event))
         .collect();
     if actual != expected_events {
         let at = actual
@@ -296,7 +223,7 @@ fn stream_parity(fixture: &str) -> Result<(), String> {
             let [json, reported, stop] = terminal[..] else {
                 return Err(format!("{fixture}: malformed golden terminal"));
             };
-            if canon.event(&response).as_deref() != Some(json) {
+            if canon::event(&mut canon, &response).as_deref() != Some(json) {
                 return Err(format!("{fixture}: terminal differs"));
             }
             let model = response.actual_model().map(ModelId::as_str);
@@ -943,7 +870,7 @@ fn request_parity(route: Route, plan: Plan) -> Result<(), String> {
     let fixture = Fixture::new(route);
     let (expected, outcome) = golden_bodies(route, plan);
     let mut history = first_history(plan);
-    let mut canon = Canon::default();
+    let mut canon = canon::Canon::default();
     for (turn, reply) in plan.replies().iter().enumerate() {
         let lowered = prepare(
             &fixture.plan(plan, history.clone(), turn as u128),

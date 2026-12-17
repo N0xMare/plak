@@ -9,6 +9,9 @@
 
 pub mod errors;
 mod guard;
+pub mod lookup;
+#[cfg(test)]
+mod lookup_tests;
 pub mod retry;
 
 use std::future::Future;
@@ -41,10 +44,10 @@ use crate::transport::{
 };
 
 #[cfg(target_arch = "wasm32")]
-use plakous_model::local_runtime::{Instant, sleep};
+pub(crate) use plakous_model::local_runtime::{Instant, sleep};
 // Tokio's clock, so deadlines agree with the transport's own timers.
 #[cfg(not(target_arch = "wasm32"))]
-use tokio::time::{Instant, sleep};
+pub(crate) use tokio::time::{Instant, sleep};
 
 /// The most of an error body read for classification.
 const MAX_ERROR_BODY: usize = 64 * 1024;
@@ -156,7 +159,7 @@ type Events = mpsc::Sender<Result<ModelEvent, ModelError>>;
 pub(crate) async fn start(
     dispatch: Dispatch,
     call: ModelCallContext,
-    upstream: Upstream,
+    upstream: Client,
     origin: Origin,
     sleep: Sleep,
 ) -> Result<(ModelStream, Log), ModelError> {
@@ -191,7 +194,7 @@ pub(crate) async fn start(
 
 struct Call {
     context: ModelCallContext,
-    upstream: Upstream,
+    upstream: Client,
     origin: Origin,
     sleep: Sleep,
     hard: Option<Instant>,
@@ -345,7 +348,6 @@ async fn attempt(
         if call.context.ordinary_round() {
             control = control
                 .with_resumable_relay()
-                .with_relay_deadline(body_deadline)
                 .with_dispatch_fence(call.context.dispatch_fence().cloned());
         }
         control
@@ -368,7 +370,7 @@ async fn attempt(
             return (failure.transmission(), end);
         }
     };
-    let end = if (200..300).contains(&head.status) {
+    let end = if head.status.is_success() {
         let request_id = response_request_id(&head.headers);
         // Retry-disabled advice on an accepted head also covers the stream.
         let disabled = retry::retry_disabled(&head.headers);
@@ -490,25 +492,16 @@ async fn error_response(
     head: Head,
     http: &HttpCancellation,
 ) -> End {
-    let mut body = head.body;
-    let mut bytes = Vec::new();
-    while bytes.len() <= MAX_ERROR_BODY {
-        match joined(body.next_chunk(), call.cancellation(), http).await {
-            Some(Ok(chunk)) => bytes.extend_from_slice(&chunk),
-            _ => break,
-        }
-    }
-    let _ = body.close().await;
-    bytes.truncate(MAX_ERROR_BODY);
-    if let Some(mut error) = errors::route_error(dispatch.spec, head.status, &head.headers, &bytes)
-    {
-        dispatch.attach_context(&mut error, Some(head.status));
+    let bytes = error_body(head.body, call.cancellation(), http).await;
+    let status = head.status.as_u16();
+    if let Some(mut error) = errors::route_error(dispatch.spec, status, &head.headers, &bytes) {
+        dispatch.attach_context(&mut error, Some(status));
         return End::Fail(error);
     }
-    let mut error = errors::status_error(dispatch.codec, head.status, &bytes);
-    dispatch.attach_context(&mut error, Some(head.status));
+    let mut error = errors::status_error(dispatch.codec, status, &bytes);
+    dispatch.attach_context(&mut error, Some(status));
     let disabled = retry::retry_disabled(&head.headers);
-    if head.status == 401 && !disabled {
+    if status == 401 && !disabled {
         return End::Unauthorized(error);
     }
     let advice = head
@@ -516,7 +509,7 @@ async fn error_response(
         .get(&HeaderName::from_static("retry-after"))
         .and_then(|value| value.to_str().ok())
         .and_then(retry::retry_after);
-    match RetryFailure::status(head.status, advice, error.message().to_owned()) {
+    match RetryFailure::status(status, advice, error.message().to_owned()) {
         _ if errors::body_reports_usage_limit(&bytes) => End::Fail(error),
         Some(failure) if disabled => End::Retry(
             error,
@@ -665,7 +658,7 @@ fn decode_failure(error: DecodeError, delivered: bool, loss: ModelRetryLoss) -> 
 
 /// Runs `work`; on caller cancellation, cancels the exchange and still
 /// joins `work`, so transport cleanup is never detached.
-async fn joined<F: Future>(
+pub(crate) async fn joined<F: Future>(
     work: F,
     cancellation: &CancellationToken,
     http: &HttpCancellation,
@@ -710,38 +703,53 @@ fn wall_now() -> Option<SystemTime> {
 }
 
 /// A response head and its body.
-struct Head {
-    status: u16,
-    headers: Headers,
-    body: Body,
+pub(crate) struct Head {
+    pub(crate) status: crate::transport::StatusCode,
+    pub(crate) headers: Headers,
+    pub(crate) body: Body,
+}
+
+pub(crate) async fn error_body(
+    mut body: Body,
+    cancellation: &CancellationToken,
+    http: &HttpCancellation,
+) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    while bytes.len() < MAX_ERROR_BODY && !cancellation.is_cancelled() {
+        let Some(Ok(chunk)) = joined(body.next_chunk(), cancellation, http).await else {
+            break;
+        };
+        bytes.extend_from_slice(&chunk[..chunk.len().min(MAX_ERROR_BODY - bytes.len())]);
+    }
+    let _ = body.close().await;
+    bytes
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) type Upstream = crate::transport::Client;
+pub use crate::transport::Client;
 #[cfg(not(target_arch = "wasm32"))]
-type Body = crate::transport::ResponseBody;
+pub(crate) type Body = crate::transport::ResponseBody;
 
 #[cfg(not(target_arch = "wasm32"))]
-fn upstream(transport: &RouteTransport) -> Result<Upstream, ModelError> {
+fn upstream(transport: &RouteTransport) -> Result<Client, ModelError> {
     if let Some(client) = transport.custom_client() {
         return Ok(transport.client(client.clone()));
     }
-    let client =
-        crate::transport::Client::new(Limits::for_streaming_inference()).map_err(|_| {
-            let message = "the HTTP client could not be configured";
-            errors::unsent(ModelErrorKind::Unavailable, Rejection::Unavailable, message)
-        })?;
+    let client = Client::new(Limits::for_streaming_inference()).map_err(|_| {
+        let message = "the HTTP client could not be configured";
+        errors::unsent(ModelErrorKind::Unavailable, Rejection::Unavailable, message)
+    })?;
     Ok(transport.client(client))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn send(
-    client: &Upstream,
+pub(crate) async fn send(
+    client: &Client,
     request: Request,
     control: ExchangeControl,
 ) -> Result<Head, Failure> {
     let response = client.execute(request, control).await?;
-    let (status, headers) = (response.status().as_u16(), response.headers().clone());
+    let (status, headers) = (response.status(), response.headers().clone());
     Ok(Head {
         status,
         headers,
@@ -750,12 +758,30 @@ async fn send(
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) type Upstream = Arc<crate::transport::relay::RelayClient>;
+#[derive(Clone)]
+pub struct Client {
+    relay: Arc<crate::transport::relay::RelayClient>,
+    limits: Limits,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Client {
+    pub(crate) fn relayed_route(transport: &RouteTransport, limits: Limits) -> Option<Self> {
+        Some(Self {
+            relay: transport.gateway()?.clone(),
+            limits,
+        })
+    }
+
+    pub(crate) fn limits(&self) -> &Limits {
+        &self.limits
+    }
+}
 
 /// The host holds no upstream credentials: only a credential gateway sends.
 #[cfg(target_arch = "wasm32")]
-fn upstream(transport: &RouteTransport) -> Result<Upstream, ModelError> {
-    transport.gateway().cloned().ok_or_else(|| {
+fn upstream(transport: &RouteTransport) -> Result<Client, ModelError> {
+    Client::relayed_route(transport, Limits::for_streaming_inference()).ok_or_else(|| {
         let message = "a hosted route sends only through a credential gateway";
         errors::unsent(
             ModelErrorKind::InvalidConfiguration,
@@ -766,15 +792,17 @@ fn upstream(transport: &RouteTransport) -> Result<Upstream, ModelError> {
 }
 
 #[cfg(target_arch = "wasm32")]
-async fn send(
-    relay: &Upstream,
+pub(crate) async fn send(
+    client: &Client,
     request: Request,
     control: ExchangeControl,
 ) -> Result<Head, Failure> {
-    let limits = Limits::for_streaming_inference();
-    let response = relay.execute(&limits, request, control).await?;
+    let response = client
+        .relay
+        .execute(client.limits(), request, control.with_exact_fence())
+        .await?;
     let (status, headers) = (
-        response.status().as_u16(),
+        response.status(),
         Headers::from_host(response.headers().clone()),
     );
     Ok(Head {
@@ -785,11 +813,11 @@ async fn send(
 }
 
 #[cfg(target_arch = "wasm32")]
-struct Body(Box<crate::transport::relay::RelayResponse>);
+pub(crate) struct Body(Box<crate::transport::relay::RelayResponse>);
 
 #[cfg(target_arch = "wasm32")]
 impl Body {
-    async fn next_chunk(&mut self) -> Option<Result<Bytes, Failure>> {
+    pub(crate) async fn next_chunk(&mut self) -> Option<Result<Bytes, Failure>> {
         use crate::transport::relay::RelayBodyFrame;
         loop {
             match self.0.next_frame().await? {
@@ -800,7 +828,7 @@ impl Body {
         }
     }
 
-    async fn close(self) -> Result<(), Failure> {
+    pub(crate) async fn close(self) -> Result<(), Failure> {
         (*self.0).close().await;
         Ok(())
     }

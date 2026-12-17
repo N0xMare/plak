@@ -11,14 +11,14 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::auth::custody::CredentialFields;
-use crate::exchange::family::Client;
-use crate::exchange::lookup::{self, LookupBudget, LookupError};
+use crate::dispatch::Client;
+use crate::dispatch::lookup::{self, LookupBudget, LookupError};
 use crate::registry::models::{ModelTable, safe_id};
 use crate::registry::pins::{PinQuery, UpstreamPin, pin, pinned_url};
 use crate::transport::{HeaderMap, HeaderName, HeaderValue, Origin, StatusCode};
 
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
-const MAX_MODELS: usize = 2048;
+pub(crate) const MAX_MODELS: usize = 2048;
 const MAX_PAGES: usize = 8;
 const LIST_TIMEOUT: Duration = Duration::from_secs(20);
 /// The models path on all three API origins.
@@ -218,8 +218,8 @@ fn parse_page(paging: Paging, body: &[u8]) -> Result<(Vec<String>, Option<String
 }
 
 /// The one shared catalog deadline: every page and retry of an operation.
-pub(super) fn budget() -> Result<LookupBudget, CatalogError> {
-    crate::exchange::time::Instant::now()
+pub(crate) fn budget() -> Result<LookupBudget, CatalogError> {
+    lookup::Instant::now()
         .checked_add(LIST_TIMEOUT)
         .map(LookupBudget::from_deadline)
         .ok_or(CatalogError::Request)
@@ -244,16 +244,16 @@ pub(super) fn credential_headers(
 }
 
 /// One catalog GET, named by its logical URL, which one of `pins` must admit.
-pub(super) struct Get<'a> {
-    pub(super) pins: &'a [UpstreamPin],
-    pub(super) origin: &'a str,
-    pub(super) path: &'a str,
+pub(crate) struct Get<'a> {
+    pub(crate) pins: &'a [UpstreamPin],
+    pub(crate) origin: &'a str,
+    pub(crate) path: &'a str,
 }
 
 impl Get<'_> {
     /// Sends after the URL matched a pin and `credentials` carry exactly the
     /// pin's header names; `json` also requires a JSON media type.
-    pub(super) async fn send(
+    pub(crate) async fn send(
         &self,
         client: &Client,
         dial: &Origin,
@@ -269,9 +269,15 @@ impl Get<'_> {
             return Err(CatalogError::Credential);
         }
         headers.insert("accept", HeaderValue::from_static("application/json"));
-        let request =
-            crate::exchange::catalog::page_request(client, dial.clone(), self.path, headers)
-                .map_err(|_| CatalogError::Request)?;
+        let request = crate::transport::Request::new(
+            dial.clone(),
+            crate::transport::Method::GET,
+            self.path,
+            headers,
+            crate::transport::Bytes::new(),
+            client.limits(),
+        )
+        .map_err(|_| CatalogError::Request)?;
         let reply = if json {
             lookup::get_json(client, request, budget, MAX_BODY_BYTES).await
         } else {
@@ -286,6 +292,126 @@ impl Get<'_> {
         }
         Ok(reply.body.to_vec())
     }
+}
+
+#[cfg(any(feature = "openai", feature = "xai"))]
+pub(crate) fn accept_tokens<Row: Clone>(
+    rows: &[Row],
+    id: impl Fn(&Row) -> &str,
+) -> Result<Vec<Row>, &'static str> {
+    if rows.len() > MAX_MODELS {
+        return Err("exceeds the row bound");
+    }
+    let mut seen = BTreeSet::new();
+    rows.iter()
+        .filter(|row| safe_id(id(row)))
+        .map(|row| {
+            if !seen.insert(id(row)) {
+                return Err("repeats a model id");
+            }
+            Ok(row.clone())
+        })
+        .collect()
+}
+
+#[cfg(any(feature = "openai", feature = "xai"))]
+pub(crate) fn has_marker(id: &str, markers: &[&str]) -> bool {
+    let id = id.to_ascii_lowercase();
+    markers.iter().any(|marker| id.contains(marker))
+}
+
+// Keep each provider's nominal model and status types at the public boundary.
+#[cfg(any(feature = "openai", feature = "xai"))]
+macro_rules! model_accessors {
+    ($status:ty) => {
+        /// Exact model id.
+        #[must_use]
+        pub fn id(&self) -> &str {
+            &self.id
+        }
+        /// Admission status under the reviewed profile rules.
+        #[must_use]
+        pub const fn status(&self) -> &$status {
+            &self.status
+        }
+        /// Published effort levels in reviewed ladder order.
+        #[must_use]
+        pub fn efforts(&self) -> &[plakous_model::ReasoningEffort] {
+            &self.efforts
+        }
+        /// Output token bound for this model.
+        #[must_use]
+        pub const fn max_tokens(&self) -> u32 {
+            self.max_tokens
+        }
+        /// Working-window cap, when one is reviewed.
+        #[must_use]
+        pub const fn price_threshold_input_tokens(&self) -> Option<u64> {
+            self.price_threshold_input_tokens
+        }
+    };
+}
+#[cfg(any(feature = "openai", feature = "xai"))]
+pub(crate) use model_accessors;
+
+// The chosen input window is bound separately. The v2 xAI encoding omits
+// the profile frame entirely; the other two encode even an empty profile.
+#[cfg(any(feature = "openai", feature = "xai", feature = "anthropic"))]
+pub(crate) fn facts_digest(
+    domain: &[u8],
+    id: &str,
+    profile: Option<&str>,
+    efforts: &[plakous_model::ReasoningEffort],
+    max_tokens: u32,
+) -> String {
+    let efforts = efforts
+        .iter()
+        .map(|effort| match effort {
+            plakous_model::ReasoningEffort::None => "none",
+            plakous_model::ReasoningEffort::Low => "low",
+            plakous_model::ReasoningEffort::Medium => "medium",
+            plakous_model::ReasoningEffort::High => "high",
+            plakous_model::ReasoningEffort::XHigh => "xhigh",
+            plakous_model::ReasoningEffort::Max => "max",
+            _ => "other",
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let limit = max_tokens.to_be_bytes();
+    let mut parts = vec![domain, id.as_bytes()];
+    if let Some(profile) = profile {
+        parts.push(profile.as_bytes());
+    }
+    parts.extend([efforts.as_bytes(), &limit]);
+    plakous_model::sha256_hex(&parts)
+}
+
+#[cfg(all(
+    feature = "gateway-client",
+    not(target_arch = "wasm32"),
+    any(feature = "openai", feature = "xai", feature = "anthropic")
+))]
+pub(crate) fn json_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    headers.insert("accept", HeaderValue::from_static("application/json"));
+    headers
+}
+#[cfg(any(feature = "xai", all(feature = "openai", not(target_arch = "wasm32"))))]
+pub(crate) fn client(
+    transport: &crate::transport::RouteTransport,
+    #[cfg(not(target_arch = "wasm32"))] observer: Option<
+        std::sync::Arc<dyn crate::transport::ExchangeObserver>,
+    >,
+) -> Result<Client, &'static str> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let client =
+            Client::new_http1(crate::transport::Limits::default()).map_err(|_| "request failed")?;
+        Ok(transport.client(client.with_observer(observer)))
+    }
+    #[cfg(target_arch = "wasm32")]
+    Client::relayed_route(transport, crate::transport::Limits::default())
+        .ok_or("requires gateway custody")
 }
 
 #[cfg(test)]

@@ -11,7 +11,7 @@ pub enum NativeCodexAuthError {
     CompatibilityDrift(crate::auth::CompatibilityDrift),
     /// Transient model lookup retries exhausted their bounded budget.
     #[error(transparent)]
-    Lookup(crate::exchange::lookup::LookupError),
+    Lookup(crate::dispatch::lookup::LookupError),
     /// The exact experimental notice was not accepted.
     #[error("native Codex compatibility profile was not accepted exactly")]
     ProfileNotAccepted,

@@ -193,7 +193,7 @@ impl ProviderUsage {
 }
 
 /// One Messages response stream.
-pub(crate) struct MessagesDecoder {
+pub struct MessagesDecoder {
     binding: Binding,
     clock: Arc<dyn Clock>,
     ids: Arc<dyn IdGenerator>,
@@ -225,7 +225,7 @@ impl MessagesDecoder {
     /// A decoder for one attempt of the call `binding` describes. Item and
     /// call ids come from `clock` and `ids`; `request_id` is the HTTP
     /// request id, when the response carried a valid one.
-    pub(crate) fn new(
+    pub fn new(
         binding: Binding,
         clock: Arc<dyn Clock>,
         ids: Arc<dyn IdGenerator>,
@@ -381,7 +381,7 @@ impl MessagesDecoder {
 fn in_band_error(data: &str) -> DecodeError {
     let facts = ProviderErrorFacts::from_error_body(data.as_bytes());
     let message = facts.message.as_ref().map_or("", SafeDiagnostic::as_str);
-    let kind = if crate::exchange::attempt::body_reports_usage_limit(data.as_bytes()) {
+    let kind = if crate::dispatch::errors::body_reports_usage_limit(data.as_bytes()) {
         ModelErrorKind::QuotaExceeded
     } else {
         error_kind(facts.code.as_deref(), message)

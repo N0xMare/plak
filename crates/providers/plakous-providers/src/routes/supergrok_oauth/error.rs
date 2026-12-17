@@ -11,7 +11,7 @@ pub enum XaiNativeAuthError {
     CompatibilityDrift(crate::auth::CompatibilityDrift),
     /// Transient model lookup retries exhausted their bounded budget.
     #[error(transparent)]
-    Lookup(crate::exchange::lookup::LookupError),
+    Lookup(crate::dispatch::lookup::LookupError),
     /// The caller did not explicitly accept the exact pinned revision.
     #[error("the exact xAI compatibility profile was not accepted")]
     CompatibilityNotAccepted,

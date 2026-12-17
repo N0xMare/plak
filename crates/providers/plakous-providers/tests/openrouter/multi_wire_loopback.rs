@@ -54,21 +54,22 @@ const PRE_DISPATCH_DEADLINE: Duration = Duration::from_millis(400);
 
 #[test]
 fn pre_dispatch_deadline_excludes_even_the_shortest_jittered_retry() -> TestResult {
-    use plakous_providers::exchange::attempt::{
-        FailurePoint, Jitter, ObservationSnapshot, ProviderAcceptance, ReplaySafety, RetryPolicy,
-        TerminalFacts,
+    use plakous_providers::dispatch::retry::{AttemptFacts, FailurePoint, Jitter, RetryPolicy};
+    let facts = AttemptFacts {
+        physical: 1,
+        ..AttemptFacts::default()
     };
-    let facts = TerminalFacts::from_snapshot(ObservationSnapshot {
-        physical_attempts: 1,
-        provider_acceptance: ProviderAcceptance::NotAccepted,
-        visible_output: false,
-        replay_safety: ReplaySafety::CostOnly,
-        hosted_effects_possible: false,
-        logical_success: false,
-    });
     for jitter in [Jitter::SHORTEST, Jitter::LONGEST] {
         let delay = RetryPolicy::TURN
-            .next_delay(facts, FailurePoint::Refused, None, Duration::ZERO, jitter)
+            .next_wait(
+                facts,
+                facts.physical,
+                FailurePoint::Refused,
+                None,
+                Duration::ZERO,
+                jitter,
+            )
+            .delay()
             .ok_or_else(|| io::Error::other("one retry is eligible"))?;
         assert!(
             delay > PRE_DISPATCH_DEADLINE,

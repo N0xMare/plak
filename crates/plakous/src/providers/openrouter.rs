@@ -8,7 +8,7 @@ use plakous_model::{
     IntegrationClass, MeasurementCertificate, ProtocolId, ProviderBehaviorConfiguration,
     RuntimeModelAuthority, Timestamp,
 };
-use plakous_providers::exchange::family::Client;
+use plakous_providers::dispatch::Client;
 use plakous_providers::registry::Api;
 use plakous_providers::routes::openrouter::{self as route, OpenRouterRoute};
 #[cfg(not(target_arch = "wasm32"))]

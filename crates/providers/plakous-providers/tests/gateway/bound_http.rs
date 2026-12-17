@@ -770,83 +770,10 @@ fn assert_dispatch_replacement(dispatches: &Dispatches, proof: plakous_model::Mo
     assert_ne!(records[0].0, records[1].0);
 }
 
-#[cfg(feature = "exchange")]
+#[cfg(feature = "dispatch")]
 #[tokio::test(start_paused = true)]
 async fn a_429_retry_and_401_refresh_each_admit_a_fresh_v3_transmission() -> TestResult {
-    use plakous_providers::exchange::attempt::{FamilyAttemptCore, PhysicalRequestOutcome};
-    use plakous_providers::exchange::family::{
-        FamilyExchange, FamilyExchangeHooks, Generation, GenerationEnd, Reauthorization,
-        RetryDelivery, RetryFailure,
-    };
-
-    struct ScriptedExchange {
-        core: FamilyAttemptCore,
-        client: Client,
-        fence: plakous_model::ModelDispatchFence,
-        reauthorized: Vec<bool>,
-    }
-
-    impl FamilyExchangeHooks for ScriptedExchange {
-        type Result = u16;
-        type Terminal = u16;
-
-        fn core(&self) -> &FamilyAttemptCore {
-            &self.core
-        }
-        fn dispatch_fence(&self) -> Option<&plakous_model::ModelDispatchFence> {
-            Some(&self.fence)
-        }
-
-        async fn exchange(&mut self, _: Generation) -> GenerationEnd<u16> {
-            self.core.physical_request_started().unwrap();
-            let response = self
-                .client
-                .execute(
-                    request().unwrap(),
-                    control()
-                        .with_resumable_relay()
-                        .with_dispatch_fence(Some(self.fence.clone())),
-                )
-                .await
-                .unwrap();
-            let status = response.status().as_u16();
-            let mut body = response.into_body();
-            while let Some(frame) = body.next_chunk().await {
-                frame.unwrap();
-            }
-            self.core
-                .physical_request_finished(PhysicalRequestOutcome::DefiniteRejection)
-                .unwrap();
-            match status {
-                401 => GenerationEnd::Renew(status),
-                429 => GenerationEnd::Retry {
-                    terminal: status,
-                    failure: RetryFailure::status(status, true, None, String::new()).unwrap(),
-                },
-                _ => GenerationEnd::Finished(status),
-            }
-        }
-        fn announce_retry(
-            &mut self,
-            _: plakous_model::ModelRetry,
-        ) -> impl Future<Output = bool> + Send {
-            std::future::ready(true)
-        }
-        fn reauthorize(&mut self, renew: bool) -> impl Future<Output = Reauthorization> + Send {
-            self.reauthorized.push(renew);
-            std::future::ready(Reauthorization::Send(None))
-        }
-        fn finish(&mut self, terminal: u16, _: bool) -> impl Future<Output = u16> + Send {
-            std::future::ready(terminal)
-        }
-        fn cancelled(&mut self) -> u16 {
-            0
-        }
-        fn deadline(&mut self, terminal: u16) -> impl Future<Output = u16> + Send {
-            std::future::ready(terminal)
-        }
-    }
-
+    use plakous_providers::dispatch::retry::{AttemptFacts, RetryBudget, RetryFailure};
     for status in [429, 401] {
         let port = live_script()?;
         let mut refusal = Frame::Head(Head {
@@ -874,25 +801,38 @@ async fn a_429_retry_and_401_refresh_each_admit_a_fresh_v3_transmission() -> Tes
         output.extend(Frame::End(RelayEnd::Complete {}).encode()?);
         port.push(Ok(frame_reply(vec![output])));
         let (fence, dispatches) = dispatch_fence();
-        let core = FamilyAttemptCore::default();
-        core.admit(plakous_providers::exchange::attempt::ReplaySafety::CostOnly)?;
-        let mut exchange = ScriptedExchange {
-            core,
-            client: port.caller(Limits::default())?,
-            fence,
-            reauthorized: Vec::new(),
-        };
-        let result = FamilyExchange {
-            timeout: std::time::Duration::from_secs(5),
-            hard_deadline: None,
-            turn_rooted: true,
-            redispatch_available: true,
-            retry_delivery: RetryDelivery::BeforeDelay,
+        let client = port.caller(Limits::default())?;
+        for expected in [status, 200] {
+            let response = client
+                .execute(
+                    request()?,
+                    control()
+                        .with_resumable_relay()
+                        .with_dispatch_fence(Some(fence.clone())),
+                )
+                .await?;
+            let actual = response.status().as_u16();
+            assert_eq!(actual, expected);
+            let mut body = response.into_body();
+            while let Some(frame) = body.next_chunk().await {
+                frame?;
+            }
+            match actual {
+                401 => {
+                    assert!(RetryBudget::default().permits_renewal(AttemptFacts {
+                        physical: 1,
+                        ..AttemptFacts::default()
+                    }));
+                    fence.permit_retry(plakous_model::ModelDispatchRetry::Refused);
+                }
+                429 => fence.permit_retry(
+                    RetryFailure::status(actual, None, String::new())
+                        .unwrap()
+                        .dispatch_retry(),
+                ),
+                _ => break,
+            }
         }
-        .run(&mut exchange, &plakous_model::CancellationToken::new())
-        .await;
-        assert_eq!(result, 200);
-        assert_eq!(exchange.reauthorized, vec![status == 401]);
         assert_eq!(
             port.requests
                 .lock()

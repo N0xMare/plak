@@ -55,21 +55,20 @@ impl RetrievalPort for OpenRouterRetrievalPort {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plakous_providers::exchange::side_request::{
-        RetrievalError as SideError, RetrievalErrorKind as SideKind, RetrievalOutcome,
-        RetrievalSource, RetrievalUsage,
+    use plakous_providers::codec::side::{
+        Retrieved, SideError, SideErrorKind as SideKind, SideUsage, Source,
     };
 
     #[test]
     fn outcomes_and_errors_map_onto_the_neutral_port() {
-        let mapped = outcome(RetrievalOutcome {
+        let mapped = outcome(Retrieved {
             exchanges: 1,
             text: "answer".to_owned(),
-            sources: vec![RetrievalSource {
+            sources: vec![Source {
                 url: "https://example.com/".to_owned(),
                 title: None,
             }],
-            usage: RetrievalUsage {
+            usage: SideUsage {
                 input_tokens: 3,
                 output_tokens: 2,
                 hosted_requests: 1,

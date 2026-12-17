@@ -93,6 +93,7 @@ pub struct Receipt {
     row: Row,
 }
 impl Receipt {
+    #[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
     pub(crate) fn continues(&self, facts: &AccountFacts, now: u64) -> bool {
         now >= self.observed
             && now < self.expires_at()
@@ -458,12 +459,12 @@ pub async fn fetch(
     custodian: &dyn crate::auth::custody::CredentialCustodian,
     slot: &CustodySlot,
     gate: Option<std::sync::Arc<dyn crate::auth::subscription_limit::SubscriptionRequestGate>>,
-    budget: crate::exchange::lookup::LookupBudget,
+    budget: crate::dispatch::lookup::LookupBudget,
     renewing: Option<&Receipt>,
 ) -> Result<Catalog, CatalogError> {
     use super::usage;
     use crate::auth::{custody::RefreshRequest, subscription_limit::CatalogRequestDispatch};
-    use crate::exchange::lookup::{LookupError, get_with_dispatch};
+    use crate::dispatch::lookup::{LookupError, get_with_dispatch};
     use CatalogError::{Changed, Unavailable};
     let url = match slot.kind() {
         "codex" => "https://chatgpt.com/backend-api/codex/models?client_version=0.177.3",

@@ -126,29 +126,6 @@ pub(crate) fn http_response(status: &str, body: &[u8]) -> Vec<u8> {
     response(status, "application/json", body, "")
 }
 
-/// An expired listing must refuse before connecting, even with valid authority.
-#[cfg(any(feature = "openai", feature = "anthropic", feature = "xai"))]
-pub(crate) async fn expired_listing<T, E: std::fmt::Display>(
-    list: impl AsyncFnOnce(&Client, Origin, std::time::Instant) -> Result<T, E>,
-) -> TestResult {
-    use std::time::{Duration, Instant};
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let origin = Origin::parse(&format!("https://{}/", listener.local_addr()?))?;
-    let client = Client::new_http1(Limits::default())?;
-    let deadline = Instant::now();
-    tokio::time::sleep(Duration::from_millis(5)).await;
-    let Err(error) = list(&client, origin, deadline).await else {
-        return Err("expired listing succeeded".into());
-    };
-    assert!(error.to_string().contains("DeadlineExceeded"), "{error}");
-    let accepted = tokio::time::timeout(Duration::from_millis(50), listener.accept()).await;
-    assert!(
-        accepted.is_err(),
-        "a past deadline must not open a connection"
-    );
-    Ok(())
-}
-
 /// One request per connection. A client enforcing a body bound may close early.
 #[cfg(any(feature = "openai", feature = "anthropic", feature = "xai"))]
 #[allow(

@@ -17,10 +17,13 @@
     reason = "golden fixtures construct literal values"
 )]
 
+mod canon;
+mod configured;
 mod golden;
 mod oauth;
 mod peer;
 mod plans;
+mod replies;
 mod routes;
 mod sse;
 mod stream;

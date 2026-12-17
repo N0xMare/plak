@@ -38,25 +38,18 @@ gateway-protocol = ["dep:base64", "dep:serde", "dep:serde_json", "dep:zeroize"]
 hosted-retrieval = ["dep:plakous-model"]
 gateway-client = ["transport", "gateway-protocol", "dep:getrandom", "futures-util/async-await", "tokio/macros", "tokio/io-util"]
 gateway-server = ["transport", "gateway-protocol", "dep:subtle", "hyper/server", "tokio/io-util"]
-exchange = [
-    "transport", "dep:plakous-model", "dep:futures-channel", "futures-util/sink",
-    "dep:getrandom", "dep:httpdate", "dep:serde_json",
-    "tokio/macros", "dep:tower-service",
+dispatch = [
+    "auth", "transport", "dep:futures-channel", "futures-util/sink",
+    "dep:httpdate", "serde_json/raw_value", "tokio/macros",
 ]
-responses = [
-    "auth", "exchange", "dep:futures-core", "dep:serde", "serde_json/raw_value",
-    "tokio/time", "dep:uuid",
-]
-messages = ["exchange", "dep:base64", "dep:serde", "serde_json/raw_value"]
-chat-completions = [
-    "exchange", "dep:base64", "dep:serde", "serde_json/raw_value",
-    "dep:unicode-general-category",
-]
-anthropic = ["auth", "messages", "dep:time", "tokio/rt", "tokio/time"]
+responses = ["dispatch"]
+messages = ["dispatch"]
+chat-completions = ["dispatch"]
+anthropic = ["messages", "dep:time", "tokio/rt", "tokio/time"]
 anthropic-native-auth = ["anthropic", "auth-refresh"]
-openai = ["responses"]
+openai = ["responses", "dep:uuid"]
 openai-native-auth = ["openai", "auth-jwt", "tokio/io-util", "tokio/macros"]
-openai-compat = ["auth", "chat-completions"]
+openai-compat = ["chat-completions"]
 openrouter = ["responses", "messages", "chat-completions"]
 xai = ["responses", "dep:time", "dep:tracing"]
 xai-native-auth = ["xai", "auth-jwt", "futures-util/async-await", "tokio/io-util"]
@@ -71,7 +64,6 @@ openrouter-test-clock = []
 base64 = { workspace = true, optional = true }
 bytes = { workspace = true, optional = true }
 futures-channel = { workspace = true, features = ["sink"], optional = true }
-futures-core = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
@@ -85,9 +77,7 @@ subtle = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 time = { version = "0.3", features = ["parsing"], optional = true }
 tokio = { workspace = true, optional = true }
-tower-service = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
-unicode-general-category = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
 uuid = { workspace = true, optional = true }
 zeroize = { workspace = true, optional = true }
@@ -125,7 +115,6 @@ rustls = { workspace = true, features = ["ring", "std", "tls12"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "test-util", "time"] }
 tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
-tower-service.workspace = true
 uuid.workspace = true
 
 [lints]

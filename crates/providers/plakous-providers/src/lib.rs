@@ -1,4 +1,4 @@
-//! Provider adapters, protocol families, shared transport and authentication.
+//! Provider adapters, wire codecs, shared transport and authentication.
 
 #![forbid(unsafe_code)]
 
@@ -10,10 +10,10 @@
 ))]
 pub mod anthropic {
     pub use crate::auth::api_key::ApiKey;
-    pub use crate::codec::side::{Query as RetrievalQuery, Retrieved, SideError, SideErrorKind};
-    pub use crate::families::messages::{
+    pub use crate::codec::messages::configuration::{
         MessagesProviderConfigurationError, compile_messages_oauth_configuration,
     };
+    pub use crate::codec::side::{Query as RetrievalQuery, Retrieved, SideError, SideErrorKind};
     #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
     pub use crate::routes::anthropic_api::models_probe;
     pub use crate::routes::anthropic_api::{
@@ -50,38 +50,22 @@ pub mod anthropic {
 #[cfg(feature = "auth")]
 pub mod auth;
 #[cfg(all(
-    feature = "auth",
-    feature = "exchange",
+    feature = "dispatch",
     any(not(target_arch = "wasm32"), feature = "gateway-client")
 ))]
 pub mod codec;
 #[cfg(all(
-    feature = "auth",
-    feature = "exchange",
+    feature = "dispatch",
     any(not(target_arch = "wasm32"), feature = "gateway-client")
 ))]
 pub mod dispatch;
-#[cfg(feature = "exchange")]
-pub mod exchange;
-pub mod families;
 #[cfg(feature = "gateway-protocol")]
 pub mod gateway;
 /// Release-qualified retrieval tables without provider transports.
 #[cfg(feature = "hosted-retrieval")]
 pub mod hosted_retrieval;
 #[cfg(all(
-    test,
-    not(target_arch = "wasm32"),
-    any(
-        feature = "anthropic-native-auth",
-        feature = "openai-native-auth",
-        feature = "xai-native-auth",
-    ),
-))]
-mod native_auth_fixture;
-#[cfg(all(
-    feature = "auth",
-    feature = "exchange",
+    feature = "dispatch",
     any(not(target_arch = "wasm32"), feature = "gateway-client")
 ))]
 pub mod oauth;
@@ -110,20 +94,17 @@ pub mod openrouter {
     pub use crate::routes::openrouter::*;
 }
 #[cfg(all(
-    feature = "auth",
-    feature = "exchange",
+    feature = "dispatch",
     any(not(target_arch = "wasm32"), feature = "gateway-client")
 ))]
 pub mod registry;
 #[cfg(all(
-    feature = "auth",
-    feature = "exchange",
+    feature = "dispatch",
     any(not(target_arch = "wasm32"), feature = "gateway-client")
 ))]
 pub mod routes;
 #[cfg(all(
-    feature = "auth",
-    feature = "exchange",
+    feature = "dispatch",
     any(not(target_arch = "wasm32"), feature = "gateway-client")
 ))]
 pub mod seam;

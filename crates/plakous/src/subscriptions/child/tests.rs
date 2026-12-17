@@ -8,7 +8,7 @@
 use super::*;
 use crate::subscriptions::codex::map_codex_error;
 use crate::subscriptions::{NativeProvider, NativeSubscriptions, SubscriptionPaths};
-use plakous_providers::exchange::lookup::{LookupBudget, get_json};
+use plakous_providers::dispatch::lookup::{LookupBudget, get_json};
 use plakous_providers::transport::{Bytes, Client, HeaderMap, Limits, Method, Origin, Request};
 use std::sync::{
     Arc,

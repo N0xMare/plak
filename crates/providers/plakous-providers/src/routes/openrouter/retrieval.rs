@@ -16,12 +16,9 @@ use super::{
     OpenRouterRoute, ReasoningFacts, attribution, extensions,
 };
 use crate::codec::side::{Hosted, Query, RetrievalRequest, SideRoute};
+use crate::codec::side::{RetrievalLimits, Retrieved, SideError, SideErrorKind};
+use crate::dispatch::Client;
 use crate::dispatch::DispatchGuard;
-use crate::exchange::family::Client;
-use crate::exchange::side_request::{
-    RetrievalError, RetrievalErrorKind, RetrievalLimits, RetrievalOutcome, RetrievalSource,
-    RetrievalUsage,
-};
 use crate::registry::{Api, HeaderList};
 use crate::transport::{Origin, RouteTransport};
 
@@ -118,46 +115,14 @@ impl OpenRouterRetrieval {
         &self,
         request: &RetrievalRequest,
         cancellation: &CancellationToken,
-    ) -> Result<RetrievalOutcome, RetrievalError> {
+    ) -> Result<Retrieved, SideError> {
         if self.clock.now() >= self.expires_at {
-            return Err(RetrievalError::new(
-                RetrievalErrorKind::Unauthorized,
+            return Err(SideError::new(
+                SideErrorKind::Unauthorized,
                 "side request authority is not current: the model's discovery evidence expired",
             ));
         }
-        let retrieved = self.side.retrieve(request, cancellation).await;
-        let retrieved = retrieved.map_err(|error| {
-            use crate::codec::side::SideErrorKind as S;
-            let kind = match error.kind {
-                S::InvalidRequest => RetrievalErrorKind::InvalidRequest,
-                S::Unauthorized => RetrievalErrorKind::Unauthorized,
-                S::Rejected => RetrievalErrorKind::Rejected,
-                S::Unavailable => RetrievalErrorKind::Unavailable,
-                S::InvalidResponse => RetrievalErrorKind::InvalidResponse,
-                S::Cancelled => RetrievalErrorKind::Cancelled,
-            };
-            let mapped = RetrievalError::new(kind, error.message.as_str());
-            let mapped = mapped.with_physical_requests(error.physical);
-            match error.status {
-                Some(status) => mapped.with_status(status),
-                None => mapped,
-            }
-        })?;
-        Ok(RetrievalOutcome {
-            text: retrieved.text,
-            sources: (retrieved.sources.into_iter())
-                .map(|source| RetrievalSource {
-                    url: source.url,
-                    title: source.title,
-                })
-                .collect(),
-            usage: RetrievalUsage {
-                input_tokens: retrieved.usage.input_tokens,
-                output_tokens: retrieved.usage.output_tokens,
-                hosted_requests: retrieved.usage.hosted_requests,
-            },
-            exchanges: retrieved.exchanges,
-        })
+        self.side.retrieve(request, cancellation).await
     }
 }
 

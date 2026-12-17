@@ -23,7 +23,7 @@ use plakous_model::{
 
 use super::anthropic_api::{
     ANTHROPIC_API_VERSION, ANTHROPIC_MESSAGES_PATH, ANTHROPIC_PLATFORM_ORIGIN, AnthropicRetrieval,
-    BASE_COMPAT, BASE_RECORD, ClaudeCostume,
+    BASE_RECORD, ClaudeCostume,
 };
 use super::claude_cch::{attest_claude_oauth_cch, claude_oauth_billing_header};
 use crate::auth::CompatibilityDrift;
@@ -31,8 +31,8 @@ use crate::auth::custody::{
     CredentialCustodian, CustodyError, CustodySlot, PinPath, PinQuery, RefreshRequest, UpstreamPin,
 };
 use crate::codec::LowerError;
+use crate::dispatch::Client;
 use crate::dispatch::DispatchGuard;
-use crate::exchange::family::Client;
 use crate::registry::models::{self, ClaudeOAuthRow, ModelRow, ModelTable};
 use crate::registry::{
     Api, AuthSpec, Compat, HeaderList, MessagesCompat, RecordSpec, RequestCx, RouteHooks, RouteSpec,
@@ -129,7 +129,7 @@ pub static SPEC: RouteSpec = RouteSpec {
         context_management: true,
         diagnostics: true,
         output_cap_from_model_default: true,
-        ..BASE_COMPAT
+        ..crate::codec::messages::ANTHROPIC
     }),
     hooks: RouteHooks {
         headers,

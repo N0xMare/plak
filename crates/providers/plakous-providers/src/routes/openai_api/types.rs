@@ -7,7 +7,7 @@ use super::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::{OpenAiPlatformModel, SelectedProviderConfiguration};
-use crate::families::responses::ResponsesStreamLimits;
+use crate::codec::responses::ResponsesStreamLimits;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::time::Duration;
 use url::Url;

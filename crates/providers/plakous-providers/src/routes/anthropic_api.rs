@@ -29,11 +29,11 @@ use crate::auth::custody::{
 };
 use crate::codec::LowerError;
 use crate::codec::side::{Hosted, Query, RetrievalRequest, Retrieved, SideError, SideRoute};
+use crate::dispatch::Client;
 use crate::dispatch::DispatchGuard;
-use crate::exchange::family::Client;
 use crate::registry::models::{self, AnthropicApiRow, Lifecycle, ModelRow, ModelTable};
 use crate::registry::{
-    Api, AuthSpec, Compat, HeaderList, MessagesCompat, RecordSpec, RequestCx, RouteHooks, RouteSpec,
+    Api, AuthSpec, Compat, HeaderList, RecordSpec, RequestCx, RouteHooks, RouteSpec,
 };
 use crate::seam::{self, ConnectOptions, OpenRequest};
 use crate::transport::{Origin, RouteTransport};
@@ -81,21 +81,6 @@ pub const ANTHROPIC_API_UPSTREAM_PINS: &[UpstreamPin] = &[
     },
 ];
 
-/// The Messages flags both Anthropic rows start from.
-pub(crate) const BASE_COMPAT: MessagesCompat = MessagesCompat {
-    prompt_cache: true,
-    top_level_prompt_cache: false,
-    prompt_cache_ttl: Some("1h"),
-    omit_disabled_thinking: false,
-    strict_thinking_replay: true,
-    thinking_display: None,
-    system_prefixes: &[],
-    metadata_user_id: false,
-    context_management: false,
-    diagnostics: false,
-    output_cap_from_model_default: false,
-};
-
 /// The record identity both Anthropic rows share, before the route's own.
 pub(crate) const BASE_RECORD: RecordSpec = RecordSpec {
     family: "messages",
@@ -120,7 +105,7 @@ pub static SPEC: RouteSpec = RouteSpec {
         header: KeyHeaderForm::Raw,
     },
     pins: ANTHROPIC_API_UPSTREAM_PINS,
-    compat: Compat::Messages(BASE_COMPAT),
+    compat: Compat::Messages(crate::codec::messages::ANTHROPIC),
     hooks: RouteHooks {
         headers,
         finalize_body: None,
@@ -141,7 +126,7 @@ fn headers(cx: &RequestCx<'_>, headers: &mut HeaderList) -> Result<(), LowerErro
 #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
 #[must_use]
 pub fn models_probe() -> crate::auth::custody::ProbeRead {
-    let mut headers = crate::exchange::catalog::json_headers();
+    let mut headers = crate::registry::catalog::json_headers();
     headers.insert(
         "anthropic-version",
         crate::transport::HeaderValue::from_static(ANTHROPIC_API_VERSION),
@@ -278,7 +263,7 @@ impl AnthropicApiModel {
     /// output limit.
     #[must_use]
     pub fn facts_digest(&self) -> String {
-        crate::exchange::catalog::reviewed::facts_digest(
+        crate::registry::catalog::facts_digest(
             b"anthropic.api-model-facts.v2",
             self.id(),
             Some(self.family),
@@ -603,7 +588,7 @@ async fn connect(
             "Anthropic API output bound exceeds the admitted model's own output limit",
         ));
     }
-    crate::families::messages::validate_messages_api_behavior(&behavior)
+    crate::codec::messages::configuration::validate_messages_api_behavior(&behavior)
         .map_err(AnthropicError::new)?;
     let account_binding = Digest::sha256(
         DigestDomain::ModelBinding,
@@ -703,7 +688,7 @@ fn configuration(
     let semantic = ProviderSemanticEvidence::new(4, evidence).map_err(AnthropicError::new)?;
     let binding = ResolvedProviderAuthorityBinding::new(descriptor, authority, semantic)
         .map_err(AnthropicError::new)?;
-    crate::families::messages::compile_messages_api_configuration(
+    crate::codec::messages::configuration::compile_messages_api_configuration(
         &selected,
         descriptor.clone(),
         binding,

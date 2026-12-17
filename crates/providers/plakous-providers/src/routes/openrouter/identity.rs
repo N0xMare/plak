@@ -19,10 +19,6 @@ use super::{
     OpenRouterBuildError, OpenRouterChatModelEvidence, OpenRouterRetentionPolicy,
     OpenRouterRouteIdentity, REVIEWED_AT,
 };
-use crate::families::responses::{
-    ResponsesRequestPolicy, ResponsesRouterPolicy,
-    compile_provider_configuration_with_implementation_and_router_policy,
-};
 use crate::registry::Api;
 use crate::registry::openrouter::{Endpoint, ModelEvidence, ReasoningFacts};
 
@@ -323,21 +319,33 @@ pub(super) fn compile(
                 ProviderSemanticEvidence::new(1, semantic)?,
             )?;
             let retention = retention.ok_or(OpenRouterBuildError::MissingRetentionPolicy)?;
-            let router = ResponsesRouterPolicy::gateway_managed(
-                retention.data_collection().map(str::to_owned),
-                retention.zdr(),
+            let router = Digest::sha256(
+                DigestDomain::ModelBinding,
+                1,
+                &[
+                    b"responses-router-policy-gateway-managed-v1",
+                    if retention.data_collection().is_some() {
+                        b"data-collection-selected"
+                    } else {
+                        b"data-collection-absent"
+                    },
+                    retention.data_collection().unwrap_or_default().as_bytes(),
+                    match retention.zdr() {
+                        None => b"zdr-absent",
+                        Some(true) => b"zdr-true",
+                        Some(false) => b"zdr-false",
+                    },
+                ],
             )
             .map_err(|_| OpenRouterBuildError::Configuration)?;
-            return Ok(
-                compile_provider_configuration_with_implementation_and_router_policy(
-                    &selected,
-                    descriptor.clone(),
-                    implementation,
-                    authority,
-                    ResponsesRequestPolicy::openrouter_stateless(),
-                    Some(&router),
-                )?,
-            );
+            return Ok(crate::codec::responses::configuration::compile(
+                &selected,
+                descriptor.clone(),
+                implementation,
+                authority,
+                super::RESPONSES.compat,
+                Some(router),
+            )?);
         }
         Api::Chat => (
             json(&(

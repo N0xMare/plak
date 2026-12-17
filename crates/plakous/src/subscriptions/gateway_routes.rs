@@ -81,9 +81,9 @@ pub enum GatewaySubscriptionError {
 /// A Responses compile failure, typed where the caller can correct it.
 #[cfg(any(feature = "codex", feature = "grok"))]
 fn responses_configuration(
-    error: plakous_providers::families::responses::ResponsesProviderConfigurationError,
+    error: plakous_providers::codec::responses::ResponsesProviderConfigurationError,
 ) -> GatewaySubscriptionError {
-    use plakous_providers::families::responses::ResponsesProviderConfigurationError as Error;
+    use plakous_providers::codec::responses::ResponsesProviderConfigurationError as Error;
     match error {
         Error::ParallelToolsMismatch { admitted } => {
             GatewaySubscriptionError::ParallelTools { admitted }

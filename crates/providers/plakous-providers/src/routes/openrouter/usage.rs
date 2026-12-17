@@ -8,7 +8,7 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use super::{OpenRouterAuthError, OpenRouterCredentialPurpose, OpenRouterRoute};
-use crate::exchange::family::Client;
+use crate::dispatch::Client;
 use crate::registry::catalog::CatalogError;
 
 /// Maximum body accepted by the allowance decoder.

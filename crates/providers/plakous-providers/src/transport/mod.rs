@@ -18,11 +18,7 @@ accepting any request byte is replaced once by a fresh one. An optional
 
 mod address;
 mod control;
-#[cfg(any(
-    not(target_arch = "wasm32"),
-    feature = "gateway-client",
-    feature = "exchange"
-))]
+#[cfg(any(not(target_arch = "wasm32"), feature = "gateway-client"))]
 mod custodied;
 mod error;
 #[cfg(any(
@@ -30,10 +26,7 @@ mod error;
     all(feature = "gateway-server", not(target_arch = "wasm32"))
 ))]
 mod gateway_wire;
-#[cfg(any(
-    feature = "gateway-client",
-    all(feature = "exchange", target_arch = "wasm32")
-))]
+#[cfg(feature = "gateway-client")]
 pub(crate) mod host_http;
 pub mod identity;
 mod limits;

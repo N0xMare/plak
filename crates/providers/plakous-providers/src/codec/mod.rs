@@ -22,13 +22,16 @@ pub use crate::dispatch::retry::ReplaySafety;
 use crate::registry::{Api, Compat};
 use crate::transport::SseMessage;
 
+#[cfg(all(test, any(feature = "messages", feature = "responses")))]
+#[path = "../../tests/parity/canon.rs"]
+mod canon;
 #[cfg(feature = "chat-completions")]
-pub(crate) mod chat;
+pub mod chat;
 #[cfg(feature = "messages")]
-pub(crate) mod messages;
+pub mod messages;
 #[cfg(feature = "responses")]
-pub(crate) mod responses;
-pub(crate) mod side;
+pub mod responses;
+pub mod side;
 
 /// Constructs one attempt's stream decoder bound to the call's lowered plan.
 pub type DecoderFactory = Arc<
@@ -73,7 +76,7 @@ pub const fn for_api(api: Api) -> Option<&'static dyn WireCodec> {
         Api::Messages => {
             #[cfg(feature = "messages")]
             {
-                Some(&messages::MessagesCodec)
+                Some(&messages::CODEC)
             }
             #[cfg(not(feature = "messages"))]
             {
@@ -93,7 +96,7 @@ pub const fn for_api(api: Api) -> Option<&'static dyn WireCodec> {
         Api::Chat => {
             #[cfg(feature = "chat-completions")]
             {
-                Some(&chat::ChatCodec)
+                Some(&chat::CHAT)
             }
             #[cfg(not(feature = "chat-completions"))]
             {

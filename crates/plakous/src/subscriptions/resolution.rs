@@ -222,10 +222,10 @@ impl SubscriptionResolutionEvidence {
 
 #[cfg(any(feature = "codex", feature = "grok"))]
 pub(super) fn responses_configuration_error(
-    error: plakous_providers::families::responses::ResponsesProviderConfigurationError,
+    error: plakous_providers::codec::responses::ResponsesProviderConfigurationError,
 ) -> super::NativeSubscriptionError {
     use super::NativeSubscriptionError as Refusal;
-    use plakous_providers::families::responses::ResponsesProviderConfigurationError as Error;
+    use plakous_providers::codec::responses::ResponsesProviderConfigurationError as Error;
     match error {
         Error::PolicyMismatch(field) => Refusal::ProviderConfigurationPolicyMismatch(field),
         Error::Identity => Refusal::ProviderConfigurationIdentityRejected,

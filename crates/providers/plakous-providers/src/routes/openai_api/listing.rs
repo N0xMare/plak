@@ -7,7 +7,7 @@ use super::{
 };
 #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
 use crate::auth::custody::ProbeRead;
-use crate::exchange::catalog::reviewed as catalog;
+use crate::registry::catalog;
 use crate::registry::models::{ModelRow, ModelTable, bundled};
 
 const NOT_CODING_MARKERS: &[&str] = &[
@@ -84,8 +84,7 @@ pub async fn list_openai_api_models(
     transport: &RouteTransport,
 ) -> Result<Vec<OpenAiListedModel>, OpenAiError> {
     use crate::registry::catalog::{OPENAI_MODELS, list_models};
-    let client =
-        crate::exchange::catalog::listing::client(transport, observer).map_err(list_error)?;
+    let client = catalog::client(transport, observer).map_err(list_error)?;
     let unavailable = |_| list_error("credential is unavailable");
     source
         .prepare()
@@ -112,7 +111,7 @@ pub fn models_probe() -> ProbeRead {
     ProbeRead::new(
         OPENAI_PLATFORM_ORIGIN,
         "/v1/models",
-        crate::exchange::catalog::json_headers(),
+        catalog::json_headers(),
     )
 }
 

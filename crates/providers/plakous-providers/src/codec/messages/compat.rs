@@ -18,7 +18,7 @@ pub(super) const DEVICE_ID_IDENTITY: &str = "claude_device_id";
 
 /// A Messages dialect.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Dialect {
+pub enum Dialect {
     /// Anthropic's Messages API.
     Anthropic,
     /// The Claude Code envelope over a Claude subscription.
@@ -286,3 +286,17 @@ fn openrouter_usage(usage: &mut Map<String, Value>) -> Result<(), DecodeError> {
     }
     Ok(())
 }
+/// The Messages flags both Anthropic rows start from.
+pub const ANTHROPIC: MessagesCompat = MessagesCompat {
+    prompt_cache: true,
+    top_level_prompt_cache: false,
+    prompt_cache_ttl: Some("1h"),
+    omit_disabled_thinking: false,
+    strict_thinking_replay: true,
+    thinking_display: None,
+    system_prefixes: &[],
+    metadata_user_id: false,
+    context_management: false,
+    diagnostics: false,
+    output_cap_from_model_default: false,
+};

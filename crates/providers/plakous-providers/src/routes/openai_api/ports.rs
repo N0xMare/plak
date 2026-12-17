@@ -1,12 +1,14 @@
 //! Translate the facade's shared Responses port data at the codec boundary.
 use crate::codec::side::{self, Hosted, Query, SideRoute};
 pub use crate::codec::side::{
-    ImageFlavor, ImageRequest, ImageSource, lowest_effort as lowest_responses_effort,
+    ImageFlavor as ResponsesImageFlavor, ImageRequest as ResponsesImageRequest,
+    ImageSource as ResponsesImageSource, ResponsesRetrievalQuery,
+    Retrieved as ResponsesRetrievalOutcome, SideError as ResponsesRetrievalError,
+    SideErrorKind as ResponsesRetrievalErrorKind, SideUsage as ResponsesRetrievalUsage,
+    Source as ResponsesRetrievalSource,
 };
-pub use crate::families::responses::{
-    ResponsesImageFlavor, ResponsesImageRequest, ResponsesImageSource, ResponsesRetrievalError,
-    ResponsesRetrievalErrorKind, ResponsesRetrievalOutcome, ResponsesRetrievalQuery,
-    ResponsesRetrievalSource, ResponsesRetrievalUsage,
+pub use crate::codec::side::{
+    ImageFlavor, ImageRequest, ImageSource, lowest_effort as lowest_responses_effort,
 };
 use plakous_model::CancellationToken;
 use std::sync::Arc;
@@ -18,24 +20,6 @@ pub struct OpenAiRetrieval {
     pub(crate) codex: bool,
 }
 
-fn error(e: &side::SideError) -> ResponsesRetrievalError {
-    use ResponsesRetrievalErrorKind as R;
-    use side::SideErrorKind as S;
-    let kind = match e.kind {
-        S::InvalidRequest => R::InvalidRequest,
-        S::Unauthorized => R::Unauthorized,
-        S::Rejected => R::Rejected,
-        S::Unavailable => R::Unavailable,
-        S::InvalidResponse => R::InvalidResponse,
-        S::Cancelled => R::Cancelled,
-    };
-    let mut result =
-        ResponsesRetrievalError::new(kind, e.message.as_str()).with_physical_requests(e.physical);
-    if let Some(status) = e.status {
-        result = result.with_status(status);
-    }
-    result
-}
 impl OpenAiRetrieval {
     pub async fn retrieve(
         &self,
@@ -48,7 +32,8 @@ impl OpenAiRetrieval {
             blocked_domains,
         } = query
         else {
-            return Err(ResponsesRetrievalError::invalid_request(
+            return Err(ResponsesRetrievalError::new(
+                ResponsesRetrievalErrorKind::InvalidRequest,
                 "only web search is available",
             ));
         };
@@ -78,28 +63,7 @@ impl OpenAiRetrieval {
                 max_uses: 1,
             },
         };
-        let result = self
-            .route
-            .retrieve(&request, cancellation)
-            .await
-            .map_err(|e| error(&e))?;
-        Ok(ResponsesRetrievalOutcome {
-            text: result.text,
-            sources: result
-                .sources
-                .into_iter()
-                .map(|s| ResponsesRetrievalSource {
-                    url: s.url,
-                    title: s.title,
-                })
-                .collect(),
-            usage: ResponsesRetrievalUsage {
-                input_tokens: result.usage.input_tokens,
-                output_tokens: result.usage.output_tokens,
-                hosted_requests: result.usage.hosted_requests,
-            },
-            exchanges: result.exchanges,
-        })
+        self.route.retrieve(&request, cancellation).await
     }
 }
 
@@ -110,9 +74,6 @@ impl OpenAiImages {
         request: &ImageRequest,
         cancellation: &CancellationToken,
     ) -> Result<Vec<u8>, ResponsesRetrievalError> {
-        self.0
-            .image(request, cancellation)
-            .await
-            .map_err(|e| error(&e))
+        self.0.image(request, cancellation).await
     }
 }

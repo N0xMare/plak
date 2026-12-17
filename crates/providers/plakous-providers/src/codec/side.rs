@@ -6,11 +6,6 @@
 //! Retrieval bodies pass an allowlist and may replay a broken reply; an
 //! images request retries only where no image can have been made.
 
-#![allow(
-    dead_code,
-    reason = "the route cutovers (WP9 to WP12) wire side requests into their routes"
-)]
-
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -22,13 +17,9 @@ use serde_json::{Value, json};
 
 use crate::auth::custody::{CredentialFields, pinned};
 use crate::codec::ReplaySafety;
+use crate::dispatch::retry::{AttemptFacts, FailurePoint, Jitter, RetryPolicy};
 use crate::dispatch::{Admitted, DispatchGuard, GuardError, Settled};
-use crate::exchange::attempt::{
-    FailurePoint, Jitter, ObservationSnapshot, ProviderAcceptance, RetryPolicy, TerminalFacts,
-};
-use crate::exchange::family::Client;
-use crate::exchange::time::{FamilyInstant, sleep, to_model};
-use crate::exchange::{cancellable, read_bounded_body};
+use crate::dispatch::{Client, Instant, error_body, joined, send, sleep};
 use crate::registry::{HeaderList, RouteSpec};
 use crate::transport::{
     Bytes, CancellationToken as HttpCancellationToken, ExchangeControl, Failure, HeaderMap,
@@ -44,12 +35,51 @@ const MAX_OUTPUT_TOKENS: u32 = 4096;
 const MAX_CONTINUATIONS: usize = 3;
 const X_SEARCH: &str = "type allowed_x_handles from_date to_date";
 const RETRIEVAL_TIMEOUT: Duration = Duration::from_secs(120);
+/// What one side request retrieves.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ResponsesRetrievalQuery {
+    /// Hosted web search.
+    WebSearch {
+        /// The query.
+        query: String,
+        /// Only results from these domains.
+        allowed_domains: Vec<String>,
+        /// No results from these domains.
+        blocked_domains: Vec<String>,
+    },
+    /// Hosted search of X posts (xAI only).
+    PostSearch {
+        /// The query.
+        query: String,
+        /// Only posts by these handles.
+        handles: Vec<String>,
+        /// Earliest post date, `YYYY-MM-DD`.
+        from_date: Option<String>,
+        /// Latest post date, `YYYY-MM-DD`.
+        to_date: Option<String>,
+    },
+}
+/// Bounded transport and backoff policy for one side request.
+#[derive(Clone, Copy, Debug)]
+pub struct RetrievalLimits {
+    /// Bound through the complete response body.
+    pub exchange_timeout: Duration,
+    /// Deterministic test sample; otherwise sample each wait.
+    pub jitter: Option<Jitter>,
+}
+impl Default for RetrievalLimits {
+    fn default() -> Self {
+        Self {
+            exchange_timeout: RETRIEVAL_TIMEOUT,
+            jitter: None,
+        }
+    }
+}
 const IMAGE_TIMEOUT: Duration = Duration::from_secs(300);
 const DIRECT: [&str; 1] = ["direct"];
 const MAX_DOCUMENT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_IMAGE_RESPONSE_BYTES: usize = 48 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
-const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 const MAX_RETAINED_BYTES: usize = 4 * 1024 * 1024;
 const MAX_BLOCKS: usize = 512;
 const MAX_ITEMS: usize = 256;
@@ -83,7 +113,20 @@ pub struct SideError {
 }
 
 impl SideError {
-    fn new(kind: SideErrorKind, message: impl AsRef<str>) -> Self {
+    pub const fn kind(&self) -> SideErrorKind {
+        self.kind
+    }
+    pub const fn status(&self) -> Option<u16> {
+        self.status
+    }
+    pub const fn physical_requests(&self) -> u32 {
+        self.physical
+    }
+    pub fn message(&self) -> &str {
+        self.message.as_str()
+    }
+
+    pub fn new(kind: SideErrorKind, message: impl AsRef<str>) -> Self {
         let message = SafeDiagnostic::new(message);
         Self {
             kind,
@@ -817,17 +860,16 @@ impl SideRoute {
                 }
                 Attempt::Retry(point, retry_after, error) => (point, retry_after, error),
             };
-            let facts = TerminalFacts::from_snapshot(ObservationSnapshot {
-                physical_attempts: physical,
-                provider_acceptance: ProviderAcceptance::NotAccepted,
-                visible_output: false,
-                replay_safety: crate::exchange::attempt::ReplaySafety::CostOnly,
+            let facts = AttemptFacts {
+                physical,
+                possibly_accepted: false,
+                replay_safety: ReplaySafety::CostOnly,
                 hosted_effects_possible: false,
-                logical_success: false,
-            });
+            };
             let jitter = self.jitter.unwrap_or_else(Jitter::random);
-            let Some(delay) =
-                RetryPolicy::TURN.next_delay(facts, point, retry_after, waited, jitter)
+            let Some(delay) = RetryPolicy::TURN
+                .next_wait(facts, physical, point, retry_after, waited, jitter)
+                .delay()
             else {
                 return Err(error.after(physical));
             };
@@ -867,21 +909,20 @@ impl SideRoute {
         } else {
             self.timeout
         };
-        let started = FamilyInstant::now();
-        let deadline = to_model(started.checked_add(timeout).unwrap_or(started));
+        let started = Instant::now();
+        let deadline = started.checked_add(timeout).unwrap_or(started).into();
         let control =
             ExchangeControl::streaming(deadline, http.clone()).with_body_deadline(Some(deadline));
-        let exchanged =
-            cancellable(self.client.execute(request, control), cancellation, &http).await;
-        let settled = admitted.settle(match &exchanged.value {
+        let exchanged = joined(send(&self.client, request, control), cancellation, &http).await;
+        let settled = admitted.settle(match &exchanged {
             Ok(_) => TransmissionFact::MayHaveTransmitted,
             Err(failure) => failure.transmission(),
         });
         drop(hold);
-        if exchanged.cancelled {
+        if cancellation.is_cancelled() {
             return cancelled().into();
         }
-        let response = match exchanged.value {
+        let response = match exchanged {
             Ok(response) => response,
             Err(failure) => {
                 let point = transport_point(failure);
@@ -892,29 +933,28 @@ impl SideRoute {
                 return Attempt::Retry(point, None, unavailable(failure));
             }
         };
-        let status = response.status().as_u16();
+        let status = response.status.as_u16();
         if status != 200 {
-            let headers = response.headers().clone();
+            let headers = response.headers;
             let retry_after = headers
                 .get(&HeaderName::from_static("retry-after"))
                 .and_then(|value| value.to_str().ok())
-                .and_then(crate::exchange::attempt::retry_after_seconds);
-            let body = response.into_body();
-            let body = read_bounded_body(body, cancellation, &http, MAX_ERROR_BODY_BYTES).await;
+                .and_then(crate::dispatch::retry::retry_after);
+            let body = response.body;
+            let body = error_body(body, cancellation, &http).await;
             if cancellation.is_cancelled() {
                 return cancelled().into();
             }
-            let body = body.unwrap_or_default();
             return self.refusal(status, &headers, &body, retry_after, spec.image, settled);
         }
         let mut collector = (spec.start)();
-        let mut body = response.into_body();
+        let mut body = response.body;
         let attempt = loop {
-            let next = cancellable(body.next_chunk(), cancellation, &http).await;
-            if next.cancelled {
+            let next = joined(body.next_chunk(), cancellation, &http).await;
+            if cancellation.is_cancelled() {
                 break cancelled().into();
             }
-            match next.value {
+            match next {
                 Some(Ok(chunk)) => {
                     if let Err(attempt) = collector.push(&chunk) {
                         break attempt;
@@ -1703,6 +1743,11 @@ pub enum ImageFlavor {
 }
 
 impl ImageFlavor {
+    #[must_use]
+    pub const fn takes_size(self) -> bool {
+        matches!(self, Self::OpenAi | Self::Codex)
+    }
+
     /// Most input images one edit may name.
     #[must_use]
     pub const fn max_edit_images(self) -> usize {

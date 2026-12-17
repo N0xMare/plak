@@ -16,7 +16,7 @@ use crate::auth::custody::{
 };
 use crate::auth::subscription_limit::SubscriptionRequestGate;
 use crate::auth::{AccountBinding, CredentialGeneration, CredentialStatus};
-use crate::exchange::family::Client;
+use crate::dispatch::Client;
 use crate::routes::custodied::Remote;
 
 const NOTICE: &str = "xai.grok.compat.notice.2026-07-31.r1";

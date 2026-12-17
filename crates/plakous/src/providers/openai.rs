@@ -2,7 +2,7 @@ pub use crate::responses_images::OpenAiImagePort;
 #[cfg(feature = "codex")]
 pub use crate::responses_retrieval::CodexRetrievalPort;
 pub use crate::responses_retrieval::OpenAiRetrievalPort;
-pub use plakous_providers::families::responses::{
+pub use plakous_providers::codec::responses::{
     ResponsesProviderConfigurationError, ResponsesStreamLimitError, ResponsesStreamLimits,
 };
 pub use plakous_providers::routes::codex_oauth::{

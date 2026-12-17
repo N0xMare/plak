@@ -7,7 +7,7 @@ use crate::auth::{
     custody::{AccountFacts, CredentialCustodian, CustodyError, CustodySlot, login},
     subscription_limit::SubscriptionRequestGate,
 };
-use crate::exchange::family::Client;
+use crate::dispatch::Client;
 use crate::transport::Origin;
 use plakous_model::{Clock, Timestamp};
 use std::sync::Arc;
@@ -70,13 +70,12 @@ impl CodexCompatibilityAcceptance {
 #[test]
 fn codex_consent_checks_the_clock_and_pinned_browser_callbacks()
 -> Result<(), Box<dyn std::error::Error>> {
-    use crate::native_auth_fixture::ReviewClock;
     use crate::oauth::{
         OAuthProvider,
         codex::{Codex, PORTS, REDIRECT},
     };
     const REVIEW: u64 = CodexSubscriptionIntegrationProfile.reviewed_at();
-    let clock = ReviewClock::<REVIEW>;
+    let clock = plakous_model::FixedClock::new(Timestamp::new(REVIEW + 60, 0)?);
     let accept = |at| {
         CodexCompatibilityAcceptance::accept_exact(
             PROFILE,

@@ -1,14 +1,13 @@
 //! The neutral retrieval port over the Anthropic API and Claude OAuth
 //! side-request executor.
 
+use crate::retrieval_outcome::{error_of, outcome};
 use std::sync::Arc;
 
-use plakous_providers::anthropic::{
-    AnthropicRetrieval, RetrievalQuery, Retrieved, SideError, SideErrorKind,
-};
+use plakous_providers::anthropic::{AnthropicRetrieval, RetrievalQuery};
 use plakous_tools::{
     OperationContext, RetrievalError, RetrievalErrorKind, RetrievalFuture, RetrievalKind,
-    RetrievalOutcome, RetrievalPort, RetrievalRequest, RetrievalSource, RetrievalUsage,
+    RetrievalPort, RetrievalRequest,
 };
 
 const KINDS: [RetrievalKind; 2] = [RetrievalKind::WebSearch, RetrievalKind::PageFetch];
@@ -64,37 +63,6 @@ fn query(request: RetrievalRequest) -> Result<RetrievalQuery, RetrievalError> {
             "this route does not search posts",
         )),
     }
-}
-
-fn outcome(value: Retrieved) -> RetrievalOutcome {
-    RetrievalOutcome {
-        text: value.text,
-        sources: value
-            .sources
-            .into_iter()
-            .map(|source| RetrievalSource {
-                url: source.url,
-                title: source.title,
-            })
-            .collect(),
-        usage: RetrievalUsage {
-            input_tokens: value.usage.input_tokens,
-            output_tokens: value.usage.output_tokens,
-            hosted_requests: value.usage.hosted_requests,
-        },
-    }
-}
-
-fn error_of(error: &SideError) -> RetrievalError {
-    let kind = match error.kind {
-        SideErrorKind::InvalidRequest => RetrievalErrorKind::InvalidRequest,
-        SideErrorKind::Unauthorized => RetrievalErrorKind::Unauthorized,
-        SideErrorKind::Rejected => RetrievalErrorKind::Rejected,
-        SideErrorKind::Cancelled => RetrievalErrorKind::Cancelled,
-        SideErrorKind::InvalidResponse => RetrievalErrorKind::InvalidResponse,
-        SideErrorKind::Unavailable => RetrievalErrorKind::Unavailable,
-    };
-    RetrievalError::new(kind, error.message.to_string())
 }
 
 #[cfg(test)]

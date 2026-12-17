@@ -1288,27 +1288,32 @@ PROVIDER_MODULE_EDGES = {
     "gateway": (),
     "transport": ("gateway",),
     "auth": ("gateway", "transport"),
-    "exchange": ("transport",),
-    "families::chat_completions": ("exchange", "transport"),
-    "families::messages": ("exchange", "transport"),
-    "families::responses": ("auth", "exchange", "transport"),
-    "anthropic": ("auth", "exchange", "families::messages", "transport"),
-    "openai": ("auth", "exchange", "families::responses", "transport"),
-    "openai_compat": ("auth", "exchange", "families::chat_completions", "transport"),
-    "openrouter": (
+    "dispatch": ("auth", "codec", "registry", "transport"),
+    "codec": ("dispatch", "registry", "transport"),
+    "codec::chat": ("codec", "dispatch", "registry", "transport"),
+    "codec::messages": ("codec", "dispatch", "registry", "transport"),
+    "codec::responses": ("codec", "dispatch", "registry", "transport"),
+    "codec::side": ("auth", "codec", "dispatch", "registry", "transport"),
+    "routes": (
         "auth",
-        "exchange",
-        "families::chat_completions",
-        "families::messages",
-        "families::responses",
+        "codec",
+        "codec::chat",
+        "codec::messages",
+        "codec::responses",
+        "codec::side",
+        "dispatch",
+        "oauth",
+        "registry",
+        "seam",
         "transport",
     ),
-    "xai": ("auth", "exchange", "families::responses", "transport"),
 }
 
 
 def _provider_module(parts: tuple[str, ...]) -> str:
-    return "::".join(parts[:2] if parts and parts[0] == "families" else parts[:1])
+    if parts[:1] == ("codec",) and "::".join(parts[:2]) in PROVIDER_MODULE_EDGES:
+        return "::".join(parts[:2])
+    return "::".join(parts[:1])
 
 
 def _rooted_paths(
@@ -1351,7 +1356,7 @@ def _resolve_rooted_path(module: tuple[str, ...], parts: list[str]) -> tuple[str
 
 
 def validate_provider_foundation_imports(sources: dict[str, str]) -> list[str]:
-    """Keep the former crate dependency directions between provider modules."""
+    """Keep provider foundations independent of routes and wire codecs independent of each other."""
     errors: list[str] = []
     inventory, _ = _rust_module_inventory(sources, {"src/lib.rs"})
     for path, source in sorted(sources.items()):
@@ -1406,7 +1411,7 @@ def validate_claude_oauth_state_comparison(source: str) -> list[str]:
     if any(body[index : index + len(rejection)] == rejection for index in range(len(body))):
         return []
     return [
-        "plakous-providers:src/anthropic/oauth.rs: callback state must reject through the pinned constant-time ct_eq comparison"
+        "plakous-providers:src/oauth/pkce.rs: callback state must reject through the pinned constant-time ct_eq comparison"
     ]
 
 
@@ -2567,7 +2572,7 @@ def _check_workspace(root: Path = ROOT) -> int:
         if name == "plakous-providers":
             errors.extend(validate_provider_foundation_imports(_production_src_files(rust_files)))
             errors.extend(
-                validate_claude_oauth_state_comparison(rust_files.get("src/anthropic/oauth.rs", ""))
+                validate_claude_oauth_state_comparison(rust_files.get("src/oauth/pkce.rs", ""))
             )
         if name == "plakous":
             errors.extend(validate_facade_prompt_imports(_production_src_files(rust_files)))

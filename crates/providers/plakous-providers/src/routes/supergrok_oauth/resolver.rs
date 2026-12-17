@@ -27,15 +27,15 @@ use super::{
 };
 use crate::auth::custody::{AccountFacts, RefreshRequest, login};
 use crate::auth::subscription_limit::CatalogRequestDispatch;
-use crate::codec::side::{SideRoute, lowest_effort};
-use crate::dispatch::DispatchGuard;
-use crate::exchange::family::Client;
-use crate::exchange::lookup::{self, LookupBudget};
-use crate::exchange::time::Instant;
-use crate::families::responses::{
-    ResponsesProviderConfigurationError as ConfigError, ResponsesRequestPolicy,
-    ResponsesStreamLimits, compile_provider_configuration,
+use crate::codec::responses::{
+    ResponsesProviderConfigurationError as ConfigError, ResponsesStreamLimits,
+    configuration::compile_provider_configuration,
 };
+use crate::codec::side::{SideRoute, lowest_effort};
+use crate::dispatch::Client;
+use crate::dispatch::DispatchGuard;
+use crate::dispatch::lookup::Instant;
+use crate::dispatch::lookup::{self, LookupBudget};
 use crate::oauth::catalog::{self, Catalog, Receipt};
 use crate::registry::HeaderList;
 use crate::registry::models::SuperGrokRow;
@@ -500,12 +500,7 @@ pub fn compile_supergrok_subscription_configuration(
         },
     )?;
     let stable = ResolvedProviderAuthorityBinding::new(&descriptor, authority, semantic)?;
-    compile_provider_configuration(
-        selected,
-        descriptor,
-        stable,
-        ResponsesRequestPolicy::supergrok_stateless().with_tool_result_images(true),
-    )
+    compile_provider_configuration(selected, descriptor, stable, SPEC.compat)
 }
 
 type Resolved = (

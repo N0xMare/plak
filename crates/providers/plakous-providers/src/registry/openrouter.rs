@@ -15,7 +15,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::auth::custody::CredentialFields;
-use crate::exchange::family::Client;
+use crate::dispatch::Client;
 use crate::registry::Api;
 use crate::registry::catalog::{CatalogError, Get, budget, credential_headers};
 use crate::registry::pins::{PathSegment, PinPath, PinQuery, UpstreamPin, pin};

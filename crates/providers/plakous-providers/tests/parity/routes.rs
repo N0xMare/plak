@@ -135,7 +135,7 @@ impl Route {
     }
 
     /// The scripted body of one inference reply.
-    pub fn body(self, reply: &super::sse::Reply) -> String {
+    pub fn body(self, reply: &super::replies::Reply) -> String {
         match self.api() {
             Api::Messages => reply.messages(self.model()),
             // OpenRouter closes a Responses stream with `[DONE]`.

@@ -40,18 +40,20 @@ fn lowered(
     flavor: ResponsesImageFlavor,
     request: ImageGenRequest,
 ) -> ResponsesImageRequest {
-    ResponsesImageRequest::new(model, flavor, request.prompt)
-        .with_size(request.size)
-        .with_edit_from(
-            request
-                .edit_from
-                .into_iter()
-                .map(|source| ResponsesImageSource {
-                    media_type: source.media_type.to_owned(),
-                    bytes: source.bytes,
-                })
-                .collect(),
-        )
+    ResponsesImageRequest {
+        model: model.to_owned(),
+        flavor,
+        prompt: request.prompt,
+        size: request.size,
+        edit_from: request
+            .edit_from
+            .into_iter()
+            .map(|source| ResponsesImageSource {
+                media_type: source.media_type.to_owned(),
+                bytes: source.bytes,
+            })
+            .collect(),
+    }
 }
 
 #[cfg(test)]

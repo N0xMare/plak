@@ -84,8 +84,6 @@ pub struct ExchangeControl {
     #[cfg(feature = "gateway-client")]
     resumable: bool,
     #[cfg(feature = "gateway-client")]
-    relay_deadline: Option<Instant>,
-    #[cfg(feature = "gateway-client")]
     dispatch_fence: Option<plakous_model::ModelDispatchFence>,
     #[cfg(feature = "gateway-client")]
     dispatch_parking: Option<plakous_model::ModelDispatchParking>,
@@ -111,8 +109,6 @@ impl ExchangeControl {
             #[cfg(feature = "gateway-client")]
             resumable: false,
             #[cfg(feature = "gateway-client")]
-            relay_deadline: None,
-            #[cfg(feature = "gateway-client")]
             dispatch_fence: None,
             #[cfg(feature = "gateway-client")]
             dispatch_parking: None,
@@ -133,8 +129,6 @@ impl ExchangeControl {
             exact_fence: false,
             #[cfg(feature = "gateway-client")]
             resumable: false,
-            #[cfg(feature = "gateway-client")]
-            relay_deadline: None,
             #[cfg(feature = "gateway-client")]
             dispatch_fence: None,
             #[cfg(feature = "gateway-client")]
@@ -219,20 +213,6 @@ impl ExchangeControl {
         self
     }
 
-    #[cfg(feature = "gateway-client")]
-    pub(crate) const fn with_relay_deadline(mut self, deadline: Option<Instant>) -> Self {
-        self.relay_deadline = deadline;
-        self
-    }
-
-    #[cfg(feature = "gateway-client")]
-    pub(in crate::transport) fn relay_deadline(&self) -> Option<Instant> {
-        self.body_deadline
-            .into_iter()
-            .chain(self.relay_deadline)
-            .min()
-    }
-
     /// Requires a fresh connection. Native exchanges always open one;
     /// host fetch must reject this if it cannot guarantee one.
     #[must_use]
@@ -241,10 +221,7 @@ impl ExchangeControl {
         self
     }
 
-    #[cfg(any(
-        feature = "gateway-client",
-        all(feature = "exchange", target_arch = "wasm32")
-    ))]
+    #[cfg(feature = "gateway-client")]
     pub(in crate::transport) const fn fresh_connection(&self) -> bool {
         self.fresh_connection
     }

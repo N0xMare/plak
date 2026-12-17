@@ -7,9 +7,6 @@
 //! attempt's stream. Route differences are [`Dialect`] plus the route's
 //! `MessagesCompat` flags.
 
-// The route cutovers and dispatch build these; until then only tests do.
-#![allow(dead_code, reason = "wired in by the Messages route cutovers")]
-
 use std::collections::BTreeMap;
 
 use plakous_model::{
@@ -30,14 +27,17 @@ use crate::registry::Api;
 use crate::transport::SseMessage;
 
 mod compat;
+#[cfg(feature = "anthropic")]
+pub(crate) mod configuration;
 mod lower;
 pub(crate) mod stream;
 
-pub(crate) use compat::Dialect;
+pub use compat::{ANTHROPIC, Dialect};
 pub(crate) use lower::prepare;
+pub use stream::MessagesDecoder;
 
 /// The Messages codec.
-pub(crate) static CODEC: MessagesCodec = MessagesCodec;
+pub static CODEC: MessagesCodec = MessagesCodec;
 
 /// Opaque replay kind of a thinking signature. Persisted.
 const SIGNATURE_REPLAY_KIND: &str = "messages.thinking_signature";
@@ -54,7 +54,7 @@ const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
 /// The Messages wire codec.
 #[derive(Debug)]
-pub(crate) struct MessagesCodec;
+pub struct MessagesCodec;
 
 impl WireCodec for MessagesCodec {
     fn api(&self) -> Api {
@@ -72,7 +72,7 @@ impl WireCodec for MessagesCodec {
     ) -> Result<(Lowered, Option<super::DecoderFactory>), LowerError> {
         let (lowered, binding) = prepare(plan, cx)?;
         let factory: super::DecoderFactory = std::sync::Arc::new(move |_dcx, request_id| {
-            Box::new(stream::MessagesDecoder::new(
+            Box::new(MessagesDecoder::new(
                 binding.clone(),
                 std::sync::Arc::new(plakous_model::SystemClock),
                 std::sync::Arc::new(plakous_model::SystemIdGenerator),
@@ -127,33 +127,33 @@ fn unbound() -> DecodeError {
 /// facts every replay envelope carries and is checked against, and the
 /// diagnostics lowering produced for the stream to report first.
 #[derive(Clone, Debug)]
-pub(crate) struct Binding {
+pub struct Binding {
     /// The route's grammar extensions.
-    pub(crate) dialect: Dialect,
+    pub dialect: Dialect,
     /// The persisted protocol id envelopes carry.
-    pub(crate) protocol: ProtocolId,
+    pub protocol: ProtocolId,
     /// The wire model id.
-    pub(crate) requested_model: ModelId,
+    pub requested_model: ModelId,
     /// The provider-reported model the descriptor pins, when it pins one.
-    pub(crate) expected_reported_model: Option<ModelId>,
+    pub expected_reported_model: Option<ModelId>,
     /// The descriptor's stable behavior binding.
-    pub(crate) semantic_descriptor: Digest,
+    pub semantic_descriptor: Digest,
     /// The account replay is scoped to.
-    pub(crate) account: Digest,
+    pub account: Digest,
     /// The selected provider configuration.
-    pub(crate) selected: SelectedProviderConfigurationId,
+    pub selected: SelectedProviderConfigurationId,
     /// The effective provider configuration.
-    pub(crate) effective: EffectiveProviderConfigurationId,
+    pub effective: EffectiveProviderConfigurationId,
     /// The beta set written into new envelopes. Replay does not compare it:
     /// the codec does not see a route's headers.
-    pub(crate) beta_header: String,
+    pub beta_header: String,
     /// The request plan the response answers.
-    pub(crate) plan: Digest,
+    pub plan: Digest,
     /// The runtime owner of each advertised client tool; an absent name is
     /// Plak-local.
-    pub(crate) owners: BTreeMap<ToolName, ToolExecutionOwner>,
+    pub owners: BTreeMap<ToolName, ToolExecutionOwner>,
     /// Lowering notices the decoder emits before the response starts.
-    pub(crate) diagnostics: Vec<ModelDiagnostic>,
+    pub diagnostics: Vec<ModelDiagnostic>,
 }
 
 /// The persisted payload of a Messages replay envelope, revision 4.

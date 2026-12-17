@@ -13,9 +13,9 @@ use crate::auth::{
     custody::{AccountFacts, IdentityDigest, RefreshRequest, login},
     subscription_limit::CatalogRequestDispatch,
 };
-use crate::exchange::time::Instant;
-use crate::exchange::{
-    family::Client,
+use crate::dispatch::lookup::Instant;
+use crate::dispatch::{
+    Client,
     lookup::{self, LookupBudget},
 };
 pub use crate::oauth::catalog::ToolMode as CodexCatalogToolMode;
@@ -407,7 +407,7 @@ pub fn compile_codex_subscription_configuration(
     authority: &RuntimeModelAuthority,
     evidence: &CodexModelResolutionEvidence,
 ) -> Result<CompiledProviderConfiguration, ConfigError> {
-    use crate::families::responses::{ResponsesRequestPolicy, compile_provider_configuration};
+    use crate::codec::responses::configuration::compile_provider_configuration;
     let route = selected.route();
     let row = &evidence.row;
     if route.protocol().as_str() != CODEX_OAUTH.protocol
@@ -464,11 +464,10 @@ pub fn compile_codex_subscription_configuration(
         ),
     )?;
     let stable = ResolvedProviderAuthorityBinding::new(&evidence.descriptor, authority, semantic)?;
-    let include = "reasoning.encrypted_content";
     let policy = if row.lite {
-        ResponsesRequestPolicy::openai_codex_lite(include)
+        super::LITE.compat
     } else {
-        ResponsesRequestPolicy::openai_codex(true, true, include)
+        CODEX_OAUTH.compat
     };
     compile_provider_configuration(selected, evidence.descriptor.clone(), stable, policy)
 }
