@@ -619,7 +619,14 @@ check(machines.length === 1 && machines[0].name === "fake" && machines[0].online
 const machineLine = cli(["machines"]).stdout;
 check(/^fake  online  channels \d+\/32  jobs 0  load 0\.42  mem 3\.0\/16\.0 GiB  roots /mu.test(machineLine),
     "machines shows channels used of the cap and the machine's load", machineLine);
-expectExit(cli(["machines", "dirs", "fake"]), 0, "machines dirs");
+// The machine's directories, as its runner lists them.
+const listing = await fetch(control + "/listing", { method: "POST", body: JSON.stringify({ Ok: { roots: ["/work"],
+    truncated: false, entries: [{ path: "/work/app", name: "app", root: "/work", is_git: true, is_jj: true },
+        { path: "/work/notes", name: "notes", root: "/work", is_git: false, is_jj: false }] } }) });
+check(listing.status === 204, "the fake runner's listing scripted", listing.status);
+const dirs = cli(["machines", "dirs", "fake"]);
+expectExit(dirs, 0, "machines dirs");
+check(dirs.stdout === "/work/app  git jj\n/work/notes\n", "machines dirs lists the entries", dirs.stdout);
 expectExit(cli(["machines", "dirs", "nosuch"]), 3, "machines dirs of an unpaired machine");
 const profiles = cli(["profiles"]);
 expectExit(profiles, 0, "profiles");
