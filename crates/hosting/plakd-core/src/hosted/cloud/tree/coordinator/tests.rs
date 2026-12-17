@@ -327,7 +327,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
             nested_calls: Vec::new(),
             presentation: None,
             timing: None,
-            skill_notices: Vec::new(),
+            notices: Vec::new(),
         }),
         130,
     );
@@ -444,7 +444,7 @@ fn topology_and_projection_reopen_without_duplicate_terminals() {
         nested_calls: Vec::new(),
         presentation: None,
         timing: None,
-        skill_notices: Vec::new(),
+        notices: Vec::new(),
     });
     let tree = reopen(dir, 150);
     send(&tree, &line_object(&line), 4, terminal.clone(), 150);
@@ -656,7 +656,7 @@ fn topology_receipt_capacity_is_released_by_the_callers_feed() {
                 nested_calls: Vec::new(),
                 presentation: None,
                 timing: None,
-                skill_notices: Vec::new(),
+                notices: Vec::new(),
             }),
             100 + seq,
         )
@@ -953,7 +953,7 @@ fn a_seeded_root_stages_commands_only_once_its_genesis_is_committed() {
         nested_calls: Vec::new(),
         presentation: None,
         timing: None,
-        skill_notices: Vec::new(),
+        notices: Vec::new(),
     });
     assert_eq!(
         send(&tree, &src, 1, fact.clone(), 21).settlement,
@@ -1058,7 +1058,7 @@ fn bad_facts_are_applied_refusals_and_the_next_sequence_runs() {
                 nested_calls: Vec::new(),
                 presentation: None,
                 timing: None,
-                skill_notices: Vec::new(),
+                notices: Vec::new(),
             }),
             20 + seq,
         )
@@ -1564,7 +1564,7 @@ fn root_turns_carry_unread_child_mail_until_a_line_accepts_it() {
         nested_calls: Vec::new(),
         presentation: None,
         timing: None,
-        skill_notices: Vec::new(),
+        notices: Vec::new(),
     });
     assert_eq!(
         send(&tree, &root, 3, accepted, 60).settlement,
@@ -1926,7 +1926,7 @@ fn facts(node: &str, seq: u64, facts: Vec<FeedFact>) -> TreeRequest {
         nested_calls: Vec::new(),
         presentation: None,
         timing: None,
-        skill_notices: Vec::new(),
+        notices: Vec::new(),
     })
 }
 
@@ -3600,10 +3600,11 @@ fn a_waiting_root_prompt_shows_one_notice_until_it_starts_or_is_withdrawn() {
     assert!(tree.close_for_delete(17).unwrap(), "the session is busy");
 }
 
-/// The skills a line's listing left out reach its session once each as
-/// warnings, however often the page is redelivered.
+/// A line's notices reach its session as warnings once each per message:
+/// a redelivered page posts nothing again, and another message with the
+/// same text, such as a second compaction failing alike, posts its own.
 #[test]
-fn a_lines_unlisted_skills_post_one_session_warning_each() {
+fn a_lines_notices_post_one_session_warning_each_per_message() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let tree = reopen(dir, 10);
@@ -3626,19 +3627,20 @@ fn a_lines_unlisted_skills_post_one_session_warning_each() {
             nested_calls: Vec::new(),
             presentation: None,
             timing: None,
-            skill_notices: texts.iter().map(|text| (*text).to_owned()).collect(),
+            notices: texts.iter().map(|text| (*text).to_owned()).collect(),
         })
     };
     let broken = "skill not listed: skill /w/.agents/skills/broken front matter is not closed";
     let empty = "skill not listed: skill /w/.agents/skills/empty has no description";
-    for seq in 1..=2 {
-        let reply = send(&tree, &src, seq, page(&[broken, empty]), 11).settlement;
+    for _ in 0..2 {
+        let reply = send(&tree, &src, 1, page(&[broken, empty, broken]), 11).settlement;
         assert_eq!(reply, Settlement::Applied(json!("accepted")));
     }
-    send(&tree, &src, 3, page(&[broken]), 12);
+    assert_eq!(notices(&tree).len(), 2);
+    send(&tree, &src, 2, page(&[broken]), 12);
     let posted = notices(&tree);
-    assert_eq!(posted.len(), 2, "{posted:?}");
-    for (row, text) in posted.iter().zip([broken, empty]) {
+    assert_eq!(posted.len(), 3, "{posted:?}");
+    for (row, text) in posted.iter().zip([broken, empty, broken]) {
         assert_eq!(row["text"], text, "{row}");
         assert_eq!(row["tone"], "warning", "{row}");
         assert_eq!(row["scope"], "session", "{row}");
@@ -3907,7 +3909,7 @@ fn a_child_result_the_roots_wait_read_starts_no_wake_but_a_later_one_does() {
             nested_calls: Vec::new(),
             presentation: None,
             timing: None,
-            skill_notices: Vec::new(),
+            notices: Vec::new(),
         })
     };
     // The text-only last record of a turn closes no tool exchange.
@@ -4358,7 +4360,7 @@ fn a_cells_nested_calls_show_under_their_exec_call_on_attach() {
         ],
         presentation: Some("code-mode-js".to_owned()),
         timing: None,
-        skill_notices: Vec::new(),
+        notices: Vec::new(),
     });
     let receipt = send(&tree, &root, 2, cells, 101);
     assert_eq!(receipt.settlement, Settlement::Applied(json!(1)));

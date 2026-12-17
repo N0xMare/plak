@@ -37,9 +37,9 @@ pub use vcs::{VcsCut, VcsHost};
 
 type Result<T> = std::result::Result<T, TreeStoreError>;
 const BATCH_LIMIT: usize = 32;
-/// The identity prefix of a line's skill notices; the rest is the text's
-/// SHA-256, so one text posts once.
-const SKILL_NOTICE: &str = "plak:skill-notice:";
+/// The identity prefix of a line's session notices; the rest is the SHA-256
+/// of the message ID and the text, so one message posts each text once.
+const LINE_NOTICE: &str = "plak:line-notice:";
 
 /// Coordinator held only for the current Durable Object activation.
 pub struct TreeCoordinator<D> {
@@ -216,9 +216,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 Ok(reply)
             }
             TreeRequest::Facts(facts) => {
-                // The line's skills left out of its listing, posted once
-                // each: a redelivered page finds its notices posted.
-                if !facts.skill_notices.is_empty() {
+                // The line's session warnings, posted once each per
+                // message: a redelivered page finds its notices posted.
+                if !facts.notices.is_empty() {
                     let node = tree
                         .hosted_line_node(&line)
                         .map(|node| node.agent_id.clone());
@@ -227,12 +227,15 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                         None => None,
                     };
                     if let Some(session) = session {
-                        let posted = rows::notice_ids(tx, &session, SKILL_NOTICE)?;
-                        for text in &facts.skill_notices {
-                            let digest = <sha2::Sha256 as sha2::Digest>::digest(text.as_bytes());
+                        let mut posted = rows::notice_ids(tx, &session, LINE_NOTICE)?;
+                        for text in &facts.notices {
+                            let digest = <sha2::Sha256 as sha2::Digest>::digest(
+                                [frame.msg_id.as_bytes(), &[0], text.as_bytes()].concat(),
+                            );
                             let id =
-                                format!("{SKILL_NOTICE}{}", plakous::tools::runner::hex(&digest));
+                                format!("{LINE_NOTICE}{}", plakous::tools::runner::hex(&digest));
                             if !posted.contains(&id) {
+                                posted.push(id.clone());
                                 let row = crate::hosted::sessions::TranscriptRow::warning(
                                     crate::hosted::sessions::NoticeScope::Session,
                                     text.clone(),

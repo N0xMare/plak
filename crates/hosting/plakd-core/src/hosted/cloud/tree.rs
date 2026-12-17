@@ -26,8 +26,8 @@ pub const MAX_LINE_FACT_READS: usize = 512;
 pub const MAX_LINE_FACT_ANSWERS: usize = 64;
 /// Most nested call reports one line facts message carries.
 pub const MAX_LINE_FACT_NESTED: usize = 64;
-/// Most skill notices one line facts message carries.
-pub const MAX_LINE_SKILL_NOTICES: usize = 16;
+/// Most session notices one line facts message carries.
+pub const MAX_LINE_NOTICES: usize = 16;
 /// Most bytes of a nested call's input or answer text a report carries.
 pub const MAX_NESTED_TEXT_BYTES: usize = 8 * 1024;
 /// Serialized output budget for a wait result.
@@ -273,11 +273,11 @@ pub struct LineFacts {
     /// them; on the page with the turn's terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timing: Option<plakd_wire_types::v14::TurnTiming>,
-    /// Why the line's skills listing left skills out, sent once when the
-    /// line first froze its prompt sources. The tree posts each to the
-    /// line's session as a warning.
+    /// Warnings for the line's session: why its skills listing left skills
+    /// out, sent once when the line first froze its prompt sources, or why a
+    /// compaction failed. The tree posts each to the session once per message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skill_notices: Vec<String>,
+    pub notices: Vec<String>,
 }
 
 /// One step of a nested call a line's Code Mode cell made. A step may be

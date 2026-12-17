@@ -976,7 +976,7 @@ export const runner = {
         "the sources were read unkeyed and ownerless", report);
         check(report.fenced.every(read => read.verb === "jobs.snapshot") && report.transfers.length <= 1,
             "the open read only its jobs", report);
-        const skillNotices = (await tree.facts()).filter(body => JSON.stringify(body).includes("skill_notices"));
+        const skillNotices = (await tree.facts()).filter(body => JSON.stringify(body).includes('"notices":'));
         check(skillNotices.length === 1 && JSON.stringify(skillNotices[0]).includes("front matter is not closed"),
             "the malformed skill was told to the tree once", skillNotices);
         check((await counts()).prompts.length > 0, "the turn ran");

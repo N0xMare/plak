@@ -27,15 +27,16 @@ struct Script {
 }
 
 impl Script {
-    fn new(steps: Value) -> Rc<Self> {
+    /// `plan` is a script document without its version.
+    fn new(mut plan: Value) -> Rc<Self> {
         let workspace = tempfile::tempdir().unwrap();
         let controller = BoundaryController::quiet_from_evidence_path(
             CrashBoundary::None,
             workspace.path().join("evidence.jsonl"),
         )
         .unwrap();
-        let plan =
-            serde_json::from_value(json!({ "version": SCRIPT_VERSION, "steps": steps })).unwrap();
+        plan["version"] = json!(SCRIPT_VERSION);
+        let plan = serde_json::from_value(plan).unwrap();
         Rc::new(Self {
             workspace,
             controller,
@@ -74,10 +75,16 @@ struct SessionLine {
 
 impl SessionLine {
     fn new(steps: Value) -> Self {
+        Self::scripted(json!({ "steps": steps }))
+    }
+
+    /// A line whose model follows `plan`, a script document without its
+    /// version.
+    fn scripted(plan: Value) -> Self {
         Self {
             fixture: Fixture::unplaced(&line_object(&line_id())),
             store: tempfile::tempdir().unwrap(),
-            script: Script::new(steps),
+            script: Script::new(plan),
             seq: Cell::new(0),
         }
     }
@@ -1343,5 +1350,87 @@ fn a_runner_name_repaired_to_another_machine_is_refused_its_line() {
                 connected.err()
             );
         }
+    });
+}
+
+/// The bodies of the line's pending messages to its tree whose ID starts
+/// with `prefix`.
+fn sent(actor: &LineActor<Host>, prefix: &str) -> Vec<String> {
+    actor
+        .transaction(|protocol| protocol.pending(TREE, 1024))
+        .unwrap()
+        .into_iter()
+        .filter(|frame| frame.msg_id.starts_with(prefix))
+        .map(|frame| frame.body.to_string())
+        .collect()
+}
+
+/// A manual compaction whose summary fails tells the tree its diagnostic
+/// once, under the compaction's operation.
+#[test]
+fn a_failed_manual_compaction_tells_the_tree_why() {
+    local(async {
+        let line = SessionLine::scripted(json!({
+            "fold": "fail",
+            "steps": [{"output": {"text": "one"}}, {"output": {"text": "two"}},
+                {"output": {"text": "three"}}]
+        }));
+        line.fixture.place();
+        let actor = line.activate(line.current());
+        let body = serde_json::to_value(create(OPERATION)).unwrap();
+        line.send(&actor, "create", Expectations::default(), body);
+        for (command, text) in [("cmd-1", "one"), ("cmd-2", "two"), ("cmd-3", "three")] {
+            line.submit(&actor, command, text);
+            actor.drive().await;
+        }
+        actor.request_compaction("compact:a").unwrap();
+        actor.drive().await;
+        assert_eq!(
+            actor.compactions().unwrap(),
+            vec![("compact:a".to_owned(), Some("failed".to_owned()))],
+            "{:?}",
+            actor.host().reports
+        );
+        let notices = sent(&actor, "line-compaction-failed:compact:a");
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(
+            notices[0].contains("compaction failed: ")
+                && notices[0].contains("scripted fold failure"),
+            "{notices:?}"
+        );
+    });
+}
+
+/// A turn's own compaction whose summary fails tells the tree its
+/// diagnostic, under the compaction's workflow.
+#[test]
+fn a_failed_turn_compaction_tells_the_tree_why() {
+    local(async {
+        let round = json!({"output": {"tool": {"name": "loopback_effect", "arguments": {}}},
+            "finish": "tool_calls", "usage": {}});
+        let mut steps = vec![round; 6];
+        steps.push(json!({"output": {"text": "done"}, "usage": {}}));
+        let line = SessionLine::scripted(json!({
+            "maximum_projected_input": 40_000,
+            "scheduled_compaction": true,
+            "content_sensitive_projection": true,
+            "tool_result_bytes": 20_000,
+            "fold": "fail",
+            "steps": steps
+        }));
+        line.fixture.place();
+        let actor = line.activate(line.current());
+        let body = serde_json::to_value(create(OPERATION)).unwrap();
+        line.send(&actor, "create", Expectations::default(), body);
+        line.submit(&actor, "cmd-1", "grow");
+        actor.drive().await;
+        let notices = sent(&actor, "line-compaction-failed:");
+        assert!(!notices.is_empty(), "{:?}", actor.host().reports);
+        assert!(
+            notices
+                .iter()
+                .all(|notice| notice.contains("compaction failed: ")),
+            "{notices:?}"
+        );
     });
 }

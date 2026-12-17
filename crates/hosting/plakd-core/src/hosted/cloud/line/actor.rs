@@ -22,8 +22,8 @@ use futures_util::future::{Either, select};
 use plakd_wire_types::v14::{TimingPhase, TurnMark, TurnTiming};
 use plakous::agent::NormalizedModelEventKind;
 use plakous::agent::{
-    Agent, AgentBuilder, AgentEventKind, CommandAckDisposition, CommandId, ControlErrorKind,
-    TurnCommand, TurnControl, TurnEvents,
+    Agent, AgentBuilder, AgentEventKind, CommandAckDisposition, CommandId, CompactionEventOutcome,
+    ControlErrorKind, TurnCommand, TurnControl, TurnEvents,
 };
 use plakous::construction::AgentBuilderSessionExt as _;
 use plakous::model::{ModelEvent, TurnId};
@@ -1700,10 +1700,12 @@ impl<H: LineHost> LineActor<H> {
                 runtime,
             ))
             .await;
+        let mut failure = None;
         let outcome = match outcome {
             Ok(outcome) => {
-                // The transcript shows one fixed line for every failure, so
-                // the facade's diagnostic reaches the operator only here.
+                // The transcript's own row is one fixed line for every
+                // failure, so the facade's diagnostic reaches the session
+                // as its own warning.
                 if let CompactSessionOutcome::Failed {
                     diagnostic: Some(diagnostic),
                     ..
@@ -1711,6 +1713,7 @@ impl<H: LineHost> LineActor<H> {
                 {
                     self.host
                         .report(&format!("line compact failed: {diagnostic}"));
+                    failure = Some(diagnostic.clone());
                 }
                 compaction_label(&outcome)
             }
@@ -1740,7 +1743,13 @@ impl<H: LineHost> LineActor<H> {
         // The successor head is published, and the next turn reopens there.
         self.drop_session().await;
         self.publish_feed().await?;
-        self.transaction(|protocol| super::settle_compaction(protocol, &operation, outcome))?;
+        let now = self.host.now_ms();
+        self.transaction(|protocol| {
+            if let Some(diagnostic) = &failure {
+                super::publish_compaction_failure(protocol, &operation, diagnostic, now)?;
+            }
+            super::settle_compaction(protocol, &operation, outcome)
+        })?;
         Ok(Step::Progress)
     }
 
@@ -1831,6 +1840,25 @@ impl<H: LineHost> LineActor<H> {
                             .to_string(),
                     ),
                 ),
+                // A turn's own compaction that failed: its diagnostic
+                // reaches the session as a warning, as a manual one's does.
+                AgentEventKind::CompactionFinished {
+                    workflow_id,
+                    outcome: CompactionEventOutcome::Failed,
+                    detail: Some(detail),
+                    ..
+                } => {
+                    let workflow = plakous::model::hex_lower(workflow_id.as_bytes());
+                    let now = self.host.now_ms();
+                    if let Err(error) = self.transaction(|protocol| {
+                        super::publish_compaction_failure(protocol, &workflow, detail, now)
+                    }) {
+                        self.host
+                            .report(&format!("line compaction notice: {error}"));
+                    }
+                    self.host
+                        .report(&format!("line turn compaction failed: {detail}"));
+                }
                 _ => {}
             }
             match event.kind() {
