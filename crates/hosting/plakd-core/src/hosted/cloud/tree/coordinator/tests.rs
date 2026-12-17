@@ -4833,3 +4833,59 @@ fn the_attempt_bound_counts_attempts_since_the_last_user_prompt() {
     .settlement;
     assert!(spawned(&again), "{again:?}");
 }
+
+#[test]
+fn a_childs_quota_refusal_blocks_it_and_its_result_says_so() {
+    use plakous::agent::AgentErrorKind;
+    use plakous::model::ModelErrorKind;
+
+    use crate::orchestration::protocol::AttemptStatus;
+
+    for (model_kind, label) in [(Some(ModelErrorKind::QuotaExceeded), "quota_exceeded")] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let tree = reopen(dir, 10);
+        create(&tree, None);
+        drain(&tree, dir, 110);
+        let (child, start) = running(&tree, dir, 110, spawn());
+        send(
+            &tree,
+            &child,
+            2,
+            facts(
+                "c1",
+                2,
+                vec![ended(
+                    &start.command.command_id,
+                    turn(1),
+                    FeedTurnOutcome::Failed {
+                        kind: AgentErrorKind::Model,
+                        model_kind,
+                        context: None,
+                    },
+                )],
+            ),
+            121,
+        );
+        let (attempt, mail) = tree
+            .store
+            .update_with(|_, rows| {
+                let attempt = rows.attempt("c1").unwrap().clone();
+                let mail: Vec<Value> = rows
+                    .messages()
+                    .values()
+                    .filter(|mail| mail.to == ID)
+                    .map(|mail| serde_json::from_str(&mail.body).unwrap())
+                    .collect();
+                Ok((attempt, mail))
+            })
+            .unwrap();
+        let result = mail
+            .iter()
+            .find(|body| body["purpose"] == "result")
+            .unwrap_or_else(|| panic!("{label}: no result mail: {mail:?}"));
+        assert_eq!(attempt.status, AttemptStatus::Blocked, "{label}");
+        assert_eq!(attempt.blocked.as_ref().unwrap().quota, label);
+        assert_eq!(result["blocked"]["quota"], label, "{result}");
+    }
+}

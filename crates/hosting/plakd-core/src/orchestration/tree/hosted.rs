@@ -1222,6 +1222,19 @@ impl ProductAgentTree {
                         NodeStatus::Failed,
                         AttemptStatus::CompletedWithoutSubmission,
                     ),
+                    // A provider quota refusal blocks the attempt on its
+                    // account.
+                    FeedTurnOutcome::Failed {
+                        model_kind: Some(plakous::model::ModelErrorKind::QuotaExceeded),
+                        ..
+                    } => {
+                        attempt.blocked = Some(BlockedReason {
+                            quota: "quota_exceeded".to_owned(),
+                            account: row.account.clone(),
+                            resets_at: None,
+                        });
+                        (NodeStatus::Failed, AttemptStatus::Blocked)
+                    }
                     _ => (NodeStatus::Failed, AttemptStatus::Failed),
                 };
             }
@@ -1299,6 +1312,9 @@ impl ProductAgentTree {
         }
         if let Some(failure) = &attempt.failure {
             body["failure"] = serde_json::json!(failure.kind);
+        }
+        if let Some(blocked) = &attempt.blocked {
+            body["blocked"] = serde_json::json!(blocked);
         }
         let body = body.to_string();
         if self.check_mailbox_budget(&parent, body.len()).is_ok()
