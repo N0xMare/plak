@@ -238,7 +238,9 @@ impl ProductAgentTree {
     }
 
     /// A new child and a re-task both take one live slot and one attempt.
-    fn attempt_budget_full(&self, caller: &str, grant: &TopologyGrant) -> bool {
+    /// The attempt bound counts attempts opened since `prompt_since`, when
+    /// the root's current user prompt was submitted.
+    fn attempt_budget_full(&self, caller: &str, grant: &TopologyGrant, prompt_since: u64) -> bool {
         let live = self
             .nodes
             .values()
@@ -248,7 +250,12 @@ impl ProductAgentTree {
                 .filter(|node| node.parent_agent_id.as_deref() == Some(caller))
                 .count()
                 >= usize::from(grant.max_children)
-            || self.attempts.len() >= usize::from(self.current_epoch().max_attempts)
+            || self
+                .attempts
+                .values()
+                .filter(|attempt| attempt.started_at >= prompt_since)
+                .count()
+                >= usize::from(self.current_epoch().max_attempts)
     }
 
     pub(crate) fn hosted_spawn(
@@ -256,6 +263,7 @@ impl ProductAgentTree {
         caller: &str,
         request: &SpawnAgentRequest,
         runners: HostedRunners<'_>,
+        prompt_since: u64,
         now: u64,
     ) -> Result<(SpawnAgentOutput, bool)> {
         request
@@ -316,7 +324,7 @@ impl ProductAgentTree {
                 "caller cannot spawn at this depth",
             ));
         }
-        if self.attempt_budget_full(caller, grant) {
+        if self.attempt_budget_full(caller, grant, prompt_since) {
             return Err(TopologyError::new(
                 Code::SpawnBudget,
                 "tree or caller spawn budget exhausted",
@@ -668,13 +676,14 @@ impl ProductAgentTree {
         caller: &str,
         request: &MessageAgentRequest,
         start_line: Option<&str>,
+        prompt_since: u64,
         now: u64,
     ) -> Result<(MailRecord, HostedDelivery)> {
         let body = match start_line {
             Some(line) => format!("{}\n\n{line}", request.message),
             None => request.message.clone(),
         };
-        let delivery = self.hosted_admit_send(caller, request, body.len())?;
+        let delivery = self.hosted_admit_send(caller, request, body.len(), prompt_since)?;
         let message_id = self.hosted_message_id()?;
         let purpose = request.purpose.unwrap_or(MessagePurpose::Coordinate);
         let (purpose, priority, disposition) = match delivery {
@@ -725,6 +734,7 @@ impl ProductAgentTree {
         caller: &str,
         request: &MessageAgentRequest,
         body_bytes: usize,
+        prompt_since: u64,
     ) -> Result<HostedDelivery> {
         self.require_live()?;
         request
@@ -739,7 +749,7 @@ impl ProductAgentTree {
         }
         let target = self.node(&request.agent_id)?;
         let delivery = if self.hosted_retasks(caller, &target.agent_id) {
-            self.admit_hosted_followup(caller, grant, target)?;
+            self.admit_hosted_followup(caller, grant, target, prompt_since)?;
             HostedDelivery::Followup
         } else {
             if target.status == NodeStatus::Closed {
@@ -794,6 +804,7 @@ impl ProductAgentTree {
         caller: &str,
         grant: &TopologyGrant,
         target: &NodeRecord,
+        prompt_since: u64,
     ) -> Result<()> {
         if target.session_locator.is_none() {
             return Err(TopologyError::new(
@@ -817,7 +828,7 @@ impl ProductAgentTree {
                  running or has finished",
             ));
         }
-        if self.attempt_budget_full(caller, grant) {
+        if self.attempt_budget_full(caller, grant, prompt_since) {
             return Err(TopologyError::new(
                 Code::SpawnBudget,
                 "followup would exceed the tree's node, child or attempt budget",

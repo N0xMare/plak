@@ -147,6 +147,7 @@ impl ProductAgentTree {
         caller: &str,
         request: &MessageAgentRequest,
         runner: &str,
+        prompt_since: u64,
     ) -> Result<Option<VcsStageIntent>, TopologyError> {
         if request.refresh == Some(false) {
             return Ok(None);
@@ -175,6 +176,7 @@ impl ProductAgentTree {
                 .message
                 .len()
                 .saturating_add(2 + MAX_START_LINE_BYTES),
+            prompt_since,
         )?;
         let node = self.node(agent)?;
         let (parent_root, _) = self.node_dirs(caller)?;

@@ -49,6 +49,30 @@ pub(in super::super) fn submission(
     .transpose()
 }
 
+/// When the root's latest accepted user prompt was submitted, in Unix
+/// milliseconds, or 0 before any: the tree's attempt bound counts from it.
+/// A host wake continues the prompt it serves.
+pub(in super::super) fn prompt_since(tx: &impl Sql, tree: &super::ProductAgentTree) -> Result<u64> {
+    let id = super::root_session_id(tx, tree)?;
+    let mut accepted: Vec<_> = tree
+        .commands()
+        .values()
+        .filter(|command| {
+            command.recipient == tree.root_agent_id
+                && command.fact == Some(crate::orchestration::tree::CommandFact::Accepted)
+        })
+        .collect();
+    accepted.sort_by_key(|command| std::cmp::Reverse(command.accepted_seq));
+    for command in accepted {
+        if let Some(submission) = submission(tx, &id, &command.command_id)?
+            && submission.kind != SubmissionKind::HostWake
+        {
+            return Ok(submission.submitted_at_ms);
+        }
+    }
+    Ok(0)
+}
+
 pub(in super::super) fn submit(tx: &impl Sql, id: &str, s: &Submission) -> Result<()> {
     bind_identity(
         tx,

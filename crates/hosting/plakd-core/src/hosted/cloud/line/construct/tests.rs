@@ -771,6 +771,7 @@ fn the_fullest_surface_stays_inside_its_budget() -> TestResult {
                 paired: None,
             },
             0,
+            0,
         )
         .map_err(topology_error)?;
     let parent = spawned.agent_id;

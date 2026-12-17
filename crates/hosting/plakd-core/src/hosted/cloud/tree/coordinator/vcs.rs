@@ -898,10 +898,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     )
                 } else {
                     let line = report.as_ref().map(RefreshReport::start_line);
+                    let since = rows::prompt_since(tx, tree)?;
                     match tree.hosted_send(
                         &caller,
                         &request,
                         line.as_deref(),
+                        since,
                         now.max(0).unsigned_abs(),
                     ) {
                         Ok((mail, delivery)) => {

@@ -433,7 +433,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         };
         let result = match &call.tool {
             TopologyTool::SpawnAgent(request) => {
-                match tree.hosted_spawn(caller, request, runners, now.max(0).unsigned_abs()) {
+                let since = rows::prompt_since(tx, tree)?;
+                match tree.hosted_spawn(caller, request, runners, since, now.max(0).unsigned_abs())
+                {
                     Ok((output, fresh)) => {
                         if fresh && request.workspace.is_inherit() {
                             self.enqueue_create(tx, tree, &output.agent_id, now)?;
@@ -457,8 +459,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                 }
                 // A re-task of a child in its own live fork parks on the
                 // copy's refresh and is sent once it settles.
+                let since = rows::prompt_since(tx, tree)?;
                 let refresh = match &session_runner {
-                    Some(runner) => tree.hosted_refresh_stage(caller, request, runner),
+                    Some(runner) => tree.hosted_refresh_stage(caller, request, runner, since),
                     None => Ok(None),
                 };
                 match refresh {
@@ -467,7 +470,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                         Ok(None)
                     }
                     Ok(None) => {
-                        match tree.hosted_send(caller, request, None, now.max(0).unsigned_abs()) {
+                        match tree.hosted_send(
+                            caller,
+                            request,
+                            None,
+                            since,
+                            now.max(0).unsigned_abs(),
+                        ) {
                             Ok((mail, delivery)) => {
                                 self.deliver_mail(tx, tree, &mail, delivery, now)?;
                                 Ok(Some(

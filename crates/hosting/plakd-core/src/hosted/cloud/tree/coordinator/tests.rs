@@ -4768,3 +4768,68 @@ fn mail_a_withheld_wake_never_showed_reaches_the_next_prompt() {
         "the next prompt lost c1's result: {text}"
     );
 }
+
+#[test]
+fn the_attempt_bound_counts_attempts_since_the_last_user_prompt() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    let mut roster = RosterInput::test_working_set("fixture-tuple");
+    roster.bounds.max_attempts = 1;
+    create_with(&tree, None, roster);
+    drain(&tree, dir, 10);
+    let root = line_object(&line_for_node(ID, ID).unwrap());
+    let spawned = |settlement: &Settlement| matches!(settlement, Settlement::Applied(body) if body["result"].get("agent_id").is_some());
+    send(&tree, "home", 2, root_submission("first", "go"), 20);
+    drain(&tree, dir, 20);
+    send(
+        &tree,
+        &root,
+        1,
+        facts(ID, 1, vec![accepted("first", turn(50))]),
+        21,
+    );
+    let first = tool(&tree, 2, "spawn-1", spawn());
+    assert!(spawned(&first), "{first:?}");
+    let over = tool(&tree, 3, "spawn-2", spawn());
+    assert!(
+        matches!(&over, Settlement::Applied(body) if body["code"] == "spawn_budget"),
+        "{over:?}"
+    );
+    send(
+        &tree,
+        &root,
+        4,
+        facts(ID, 2, vec![ended("first", turn(50), completed())]),
+        130,
+    );
+    // A new prompt, submitted after the first prompt's spawns, gets the
+    // whole bound again.
+    let TreeRequest::Submit { mut submission } = root_submission("second", "again") else {
+        unreachable!()
+    };
+    submission.submitted_at_ms = 150;
+    send(&tree, "home", 3, TreeRequest::Submit { submission }, 150);
+    drain(&tree, dir, 150);
+    send(
+        &tree,
+        &root,
+        5,
+        facts(ID, 3, vec![accepted("second", turn(51))]),
+        160,
+    );
+    let again = send(
+        &tree,
+        &root,
+        6,
+        TreeRequest::Topology(TopologyCall {
+            call: "spawn-3".to_owned(),
+            attempt: None,
+            tool: spawn(),
+            nested: false,
+        }),
+        200,
+    )
+    .settlement;
+    assert!(spawned(&again), "{again:?}");
+}
