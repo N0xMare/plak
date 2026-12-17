@@ -91,6 +91,9 @@ const DIRECT_CORE_TOKENS: usize = 1_600;
 /// [`DIRECT_CORE_TOKENS`] plus the inventory line and the two discovery
 /// tools: deferring is cheaper than presenting even one optional pack.
 const DIRECT_DEFERRED_TOKENS: usize = 1_900;
+/// A basic single node's harness environment, which must stay under it
+/// (spec 02 §6.7).
+const SINGLE_NODE_TOKENS: usize = 4_000;
 
 /// Which optional capabilities a node has.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -225,6 +228,17 @@ fn optional(
 
 fn tokens(text: &str) -> usize {
     text.len().div_ceil(4)
+}
+
+/// The harness environment: `prompt` plus the compact `tools[]` JSON.
+fn harness_tokens(prompt: &str, tools: &[(String, String, Value)]) -> usize {
+    let tools = tools
+        .iter()
+        .map(|(name, description, schema)| {
+            serde_json::json!({"name": name, "description": description, "input_schema": schema})
+        })
+        .collect::<Vec<_>>();
+    tokens(&(prompt.to_owned() + &Value::from(tools).to_string()))
 }
 
 fn target(protocol: &str) -> Result<ProviderModelProjectionIdentityV2, Box<dyn std::error::Error>> {
@@ -582,6 +596,8 @@ fn direct_matrix_holds_every_invariant() -> TestResult {
                     }
                 };
                 assert!(total <= budget, "{label}: {total} tokens");
+                let harness = harness_tokens(&prompt, &tools);
+                assert!(harness < SINGLE_NODE_TOKENS, "{label}: {harness} tokens");
             }
         }
     }
@@ -698,6 +714,8 @@ fn code_mode_matrix_holds_every_invariant() -> TestResult {
                 callable.extend(["exec".to_owned(), "wait".to_owned()]);
                 let prompt = prompt(composition, &nested);
                 assert_prompt_names_only(&prompt, &callable, &label);
+                let harness = harness_tokens(&prompt, &top_tools);
+                assert!(harness < SINGLE_NODE_TOKENS, "{label}: {harness} tokens");
                 assert!(
                     references(&prompt, "exec") && references(&prompt, "wait"),
                     "{label}"
