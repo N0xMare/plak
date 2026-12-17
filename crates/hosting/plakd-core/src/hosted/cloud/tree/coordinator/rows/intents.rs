@@ -95,8 +95,22 @@ pub(in super::super) fn interrupt(
     id: &str,
     interrupt: &RootInterrupt,
 ) -> Result<()> {
+    host_intent(
+        tx,
+        id,
+        "interrupt_cause",
+        &interrupt.encode().map_err(TreeStoreError::corrupt)?,
+    )
+}
+
+/// Suppresses child wakes until the next accepted user prompt.
+pub(in super::super) fn suppress_wakes(tx: &impl Sql, id: &str) -> Result<()> {
+    host_intent(tx, id, "wake_suppression", "null")
+}
+
+fn host_intent(tx: &impl Sql, id: &str, kind: &str, value: &str) -> Result<()> {
     let (anchor, ordinal) = slot(tx, id, "host_intents")?;
-    let owner = encode(&(id, "interrupt_cause", anchor, ordinal))?;
+    let owner = encode(&(id, kind, anchor, ordinal))?;
     cells::write(
         tx,
         "host_intents",
@@ -105,10 +119,10 @@ pub(in super::super) fn interrupt(
         "INSERT INTO host_intents(session_id,kind,anchor,ordinal,value) VALUES(?1,?2,?3,?4,?5)",
         &[
             Text(id),
-            Text("interrupt_cause"),
+            Text(kind),
             integer(anchor)?,
             Bind::I64(ordinal.into()),
-            Text(&interrupt.encode().map_err(TreeStoreError::corrupt)?),
+            Text(value),
         ],
     )?;
     Ok(())

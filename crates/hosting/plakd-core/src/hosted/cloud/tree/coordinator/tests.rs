@@ -4382,3 +4382,84 @@ fn a_freeform_child_with_empty_final_text_fails() {
     );
     assert_eq!(status(&tree, "c1"), NodeStatus::Failed);
 }
+
+#[test]
+fn an_operator_interrupt_keeps_unread_child_mail_from_waking_the_root() {
+    use crate::orchestration::protocol::{AttemptId, SubmitResultRequest};
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    let tree = reopen(dir, 10);
+    create(&tree, None);
+    drain(&tree, dir, 110);
+    let (child, start) = running(&tree, dir, 110, spawn());
+    let root = line_object(&line_for_node(ID, ID).unwrap());
+    send(&tree, "home", 2, root_submission("first", "go"), 130);
+    drain(&tree, dir, 130);
+    send(
+        &tree,
+        &root,
+        2,
+        facts(ID, 1, vec![accepted("first", turn(50))]),
+        131,
+    );
+    // c1 submits while the root's turn runs; nothing reads its result.
+    send(
+        &tree,
+        &child,
+        2,
+        TreeRequest::Topology(TopologyCall {
+            call: "submit-1".into(),
+            attempt: Some(AttemptId::new("c1", 1)),
+            tool: TopologyTool::SubmitResult(SubmitResultRequest { output: json!({}) }),
+            nested: false,
+        }),
+        132,
+    );
+    send(
+        &tree,
+        &child,
+        3,
+        facts(
+            "c1",
+            2,
+            vec![ended(&start.command.command_id, turn(1), completed())],
+        ),
+        133,
+    );
+    assert_eq!(
+        send(
+            &tree,
+            "home",
+            3,
+            TreeRequest::InterruptRoot {
+                turn: turn(50).to_string()
+            },
+            140
+        )
+        .settlement,
+        Settlement::Applied(json!("accepted"))
+    );
+    send(
+        &tree,
+        &root,
+        3,
+        facts(
+            ID,
+            2,
+            vec![ended(
+                "first",
+                turn(50),
+                FeedTurnOutcome::Cancelled {
+                    cause: plakous::sessions::feed::FeedCancelCause::Requested,
+                },
+            )],
+        ),
+        141,
+    );
+    assert_eq!(
+        host_wake_texts(&tree),
+        Vec::<String>::new(),
+        "the interrupted root woke for unread mail"
+    );
+}

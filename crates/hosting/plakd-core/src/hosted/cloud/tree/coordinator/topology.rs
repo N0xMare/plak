@@ -84,6 +84,9 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     cause: RootInterruptCause::Operator,
                 },
             )?;
+            // Spec 03 §8: mail does not wake an interrupted root until the
+            // next user prompt.
+            rows::suppress_wakes(tx, &id)?;
         }
         if !children.is_empty() {
             let count = children.len();
