@@ -224,7 +224,7 @@ mod native {
         PrivateCredentialStore as Store, PrivateStoreError, SubscriptionIntegrationProfileId,
         oauth_orchestrator::CredentialRefreshObserver,
     };
-    use crate::oauth::{OAuthCore, OAuthError, OAuthProvider, codex::Codex};
+    use crate::oauth::{LoginError, OAuthCore, OAuthError, OAuthProvider, codex::Codex};
     use plakous_model::{Digest, DigestDomain, SubscriptionUsageRead, SystemClock};
     use std::path::PathBuf;
 
@@ -247,6 +247,27 @@ mod native {
                 PrivateStoreError::ForeignProfile => Self::ProfileChanged,
                 PrivateStoreError::AccountReplacementRefused => Self::AccountReplacementRefused,
                 _ => Self::Store,
+            }
+        }
+    }
+    impl From<LoginError> for Error {
+        fn from(error: LoginError) -> Self {
+            let refusal = match error {
+                LoginError::OAuth(OAuthError::Transport) => Self::LoginTokenTransport,
+                LoginError::OAuth(OAuthError::Refused { .. }) => Self::LoginTokenRejected,
+                LoginError::OAuth(OAuthError::Malformed) => Self::LoginTokenResponseInvalid,
+                LoginError::OAuth(OAuthError::SigningKeys) => Self::LoginSigningKeys,
+                LoginError::OAuth(OAuthError::Identity) => Self::LoginAccountVerification,
+                LoginError::OAuth(OAuthError::Drift(reason)) => Self::CompatibilityDrift(reason),
+                LoginError::OAuth(OAuthError::Expired) => Self::Callback,
+                LoginError::OAuth(_) => Self::Validation,
+                LoginError::Store(error) => error.into(),
+                LoginError::Custody(error) => error.into(),
+            };
+            if refusal == Self::Store {
+                Self::LoginPersistence
+            } else {
+                refusal
             }
         }
     }

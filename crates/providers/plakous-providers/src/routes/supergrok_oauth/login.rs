@@ -371,7 +371,9 @@ mod native {
         CredentialSlotId, LoginReplacement, PrivateCredentialStore as Store, PrivateStoreError,
         SubscriptionIntegrationProfileId,
     };
-    use crate::oauth::{Login, OAuthCore, OAuthError, OAuthProvider, grok::Grok, pkce::Attempt};
+    use crate::oauth::{
+        Login, LoginError, OAuthCore, OAuthError, OAuthProvider, grok::Grok, pkce::Attempt,
+    };
 
     pub(super) struct Local {
         pub(super) core: Arc<OAuthCore>,
@@ -545,17 +547,33 @@ mod native {
         /// or the store.
         pub async fn complete(self, input: &str) -> Result<XaiSubscriptionStatus, Error> {
             let authorization = self.attempt.pasted(input).map_err(|e| paste_error(&e))?;
-            let facts = self
-                .login
-                .complete(authorization, self.replacement)
-                .await
-                .map_err(|error| match error {
-                    CustodyError::Unavailable => Error::LoginTokenExchange,
-                    CustodyError::Store | CustodyError::Busy { .. } => Error::LoginPersistence,
-                    CustodyError::UnknownAccount => Error::InvalidCallback,
-                    _ => Error::LoginAccountVerification,
-                })?;
+            let facts = self.login.complete(authorization, self.replacement).await?;
             XaiSubscriptionStatus::of(&facts)?.ok_or(Error::LoginPersistence)
+        }
+    }
+
+    impl From<LoginError> for Error {
+        fn from(error: LoginError) -> Self {
+            match error {
+                LoginError::OAuth(OAuthError::Drift(reason)) => Self::CompatibilityDrift(reason),
+                LoginError::OAuth(OAuthError::Expired) => Self::LoginExpired,
+                LoginError::OAuth(OAuthError::SigningKeys) => Self::LoginSigningKeys,
+                LoginError::OAuth(OAuthError::Identity) => Self::LoginAccountVerification,
+                LoginError::OAuth(_) => Self::LoginTokenExchange,
+                LoginError::Store(PrivateStoreError::AccountReplacementRefused) => {
+                    Self::AccountReplacementRefused
+                }
+                LoginError::Store(
+                    error @ (PrivateStoreError::WrittenByNewerBuild
+                    | PrivateStoreError::ForeignProfile),
+                ) => Self::Store(error),
+                LoginError::Custody(CustodyError::UnknownAccount) => Self::InvalidCallback,
+                LoginError::Store(_)
+                | LoginError::Custody(CustodyError::Store | CustodyError::Busy { .. }) => {
+                    Self::LoginPersistence
+                }
+                LoginError::Custody(_) => Self::LoginAccountVerification,
+            }
         }
     }
 

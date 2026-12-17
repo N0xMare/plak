@@ -4,10 +4,10 @@ use super::workflow::{
     CallbackQueryPolicy, LoopbackCallbackOutcome as Outcome, LoopbackCallbackPage,
     parse_http11_get_request, parse_loopback_callback_target,
 };
-use super::{Login, OAuthError, SecretString, codex, pkce::Attempt};
+use super::{Login, LoginError, OAuthError, SecretString, codex, pkce::Attempt};
 use crate::auth::{
     LoginReplacement,
-    custody::{AccountFacts, CustodyError},
+    custody::AccountFacts,
     oauth_orchestrator::{
         bind_loopback_listener, read_http11_request_head, write_all_before_deadline,
     },
@@ -80,14 +80,14 @@ impl Browser {
         .map_err(|_| OAuthError::Malformed)?;
         self.attempt.correlate(callback)
     }
-    pub async fn complete(self, policy: LoginReplacement) -> Result<AccountFacts, CustodyError> {
+    pub async fn complete(self, policy: LoginReplacement) -> Result<AccountFacts, LoginError> {
         let deadline = self.attempt.deadline;
         loop {
             let (mut stream, peer) =
                 tokio::time::timeout_at(deadline.into(), self.listener.accept())
                     .await
-                    .map_err(|_| CustodyError::Unavailable)?
-                    .map_err(|_| CustodyError::Unavailable)?;
+                    .map_err(|_| OAuthError::Expired)?
+                    .map_err(|_| OAuthError::Transport)?;
             if !peer.ip().is_loopback() {
                 continue;
             }
@@ -110,15 +110,12 @@ impl Browser {
                     )
                     .await;
                     if matches!(error, OAuthError::Refused { .. }) {
-                        return Err(CustodyError::Unavailable);
+                        return Err(error.into());
                     }
                     continue;
                 }
             };
-            let authorization = self
-                .attempt
-                .authorize(code)
-                .map_err(|_| CustodyError::Unavailable)?;
+            let authorization = self.attempt.authorize(code)?;
             let result = self.login.complete(authorization, policy).await;
             let page = PAGE.response_bytes(if result.is_ok() {
                 Outcome::Complete

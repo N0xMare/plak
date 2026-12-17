@@ -12,7 +12,9 @@ use crate::auth::custody::CredentialFields;
     feature = "openrouter"
 ))]
 use crate::auth::custody::{CredentialCustodian, CustodySlot};
-use crate::auth::oauth_orchestrator::{SubjectClaim, is_json_media_type, pull_auth_body};
+use crate::auth::oauth_orchestrator::{
+    AuthBodyError, SubjectClaim, is_json_media_type, pull_auth_body,
+};
 use crate::transport::{
     Client, ExchangeControl, HeaderMap, HeaderName, HeaderValue, Headers, Method, Origin, Request,
     SensitiveBytes, sensitive_header_value,
@@ -130,7 +132,10 @@ pub(super) async fn execute(
         headers: response.headers().clone(),
         body: pull_auth_body(response.into_body(), limit)
             .await
-            .map_err(|_| OAuthError::Transport)?,
+            .map_err(|error| match error {
+                AuthBodyError::TooLarge => OAuthError::Malformed,
+                AuthBodyError::Failure(_) => OAuthError::Transport,
+            })?,
     })
 }
 impl Http {

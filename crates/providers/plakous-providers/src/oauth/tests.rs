@@ -563,7 +563,10 @@ async fn loopback_ignores_unrelated_state_before_a_correlated_refusal() {
     })
     .await
     .unwrap();
-    assert!(matches!(result, Err(CustodyError::Unavailable)));
+    assert!(matches!(
+        result,
+        Err(LoginError::OAuth(OAuthError::Refused { .. }))
+    ));
     assert_eq!(
         core.facts(&slot).await.unwrap().generation.unwrap().get(),
         7
@@ -799,9 +802,143 @@ async fn claude_relogin_keeping_the_account_compares_account_uuids() {
                 .unwrap();
             assert_eq!(tokens.refresh(), "new-lineage");
         } else {
-            assert!(result.is_err());
+            assert_eq!(
+                crate::routes::claude_oauth::ClaudeNativeAuthError::from(result.unwrap_err())
+                    .to_string(),
+                crate::auth::PrivateStoreError::AccountReplacementRefused.to_string()
+            );
             assert_eq!(facts.generation.unwrap().get(), 7);
             assert!(lease.payload().expose_secret() == fixture("claude").2.as_bytes());
         }
+    }
+}
+
+/// A failed login exchange reaches its route as its own cause: a refused
+/// grant, a dropped connection, a grant without the inference scope or a
+/// signing-key set without a usable key.
+#[cfg(all(
+    feature = "openai-native-auth",
+    feature = "xai-native-auth",
+    feature = "anthropic-native-auth"
+))]
+#[tokio::test]
+async fn a_failed_login_exchange_reports_its_own_cause() {
+    use crate::routes::{
+        claude_oauth::ClaudeNativeAuthError, codex_oauth::NativeCodexAuthError,
+        supergrok_oauth::XaiNativeAuthError,
+    };
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64};
+    let id_token = format!(
+        "{}.{}.{}",
+        b64.encode(br#"{"alg":"ES256","kid":"test","typ":"JWT"}"#),
+        b64.encode(br#"{"sub":"subject"}"#),
+        b64.encode(b"unsigned")
+    );
+    let signed = format!(
+        r#"{{"access_token":"second","refresh_token":"lineage","id_token":"{id_token}","expires_in":3600}}"#
+    );
+    let refused = ("400 Bad Request", r#"{"error":"invalid_grant"}"#);
+    let narrow = (
+        "200 OK",
+        r#"{"access_token":"second","refresh_token":"lineage","expires_in":3600,"scope":"user:profile"}"#,
+    );
+    let no_keys = (
+        "GET /.well-known/jwks.json ",
+        Some(("200 OK", r#"{"keys":[]}"#)),
+    );
+    for (kind, exchanges, expected) in [
+        (
+            "codex",
+            vec![(token_path("codex"), Some(refused))],
+            "native Codex login token endpoint rejected the exchange",
+        ),
+        (
+            "codex",
+            vec![(token_path("codex"), None)],
+            "native Codex login token transport failed",
+        ),
+        (
+            "grok",
+            vec![(token_path("grok"), Some(refused))],
+            "the xAI login token exchange failed",
+        ),
+        (
+            "grok",
+            vec![
+                (token_path("grok"), Some(("200 OK", signed.as_str()))),
+                no_keys,
+            ],
+            "the xAI login signing-key verification failed",
+        ),
+        (
+            "claude",
+            vec![(token_path("claude"), Some(refused))],
+            "the OAuth provider refused the grant: invalid_grant",
+        ),
+        (
+            "claude",
+            vec![(token_path("claude"), Some(narrow))],
+            "granted OAuth scopes lack a required scope; this build's subscription contract is out of date; install a newer build",
+        ),
+    ] {
+        let dir = seed(kind);
+        let (core, _, endpoint) = local(dir.path(), kind).await;
+        let core = Arc::new(core);
+        let login = if kind == "grok" {
+            let pins = grok::Grok.endpoints();
+            let discovery = serde_json::json!({
+                "issuer": grok::ISSUER, "authorization_endpoint": pins.authorize,
+                "token_endpoint": pins.token, "device_authorization_endpoint": pins.device,
+                "revocation_endpoint": pins.revoke, "userinfo_endpoint": pins.userinfo,
+                "jwks_uri": pins.jwks,
+            })
+            .to_string();
+            let (login, ()) = tokio::join!(
+                core.begin_login(),
+                serve(
+                    &endpoint,
+                    "GET /.well-known/openid-configuration ",
+                    &discovery
+                )
+            );
+            login.unwrap()
+        } else {
+            core.begin_login().await.unwrap()
+        };
+        let authorization = pkce::Authorization {
+            kind: provider(kind).unwrap().kind(),
+            code: "synthetic-code".into(),
+            verifier: "synthetic-verifier".into(),
+            redirect: "https://example.invalid/callback".into(),
+            state: (kind == "claude").then(|| "synthetic-state".into()),
+            nonce: (kind == "grok").then(|| "synthetic-nonce".into()),
+            deadline: std::time::Instant::now() + Duration::from_secs(60),
+        };
+        let peer = async {
+            for (path, answer) in exchanges {
+                if let Some((status, body)) = answer {
+                    reply(&endpoint, path, status, body).await;
+                } else {
+                    let (socket, _) = endpoint.listener.accept().await.unwrap();
+                    let mut tls = endpoint.acceptor.accept(socket).await.unwrap();
+                    read_request(&mut tls).await.unwrap();
+                }
+            }
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                login.complete(authorization, crate::auth::LoginReplacement::AnyAccount),
+                peer
+            )
+        })
+        .await
+        .unwrap();
+        let error = result.unwrap_err();
+        let shown = match kind {
+            "codex" => NativeCodexAuthError::from(error).to_string(),
+            "grok" => XaiNativeAuthError::from(error).to_string(),
+            _ => ClaudeNativeAuthError::from(error).to_string(),
+        };
+        assert_eq!(shown, expected, "{kind}");
     }
 }

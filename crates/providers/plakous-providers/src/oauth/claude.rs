@@ -46,7 +46,7 @@ pub(super) fn uuid(value: Option<String>) -> Result<Option<String>, OAuthError> 
 }
 fn scopes(scope: &str) -> Result<Vec<String>, OAuthError> {
     crate::oauth::workflow::validate_granted_scope(Some(scope), "user:inference")
-        .map_err(|_| OAuthError::Scopes)?;
+        .map_err(OAuthError::Drift)?;
     Ok(scope.split(' ').map(str::to_owned).collect())
 }
 fn identity(account: String, tokens: &TokenSet) -> AccountIdentity {
@@ -128,7 +128,7 @@ impl OAuthProvider for Claude {
                 .transpose()?,
             id_token: None,
             access_expires_at_unix: expiry,
-            scopes: scopes(wire.scope.as_deref().ok_or(OAuthError::Scopes)?)?,
+            scopes: scopes(wire.scope.as_deref().unwrap_or_default())?,
         })
     }
     fn identity(
@@ -190,5 +190,16 @@ impl OAuthProvider for Claude {
         };
         let id = identity(row.grant_binding, &tokens);
         Ok((tokens, id))
+    }
+}
+
+#[cfg(all(feature = "anthropic-native-auth", not(target_arch = "wasm32")))]
+impl From<super::LoginError> for crate::routes::claude_oauth::ClaudeNativeAuthError {
+    fn from(error: super::LoginError) -> Self {
+        match error {
+            super::LoginError::OAuth(error) => Self::Login(error),
+            super::LoginError::Store(error) => Self::Store(error),
+            super::LoginError::Custody(error) => Self::Custody(error),
+        }
     }
 }

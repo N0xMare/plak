@@ -40,7 +40,7 @@ pub(crate) fn unix_seconds() -> Option<u64> {
 }
 
 #[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
-pub use native::{Login, OAuthCore, OAuthCustodian};
+pub use native::{Login, LoginError, OAuthCore, OAuthCustodian};
 
 /// The exact URLs and client facts of one login.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -213,6 +213,12 @@ pub enum OAuthError {
     /// The token's identity does not verify or does not match the login.
     #[error("the OAuth identity did not verify")]
     Identity,
+    /// The signing-key set could not be fetched or names no usable key.
+    #[error("the OAuth signing keys did not verify")]
+    SigningKeys,
+    /// The provider no longer serves the compiled contract.
+    #[error(transparent)]
+    Drift(crate::auth::CompatibilityDrift),
     /// The granted scopes differ from the requested ones.
     #[error("the OAuth grant has unexpected scopes")]
     Scopes,
@@ -954,7 +960,7 @@ mod native {
         }
 
         /// Start an interactive login with the exact baseline the commit must replace.
-        pub async fn begin_login(self: &Arc<Self>) -> Result<Login, CustodyError> {
+        pub async fn begin_login(self: &Arc<Self>) -> Result<Login, LoginError> {
             let provider = self.provider;
             let baseline = self
                 .store
@@ -973,10 +979,7 @@ mod native {
                 })
                 .await?;
             if self.slot.kind() == "grok" {
-                self.http
-                    .discovery()
-                    .await
-                    .map_err(|_| CustodyError::Unavailable)?;
+                self.http.discovery().await?;
             }
             Ok(Login {
                 core: self.clone(),
@@ -997,6 +1000,20 @@ mod native {
         }
     }
 
+    /// Why a login failed, kept apart so each cause reaches the person as itself.
+    #[derive(Debug, thiserror::Error)]
+    pub enum LoginError {
+        /// The provider exchange or its identity check failed.
+        #[error(transparent)]
+        OAuth(#[from] OAuthError),
+        /// The private store refused the baseline read or the commit.
+        #[error(transparent)]
+        Store(#[from] PrivateStoreError),
+        /// The custodian refused.
+        #[error(transparent)]
+        Custody(#[from] CustodyError),
+    }
+
     pub struct Login {
         pub(super) core: Arc<OAuthCore>,
         baseline: Option<CredentialFence>,
@@ -1006,10 +1023,10 @@ mod native {
             self,
             authorization: pkce::Authorization,
             policy: LoginReplacement,
-        ) -> Result<AccountFacts, CustodyError> {
+        ) -> Result<AccountFacts, LoginError> {
             let core = self.core;
             if core.provider.kind() != authorization.kind {
-                return Err(CustodyError::UnknownAccount);
+                return Err(CustodyError::UnknownAccount.into());
             }
             let exchange = async {
                 let body = core.provider.token_request(authorization.grant());
@@ -1017,6 +1034,14 @@ mod native {
                     .http
                     .post(core.provider.endpoints().token, body)
                     .await?;
+                if reply.status != 200 {
+                    return Err(match super::response(&reply.body) {
+                        Err(refused @ OAuthError::Refused { .. }) => refused,
+                        _ => OAuthError::Refused {
+                            code: "provider_error".to_owned(),
+                        },
+                    });
+                }
                 let mut tokens = core.provider.parse_token(
                     reply.json()?,
                     crate::oauth::unix_seconds().ok_or(OAuthError::Expired)?,
@@ -1042,8 +1067,7 @@ mod native {
                 || OAuthError::Expired,
                 Box::pin(exchange),
             )
-            .await
-            .map_err(|_| CustodyError::Unavailable)?;
+            .await?;
             let generation = self
                 .baseline
                 .as_ref()
@@ -1076,7 +1100,7 @@ mod native {
                     s.save_login(self.baseline.as_ref(), record, policy)
                 })
                 .await?;
-            core.facts(&core.slot).await
+            Ok(core.facts(&core.slot).await?)
         }
     }
 

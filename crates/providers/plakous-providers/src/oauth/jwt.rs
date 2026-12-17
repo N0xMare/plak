@@ -8,7 +8,7 @@ use crate::auth::oauth_orchestrator::{
     parse_cache_control_max_age,
 };
 use crate::transport::HeaderName;
-use OAuthError::Identity;
+use OAuthError::{Identity, SigningKeys};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode_header};
 use serde::Deserialize;
@@ -80,10 +80,10 @@ impl Keys {
                 &kid,
                 Some(deadline),
                 || OAuthError::Expired,
-                || Identity,
+                || SigningKeys,
                 || async {
-                    let reply = http.get(url, None).await?;
-                    let keys = parse_keys(reply.json()?, codex)?;
+                    let reply = http.get(url, None).await.map_err(|_| SigningKeys)?;
+                    let keys = parse_keys(reply.json().map_err(|_| SigningKeys)?, codex)?;
                     let ttl = if codex {
                         reply
                             .headers
@@ -123,57 +123,57 @@ struct Document {
     keys: Vec<Value>,
 }
 fn parse_keys(body: &[u8], codex: bool) -> Result<BTreeMap<String, DecodingKey>, OAuthError> {
-    let doc: Document = serde_json::from_slice(body).map_err(|_| Identity)?;
+    let doc: Document = serde_json::from_slice(body).map_err(|_| SigningKeys)?;
     if doc.keys.len() > 16 {
-        return Err(Identity);
+        return Err(SigningKeys);
     }
     let mut keys = BTreeMap::new();
     for row in doc.keys {
         if codex && row["alg"] != "RS256" {
             continue;
         }
-        let kid = row["kid"].as_str().ok_or(Identity)?;
+        let kid = row["kid"].as_str().ok_or(SigningKeys)?;
         if !valid_component(kid, 128, codex)
             || row["use"] != "sig"
             || row
                 .get("key_ops")
                 .is_some_and(|ops| ops != &serde_json::json!(["verify"]))
         {
-            return Err(Identity);
+            return Err(SigningKeys);
         }
         let key = if codex {
-            let n = row["n"].as_str().ok_or(Identity)?;
-            let e = row["e"].as_str().ok_or(Identity)?;
+            let n = row["n"].as_str().ok_or(SigningKeys)?;
+            let e = row["e"].as_str().ok_or(SigningKeys)?;
             if row["kty"] != "RSA" || n.len() > 2048 || e != "AQAB" {
-                return Err(Identity);
+                return Err(SigningKeys);
             }
-            let modulus = URL_SAFE_NO_PAD.decode(n).map_err(|_| Identity)?;
-            let size = modulus.iter().position(|b| *b != 0).ok_or(Identity)?;
+            let modulus = URL_SAFE_NO_PAD.decode(n).map_err(|_| SigningKeys)?;
+            let size = modulus.iter().position(|b| *b != 0).ok_or(SigningKeys)?;
             let significant = &modulus[size..];
             if significant.len() < 256 || (significant.len() == 256 && significant[0] < 128) {
-                return Err(Identity);
+                return Err(SigningKeys);
             }
             DecodingKey::from_rsa_components(n, e)
         } else {
-            let x = row["x"].as_str().ok_or(Identity)?;
-            let y = row["y"].as_str().ok_or(Identity)?;
+            let x = row["x"].as_str().ok_or(SigningKeys)?;
+            let y = row["y"].as_str().ok_or(SigningKeys)?;
             if row["alg"] != "ES256"
                 || row["kty"] != "EC"
                 || row["crv"] != "P-256"
                 || x.len() != 43
                 || y.len() != 43
             {
-                return Err(Identity);
+                return Err(SigningKeys);
             }
             DecodingKey::from_ec_components(x, y)
         }
-        .map_err(|_| Identity)?;
+        .map_err(|_| SigningKeys)?;
         if keys.insert(kid.into(), key).is_some() {
-            return Err(Identity);
+            return Err(SigningKeys);
         }
     }
     if keys.is_empty() {
-        return Err(Identity);
+        return Err(SigningKeys);
     }
     Ok(keys)
 }

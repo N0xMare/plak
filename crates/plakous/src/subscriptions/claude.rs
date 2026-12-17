@@ -17,6 +17,7 @@ use plakous_providers::anthropic::{
 use plakous_providers::auth::custody::{
     AccountFacts, CredentialCustodian, CustodyError, CustodySlot, CustodyStatus,
 };
+use plakous_providers::oauth::OAuthError;
 use plakous_providers::transport::Client;
 
 /// The facade's handle on one opened Claude login.
@@ -131,12 +132,15 @@ impl super::login::NativePendingLogin for anthropic::ClaudeOAuthLogin {
                 &consent,
                 || consent.state.now(),
                 || async move {
+                    // Refuse a bad paste first: a later Malformed is the token reply.
+                    self.validate_authorization_input(input)
+                        .map_err(map_claude_error)?;
                     (*self)
                         .complete(input)
                         .await
                         .map(|facts| auth_status(facts.status))
                         .map_err(|error| match error {
-                            AuthError::Custody(CustodyError::Unavailable) => {
+                            AuthError::Login(OAuthError::Malformed) => {
                                 NativeSubscriptionError::LoginTokenExchange
                             }
                             AuthError::Custody(CustodyError::Store) => {
@@ -182,7 +186,7 @@ fn map_custody_error(error: &CustodyError) -> NativeSubscriptionError {
     }
 }
 
-fn map_claude_error(error: AuthError) -> NativeSubscriptionError {
+pub(super) fn map_claude_error(error: AuthError) -> NativeSubscriptionError {
     use plakous_providers::auth::PrivateStoreError as Store;
     match error {
         AuthError::CompatibilityNotAccepted => NativeSubscriptionError::AcceptanceRequired,
@@ -205,8 +209,17 @@ fn map_claude_error(error: AuthError) -> NativeSubscriptionError {
             NativeSubscriptionError::AuthenticationAccountChanged
         }
         AuthError::Store(_) => NativeSubscriptionError::UnsafeStorage,
-        AuthError::Login(plakous_providers::oauth::OAuthError::Malformed) => {
+        AuthError::Login(OAuthError::Malformed | OAuthError::Expired) => {
             NativeSubscriptionError::InvalidCallback
+        }
+        AuthError::Login(OAuthError::Transport) => NativeSubscriptionError::Transport(None),
+        AuthError::Login(OAuthError::Refused { .. }) => NativeSubscriptionError::LoginTokenExchange,
+        AuthError::Login(OAuthError::Identity) => NativeSubscriptionError::Authentication,
+        AuthError::Login(OAuthError::Drift(reason)) => {
+            NativeSubscriptionError::CompatibilityDrift {
+                provider: NativeProvider::Claude,
+                reason,
+            }
         }
         AuthError::Connect(plakous_providers::seam::ConnectError::Credential(_)) => {
             NativeSubscriptionError::CredentialUnavailable

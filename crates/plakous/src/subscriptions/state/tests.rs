@@ -173,6 +173,7 @@ fn native_inference_configs_match_product_budget_without_changing_api_defaults()
 
 use super::super::*;
 use super::*;
+use crate::subscriptions::claude::map_claude_error;
 use crate::subscriptions::codex::{
     codex_native_http_config, complete_approved_with_consent, facade_native_tool_mode,
     map_codex_error,
@@ -182,6 +183,7 @@ use crate::subscriptions::login::{PendingCompatibilityConsent, complete_pending_
 use crate::subscriptions::model_catalog::run_classified_model_catalog;
 use crate::subscriptions::online::inference_client as xai_inference_client;
 use crate::subscriptions::responses_budget::NATIVE_INFERENCE_OPERATION_TIMEOUT;
+use plakous_providers::oauth::OAuthError;
 
 pub(in crate::subscriptions) mod child_catalog;
 mod named;
@@ -346,6 +348,33 @@ fn provider_login_stages_map_to_exact_payload_free_facade_failures() {
         ),
     ] {
         assert_eq!(map_xai_error(error), expected);
+    }
+    let drift = CompatibilityDrift::GrantedScope;
+    for (error, expected) in [
+        (
+            OAuthError::Transport,
+            NativeSubscriptionError::Transport(None),
+        ),
+        (
+            OAuthError::Refused {
+                code: "invalid_grant".into(),
+            },
+            NativeSubscriptionError::LoginTokenExchange,
+        ),
+        (
+            OAuthError::Drift(drift.clone()),
+            NativeSubscriptionError::CompatibilityDrift {
+                provider: NativeProvider::Claude,
+                reason: drift.clone(),
+            },
+        ),
+    ] {
+        assert_eq!(
+            map_claude_error(plakous_providers::anthropic::ClaudeNativeAuthError::Login(
+                error
+            )),
+            expected
+        );
     }
 }
 
