@@ -128,7 +128,7 @@ fn context(cancel: CancellationToken) -> (ToolContext, tempfile::TempDir) {
             ".",
             ExecutionEnvironmentConfig::default(),
             Arc::new(
-                DeterministicExecutionBackend::new([], DeterministicProcessPolicy::default(), [])
+                DeterministicExecutionBackend::new(DeterministicProcessPolicy::default(), [])
                     .unwrap(),
             ),
         )

@@ -532,9 +532,7 @@ fn canonical_authority_refuses_retired_composition_markers() -> TestResult {
     let mut marker = ToolRegistryBuilder::default();
     marker.register(ToolRegistration::new(
         RegisteredToolId::new("plakous.product-javascript-composition.run-marker.v1")?,
-        ToolExecutorId::new(
-            crate::composition_markers::PRODUCT_JAVASCRIPT_DRIVER_MARKER_EXECUTOR_ID_V1,
-        )?,
+        ToolExecutorId::new(PRODUCT_JAVASCRIPT_DRIVER_MARKER_EXECUTOR_ID_V1)?,
         ToolExecutorBindingIdentity::new(1, &[b"marker-binding"])?,
         structured_definition("exec_js")?,
         Arc::new(CountingExecutor {

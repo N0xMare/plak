@@ -1,7 +1,7 @@
 use std::str::FromStr;
 
 use super::*;
-use crate::ExecutionEnvironmentScope;
+use crate::{ExecutionEnvironmentConfig, ExecutionEnvironmentScope};
 use plakous_model::RunId;
 
 type TestError = Box<dyn std::error::Error>;
@@ -46,7 +46,7 @@ fn sessions_with_cleanup(
         ExecutionEnvironmentScope::Run(run_id),
         workspace.path(),
         ".",
-        ExecutionEnvironmentConfig::new(limits, [], [])?,
+        ExecutionEnvironmentConfig::new(limits),
     )?;
     Ok((workspace, environment.joined_process_sessions()?))
 }

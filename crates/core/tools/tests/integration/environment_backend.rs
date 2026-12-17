@@ -17,9 +17,7 @@ use std::time::{Duration, Instant};
 
 use plakous_model::{CancellationToken, RunId};
 use plakous_tools::{
-    CredentialDelegation, CredentialSlotId, DelegatedAuthorityId, DelegationSourceAuthorityId,
-    DelegationSourceRevision, DeterministicExecutionBackend, DeterministicProcessPolicy,
-    DeterministicProcessStep, EnvironmentDelegation, EnvironmentVariableName,
+    DeterministicExecutionBackend, DeterministicProcessPolicy, DeterministicProcessStep,
     ExecutionBackendErrorKind, ExecutionBackendKind, ExecutionEnvironment,
     ExecutionEnvironmentConfig, ExecutionEnvironmentLimits, ExecutionEnvironmentScope,
     FilesystemContainment, JoinedProcessCommand, JoinedProcessInputDisposition,
@@ -41,19 +39,6 @@ fn run_id(value: u8) -> Result<RunId, TestError> {
     Ok(RunId::from_str(&format!(
         "00000000-0000-0000-0000-{value:012x}"
     ))?)
-}
-
-fn source(value: &str) -> Result<DelegationSourceAuthorityId, TestError> {
-    Ok(DelegationSourceAuthorityId::new(value)?)
-}
-
-fn credential_binding() -> Result<CredentialDelegation, TestError> {
-    Ok(CredentialDelegation::new(
-        CredentialSlotId::new("credential.backend-test/default")?,
-        source("source.credential.backend-test")?,
-        DelegationSourceRevision::new(1)?,
-        DelegatedAuthorityId::new("authority.backend-test.secret")?,
-    ))
 }
 
 fn control() -> OperationContext {
@@ -240,7 +225,7 @@ fn host(
         ExecutionEnvironmentScope::Run(run_id(id)?),
         workspace,
         ".",
-        ExecutionEnvironmentConfig::new(limits, [], [])?,
+        ExecutionEnvironmentConfig::new(limits),
     )?)
 }
 
@@ -255,9 +240,8 @@ fn fake(
         ExecutionEnvironmentScope::Run(run_id(id)?),
         workspace,
         ".",
-        ExecutionEnvironmentConfig::new(limits, [], [])?,
+        ExecutionEnvironmentConfig::new(limits),
         Arc::new(DeterministicExecutionBackend::new(
-            [],
             DeterministicProcessPolicy::default(),
             [],
         )?),
@@ -637,13 +621,12 @@ async fn joined_process_noninteractive_stdin_is_null_and_initial_input_is_delive
 async fn joined_process_sessions_preserve_literal_and_explicit_shell_semantics()
 -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
-    let path_binding = EnvironmentDelegation::host_snapshot(EnvironmentVariableName::new("PATH")?)?;
     let expected_path = std::env::var("PATH")?;
     let environment = ExecutionEnvironment::host(
         ExecutionEnvironmentScope::Run(run_id(41)?),
         workspace.path(),
         ".",
-        ExecutionEnvironmentConfig::new(limits(4096, 4096, 8192, 4096)?, [path_binding], [])?,
+        ExecutionEnvironmentConfig::new(limits(4096, 4096, 8192, 4096)?),
     )?;
     let sessions = environment.joined_process_sessions()?;
     let printf = unix_program(&["/usr/bin/printf", "/bin/printf"])?;
@@ -869,13 +852,12 @@ async fn joined_process_pty_supports_initial_size_input_eof_and_contained_cwd()
 -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
     fs::create_dir(workspace.path().join("subdir"))?;
-    let path_binding = EnvironmentDelegation::host_snapshot(EnvironmentVariableName::new("PATH")?)?;
     let expected_path = std::env::var("PATH")?;
     let environment = ExecutionEnvironment::host(
         ExecutionEnvironmentScope::Run(run_id(46)?),
         workspace.path(),
         ".",
-        ExecutionEnvironmentConfig::new(limits(16_384, 16_384, 32_768, 4096)?, [path_binding], [])?,
+        ExecutionEnvironmentConfig::new(limits(16_384, 16_384, 32_768, 4096)?),
     )?;
     let sessions = environment.joined_process_sessions()?;
     let shell = unix_program(&["/bin/sh", "/usr/bin/sh"])?;
@@ -1817,27 +1799,6 @@ async fn host_process_uses_literal_argv_absolute_program_and_explicit_environmen
     assert!(empty_environment.contains(&format!("PATH={expected_default_path}\n")));
     assert_home_line(empty_environment);
 
-    let path_binding = EnvironmentDelegation::host_snapshot(EnvironmentVariableName::new("PATH")?)?;
-    let delegated_environment = ExecutionEnvironment::host(
-        ExecutionEnvironmentScope::Run(run_id(23)?),
-        workspace.path(),
-        ".",
-        ExecutionEnvironmentConfig::new(
-            limits(65_536, 64, 65_600, 64)?,
-            [path_binding],
-            [credential_binding()?],
-        )?,
-    )?;
-    let delegated = delegated_environment
-        .execute_literal_process(
-            literal_request(env_program, Vec::<String>::new())?,
-            control(),
-        )
-        .await?;
-    let expected_path = std::env::var("PATH")?;
-    let delegated = std::str::from_utf8(delegated.stdout())?;
-    assert!(delegated.contains(&format!("PATH={expected_path}\n")));
-    assert_home_line(delegated);
     Ok(())
 }
 
@@ -2204,18 +2165,14 @@ async fn host_future_drop_is_bounded_with_a_detached_continuous_writer() -> Resu
         ExecutionEnvironmentScope::Run(run_id(28)?),
         workspace.path(),
         ".",
-        ExecutionEnvironmentConfig::new(
-            ExecutionEnvironmentLimits::new(
-                65_536,
-                65_536,
-                65_536,
-                128,
-                Duration::from_secs(30),
-                cleanup_duration,
-            )?,
-            [],
-            [],
-        )?,
+        ExecutionEnvironmentConfig::new(ExecutionEnvironmentLimits::new(
+            65_536,
+            65_536,
+            65_536,
+            128,
+            Duration::from_secs(30),
+            cleanup_duration,
+        )?),
     )?;
     let writer_path = workspace.path().join("writer.pid");
     let started_path = workspace.path().join("writer.started");
@@ -2314,7 +2271,6 @@ async fn host_future_drop_is_bounded_with_a_detached_continuous_writer() -> Resu
 async fn cancellation_error_is_terminal_only_after_cleanup() -> Result<(), TestError> {
     let workspace = tempfile::tempdir()?;
     let backend = Arc::new(DeterministicExecutionBackend::new(
-        [],
         DeterministicProcessPolicy::new(true, false, false),
         [DeterministicProcessStep::WaitForCancellation { descendants: 2 }],
     )?);
@@ -2347,7 +2303,6 @@ async fn cancellation_error_is_terminal_only_after_cleanup() -> Result<(), TestE
     assert!(backend.status().is_drained());
 
     let second_backend = Arc::new(DeterministicExecutionBackend::new(
-        [],
         DeterministicProcessPolicy::new(true, false, false),
         [DeterministicProcessStep::WaitForCancellation { descendants: 1 }],
     )?);

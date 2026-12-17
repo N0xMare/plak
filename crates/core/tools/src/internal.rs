@@ -29,13 +29,12 @@ pub use plakous_model::redaction as preview;
 #[doc(hidden)]
 pub mod runner {
     pub use crate::environment::runner::{
-        LocalDaemonBackend, PlacementGate, RunnerBackend, RunnerCall, RunnerCallFuture,
-        RunnerClass, RunnerExtension, RunnerFailure, RunnerLink, RunnerOpenFuture,
-        RunnerSecretResolver, RunnerServices, RunnerSessions, RunnerStreams, RunnerVerb,
-        RunnerVerbFamily, RunnerWorkspaceProbe, ServeFailure, ServeFuture, ServeServiceFuture,
-        adopt_runner_process_sessions, answer_too_large, call_blocking, check_workspace,
-        decode_jobs_snapshot, decode_preempt, encode_preempt, environment_failure, hex,
-        job_capacity, line_sessions, local_daemon_environment, lost_process_owner,
+        PlacementGate, RunnerBackend, RunnerCall, RunnerCallFuture, RunnerClass, RunnerExtension,
+        RunnerFailure, RunnerLink, RunnerOpenFuture, RunnerSecretResolver, RunnerServices,
+        RunnerSessions, RunnerStreams, RunnerVerb, RunnerVerbFamily, RunnerWorkspaceProbe,
+        ServeFailure, ServeFuture, ServeServiceFuture, adopt_runner_process_sessions,
+        answer_too_large, call_blocking, check_workspace, decode_jobs_snapshot, decode_preempt,
+        encode_preempt, environment_failure, hex, job_capacity, line_sessions, lost_process_owner,
         operation_outcome_unknown, requested_workspace, runner_descriptor, runner_environment,
         runner_environment_validated, serve, serve_failure, serve_jobs_watch, serve_probe,
         serve_service_spawn, serve_service_terminate, serve_sessions, service_spawned,

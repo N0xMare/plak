@@ -918,7 +918,7 @@ fn scope() -> ExecutionEnvironmentScope {
 }
 
 fn config() -> ExecutionEnvironmentConfig {
-    ExecutionEnvironmentConfig::new(ExecutionEnvironmentLimits::default(), [], []).unwrap()
+    ExecutionEnvironmentConfig::new(ExecutionEnvironmentLimits::default())
 }
 
 fn host(root: &Path) -> ExecutionEnvironment {
@@ -1681,7 +1681,7 @@ fn short_config() -> ExecutionEnvironmentConfig {
         Duration::from_secs(1),
     )
     .unwrap();
-    ExecutionEnvironmentConfig::new(limits, [], []).unwrap()
+    ExecutionEnvironmentConfig::new(limits)
 }
 
 /// The error kinds of a process that outlives its deadline and of one whose

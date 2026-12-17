@@ -106,7 +106,7 @@ impl JoinedProcessSessions {
         &self,
         id: JoinedProcessSessionId,
     ) -> Result<tokio::sync::watch::Receiver<u64>, ExecutionBackendError> {
-        if let Some(arm) = self.arm_for(id) {
+        if let Some(arm) = self.runner_for(id) {
             return Ok(arm.session_changes(id));
         }
         Ok(lock(&self.session(id)?.shared).changes.subscribe())
@@ -116,7 +116,7 @@ impl JoinedProcessSessions {
     /// generation. Consumption does not move the generation backwards.
     #[must_use]
     pub fn terminal_jobs_since(&self, generation: u64) -> Vec<String> {
-        let arm = self.runner_arm();
+        let arm = self.runner_sessions();
         let (observed, numbers) = {
             let mut state = lock(&self.inner.state);
             let observed = Self::collect_local_job_terminals(&mut state);
@@ -193,7 +193,7 @@ impl JoinedProcessSessions {
 
     /// Seeds the durable per-session number counter without ever moving it back.
     pub(crate) fn seed_job_counter(&self, next_id: u32) {
-        if let Some(arm) = self.runner_arm() {
+        if let Some(arm) = self.runner_sessions() {
             arm.seed_job_numbers(next_id);
         }
         let mut state = lock(&self.inner.state);
@@ -201,7 +201,7 @@ impl JoinedProcessSessions {
     }
 
     pub(crate) fn restore_job_terminals(&self, views: &[crate::JobView]) {
-        let arm = self.runner_arm();
+        let arm = self.runner_sessions();
         let mut state = lock(&self.inner.state);
         for view in views {
             if state
@@ -238,7 +238,7 @@ impl JoinedProcessSessions {
     #[must_use]
     pub(crate) fn next_job_number(&self) -> u32 {
         let local = u32::try_from(lock(&self.inner.state).next).unwrap_or(u32::MAX);
-        match self.runner_arm() {
+        match self.runner_sessions() {
             Some(arm) => local.max(arm.next_job_number()),
             None => local,
         }
@@ -278,7 +278,7 @@ impl JoinedProcessSessions {
     /// Whether this process is session-owned rather than turn-owned.
     #[must_use]
     pub fn is_promoted(&self, id: JoinedProcessSessionId) -> bool {
-        if let Some(arm) = self.arm_for(id) {
+        if let Some(arm) = self.runner_for(id) {
             return arm.is_promoted(id);
         }
         self.session(id)
@@ -300,8 +300,8 @@ impl JoinedProcessSessions {
     /// # Errors
     /// Returns an error if a supervisor cannot finish relinquishing ownership.
     pub fn disown_leftovers(&self) -> Result<(), ExecutionBackendError> {
-        if let Some(arm) = self.runner_arm() {
-            return arm.disown_leftovers();
+        if let Some(arm) = self.runner_sessions() {
+            return arm.wait(arm.disown_leftovers());
         }
         let deadline = Instant::now() + self.inner.limits.cleanup_duration();
         let sessions = lock(&self.inner.state)
@@ -352,7 +352,7 @@ impl JoinedProcessSessions {
     /// Whether an exact active session or terminal snapshot is still retained.
     #[must_use]
     pub fn retains_session(&self, id: JoinedProcessSessionId) -> bool {
-        if let Some(arm) = self.runner_arm()
+        if let Some(arm) = self.runner_sessions()
             && arm.knows(id)
         {
             return true;
@@ -367,8 +367,8 @@ impl JoinedProcessSessions {
     /// # Errors
     /// Rejects a foreign session or an exhausted bounded notice ledger.
     pub(crate) fn promote(&self, id: JoinedProcessSessionId) -> Result<(), ExecutionBackendError> {
-        if let Some(arm) = self.runner_arm() {
-            return arm.promote(self, id);
+        if let Some(arm) = self.runner_sessions() {
+            return arm.wait(self.promote_on_runner(arm, id));
         }
         let fits = self.reserve_job_output(id);
         self.promote_reserved(id, fits)
@@ -442,8 +442,8 @@ impl JoinedProcessSessions {
         id: JoinedProcessSessionId,
         fits: bool,
     ) -> Result<(), ExecutionBackendError> {
-        if let Some(arm) = self.runner_arm() {
-            return arm.promote(self, id);
+        if let Some(arm) = self.runner_sessions() {
+            return arm.wait(self.promote_on_runner(arm, id));
         }
         let session = self.session(id)?;
         // The monitor waits for `published`; dropping it unsent ends the
@@ -536,8 +536,8 @@ impl JoinedProcessSessions {
     /// Whether the service retains any promoted running or unconsumed job.
     #[must_use]
     pub fn has_jobs(&self) -> bool {
-        if let Some(arm) = self.runner_arm()
-            && !arm.jobs().is_empty()
+        if let Some(arm) = self.runner_sessions()
+            && !arm.unconsumed_jobs().is_empty()
         {
             return true;
         }
@@ -552,7 +552,9 @@ impl JoinedProcessSessions {
     /// Counts promoted running jobs without copying retained output.
     #[must_use]
     pub fn running_job_count(&self) -> usize {
-        let runner = self.runner_arm().map_or(0, |arm| arm.running_job_count());
+        let runner = self
+            .runner_sessions()
+            .map_or(0, |arm| arm.running_job_count());
         if runner != 0 {
             return runner;
         }
@@ -572,7 +574,7 @@ impl JoinedProcessSessions {
     /// terminal status alone does not mean unreported.
     #[must_use]
     pub fn has_unreported_terminal_job(&self) -> bool {
-        if let Some(arm) = self.runner_arm()
+        if let Some(arm) = self.runner_sessions()
             && arm.has_unreported_terminal_job()
         {
             return true;
@@ -601,9 +603,9 @@ impl JoinedProcessSessions {
             .map(|(id, session)| self.job_view(*id, session))
             .collect();
         drop(state);
-        if let Some(arm) = self.runner_arm() {
+        if let Some(arm) = self.runner_sessions() {
             // The runner's live view of a job wins over a restored snapshot.
-            let live = arm.jobs();
+            let live = arm.unconsumed_jobs();
             jobs.retain(|job| {
                 !live
                     .iter()
@@ -672,8 +674,8 @@ impl JoinedProcessSessions {
         number: u32,
         include_consumed: bool,
     ) -> Option<JoinedProcessSessionId> {
-        if let Some(arm) = self.runner_arm()
-            && let Some(id) = arm.session_for_number(number)
+        if let Some(arm) = self.runner_sessions()
+            && let Some(id) = arm.unconsumed_session_for_number(number)
         {
             return Some(id);
         }
@@ -695,7 +697,7 @@ impl JoinedProcessSessions {
         &self,
         number: u32,
     ) -> Option<(JoinedProcessSessionId, JoinedProcessStatus)> {
-        if let Some(arm) = self.runner_arm()
+        if let Some(arm) = self.runner_sessions()
             && let Some(reported) = arm.reported_session_for_number(number)
         {
             return Some(reported);

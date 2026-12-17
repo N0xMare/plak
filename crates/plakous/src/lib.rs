@@ -686,9 +686,8 @@ pub mod tools {
     #[doc(hidden)]
     pub use plakous_tools::internal::runner;
     pub use plakous_tools::{
-        AlwaysAllowPolicy, ArgumentLimits, CompiledSurface, DelegationSourceRevision, Earned,
-        EffectAuthorizationBinding, EffectDecision, EffectDecisionAuditId,
-        EffectDecisionDisposition, EffectDecisionPrompt, EnvironmentDelegation,
+        AlwaysAllowPolicy, ArgumentLimits, CompiledSurface, Earned, EffectAuthorizationBinding,
+        EffectDecision, EffectDecisionAuditId, EffectDecisionDisposition, EffectDecisionPrompt,
         EnvironmentVariableName, EnvironmentVariableValue, ExecutionBackend,
         ExecutionBackendAuthorityId, ExecutionBackendAuthorityRevision, ExecutionBackendDescriptor,
         ExecutionBackendError, ExecutionBackendErrorKind, ExecutionBackendFuture,

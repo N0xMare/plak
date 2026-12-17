@@ -9,9 +9,6 @@ use super::{ExecutionEnvironmentError, ExecutionEnvironmentErrorKind};
 /// Maximum bytes accepted in a portable environment or authority identifier.
 pub const MAX_ENVIRONMENT_NAME_BYTES: usize = 128;
 
-/// Maximum entries accepted in either explicit delegation list.
-pub const MAX_ENVIRONMENT_ALLOWLIST_ENTRIES: usize = 256;
-
 /// Maximum configured bytes for any individual or aggregate output limit.
 pub const MAX_ENVIRONMENT_OUTPUT_BYTES: u64 = 1_073_741_824;
 

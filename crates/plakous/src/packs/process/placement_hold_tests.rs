@@ -97,7 +97,6 @@ impl RunnerLink for LosableRunner {
                 call.verb().as_str(),
                 call.payload().clone(),
                 control,
-                false,
             ),
             _ => return Box::pin(std::future::ready(Err(RunnerFailure::Unsupported))),
         };

@@ -2,42 +2,10 @@ use std::str::FromStr;
 
 use super::*;
 
-fn source_authority(id: &str) -> Result<DelegationSourceAuthorityId, ExecutionEnvironmentError> {
-    DelegationSourceAuthorityId::new(id)
-}
-
 #[test]
 fn digest_has_a_fixed_cross_implementation_vector() -> Result<(), Box<dyn std::error::Error>> {
     let run_id = RunId::from_str("00000000-0000-0000-0000-000000000041")?;
-    let config = ExecutionEnvironmentConfig::new(
-        ExecutionEnvironmentLimits::default(),
-        [
-            EnvironmentDelegation::new(
-                EnvironmentVariableName::new("LANG")?,
-                source_authority("source.environment.fixture")?,
-                DelegationSourceRevision::new(3)?,
-            ),
-            EnvironmentDelegation::new(
-                EnvironmentVariableName::new("PATH")?,
-                source_authority("source.environment.fixture")?,
-                DelegationSourceRevision::new(3)?,
-            ),
-        ],
-        [
-            CredentialDelegation::new(
-                CredentialSlotId::new("credential.primary/default")?,
-                source_authority("source.credential.fixture")?,
-                DelegationSourceRevision::new(5)?,
-                DelegatedAuthorityId::new("authority.account-a.access-standard.billing-included")?,
-            ),
-            CredentialDelegation::new(
-                CredentialSlotId::new("credential.secondary/default")?,
-                source_authority("source.credential.fixture")?,
-                DelegationSourceRevision::new(5)?,
-                DelegatedAuthorityId::new("authority.account-b.access-standard.billing-metered")?,
-            ),
-        ],
-    )?;
+    let config = ExecutionEnvironmentConfig::new(ExecutionEnvironmentLimits::default());
     let backend =
         ExecutionBackendDescriptor::local_runner_for_platform("linux", HostPathFormat::UnixUtf8);
     let digest = environment_digest(
@@ -56,7 +24,7 @@ fn digest_has_a_fixed_cross_implementation_vector() -> Result<(), Box<dyn std::e
     assert_eq!(digest.version(), EXECUTION_ENVIRONMENT_DIGEST_VERSION);
     assert_eq!(
         digest.to_string(),
-        "61caf8ca452f50874b228088d610b2e59f6a76a4307d3955353f5ad2aed370e0"
+        "8388f8d1252ad2bfa174e12c427944f1f7b94791552c7e1a201752b7dea44b7c"
     );
     Ok(())
 }

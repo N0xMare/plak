@@ -111,7 +111,7 @@ async fn port(
     .unwrap()
     .with_session_duration(Duration::from_secs(30))
     .unwrap();
-    let config = ExecutionEnvironmentConfig::new(limits, [], []).unwrap();
+    let config = ExecutionEnvironmentConfig::new(limits);
     let environment = ExecutionEnvironment::host(scope, root, ".", config.clone()).unwrap();
     let version = VersionTriple::current("ack-fixture", "test");
     let service = RunnerService::new(

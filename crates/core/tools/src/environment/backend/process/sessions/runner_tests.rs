@@ -59,7 +59,6 @@ impl RunnerLink for Loopback {
                 call.verb().as_str(),
                 call.payload().clone(),
                 control,
-                false,
             ),
             _ => return Box::pin(std::future::ready(Err(RunnerFailure::Unsupported))),
         };
@@ -287,7 +286,7 @@ async fn a_restore_after_an_awaited_job_read_keeps_a_live_job_on_the_runner() ->
     let unread = service()?;
     unread.restore_job_terminals(&rows);
     unread.settle_runner_jobs();
-    assert!(unread.arm_for(job).is_none());
+    assert!(unread.runner_for(job).is_none());
     assert!(unread.poll_tail_async(job, 64, 8, &control).await.is_err());
     assert!(
         unread
@@ -301,7 +300,7 @@ async fn a_restore_after_an_awaited_job_read_keeps_a_live_job_on_the_runner() ->
     reopened.refresh_runner_jobs_async().await?;
     reopened.restore_job_terminals(&rows);
     reopened.settle_runner_jobs();
-    assert!(reopened.arm_for(job).is_some());
+    assert!(reopened.runner_for(job).is_some());
     let generation = reopened.job_terminal_generation();
     let polled = reopened.poll_tail_async(job, 64, 8, &control).await?;
     assert_eq!(polled.status(), JoinedProcessStatus::Running);

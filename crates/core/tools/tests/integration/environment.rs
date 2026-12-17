@@ -7,12 +7,10 @@ use std::time::Duration;
 
 use plakous_model::{AttemptId, DigestAlgorithm, DigestDomain, RunId};
 use plakous_tools::{
-    CredentialDelegation, CredentialSlotId, DelegatedAuthorityId, DelegationSourceAuthorityId,
-    DelegationSourceRevision, EnvironmentDelegation, EnvironmentVariableName, ExecutionBackendKind,
-    ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentDescriptor,
-    ExecutionEnvironmentError, ExecutionEnvironmentErrorKind, ExecutionEnvironmentLimits,
-    ExecutionEnvironmentScope, FilesystemContainment, HostPathFormat,
-    MAX_ENVIRONMENT_ALLOWLIST_ENTRIES, MAX_ENVIRONMENT_CLEANUP_DURATION,
+    EnvironmentVariableName, ExecutionBackendKind, ExecutionEnvironment,
+    ExecutionEnvironmentConfig, ExecutionEnvironmentDescriptor, ExecutionEnvironmentError,
+    ExecutionEnvironmentErrorKind, ExecutionEnvironmentLimits, ExecutionEnvironmentScope,
+    FilesystemContainment, HostPathFormat, MAX_ENVIRONMENT_CLEANUP_DURATION,
     MAX_ENVIRONMENT_EXECUTION_DURATION, MAX_ENVIRONMENT_NAME_BYTES, MAX_ENVIRONMENT_OUTPUT_BYTES,
     NetworkContainment, ProcessContainment,
 };
@@ -31,82 +29,8 @@ fn attempt_id(value: u8) -> Result<AttemptId, TestError> {
     ))?)
 }
 
-fn source_id(value: &str) -> Result<DelegationSourceAuthorityId, TestError> {
-    Ok(DelegationSourceAuthorityId::new(value)?)
-}
-
-fn source_revision(value: u64) -> Result<DelegationSourceRevision, TestError> {
-    Ok(DelegationSourceRevision::new(value)?)
-}
-
-fn environment_delegation(
-    name: &str,
-    source: &str,
-    revision: u64,
-) -> Result<EnvironmentDelegation, TestError> {
-    Ok(EnvironmentDelegation::new(
-        EnvironmentVariableName::new(name)?,
-        source_id(source)?,
-        source_revision(revision)?,
-    ))
-}
-
-fn host_environment_delegation(name: &str) -> Result<EnvironmentDelegation, TestError> {
-    Ok(EnvironmentDelegation::host_snapshot(
-        EnvironmentVariableName::new(name)?,
-    )?)
-}
-
-fn credential_delegation(
-    slot: &str,
-    source: &str,
-    revision: u64,
-    authority: &str,
-) -> Result<CredentialDelegation, TestError> {
-    Ok(CredentialDelegation::new(
-        CredentialSlotId::new(slot)?,
-        source_id(source)?,
-        source_revision(revision)?,
-        DelegatedAuthorityId::new(authority)?,
-    ))
-}
-
-fn delegations() -> Result<(Vec<EnvironmentDelegation>, Vec<CredentialDelegation>), TestError> {
-    Ok((
-        vec![
-            host_environment_delegation("LANG")?,
-            host_environment_delegation("PATH")?,
-        ],
-        vec![
-            credential_delegation(
-                "credential.primary/default",
-                "source.credential.default",
-                5,
-                "authority.account-a.access-standard.billing-included",
-            )?,
-            credential_delegation(
-                "credential.secondary/default",
-                "source.credential.default",
-                5,
-                "authority.account-b.access-standard.billing-metered",
-            )?,
-        ],
-    ))
-}
-
-fn config_with_limits(
-    limits: ExecutionEnvironmentLimits,
-) -> Result<ExecutionEnvironmentConfig, TestError> {
-    let (environment, credentials) = delegations()?;
-    Ok(ExecutionEnvironmentConfig::new(
-        limits,
-        environment,
-        credentials,
-    )?)
-}
-
-fn config() -> Result<ExecutionEnvironmentConfig, TestError> {
-    config_with_limits(ExecutionEnvironmentLimits::default())
+fn config() -> ExecutionEnvironmentConfig {
+    ExecutionEnvironmentConfig::default()
 }
 
 fn host(
@@ -123,8 +47,8 @@ fn host_authority_allocations_are_distinct_and_paths_are_canonical() -> Result<(
     let workspace = tempfile::tempdir()?;
     fs::create_dir(workspace.path().join("src"))?;
     let scope = ExecutionEnvironmentScope::Run(run_id(1)?);
-    let first = host(workspace.path(), "src", scope, config()?)?;
-    let second = host(workspace.path(), "src/.", scope, config()?)?;
+    let first = host(workspace.path(), "src", scope, config())?;
+    let second = host(workspace.path(), "src/.", scope, config())?;
 
     assert_eq!(first.descriptor(), second.descriptor());
     assert_ne!(
@@ -204,8 +128,8 @@ fn symlinked_workspace_alias_has_one_canonical_path_under_distinct_authority()
     symlink(&workspace, &alias)?;
     let scope = ExecutionEnvironmentScope::Run(run_id(2)?);
 
-    let direct = host(&workspace, ".", scope, config()?)?;
-    let through_alias = host(&alias, ".", scope, config()?)?;
+    let direct = host(&workspace, ".", scope, config())?;
+    let through_alias = host(&alias, ".", scope, config())?;
     assert_eq!(direct.descriptor(), through_alias.descriptor());
     assert_ne!(
         direct.backend().authority_id(),
@@ -217,126 +141,14 @@ fn symlinked_workspace_alias_has_one_canonical_path_under_distinct_authority()
 }
 
 #[test]
-fn delegation_order_is_canonical_and_lookup_is_exact() -> Result<(), TestError> {
-    let workspace = tempfile::tempdir()?;
-    let (environment, credentials) = delegations()?;
-    let first = ExecutionEnvironmentConfig::new(
-        ExecutionEnvironmentLimits::default(),
-        environment.clone(),
-        credentials.clone(),
-    )?;
-    let second = ExecutionEnvironmentConfig::new(
-        ExecutionEnvironmentLimits::default(),
-        environment.into_iter().rev(),
-        credentials.into_iter().rev(),
-    )?;
-    let scope = ExecutionEnvironmentScope::Run(run_id(3)?);
-    let first_environment = host(workspace.path(), ".", scope, first)?;
-    let second_environment = host(workspace.path(), ".", scope, second)?;
-
-    assert_eq!(
-        first_environment.descriptor(),
-        second_environment.descriptor()
-    );
-    assert_eq!(first_environment.config(), second_environment.config());
-    let path = EnvironmentVariableName::new("PATH")?;
-    let slot = CredentialSlotId::new("credential.primary/default")?;
-    assert_eq!(
-        first_environment
-            .config()
-            .environment_delegations()
-            .iter()
-            .find(|binding| binding.name() == &path)
-            .ok_or("PATH delegation missing")?
-            .source_revision()
-            .get(),
-        1
-    );
-    assert!(
-        first_environment
-            .config()
-            .credential_delegations()
-            .iter()
-            .any(|binding| binding.slot() == &slot)
-    );
-    Ok(())
-}
-
-#[test]
 fn defaults_delegate_nothing_and_limits_are_bounded() {
     let config = ExecutionEnvironmentConfig::default();
-    assert_eq!(config.environment_delegations(), []);
-    assert_eq!(config.credential_delegations(), []);
     let limits = config.limits();
     assert!((1..=MAX_ENVIRONMENT_OUTPUT_BYTES).contains(&limits.max_stdout_bytes()));
     assert!((1..=MAX_ENVIRONMENT_OUTPUT_BYTES).contains(&limits.max_stderr_bytes()));
     assert!((1..=MAX_ENVIRONMENT_OUTPUT_BYTES).contains(&limits.max_artifact_bytes()));
     assert!(limits.execution_duration() <= MAX_ENVIRONMENT_EXECUTION_DURATION);
     assert!(limits.cleanup_duration() <= MAX_ENVIRONMENT_CLEANUP_DURATION);
-}
-
-#[test]
-fn every_delegated_authority_component_invalidates_identity() -> Result<(), TestError> {
-    let workspace = tempfile::tempdir()?;
-    let scope = ExecutionEnvironmentScope::Run(run_id(4)?);
-    let baseline = host(workspace.path(), ".", scope, config()?)?;
-    let baseline_digest = baseline.descriptor().digest();
-
-    let environment_mutations = [
-        environment_delegation("LANG", "source.environment.changed", 3)?,
-        environment_delegation("LANG", "source.environment.default", 4)?,
-    ];
-    for changed in environment_mutations {
-        let (_, credentials) = delegations()?;
-        let candidate = ExecutionEnvironmentConfig::new(
-            ExecutionEnvironmentLimits::default(),
-            [changed, host_environment_delegation("PATH")?],
-            credentials,
-        )?;
-        assert_eq!(
-            host(workspace.path(), ".", scope, candidate)
-                .err()
-                .map(|error| error.kind()),
-            Some(ExecutionEnvironmentErrorKind::InvalidDelegationSourceAuthority)
-        );
-    }
-
-    let credential_mutations = [
-        credential_delegation(
-            "credential.primary/default",
-            "source.credential.changed",
-            5,
-            "authority.account-a.access-standard.billing-included",
-        )?,
-        credential_delegation(
-            "credential.primary/default",
-            "source.credential.default",
-            6,
-            "authority.account-a.access-standard.billing-included",
-        )?,
-        credential_delegation(
-            "credential.primary/default",
-            "source.credential.default",
-            5,
-            "authority.account-c.access-restricted.billing-disabled",
-        )?,
-    ];
-    for changed in credential_mutations {
-        let (environment, mut credentials) = delegations()?;
-        credentials[0] = changed;
-        let candidate = ExecutionEnvironmentConfig::new(
-            ExecutionEnvironmentLimits::default(),
-            environment,
-            credentials,
-        )?;
-        assert_ne!(
-            host(workspace.path(), ".", scope, candidate)?
-                .descriptor()
-                .digest(),
-            baseline_digest
-        );
-    }
-    Ok(())
 }
 
 #[test]
@@ -355,7 +167,7 @@ fn every_limit_field_independently_invalidates_identity() -> Result<(), TestErro
         workspace.path(),
         ".",
         scope,
-        config_with_limits(baseline_limits)?,
+        ExecutionEnvironmentConfig::new(baseline_limits),
     )?;
     let baseline_digest = baseline.descriptor().digest();
     let mutations = [
@@ -410,7 +222,12 @@ fn every_limit_field_independently_invalidates_identity() -> Result<(), TestErro
     ];
 
     for limits in mutations {
-        let candidate = host(workspace.path(), ".", scope, config_with_limits(limits)?)?;
+        let candidate = host(
+            workspace.path(),
+            ".",
+            scope,
+            ExecutionEnvironmentConfig::new(limits),
+        )?;
         assert_ne!(candidate.descriptor().digest(), baseline_digest);
     }
     Ok(())
@@ -426,7 +243,7 @@ fn path_and_scope_changes_invalidate_identity() -> Result<(), TestError> {
         first_workspace.path(),
         ".",
         ExecutionEnvironmentScope::Run(run),
-        config()?,
+        config(),
     )?;
     let baseline_digest = baseline.descriptor().digest();
 
@@ -435,13 +252,13 @@ fn path_and_scope_changes_invalidate_identity() -> Result<(), TestError> {
             first_workspace.path(),
             "nested",
             ExecutionEnvironmentScope::Run(run),
-            config()?,
+            config(),
         )?,
         host(
             second_workspace.path(),
             ".",
             ExecutionEnvironmentScope::Run(run),
-            config()?,
+            config(),
         )?,
         host(
             first_workspace.path(),
@@ -450,7 +267,7 @@ fn path_and_scope_changes_invalidate_identity() -> Result<(), TestError> {
                 run_id: run,
                 attempt_id: attempt_id(7)?,
             },
-            config()?,
+            config(),
         )?,
     ];
     for candidate in candidates {
@@ -467,7 +284,7 @@ fn descriptor_serde_is_reconstruction_complete_and_live_verification_fails_close
         workspace.path(),
         ".",
         ExecutionEnvironmentScope::Run(run_id(8)?),
-        config()?,
+        config(),
     )?;
     let encoded = serde_json::to_value(environment.descriptor())?;
     let round_trip: ExecutionEnvironmentDescriptor = serde_json::from_value(encoded.clone())?;
@@ -482,7 +299,7 @@ fn descriptor_serde_is_reconstruction_complete_and_live_verification_fails_close
         workspace.path(),
         ".",
         ExecutionEnvironmentScope::Run(run_id(9)?),
-        config()?,
+        config(),
     )?;
     assert!(!environment.matches_descriptor(other_scope.descriptor()));
     assert_eq!(
@@ -520,7 +337,7 @@ fn descriptor_serde_is_reconstruction_complete_and_live_verification_fails_close
 }
 
 #[test]
-fn constructors_reject_ambiguous_delegations_and_invalid_values() -> Result<(), TestError> {
+fn constructors_reject_invalid_environment_variable_names() {
     for invalid in ["", "Path", "path", "1PATH", "BAD-NAME", "NON_ASCII_界"] {
         assert_eq!(
             EnvironmentVariableName::new(invalid)
@@ -536,69 +353,6 @@ fn constructors_reject_ambiguous_delegations_and_invalid_values() -> Result<(), 
             .map(|error| error.kind()),
         Some(ExecutionEnvironmentErrorKind::InvalidEnvironmentVariable)
     );
-    assert_eq!(
-        DelegationSourceRevision::new(0)
-            .err()
-            .map(|error| error.kind()),
-        Some(ExecutionEnvironmentErrorKind::InvalidRevision)
-    );
-    for invalid in ["", "Uppercase", "-leading", "secret=value"] {
-        assert!(CredentialSlotId::new(invalid).is_err());
-        assert!(DelegationSourceAuthorityId::new(invalid).is_err());
-        assert!(DelegatedAuthorityId::new(invalid).is_err());
-    }
-
-    let duplicate_environment = ExecutionEnvironmentConfig::new(
-        ExecutionEnvironmentLimits::default(),
-        [
-            environment_delegation("PATH", "source.environment.first", 1)?,
-            environment_delegation("PATH", "source.environment.second", 2)?,
-        ],
-        [],
-    );
-    assert_eq!(
-        duplicate_environment.err().map(|error| error.kind()),
-        Some(ExecutionEnvironmentErrorKind::DuplicateAllowlistEntry)
-    );
-    let duplicate_credentials = ExecutionEnvironmentConfig::new(
-        ExecutionEnvironmentLimits::default(),
-        [],
-        [
-            credential_delegation(
-                "credential.primary/default",
-                "source.credential.first",
-                1,
-                "authority.account-a.access-standard.billing-included",
-            )?,
-            credential_delegation(
-                "credential.primary/default",
-                "source.credential.second",
-                2,
-                "authority.account-b.access-standard.billing-metered",
-            )?,
-        ],
-    );
-    assert_eq!(
-        duplicate_credentials.err().map(|error| error.kind()),
-        Some(ExecutionEnvironmentErrorKind::DuplicateAllowlistEntry)
-    );
-
-    let too_many = (0..=MAX_ENVIRONMENT_ALLOWLIST_ENTRIES)
-        .map(|index| {
-            environment_delegation(
-                &format!("VARIABLE_{index}"),
-                "source.environment.default",
-                1,
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(
-        ExecutionEnvironmentConfig::new(ExecutionEnvironmentLimits::default(), too_many, [],)
-            .err()
-            .map(|error| error.kind()),
-        Some(ExecutionEnvironmentErrorKind::InvalidLimit)
-    );
-    Ok(())
 }
 
 #[test]
@@ -639,43 +393,18 @@ fn constructors_reject_invalid_output_and_deadline_limits() {
 }
 
 #[test]
-fn debug_redacts_paths_and_delegated_authority_identifiers() -> Result<(), TestError> {
+fn debug_redacts_paths() -> Result<(), TestError> {
     let workspace = tempfile::Builder::new()
         .prefix("SECRET_PATH_SENTINEL")
         .tempdir()?;
-    let environment_binding = environment_delegation(
-        "SECRET_VARIABLE_SENTINEL",
-        "secret.environment.source.sentinel",
-        1,
-    )?;
-    let credential_binding = credential_delegation(
-        "secret.credential.slot.sentinel",
-        "secret.credential.source.sentinel",
-        1,
-        "secret.delegated.authority.sentinel",
-    )?;
-    let config = ExecutionEnvironmentConfig::new(
-        ExecutionEnvironmentLimits::default(),
-        [host_environment_delegation("SECRET_VARIABLE_SENTINEL")?],
-        [credential_binding.clone()],
-    )?;
+    let config = ExecutionEnvironmentConfig::default();
     let environment = host(
         workspace.path(),
         ".",
         ExecutionEnvironmentScope::Run(run_id(10)?),
         config,
     )?;
-    let debug = format!("{environment:?} {environment_binding:?} {credential_binding:?}");
-    for sentinel in [
-        "SECRET_PATH_SENTINEL",
-        "SECRET_VARIABLE_SENTINEL",
-        "secret.environment.source.sentinel",
-        "secret.credential.slot.sentinel",
-        "secret.credential.source.sentinel",
-        "secret.delegated.authority.sentinel",
-    ] {
-        assert!(!debug.contains(sentinel));
-    }
+    assert!(!format!("{environment:?}").contains("SECRET_PATH_SENTINEL"));
     Ok(())
 }
 
@@ -685,7 +414,7 @@ fn workspace_rejects_traversal_missing_cwd_and_symlink_escape() -> Result<(), Te
     let scope = ExecutionEnvironmentScope::Run(run_id(11)?);
     for cwd in ["../outside", "/absolute", "missing"] {
         assert_eq!(
-            host(workspace.path(), cwd, scope, config()?)
+            host(workspace.path(), cwd, scope, config())
                 .err()
                 .map(|error| error.kind()),
             Some(ExecutionEnvironmentErrorKind::Workspace)
@@ -697,7 +426,7 @@ fn workspace_rejects_traversal_missing_cwd_and_symlink_escape() -> Result<(), Te
         let outside = tempfile::tempdir()?;
         symlink(outside.path(), workspace.path().join("escape"))?;
         assert_eq!(
-            host(workspace.path(), "escape", scope, config()?)
+            host(workspace.path(), "escape", scope, config())
                 .err()
                 .map(|error| error.kind()),
             Some(ExecutionEnvironmentErrorKind::Workspace)
@@ -720,7 +449,7 @@ fn non_utf8_canonical_paths_fail_closed() -> Result<(), TestError> {
             &root,
             ".",
             ExecutionEnvironmentScope::Run(run_id(12)?),
-            config()?,
+            config(),
         )
         .err()
         .map(|error| error.kind()),
@@ -737,8 +466,6 @@ fn public_environment_values_preserve_send_sync_contracts() {
     assert_send_sync::<ExecutionEnvironmentConfig>();
     assert_send_sync::<ExecutionEnvironmentDescriptor>();
     assert_send_sync::<ExecutionEnvironmentLimits>();
-    assert_send_sync::<EnvironmentDelegation>();
-    assert_send_sync::<CredentialDelegation>();
 }
 
 #[test]

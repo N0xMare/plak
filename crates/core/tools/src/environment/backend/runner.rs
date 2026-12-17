@@ -7,7 +7,6 @@
 //! owns ([`wire`]); the link frames, keys and fences them. Nothing here
 //! selects a runner for a session.
 
-mod local;
 mod probe;
 mod service;
 mod services;
@@ -21,8 +20,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 pub use super::hex::{hex, unhex};
-pub(in crate::environment) use local::LocalDaemon;
-pub use local::{LocalDaemonBackend, local_daemon_environment};
 use plakous_model::{AttemptId, CallId, CancellationToken, Digest, Timestamp};
 pub use probe::{RunnerWorkspaceProbe, serve_probe};
 use serde_json::Value;
@@ -47,6 +44,8 @@ pub fn with_runner_secrets(
 ) -> Result<crate::ServiceProcessRequest, ExecutionBackendError> {
     request.with_runner_secrets(secrets)
 }
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::environment) use sessions::pause;
 pub use sessions::{
     RunnerSessions, decode_jobs_snapshot, job_capacity, line_sessions, serve_jobs_watch,
     serve_sessions,
@@ -54,13 +53,12 @@ pub use sessions::{
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::{
-    EnvironmentDelegation, EnvironmentVariableValue, ExecutionBackend, ExecutionBackendError,
-    ExecutionBackendErrorKind, ExecutionBackendFuture, ExecutionBackendIdentity,
-    ExecutionEnvironmentLimits, ExecutionWorkspace, LineOwner, LiteralProcessResult,
-    OperationClass, OperationContext, PreparedLiteralProcess, PreparedServiceProcess,
-    RepositoryQuery, RepositoryQueryResult, ServiceProcess, WorkspaceMutationTransaction,
-    WorkspaceMutationTransactionResult, WorkspaceReadSlice, WorkspaceReadSliceRequest,
-    backend_error, ready_error, sealed,
+    ExecutionBackend, ExecutionBackendError, ExecutionBackendErrorKind, ExecutionBackendFuture,
+    ExecutionBackendIdentity, ExecutionEnvironmentLimits, ExecutionWorkspace, LineOwner,
+    LiteralProcessResult, OperationClass, OperationContext, PreparedLiteralProcess,
+    PreparedServiceProcess, RepositoryQuery, RepositoryQueryResult, ServiceProcess,
+    WorkspaceMutationTransaction, WorkspaceMutationTransactionResult, WorkspaceReadSlice,
+    WorkspaceReadSliceRequest, backend_error, ready_error, sealed,
 };
 use crate::{
     ExecutionBackendDescriptor, ExecutionBackendKind, ExecutionEnvironment,
@@ -872,14 +870,6 @@ impl ExecutionBackend for RunnerBackend {
         &self.identity
     }
 
-    /// The runner resolves its own delegations from its own environment.
-    fn resolve_environment(
-        &self,
-        _binding: &EnvironmentDelegation,
-    ) -> Option<EnvironmentVariableValue> {
-        None
-    }
-
     fn read_workspace(
         &self,
         workspace: ExecutionWorkspace,
@@ -1069,8 +1059,6 @@ impl ExecutionEnvironment {
         };
         if let Some(link) = &self.runner_link {
             link.driver_operation_settled(owner, call_id, attempt_id);
-        } else if let Some(daemon) = &self.local_daemon {
-            daemon.driver_operation_settled(owner, call_id, attempt_id);
         }
     }
     /// The placement hold of this node's runner, when it runs on a placed

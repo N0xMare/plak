@@ -363,7 +363,7 @@ PRODUCT_ACCOUNT_NAME_EXEMPTIONS: dict[tuple[str, str], set[str]] = {
     ("plakous-tools", "src/exposure/raising.rs"): {"claude", "grok"},
     ("plakous-tools", "src/exposure/raising/claude.rs"): {"claude"},
     ("plakous-tools", "src/capabilities.rs"): {"codex", "grok", "claude"},
-    ("plakous-tools", "src/composition_markers.rs"): {"codex"},
+    ("plakous-tools", "src/durable.rs"): {"codex"},
 }
 
 COMMIT_TRACE_SOURCE_PREFIXES = {

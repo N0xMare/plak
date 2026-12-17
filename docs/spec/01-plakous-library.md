@@ -3635,7 +3635,7 @@ binds the caller's current policy; fallback PATH/HOME and live handles are
 fresh authority. Chapter 04 Section 2.2 owns the
 scope of the ceiling, including post-profile and service overrides and its
 residual authority. When enabled, core sets `GIT_CEILING_DIRECTORIES` to
-the canonical workspace root's parent, after delegated environment values,
+the canonical workspace root's parent,
 for every literal, piped, PTY or service process, including MCP servers.
 The host selects the copy-shim prefix; core does not
 discover product homes or shims. Before every literal, piped or PTY spawn,
@@ -3787,17 +3787,11 @@ journal. A placed environment reads, queries, mutates, executes and spawns
 services on its named runner. Exact reopen never substitutes another runner or
 local placement. Process starts without explicit runtime and line owner refuse
 as Unsupported before effects. Official hosting uses `plakous::tools::runner`
-and `plakous::agent::select_runner_services`. The local daemon constructor
-seam is test-only; the host supplies `LocalDaemonBackend`.
-
-Home-local transport preserves the direct local descriptor, workspace facts,
-file and VCS authority and process options. Its runner arm sends the host
-context in Section 8.4, rechecking the prefix before sending; the daemon
-rechecks it before spawn and uses its own inherited umask. Construction
-refuses delegated environment variables or credentials because the values
-would have to cross the link. Its capacity is shared across
-that home's daemon hosts; another process's direct service has its own
-capacity. Transfer or lease lapse ends a runner's unpromoted process under its
+and `plakous::agent::select_runner_services`. There is no home-local
+transport: a runner starts processes in its own environment and refuses a
+start that carries its host's process facts, with no effect. Another
+process's direct service has its own capacity. Transfer or lease lapse ends a
+runner's unpromoted process under its
 owner fence, not mere disconnect. Section 8.4 owns the unknown-outcome
 settlement. Embedded process exit ends its direct processes, without a daemon.
 

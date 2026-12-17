@@ -1,12 +1,11 @@
 //! The heap-only host grants no filesystem, environment or process authority.
 
 use super::{
-    EnvironmentDelegation, EnvironmentVariableValue, ExecutionBackend, ExecutionBackendErrorKind,
-    ExecutionBackendFuture, ExecutionBackendIdentity, ExecutionEnvironmentLimits,
-    ExecutionWorkspace, LiteralProcessResult, OperationContext, PreparedLiteralProcess,
-    PreparedServiceProcess, RepositoryQuery, RepositoryQueryResult, ServiceProcess,
-    WorkspaceMutationTransaction, WorkspaceMutationTransactionResult, WorkspaceReadSlice,
-    WorkspaceReadSliceRequest, backend_error, ready_error, sealed,
+    ExecutionBackend, ExecutionBackendErrorKind, ExecutionBackendFuture, ExecutionBackendIdentity,
+    ExecutionEnvironmentLimits, ExecutionWorkspace, LiteralProcessResult, OperationContext,
+    PreparedLiteralProcess, PreparedServiceProcess, RepositoryQuery, RepositoryQueryResult,
+    ServiceProcess, WorkspaceMutationTransaction, WorkspaceMutationTransactionResult,
+    WorkspaceReadSlice, WorkspaceReadSliceRequest, backend_error, ready_error, sealed,
 };
 
 pub(in crate::environment) struct DeniedBackend(
@@ -28,10 +27,6 @@ impl sealed::Sealed for DeniedBackend {}
 impl ExecutionBackend for DeniedBackend {
     fn identity(&self) -> &ExecutionBackendIdentity {
         &self.0
-    }
-
-    fn resolve_environment(&self, _: &EnvironmentDelegation) -> Option<EnvironmentVariableValue> {
-        None
     }
 
     fn read_workspace(

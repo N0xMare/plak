@@ -28,7 +28,9 @@ pub use deterministic::{
 };
 mod blocking;
 use blocking::run_filesystem_blocking;
+#[cfg(unix)]
 mod text_search;
+#[cfg(unix)]
 pub use text_search::{
     AdmittedTextQuery, AdmittedTextScan, AdmittedTextSearch, search_admitted_text,
 };
@@ -95,9 +97,9 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
 use super::{
-    EnvironmentDelegation, EnvironmentVariableName, ExecutionBackendIdentity, ExecutionEnvironment,
-    ExecutionEnvironmentConfig, ExecutionEnvironmentError, ExecutionEnvironmentErrorKind,
-    ExecutionEnvironmentLimits, MAX_ENVIRONMENT_OUTPUT_BYTES,
+    EnvironmentVariableName, ExecutionBackendIdentity, ExecutionEnvironment,
+    ExecutionEnvironmentError, ExecutionEnvironmentErrorKind, ExecutionEnvironmentLimits,
+    MAX_ENVIRONMENT_OUTPUT_BYTES,
 };
 use crate::ToolExecutorBindingIdentity;
 
@@ -460,12 +462,6 @@ pub trait ExecutionBackend: sealed::Sealed + Send + Sync + 'static {
         ))))
     }
 
-    /// Resolves a value only for one exact configured non-credential binding.
-    fn resolve_environment(
-        &self,
-        binding: &EnvironmentDelegation,
-    ) -> Option<EnvironmentVariableValue>;
-
     /// Reads one bounded contained regular file.
     fn read_workspace(
         &self,
@@ -642,8 +638,7 @@ impl ExecutionEnvironment {
 
     /// Executes one literal process request through the exact live backend.
     ///
-    /// Only complete configured environment delegations are resolved. Credential
-    /// delegations never enter the prepared child environment.
+    /// The child inherits no value from this process's environment.
     pub fn execute_literal_process(
         &self,
         request: LiteralProcessRequest,
@@ -657,7 +652,7 @@ impl ExecutionEnvironment {
         }
         let prepared = PreparedLiteralProcess {
             request,
-            environment: self.resolved_delegations(),
+            environment: Arc::from([]),
         };
         let future = self.operation_backend.execute_literal_process(
             ExecutionWorkspace::from_environment(self),
@@ -696,7 +691,7 @@ impl ExecutionEnvironment {
         }
         let prepared = PreparedServiceProcess {
             request,
-            inherited: self.resolved_delegations(),
+            inherited: Arc::from([]),
         };
         let future = self.operation_backend.spawn_service(
             ExecutionWorkspace::from_environment(self),
@@ -725,18 +720,6 @@ impl ExecutionEnvironment {
     pub fn with_product_paths(mut self, paths: super::ProductPaths) -> Self {
         self.product_paths = Arc::new(paths);
         self
-    }
-
-    fn resolved_delegations(&self) -> Arc<[(EnvironmentVariableName, EnvironmentVariableValue)]> {
-        self.config()
-            .environment_delegations()
-            .iter()
-            .filter_map(|binding| {
-                self.operation_backend
-                    .resolve_environment(binding)
-                    .map(|value| (binding.name().clone(), value))
-            })
-            .collect()
     }
 
     fn verify_operation_backend(&self) -> Result<(), ExecutionBackendError> {

@@ -107,8 +107,6 @@ use plakous_model::local_runtime::Instant;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
-#[cfg(test)]
-use super::ExecutionEnvironmentConfig;
 use super::{
     EnvironmentVariableName, EnvironmentVariableValue, ExecutionBackendError,
     ExecutionBackendErrorKind, ExecutionEnvironment, ExecutionEnvironmentError,

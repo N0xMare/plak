@@ -1,6 +1,6 @@
 //! Deterministic execution backend responsibilities.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,16 +8,14 @@ use std::sync::{Arc, Mutex};
 
 use super::service::{ServiceHandle, ServiceOwner, ServiceStderrTail};
 use super::{
-    EnvironmentDelegation, EnvironmentVariableName, EnvironmentVariableValue, ExecutionBackend,
-    ExecutionBackendErrorKind, ExecutionBackendFuture, ExecutionBackendIdentity,
-    ExecutionEnvironmentError, ExecutionEnvironmentErrorKind, ExecutionEnvironmentLimits,
-    ExecutionWorkspace, LiteralProcessIntent, LiteralProcessResult, MAX_EXECUTION_VALUE_BYTES,
-    OperationContext, PreparedLiteralProcess, PreparedServiceProcess, RepositoryQuery,
-    RepositoryQueryResult, ServiceProcess, WorkspaceMutationTransaction,
-    WorkspaceMutationTransactionResult, WorkspaceReadSlice, WorkspaceReadSliceRequest,
-    WorkspaceSnapshotCache, backend_error, lock, mutate_workspace_sync, query_repository_sync,
-    read_workspace_sync, ready_error, resolve_existing_no_symlink, run_filesystem_blocking, sealed,
-    workspace_error,
+    EnvironmentVariableName, ExecutionBackend, ExecutionBackendErrorKind, ExecutionBackendFuture,
+    ExecutionBackendIdentity, ExecutionEnvironmentError, ExecutionEnvironmentLimits,
+    ExecutionWorkspace, LiteralProcessIntent, LiteralProcessResult, OperationContext,
+    PreparedLiteralProcess, PreparedServiceProcess, RepositoryQuery, RepositoryQueryResult,
+    ServiceProcess, WorkspaceMutationTransaction, WorkspaceMutationTransactionResult,
+    WorkspaceReadSlice, WorkspaceReadSliceRequest, WorkspaceSnapshotCache, backend_error, lock,
+    mutate_workspace_sync, query_repository_sync, read_workspace_sync, ready_error,
+    resolve_existing_no_symlink, run_filesystem_blocking, sealed, workspace_error,
 };
 
 /// Duplex buffer between a fake service and its test peer.
@@ -257,8 +255,6 @@ impl DeterministicBackendStatus {
 /// Injectable deterministic backend for effect-authority conformance.
 pub struct DeterministicExecutionBackend {
     identity: ExecutionBackendIdentity,
-    environment:
-        BTreeMap<EnvironmentVariableName, (EnvironmentDelegation, EnvironmentVariableValue)>,
     process_policy: DeterministicProcessPolicy,
     process_steps: Mutex<VecDeque<DeterministicProcessStep>>,
     process_calls: Mutex<Vec<RecordedLiteralProcess>>,
@@ -274,42 +270,15 @@ pub struct DeterministicExecutionBackend {
 impl DeterministicExecutionBackend {
     /// Creates one exact fake authority with FIFO process steps.
     ///
-    /// Environment values are bound to complete delegation identities; extra
-    /// values are never injected unless the environment config selects the same
-    /// exact binding.
-    ///
     /// # Errors
     ///
-    /// Rejects duplicate bindings, invalid/NUL values, or identity mint failure.
+    /// Rejects an identity mint failure.
     pub fn new(
-        environment: impl IntoIterator<Item = (EnvironmentDelegation, String)>,
         process_policy: DeterministicProcessPolicy,
         process_steps: impl IntoIterator<Item = DeterministicProcessStep>,
     ) -> Result<Self, ExecutionEnvironmentError> {
-        let mut values = BTreeMap::new();
-        for (binding, value) in environment {
-            if value.len() > MAX_EXECUTION_VALUE_BYTES || value.as_bytes().contains(&0) {
-                return Err(ExecutionEnvironmentError::new(
-                    ExecutionEnvironmentErrorKind::InvalidEnvironmentVariable,
-                    "deterministic environment value is invalid",
-                ));
-            }
-            if values
-                .insert(
-                    binding.name().clone(),
-                    (binding, EnvironmentVariableValue(value.into())),
-                )
-                .is_some()
-            {
-                return Err(ExecutionEnvironmentError::new(
-                    ExecutionEnvironmentErrorKind::DuplicateAllowlistEntry,
-                    "deterministic environment contains a duplicate name",
-                ));
-            }
-        }
         Ok(Self {
             identity: ExecutionBackendIdentity::deterministic_fake()?,
-            environment: values,
             process_policy,
             process_steps: Mutex::new(process_steps.into_iter().collect()),
             process_calls: Mutex::new(Vec::new()),
@@ -361,8 +330,6 @@ impl fmt::Debug for DeterministicExecutionBackend {
         formatter
             .debug_struct("DeterministicExecutionBackend")
             .field("identity", &self.identity)
-            .field("environment_count", &self.environment.len())
-            .field("environment", &"<redacted>")
             .field("process_policy", &self.process_policy)
             .field("status", &self.status())
             .finish_non_exhaustive()
@@ -374,16 +341,6 @@ impl sealed::Sealed for DeterministicExecutionBackend {}
 impl ExecutionBackend for DeterministicExecutionBackend {
     fn identity(&self) -> &ExecutionBackendIdentity {
         &self.identity
-    }
-
-    fn resolve_environment(
-        &self,
-        binding: &EnvironmentDelegation,
-    ) -> Option<EnvironmentVariableValue> {
-        self.environment
-            .get(binding.name())
-            .filter(|(expected, _)| expected == binding)
-            .map(|(_, value)| value.clone())
     }
 
     fn read_workspace(

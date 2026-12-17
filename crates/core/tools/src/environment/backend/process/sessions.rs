@@ -3,7 +3,7 @@
 mod io;
 mod job_output;
 mod jobs;
-mod runner_arm;
+mod runner;
 mod stop;
 #[cfg(all(unix, feature = "test-support"))]
 mod test_support;
@@ -443,7 +443,7 @@ pub(super) struct JoinedProcessServiceInner {
     pub(super) outputs: Mutex<Option<JobOutputs>>,
     /// Set once for the service of an environment on another runner: every
     /// process operation goes there.
-    pub(super) runner: std::sync::OnceLock<Arc<runner_arm::RunnerArm>>,
+    pub(super) runner: std::sync::OnceLock<Arc<crate::environment::runner::RunnerSessions>>,
 }
 
 #[derive(Default)]
@@ -576,22 +576,11 @@ impl JoinedProcessSessions {
             ));
         }
         environment.verify_operation_backend()?;
-        let resolved = environment
-            .config()
-            .environment_delegations()
-            .iter()
-            .filter_map(|binding| {
-                environment
-                    .operation_backend
-                    .resolve_environment(binding)
-                    .map(|value| (binding.name().clone(), value))
-            })
-            .collect::<Vec<_>>();
         let process = environment
             .host_process
             .clone()
             .ok_or_else(|| invalid_request("host process construction material is unavailable"))?;
-        Self::build(environment, Some(process), resolved.into())
+        Self::build(environment, Some(process), Arc::from(Vec::new()))
     }
 
     fn build(
@@ -656,7 +645,7 @@ impl JoinedProcessSessions {
     /// The joined process sessions this environment still holds.
     #[must_use]
     pub fn active_session_ids(&self) -> Vec<JoinedProcessSessionId> {
-        if let Some(arm) = self.runner_arm() {
+        if let Some(arm) = self.runner_sessions() {
             return arm.active_session_ids();
         }
         lock(&self.inner.state).active.keys().copied().collect()
@@ -677,7 +666,7 @@ impl JoinedProcessSessions {
         &self,
         id: JoinedProcessSessionId,
     ) -> Option<JoinedProcessStatus> {
-        if let Some(arm) = self.runner_arm()
+        if let Some(arm) = self.runner_sessions()
             && arm.knows(id)
         {
             return arm.joined_terminal_status(id);
@@ -737,7 +726,7 @@ impl JoinedProcessSessions {
     /// Reports whether no started or starting session remains.
     #[must_use]
     pub fn is_drained(&self) -> bool {
-        if let Some(arm) = self.runner_arm() {
+        if let Some(arm) = self.runner_sessions() {
             return arm.active_session_ids().is_empty();
         }
         let state = lock(&self.inner.state);
@@ -928,9 +917,7 @@ impl ExecutionEnvironment {
         #[cfg(target_arch = "wasm32")]
         let created = self.runner_process_sessions()?;
         #[cfg(not(target_arch = "wasm32"))]
-        let created = if let Some(daemon) = &self.local_daemon {
-            self.local_daemon_sessions(daemon)?
-        } else if self.backend().kind() == ExecutionBackendKind::Runner
+        let created = if self.backend().kind() == ExecutionBackendKind::Runner
             && !self.backend().runner_id().is_some_and(RunnerId::is_local)
         {
             match &self.runner_runtime {

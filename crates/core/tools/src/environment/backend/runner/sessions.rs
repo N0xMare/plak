@@ -2,7 +2,9 @@
 //! the session verbs, and the runner side that answers them from that line's
 //! own [`JoinedProcessSessions`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -11,10 +13,11 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use super::super::{
-    ExecutionBackendError, ExecutionWorkspace, HostProcessContext, JoinedProcessCursorPollResult,
-    JoinedProcessHostCapacity, JoinedProcessInputDisposition, JoinedProcessOutputCursor,
-    JoinedProcessSessionId, JoinedProcessSessions, JoinedProcessStartRequest, JoinedProcessStatus,
-    LineOwner, OperationContext,
+    ExecutionBackendError, ExecutionBackendErrorKind, ExecutionWorkspace,
+    JoinedProcessCursorPollResult, JoinedProcessHostCapacity, JoinedProcessInputDisposition,
+    JoinedProcessOutputCursor, JoinedProcessPollResult, JoinedProcessSessionId,
+    JoinedProcessSessions, JoinedProcessStartRequest, JoinedProcessStatus, LineOwner,
+    OperationContext, backend_error, conflict_error,
 };
 use super::sessions_wire::{
     AckWire, PollWire, SessionWire, StartedWire, StopWire, WriteWire, decode_polled, decode_reason,
@@ -26,25 +29,108 @@ use super::{
     RunnerBackend, RunnerCall, RunnerClass, RunnerLink, RunnerVerb, RunnerVerbFamily, ServeFailure,
     ServeFuture, backend_failure, failure_error,
 };
+use crate::internal::{ProcessQuietPollState, ProcessSessionProjectionState};
 use crate::{ExecutionEnvironment, JobStatus, JobStopReason, JobView, ToolPreempt};
 
 /// How often a job event stream looks for a change no terminal announces.
 const WATCH_TICK: Duration = Duration::from_millis(100);
+/// How long one background wait for a session's output lasts, and the pause
+/// before a background wait tries the runner again.
+const CHANGE_WAIT: Duration = Duration::from_secs(1);
+/// How long a stop may wait for its process group, as a local stop.
+const STOP_GRACE: Duration = Duration::from_secs(2);
+/// A bounded read for the background change wait.
+const CHANGE_BYTES: usize = 64 * 1024;
 
 /// A host handle on one agent line's process sessions on a runner. Every
 /// call names the handle's owner, so the runner fences it and keeps the
 /// line's jobs across the host's owner changes; a read of the line's jobs
 /// marks every job a restarted runner no longer holds as of unknown outcome.
+///
+/// An environment whose operations run on another runner keeps one in its
+/// process-session service, which sends every process operation here
+/// (spec 01 §8.5). Every effect is an async method that awaits the runner in
+/// place; a native synchronous caller waits for it on a thread of its own,
+/// and a wasm32 host, which cannot block, awaits the async entries.
 pub struct RunnerSessions {
     link: Arc<dyn RunnerLink>,
     workspace: ExecutionWorkspace,
-    /// On a home-local runner, the host's own process context: each start
-    /// carries what it resolves to, and the runner starts the process in it.
-    local_process: Option<Arc<HostProcessContext>>,
     owner: Mutex<LineOwner>,
     mirror: Mutex<Mirror>,
     /// Bumped whenever a read of the line's jobs finds one newly ended.
     terminal_changes: tokio::sync::watch::Sender<u64>,
+    /// The executor a synchronous caller waits on and background work runs
+    /// on, once a process service holds this handle.
+    #[cfg(not(target_arch = "wasm32"))]
+    runtime: Option<tokio::runtime::Handle>,
+    /// Boxed: a handle used without a process service never fills it.
+    host: Box<Mutex<HostState>>,
+    /// The line's job events are streaming, so a job's end reaches the
+    /// service's terminal notices without a read. Never on a wasm32 host.
+    events: AtomicBool,
+}
+
+/// What the host knows of one session beyond the runner's job list,
+/// including a retained job observed from another owner.
+struct HostSession {
+    status: JoinedProcessStatus,
+    /// Only a successful start through this handle confers foreground
+    /// cleanup ownership.
+    started_here: bool,
+    promoted: bool,
+    projection: ProcessSessionProjectionState,
+    changes: tokio::sync::watch::Sender<u64>,
+    watching: bool,
+}
+
+impl HostSession {
+    fn new() -> Self {
+        Self {
+            status: JoinedProcessStatus::Running,
+            started_here: false,
+            promoted: false,
+            projection: (
+                Arc::new(Mutex::new(JoinedProcessOutputCursor::new(0))),
+                Arc::new(Mutex::new(Vec::new())),
+                Arc::new(Mutex::new(ProcessQuietPollState::default())),
+            ),
+            changes: tokio::sync::watch::channel(0).0,
+            watching: false,
+        }
+    }
+}
+
+/// The host's own bookkeeping of the line's sessions. Lock order: this,
+/// then the mirror.
+#[derive(Default)]
+struct HostState {
+    /// The runner's identity, named in what a failed job read reports.
+    runner: String,
+    sessions: BTreeMap<JoinedProcessSessionId, HostSession>,
+    /// Job numbers the agent consumed: still listed by the runner, never
+    /// reported again here.
+    consumed: BTreeSet<u32>,
+    reported: VecDeque<(JoinedProcessSessionId, JoinedProcessStatus)>,
+    /// Session identities of jobs already reported running to the observer.
+    observed: BTreeSet<[u8; 16]>,
+    /// A destructive poll's cursor per session.
+    polled: BTreeMap<JoinedProcessSessionId, u64>,
+    /// Whether the service's owner has restored its durable jobs, after
+    /// which the line's job events report to the observer and the terminal
+    /// notices. Before it they only keep the mirror current, so a job an
+    /// earlier host process already reported and consumed is not reported
+    /// again ahead of the restore that retires it.
+    settled: bool,
+}
+
+fn process_status(status: JobStatus) -> JoinedProcessStatus {
+    match status {
+        JobStatus::Running => JoinedProcessStatus::Running,
+        JobStatus::Exited(code) => JoinedProcessStatus::Exited(code),
+        JobStatus::Released => JoinedProcessStatus::Released,
+        JobStatus::Stopped(_) => JoinedProcessStatus::Terminated,
+        JobStatus::OutcomeUnknown => JoinedProcessStatus::OutcomeUnknown,
+    }
 }
 
 /// The jobs this handle has seen, by the runner instance that held them and
@@ -142,14 +228,7 @@ impl RunnerSessions {
         environment: &ExecutionEnvironment,
         owner: LineOwner,
     ) -> Self {
-        Self {
-            link: backend.link(),
-            workspace: ExecutionWorkspace::from_environment(environment),
-            local_process: None,
-            owner: Mutex::new(owner),
-            mirror: Mutex::default(),
-            terminal_changes: tokio::sync::watch::channel(0).0,
-        }
+        Self::from_link(backend.link(), environment, owner)
     }
 
     /// The sessions of `owner`'s line on the runner behind `link`, over
@@ -163,22 +242,28 @@ impl RunnerSessions {
         Self {
             link,
             workspace: ExecutionWorkspace::from_environment(environment),
-            local_process: None,
             owner: Mutex::new(owner),
             mirror: Mutex::default(),
             terminal_changes: tokio::sync::watch::channel(0).0,
+            #[cfg(not(target_arch = "wasm32"))]
+            runtime: None,
+            host: Box::new(Mutex::new(HostState {
+                runner: environment
+                    .backend()
+                    .runner_id()
+                    .map_or_else(String::new, |runner| runner.as_str().to_owned()),
+                ..HostState::default()
+            })),
+            events: AtomicBool::new(false),
         }
     }
 
-    /// The sessions of a home-local runner, which starts each process in the
-    /// context `process` resolves to when it is started.
-    #[must_use]
+    /// These sessions as a process service holds them: synchronous callers
+    /// wait on `runtime`, and background work runs there.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(in crate::environment) fn with_local_process(
-        mut self,
-        process: Arc<HostProcessContext>,
-    ) -> Self {
-        self.local_process = Some(process);
+    #[must_use]
+    pub(in crate::environment) fn on_runtime(mut self, runtime: &tokio::runtime::Handle) -> Self {
+        self.runtime = Some(runtime.clone());
         self
     }
 
@@ -256,23 +341,18 @@ impl RunnerSessions {
         control: OperationContext,
     ) -> Result<JoinedProcessSessionId, ExecutionBackendError> {
         let next = self.next_job_number();
-        let process = self
-            .local_process
-            .as_ref()
-            .map(|process| process.facts())
-            .transpose()?;
-        let payload = wire::envelope(
-            &self.workspace,
-            encode_start(&request, next, process.as_ref())?,
-        )?;
+        let payload = wire::envelope(&self.workspace, encode_start(&request, next, None)?)?;
         let started: StartedWire = from_value(
             self.send(RunnerVerb::ProcessStart, payload, &control, None)
                 .await?,
         )?;
         let id = decode_session(&started.session)?;
-        let mut mirror = lock(&self.mirror);
-        mirror.observe(&started.instance);
-        mirror.see(JoinedProcessSessions::job_number(id));
+        {
+            let mut mirror = lock(&self.mirror);
+            mirror.observe(&started.instance);
+            mirror.see(JoinedProcessSessions::job_number(id));
+        }
+        self.host_session(id, |session| session.started_here = true);
         Ok(id)
     }
 
@@ -364,7 +444,9 @@ impl RunnerSessions {
                 Some(RunnerClass::Control),
             )
             .await?;
-        decode_status(&status)
+        let status = decode_status(&status)?;
+        self.update(id, status);
+        Ok(status)
     }
 
     /// Promotes a foreground session to a job of the line.
@@ -382,8 +464,11 @@ impl RunnerSessions {
             &self.controlled(),
             Some(RunnerClass::Control),
         )
-        .await
-        .map(drop)
+        .await?;
+        if let Some(session) = lock(&self.host).sessions.get_mut(&id) {
+            session.promoted = true;
+        }
+        Ok(())
     }
 
     /// Acknowledge terminal facts only after their host-side consumption commits.
@@ -514,6 +599,525 @@ impl RunnerSessions {
     }
 }
 
+/// The host side of a process service on a runner: the bookkeeping a local
+/// service keeps in its own sessions, kept here for the runner's.
+impl RunnerSessions {
+    /// A synchronous caller's wait for one effect, on the runtime the
+    /// service named.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::environment) fn wait<T: Send>(
+        &self,
+        effect: impl Future<Output = Result<T, ExecutionBackendError>> + Send,
+    ) -> Result<T, ExecutionBackendError> {
+        let Some(runtime) = &self.runtime else {
+            return Err(cannot_wait());
+        };
+        super::wait_on(runtime, effect)?
+    }
+
+    /// A wasm32 host cannot block on the runner: a synchronous caller is
+    /// refused before anything is sent, and the async entries carry the
+    /// effect instead.
+    #[cfg(target_arch = "wasm32")]
+    #[expect(
+        clippy::unused_self,
+        reason = "keeps the native wait's signature for the shared callers"
+    )]
+    pub(in crate::environment) fn wait<T>(
+        &self,
+        effect: impl Future<Output = Result<T, ExecutionBackendError>>,
+    ) -> Result<T, ExecutionBackendError> {
+        drop(effect);
+        Err(cannot_wait())
+    }
+
+    /// Runs background work beside the caller.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(clippy::unused_self, reason = "the scoped runtime is the agent's")
+    )]
+    pub(in crate::environment) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(runtime) = &self.runtime {
+            drop(runtime.spawn(task));
+        }
+        #[cfg(target_arch = "wasm32")]
+        spawn_scoped(task);
+    }
+
+    fn fresh() -> OperationContext {
+        OperationContext::new(CancellationToken::new())
+    }
+
+    /// The context an observation is sent under: a model tool call's own
+    /// (its line owner, call key and cancellation), so a held placement
+    /// keeps the observation and reads it again after release (spec 01
+    /// §8.4), or a fresh unkeyed one for the host's own reads, which fail
+    /// fast. A yield signal is never forwarded on an observation.
+    fn observing(observer: Option<&OperationContext>) -> OperationContext {
+        observer.map_or_else(Self::fresh, |observer| {
+            observer
+                .clone()
+                .with_preempt(tokio::sync::watch::channel(ToolPreempt::None).1)
+        })
+    }
+
+    fn host_session<T>(
+        &self,
+        id: JoinedProcessSessionId,
+        apply: impl FnOnce(&mut HostSession) -> T,
+    ) -> T {
+        apply(
+            lock(&self.host)
+                .sessions
+                .entry(id)
+                .or_insert_with(HostSession::new),
+        )
+    }
+
+    fn update(&self, id: JoinedProcessSessionId, status: JoinedProcessStatus) {
+        self.host_session(id, |session| {
+            if session.status != status {
+                session.status = status;
+                session
+                    .changes
+                    .send_modify(|revision| *revision = revision.wrapping_add(1));
+            }
+        });
+    }
+
+    /// Whether the line's job events are streaming.
+    pub(in crate::environment) fn follows_events(&self) -> bool {
+        self.events.load(Ordering::Acquire)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::environment) fn set_follows_events(&self, streaming: bool) {
+        self.events.store(streaming, Ordering::Release);
+    }
+
+    /// Whether the service's owner has restored its durable jobs.
+    pub(in crate::environment) fn settled(&self) -> bool {
+        lock(&self.host).settled
+    }
+
+    pub(in crate::environment) fn settle(&self) {
+        lock(&self.host).settled = true;
+    }
+
+    /// Applies one report of the line's jobs to the host's bookkeeping, once
+    /// the restore settled: each job not consumed, in order, and whether it
+    /// is newly observed. Nothing before the restore settled.
+    pub(in crate::environment) fn take_job_news(&self, jobs: &[JobView]) -> Vec<(JobView, bool)> {
+        let mut host = lock(&self.host);
+        if !host.settled {
+            return Vec::new();
+        }
+        let mut news = Vec::new();
+        for job in jobs {
+            let id = JoinedProcessSessionId(job.session_id);
+            if let Some(session) = host.sessions.get_mut(&id) {
+                session.promoted = true;
+            }
+            if host.consumed.contains(&job.number) {
+                continue;
+            }
+            let first = host.observed.insert(job.session_id);
+            if let Some(session) = host.sessions.get_mut(&id) {
+                let status = process_status(job.status);
+                if session.status != status {
+                    session.status = status;
+                    session
+                        .changes
+                        .send_modify(|revision| *revision = revision.wrapping_add(1));
+                }
+            }
+            news.push((job.clone(), first));
+        }
+        news
+    }
+
+    /// Reads the line's jobs from the runner into the mirror, reporting
+    /// nothing. A failed read leaves the mirror as the job events left it.
+    pub(in crate::environment) async fn refresh(&self) -> Result<(), ExecutionBackendError> {
+        self.jobs().await.map(drop).map_err(|error| {
+            ExecutionBackendError::new(
+                error.kind(),
+                format!(
+                    "runner {} did not answer the job read: {}",
+                    lock(&self.host).runner,
+                    error.message()
+                ),
+            )
+            .with_proven_no_effect(error.proven_no_effect())
+        })
+    }
+
+    /// Whether the runner lists the session as one of the line's jobs.
+    pub(in crate::environment) fn lists(&self, session_id: [u8; 16]) -> bool {
+        lock(&self.mirror)
+            .jobs()
+            .iter()
+            .any(|job| job.session_id == session_id)
+    }
+
+    /// The runner's jobs the host has not consumed.
+    pub(in crate::environment) fn unconsumed_jobs(&self) -> Vec<JobView> {
+        let consumed = lock(&self.host).consumed.clone();
+        self.cached_jobs()
+            .into_iter()
+            .filter(|job| !consumed.contains(&job.number))
+            .collect()
+    }
+
+    /// Marks `numbers` consumed and acknowledges them to the runner in the
+    /// background.
+    pub(in crate::environment) fn consume(
+        self: &Arc<Self>,
+        numbers: &[u32],
+        reported_limit: usize,
+    ) {
+        if numbers.is_empty() {
+            return;
+        }
+        let jobs = self.cached_jobs();
+        {
+            let mut host = lock(&self.host);
+            for &number in numbers {
+                if !host.consumed.insert(number) {
+                    continue;
+                }
+                // The ACK can remove a re-adopted job from the mirror, which
+                // may be this service's only copy of its exact terminal.
+                let known = self.known_session(&host, number);
+                let terminal = jobs
+                    .iter()
+                    .find(|job| {
+                        job.number == number
+                            && known.is_none_or(|id| job.session_id == id.0)
+                            && job.status != JobStatus::Running
+                    })
+                    .map(|job| {
+                        (
+                            JoinedProcessSessionId(job.session_id),
+                            process_status(job.status),
+                        )
+                    })
+                    .or_else(|| {
+                        let id = known?;
+                        let status = host.sessions.get(&id)?.status;
+                        status.is_terminal().then_some((id, status))
+                    });
+                if let Some(terminal) = terminal {
+                    host.reported.push_back(terminal);
+                }
+            }
+            while host.reported.len() > reported_limit {
+                host.reported.pop_front();
+            }
+        }
+        let this = Arc::clone(self);
+        let numbers = numbers.to_vec();
+        self.spawn(async move {
+            for chunk in numbers.chunks(128) {
+                if this.acknowledge_jobs(chunk.to_vec()).await.is_ok() {
+                    test_support::acknowledged(chunk);
+                }
+            }
+        });
+    }
+
+    pub(in crate::environment) fn has_unreported_terminal_job(&self) -> bool {
+        self.unconsumed_jobs()
+            .iter()
+            .any(|job| job.status != JobStatus::Running)
+    }
+
+    pub(in crate::environment) fn running_job_count(&self) -> usize {
+        self.unconsumed_jobs()
+            .iter()
+            .filter(|job| job.status == JobStatus::Running)
+            .count()
+    }
+
+    /// A session's number is its id's, as for the local service; a job this
+    /// host did not start is found through the line's job events.
+    pub(in crate::environment) fn unconsumed_session_for_number(
+        &self,
+        number: u32,
+    ) -> Option<JoinedProcessSessionId> {
+        let host = lock(&self.host);
+        if host.consumed.contains(&number) {
+            return None;
+        }
+        self.known_session(&host, number)
+    }
+
+    fn known_session(&self, host: &HostState, number: u32) -> Option<JoinedProcessSessionId> {
+        let known = host
+            .sessions
+            .keys()
+            .find(|id| JoinedProcessSessions::job_number(**id) == number)
+            .copied();
+        known.or_else(|| self.session_for_number(number))
+    }
+
+    pub(in crate::environment) fn reported_session_for_number(
+        &self,
+        number: u32,
+    ) -> Option<(JoinedProcessSessionId, JoinedProcessStatus)> {
+        lock(&self.host)
+            .reported
+            .iter()
+            .find(|(id, _)| JoinedProcessSessions::job_number(*id) == number)
+            .copied()
+    }
+
+    pub(in crate::environment) fn is_consumed(&self, number: u32) -> bool {
+        lock(&self.host).consumed.contains(&number)
+    }
+
+    /// Output from `cursor` without waiting, under an observation's context,
+    /// recording the session's status.
+    pub(in crate::environment) async fn observe(
+        &self,
+        id: JoinedProcessSessionId,
+        cursor: JoinedProcessOutputCursor,
+        max_bytes: usize,
+        max_records: usize,
+        observer: Option<&OperationContext>,
+    ) -> Result<JoinedProcessCursorPollResult, ExecutionBackendError> {
+        let result = self
+            .poll_from(
+                id,
+                cursor,
+                max_bytes,
+                max_records,
+                Duration::ZERO,
+                Self::observing(observer),
+            )
+            .await?;
+        self.update(id, result.status());
+        Ok(result)
+    }
+
+    /// A destructive poll over the host's own cursor for the session.
+    pub(in crate::environment) fn poll_consuming(
+        &self,
+        id: JoinedProcessSessionId,
+        max_bytes: usize,
+        max_records: usize,
+    ) -> Result<JoinedProcessPollResult, ExecutionBackendError> {
+        let cursor = lock(&self.host).polled.get(&id).copied().unwrap_or(0);
+        let result = self.wait(self.observe(
+            id,
+            JoinedProcessOutputCursor::new(cursor),
+            max_bytes,
+            max_records,
+            None,
+        ))?;
+        lock(&self.host)
+            .polled
+            .insert(id, result.next_cursor().get());
+        Ok(JoinedProcessPollResult {
+            records: result.records.clone(),
+            status: result.status(),
+            more_output: result.more_output,
+        })
+    }
+
+    pub(in crate::environment) fn projection_state(
+        &self,
+        id: JoinedProcessSessionId,
+    ) -> ProcessSessionProjectionState {
+        let projection = self.host_session(id, |session| session.projection.clone());
+        test_support::terminal_projection(self, id);
+        projection
+    }
+
+    /// Subscribes to the session's output and status, which a background
+    /// wait on the runner keeps current.
+    pub(in crate::environment) fn session_changes(
+        self: &Arc<Self>,
+        id: JoinedProcessSessionId,
+    ) -> tokio::sync::watch::Receiver<u64> {
+        let (receiver, start) = self.host_session(id, |session| {
+            let start = !session.watching;
+            session.watching = true;
+            (session.changes.subscribe(), start)
+        });
+        if start {
+            self.spawn(watch_session(Arc::downgrade(self), id));
+        }
+        receiver
+    }
+
+    pub(in crate::environment) fn joined_terminal_status(
+        &self,
+        id: JoinedProcessSessionId,
+    ) -> Option<JoinedProcessStatus> {
+        lock(&self.host)
+            .sessions
+            .get(&id)
+            .map(|session| session.status)
+            .filter(|status| status.is_terminal())
+            .or_else(|| {
+                self.cached_job_status(id)
+                    .map(process_status)
+                    .filter(|status| status.is_terminal())
+            })
+    }
+
+    pub(in crate::environment) fn active_session_ids(&self) -> Vec<JoinedProcessSessionId> {
+        lock(&self.host)
+            .sessions
+            .iter()
+            .filter(|(_, session)| session.started_here && !session.status.is_terminal())
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    pub(in crate::environment) fn is_promoted(&self, id: JoinedProcessSessionId) -> bool {
+        let projected = lock(&self.host)
+            .sessions
+            .get(&id)
+            .is_some_and(|session| session.promoted);
+        // A re-adopted job can be known only to the mirror, before the new
+        // owner creates its first projection state for the job.
+        projected || self.cached_job_status(id).is_some()
+    }
+
+    pub(in crate::environment) fn knows(&self, id: JoinedProcessSessionId) -> bool {
+        lock(&self.host).sessions.contains_key(&id)
+    }
+
+    pub(in crate::environment) async fn terminate(
+        &self,
+        id: JoinedProcessSessionId,
+    ) -> Result<JoinedProcessStatus, ExecutionBackendError> {
+        self.stop_with_grace(id, JobStopReason::Model, STOP_GRACE)
+            .await
+    }
+
+    pub(in crate::environment) async fn join(
+        &self,
+        id: JoinedProcessSessionId,
+        observer: Option<&OperationContext>,
+    ) -> Result<JoinedProcessStatus, ExecutionBackendError> {
+        let polled = self
+            .observe(id, JoinedProcessOutputCursor::new(0), 1, 1, observer)
+            .await?;
+        if !polled.status().is_terminal() {
+            return Err(conflict_error("process is still running"));
+        }
+        Ok(polled.status())
+    }
+
+    /// Stops the sessions started here that are not jobs: what a local
+    /// service's foreground stop and shutdown join stop. Jobs stay on the
+    /// runner.
+    pub(in crate::environment) async fn stop_foreground(
+        &self,
+    ) -> Result<(), ExecutionBackendError> {
+        let foreground = lock(&self.host)
+            .sessions
+            .iter()
+            .filter(|(_, session)| {
+                session.started_here && !session.promoted && !session.status.is_terminal()
+            })
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        let mut failure = None;
+        for id in foreground {
+            if let Err(error) = self.terminate(id).await {
+                failure.get_or_insert(error);
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+}
+
+fn cannot_wait() -> ExecutionBackendError {
+    backend_error(
+        ExecutionBackendErrorKind::Unsupported,
+        "this host awaits runner effects and cannot wait for one synchronously",
+    )
+    .with_proven_no_effect(true)
+}
+
+/// Waits on the runner for each new piece of a session's output or its end,
+/// and wakes the session's subscribers, until it ends or the service goes.
+async fn watch_session(sessions: std::sync::Weak<RunnerSessions>, id: JoinedProcessSessionId) {
+    let mut cursor = 0;
+    loop {
+        let Some(strong) = sessions.upgrade() else {
+            return;
+        };
+        let polled = strong
+            .poll_from(
+                id,
+                JoinedProcessOutputCursor::new(cursor),
+                CHANGE_BYTES,
+                64,
+                CHANGE_WAIT,
+                RunnerSessions::fresh(),
+            )
+            .await;
+        let Ok(polled) = polled else {
+            drop(strong);
+            pause().await;
+            continue;
+        };
+        let advanced = polled.next_cursor().get() != cursor;
+        cursor = polled.next_cursor().get();
+        let terminal = polled.status().is_terminal();
+        let mut host = lock(&strong.host);
+        let Some(session) = host.sessions.get_mut(&id) else {
+            return;
+        };
+        if advanced || session.status != polled.status() {
+            session.status = polled.status();
+            session
+                .changes
+                .send_modify(|revision| *revision = revision.wrapping_add(1));
+        }
+        if terminal {
+            session.watching = false;
+            return;
+        }
+    }
+}
+
+/// The pause before a background wait tries the runner again.
+pub(in crate::environment) async fn pause() {
+    #[cfg(not(target_arch = "wasm32"))]
+    tokio::time::sleep(CHANGE_WAIT).await;
+    #[cfg(target_arch = "wasm32")]
+    plakous_model::local_runtime::sleep(CHANGE_WAIT).await;
+}
+
+/// Runs `task` on the agent's scoped runtime. Outside an agent's scope there
+/// is nowhere to run it, and it is dropped before it sends anything.
+#[cfg(target_arch = "wasm32")]
+fn spawn_scoped(task: impl Future<Output = ()> + Send + 'static) {
+    if plakous_model::local_runtime::clock().is_some() {
+        drop(plakous_model::local_runtime::current().spawn(Box::pin(task)));
+    }
+}
+
+#[cfg(feature = "test-support")]
+mod test_support;
+#[cfg(not(feature = "test-support"))]
+mod test_support {
+    pub(super) const fn acknowledged(_: &[u32]) {}
+
+    pub(super) const fn terminal_projection(
+        _: &super::RunnerSessions,
+        _: super::JoinedProcessSessionId,
+    ) {
+    }
+}
+
 fn stop(
     id: Option<JoinedProcessSessionId>,
     by: JobStopReason,
@@ -602,10 +1206,8 @@ pub fn decode_jobs_snapshot(value: Value) -> Result<(String, Vec<JobView>), Exec
 /// a link; `instance` names this runner process in starts and snapshots. A
 /// verb of another family is [`ServeFailure::Unsupported`].
 ///
-/// A home-local runner (`home_local`) starts each process in the context
-/// its host resolved and sent with the start, and refuses a start without
-/// one; any other runner starts processes in its own environment and
-/// refuses a start that carries one.
+/// A runner starts processes in its own environment: a start that carries
+/// its host's process facts is refused with no effect.
 pub fn serve_sessions(
     environment: &ExecutionEnvironment,
     sessions: &JoinedProcessSessions,
@@ -613,7 +1215,6 @@ pub fn serve_sessions(
     verb: &str,
     payload: Value,
     control: OperationContext,
-    home_local: bool,
 ) -> ServeFuture {
     // The job event stream is a stream the runner opens itself.
     let Some(verb) = RunnerVerb::parse(verb).filter(|verb| {
@@ -631,15 +1232,7 @@ pub fn serve_sessions(
             _ => {
                 // Starts, writes, stops and promotions block on the child.
                 tokio::task::spawn_blocking(move || {
-                    effect(
-                        &environment,
-                        &sessions,
-                        &instance,
-                        verb,
-                        payload,
-                        control,
-                        home_local,
-                    )
+                    effect(&environment, &sessions, &instance, verb, payload, control)
                 })
                 .await
                 .unwrap_or_else(|_| Err(wire::malformed()))
@@ -656,30 +1249,20 @@ fn effect(
     verb: RunnerVerb,
     payload: Value,
     control: OperationContext,
-    home_local: bool,
 ) -> Result<Value, ExecutionBackendError> {
     match verb {
         RunnerVerb::ProcessStart => {
             let (request, next, process) =
                 decode_start(wire::open_envelope(environment, payload)?)?;
-            let process = match (home_local, process) {
-                (true, Some(facts)) => Some(Arc::new(HostProcessContext::from_facts(facts)?)),
-                (false, None) => None,
-                (true, None) => {
-                    return Err(super::super::invalid_request(
-                        "a home-local runner starts a process only in its host's process context",
-                    ));
-                }
-                (false, Some(_)) => {
-                    return Err(super::super::invalid_request(
-                        "a runner starts processes in its own environment",
-                    ));
-                }
-            };
+            if process.is_some() {
+                return Err(super::super::invalid_request(
+                    "a runner starts processes in its own environment",
+                ));
+            }
             // The line numbers past every number its host has seen, so a
             // restarted runner never reuses one.
             sessions.seed_job_counter(next);
-            let id = sessions.start_in(request, control, process)?;
+            let id = sessions.start(request, control)?;
             to_value(&StartedWire {
                 session: encode_session(id),
                 instance: instance.to_owned(),
@@ -736,8 +1319,8 @@ fn effect(
             sessions.consume_jobs(&ack.numbers);
             Ok(json!({}))
         }
-        _ => Err(super::super::backend_error(
-            super::super::ExecutionBackendErrorKind::Unsupported,
+        _ => Err(backend_error(
+            ExecutionBackendErrorKind::Unsupported,
             "the verb is not a process-session effect",
         )),
     }

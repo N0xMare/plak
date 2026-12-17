@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use super::super::{ExecutionBackend, ExecutionEnvironmentConfig};
+use super::super::ExecutionBackend;
 use super::{
     Duration, EnvironmentVariableName, EnvironmentVariableValue, ExecutionBackendError,
     ExecutionEnvironmentError, ExecutionEnvironmentErrorKind, ExecutionEnvironmentLimits,
@@ -25,25 +25,9 @@ impl HostProcessContext {
             "host processes need a unix target",
         ))
     }
-
-    pub(in crate::environment) fn facts(
-        &self,
-    ) -> Result<super::ProcessFacts, ExecutionBackendError> {
-        match *self {}
-    }
-
-    pub(in crate::environment) fn from_facts(
-        _facts: super::ProcessFacts,
-    ) -> Result<Self, ExecutionBackendError> {
-        Err(ExecutionBackendError::new(
-            super::ExecutionBackendErrorKind::Unsupported,
-            "host processes need a unix target",
-        ))
-    }
 }
 
 pub(in crate::environment) fn host_execution_backend(
-    _config: &ExecutionEnvironmentConfig,
     process: &Arc<HostProcessContext>,
 ) -> Result<Arc<dyn ExecutionBackend>, ExecutionEnvironmentError> {
     match **process {}

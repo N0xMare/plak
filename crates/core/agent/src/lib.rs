@@ -103,14 +103,6 @@ pub mod internal {
     pub fn retain_jobs_for_test(builder: AgentBuilder) -> AgentBuilder {
         builder.retain_jobs_for_test()
     }
-    /// Selects a home-local transport without changing the runner binding.
-    #[must_use]
-    pub fn select_local_daemon(
-        builder: AgentBuilder,
-        backend: plakous_tools::internal::runner::LocalDaemonBackend,
-    ) -> AgentBuilder {
-        builder.with_local_daemon(backend)
-    }
     /// A wasm32 host's runner backend, whose effects the agent awaits on
     /// its scoped runtime, over the workspace the runner already validated.
     #[cfg(target_arch = "wasm32")]

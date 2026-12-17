@@ -27,9 +27,8 @@ mod process_options;
 mod product_paths;
 
 pub use config::{
-    CredentialDelegation, CredentialSlotId, DelegatedAuthorityId, DelegationSourceAuthorityId,
-    DelegationSourceRevision, EnvironmentDelegation, EnvironmentVariableName, ExecutionEnvironment,
-    ExecutionEnvironmentConfig, ExecutionEnvironmentDescriptor, ExecutionEnvironmentScope,
+    EnvironmentVariableName, ExecutionEnvironment, ExecutionEnvironmentConfig,
+    ExecutionEnvironmentDescriptor, ExecutionEnvironmentScope,
 };
 pub(crate) use identity::filesystem_object_identity;
 pub use identity::{
@@ -40,15 +39,12 @@ pub use identity::{
     ProcessContainment, RunnerId,
 };
 use identity::{
-    HOST_SNAPSHOT_SOURCE_AUTHORITY, HOST_SNAPSHOT_SOURCE_REVISION, environment_digest,
-    has_supported_digest_format, is_lowercase_identifier, path_identity_bytes,
-    redacted_identifier_debug,
+    environment_digest, has_supported_digest_format, path_identity_bytes, redacted_identifier_debug,
 };
 use limits::ExecutionEnvironmentLimitsWire;
 pub use limits::{
-    ExecutionEnvironmentLimits, MAX_ENVIRONMENT_ALLOWLIST_ENTRIES,
-    MAX_ENVIRONMENT_CLEANUP_DURATION, MAX_ENVIRONMENT_EXECUTION_DURATION,
-    MAX_ENVIRONMENT_NAME_BYTES, MAX_ENVIRONMENT_OUTPUT_BYTES,
+    ExecutionEnvironmentLimits, MAX_ENVIRONMENT_CLEANUP_DURATION,
+    MAX_ENVIRONMENT_EXECUTION_DURATION, MAX_ENVIRONMENT_NAME_BYTES, MAX_ENVIRONMENT_OUTPUT_BYTES,
 };
 pub use process_options::HostProcessOptions;
 pub use product_paths::ProductPaths;
@@ -63,18 +59,10 @@ pub use backend::*;
 pub enum ExecutionEnvironmentErrorKind {
     /// An identity or authority identifier was invalid.
     InvalidIdentity,
-    /// A semantic or delegation-source revision was invalid.
+    /// A semantic revision was invalid.
     InvalidRevision,
     /// An environment-variable name was invalid.
     InvalidEnvironmentVariable,
-    /// A credential-slot identifier was invalid.
-    InvalidCredentialSlot,
-    /// A delegation source-authority identifier was invalid.
-    InvalidDelegationSourceAuthority,
-    /// A delegated credential-authority identifier was invalid.
-    InvalidDelegatedAuthority,
-    /// A delegation list contained a duplicate key.
-    DuplicateAllowlistEntry,
     /// An output, deadline, or list limit was invalid.
     InvalidLimit,
     /// The workspace could not be canonicalized or contained.

@@ -114,8 +114,8 @@ impl JoinedProcessSessions {
         id: JoinedProcessSessionId,
         observer: Option<&crate::OperationContext>,
     ) -> Result<JoinedProcessStatus, ExecutionBackendError> {
-        if let Some(arm) = self.arm_for(id) {
-            return arm.join(id, observer);
+        if let Some(arm) = self.runner_for(id) {
+            return arm.wait(arm.join(id, observer));
         }
         let session = self.session(id)?;
         let _operation = session.enter()?;
@@ -150,10 +150,9 @@ impl JoinedProcessSessions {
         by: crate::JobStopReason,
         grace: Duration,
     ) -> Result<JoinedProcessStatus, ExecutionBackendError> {
-        if let Some(arm) = self.arm_for(id) {
-            let stopped = arm.stop_with_grace(id, by, grace);
-            arm.report(self);
-            return stopped;
+        if let Some(arm) = self.runner_for(id) {
+            let stopped = arm.wait(arm.stop_with_grace(id, by, grace));
+            return self.report_runner_stop(arm, stopped);
         }
         if grace > Duration::from_secs(2) {
             return Err(invalid_request("process stop grace exceeds two seconds"));
@@ -180,10 +179,9 @@ impl JoinedProcessSessions {
         by: crate::JobStopReason,
         grace: Duration,
     ) -> Result<(), ExecutionBackendError> {
-        if let Some(arm) = self.runner_arm() {
-            let stopped = arm.stop_jobs(by, grace);
-            arm.report(self);
-            return stopped;
+        if let Some(arm) = self.runner_sessions() {
+            let stopped = arm.wait(arm.stop_jobs(by, grace));
+            return self.report_runner_stop(arm, stopped);
         }
         let ids = self
             .active_session_ids()
@@ -199,13 +197,12 @@ impl JoinedProcessSessions {
         by: crate::JobStopReason,
         grace: Duration,
     ) -> Result<(), ExecutionBackendError> {
-        if let Some(arm) = self.runner_arm() {
+        if let Some(arm) = self.runner_sessions() {
             if *lock(&self.inner.agent) != owner {
                 return Ok(());
             }
-            let stopped = arm.stop_jobs(by, grace);
-            arm.report(self);
-            return stopped;
+            let stopped = arm.wait(arm.stop_jobs(by, grace));
+            return self.report_runner_stop(arm, stopped);
         }
         let ids = {
             let state = lock(&self.inner.state);
@@ -257,10 +254,9 @@ impl JoinedProcessSessions {
     /// # Errors
     /// Reports the first unresolved cleanup after attempting all foreground ids.
     pub fn stop_foreground(&self) -> Result<(), ExecutionBackendError> {
-        if let Some(arm) = self.runner_arm() {
-            let stopped = arm.stop_foreground();
-            arm.report(self);
-            return stopped;
+        if let Some(arm) = self.runner_sessions() {
+            let stopped = arm.wait(arm.stop_foreground());
+            return self.report_runner_stop(arm, stopped);
         }
         let mut failure = None;
         for id in self
@@ -284,10 +280,9 @@ impl JoinedProcessSessions {
         &self,
         id: JoinedProcessSessionId,
     ) -> Result<JoinedProcessStatus, ExecutionBackendError> {
-        if let Some(arm) = self.arm_for(id) {
-            let stopped = arm.terminate(id);
-            arm.report(self);
-            return stopped;
+        if let Some(arm) = self.runner_for(id) {
+            let stopped = arm.wait(arm.terminate(id));
+            return self.report_runner_stop(arm, stopped);
         }
         let deadline = Instant::now() + self.inner.limits.cleanup_duration();
         let session = self.session(id)?;
@@ -347,10 +342,9 @@ impl JoinedProcessSessions {
     /// a retryable `CleanupUnresolved`.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn join_all(&self) -> Result<(), ExecutionBackendError> {
-        if let Some(arm) = self.runner_arm() {
-            let stopped = arm.stop_foreground();
-            arm.report(self);
-            return stopped;
+        if let Some(arm) = self.runner_sessions() {
+            let stopped = arm.wait(arm.stop_foreground());
+            return self.report_runner_stop(arm, stopped);
         }
         let ids = lock(&self.inner.state)
             .active

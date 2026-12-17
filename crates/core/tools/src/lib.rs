@@ -25,7 +25,6 @@ pub use jobs::{
 
 mod admission;
 mod capabilities;
-mod composition_markers;
 mod context;
 pub mod deferred;
 mod durable;
@@ -51,7 +50,6 @@ mod workspace_probe;
 
 pub use admission::*;
 pub use capabilities::*;
-pub use composition_markers::*;
 pub use context::*;
 pub use deferred::{
     DeferredCatalog, DeferredReturns, DeferredTool, TOOL_CALL_NAME, TOOL_SEARCH_NAME,

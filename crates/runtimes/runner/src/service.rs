@@ -683,7 +683,6 @@ impl RunnerService {
                 RunnerVerb::JobsSnapshot.as_str(),
                 Value::Null,
                 OperationContext::new(CancellationToken::new()),
-                false,
             )
             .await
             .unwrap_or(Value::Null);
@@ -1047,7 +1046,6 @@ impl RunnerService {
                 verb.as_str(),
                 payload,
                 control,
-                false,
             ),
             Err(failure) => Box::pin(std::future::ready(Err(failure))),
         }

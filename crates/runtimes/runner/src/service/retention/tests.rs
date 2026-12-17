@@ -180,7 +180,6 @@ async fn consumed_unjoined_terminal_keeps_native_ack_and_retention_answers() {
             RunnerVerb::JobsAck.as_str(),
             json!({ "numbers": [JoinedProcessSessions::job_number(process)] }),
             control.clone(),
-            false,
         )
         .await
         .unwrap();

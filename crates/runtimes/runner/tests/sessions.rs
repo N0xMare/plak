@@ -29,7 +29,7 @@ fn scope() -> ExecutionEnvironmentScope {
 }
 
 fn config() -> ExecutionEnvironmentConfig {
-    ExecutionEnvironmentConfig::new(ExecutionEnvironmentLimits::default(), [], []).unwrap()
+    ExecutionEnvironmentConfig::new(ExecutionEnvironmentLimits::default())
 }
 
 fn host(root: &Path) -> ExecutionEnvironment {

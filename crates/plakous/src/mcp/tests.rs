@@ -457,7 +457,7 @@ fn stdio_environment(
     let task = serve(peer);
     let workspace = tempfile::tempdir()?;
     let backend = Arc::new(
-        DeterministicExecutionBackend::new([], DeterministicProcessPolicy::default(), [])?
+        DeterministicExecutionBackend::new(DeterministicProcessPolicy::default(), [])?
             .with_service_steps([step]),
     );
     let environment = Arc::new(ExecutionEnvironment::deterministic(

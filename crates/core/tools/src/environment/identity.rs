@@ -10,9 +10,8 @@ use plakous_model::{
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{
-    DelegationSourceAuthorityId, DelegationSourceRevision, ExecutionEnvironmentConfig,
-    ExecutionEnvironmentError, ExecutionEnvironmentErrorKind, ExecutionEnvironmentLimits,
-    ExecutionEnvironmentScope, MAX_ENVIRONMENT_NAME_BYTES,
+    ExecutionEnvironmentConfig, ExecutionEnvironmentError, ExecutionEnvironmentErrorKind,
+    ExecutionEnvironmentLimits, ExecutionEnvironmentScope, MAX_ENVIRONMENT_NAME_BYTES,
 };
 
 /// Digest format for reconstruction-complete execution-environment descriptors.
@@ -30,10 +29,6 @@ const DETERMINISTIC_BACKEND_SEMANTIC_REVISION: u64 = 4;
 
 #[cfg(any(test, feature = "test-support"))]
 const DETERMINISTIC_BACKEND_AUTHORITY_REVISION: u64 = 1;
-
-pub(super) const HOST_SNAPSHOT_SOURCE_AUTHORITY: &str = "source.environment.host-snapshot";
-
-pub(super) const HOST_SNAPSHOT_SOURCE_REVISION: u64 = 1;
 
 /// Typed execution backend implementation.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -855,39 +850,8 @@ pub(super) fn environment_digest(
             .as_bytes()
             .to_vec(),
     );
-    parts.push(
-        usize_to_u64(config.environment_delegations.len())
-            .to_be_bytes()
-            .to_vec(),
-    );
-    for binding in config.environment_delegations.iter() {
-        parts.push(binding.name().as_str().as_bytes().to_vec());
-        push_source_parts(
-            &mut parts,
-            binding.source_authority_id(),
-            binding.source_revision(),
-        );
-    }
-    parts.push(
-        usize_to_u64(config.credential_delegations.len())
-            .to_be_bytes()
-            .to_vec(),
-    );
-    for binding in config.credential_delegations.iter() {
-        parts.push(binding.slot().as_str().as_bytes().to_vec());
-        push_source_parts(
-            &mut parts,
-            binding.source_authority_id(),
-            binding.source_revision(),
-        );
-        parts.push(
-            binding
-                .delegated_authority_id()
-                .as_str()
-                .as_bytes()
-                .to_vec(),
-        );
-    }
+    // The retired environment and credential delegation lists, both empty.
+    parts.extend([0_u64.to_be_bytes().to_vec(), 0_u64.to_be_bytes().to_vec()]);
     let borrowed = parts.iter().map(Vec::as_slice).collect::<Vec<_>>();
     Digest::sha256(
         DigestDomain::ExecutionEnvironment,
@@ -944,15 +908,6 @@ fn push_limit_parts(parts: &mut Vec<Vec<u8>>, limits: ExecutionEnvironmentLimits
     ]);
 }
 
-fn push_source_parts(
-    parts: &mut Vec<Vec<u8>>,
-    source_authority_id: &DelegationSourceAuthorityId,
-    source_revision: DelegationSourceRevision,
-) {
-    parts.push(source_authority_id.as_str().as_bytes().to_vec());
-    parts.push(source_revision.get().to_be_bytes().to_vec());
-}
-
 const fn backend_kind_identifier(kind: ExecutionBackendKind) -> &'static [u8] {
     match kind {
         #[cfg(target_arch = "wasm32")]
@@ -997,8 +952,4 @@ const fn network_containment_identifier(containment: NetworkContainment) -> &'st
         NetworkContainment::InheritsHostAuthority => b"network-containment/inherits-host-authority",
         NetworkContainment::Denied => b"network-containment/denied",
     }
-}
-
-fn usize_to_u64(value: usize) -> u64 {
-    u64::try_from(value).unwrap_or(u64::MAX)
 }

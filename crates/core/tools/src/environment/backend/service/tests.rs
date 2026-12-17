@@ -10,8 +10,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 use super::*;
 use crate::{
     DeterministicExecutionBackend, DeterministicProcessPolicy, DeterministicServiceStep,
-    EnvironmentDelegation, ExecutionEnvironment, ExecutionEnvironmentConfig,
-    ExecutionEnvironmentLimits, ExecutionEnvironmentScope, OperationContext,
+    ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, OperationContext,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -139,7 +138,7 @@ async fn host_service_echoes_stdio_in_the_workspace_root() -> TestResult {
 #[tokio::test]
 async fn host_service_environment_is_curated() -> TestResult {
     let workspace = tempfile::tempdir()?;
-    let (parent_name, parent_value) = parent_variable()?;
+    let (parent_name, _) = parent_variable()?;
 
     let curated = host(workspace.path(), ExecutionEnvironmentConfig::default())?;
     let seen = run_env(&curated, Some("secret-value")).await?;
@@ -153,19 +152,6 @@ async fn host_service_environment_is_curated() -> TestResult {
     let without_secret = run_env(&curated, None).await?;
     assert!(!without_secret.contains_key("SERVICE_SECRET"));
 
-    let delegated = host(
-        workspace.path(),
-        ExecutionEnvironmentConfig::new(
-            ExecutionEnvironmentLimits::default(),
-            [EnvironmentDelegation::host_snapshot(parent_name.clone())?],
-            [],
-        )?,
-    )?;
-    let seen = run_env(&delegated, None).await?;
-    assert_eq!(
-        seen.get(parent_name.as_str()).map(String::as_str),
-        Some(parent_value.as_str())
-    );
     Ok(())
 }
 
@@ -308,7 +294,7 @@ async fn deterministic_service_round_trips_through_its_duplex_peer() -> TestResu
     let workspace = tempfile::tempdir()?;
     let (step, mut peer) = DeterministicServiceStep::duplex(b"boot\x07\n".to_vec());
     let backend = Arc::new(
-        DeterministicExecutionBackend::new([], DeterministicProcessPolicy::default(), [])?
+        DeterministicExecutionBackend::new(DeterministicProcessPolicy::default(), [])?
             .with_service_steps([step]),
     );
     let environment = ExecutionEnvironment::deterministic(

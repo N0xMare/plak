@@ -14,7 +14,7 @@ impl JoinedProcessSessions {
         &self,
         id: JoinedProcessSessionId,
     ) -> Result<crate::internal::ProcessSessionProjectionState, ExecutionBackendError> {
-        if let Some(arm) = self.arm_for(id) {
+        if let Some(arm) = self.runner_for(id) {
             return Ok(arm.projection_state(id));
         }
         let session = self.session(id)?;
@@ -40,34 +40,12 @@ impl JoinedProcessSessions {
         request: JoinedProcessStartRequest,
         control: OperationContext,
     ) -> Result<JoinedProcessSessionId, ExecutionBackendError> {
-        self.start_in(request, control, None)
-    }
-
-    /// [`Self::start`] in `process` instead of this service's own process
-    /// context and environment: a home-local runner starts its host's
-    /// process in the context the host resolved for it.
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "start consumes one exact request at its process-dispatch boundary"
-    )]
-    pub(in crate::environment) fn start_in(
-        &self,
-        request: JoinedProcessStartRequest,
-        control: OperationContext,
-        process: Option<Arc<super::HostProcessContext>>,
-    ) -> Result<JoinedProcessSessionId, ExecutionBackendError> {
-        if let Some(arm) = self.runner_arm() {
-            return arm.start(request, control);
+        if let Some(arm) = self.runner_sessions() {
+            return arm.wait(arm.start(request, control));
         }
         control.check_cancelled()?;
-        let (process, environment) = match process {
-            Some(process) => (Some(process), Arc::from(Vec::new())),
-            None => (
-                self.inner.process.clone(),
-                Arc::clone(&self.inner.environment),
-            ),
-        };
-        let Some(process) = process else {
+        let environment = Arc::clone(&self.inner.environment);
+        let Some(process) = self.inner.process.clone() else {
             return Err(backend_error(
                 ExecutionBackendErrorKind::Unsupported,
                 "process sessions of a session on another runner are not carried yet",
@@ -178,8 +156,13 @@ impl JoinedProcessSessions {
         bytes: &[u8],
         disposition: JoinedProcessInputDisposition,
     ) -> Result<(), ExecutionBackendError> {
-        if let Some(arm) = self.arm_for(id) {
-            return arm.write_stdin(id, bytes, disposition);
+        if let Some(arm) = self.runner_for(id) {
+            return arm.wait(arm.write_stdin(
+                id,
+                bytes,
+                disposition,
+                OperationContext::new(plakous_model::CancellationToken::new()),
+            ));
         }
         if bytes.len() > MAX_JOINED_PROCESS_SESSION_WRITE_BYTES {
             return Err(resource_error(
@@ -222,8 +205,8 @@ impl JoinedProcessSessions {
         max_bytes: usize,
         max_records: usize,
     ) -> Result<JoinedProcessPollResult, ExecutionBackendError> {
-        if let Some(arm) = self.arm_for(id) {
-            return arm.poll(id, max_bytes, max_records);
+        if let Some(arm) = self.runner_for(id) {
+            return arm.poll_consuming(id, max_bytes, max_records);
         }
         if max_bytes == 0
             || u64::try_from(max_bytes).unwrap_or(u64::MAX)
@@ -317,8 +300,8 @@ impl JoinedProcessSessions {
         max_records: usize,
         observer: Option<&OperationContext>,
     ) -> Result<JoinedProcessCursorPollResult, ExecutionBackendError> {
-        if let Some(arm) = self.arm_for(id) {
-            return arm.poll_from(id, cursor, max_bytes, max_records, observer);
+        if let Some(arm) = self.runner_for(id) {
+            return arm.wait(arm.observe(id, cursor, max_bytes, max_records, observer));
         }
         if max_bytes == 0
             || u64::try_from(max_bytes).unwrap_or(u64::MAX)
@@ -395,8 +378,14 @@ impl JoinedProcessSessions {
         max_records: usize,
         observer: Option<&OperationContext>,
     ) -> Result<JoinedProcessCursorPollResult, ExecutionBackendError> {
-        if let Some(arm) = self.arm_for(id) {
-            return arm.poll_tail(id, max_bytes, max_records, observer);
+        if let Some(arm) = self.runner_for(id) {
+            return arm.wait(arm.observe(
+                id,
+                JoinedProcessOutputCursor::new(0),
+                max_bytes,
+                max_records,
+                observer,
+            ));
         }
         if max_bytes == 0
             || u64::try_from(max_bytes).unwrap_or(u64::MAX)

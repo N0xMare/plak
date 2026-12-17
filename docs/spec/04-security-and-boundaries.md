@@ -109,8 +109,8 @@ file. Stop need not await a stalled peer. There is no search, list or write.
 ### 2.2 Shells are not constrained
 
 Arbitrary argv always requests destructive and network-capable authority.
-Start with empty env and frozen noncredential delegations; nonempty
-delegated PATH/HOME override captured defaults. Use a physical nonroot
+Start with empty env and the captured PATH/HOME defaults; no environment
+or credential delegation exists. Use a physical nonroot
 HOME, not durable descriptor material; basename lookup uses only absolute
 PATH entries. Literal process_session_exec preserves argv/stdin and
 explicit open stdin, never inserts a shell. JJ copies enforce an upward
@@ -268,7 +268,7 @@ inspection never dispatches and sees only own host's redacted lines,
 except runner-home inspection across hosts.
 Unpair requires terminal job evidence and doesn't edit runner consent.
 Home-local is only its own home, process-only, without pairing, service
-spawn, credential or delegated-env fields; SSH never reaches it. Use
+spawn or credential fields; SSH never reaches it. Use
 the captured host process paths/PATH there and runner env (chapter 07 §3.7)
 for machine daemons. No secret value crosses. Runner stdio resolves named
 secrets locally at spawn (uniform missing/refusal), available to all

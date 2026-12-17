@@ -20,6 +20,26 @@ use crate::{
 };
 
 mod semantic;
+
+/// The retired product JavaScript (`exec_js`/`wait_js`) composition marker
+/// executor.
+pub const PRODUCT_JAVASCRIPT_DRIVER_MARKER_EXECUTOR_ID_V1: &str =
+    "plakous.product-javascript-composition.driver-marker.v1";
+
+/// Whether an executor id is a retired composition marker. Version 0.0.5
+/// registered a composition's outer tools as driver-mediated markers under
+/// these ids (Codex Code Mode, product JavaScript, Python cells and the typed
+/// Python SDK), so a descriptor saved then is recognised and refused: no build
+/// registers, dispatches or reopens one.
+fn is_composition_marker_executor(executor_id: &str) -> bool {
+    matches!(
+        executor_id,
+        "plakous.codex-code-mode.driver-marker.v1"
+            | PRODUCT_JAVASCRIPT_DRIVER_MARKER_EXECUTOR_ID_V1
+            | "plakous.python-ptc.driver-marker.v1"
+            | "plakous.python-sdk.driver-marker.v1"
+    )
+}
 #[doc(hidden)]
 pub use semantic::SemanticToolRegistration;
 
@@ -577,9 +597,10 @@ impl FrozenToolRegistryDescriptor {
     /// Whether any registration binds a retired composition marker executor.
     #[must_use]
     pub fn holds_composition_marker(&self) -> bool {
-        self.wire.registrations.iter().any(|registration| {
-            crate::composition_markers::is_composition_marker_executor(&registration.executor_id)
-        })
+        self.wire
+            .registrations
+            .iter()
+            .any(|registration| is_composition_marker_executor(&registration.executor_id))
     }
 
     /// Returns the exact canonical executor/capability authority.
@@ -598,8 +619,7 @@ impl FrozenToolRegistryDescriptor {
         ];
         let mut authorities = Vec::new();
         for registration in &self.wire.registrations {
-            if crate::composition_markers::is_composition_marker_executor(&registration.executor_id)
-            {
+            if is_composition_marker_executor(&registration.executor_id) {
                 return Err(ToolDescriptorError::InvalidSemantics);
             }
             let identity = &registration.identity;

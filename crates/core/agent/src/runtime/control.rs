@@ -42,15 +42,7 @@ pub(super) fn run_environment(
                     "job construction bounds are invalid",
                 )
             })?,
-        [],
-        [],
-    )
-    .map_err(|_| {
-        AgentError::new(
-            AgentErrorKind::InvalidInput,
-            "job environment could not be initialized",
-        )
-    })?;
+    );
     let scope = ExecutionEnvironmentScope::Run(run_id);
     #[cfg(target_arch = "wasm32")]
     let result = {

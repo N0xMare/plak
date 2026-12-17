@@ -1,15 +1,12 @@
 //! The truthful host execution backend.
 
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use super::{
-    EnvironmentDelegation, EnvironmentVariableValue, ExecutionBackend, ExecutionBackendErrorKind,
-    ExecutionBackendFuture, ExecutionBackendIdentity, ExecutionEnvironmentConfig,
-    ExecutionEnvironmentError, ExecutionEnvironmentErrorKind, ExecutionEnvironmentLimits,
-    ExecutionWorkspace, HostProcessContext, LiteralProcessResult, MAX_EXECUTION_VALUE_BYTES,
-    OperationContext, PreparedLiteralProcess, PreparedServiceProcess, RepositoryQuery,
-    RepositoryQueryResult, ServiceProcess, WorkspaceMutationTransaction,
+    ExecutionBackend, ExecutionBackendErrorKind, ExecutionBackendFuture, ExecutionBackendIdentity,
+    ExecutionEnvironmentError, ExecutionEnvironmentLimits, ExecutionWorkspace, HostProcessContext,
+    LiteralProcessResult, OperationContext, PreparedLiteralProcess, PreparedServiceProcess,
+    RepositoryQuery, RepositoryQueryResult, ServiceProcess, WorkspaceMutationTransaction,
     WorkspaceMutationTransactionResult, WorkspaceReadSlice, WorkspaceReadSliceRequest,
     WorkspaceSnapshotCache, backend_error, execute_host_literal_process, lock,
     mutate_workspace_sync, query_repository_sync, read_workspace_sync, ready_error,
@@ -25,35 +22,15 @@ use super::{
 pub struct HostExecutionBackend {
     identity: ExecutionBackendIdentity,
     process: Arc<HostProcessContext>,
-    environment: BTreeMap<EnvironmentDelegation, EnvironmentVariableValue>,
     mutation_lock: Arc<Mutex<()>>,
     workspace_snapshots: Arc<Mutex<WorkspaceSnapshotCache>>,
 }
 
 impl HostExecutionBackend {
-    fn new(
-        config: &ExecutionEnvironmentConfig,
-        process: Arc<HostProcessContext>,
-    ) -> Result<Self, ExecutionEnvironmentError> {
-        let mut environment = BTreeMap::new();
-        for binding in config.environment_delegations() {
-            if !binding.is_host_snapshot() {
-                return Err(ExecutionEnvironmentError::new(
-                    ExecutionEnvironmentErrorKind::InvalidDelegationSourceAuthority,
-                    "host environment delegation does not name the host snapshot source",
-                ));
-            }
-            if let Ok(value) = std::env::var(binding.name().as_str())
-                && value.len() <= MAX_EXECUTION_VALUE_BYTES
-                && !value.as_bytes().contains(&0)
-            {
-                environment.insert(binding.clone(), EnvironmentVariableValue(value.into()));
-            }
-        }
+    fn new(process: Arc<HostProcessContext>) -> Result<Self, ExecutionEnvironmentError> {
         Ok(Self {
             identity: ExecutionBackendIdentity::local_runner()?,
             process,
-            environment,
             mutation_lock: Arc::new(Mutex::new(())),
             workspace_snapshots: Arc::new(Mutex::new(WorkspaceSnapshotCache::default())),
         })
@@ -75,13 +52,6 @@ impl ExecutionBackend for HostExecutionBackend {
 
     fn identity(&self) -> &ExecutionBackendIdentity {
         &self.identity
-    }
-
-    fn resolve_environment(
-        &self,
-        binding: &EnvironmentDelegation,
-    ) -> Option<EnvironmentVariableValue> {
-        self.environment.get(binding).cloned()
     }
 
     fn read_workspace(
@@ -156,11 +126,7 @@ impl ExecutionBackend for HostExecutionBackend {
 
 /// The host backend over one captured host process context.
 pub(in crate::environment) fn host_execution_backend(
-    config: &ExecutionEnvironmentConfig,
     process: &Arc<HostProcessContext>,
 ) -> Result<Arc<dyn ExecutionBackend>, ExecutionEnvironmentError> {
-    Ok(Arc::new(HostExecutionBackend::new(
-        config,
-        Arc::clone(process),
-    )?))
+    Ok(Arc::new(HostExecutionBackend::new(Arc::clone(process))?))
 }

@@ -192,7 +192,7 @@ fn scope() -> ExecutionEnvironmentScope {
 }
 
 fn config() -> ExecutionEnvironmentConfig {
-    ExecutionEnvironmentConfig::new(ExecutionEnvironmentLimits::default(), [], []).unwrap()
+    ExecutionEnvironmentConfig::new(ExecutionEnvironmentLimits::default())
 }
 
 /// The direct environment and one whose operations run through the seam on

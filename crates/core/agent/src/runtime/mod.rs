@@ -192,7 +192,6 @@ pub struct AgentBuilder {
     /// The runner the run's environment executes on, when it is not the
     /// local runner, selected explicitly per node.
     runner_backend: Option<Arc<plakous_tools::internal::runner::RunnerBackend>>,
-    local_daemon: Option<Box<plakous_tools::internal::runner::LocalDaemonBackend>>,
     runner_runtime: Option<tokio::runtime::Handle>,
     /// Another runner's backend descriptor a test stands in for a branch
     /// target's own.
@@ -865,15 +864,15 @@ struct RestoredEffectDecision {
     pending: PendingEffectDecision,
 }
 
-/// Transfer on release only when a daemon or runner can keep the processes
-/// and a `JobHost` can take the service (spec 01). A runner backend alone
-/// does not.
+/// Transfer on release only when a retaining test host or a runner can keep
+/// the processes and a `JobHost` can take the service (spec 01). A runner
+/// backend alone does not.
 pub(crate) const fn daemon_process_transfer(
-    local_daemon: bool,
+    retained: bool,
     runner_backend: bool,
     job_host: bool,
 ) -> bool {
-    (local_daemon || runner_backend) && job_host
+    (retained || runner_backend) && job_host
 }
 
 #[cfg(test)]

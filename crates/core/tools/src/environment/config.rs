@@ -1,7 +1,6 @@
 //! Environment configuration, delegation, and descriptor wire forms.
 
 use std::fmt;
-use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -19,10 +18,9 @@ use super::backend::{
 use super::{
     Arc, ExecutionBackendDescriptor, ExecutionBackendIdentity, ExecutionEnvironmentError,
     ExecutionEnvironmentErrorKind, ExecutionEnvironmentLimits, ExecutionEnvironmentLimitsWire,
-    HOST_SNAPSHOT_SOURCE_AUTHORITY, HOST_SNAPSHOT_SOURCE_REVISION, HostFilesystemObjectIdentity,
-    HostProcessOptions, MAX_ENVIRONMENT_ALLOWLIST_ENTRIES, MAX_ENVIRONMENT_NAME_BYTES,
-    WorkspacePolicy, environment_digest, filesystem_object_identity, has_supported_digest_format,
-    is_lowercase_identifier, path_identity_bytes, process_options, redacted_identifier_debug,
+    HostFilesystemObjectIdentity, HostProcessOptions, MAX_ENVIRONMENT_NAME_BYTES, WorkspacePolicy,
+    environment_digest, filesystem_object_identity, has_supported_digest_format,
+    path_identity_bytes, process_options, redacted_identifier_debug,
 };
 
 /// Lifetime boundary within which an environment identity may be reused.
@@ -107,338 +105,31 @@ impl fmt::Debug for EnvironmentVariableName {
     }
 }
 
-macro_rules! lowercase_identifier {
-    ($name:ident, $kind:expr, $message:literal, $doc:literal) => {
-        #[doc = $doc]
-        #[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
-        pub struct $name(Arc<str>);
-
-        impl $name {
-            /// Creates a validated lowercase portable identifier.
-            ///
-            /// # Errors
-            ///
-            /// Returns a typed environment error for invalid text.
-            pub fn new(value: impl Into<Arc<str>>) -> Result<Self, ExecutionEnvironmentError> {
-                let value = value.into();
-                if !is_lowercase_identifier(&value) {
-                    return Err(ExecutionEnvironmentError::new($kind, $message));
-                }
-                Ok(Self(value))
-            }
-
-            /// Returns the validated non-secret identifier.
-            #[must_use]
-            pub fn as_str(&self) -> &str {
-                &self.0
-            }
-        }
-
-        impl fmt::Debug for $name {
-            fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                redacted_identifier_debug(stringify!($name), self.0.len(), formatter)
-            }
-        }
-    };
-}
-
-lowercase_identifier!(
-    CredentialSlotId,
-    ExecutionEnvironmentErrorKind::InvalidCredentialSlot,
-    "credential-slot ID is not a portable lowercase identifier",
-    "Validated non-secret identifier for a credential resolver slot."
-);
-lowercase_identifier!(
-    DelegationSourceAuthorityId,
-    ExecutionEnvironmentErrorKind::InvalidDelegationSourceAuthority,
-    "delegation source-authority ID is not a portable lowercase identifier",
-    "Validated non-secret authority ID of an environment or credential delegation source."
-);
-lowercase_identifier!(
-    DelegatedAuthorityId,
-    ExecutionEnvironmentErrorKind::InvalidDelegatedAuthority,
-    "delegated-authority ID is not a portable lowercase identifier",
-    "Opaque provider-neutral credential authority ID binding account, access, and billing scope."
-);
-
-/// Nonzero semantic revision of a delegation source.
-///
-/// A resolver must advance this revision whenever its effective value or
-/// credential authority mapping changes.
-#[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct DelegationSourceRevision(NonZeroU64);
-
-impl DelegationSourceRevision {
-    /// Creates a nonzero source revision.
-    ///
-    /// # Errors
-    ///
-    /// Returns an invalid-revision error for zero.
-    pub fn new(value: u64) -> Result<Self, ExecutionEnvironmentError> {
-        NonZeroU64::new(value).map(Self).ok_or_else(|| {
-            ExecutionEnvironmentError::new(
-                ExecutionEnvironmentErrorKind::InvalidRevision,
-                "delegation-source revision must be nonzero",
-            )
-        })
-    }
-
-    /// Returns the numeric source revision.
-    #[must_use]
-    pub const fn get(self) -> u64 {
-        self.0.get()
-    }
-}
-
-impl fmt::Debug for DelegationSourceRevision {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_tuple("DelegationSourceRevision")
-            .field(&self.get())
-            .finish()
-    }
-}
-
-/// Exact environment-variable name and source-authority delegation.
-///
-/// A future resolver must verify both the source-authority ID and semantic
-/// revision before resolving the named value. This binding contains no value.
-#[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct EnvironmentDelegation {
-    pub(super) name: EnvironmentVariableName,
-    pub(super) source_authority_id: DelegationSourceAuthorityId,
-    pub(super) source_revision: DelegationSourceRevision,
-}
-
-impl EnvironmentDelegation {
-    /// Creates an immutable environment-variable delegation binding.
-    #[must_use]
-    pub const fn new(
-        name: EnvironmentVariableName,
-        source_authority_id: DelegationSourceAuthorityId,
-        source_revision: DelegationSourceRevision,
-    ) -> Self {
-        Self {
-            name,
-            source_authority_id,
-            source_revision,
-        }
-    }
-
-    /// Creates a binding to the host backend's construction-time environment
-    /// snapshot.
-    ///
-    /// The host backend captures the named value once while the execution
-    /// environment is built. It never rereads mutable ambient process state for
-    /// a later dispatch. An absent value remains absent from child processes.
-    ///
-    /// # Errors
-    ///
-    /// Returns an identity error only if the built-in source identity is
-    /// internally invalid.
-    pub fn host_snapshot(name: EnvironmentVariableName) -> Result<Self, ExecutionEnvironmentError> {
-        Ok(Self::new(
-            name,
-            DelegationSourceAuthorityId::new(HOST_SNAPSHOT_SOURCE_AUTHORITY)?,
-            DelegationSourceRevision::new(HOST_SNAPSHOT_SOURCE_REVISION)?,
-        ))
-    }
-
-    /// Returns the canonical delegated variable name.
-    #[must_use]
-    pub const fn name(&self) -> &EnvironmentVariableName {
-        &self.name
-    }
-
-    /// Returns the exact resolver source-authority ID.
-    #[must_use]
-    pub const fn source_authority_id(&self) -> &DelegationSourceAuthorityId {
-        &self.source_authority_id
-    }
-
-    /// Returns the resolver semantic revision.
-    #[must_use]
-    pub const fn source_revision(&self) -> DelegationSourceRevision {
-        self.source_revision
-    }
-
-    #[cfg_attr(
-        not(unix),
-        expect(dead_code, reason = "read only by the unix host backend")
-    )]
-    pub(super) fn is_host_snapshot(&self) -> bool {
-        self.source_authority_id.as_str() == HOST_SNAPSHOT_SOURCE_AUTHORITY
-            && self.source_revision.get() == HOST_SNAPSHOT_SOURCE_REVISION
-    }
-}
-
-impl fmt::Debug for EnvironmentDelegation {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("EnvironmentDelegation")
-            .field("name", &"<redacted>")
-            .field("source_authority_id", &"<redacted>")
-            .field("source_revision", &self.source_revision)
-            .finish()
-    }
-}
-
-/// Exact credential slot, resolver source, and authority delegation.
-///
-/// [`DelegatedAuthorityId`] is one provider-neutral, non-secret, opaque identity
-/// that the resolver defines to bind account, access/audience, and billing
-/// scope. A future resolver must verify the slot, source-authority ID/revision,
-/// and delegated-authority ID before returning secret material; this binding
-/// never contains that material.
-#[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct CredentialDelegation {
-    pub(super) slot: CredentialSlotId,
-    pub(super) source_authority_id: DelegationSourceAuthorityId,
-    pub(super) source_revision: DelegationSourceRevision,
-    pub(super) delegated_authority_id: DelegatedAuthorityId,
-}
-
-impl CredentialDelegation {
-    /// Creates an immutable credential delegation binding.
-    #[must_use]
-    pub const fn new(
-        slot: CredentialSlotId,
-        source_authority_id: DelegationSourceAuthorityId,
-        source_revision: DelegationSourceRevision,
-        delegated_authority_id: DelegatedAuthorityId,
-    ) -> Self {
-        Self {
-            slot,
-            source_authority_id,
-            source_revision,
-            delegated_authority_id,
-        }
-    }
-
-    /// Returns the delegated credential slot.
-    #[must_use]
-    pub const fn slot(&self) -> &CredentialSlotId {
-        &self.slot
-    }
-
-    /// Returns the exact resolver source-authority ID.
-    #[must_use]
-    pub const fn source_authority_id(&self) -> &DelegationSourceAuthorityId {
-        &self.source_authority_id
-    }
-
-    /// Returns the resolver semantic revision.
-    #[must_use]
-    pub const fn source_revision(&self) -> DelegationSourceRevision {
-        self.source_revision
-    }
-
-    /// Returns the opaque account/access/billing authority identity.
-    #[must_use]
-    pub const fn delegated_authority_id(&self) -> &DelegatedAuthorityId {
-        &self.delegated_authority_id
-    }
-}
-
-impl fmt::Debug for CredentialDelegation {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("CredentialDelegation")
-            .field("slot", &"<redacted>")
-            .field("source_authority_id", &"<redacted>")
-            .field("source_revision", &self.source_revision)
-            .field("delegated_authority_id", &"<redacted>")
-            .finish()
-    }
-}
-
-/// Immutable deterministic environment authority configuration.
-///
-/// Delegation lists carry names plus exact non-secret resolver identities and
-/// revisions. Values and credential material are deliberately absent, and both
-/// lists default to empty.
-#[derive(Clone, Eq, PartialEq)]
+/// Immutable deterministic environment authority configuration: limits, an
+/// optional required `PATH` prefix and the repository-discovery ceiling. No
+/// value or credential is ever delegated into it.
+#[derive(Clone, Default, Eq, PartialEq)]
 pub struct ExecutionEnvironmentConfig {
     pub(super) limits: ExecutionEnvironmentLimits,
-    pub(super) environment_delegations: Arc<[EnvironmentDelegation]>,
-    pub(super) credential_delegations: Arc<[CredentialDelegation]>,
     pub(super) required_path_prefix: Option<String>,
     pub(super) discovery_ceiling: bool,
 }
 
 impl ExecutionEnvironmentConfig {
-    /// Freezes limits and delegation bindings in canonical key order.
-    ///
-    /// # Errors
-    ///
-    /// Returns a typed error for duplicate variable names/credential slots or
-    /// when either bounded list exceeds its hard entry cap.
-    pub fn new(
-        limits: ExecutionEnvironmentLimits,
-        environment_delegations: impl IntoIterator<Item = EnvironmentDelegation>,
-        credential_delegations: impl IntoIterator<Item = CredentialDelegation>,
-    ) -> Result<Self, ExecutionEnvironmentError> {
-        let mut environment_delegations = collect_bounded(environment_delegations)?;
-        environment_delegations.sort_by(|left, right| left.name.cmp(&right.name));
-        if environment_delegations
-            .windows(2)
-            .any(|pair| pair[0].name == pair[1].name)
-        {
-            return Err(ExecutionEnvironmentError::new(
-                ExecutionEnvironmentErrorKind::DuplicateAllowlistEntry,
-                "environment delegation list contains a duplicate name",
-            ));
-        }
-
-        let mut credential_delegations = collect_bounded(credential_delegations)?;
-        credential_delegations.sort_by(|left, right| left.slot.cmp(&right.slot));
-        if credential_delegations
-            .windows(2)
-            .any(|pair| pair[0].slot == pair[1].slot)
-        {
-            return Err(ExecutionEnvironmentError::new(
-                ExecutionEnvironmentErrorKind::DuplicateAllowlistEntry,
-                "credential delegation list contains a duplicate slot",
-            ));
-        }
-
-        Ok(Self {
+    /// Freezes limits.
+    #[must_use]
+    pub const fn new(limits: ExecutionEnvironmentLimits) -> Self {
+        Self {
             limits,
-            environment_delegations: environment_delegations.into(),
-            credential_delegations: credential_delegations.into(),
             required_path_prefix: None,
             discovery_ceiling: false,
-        })
+        }
     }
 
     /// Returns hard output and deadline limits.
     #[must_use]
     pub const fn limits(&self) -> ExecutionEnvironmentLimits {
         self.limits
-    }
-
-    /// Returns canonical environment-variable delegation bindings.
-    #[must_use]
-    pub fn environment_delegations(&self) -> &[EnvironmentDelegation] {
-        &self.environment_delegations
-    }
-
-    /// Returns canonical credential delegation bindings.
-    #[must_use]
-    pub fn credential_delegations(&self) -> &[CredentialDelegation] {
-        &self.credential_delegations
-    }
-}
-
-impl Default for ExecutionEnvironmentConfig {
-    fn default() -> Self {
-        Self {
-            limits: ExecutionEnvironmentLimits::default(),
-            environment_delegations: Arc::from([]),
-            credential_delegations: Arc::from([]),
-            required_path_prefix: None,
-            discovery_ceiling: false,
-        }
     }
 }
 
@@ -449,35 +140,33 @@ impl fmt::Debug for ExecutionEnvironmentConfig {
             .field("limits", &self.limits)
             .field("required_path_prefix", &self.required_path_prefix.is_some())
             .field("discovery_ceiling", &self.discovery_ceiling)
-            .field(
-                "environment_delegation_count",
-                &self.environment_delegations.len(),
-            )
-            .field("environment_delegations", &"<redacted>")
-            .field(
-                "credential_delegation_count",
-                &self.credential_delegations.len(),
-            )
-            .field("credential_delegations", &"<redacted>")
             .finish()
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct EnvironmentDelegationWire {
-    pub(super) name: String,
-    pub(super) source_authority_id: String,
-    pub(super) source_revision: u64,
+/// A retired delegation list: always empty. Descriptors persisted before
+/// its retirement carry it, so it encodes as `[]`, and any entry refuses the
+/// descriptor.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct RetiredDelegations;
+
+impl Serialize for RetiredDelegations {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(std::iter::empty::<()>())
+    }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct CredentialDelegationWire {
-    pub(super) slot: String,
-    pub(super) source_authority_id: String,
-    pub(super) source_revision: u64,
-    pub(super) delegated_authority_id: String,
+impl<'de> Deserialize<'de> for RetiredDelegations {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let entries = Vec::<serde::de::IgnoredAny>::deserialize(deserializer)?;
+        if entries.is_empty() {
+            Ok(Self)
+        } else {
+            Err(serde::de::Error::custom(
+                "execution environment delegations are retired",
+            ))
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -489,8 +178,8 @@ pub(super) struct ExecutionEnvironmentDescriptorWire {
     pub(super) canonical_cwd: String,
     pub(super) root_object: HostFilesystemObjectIdentity,
     pub(super) limits: ExecutionEnvironmentLimitsWire,
-    pub(super) environment_delegations: Vec<EnvironmentDelegationWire>,
-    pub(super) credential_delegations: Vec<CredentialDelegationWire>,
+    pub(super) environment_delegations: RetiredDelegations,
+    pub(super) credential_delegations: RetiredDelegations,
     pub(super) required_path_prefix: Option<String>,
     pub(super) discovery_ceiling: bool,
     pub(super) digest: Digest,
@@ -536,27 +225,8 @@ impl From<ExecutionEnvironmentDescriptor> for ExecutionEnvironmentDescriptorWire
                 cleanup_seconds: limits.cleanup_duration().as_secs(),
                 cleanup_nanoseconds: limits.cleanup_duration().subsec_nanos(),
             },
-            environment_delegations: descriptor
-                .config
-                .environment_delegations()
-                .iter()
-                .map(|binding| EnvironmentDelegationWire {
-                    name: binding.name().as_str().to_owned(),
-                    source_authority_id: binding.source_authority_id().as_str().to_owned(),
-                    source_revision: binding.source_revision().get(),
-                })
-                .collect(),
-            credential_delegations: descriptor
-                .config
-                .credential_delegations()
-                .iter()
-                .map(|binding| CredentialDelegationWire {
-                    slot: binding.slot().as_str().to_owned(),
-                    source_authority_id: binding.source_authority_id().as_str().to_owned(),
-                    source_revision: binding.source_revision().get(),
-                    delegated_authority_id: binding.delegated_authority_id().as_str().to_owned(),
-                })
-                .collect(),
+            environment_delegations: RetiredDelegations,
+            credential_delegations: RetiredDelegations,
             required_path_prefix: descriptor.config.required_path_prefix.clone(),
             discovery_ceiling: descriptor.config.discovery_ceiling,
             digest: descriptor.digest,
@@ -683,9 +353,6 @@ pub struct ExecutionEnvironment {
     /// The embedding product's host names. Process-local live policy, absent
     /// from the descriptor digest.
     pub(super) product_paths: Arc<super::ProductPaths>,
-    /// The home-local runner this local environment's process sessions run
-    /// on, when one carries them. Process-local, like the line owner.
-    pub(super) local_daemon: Option<crate::environment::runner::LocalDaemon>,
 }
 
 impl ExecutionEnvironment {
@@ -773,7 +440,7 @@ impl ExecutionEnvironment {
             .clone_from(&options.required_path_prefix);
         config.discovery_ceiling = options.discovery_ceiling;
         let process = Arc::new(HostProcessContext::capture(&workspace, options)?);
-        let backend = host_execution_backend(&config, &process)?;
+        let backend = host_execution_backend(&process)?;
         let mut environment = Self::from_workspace_and_backend(scope, workspace, config, backend)?;
         environment.host_process = Some(process);
         Ok(environment)
@@ -896,7 +563,6 @@ impl ExecutionEnvironment {
             runner_link: None,
             runner_runtime: None,
             product_paths: Arc::default(),
-            local_daemon: None,
         })
     }
 
@@ -1170,22 +836,6 @@ impl fmt::Debug for ExecutionEnvironment {
     }
 }
 
-fn collect_bounded<T>(
-    values: impl IntoIterator<Item = T>,
-) -> Result<Vec<T>, ExecutionEnvironmentError> {
-    let values = values
-        .into_iter()
-        .take(MAX_ENVIRONMENT_ALLOWLIST_ENTRIES + 1)
-        .collect::<Vec<_>>();
-    if values.len() > MAX_ENVIRONMENT_ALLOWLIST_ENTRIES {
-        return Err(ExecutionEnvironmentError::new(
-            ExecutionEnvironmentErrorKind::InvalidLimit,
-            "environment delegation list exceeds its hard entry limit",
-        ));
-    }
-    Ok(values)
-}
-
 fn config_from_wire(
     wire: &ExecutionEnvironmentDescriptorWire,
 ) -> Result<ExecutionEnvironmentConfig, ExecutionEnvironmentError> {
@@ -1205,31 +855,7 @@ fn config_from_wire(
         wire.limits.session_nanoseconds,
     ))?
     .with_foreground_seconds(wire.limits.foreground_seconds)?;
-    let environment_delegations = wire
-        .environment_delegations
-        .iter()
-        .map(|binding| {
-            Ok(EnvironmentDelegation::new(
-                EnvironmentVariableName::new(binding.name.clone())?,
-                DelegationSourceAuthorityId::new(binding.source_authority_id.clone())?,
-                DelegationSourceRevision::new(binding.source_revision)?,
-            ))
-        })
-        .collect::<Result<Vec<_>, ExecutionEnvironmentError>>()?;
-    let credential_delegations = wire
-        .credential_delegations
-        .iter()
-        .map(|binding| {
-            Ok(CredentialDelegation::new(
-                CredentialSlotId::new(binding.slot.clone())?,
-                DelegationSourceAuthorityId::new(binding.source_authority_id.clone())?,
-                DelegationSourceRevision::new(binding.source_revision)?,
-                DelegatedAuthorityId::new(binding.delegated_authority_id.clone())?,
-            ))
-        })
-        .collect::<Result<Vec<_>, ExecutionEnvironmentError>>()?;
-    let mut config =
-        ExecutionEnvironmentConfig::new(limits, environment_delegations, credential_delegations)?;
+    let mut config = ExecutionEnvironmentConfig::new(limits);
     config.discovery_ceiling = wire.discovery_ceiling;
     process_options::validate_prefix(wire.required_path_prefix.as_deref())?;
     config

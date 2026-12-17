@@ -308,7 +308,6 @@ impl AgentBuilder {
             request_slots: None,
             runner_backend: None,
             runner_runtime: None,
-            local_daemon: None,
             #[cfg(test)]
             target_backend: None,
             retain_jobs_for_test: false,
@@ -323,16 +322,6 @@ impl AgentBuilder {
     #[must_use]
     pub fn retain_jobs_for_test(mut self) -> Self {
         self.retain_jobs_for_test = true;
-        self
-    }
-
-    pub(crate) fn with_local_daemon(
-        mut self,
-        backend: plakous_tools::internal::runner::LocalDaemonBackend,
-    ) -> Self {
-        self.local_daemon = Some(Box::new(backend));
-        self.runner_backend = None;
-        self.runner_runtime = None;
         self
     }
 
@@ -355,7 +344,6 @@ impl AgentBuilder {
         let (backend, runtime) = services.into_parts();
         self.runner_backend = Some(backend);
         self.runner_runtime = Some(runtime);
-        self.local_daemon = None;
         self
     }
 
@@ -649,7 +637,6 @@ impl AgentBuilder {
         // daemons and hosted tools stay native.
         #[cfg(target_arch = "wasm32")]
         if (self.job_host.is_some() && self.runner_backend.is_none())
-            || self.local_daemon.is_some()
             || !self
                 .provider_configuration
                 .effective()
@@ -940,7 +927,7 @@ impl PreparedAgent {
             job_sessions,
             job_restore,
             daemon_processes: super::daemon_process_transfer(
-                builder.local_daemon.is_some() || builder.retain_jobs_for_test,
+                builder.retain_jobs_for_test,
                 builder.runner_backend.is_some(),
                 builder.job_host.is_some(),
             ),
@@ -1270,13 +1257,6 @@ fn attach_job_environment(
         Some(runtime) => environment.with_runner_runtime(runtime.clone()),
         None => environment,
     };
-    #[cfg(not(target_arch = "wasm32"))]
-    let environment = match &builder.local_daemon {
-        Some(daemon) => daemon
-            .attach(environment)
-            .map_err(|error| AgentError::new(AgentErrorKind::InvalidInput, error.to_string()))?,
-        None => environment,
-    };
     let mut environment = environment.with_line_owner(plakous_tools::LineOwner::from(&job_owner));
     if let Some(normalizer) = &builder.image_normalizer {
         environment = install_visual_read(
@@ -1301,7 +1281,7 @@ fn attach_job_environment(
         .map_err(|error| AgentError::from_tool(&plakous_tools::backend_runtime_error(error)))?;
     // A session on another runner holds the runner port: its processes and
     // job events are that runner's.
-    let fresh = if builder.runner_backend.is_some() || builder.local_daemon.is_some() {
+    let fresh = if builder.runner_backend.is_some() {
         plakous_tools::JoinedSessionsPort::runner(fresh_sessions)
     } else {
         plakous_tools::JoinedSessionsPort::local(fresh_sessions)

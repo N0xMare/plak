@@ -477,7 +477,6 @@ impl RunnerService {
             verb.as_str(),
             payload,
             OperationContext::new(plakous_model::CancellationToken::new()),
-            false,
         )
         .await;
         let answer = super::answer_frame(call.id.as_str().into(), answer);
