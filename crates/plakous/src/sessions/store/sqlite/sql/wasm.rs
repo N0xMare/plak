@@ -23,10 +23,10 @@ impl Drop for HostId {
 
 /// The semantic store is Send + Sync, but its JS receiver is isolate-local.
 #[derive(Clone)]
-pub(in super::super) struct Connection(Arc<HostId>);
+pub(in crate::sessions::store) struct Connection(Arc<HostId>);
 
 impl Connection {
-    pub(in super::super) fn new(host: Function) -> Result<Self, SessionStoreError> {
+    pub(in crate::sessions::store) fn new(host: Function) -> Result<Self, SessionStoreError> {
         let id = NEXT.with(|next| {
             let id = next.get();
             next.set(
@@ -157,18 +157,18 @@ impl Sql for Connection {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(in super::super) enum SqlError {
+pub(in crate::sessions::store) enum SqlError {
     NoRows,
     Shape,
     Limit,
     Host,
 }
 
-pub(in super::super) const fn invalid_integer(_index: usize) -> SqlError {
+pub(in crate::sessions::store) const fn invalid_integer(_index: usize) -> SqlError {
     SqlError::Shape
 }
 
-pub(in super::super) fn map_error(error: SqlError) -> SessionStoreError {
+pub(in crate::sessions::store) fn map_error(error: SqlError) -> SessionStoreError {
     match error {
         SqlError::NoRows | SqlError::Shape => SessionStoreError::corrupt(),
         // The host port cannot classify host exceptions as precisely as rusqlite.
@@ -177,7 +177,7 @@ pub(in super::super) fn map_error(error: SqlError) -> SessionStoreError {
     }
 }
 
-pub(in super::super) trait OptionalExtension<T> {
+pub(in crate::sessions::store) trait OptionalExtension<T> {
     fn optional(self) -> Result<Option<T>, SqlError>;
 }
 
@@ -191,13 +191,16 @@ impl<T> OptionalExtension<T> for Result<T, SqlError> {
     }
 }
 
-pub(in super::super) struct Statement<'a> {
+pub(in crate::sessions::store) struct Statement<'a> {
     connection: &'a Connection,
     sql: String,
 }
 
 impl Statement<'_> {
-    pub(in super::super) fn scan(&mut self, bindings: Bindings<'_>) -> Result<Rows<'_>, SqlError> {
+    pub(in crate::sessions::store) fn scan(
+        &mut self,
+        bindings: Bindings<'_>,
+    ) -> Result<Rows<'_>, SqlError> {
         let cursor = self.connection.call("select", &self.sql, bindings)?;
         let cursor = js_sys::try_iter(&cursor)
             .map_err(|_| SqlError::Host)?
@@ -212,13 +215,13 @@ impl Statement<'_> {
     }
 }
 
-pub(in super::super) struct Rows<'a> {
+pub(in crate::sessions::store) struct Rows<'a> {
     cursor: js_sys::IntoIter,
     current: Row<'a>,
 }
 
 impl Rows<'_> {
-    pub(in super::super) fn next(&mut self) -> Result<Option<&Row<'_>>, SqlError> {
+    pub(in crate::sessions::store) fn next(&mut self) -> Result<Option<&Row<'_>>, SqlError> {
         let Some(row) = self.cursor.next() else {
             return Ok(None);
         };
@@ -234,18 +237,21 @@ impl Rows<'_> {
     }
 }
 
-pub(in super::super) struct Row<'a> {
+pub(in crate::sessions::store) struct Row<'a> {
     cells: Vec<CellValue>,
     scope: PhantomData<&'a ()>,
 }
 
 impl Row<'_> {
-    pub(in super::super) fn get<I: ColumnIndex, T: Decode>(&self, index: I) -> Result<T, SqlError> {
+    pub(in crate::sessions::store) fn get<I: ColumnIndex, T: Decode>(
+        &self,
+        index: I,
+    ) -> Result<T, SqlError> {
         T::read(self.cells.get(index.index()).ok_or(SqlError::Shape)?)
     }
 }
 
-pub(in super::super) trait ColumnIndex {
+pub(in crate::sessions::store) trait ColumnIndex {
     fn index(self) -> usize;
 }
 
@@ -255,14 +261,17 @@ impl ColumnIndex for usize {
     }
 }
 
-pub(in super::super) fn blob<'a>(row: &'a Row<'_>, index: usize) -> Result<&'a [u8], SqlError> {
+pub(in crate::sessions::store) fn blob<'a>(
+    row: &'a Row<'_>,
+    index: usize,
+) -> Result<&'a [u8], SqlError> {
     match row.cells.get(index) {
         Some(CellValue::Blob(bytes)) => Ok(bytes),
         _ => Err(SqlError::Shape),
     }
 }
 
-pub(in super::super) enum CellValue {
+pub(in crate::sessions::store) enum CellValue {
     Null,
     Integer(i64),
     Text(String),
@@ -301,7 +310,7 @@ fn integer(value: &JsValue) -> Result<i64, SqlError> {
         .ok_or(SqlError::Shape)
 }
 
-pub(in super::super) trait Decode: Sized {
+pub(in crate::sessions::store) trait Decode: Sized {
     fn read(value: &CellValue) -> Result<Self, SqlError>;
 }
 

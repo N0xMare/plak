@@ -3,12 +3,12 @@
 use super::{Bindings, Value};
 
 // Documented SQLite-backed Durable Object limit for a string, BLOB, or row.
-pub(super) const MAX_VALUE: usize = 2_000_000;
+pub(in crate::sessions::store) const MAX_VALUE: usize = 2_000_000;
 const MAX_SQL: usize = 100_000;
 const MAX_BINDINGS: usize = 100;
-pub(super) const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
+pub(in crate::sessions::store) const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
 
-pub(in super::super) const fn cell_fits(payload: usize) -> bool {
+pub(in crate::sessions::store) const fn cell_fits(payload: usize) -> bool {
     payload <= MAX_VALUE
 }
 
@@ -30,7 +30,7 @@ impl RowBudget {
     }
 }
 
-pub(super) fn bound_row_fits(bindings: Bindings<'_>) -> bool {
+pub(in crate::sessions::store) fn bound_row_fits(bindings: Bindings<'_>) -> bool {
     let mut budget = RowBudget::new();
     bindings.iter().all(|bind| {
         budget.add(match bind.value() {
@@ -42,7 +42,7 @@ pub(super) fn bound_row_fits(bindings: Bindings<'_>) -> bool {
     })
 }
 
-pub(super) fn within_limits(sql: &str, bindings: Bindings<'_>) -> bool {
+pub(in crate::sessions::store) fn within_limits(sql: &str, bindings: Bindings<'_>) -> bool {
     sql.len() <= MAX_SQL
         && bindings.len() <= MAX_BINDINGS
         && bindings.iter().all(|bind| match bind.value() {
@@ -54,7 +54,7 @@ pub(super) fn within_limits(sql: &str, bindings: Bindings<'_>) -> bool {
 
 /// Supply wide integers as decimal text and let SQLite convert them before
 /// evaluating the expression. The input is repository SQL, never client SQL.
-pub(super) fn exact_bindings<'a>(
+pub(in crate::sessions::store) fn exact_bindings<'a>(
     sql: &'a str,
     bindings: Bindings<'_>,
 ) -> std::borrow::Cow<'a, str> {

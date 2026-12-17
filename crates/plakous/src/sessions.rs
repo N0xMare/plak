@@ -93,7 +93,7 @@ pub mod test_support {
     pub use super::store::{
         BUNDLED_SQLITE_REQUIRED_COMPILE_OPTIONS, BUNDLED_SQLITE_SOURCE_ID, BUNDLED_SQLITE_VERSION,
         MemoryFeedLimits, MemoryStoreLimits, SQLITE_SCHEMA_VERSION, SqliteCommitTrace,
-        SqliteFeedUsage, SqliteSessionStore, SqliteStoreOptions, SqliteStoreStats,
+        SqliteFeedUsage, SqliteRowStore, SqliteSessionStore, SqliteStoreOptions, SqliteStoreStats,
         SqliteTraceCollector, commit_trace,
     };
 

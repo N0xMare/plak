@@ -717,7 +717,9 @@ impl DurableSessionStoreError {
             // it before any checkpoint write, so the canonical error codec is
             // unchanged.
             SessionStoreError::Conflict | SessionStoreError::RunningJobs => Self::Conflict,
-            SessionStoreError::LeaseHeld => Self::LeaseHeld,
+            // An open-time refusal never reaches a checkpoint, so it shares
+            // the durable tag of another owner's hold.
+            SessionStoreError::LeaseHeld | SessionStoreError::StoreOwned => Self::LeaseHeld,
             SessionStoreError::LeaseExpired => Self::LeaseExpired,
             SessionStoreError::LeaseDomainMismatch => Self::LeaseDomainMismatch,
             SessionStoreError::FenceSuperseded => Self::FenceSuperseded,

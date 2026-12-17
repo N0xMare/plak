@@ -4,13 +4,21 @@ use rusqlite::{Connection, ToSql, TransactionBehavior, params_from_iter};
 use super::{Bind, Bindings, SessionStoreError, Sql, Value};
 use crate::sessions::store::sqlite::map_sqlite;
 
-pub(in super::super) use rusqlite::{Error as SqlError, Row, Rows};
+pub(in crate::sessions::store) use rusqlite::{Error as SqlError, Row, Rows};
 
-pub(in super::super) const fn invalid_integer(index: usize) -> SqlError {
+/// Maps an engine error for stores outside the `sqlite` module.
+pub(in crate::sessions::store) fn map_error(error: SqlError) -> SessionStoreError {
+    map_sqlite(error)
+}
+
+pub(in crate::sessions::store) const fn invalid_integer(index: usize) -> SqlError {
     SqlError::IntegralValueOutOfRange(index, 0)
 }
 
-pub(in super::super) fn blob<'a>(row: &'a Row<'_>, index: usize) -> Result<&'a [u8], SqlError> {
+pub(in crate::sessions::store) fn blob<'a>(
+    row: &'a Row<'_>,
+    index: usize,
+) -> Result<&'a [u8], SqlError> {
     row.get_ref(index)?
         .as_blob()
         .map_err(|_| SqlError::InvalidColumnType(index, String::new(), rusqlite::types::Type::Blob))
@@ -29,10 +37,13 @@ impl ToSql for Binding<'_> {
     }
 }
 
-pub(in super::super) struct Statement<'a>(rusqlite::Statement<'a>);
+pub(in crate::sessions::store) struct Statement<'a>(rusqlite::Statement<'a>);
 
 impl Statement<'_> {
-    pub(in super::super) fn scan(&mut self, bindings: Bindings<'_>) -> Result<Rows<'_>, SqlError> {
+    pub(in crate::sessions::store) fn scan(
+        &mut self,
+        bindings: Bindings<'_>,
+    ) -> Result<Rows<'_>, SqlError> {
         self.0
             .query(params_from_iter(bindings.iter().copied().map(Binding)))
     }

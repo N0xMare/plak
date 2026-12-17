@@ -34,6 +34,8 @@ pub use line::LineTerminalsReceipt;
 pub use line::MAX_LINE_PROVENANCE_BYTES;
 pub use line::RecordLineJobTerminals;
 mod errors;
+pub(crate) mod row_store;
+pub(crate) mod rows;
 pub use errors::SessionStoreCapacity;
 pub use errors::SessionStoreError;
 pub use errors::StoreAdmission;

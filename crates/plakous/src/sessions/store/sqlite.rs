@@ -95,7 +95,7 @@ mod reads;
 mod retention;
 mod rows;
 mod schema;
-mod sql;
+pub(super) mod sql;
 #[cfg(target_arch = "wasm32")]
 mod wasm_backend;
 #[cfg(target_arch = "wasm32")]

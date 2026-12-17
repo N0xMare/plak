@@ -4,29 +4,38 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) use native::{Row, Rows, SqlError, Statement};
+pub(in crate::sessions::store) use native::{Row, Rows, SqlError, Statement};
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 #[cfg(target_arch = "wasm32")]
-pub(super) use wasm::{Connection, OptionalExtension, Row, Rows, SqlError, Statement, map_error};
+pub(in crate::sessions::store) use wasm::{
+    Connection, OptionalExtension, Row, Rows, SqlError, Statement, map_error,
+};
 
-#[cfg(any(target_arch = "wasm32", test))]
 mod limits;
 #[cfg(target_arch = "wasm32")]
-pub(super) use limits::cell_fits;
+pub(in crate::sessions::store) use limits::cell_fits;
+pub(in crate::sessions::store) use limits::{
+    MAX_SAFE_INTEGER, MAX_VALUE, bound_row_fits, exact_bindings, within_limits,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::sessions::store) use rusqlite::OptionalExtension;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) use native::{blob, invalid_integer};
+pub(in crate::sessions::store) use native::{blob, invalid_integer, map_error};
 #[cfg(target_arch = "wasm32")]
-pub(super) use wasm::{blob, invalid_integer};
+pub(in crate::sessions::store) use wasm::{blob, invalid_integer};
 
-pub(super) fn exact_integer(row: &Row<'_>, index: usize) -> Result<i64, SqlError> {
+pub(in crate::sessions::store) fn exact_integer(
+    row: &Row<'_>,
+    index: usize,
+) -> Result<i64, SqlError> {
     let text: String = row.get(index)?;
     text.parse().map_err(|_| invalid_integer(index))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn wall_clock_ms() -> u64 {
+pub(in crate::sessions::store) fn wall_clock_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| {
@@ -39,13 +48,13 @@ pub(super) fn wall_clock_ms() -> u64 {
     clippy::cast_sign_loss,
     reason = "Date.now is integral UTC observation time"
 )]
-pub(super) fn wall_clock_ms() -> u64 {
+pub(in crate::sessions::store) fn wall_clock_ms() -> u64 {
     js_sys::Date::now() as u64
 }
 
 use plakous_agent::internal::SessionStoreError;
 
-pub(super) trait Sql {
+pub(in crate::sessions::store) trait Sql {
     fn run(&self, sql: &str, bindings: Bindings<'_>) -> Result<usize, SqlError>;
     fn batch(&self, sql: &str) -> Result<(), SqlError>;
     fn select(&self, sql: &str) -> Result<Statement<'_>, SqlError>;
@@ -62,14 +71,14 @@ pub(super) trait Sql {
     ) -> Result<T, SessionStoreError>;
 }
 
-pub(super) enum Value<'a> {
+pub(in crate::sessions::store) enum Value<'a> {
     Null,
     Integer(i64),
     Text(&'a str),
     Blob(&'a [u8]),
 }
 
-pub(super) trait Bind {
+pub(in crate::sessions::store) trait Bind {
     fn value(&self) -> Value<'_>;
 }
 
@@ -127,11 +136,11 @@ impl<const N: usize> Bind for [u8; N] {
     }
 }
 
-pub(super) type Bindings<'a> = &'a [&'a dyn Bind];
+pub(in crate::sessions::store) type Bindings<'a> = &'a [&'a dyn Bind];
 
 macro_rules! bind {
     ($($value:expr),* $(,)?) => {
         &[$(&$value),*]
     };
 }
-pub(super) use bind;
+pub(in crate::sessions::store) use bind;

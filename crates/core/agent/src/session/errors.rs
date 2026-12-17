@@ -437,6 +437,10 @@ pub enum SessionStoreError {
     /// written; continue on the head or fork the branch.
     #[error("session branch is not its line's head")]
     NotLineHead,
+    /// Another process holds the native row store's process lock. Nothing
+    /// was opened or written; close the other process and retry.
+    #[error("session store is owned by another process")]
+    StoreOwned,
     /// The session is archived and closed to ordinary mutation/load.
     #[error("session is archived")]
     Archived,

@@ -19,6 +19,26 @@ mod receipts;
 
 #[cfg(any(not(target_arch = "wasm32"), feature = "sessions-wasm-sql"))]
 mod sqlite;
+
+// The epoch-42 row store. The runtime cuts over to it in a later change;
+// until then only repository tests reach it.
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(
+    not(feature = "test-support"),
+    allow(dead_code, reason = "the runtime cutover wires the row store in")
+)]
+mod native;
+#[cfg(any(not(target_arch = "wasm32"), feature = "sessions-wasm-sql"))]
+#[cfg_attr(
+    not(feature = "test-support"),
+    allow(dead_code, reason = "the runtime cutover wires the row store in")
+)]
+mod rows;
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::SqliteRowStore;
+#[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
+#[allow(dead_code, reason = "the runtime cutover wires the row store in")]
+mod wasm;
 #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
 pub(super) use sqlite::open_wasm_sql_backend;
 #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]

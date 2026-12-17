@@ -1,0 +1,301 @@
+//! Reads as of a feed checkpoint, the feed itself, listing and usage. Every
+//! read runs in one transaction and writes nothing.
+
+use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
+
+use plakous_agent::internal::rows::{
+    FeedRows, ItemsRead, RootTerminal, RowTarget, RowsAt, RowsRead, SessionState,
+};
+use plakous_agent::internal::{
+    FeedSeq, FeedTail, MAX_FEED_PAGE_BYTES, Page, SessionId, SessionQuery, SessionStoreError,
+    SessionSummary, StoreUsage,
+};
+use plakous_model::{CheckpointId, HistorySegment};
+
+use super::Meta;
+use super::codec::{
+    Result, all, blob_at, corrupt, decode_record, decode_segment, int, int_at, load_session, one,
+    root_text, session_head, uint_at,
+};
+use super::open::{CALL_COLUMNS, decode_call};
+use crate::sessions::store::sqlite::sql::{MAX_SAFE_INTEGER, Sql, bind};
+
+/// The feed sequence and history epoch a checkpoint was published at.
+fn resolve<C: Sql>(c: &C, session: SessionId, at: CheckpointId) -> Result<(u64, u64)> {
+    let found = one(
+        c,
+        "SELECT seq, history_epoch FROM feed WHERE session_id = ?1 AND checkpoint_id = ?2",
+        bind![session.to_string(), at.to_string()],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+    )?
+    .ok_or(SessionStoreError::NotFound)?;
+    Ok((
+        u64::try_from(found.0).map_err(|_| corrupt())?,
+        u64::try_from(found.1).map_err(|_| corrupt())?,
+    ))
+}
+
+fn readable<C: Sql>(
+    c: &C,
+    session: SessionId,
+) -> Result<plakous_agent::internal::rows::SessionRow> {
+    match load_session(c, session, false)? {
+        Some(row) if row.state != SessionState::Deleted => Ok(row),
+        _ => Err(SessionStoreError::NotFound),
+    }
+}
+
+/// Segments of `epoch` starting in `[first, end)` exactly as of feed
+/// sequence `as_of`, at the highest revision each had then. `None` when a
+/// revision that read needs was pruned.
+pub(super) fn live_segments<C: Sql>(
+    c: &C,
+    session: SessionId,
+    epoch: u64,
+    as_of: u64,
+    first: u64,
+    end: u64,
+) -> Result<Option<Vec<HistorySegment>>> {
+    let id = session.to_string();
+    let cap = MAX_SAFE_INTEGER.unsigned_abs();
+    let heads = all(
+        c,
+        "SELECT ordinal, rev, seq, count, kind, byte_len FROM items
+         WHERE session_id = ?1 AND epoch = ?2 AND part = 0 AND ordinal >= ?3 AND ordinal < ?4
+         ORDER BY ordinal, rev",
+        bind![id, int(epoch)?, int(first.min(cap))?, int(end.min(cap))?],
+        |r| {
+            Ok((
+                uint_at(r, 0)?,
+                uint_at(r, 1)?,
+                uint_at(r, 2)?,
+                (uint_at(r, 3)?, int_at(r, 4)?, uint_at(r, 5)?),
+            ))
+        },
+    )?;
+    // Per ordinal: its lowest retained revision and the highest revision
+    // committed at or before `as_of`.
+    let mut chosen = BTreeMap::new();
+    let mut lowest = BTreeMap::new();
+    for (ordinal, rev, seq, meta) in heads {
+        lowest.entry(ordinal).or_insert(rev);
+        if seq <= as_of {
+            chosen.insert(ordinal, (rev, meta));
+        }
+    }
+    let mut segments = Vec::with_capacity(chosen.len());
+    for (ordinal, lowest) in lowest {
+        let Some((rev, (count, kind, byte_len))) = chosen.remove(&ordinal) else {
+            // Revision 0 still stored and newer than `as_of`: the segment
+            // did not exist yet. Otherwise the revision this read needs was
+            // pruned under a later one.
+            if lowest == 0 {
+                continue;
+            }
+            return Ok(None);
+        };
+        let parts = all(
+            c,
+            "SELECT part, bytes FROM items WHERE session_id = ?1 AND epoch = ?2 AND ordinal = ?3
+                AND rev = ?4 ORDER BY part",
+            bind![id, int(epoch)?, int(ordinal)?, int(rev)?],
+            |r| Ok((int_at(r, 0)?, blob_at(r, 1)?)),
+        )?;
+        segments.push(decode_segment(&parts, count, kind, byte_len)?);
+    }
+    Ok(Some(segments))
+}
+
+pub(in crate::sessions::store) fn items<C: Sql>(
+    c: &mut C,
+    _meta: &Meta,
+    read: &ItemsRead,
+) -> Result<Option<Vec<HistorySegment>>> {
+    c.write(|c| {
+        let row = readable(c, read.session)?;
+        let (as_of, epoch) = match read.at {
+            None => (row.feed.tail().get(), row.history_epoch),
+            Some(at) => resolve(c, read.session, at)?,
+        };
+        if epoch < row.history_epoch {
+            // Prune removes whole earlier epochs, and every epoch holds at
+            // least one segment.
+            let kept = one(
+                c,
+                "SELECT EXISTS(SELECT 1 FROM items WHERE session_id = ?1 AND epoch = ?2)",
+                bind![read.session.to_string(), int(epoch)?],
+                |r| r.get::<_, bool>(0),
+            )?;
+            if kept != Some(true) {
+                return Ok(None);
+            }
+        }
+        live_segments(
+            c,
+            read.session,
+            epoch,
+            as_of,
+            read.first_ordinal,
+            read.first_ordinal.saturating_add(read.count),
+        )
+    })
+}
+
+pub(in crate::sessions::store) fn rows_at<C: Sql>(
+    c: &mut C,
+    _meta: &Meta,
+    read: &RowsRead,
+) -> Result<RowsAt> {
+    c.write(|c| {
+        readable(c, read.session)?;
+        let (seq, _) = resolve(c, read.session, read.at)?;
+        let id = read.session.to_string();
+        match read.target {
+            RowTarget::Call(op) => Ok(RowsAt::Call(all(
+                c,
+                &format!(
+                    "SELECT {CALL_COLUMNS} FROM tool_calls WHERE session_id = ?1 AND op_id = ?2
+                     AND seq <= ?3 ORDER BY phase"
+                ),
+                bind![id, int(op)?, int(seq)?],
+                decode_call,
+            )?)),
+            RowTarget::Terminal(root) => Ok(RowsAt::Terminal(
+                all(
+                    c,
+                    "SELECT terminal_seq, terminal, usage FROM turns
+                     WHERE session_id = ?1 AND root_id = ?2 AND terminal_seq <= ?3",
+                    bind![id, root_text(root), int(seq)?],
+                    |r| {
+                        Ok(RootTerminal {
+                            seq: FeedSeq::new(uint_at(r, 0)?),
+                            terminal: blob_at(r, 1)?,
+                            usage: blob_at(r, 2)?,
+                        })
+                    },
+                )?
+                .into_iter()
+                .next(),
+            )),
+        }
+    })
+}
+
+pub(in crate::sessions::store) fn read_feed<C: Sql>(
+    c: &mut C,
+    _meta: &Meta,
+    session: SessionId,
+    after: FeedSeq,
+    limit: NonZeroUsize,
+) -> Result<FeedRows> {
+    c.write(|c| {
+        let row = readable(c, session)?;
+        let window = row.feed;
+        if after.get() < window.retained_from().get() - 1 {
+            return Ok(FeedRows::BehindRetention {
+                window,
+                head: row.head,
+            });
+        }
+        let encoded = all(
+            c,
+            "SELECT seq, record FROM feed WHERE session_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
+            bind![
+                session.to_string(),
+                int(after.get())?,
+                int(u64::try_from(limit.get()).unwrap_or(u64::MAX))?
+            ],
+            |r| Ok((uint_at(r, 0)?, blob_at(r, 1)?)),
+        )?;
+        let mut records = Vec::new();
+        let mut bytes = 0_usize;
+        for (expected, (seq, encoded)) in (after.get() + 1..).zip(encoded) {
+            if seq != expected {
+                return Err(corrupt());
+            }
+            if !records.is_empty() && bytes.saturating_add(encoded.len()) > MAX_FEED_PAGE_BYTES {
+                break;
+            }
+            let record = decode_record(&encoded)?;
+            if record.header().session_id != session || record.header().seq.get() != seq {
+                return Err(corrupt());
+            }
+            bytes = bytes.saturating_add(encoded.len());
+            records.push(record);
+        }
+        if records.is_empty() && after.get() < window.tail().get() {
+            return Err(corrupt());
+        }
+        Ok(FeedRows::Records { records, window })
+    })
+}
+
+pub(in crate::sessions::store) fn feed_tail<C: Sql>(
+    c: &mut C,
+    _meta: &Meta,
+    session: SessionId,
+) -> Result<FeedTail> {
+    c.write(|c| Ok(readable(c, session)?.feed))
+}
+
+pub(in crate::sessions::store) fn list<C: Sql>(
+    c: &mut C,
+    meta: &Meta,
+    query: SessionQuery,
+) -> Result<Page<SessionSummary>> {
+    c.write(|c| {
+        let limit = query.limit().min(meta.limits.max_page_size()).get();
+        let ids = all(
+            c,
+            "SELECT session_id FROM sessions WHERE session_id > ?1
+                AND (state = 1 OR (state = 2 AND ?2)) ORDER BY session_id LIMIT ?3",
+            bind![
+                query
+                    .after_session()
+                    .map_or_else(String::new, |id| id.to_string()),
+                query.includes_archived(),
+                int(u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1))?
+            ],
+            |r| super::codec::parse::<SessionId>(&super::codec::text_at(r, 0)?),
+        )?;
+        let more = ids.len() > limit;
+        let mut items = Vec::with_capacity(limit);
+        for id in ids.into_iter().take(limit) {
+            let row = load_session(c, id, false)?.ok_or_else(corrupt)?;
+            items.push(SessionSummary::from_store(session_head(&row), 1));
+        }
+        let next = if more {
+            items.last().map(|summary| summary.head().session_id())
+        } else {
+            None
+        };
+        Ok(Page::from_store(items, next))
+    })
+}
+
+pub(in crate::sessions::store) fn usage<C: Sql>(c: &mut C, meta: &Meta) -> Result<StoreUsage> {
+    c.write(|c| {
+        let (checkpoints, parts, bytes) = one(
+            c,
+            "SELECT (SELECT count(*) FROM feed WHERE checkpoint_id IS NOT NULL),
+                (SELECT count(*) FROM items), (SELECT COALESCE(sum(length(bytes)), 0) FROM items)",
+            bind![],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
+            },
+        )?
+        .ok_or_else(corrupt)?;
+        let count = |value: i64| u64::try_from(value).map_err(|_| corrupt());
+        let limit = |value: NonZeroUsize| u64::try_from(value.get()).unwrap_or(u64::MAX);
+        Ok(StoreUsage::new(
+            (count(checkpoints)?, limit(meta.limits.max_checkpoints())),
+            (count(parts)?, limit(meta.limits.max_objects())),
+            (count(bytes)?, limit(meta.limits.max_object_bytes())),
+        ))
+    })
+}

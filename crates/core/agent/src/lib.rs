@@ -240,6 +240,11 @@ pub mod internal {
         StoreAdmission, StoreBoundUsage, StoreCapacityBound, StoreFuture, StoreIntegrityReason,
         StoreInvalidReason, StoreReclaimMode, StoreReclaimReport, StoreUsage, StoredCheckpoint,
     };
+    /// The epoch-42 row store port and its rows.
+    pub mod rows {
+        pub use crate::session::row_store::*;
+        pub use crate::session::rows::*;
+    }
     pub use crate::telemetry::{
         CompactionMeasurement, CompactionRefusalReason, CredentialAccountLabel,
         CredentialProviderLabel, CredentialRefreshDetail, CredentialRefreshDiagnostic,

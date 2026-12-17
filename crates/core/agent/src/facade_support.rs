@@ -240,7 +240,8 @@ pub const fn session_store_origin(error: SessionStoreError) -> SessionStoreOrigi
         | SessionStoreError::LeaseHeld
         | SessionStoreError::LeaseExpired
         | SessionStoreError::LeaseDomainMismatch
-        | SessionStoreError::FenceSuperseded => SessionStoreOrigin::Ownership,
+        | SessionStoreError::FenceSuperseded
+        | SessionStoreError::StoreOwned => SessionStoreOrigin::Ownership,
         SessionStoreError::NotLineHead => SessionStoreOrigin::NotLineHead,
         SessionStoreError::Capacity(capacity) => SessionStoreOrigin::Capacity(capacity),
         SessionStoreError::StorageFull => SessionStoreOrigin::StorageFull,
