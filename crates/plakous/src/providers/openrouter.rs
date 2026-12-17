@@ -77,7 +77,7 @@ impl OpenRouterChatClient {
     ///
     /// # Errors
     /// Returns an error when the route or gateway transport is invalid.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", feature = "gateway-client"))]
     pub fn connect_gateway(
         gateway: &crate::gateway::GatewayCustody,
         clock: Arc<dyn plakous_model::Clock>,
@@ -91,6 +91,7 @@ impl OpenRouterChatClient {
         Ok(Self {
             route,
             client,
+            #[cfg(target_arch = "wasm32")]
             transport,
         })
     }

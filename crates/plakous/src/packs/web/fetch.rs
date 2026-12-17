@@ -16,7 +16,6 @@ use std::time::Duration;
 
 #[cfg(target_arch = "wasm32")]
 use plakous_model::local_runtime::Instant;
-#[cfg(any(test, target_arch = "wasm32"))]
 use plakous_model::{HttpBody, HttpRequest, HttpTransport, HttpTransportError};
 use plakous_model::{
     ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
@@ -97,7 +96,6 @@ impl FetchUrlPack {
     /// # Errors
     ///
     /// Refuses a user agent that is not a valid header value.
-    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn over_fetch(
         limits: FetchUrlLimits,
         user_agent: &str,
@@ -281,7 +279,6 @@ enum Network {
     #[cfg(not(target_arch = "wasm32"))]
     Client(Client),
     /// A host's Fetch port whose outbound admits public addresses only.
-    #[cfg(any(test, target_arch = "wasm32"))]
     Port(Arc<dyn HttpTransport + Send + Sync>),
 }
 
@@ -296,7 +293,6 @@ struct Hop {
 enum HopBody {
     #[cfg(not(target_arch = "wasm32"))]
     Client(Box<ResponseBody>),
-    #[cfg(any(test, target_arch = "wasm32"))]
     Port(HttpBody),
 }
 
@@ -341,7 +337,6 @@ pub(crate) enum FetchError {
         failure: Failure,
     },
     /// The host's Fetch port failed the hop.
-    #[cfg(any(test, target_arch = "wasm32"))]
     Port {
         host: String,
         failure: HttpTransportError,
@@ -383,7 +378,6 @@ impl FetchError {
                 ErrorKind::Tls => format!("fetch_url could not establish TLS with {host}"),
                 _ => format!("fetch_url could not fetch from {host}: {failure}"),
             },
-            #[cfg(any(test, target_arch = "wasm32"))]
             Self::Port { host, failure } => {
                 format!("fetch_url could not fetch from {host}: {failure}")
             }
@@ -403,7 +397,6 @@ impl Fetcher {
             let hop = match &self.network {
                 #[cfg(not(target_arch = "wasm32"))]
                 Network::Client(client) => self.exchange(client, &current, deadline).await?,
-                #[cfg(any(test, target_arch = "wasm32"))]
                 Network::Port(port) => self.port_exchange(port, &current, deadline).await?,
             };
             if hop.status.is_redirection()
@@ -485,7 +478,6 @@ impl Fetcher {
     /// address it connects, so the reserved names and every non-public
     /// literal address are refused here; the port's own outbound refuses
     /// a name that resolves to no public address.
-    #[cfg(any(test, target_arch = "wasm32"))]
     async fn port_exchange(
         &self,
         port: &Arc<dyn HttpTransport + Send + Sync>,
@@ -561,7 +553,6 @@ impl Fetcher {
                     }
                 }
             }
-            #[cfg(any(test, target_arch = "wasm32"))]
             HopBody::Port(mut body) => {
                 use futures_util::StreamExt as _;
                 while let Some(chunk) = before(deadline, body.next())
@@ -581,7 +572,6 @@ impl Fetcher {
         Ok((bytes, false))
     }
 
-    #[cfg(any(test, target_arch = "wasm32"))]
     const fn timeout(&self) -> FetchError {
         FetchError::Timeout {
             seconds: self.limits.timeout_seconds(),
@@ -616,7 +606,6 @@ fn fill(bytes: &mut Vec<u8>, chunk: &[u8], cap: usize) -> bool {
 }
 
 /// `future`'s output, or `None` once `deadline` passes first.
-#[cfg(any(test, target_arch = "wasm32"))]
 async fn before<F: Future>(deadline: Instant, future: F) -> Option<F::Output> {
     #[cfg(not(target_arch = "wasm32"))]
     let output = tokio::time::timeout_at(deadline.into(), future).await;

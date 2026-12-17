@@ -510,7 +510,7 @@ impl AnthropicLanguageModel {
     ///
     /// # Errors
     /// Refuses facts, a credential or a behavior the route does not admit.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", feature = "gateway-client"))]
     #[doc(hidden)]
     pub async fn configured_with_gateway_retrieval(
         source: Arc<AnthropicKeySource>,

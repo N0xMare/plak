@@ -319,7 +319,6 @@ impl AgentBuilder {
     /// Runs the agent's environment on `backend`'s runner instead of the
     /// local runner: a wasm32 host's runner, which it awaits in place, and
     /// backend reconstruction tests.
-    #[cfg(any(test, target_arch = "wasm32"))]
     pub(crate) fn with_runner_backend(
         mut self,
         backend: Arc<plakous_tools::internal::runner::RunnerBackend>,

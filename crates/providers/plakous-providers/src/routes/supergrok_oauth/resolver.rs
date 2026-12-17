@@ -817,7 +817,7 @@ impl XaiNativeAuthManager {
         self.resolve_native(model, &client, config)
     }
 
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", feature = "gateway-client"))]
     fn resolve_relayed(
         &self,
         model: &str,
@@ -836,7 +836,7 @@ impl XaiNativeAuthManager {
     ///
     /// # Errors
     /// Refuses a model the catalog or the enrollment does not admit.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", feature = "gateway-client"))]
     pub async fn resolve_model_with_gateway(
         &self,
         model: &str,
@@ -852,7 +852,7 @@ impl XaiNativeAuthManager {
     ///
     /// # Errors
     /// Refuses a model the catalog or the enrollment does not admit.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", feature = "gateway-client"))]
     #[expect(
         clippy::unused_async,
         clippy::unused_async_trait_impl,

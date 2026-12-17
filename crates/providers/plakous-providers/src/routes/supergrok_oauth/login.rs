@@ -226,8 +226,8 @@ impl XaiNativeAuthManager {
     ///
     /// # Errors
     /// As the native opener, and for a transport that is not a gateway's.
-    #[cfg(target_arch = "wasm32")]
-    pub async fn custodied(
+    #[cfg(any(target_arch = "wasm32", feature = "gateway-client"))]
+    pub async fn gateway_custodied(
         custodian: Arc<dyn CredentialCustodian>,
         slot: CustodySlot,
         transport: &crate::transport::RouteTransport,
@@ -236,8 +236,15 @@ impl XaiNativeAuthManager {
     ) -> Result<Self, Error> {
         let client = Client::relayed_route(transport, crate::transport::Limits::default())
             .ok_or(Error::Custodied)?;
+        #[cfg_attr(
+            not(target_arch = "wasm32"),
+            allow(unused_mut, reason = "the relayed client carries the gateway")
+        )]
         let mut manager = Self::open_custodied(custodian, slot, client, &acceptance, clock).await?;
-        manager.transport = transport.clone();
+        #[cfg(target_arch = "wasm32")]
+        {
+            manager.transport = transport.clone();
+        }
         Ok(manager)
     }
 

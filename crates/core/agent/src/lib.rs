@@ -92,7 +92,6 @@ pub mod internal {
     }
     /// A wasm32 host's runner backend, whose effects the agent awaits on
     /// its scoped runtime, over the workspace the runner already validated.
-    #[cfg(target_arch = "wasm32")]
     #[must_use]
     pub fn select_runner_backend(
         builder: AgentBuilder,

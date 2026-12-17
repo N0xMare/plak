@@ -406,7 +406,6 @@ impl ExecutionEnvironment {
     ///
     /// # Errors
     /// Returns an identity error when a live allocation cannot be minted.
-    #[cfg(target_arch = "wasm32")]
     pub fn without_tools(
         scope: ExecutionEnvironmentScope,
         config: ExecutionEnvironmentConfig,
@@ -784,7 +783,6 @@ impl ExecutionEnvironment {
                 .filesystem_identity(self.workspace.root())
                 .map_err(|_| remote_root_unavailable());
         }
-        #[cfg(target_arch = "wasm32")]
         if self.backend().kind() == super::ExecutionBackendKind::NoTools {
             return Ok(self.descriptor.root_object);
         }

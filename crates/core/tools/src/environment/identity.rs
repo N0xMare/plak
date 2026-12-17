@@ -41,7 +41,6 @@ pub enum ExecutionBackendKind {
     /// Deterministic test execution with no real child process.
     DeterministicFake,
     /// A heap-only host with no execution authority.
-    #[cfg(target_arch = "wasm32")]
     NoTools,
 }
 
@@ -301,7 +300,6 @@ pub enum FilesystemContainment {
     /// Linux descriptor-relative resolution beneath a verified root, refusing symlinks.
     LinuxDescriptorRelativeNoFollow,
     /// No filesystem authority.
-    #[cfg(target_arch = "wasm32")]
     Denied,
 }
 
@@ -314,7 +312,6 @@ pub enum ProcessContainment {
     /// Process behavior is simulated deterministically without spawning.
     DeterministicFake,
     /// A heap-only host with no execution authority.
-    #[cfg(target_arch = "wasm32")]
     NoTools,
 }
 
@@ -354,7 +351,6 @@ impl ExecutionContainmentDescriptor {
         }
     }
 
-    #[cfg(target_arch = "wasm32")]
     const fn without_tools() -> Self {
         Self {
             filesystem: FilesystemContainment::Denied,
@@ -427,7 +423,6 @@ impl ExecutionBackendDescriptor {
 
     /// The descriptor of a wasm host that grants no tool backend; plans for
     /// sessions on such a host are compiled against it.
-    #[cfg(target_arch = "wasm32")]
     #[must_use]
     pub fn without_tools() -> Self {
         Self {
@@ -514,7 +509,6 @@ impl<'de> Deserialize<'de> for ExecutionBackendDescriptor {
     {
         let wire = ExecutionBackendDescriptorWire::deserialize(deserializer)?;
         let expected_revision = match wire.kind {
-            #[cfg(target_arch = "wasm32")]
             ExecutionBackendKind::NoTools => ExecutionBackendSemanticRevision(NonZeroU64::MIN),
             ExecutionBackendKind::Runner => ExecutionBackendSemanticRevision::host(),
             ExecutionBackendKind::DeterministicFake => {
@@ -522,7 +516,6 @@ impl<'de> Deserialize<'de> for ExecutionBackendDescriptor {
             }
         };
         let expected_containment = match wire.kind {
-            #[cfg(target_arch = "wasm32")]
             ExecutionBackendKind::NoTools => ExecutionContainmentDescriptor::without_tools(),
             ExecutionBackendKind::Runner => {
                 ExecutionContainmentDescriptor::host_for_platform(&wire.operating_system)
@@ -534,7 +527,6 @@ impl<'de> Deserialize<'de> for ExecutionBackendDescriptor {
         // A runner names its runner and runs on a supported runner platform,
         // so its OS tag, which the prompt states, is a closed set.
         let runner_admitted = match wire.kind {
-            #[cfg(target_arch = "wasm32")]
             ExecutionBackendKind::NoTools => {
                 wire.runner_id.is_none() && wire.operating_system == "unknown"
             }
@@ -600,7 +592,6 @@ impl ExecutionBackendIdentity {
         })
     }
 
-    #[cfg(target_arch = "wasm32")]
     pub(super) fn without_tools() -> Result<Self, ExecutionEnvironmentError> {
         // This ID separates live allocations; it conveys no tool authority.
         let time = plakous_model::Timestamp::new(0, 0).map_err(|_| {
@@ -910,7 +901,6 @@ fn push_limit_parts(parts: &mut Vec<Vec<u8>>, limits: ExecutionEnvironmentLimits
 
 const fn backend_kind_identifier(kind: ExecutionBackendKind) -> &'static [u8] {
     match kind {
-        #[cfg(target_arch = "wasm32")]
         ExecutionBackendKind::NoTools => b"backend/no-tools",
         ExecutionBackendKind::Runner => b"backend/runner",
         ExecutionBackendKind::DeterministicFake => b"backend/deterministic-fake",
@@ -927,7 +917,6 @@ const fn path_format_identifier(format: HostPathFormat) -> &'static [u8] {
 
 const fn filesystem_containment_identifier(containment: FilesystemContainment) -> &'static [u8] {
     match containment {
-        #[cfg(target_arch = "wasm32")]
         FilesystemContainment::Denied => b"filesystem-containment/denied",
         FilesystemContainment::HostPathPolicyOnly => {
             b"filesystem-containment/host-path-policy-only"
@@ -940,7 +929,6 @@ const fn filesystem_containment_identifier(containment: FilesystemContainment) -
 
 const fn process_containment_identifier(containment: ProcessContainment) -> &'static [u8] {
     match containment {
-        #[cfg(target_arch = "wasm32")]
         ProcessContainment::NoTools => b"process-containment/denied",
         ProcessContainment::InheritsHostAuthority => b"process-containment/inherits-host-authority",
         ProcessContainment::DeterministicFake => b"process-containment/deterministic-fake",

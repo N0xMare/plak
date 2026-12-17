@@ -396,7 +396,7 @@ async fn catalog_fields(
 }
 
 /// The catalog and key-read client that sends through `transport`'s gateway.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", feature = "gateway-client"))]
 #[must_use]
 pub fn gateway_client(transport: &RouteTransport) -> Option<Client> {
     Client::relayed_route(

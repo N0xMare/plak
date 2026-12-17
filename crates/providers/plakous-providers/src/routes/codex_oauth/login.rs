@@ -121,19 +121,44 @@ pub struct CodexSubscriptionCredentialManager {
     remote: Option<Arc<Remote>>,
 }
 impl CodexSubscriptionCredentialManager {
+    /// Opens the login a credential custodian holds for `slot`; `client` is
+    /// the route's client, relayed through the custodian's gateway.
+    #[cfg(not(target_arch = "wasm32"))]
     pub async fn custodied(
         custodian: Arc<dyn CredentialCustodian>,
         slot: CustodySlot,
-        #[cfg(not(target_arch = "wasm32"))] client: Client,
-        #[cfg(target_arch = "wasm32")] transport: &crate::transport::RouteTransport,
+        client: Client,
         acceptance: CodexCompatibilityAcceptance,
-        #[cfg(target_arch = "wasm32")] clock: Arc<dyn Clock>,
     ) -> Result<Self, Error> {
-        #[cfg(not(target_arch = "wasm32"))]
         let clock = Arc::new(plakous_model::SystemClock);
-        #[cfg(target_arch = "wasm32")]
-        Client::relayed_route(transport, crate::transport::Limits::default())
+        Self::open(custodian, slot, client, acceptance, clock).await
+    }
+
+    /// Opens the login a credential custodian holds for `slot` on a hosted
+    /// line, relaying through `transport` and reading time from `clock`.
+    #[cfg(any(target_arch = "wasm32", feature = "gateway-client"))]
+    pub async fn gateway_custodied(
+        custodian: Arc<dyn CredentialCustodian>,
+        slot: CustodySlot,
+        transport: &crate::transport::RouteTransport,
+        acceptance: CodexCompatibilityAcceptance,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, Error> {
+        let client = Client::relayed_route(transport, crate::transport::Limits::default())
             .ok_or(Error::Unavailable)?;
+        Self::open(custodian, slot, client, acceptance, clock).await
+    }
+
+    async fn open(
+        custodian: Arc<dyn CredentialCustodian>,
+        slot: CustodySlot,
+        client: Client,
+        acceptance: CodexCompatibilityAcceptance,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self, Error> {
+        // A hosted manager holds no client: the route's own relays.
+        #[cfg(target_arch = "wasm32")]
+        let _ = client;
         acceptance.check(clock.as_ref())?;
         if slot.kind() != "codex" {
             return Err(Error::Unavailable);

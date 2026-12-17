@@ -3514,9 +3514,9 @@ tail and may spill to an issued job-output file. HTTP error status produces a
 tool failure with a bounded body excerpt. The registration identity binds no
 limit.
 
-On `wasm32` the same pack runs over a host Fetch port
-(`FetchUrlPack::over_fetch`) with the same headers, limits, redirect
-handling and refusals. The port cannot report the address it connects, so
+A host that fetches through its own port, as every `wasm32` host must, runs
+the same pack over that port (`FetchUrlPack::over_fetch`) with the same
+headers, limits, redirect handling and refusals. The port cannot report the address it connects, so
 the pack refuses reserved names and every non-public literal address on
 each hop, and the host's outbound must reach public addresses only
 (chapter 04 Section 2.8). Conversion runs inline, without a thread.

@@ -31,8 +31,7 @@ pub const USAGE_OBSERVATION_FRESHNESS: Duration = Duration::from_secs(30);
 
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 mod catalog;
-// Hosted lines share catalogs (wasm32); native builds test the share alone.
-#[cfg(all(test, any(feature = "codex", feature = "grok"), feature = "gateway"))]
+#[cfg(all(feature = "gateway-client", any(feature = "codex", feature = "grok")))]
 mod catalog_share;
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 mod child;
@@ -47,10 +46,32 @@ mod credential;
 #[doc(hidden)]
 pub mod custody;
 mod error;
-// The hosted routes' re-resolver compiles for wasm32 in the gateway routes
-// module; natively only its tests run it.
-#[cfg(all(test, any(feature = "codex", feature = "grok")))]
+#[cfg(all(feature = "gateway-client", any(feature = "codex", feature = "grok")))]
 mod gateway_reresolve;
+#[cfg(all(
+    feature = "gateway-client",
+    any(feature = "claude", feature = "codex", feature = "grok")
+))]
+mod gateway_routes;
+#[cfg(all(feature = "gateway-client", any(feature = "codex", feature = "grok")))]
+pub use catalog_share::{CatalogKey, CatalogShare, ShareFuture};
+#[cfg(all(feature = "gateway-client", feature = "codex"))]
+pub use gateway_routes::GatewayCodexCatalog;
+#[cfg(all(feature = "gateway-client", feature = "claude"))]
+pub use gateway_routes::claude_with_gateway;
+#[cfg(all(feature = "gateway-client", feature = "grok"))]
+pub use gateway_routes::grok_with_gateway;
+#[cfg(all(
+    feature = "gateway-client",
+    any(feature = "claude", feature = "codex", feature = "grok")
+))]
+pub use gateway_routes::{
+    GatewaySubscriptionError, GatewaySubscriptionRoute, gateway_route_selection,
+};
+#[cfg(all(feature = "gateway-client", feature = "codex"))]
+pub use plakous_providers::openai::CodexCatalogSnapshot;
+#[cfg(all(feature = "gateway-client", feature = "grok"))]
+pub use plakous_providers::xai::XaiCatalogSnapshot;
 #[cfg(feature = "grok")]
 mod grok;
 #[cfg(feature = "codex")]
@@ -101,6 +122,8 @@ pub use models::{
     NativeToolModeRequirementError,
 };
 pub use paths::SubscriptionPaths;
+#[cfg(feature = "gateway-client")]
+pub use plakous_model::subscription_limit::SubscriptionGateClock;
 pub use plakous_model::subscription_limit::{
     SubscriptionInferenceScope, SubscriptionRequestClass, SubscriptionRequestGate,
     SubscriptionRequestLimits, SystemSubscriptionGateClock, TurnScopedSubscriptionRequestGate,

@@ -426,7 +426,7 @@ impl OpenAiPlatformModel {
             .with_test_dial_override(logical, origin, client);
         Self::assemble(authority, selected, client, &RouteTransport::direct())
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", feature = "gateway-client"))]
     pub async fn with_gateway(
         mut authority: OpenAiPlatformConfigurationAuthority,
         selected: SelectedProviderConfiguration,

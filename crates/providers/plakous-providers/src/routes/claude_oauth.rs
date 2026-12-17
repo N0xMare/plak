@@ -773,13 +773,13 @@ impl ClaudeNativeAuthManager {
     ///
     /// # Errors
     /// Never today; kept fallible for the hosts that call it.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", feature = "gateway-client"))]
     #[allow(
         clippy::unused_async,
         clippy::unused_async_trait_impl,
         reason = "the hosts await this constructor"
     )]
-    pub async fn custodied(
+    pub async fn gateway_custodied(
         custodian: Arc<dyn CredentialCustodian>,
         slot: CustodySlot,
         _acceptance: ClaudeCompatibilityAcceptance,
@@ -1050,7 +1050,7 @@ impl ClaudeNativeAuthManager {
     /// # Errors
     /// As [`Self::resolve_model`], and `NotReady` for a transport that is not
     /// a gateway's.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", feature = "gateway-client"))]
     pub async fn resolve_model_with_gateway(
         &self,
         model: &str,

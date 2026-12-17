@@ -509,7 +509,6 @@ pub trait ExecutionBackend: sealed::Sealed + Send + Sync + 'static {
     ) -> ExecutionBackendFuture<ServiceProcess>;
 }
 
-#[cfg(target_arch = "wasm32")]
 pub(super) mod denied;
 
 impl ExecutionEnvironment {

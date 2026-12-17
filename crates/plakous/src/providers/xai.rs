@@ -36,7 +36,7 @@ pub use plakous_providers::routes::supergrok_oauth::{
 ///
 /// # Errors
 /// Returns an error if the route authority, credential binding, or behavior are not admitted.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", feature = "gateway-client"))]
 pub async fn configured_with_gateway(
     gateway: &crate::gateway::GatewayCustody,
     clock: std::sync::Arc<dyn plakous_model::Clock>,
@@ -66,7 +66,7 @@ pub async fn configured_with_gateway(
 ///
 /// # Errors
 /// Returns an error if the route authority, credential binding, or behavior are not admitted.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", feature = "gateway-client"))]
 pub async fn configured_with_gateway_and_ports(
     gateway: &crate::gateway::GatewayCustody,
     clock: std::sync::Arc<dyn plakous_model::Clock>,

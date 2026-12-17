@@ -341,12 +341,16 @@ pub async fn claude_with_gateway(
     let session_id =
         plakous_model::SessionId::generate(clock.as_ref(), &plakous_model::SystemIdGenerator)
             .map_err(|error| GatewaySubscriptionError::Configuration(error.to_string()))?;
-    let (model, authority, descriptor, retrieval) =
-        ClaudeNativeAuthManager::custodied(gateway.custodian().clone(), slot, acceptance, clock)
-            .await?
-            .with_subscription_request_gate(request_gate.clone())
-            .resolve_model_with_gateway(model, &gateway.transport(), lineage, session_id)
-            .await?;
+    let (model, authority, descriptor, retrieval) = ClaudeNativeAuthManager::gateway_custodied(
+        gateway.custodian().clone(),
+        slot,
+        acceptance,
+        clock,
+    )
+    .await?
+    .with_subscription_request_gate(request_gate.clone())
+    .resolve_model_with_gateway(model, &gateway.transport(), lineage, session_id)
+    .await?;
     let evidence = plakous_model::ProviderSemanticEvidence::new(
         1,
         b"plakous-anthropic/claude-oauth-semantic-evidence-v1".to_vec(),
@@ -459,7 +463,7 @@ impl GatewayCodexCatalog {
             accepted_at,
         )?;
         let transport = gateway.transport();
-        let manager = CodexSubscriptionCredentialManager::custodied(
+        let manager = CodexSubscriptionCredentialManager::gateway_custodied(
             gateway.custodian().clone(),
             slot.clone(),
             &transport,
@@ -737,7 +741,7 @@ async fn grok_manager(
         profile.kill_switch_revision(),
         accepted_at,
     )?;
-    let manager = XaiNativeAuthManager::custodied(
+    let manager = XaiNativeAuthManager::gateway_custodied(
         gateway.custodian().clone(),
         slot.clone(),
         &gateway.transport(),

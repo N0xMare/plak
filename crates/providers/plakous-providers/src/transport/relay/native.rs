@@ -251,3 +251,24 @@ async fn exchange_hop(
         },
     )
 }
+
+// Only the gateway-custodied provider routes build a relay-only client.
+#[cfg(any(
+    feature = "anthropic",
+    feature = "openai",
+    feature = "openrouter",
+    feature = "xai"
+))]
+impl Client {
+    /// A client that sends only through `transport`'s gateway.
+    pub(crate) fn relayed_route(
+        transport: &crate::transport::RouteTransport,
+        limits: Limits,
+    ) -> Option<Self> {
+        Some(
+            Self::new_http1(limits)
+                .ok()?
+                .with_relay(transport.gateway()?.clone()),
+        )
+    }
+}

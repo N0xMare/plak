@@ -11,7 +11,7 @@ pub use plakous_providers::routes::codex_oauth::{
 };
 pub use plakous_providers::routes::openai_api::OPENAI_API_HOSTED_RETRIEVAL;
 pub use plakous_providers::routes::openai_api::OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS;
-#[cfg(all(target_arch = "wasm32", feature = "gateway-client"))]
+#[cfg(feature = "gateway-client")]
 pub use plakous_providers::routes::openai_api::OPENAI_PLATFORM_ORIGIN;
 pub use plakous_providers::routes::openai_api::OPENAI_RESPONSES_ADAPTER_REVISION;
 #[cfg(not(target_arch = "wasm32"))]
@@ -43,7 +43,7 @@ pub use plakous_providers::routes::codex_oauth::{CodexImages, CodexRetrieval};
 ///
 /// # Errors
 /// Returns an error if the route authority, credential binding, or behavior are not admitted.
-#[cfg(all(target_arch = "wasm32", feature = "gateway-client"))]
+#[cfg(feature = "gateway-client")]
 pub async fn configured_with_gateway(
     gateway: &crate::gateway::GatewayCustody,
     clock: std::sync::Arc<dyn plakous_model::Clock>,
@@ -65,7 +65,7 @@ pub async fn configured_with_gateway(
 ///
 /// # Errors
 /// Returns an error if the route authority, credential binding, or behavior are not admitted.
-#[cfg(all(target_arch = "wasm32", feature = "gateway-client"))]
+#[cfg(feature = "gateway-client")]
 pub async fn configured_with_gateway_and_ports(
     gateway: &crate::gateway::GatewayCustody,
     clock: std::sync::Arc<dyn plakous_model::Clock>,

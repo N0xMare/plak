@@ -37,7 +37,6 @@ pub struct WorkspacePolicy {
 
 impl WorkspacePolicy {
     /// A logical root for a host that grants no workspace or tool authority.
-    #[cfg(target_arch = "wasm32")]
     #[must_use]
     pub fn without_workspace() -> Self {
         let root = Arc::new(PathBuf::from("/"));

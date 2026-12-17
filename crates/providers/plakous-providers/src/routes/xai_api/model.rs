@@ -528,7 +528,7 @@ impl XaiPlatformModel {
     ///
     /// # Errors
     /// As [`Self::new`], and for a transport that is not a gateway's.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", feature = "gateway-client"))]
     pub async fn with_gateway(
         authority: XaiPlatformApiKeyAuthority,
         source: Arc<XaiPlatformKeySource>,

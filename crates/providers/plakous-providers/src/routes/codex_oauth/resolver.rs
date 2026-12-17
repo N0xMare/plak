@@ -621,7 +621,7 @@ impl CodexModelResolver {
             observer: None,
         })
     }
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(any(target_arch = "wasm32", feature = "gateway-client"))]
     pub fn with_gateway(
         manager: Arc<Manager>,
         transport: &RouteTransport,
@@ -639,6 +639,8 @@ impl CodexModelResolver {
             transport: transport.clone(),
             retries: true,
             read: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            observer: None,
         })
     }
     #[cfg(not(target_arch = "wasm32"))]
