@@ -21,6 +21,8 @@ pub use crate::exchange::attempt::ReplaySafety;
 use crate::registry::{Api, Compat};
 use crate::transport::SseMessage;
 
+pub(crate) mod responses;
+
 /// One wire grammar.
 pub trait WireCodec: Send + Sync + 'static {
     /// The grammar this codec speaks; a route's [`Compat`] must match it.
