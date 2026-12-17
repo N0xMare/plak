@@ -2,10 +2,8 @@
 //! native runner daemon, bridges a host's ssh to it, and keeps the outbound
 //! edge uplink; it holds no provider credential and runs no model.
 //!
-//! The verbs and flags are `plakd runner`'s, and `plak-runner runner <verb>`
-//! is accepted too, so a host's `[runners.<name>] command = "plak-runner"`
-//! dials it exactly as it dials `plakd`. Both share a runner home and, at
-//! one source revision and flavor, one daemon.
+//! `plak-runner runner <verb>` is accepted as well as `plak-runner <verb>`.
+//! Every build of one runner protocol shares the runner home and one daemon.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -16,8 +14,8 @@ use plakd_runner::machine::{self, Machine};
 use plakous::runner::protocol::VersionTriple;
 
 /// The source revision this build was made from, as the build recipe set
-/// `PLAK_SOURCE_REVISION`; `unknown` otherwise. A runner binds only a host
-/// of the same revision and flavor.
+/// `PLAK_SOURCE_REVISION`; `unknown` otherwise. It is evidence: a runner
+/// binds any host of its own protocol.
 const SOURCE_REVISION: &str = match option_env!("PLAK_SOURCE_REVISION") {
     Some(revision) => revision,
     None => "unknown",
@@ -92,8 +90,8 @@ fn main() -> ExitCode {
     }
 }
 
-/// The command line with `plakd`'s `runner` group word dropped, so a host
-/// dials `<command> runner connect --stdio` the same way for both binaries.
+/// The command line with the `runner` group word dropped, so a host may
+/// dial `<command> runner connect --stdio`.
 fn arguments(arguments: impl IntoIterator<Item = OsString>) -> Vec<OsString> {
     let mut arguments: Vec<_> = arguments.into_iter().collect();
     if arguments.get(1).is_some_and(|word| word == "runner") {
