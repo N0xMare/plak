@@ -10,10 +10,9 @@ mod store;
 mod tool;
 pub mod vcs;
 
-pub use conformance::{recover_model_operation, run_model_operation};
+pub use conformance::run_model_operation;
 pub use model::{
     ExpectedRequest, ModelScenario, ScenarioBarrier, ScenarioStart, ScenarioStep, ScriptedModel,
-    ScriptedRecoverySnapshotError, ScriptedRecoveryState, semantic_history_tokens,
-    single_block_events, single_block_stream,
+    semantic_history_tokens, single_block_events, single_block_stream,
 };
 pub use tool::{CapturedToolInvocation, ScriptedTool, ScriptedToolStep};

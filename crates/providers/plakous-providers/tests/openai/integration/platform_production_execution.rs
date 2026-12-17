@@ -823,7 +823,6 @@ async fn tool_result_and_encrypted_reasoning_replay_use_production_executor() ->
         })
         .ok_or("tool call")?;
     assert_eq!(call.arguments(), Some(&serde_json::json!({"q":"fixture"})));
-    assert!(output.family_artifact_candidate().is_none());
     input.extend_from_slice(output.output());
     input.push(ConversationItem::new(
         EntryId::from_str("00000000-0000-4000-8000-000000000202")?,

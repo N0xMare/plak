@@ -97,8 +97,7 @@ pub(crate) fn prepare(
             "structured output is outside the admitted Messages profile",
         ));
     }
-    if cx.context.active_family_artifact().is_some()
-        || !request.hosted_tools().is_empty()
+    if !request.hosted_tools().is_empty()
         || request
             .tools()
             .iter()

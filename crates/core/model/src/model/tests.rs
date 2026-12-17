@@ -311,67 +311,6 @@ fn release_verified_output_hard_cap_binds_stable_exact_scope()
     Ok(())
 }
 
-#[test]
-fn active_family_artifact_roundtrips_tamper_checks_and_stays_redacted()
--> Result<(), Box<dyn std::error::Error>> {
-    const SECRET_BYTES: &[u8] = b"OPAQUE_FAMILY_SECRET_SENTINEL";
-    let binding = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"binding"])?;
-    let artifact = ActiveFamilyArtifact::new("responses", 3, 3, binding, SECRET_BYTES)?;
-    assert_eq!(artifact.family(), "responses");
-    assert_eq!(artifact.schema_revision(), 3);
-    assert_eq!(artifact.codec_revision(), 3);
-    assert_eq!(artifact.binding(), binding);
-    assert_eq!(artifact.bytes(), SECRET_BYTES);
-    assert_eq!(artifact.integrity().domain(), DigestDomain::Blob);
-
-    let encoded = serde_json::to_value(&artifact)?;
-    assert_eq!(
-        serde_json::from_value::<ActiveFamilyArtifact>(encoded.clone())?,
-        artifact
-    );
-    let debug = format!("{artifact:?}");
-    assert!(debug.contains("<redacted;"));
-    assert!(!debug.contains("OPAQUE_FAMILY_SECRET_SENTINEL"));
-
-    let mut tampered = encoded;
-    tampered["bytes"][0] = serde_json::json!(0);
-    assert!(serde_json::from_value::<ActiveFamilyArtifact>(tampered).is_err());
-    Ok(())
-}
-
-#[test]
-fn active_family_artifact_enforces_revision_domain_and_size_bounds()
--> Result<(), Box<dyn std::error::Error>> {
-    let binding = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"binding"])?;
-    let wrong = Digest::sha256(DigestDomain::RequestPlan, 1, &[b"binding"])?;
-    assert_eq!(
-        ActiveFamilyArtifact::new("responses", 0, 1, binding, [1_u8]),
-        Err(FamilyArtifactError::ZeroRevision)
-    );
-    assert_eq!(
-        ActiveFamilyArtifact::new("responses", 1, 1, wrong, [1_u8]),
-        Err(FamilyArtifactError::InvalidDigest { field: "binding" })
-    );
-    assert_eq!(
-        ActiveFamilyArtifact::new("responses", 1, 1, binding, Vec::<u8>::new()),
-        Err(FamilyArtifactError::EmptyBytes)
-    );
-    assert_eq!(
-        ActiveFamilyArtifact::new(
-            "responses",
-            1,
-            1,
-            binding,
-            vec![0_u8; MAX_FAMILY_ARTIFACT_BYTES + 1],
-        ),
-        Err(FamilyArtifactError::BytesTooLarge {
-            maximum: MAX_FAMILY_ARTIFACT_BYTES,
-        })
-    );
-    assert!(ActiveFamilyArtifact::new("provider name", 1, 1, binding, [1_u8]).is_err());
-    Ok(())
-}
-
 fn measured_token_projection() -> Result<PreparedTokenProjection, Box<dyn std::error::Error>> {
     let descriptor = authority_descriptor()?;
     let authority = RuntimeModelAuthority::new(

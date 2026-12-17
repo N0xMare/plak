@@ -5,8 +5,7 @@
 
 use super::*;
 use plakous_model::{
-    CancellationToken, ModelCallRecoveryOperation, ModelCallRecoveryRequest, ModelJournalLocator,
-    ModelJournalRecoveryOperation, ModelOperationScope,
+    CancellationToken, ModelJournalLocator, ModelJournalRecoveryOperation, ModelOperationScope,
 };
 use std::time::Duration;
 
@@ -56,13 +55,6 @@ impl LanguageModel for ParkingModel {
         Arc::clone(&self.inner).revalidate_runtime_authority(checked_at)
     }
 
-    fn recover_call(
-        self: Arc<Self>,
-        request: ModelCallRecoveryRequest,
-    ) -> ModelCallRecoveryOperation {
-        Arc::clone(&self.inner).recover_call(request)
-    }
-
     fn recover_round(
         self: Arc<Self>,
         prepared: PreparedCallRecord,
@@ -81,21 +73,21 @@ impl LanguageModel for ParkingModel {
         let record = inner.record().clone();
         let deferred = inner.deferred_dispatch();
         let model = Arc::clone(&self);
-        Ok(PreparedModelCall::new_with_control(record, move |context| {
+        Ok(PreparedModelCall::new(record, move |context| {
             Box::pin(async move {
                 let parking = context.dispatch_parking().cloned();
                 model.metered.store(parking.is_some(), Ordering::Release);
                 if model.in_stream.load(Ordering::Acquire) {
                     let head = async move {
                         park(model.parked, parking.as_ref()).await;
-                        match inner.start_with_control(context).await {
+                        match inner.start(context).await {
                             Ok(stream) => stream,
-                            Err(error) => Box::pin(futures_util::stream::iter([Err(error)]))
-                                as plakous_model::ModelControlStream,
+                            Err(error) => {
+                                Box::pin(futures_util::stream::iter([Err(error)])) as ModelStream
+                            }
                         }
                     };
-                    return Ok(Box::pin(futures_util::stream::once(head).flatten())
-                        as plakous_model::ModelControlStream);
+                    return Ok(Box::pin(futures_util::stream::once(head).flatten()) as ModelStream);
                 }
                 park(model.parked, parking.as_ref()).await;
                 if model.hang {
@@ -106,7 +98,7 @@ impl LanguageModel for ParkingModel {
                         "fixture start was cancelled",
                     ));
                 }
-                inner.start_with_control(context).await
+                inner.start(context).await
             })
         })
         .with_deferred_dispatch(deferred))
@@ -243,11 +235,8 @@ async fn a_compaction_dispatch_parked_past_its_bound_still_runs() -> TestResult 
         97_000,
     )
     .await?;
-    let (mut builder, compaction) = recovery_compaction_fixture(
-        workspace,
-        plakous_test_support::ScriptedRecoveryState::new(),
-        CompactionFixtureOutcome::Summary,
-    )?;
+    let (mut builder, compaction) =
+        recovery_compaction_fixture(workspace, CompactionFixtureOutcome::Summary)?;
     let model = ParkingModel::new(builder.model.clone(), Duration::from_secs(60), false);
     builder.model = model.clone();
     builder.config = builder

@@ -96,11 +96,7 @@ async fn open_closes_each_workflow_row_in_one_commit_without_redispatch() -> Tes
         let identity = DurableCompactionIdentity::new(&operation, source)?;
         let cut = (row.cut)(&identity);
         store.halt_after_checkpoint(cut);
-        let (builder, model) = recovery_compaction_fixture(
-            Arc::clone(&workspace),
-            plakous_test_support::ScriptedRecoveryState::new(),
-            row.outcome,
-        )?;
+        let (builder, model) = recovery_compaction_fixture(Arc::clone(&workspace), row.outcome)?;
         let outcome = agent
             .session_endpoint()
             .compact_session(AgentCompactSessionRequest::new(
@@ -130,7 +126,6 @@ async fn open_closes_each_workflow_row_in_one_commit_without_redispatch() -> Tes
         let open_model = RecoveryCompactionModel::new(
             open_descriptor,
             open_authority.clone(),
-            plakous_test_support::ScriptedRecoveryState::new(),
             CompactionFixtureOutcome::Summary,
         )?;
         let open_builder = recovery_session_builder(
@@ -178,13 +173,7 @@ async fn open_closes_each_workflow_row_in_one_commit_without_redispatch() -> Tes
             other => return Err(format!("{label}: one settlement, got {other:?}").into()),
         }
         assert_eq!(model.starts.load(Ordering::Acquire), starts, "{label}");
-        assert_eq!(model.recover_calls.load(Ordering::Acquire), 0, "{label}");
         assert_eq!(open_model.starts.load(Ordering::Acquire), 0, "{label}");
-        assert_eq!(
-            open_model.recover_calls.load(Ordering::Acquire),
-            0,
-            "{label}"
-        );
         let closed = store.open(source.session_id).await?;
         assert_eq!(closed.session.head.checkpoint, target, "{label}");
         assert!(closed.open_root.is_none());
@@ -211,11 +200,8 @@ async fn a_workflow_head_no_row_admits_is_refused() -> TestResult {
     let operation = "compact:workflow-closure-refused";
     let identity = DurableCompactionIdentity::new(operation, source)?;
     store.halt_after_checkpoint(identity.prepared_checkpoint);
-    let (builder, _model) = recovery_compaction_fixture(
-        workspace,
-        plakous_test_support::ScriptedRecoveryState::new(),
-        CompactionFixtureOutcome::Summary,
-    )?;
+    let (builder, _model) =
+        recovery_compaction_fixture(workspace, CompactionFixtureOutcome::Summary)?;
     let _ = agent
         .session_endpoint()
         .compact_session(AgentCompactSessionRequest::new(

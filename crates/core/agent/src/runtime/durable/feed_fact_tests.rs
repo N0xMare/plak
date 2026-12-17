@@ -280,11 +280,7 @@ async fn endpoint_compaction_settlement(
     )
     .await?;
     let operation_id = format!("compact:{label}");
-    let (builder, _model) = recovery_compaction_fixture(
-        workspace,
-        plakous_test_support::ScriptedRecoveryState::new(),
-        outcome,
-    )?;
+    let (builder, _model) = recovery_compaction_fixture(workspace, outcome)?;
     agent
         .session_endpoint()
         .compact_session(AgentCompactSessionRequest::new(
@@ -405,11 +401,8 @@ async fn an_abandoned_compaction_closure_states_its_summary_unsent() -> TestResu
     .await?;
     let operation_id = "compact:feed-abandoned";
     let identity = DurableCompactionIdentity::new(operation_id, source)?;
-    let (builder, model) = recovery_compaction_fixture(
-        Arc::clone(&workspace),
-        plakous_test_support::ScriptedRecoveryState::new(),
-        CompactionFixtureOutcome::Summary,
-    )?;
+    let (builder, model) =
+        recovery_compaction_fixture(Arc::clone(&workspace), CompactionFixtureOutcome::Summary)?;
     store.halt_after_checkpoint(identity.prepared_checkpoint);
     let outcome = agent
         .session_endpoint()

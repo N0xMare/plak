@@ -603,8 +603,8 @@ pub(in crate::runtime) struct ToolBatchResult {
 }
 
 pub(in crate::runtime) enum ModelStartAdmission {
-    Pending(plakous_model::StartModelCallWithControl),
-    Ready(Result<plakous_model::ModelControlStream, ModelError>),
+    Pending(plakous_model::StartModelCall),
+    Ready(Result<plakous_model::ModelStream, ModelError>),
 }
 
 /// What one model round dispatches.

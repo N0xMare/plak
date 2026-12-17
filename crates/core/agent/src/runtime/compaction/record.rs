@@ -115,15 +115,7 @@ impl DurableCompactionIdentity {
             attempt_id: AttemptId::try_from(compaction_uuid(workflow_id, b"provider-attempt")?)
                 .map_err(|error| AgentError::from_identity(&error))?,
             prepared_checkpoint: compaction_checkpoint_id(workflow_id, b"prepared")?,
-            prepared_locator_checkpoint: compaction_checkpoint_id(
-                workflow_id,
-                b"prepared-locator-bound",
-            )?,
             dispatched_checkpoint: compaction_checkpoint_id(workflow_id, b"dispatched")?,
-            learned_locator_checkpoint: compaction_checkpoint_id(
-                workflow_id,
-                b"learned-locator-bound",
-            )?,
             completed_checkpoint: compaction_checkpoint_id(workflow_id, b"completed")?,
             failure_evidence_checkpoint: compaction_checkpoint_id(
                 workflow_id,

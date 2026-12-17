@@ -3,19 +3,16 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroUsize;
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use crate::{
-    Actor, CanonicalItemPrefixIdentity, CitationBlock, ContentBlock, ConversationItem, Digest,
-    DigestDomain, EntryId, FamilyArtifactError, FamilyArtifactProducerFacts, McpServerId,
-    ModelError, ModelErrorKind, ModelId, ModelProviderRequestId, OutputFormat, Provenance,
-    ReasoningBlock, ReasoningVisibility, RefusalBlock, ReplayEnvelope, SafeDiagnostic, ServedBy,
-    TextBlock, TextPhase, ToolCallBlock, ToolCallState, ToolCorrelation, ToolExecutionOwner,
-    ToolName, ValidatedRequestPlan, family_artifact_integrity, validate_family_bytes,
-    validate_family_digest, validate_family_id, validate_family_revisions,
+    Actor, CitationBlock, ContentBlock, ConversationItem, Digest, DigestDomain, EntryId,
+    McpServerId, ModelError, ModelErrorKind, ModelId, ModelProviderRequestId, OutputFormat,
+    Provenance, ReasoningBlock, ReasoningVisibility, RefusalBlock, ReplayEnvelope, SafeDiagnostic,
+    ServedBy, TextBlock, TextPhase, ToolCallBlock, ToolCallState, ToolCorrelation,
+    ToolExecutionOwner, ToolName,
 };
 
 mod retry;
@@ -612,205 +609,19 @@ impl FinishDetails {
     }
 }
 
-validated_struct! {
-    /// Bounded terminal native-state candidate sealed by one family kernel.
-    ///
-    /// The neutral runtime can persist this value with a completed provider
-    /// operation, verify every exact producer fact, and then atomically promote
-    /// its opaque bytes into the manifest. The candidate itself grants no active
-    /// continuation, replay, cache, history, or terminal authority.
-    #[derive(Clone, Eq, PartialEq, Serialize)]
-    #[serde(deny_unknown_fields)]
-    pub struct SealedFamilyArtifactCandidate {
-        family: String,
-        schema_revision: u32,
-        codec_revision: u32,
-        binding: Digest,
-        producer: Arc<FamilyArtifactProducerFacts>,
-        bytes: Arc<[u8]>,
-        integrity: Digest,
-    }
-    |wire| {
-        wire.validate_recorded().map_err(serde::de::Error::custom)
-    }
-}
-
-impl SealedFamilyArtifactCandidate {
-    /// Seals exact family bytes and their neutral producer facts.
-    ///
-    /// # Errors
-    ///
-    /// Rejects invalid family/revision/binding metadata or empty/oversized bytes.
-    #[allow(
-        clippy::large_types_passed_by_value,
-        reason = "the constructor consumes and shares one immutable exact fact set"
-    )]
-    pub fn new(
-        family: impl Into<String>,
-        schema_revision: u32,
-        codec_revision: u32,
-        binding: Digest,
-        producer: FamilyArtifactProducerFacts,
-        bytes: impl Into<Arc<[u8]>>,
-    ) -> Result<Self, FamilyArtifactError> {
-        let family = validate_family_id(family.into())?;
-        validate_family_revisions(schema_revision, codec_revision)?;
-        validate_family_digest(binding, DigestDomain::ModelBinding, "binding")?;
-        let bytes = bytes.into();
-        validate_family_bytes(&bytes)?;
-        let producer_integrity = producer.integrity()?;
-        let integrity = family_artifact_integrity(
-            b"plakous-model/sealed-family-artifact-candidate-v3",
-            &family,
-            schema_revision,
-            codec_revision,
-            binding,
-            Some(producer_integrity),
-            &bytes,
-        )?;
-        Ok(Self {
-            family,
-            schema_revision,
-            codec_revision,
-            binding,
-            producer: Arc::new(producer),
-            bytes,
-            integrity,
-        })
-    }
-
-    fn validate_recorded(self) -> Result<Self, FamilyArtifactError> {
-        validate_family_digest(self.integrity, DigestDomain::Blob, "integrity")?;
-        let candidate = Self::new(
-            self.family,
-            self.schema_revision,
-            self.codec_revision,
-            self.binding,
-            Arc::unwrap_or_clone(self.producer),
-            self.bytes,
-        )?;
-        if candidate.integrity != self.integrity {
-            return Err(FamilyArtifactError::IntegrityMismatch);
-        }
-        Ok(candidate)
-    }
-
-    fn validate_response_binding(
-        &self,
-        plan_digest: Digest,
-        output_items: usize,
-    ) -> Result<(), FamilyArtifactError> {
-        if self.producer.plan() != plan_digest {
-            return Err(FamilyArtifactError::ForeignResponsePlan);
-        }
-        if usize::try_from(self.producer.output_items()).ok() != Some(output_items) {
-            return Err(FamilyArtifactError::ResponseOutputMismatch);
-        }
-        Ok(())
-    }
-
-    /// Verifies the candidate against complete logical and canonical commit inputs.
-    ///
-    /// # Errors
-    ///
-    /// Returns a mismatch for another request, plan, run, turn, attempt,
-    /// source/covered projection, or canonical response-output count.
-    pub fn validate_for_commit(
-        &self,
-        plan: &ValidatedRequestPlan,
-        covered_projection: CanonicalItemPrefixIdentity,
-        response_output_items: usize,
-    ) -> Result<(), FamilyArtifactError> {
-        self.validate_response_binding(plan.digest(), response_output_items)?;
-        self.producer.validate_for_plan(plan, covered_projection)
-    }
-
-    /// Returns the stable protocol-family identity.
-    #[must_use]
-    pub fn family(&self) -> &str {
-        &self.family
-    }
-
-    /// Returns the behavior-bearing family artifact schema revision.
-    #[must_use]
-    pub const fn schema_revision(&self) -> u32 {
-        self.schema_revision
-    }
-
-    /// Returns the exact family artifact codec revision.
-    #[must_use]
-    pub const fn codec_revision(&self) -> u32 {
-        self.codec_revision
-    }
-
-    /// Returns the complete generic family/target/producer binding.
-    #[must_use]
-    pub const fn binding(&self) -> Digest {
-        self.binding
-    }
-
-    /// Returns all exact neutral producer facts.
-    #[must_use]
-    pub fn producer(&self) -> &FamilyArtifactProducerFacts {
-        self.producer.as_ref()
-    }
-
-    /// Returns exact opaque family-owned bytes.
-    #[must_use]
-    pub fn bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-
-    /// Returns the complete candidate integrity identity.
-    #[must_use]
-    pub const fn integrity(&self) -> Digest {
-        self.integrity
-    }
-}
-
-impl fmt::Debug for SealedFamilyArtifactCandidate {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("SealedFamilyArtifactCandidate")
-            .field("family", &self.family)
-            .field("schema_revision", &self.schema_revision)
-            .field("codec_revision", &self.codec_revision)
-            .field("binding", &self.binding)
-            .field("producer", &self.producer)
-            .field(
-                "bytes",
-                &format_args!("<redacted; {} bytes>", self.bytes.len()),
-            )
-            .field("integrity", &self.integrity)
-            .finish()
-    }
-}
-
-validated_struct! {
-    /// A complete ordered successful model response.
-    #[derive(Clone, Debug, PartialEq, Serialize)]
-    #[serde(deny_unknown_fields)]
-    pub struct ModelResponse {
-        output: Vec<ConversationItem>,
-        finish: FinishDetails,
-        usage: Option<Usage>,
-        response_id: Option<String>,
-        plan_digest: Digest,
-        #[serde(default, skip_serializing_if = "ModelResponseMetadata::is_empty")]
-        metadata: ModelResponseMetadata,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        family_artifact_candidate: Option<SealedFamilyArtifactCandidate>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        provider_state: Option<crate::ProviderState>,
-    }
-    |wire| {
-        if let Some(candidate) = &wire.family_artifact_candidate {
-            candidate
-                .validate_response_binding(wire.plan_digest, wire.output.len())
-                .map_err(serde::de::Error::custom)?;
-        }
-        Ok(wire)
-    }
+/// A complete ordered successful model response.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelResponse {
+    output: Vec<ConversationItem>,
+    finish: FinishDetails,
+    usage: Option<Usage>,
+    response_id: Option<String>,
+    plan_digest: Digest,
+    #[serde(default, skip_serializing_if = "ModelResponseMetadata::is_empty")]
+    metadata: ModelResponseMetadata,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider_state: Option<crate::ProviderState>,
 }
 
 impl ModelResponse {
@@ -830,23 +641,8 @@ impl ModelResponse {
             response_id,
             plan_digest,
             metadata: ModelResponseMetadata::empty(),
-            family_artifact_candidate: None,
             provider_state: None,
         }
-    }
-
-    /// Attaches one sealed family-artifact candidate to this terminal response.
-    ///
-    /// # Errors
-    ///
-    /// Rejects a candidate for another request plan or canonical output count.
-    pub fn with_family_artifact_candidate(
-        mut self,
-        candidate: SealedFamilyArtifactCandidate,
-    ) -> Result<Self, FamilyArtifactError> {
-        candidate.validate_response_binding(self.plan_digest, self.output.len())?;
-        self.family_artifact_candidate = Some(candidate);
-        Ok(self)
     }
 
     /// Attaches validated successful-response metadata.
@@ -933,12 +729,6 @@ impl ModelResponse {
         self.provider_state.as_ref()
     }
 
-    /// Returns the sealed terminal family-artifact candidate, when present.
-    #[must_use]
-    pub const fn family_artifact_candidate(&self) -> Option<&SealedFamilyArtifactCandidate> {
-        self.family_artifact_candidate.as_ref()
-    }
-
     /// Validates the canonical semantic response boundary used before commit
     /// or any post-response effects.
     ///
@@ -981,11 +771,6 @@ impl ModelResponse {
             return Err(invalid_event(
                 "malformed tool input requires a terminal client tool proposal",
             ));
-        }
-        if let Some(candidate) = &self.family_artifact_candidate {
-            candidate
-                .validate_response_binding(self.plan_digest, self.output.len())
-                .map_err(|_| invalid_event("model response has a foreign family artifact"))?;
         }
         Ok(())
     }

@@ -9,10 +9,9 @@ use crate::runtime::compaction::{
     DurableCompactionIdentity, DurableCompactionRequestRecord, ExactCompactionRuntime,
 };
 use crate::runtime::continuation::runtime_manifest_error;
-use crate::runtime::driver::commands::ordinary_capacity_refusal;
 use crate::runtime::driver::model_cleanup::{
-    abandoned_compaction_error, ambiguous_compaction_error, join_cancelled_control_start,
-    join_cancelled_control_stream,
+    abandoned_compaction_error, ambiguous_compaction_error, join_cancelled_model_start,
+    join_cancelled_model_stream,
 };
 use crate::runtime::driver::{Driver, ModelStartAdmission};
 use crate::runtime::operation_record::working_lifecycle_for_root;
@@ -26,7 +25,6 @@ use crate::{
 use futures_util::StreamExt;
 use plakous_model::{
     ModelError, ModelErrorKind, ModelErrorPhase, ModelEvent, ModelOperationRoot, ModelResponse,
-    ModelStreamItem, ProviderCallRecoveryLocatorStage,
 };
 use std::sync::Arc;
 
@@ -43,7 +41,6 @@ impl Driver {
     ) -> Result<AgentCompactSessionOutcome, AgentSessionEndpointError> {
         let identity = attempt.identity;
         let source = identity.source;
-        let prepared_record = prepared.prepared.record().clone();
         let record = DurableCompactionRequestRecord {
             version: if measured.native { 3 } else { 2 },
             workflow_id: identity.workflow_id,
@@ -63,33 +60,9 @@ impl Driver {
             target_affinity_entropy: [0; 32],
         };
         let (compaction_operation, provider_operation) = self
-            .prepare_compaction_operations(identity, &record, &prepared_record)
+            .prepare_compaction_operations(identity, &record, prepared.prepared.record())
             .await
             .map_err(|error| compact_runtime_endpoint_error(&error))?;
-        let locator_refusal = match prepared_record.recovery_locator() {
-            None => None,
-            Some(prepared_locator) => match self
-                .persist_compaction_locator(
-                    identity,
-                    provider_operation,
-                    identity.prepared_locator_checkpoint,
-                    prepared_locator,
-                    ProviderCallRecoveryLocatorStage::Prepared,
-                )
-                .await
-            {
-                Ok(()) => None,
-                // An ordinary refusal leaves both operations `Prepared`, so
-                // the failure below settles them as proven not dispatched.
-                Err(error) if ordinary_capacity_refusal(&error).is_some() => Some(error),
-                Err(_) => {
-                    return Ok(AgentCompactSessionOutcome::RecoveryRequired {
-                        checkpoint: self.authority.checkpoint().id(),
-                        diagnostic: None,
-                    });
-                }
-            },
-        };
         let mut live = LiveCompaction::prepared(
             attempt.origin,
             attempt.active.cloned(),
@@ -100,15 +73,11 @@ impl Driver {
             prepared.validated,
             runtime,
         );
-        let result = if let Some(error) = locator_refusal {
-            Err(error)
-        } else {
-            if attempt.origin.pressure_forced() {
-                self.turn_budgets.pressure_fold_spent = true;
-            }
-            committed_detail.idle_gap = self.note_provider_request();
-            Box::pin(self.run_compaction_call(&mut live)).await
-        };
+        if attempt.origin.pressure_forced() {
+            self.turn_budgets.pressure_fold_spent = true;
+        }
+        committed_detail.idle_gap = self.note_provider_request();
+        let result = Box::pin(self.run_compaction_call(&mut live)).await;
         self.settle_compaction(attempt, measured, &mut live, result, committed_detail)
             .await
     }
@@ -249,7 +218,7 @@ impl Driver {
             if crate::executor::now() >= deadline_at {
                 return Err(self.model_timeout_error());
             }
-            let mut start = live.take_prepared()?.start_with_control(context);
+            let mut start = live.take_prepared()?.start(context);
             let mut task_context = std::task::Context::from_waker(std::task::Waker::noop());
             break match start.as_mut().poll(&mut task_context) {
                 std::task::Poll::Pending => ModelStartAdmission::Pending(start),
@@ -267,23 +236,23 @@ impl Driver {
             ModelStartAdmission::Pending(mut start) => loop {
                 tokio::select! {
                     () = cancellation.cancelled() => {
-                        let _ = join_cancelled_control_start(start, self.config.model_cleanup_timeout).await;
+                        let _ = join_cancelled_model_start(start, self.config.model_cleanup_timeout).await;
                         return Err(abandoned_compaction_error(AgentErrorKind::Cancelled, "compaction was abandoned after dispatch because the turn was cancelled; it was not applied and may have been billed"));
                     }
                     () = self.shutdown.cancelled() => {
                         cancellation.cancel();
-                        let _ = join_cancelled_control_start(start, self.config.model_cleanup_timeout).await;
+                        let _ = join_cancelled_model_start(start, self.config.model_cleanup_timeout).await;
                         return Err(ambiguous_compaction_error("runtime stopped after compaction dispatch"));
                     }
                     () = &mut timeout => {
                         cancellation.cancel();
-                        let _ = join_cancelled_control_start(start, self.config.model_cleanup_timeout).await;
+                        let _ = join_cancelled_model_start(start, self.config.model_cleanup_timeout).await;
                         return Err(self.abandoned_compaction_timeout());
                     }
                     control = self.control_receiver.recv() => {
                         let Some(control) = control else {
                             cancellation.cancel();
-                            let _ = join_cancelled_control_start(start, self.config.model_cleanup_timeout).await;
+                            let _ = join_cancelled_model_start(start, self.config.model_cleanup_timeout).await;
                             return Err(abandoned_compaction_error(AgentErrorKind::Cancelled, "compaction was abandoned after dispatch because the runtime control closed; it was not applied and may have been billed"));
                         };
                         Box::pin(self.handle_control(live.active(), control)).await;
@@ -295,18 +264,18 @@ impl Driver {
         loop {
             let next = tokio::select! {
                 () = cancellation.cancelled() => {
-                    let _ = join_cancelled_control_stream(&mut stream, self.config.model_cleanup_timeout).await;
+                    let _ = join_cancelled_model_stream(&mut stream, self.config.model_cleanup_timeout).await;
                     return Err(abandoned_compaction_error(AgentErrorKind::Cancelled, "compaction was abandoned after dispatch because the turn was cancelled; it was not applied and may have been billed"));
                 }
                 () = self.shutdown.cancelled() => {
                     cancellation.cancel();
-                    let _ = join_cancelled_control_stream(&mut stream, self.config.model_cleanup_timeout).await;
+                    let _ = join_cancelled_model_stream(&mut stream, self.config.model_cleanup_timeout).await;
                     return Err(ambiguous_compaction_error("runtime stopped after compaction dispatch"));
                 }
                 control = self.control_receiver.recv() => {
                     let Some(control) = control else {
                         cancellation.cancel();
-                        let _ = join_cancelled_control_stream(&mut stream, self.config.model_cleanup_timeout).await;
+                        let _ = join_cancelled_model_stream(&mut stream, self.config.model_cleanup_timeout).await;
                         return Err(abandoned_compaction_error(AgentErrorKind::Cancelled, "compaction was abandoned after dispatch because the runtime control closed; it was not applied and may have been billed"));
                     };
                     Box::pin(self.handle_control(live.active(), control)).await;
@@ -315,69 +284,30 @@ impl Driver {
                 item = stream.next() => item,
             };
             let Some(item) = next else { break };
-            match item.map_err(AgentError::from_model)? {
-                ModelStreamItem::RecoveryLocatorBound(locator) => {
-                    let locator = match live.validate_locator(locator) {
-                        Ok(locator) => locator,
-                        Err(error) => {
-                            cancellation.cancel();
-                            let _ = join_cancelled_control_stream(
-                                &mut stream,
-                                self.config.model_cleanup_timeout,
-                            )
-                            .await;
-                            return Err(error);
-                        }
-                    };
-                    if self
-                        .persist_compaction_locator(
-                            identity,
-                            provider_operation,
-                            identity.learned_locator_checkpoint,
-                            locator.locator(),
-                            ProviderCallRecoveryLocatorStage::LearnedAfterDispatch,
-                        )
-                        .await
-                        .is_err()
-                    {
-                        cancellation.cancel();
-                        let _ = join_cancelled_control_stream(
-                            &mut stream,
-                            self.config.model_cleanup_timeout,
-                        )
-                        .await;
-                        return Err(ambiguous_compaction_error(
-                            "learned compaction recovery locator was not durably bound",
-                        ));
-                    }
-                    live.locator_published(locator);
-                }
-                ModelStreamItem::Event(event) => {
-                    if let ModelEvent::PromptCacheDiagnosis(diagnosis) = &event {
-                        self.emit_telemetry(
-                            self.telemetry_context_for_turn(live.turn_id())
-                                .with_attempt(live.identity.attempt_id),
-                            &TelemetryObservationKind::PromptCacheDiagnosis {
-                                reason: diagnosis.reason,
-                                missed_input_tokens: diagnosis.missed_input_tokens,
-                            },
-                        );
-                    }
-                    live.observe_event(event).map_err(|error| match error {
-                        CompactionStreamError::ContradictoryTerminal => ambiguous_compaction_error(
-                            "compaction provider contradicted an observed terminal response",
-                        ),
-                        CompactionStreamError::ForeignPlan => self.model_failure(
-                            ModelErrorKind::InvalidEvent,
-                            "compaction response belongs to another prepared plan",
-                            ModelErrorPhase::Terminal,
-                        ),
-                        CompactionStreamError::InvalidTerminal(error) => {
-                            self.project_model_error(error, ModelErrorPhase::Terminal)
-                        }
-                    })?;
-                }
+            let event = item.map_err(AgentError::from_model)?;
+            if let ModelEvent::PromptCacheDiagnosis(diagnosis) = &event {
+                self.emit_telemetry(
+                    self.telemetry_context_for_turn(live.turn_id())
+                        .with_attempt(live.identity.attempt_id),
+                    &TelemetryObservationKind::PromptCacheDiagnosis {
+                        reason: diagnosis.reason,
+                        missed_input_tokens: diagnosis.missed_input_tokens,
+                    },
+                );
             }
+            live.observe_event(event).map_err(|error| match error {
+                CompactionStreamError::ContradictoryTerminal => ambiguous_compaction_error(
+                    "compaction provider contradicted an observed terminal response",
+                ),
+                CompactionStreamError::ForeignPlan => self.model_failure(
+                    ModelErrorKind::InvalidEvent,
+                    "compaction response belongs to another prepared plan",
+                    ModelErrorPhase::Terminal,
+                ),
+                CompactionStreamError::InvalidTerminal(error) => {
+                    self.project_model_error(error, ModelErrorPhase::Terminal)
+                }
+            })?;
         }
         live.finish_stream()
     }

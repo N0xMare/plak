@@ -388,21 +388,6 @@ impl DurableOperationRecord {
             .state
     }
 
-    /// Returns the latest persisted locator component, if any.
-    ///
-    /// Reverse traversal makes a post-dispatch locator supersede an optional
-    /// prepared locator without retaining a competing authority field.
-    #[must_use]
-    pub fn latest_locator(&self) -> Option<&ReconstructiveComponent> {
-        self.transitions
-            .iter()
-            .rev()
-            .find_map(|transition| match &transition.state {
-                DurableOperationState::LocatorBound(locator) => Some(locator),
-                _ => None,
-            })
-    }
-
     /// Returns the exact canonical request identity without exposing request bytes.
     #[must_use]
     pub const fn request_identity(&self) -> Digest {

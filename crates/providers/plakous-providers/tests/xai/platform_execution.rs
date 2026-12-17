@@ -337,7 +337,6 @@ fn terminal(model: &str, output: serde_json::Value) -> serde_json::Value {
 async fn execute_request(
     configured: &ConfiguredLanguageModel,
     request: ModelRequest,
-    active: Option<ActiveFamilyArtifact>,
     cancellation: CancellationToken,
 ) -> TestResult<Vec<Result<ModelEvent, ModelError>>> {
     let attempt = request.metadata().attempt_id();
@@ -347,10 +346,7 @@ async fn execute_request(
         .validate_request(request, ValidationMode::Strict)?;
     let model = configured.model();
     let runtime = model.clone().revalidate_runtime_authority(now()).await?;
-    let mut context = ModelPreparationContext::new(runtime, now());
-    if let Some(active) = active {
-        context = context.with_active_family_artifact(active);
-    }
+    let context = ModelPreparationContext::new(runtime, now());
     let prepared = model.prepare_call(plan, context)?;
     let mut stream = prepared
         .start(ModelCallContext::new(attempt, cancellation, None))
@@ -404,7 +400,6 @@ async fn reviewed_efforts_use_production_bearer_path_and_complete() -> TestResul
         let events = execute_request(
             &configured,
             with_imported_reference(&request(&configured, effort)?)?,
-            None,
             CancellationToken::new(),
         )
         .await?;
@@ -482,7 +477,6 @@ async fn http_rejection_and_incomplete_or_wrong_model_stream_never_complete() ->
         let events = execute_request(
             &configured,
             request(&configured, ReasoningEffort::Low)?,
-            None,
             CancellationToken::new(),
         )
         .await?;
@@ -553,7 +547,6 @@ async fn changed_or_revoked_key_is_refused_before_secret_resolution_and_socket()
         let result = execute_request(
             &configured,
             request(&configured, ReasoningEffort::Low)?,
-            None,
             CancellationToken::new(),
         )
         .await;
@@ -659,7 +652,6 @@ async fn local_tool_and_encrypted_reasoning_round_trip_reconstructs_exact_bindin
     let events = execute_request(
         &configured_model,
         tool_request(&configured_model, input.clone(), 301)?,
-        None,
         CancellationToken::new(),
     )
     .await?;
@@ -687,7 +679,6 @@ async fn local_tool_and_encrypted_reasoning_round_trip_reconstructs_exact_bindin
         })
         .ok_or("tool call")?;
     assert_eq!(call.arguments(), Some(&serde_json::json!({"q":"fixture"})));
-    assert!(output.family_artifact_candidate().is_none());
     input.extend_from_slice(output.output());
     input.push(ConversationItem::new(
         EntryId::from_str("00000000-0000-4000-8000-000000000202")?,
@@ -711,7 +702,6 @@ async fn local_tool_and_encrypted_reasoning_round_trip_reconstructs_exact_bindin
     let events = execute_request(
         &reopened,
         tool_request(&reopened, input.clone(), 302)?,
-        None,
         CancellationToken::new(),
     )
     .await?;
@@ -760,7 +750,6 @@ async fn local_tool_and_encrypted_reasoning_round_trip_reconstructs_exact_bindin
     let result = execute_request(
         &changed,
         tool_request(&changed, input.clone(), 303)?,
-        None,
         CancellationToken::new(),
     )
     .await;

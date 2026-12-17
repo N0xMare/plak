@@ -1,10 +1,9 @@
 use super::{
-    ActiveFamilyArtifact, AttemptId, Digest, DigestDomain, EffectiveProviderConfigurationId,
-    ModelAdapterProfileId, ModelCacheAffinity, ModelId, ModelOperationRoot,
-    ModelPreparationContext, PreparedCacheUse, PreparedCallError, PreparedModelProjection,
-    PreparedModelProjectionContent, PreparedOutputLimit, PreparedOutputLimitSource,
-    PreparedTokenProjection, ProtocolId, ResolvedModelDescriptor, RouteId,
-    SelectedProviderConfigurationId, ValidatedRequestPlan, prepared_output_scope_identity,
+    AttemptId, Digest, DigestDomain, EffectiveProviderConfigurationId, ModelAdapterProfileId,
+    ModelCacheAffinity, ModelId, ModelOperationRoot, ModelPreparationContext, PreparedCacheUse,
+    PreparedCallError, PreparedModelProjection, PreparedModelProjectionContent,
+    PreparedOutputLimit, PreparedOutputLimitSource, PreparedTokenProjection, ProtocolId,
+    ResolvedModelDescriptor, RouteId, SelectedProviderConfigurationId, ValidatedRequestPlan,
     prepared_output_scope_identity_from_axes, validate_preparation_label, validate_prepared_digest,
     validate_prepared_wire,
 };
@@ -12,7 +11,7 @@ use super::{
 impl PreparedModelProjection {
     /// Constructs and seals the exact non-secret result of one lowering.
     ///
-    /// The descriptor, admitted plan, fresh authority, fixed artifact, exact
+    /// The descriptor, admitted plan, fresh authority, exact
     /// wire body, count projection, cache use, and output proof are checked as
     /// one trust-boundary result. No attempt/cancellation/deadline fact enters
     /// the lowering identity.
@@ -45,63 +44,13 @@ impl PreparedModelProjection {
             .authority
             .validate(descriptor, context.prepared_at)
             .map_err(|_| PreparedCallError::ScopeDrift { field: "authority" })?;
-        validate_prepared_wire(wire_digest, wire_size)?;
-        if token_projection.wire_digest != wire_digest || token_projection.wire_size != wire_size {
-            return Err(PreparedCallError::ScopeDrift {
-                field: "token projection",
-            });
-        }
         let lowering_revision = lowering_revision.into();
         let projection_revision = projection_revision.into();
         let accounting_revision = accounting_revision.into();
-        validate_preparation_label(&lowering_revision)?;
-        validate_preparation_label(&projection_revision)?;
-        validate_preparation_label(&accounting_revision)?;
-        let active_artifact = context
-            .active_family_artifact
-            .as_ref()
-            .map(ActiveFamilyArtifact::integrity);
         let cache_affinity = context
             .cache_affinity
             .as_ref()
             .map(ModelCacheAffinity::identity);
-        match cache_use {
-            PreparedCacheUse::None => {}
-            PreparedCacheUse::ActiveFamilyArtifact { artifact }
-                if active_artifact == Some(artifact) => {}
-            PreparedCacheUse::RuntimeAffinity { affinity } if cache_affinity == Some(affinity) => {}
-            PreparedCacheUse::ActiveFamilyArtifactAndRuntimeAffinity { artifact, affinity }
-                if active_artifact == Some(artifact) && cache_affinity == Some(affinity) => {}
-            PreparedCacheUse::ActiveFamilyArtifact { .. }
-            | PreparedCacheUse::RuntimeAffinity { .. }
-            | PreparedCacheUse::ActiveFamilyArtifactAndRuntimeAffinity { .. } => {
-                return Err(PreparedCallError::ScopeDrift { field: "cache use" });
-            }
-        }
-        if let Some(limit) = &output_limit {
-            match limit.source() {
-                PreparedOutputLimitSource::EnforcedWireMaximum {
-                    wire_digest: proof_wire,
-                    lowering_revision: proof_lowering,
-                    ..
-                } if *proof_wire == wire_digest && *proof_lowering == lowering_revision => {}
-                PreparedOutputLimitSource::ReleaseVerifiedHardCap { scope, .. }
-                    if *scope
-                        == prepared_output_scope_identity(
-                            descriptor,
-                            context,
-                            &protocol_family,
-                            &lowering_revision,
-                            &projection_revision,
-                            &accounting_revision,
-                        )? => {}
-                _ => {
-                    return Err(PreparedCallError::ScopeDrift {
-                        field: "output limit",
-                    });
-                }
-            }
-        }
         let authority = context.authority.execution_authority_binding()?;
         let authority_class = context.authority.authority_class_binding()?;
         let request = plan.request();
@@ -132,11 +81,12 @@ impl PreparedModelProjection {
             wire_digest,
             wire_size,
             token_projection: token_projection.identity,
-            active_artifact,
+            active_artifact: (),
             cache_affinity,
             cache_use,
             output_limit: output_limit.as_ref().map(PreparedOutputLimit::identity),
         };
+        content.validate(&token_projection, output_limit.as_ref())?;
         let identity = prepared_projection_identity(&content)?;
         Ok(Self {
             plan: content.plan,
@@ -161,7 +111,7 @@ impl PreparedModelProjection {
             wire_digest,
             wire_size,
             token_projection,
-            active_artifact,
+            active_artifact: (),
             cache_affinity,
             cache_use,
             output_limit,
@@ -197,30 +147,6 @@ impl PreparedModelProjection {
         let effective_model = descriptor
             .reported_model()
             .unwrap_or(descriptor.requested_model());
-        let content = self.identity_content();
-        let output_scope = prepared_output_scope_identity_from_axes(
-            self.descriptor_binding,
-            &self.protocol_family,
-            &self.dialect,
-            &self.route,
-            self.authority_class,
-            &self.requested_model,
-            &self.effective_model,
-            &self.adapter,
-            &self.lowering_revision,
-            &self.projection_revision,
-            &self.accounting_revision,
-        )?;
-        let cache_use_matches = match self.cache_use {
-            PreparedCacheUse::None => true,
-            PreparedCacheUse::ActiveFamilyArtifact { artifact } => {
-                self.active_artifact == Some(artifact)
-            }
-            PreparedCacheUse::RuntimeAffinity { affinity } => self.cache_affinity == Some(affinity),
-            PreparedCacheUse::ActiveFamilyArtifactAndRuntimeAffinity { artifact, affinity } => {
-                self.active_artifact == Some(artifact) && self.cache_affinity == Some(affinity)
-            }
-        };
         let checks = [
             (self.plan == plan.digest(), "plan"),
             (
@@ -258,34 +184,6 @@ impl PreparedModelProjection {
             ),
             (self.effective_model == *effective_model, "effective model"),
             (self.adapter == *descriptor.profile(), "adapter"),
-            (
-                self.token_projection.wire_digest == self.wire_digest
-                    && self.token_projection.wire_size == self.wire_size,
-                "token projection",
-            ),
-            (cache_use_matches, "cache use"),
-            (
-                self.output_limit
-                    .as_ref()
-                    .is_none_or(|limit| match limit.source() {
-                        PreparedOutputLimitSource::EnforcedWireMaximum {
-                            wire_digest,
-                            lowering_revision,
-                            ..
-                        } => {
-                            *wire_digest == self.wire_digest
-                                && *lowering_revision == self.lowering_revision
-                        }
-                        PreparedOutputLimitSource::ReleaseVerifiedHardCap { scope, .. } => {
-                            *scope == output_scope
-                        }
-                    }),
-                "output limit",
-            ),
-            (
-                prepared_projection_identity(&content)? == self.identity,
-                "identity",
-            ),
         ];
         for (valid, field) in checks {
             if !valid {
@@ -405,11 +303,6 @@ impl PreparedModelProjection {
     pub const fn token_projection(&self) -> &PreparedTokenProjection {
         &self.token_projection
     }
-    /// Returns the fixed active-artifact identity.
-    #[must_use]
-    pub const fn active_artifact(&self) -> Option<Digest> {
-        self.active_artifact
-    }
     /// Returns the fixed redacted runtime cache-affinity identity.
     #[must_use]
     pub const fn cache_affinity(&self) -> Option<Digest> {
@@ -469,7 +362,6 @@ impl PreparedModelProjection {
 
     pub(super) fn validate_recorded<E: serde::de::Error>(self) -> Result<Self, E> {
         let value = self;
-        validate_prepared_wire(value.wire_digest, value.wire_size).map_err(E::custom)?;
         validate_prepared_digest(value.plan, DigestDomain::RequestPlan)
             .and_then(|()| {
                 validate_prepared_digest(value.descriptor_binding, DigestDomain::ModelBinding)
@@ -481,78 +373,74 @@ impl PreparedModelProjection {
                 validate_prepared_digest(value.authority_class, DigestDomain::ModelBinding)
             })
             .and_then(|()| {
-                value.active_artifact.map_or(Ok(()), |digest| {
-                    validate_prepared_digest(digest, DigestDomain::Blob)
-                })
-            })
-            .and_then(|()| {
                 value.cache_affinity.map_or(Ok(()), |digest| {
                     validate_prepared_digest(digest, DigestDomain::CacheAffinity)
                 })
             })
             .map_err(E::custom)?;
-        validate_preparation_label(&value.lowering_revision)
-            .and_then(|()| validate_preparation_label(&value.projection_revision))
-            .and_then(|()| validate_preparation_label(&value.accounting_revision))
-            .map_err(E::custom)?;
         let content = value.identity_content();
-        let cache_use_matches = match value.cache_use {
-            PreparedCacheUse::None => true,
-            PreparedCacheUse::ActiveFamilyArtifact { artifact } => {
-                value.active_artifact == Some(artifact)
-            }
-            PreparedCacheUse::RuntimeAffinity { affinity } => {
-                value.cache_affinity == Some(affinity)
-            }
-            PreparedCacheUse::ActiveFamilyArtifactAndRuntimeAffinity { artifact, affinity } => {
-                value.active_artifact == Some(artifact) && value.cache_affinity == Some(affinity)
-            }
-        };
-        if !cache_use_matches {
-            return Err(E::custom(PreparedCallError::ScopeDrift {
-                field: "cache use",
-            }));
-        }
-        let output_scope = prepared_output_scope_identity_from_axes(
-            value.descriptor_binding,
-            &value.protocol_family,
-            &value.dialect,
-            &value.route,
-            value.authority_class,
-            &value.requested_model,
-            &value.effective_model,
-            &value.adapter,
-            &value.lowering_revision,
-            &value.projection_revision,
-            &value.accounting_revision,
-        )
-        .map_err(E::custom)?;
-        let output_limit_matches =
-            value
-                .output_limit
-                .as_ref()
-                .is_none_or(|limit| match limit.source() {
-                    PreparedOutputLimitSource::EnforcedWireMaximum {
-                        wire_digest,
-                        lowering_revision,
-                        ..
-                    } => {
-                        *wire_digest == value.wire_digest
-                            && *lowering_revision == value.lowering_revision
-                    }
-                    PreparedOutputLimitSource::ReleaseVerifiedHardCap { scope, .. } => {
-                        *scope == output_scope
-                    }
-                });
-        if !output_limit_matches {
-            return Err(E::custom(PreparedCallError::ScopeDrift {
-                field: "output limit",
-            }));
-        }
+        content
+            .validate(&value.token_projection, value.output_limit.as_ref())
+            .map_err(E::custom)?;
         if prepared_projection_identity(&content).map_err(E::custom)? != value.identity {
             return Err(E::custom(PreparedCallError::IntegrityMismatch));
         }
         Ok(value)
+    }
+}
+
+impl PreparedModelProjectionContent<'_> {
+    // Both constructors check the immutable wire facts. Later plan checks
+    // need only compare the external descriptor and request axes.
+    fn validate(
+        &self,
+        tokens: &PreparedTokenProjection,
+        output: Option<&PreparedOutputLimit>,
+    ) -> Result<(), PreparedCallError> {
+        validate_prepared_wire(self.wire_digest, self.wire_size)?;
+        validate_preparation_label(self.lowering_revision)?;
+        validate_preparation_label(self.projection_revision)?;
+        validate_preparation_label(self.accounting_revision)?;
+        if tokens.wire_digest != self.wire_digest || tokens.wire_size != self.wire_size {
+            return Err(PreparedCallError::ScopeDrift {
+                field: "token projection",
+            });
+        }
+        if let PreparedCacheUse::RuntimeAffinity { affinity } = self.cache_use
+            && self.cache_affinity != Some(affinity)
+        {
+            return Err(PreparedCallError::ScopeDrift { field: "cache use" });
+        }
+        let matches = match output.map(PreparedOutputLimit::source) {
+            None => true,
+            Some(PreparedOutputLimitSource::EnforcedWireMaximum {
+                wire_digest,
+                lowering_revision,
+                ..
+            }) => *wire_digest == self.wire_digest && lowering_revision == self.lowering_revision,
+            Some(PreparedOutputLimitSource::ReleaseVerifiedHardCap { scope, .. }) => {
+                *scope
+                    == prepared_output_scope_identity_from_axes(
+                        self.descriptor_binding,
+                        self.protocol_family,
+                        self.dialect,
+                        self.route,
+                        self.authority_class,
+                        self.requested_model,
+                        self.effective_model,
+                        self.adapter,
+                        self.lowering_revision,
+                        self.projection_revision,
+                        self.accounting_revision,
+                    )?
+            }
+        };
+        if !matches {
+            return Err(PreparedCallError::ScopeDrift {
+                field: "output limit",
+            });
+        }
+        Ok(())
     }
 }
 

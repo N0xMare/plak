@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use plakous_model::{
-    LanguageModel, ModelCallRecoveryOperation, ModelCallRecoveryRequest, ModelOperationRoot,
-    ModelOperationScope, ModelPreparationContext, ModelPreparationError, PreparedModelCall,
-    RuntimeModelAuthorityOperation, Timestamp, ValidatedRequestPlan,
+    LanguageModel, ModelOperationRoot, ModelOperationScope, ModelPreparationContext,
+    ModelPreparationError, PreparedModelCall, RuntimeModelAuthorityOperation, Timestamp,
+    ValidatedRequestPlan,
 };
 
 #[cfg(test)]
@@ -55,13 +55,6 @@ impl LanguageModel for GuidedModel {
         self: Arc<Self>,
     ) -> plakous_model::RuntimeModelAuthorityWaitOperation {
         Arc::clone(&self.inner).wait_for_runtime_authority()
-    }
-
-    fn recover_call(
-        self: Arc<Self>,
-        request: ModelCallRecoveryRequest,
-    ) -> ModelCallRecoveryOperation {
-        Arc::clone(&self.inner).recover_call(request)
     }
 
     fn recover_round(

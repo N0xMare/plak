@@ -22,7 +22,6 @@ async fn turn_fence_workflow_after_recovery_required_closes_the_turn_not_an_endp
     let identity = DurableCompactionIdentity::new(operation, source)?;
     let (builder, model) = recovery_compaction_fixture(
         Arc::clone(&workspace),
-        plakous_test_support::ScriptedRecoveryState::new(),
         CompactionFixtureOutcome::AmbiguousFailure(ModelError::new(
             ModelErrorKind::OutcomeUnknown,
             "summary outcome is uncertain",

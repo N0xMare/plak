@@ -58,8 +58,7 @@ use plakous_model::{
     TurnId, ValidatedRequestPlan,
 };
 use plakous_model::{
-    CountObservation, HistorySegmentKind, ModelCallRecoveryOperation, ModelCallRecoveryRequest,
-    ModelEvent, ModelOperationRoot, ResponseStarted, Usage,
+    CountObservation, HistorySegmentKind, ModelEvent, ModelOperationRoot, ResponseStarted, Usage,
 };
 use plakous_tools::{
     AlwaysAllowPolicy, FrozenToolRegistry, RegisteredToolId, ToolExecutorId, ToolOutcome,
@@ -628,8 +627,7 @@ fn completing_runtime_binding_with_capture_and_durability(
     let scripted = Arc::new(
         plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
             .with_runtime_authority(authority.clone())
-            .with_context_observation(crate::test_model::context_observation()?)
-            .with_call_recovery(plakous_test_support::ScriptedRecoveryState::new()),
+            .with_context_observation(crate::test_model::context_observation()?),
     );
     let prepared = Arc::new(Mutex::new(None));
     let model: Arc<dyn LanguageModel> = {
@@ -667,8 +665,7 @@ fn instructed_runtime_binding_for(
     let scripted = Arc::new(
         plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
             .with_runtime_authority(authority.clone())
-            .with_context_observation(crate::test_model::context_observation()?)
-            .with_call_recovery(plakous_test_support::ScriptedRecoveryState::new()),
+            .with_context_observation(crate::test_model::context_observation()?),
     );
     let model: Arc<dyn LanguageModel> = Arc::new(scripted.with_preparer(prepare_completion));
     let registry = ToolRegistryBuilder::default().freeze();
@@ -755,8 +752,7 @@ fn completing_compaction_runtime_binding_for(
         plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
             .with_runtime_authority(authority.clone())
             .with_context_observation(crate::test_model::context_observation()?)
-            .with_content_sensitive_observation()
-            .with_call_recovery(plakous_test_support::ScriptedRecoveryState::new()),
+            .with_content_sensitive_observation(),
     );
     let model: Arc<dyn LanguageModel> = Arc::new(scripted.with_preparer(prepare_completion));
     let registry = ToolRegistryBuilder::default().freeze();
@@ -1058,30 +1054,6 @@ enum CommitCutLocation {
     After,
 }
 
-#[derive(Clone)]
-struct CrashOracle {
-    recovery: plakous_test_support::ScriptedRecoveryState,
-    starts: Arc<AtomicU32>,
-    oracle_path: PathBuf,
-    count_path: PathBuf,
-}
-
-impl CrashOracle {
-    fn persist(&self) -> Result<(), SessionStoreError> {
-        let snapshot = self
-            .recovery
-            .snapshot()
-            .map_err(|_| SessionStoreError::corrupt())?;
-        durable_test_write(&self.oracle_path, &snapshot)
-            .map_err(|_| SessionStoreError::BackendUnavailable)?;
-        durable_test_write(
-            &self.count_path,
-            self.starts.load(Ordering::Acquire).to_string().as_bytes(),
-        )
-        .map_err(|_| SessionStoreError::BackendUnavailable)
-    }
-}
-
 fn durable_test_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut file = OpenOptions::new()
         .create(true)
@@ -1142,25 +1114,18 @@ struct CrashCutStore {
     no_locator_cut: Option<NoLocatorCrashCut>,
     armed: Arc<AtomicBool>,
     marker: Option<PathBuf>,
-    oracle: Option<CrashOracle>,
     commits: Arc<AtomicUsize>,
     branch_loads: Arc<AtomicUsize>,
 }
 
 impl CrashCutStore {
-    fn armed(
-        inner: SqliteRowStore,
-        cut: CompactionCrashCut,
-        marker: PathBuf,
-        oracle: CrashOracle,
-    ) -> Self {
+    fn armed(inner: SqliteRowStore, cut: CompactionCrashCut, marker: PathBuf) -> Self {
         Self {
             inner,
             cut: Some(cut),
             no_locator_cut: None,
             armed: Arc::new(AtomicBool::new(true)),
             marker: Some(marker),
-            oracle: Some(oracle),
             commits: Arc::new(AtomicUsize::new(0)),
             branch_loads: Arc::new(AtomicUsize::new(0)),
         }
@@ -1173,25 +1138,18 @@ impl CrashCutStore {
             no_locator_cut: None,
             armed: Arc::new(AtomicBool::new(false)),
             marker: None,
-            oracle: None,
             commits: Arc::new(AtomicUsize::new(0)),
             branch_loads: Arc::new(AtomicUsize::new(0)),
         }
     }
 
-    fn armed_no_locator(
-        inner: SqliteRowStore,
-        cut: NoLocatorCrashCut,
-        marker: PathBuf,
-        oracle: CrashOracle,
-    ) -> Self {
+    fn armed_no_locator(inner: SqliteRowStore, cut: NoLocatorCrashCut, marker: PathBuf) -> Self {
         Self {
             inner,
             cut: None,
             no_locator_cut: Some(cut),
             armed: Arc::new(AtomicBool::new(true)),
             marker: Some(marker),
-            oracle: Some(oracle),
             commits: Arc::new(AtomicUsize::new(0)),
             branch_loads: Arc::new(AtomicUsize::new(0)),
         }
@@ -1224,9 +1182,7 @@ impl CrashCutStore {
     }
 
     async fn mark_and_park(&self) -> Result<(), SessionStoreError> {
-        let oracle = self.oracle.as_ref().ok_or(SessionStoreError::corrupt())?;
         let marker = self.marker.as_ref().ok_or(SessionStoreError::corrupt())?;
-        oracle.persist()?;
         durable_test_write(marker, b"ready").map_err(|_| SessionStoreError::BackendUnavailable)?;
         std::future::pending::<Result<(), SessionStoreError>>().await
     }
@@ -1262,41 +1218,15 @@ struct CrashRecoveryModel {
     descriptor: ResolvedModelDescriptor,
     authority: RuntimeModelAuthority,
     observation: CountObservation,
-    recovery: plakous_test_support::ScriptedRecoveryState,
     starts: Arc<AtomicU32>,
     count_path: PathBuf,
-    recovery_locator: bool,
     outcome_unknown: bool,
     start_marker: Option<PathBuf>,
     preparations: AtomicUsize,
-    recoveries: AtomicUsize,
 }
 
 impl CrashRecoveryModel {
     fn new(
-        descriptor: ResolvedModelDescriptor,
-        account: &[u8],
-        recovery: plakous_test_support::ScriptedRecoveryState,
-        starts: Arc<AtomicU32>,
-        count_path: PathBuf,
-    ) -> TestResult<Arc<Self>> {
-        let authority = scripted_authority(&descriptor, account)?;
-        Ok(Arc::new(Self {
-            descriptor,
-            authority,
-            observation: crate::test_model::context_observation()?,
-            recovery,
-            starts,
-            count_path,
-            recovery_locator: true,
-            outcome_unknown: false,
-            start_marker: None,
-            preparations: AtomicUsize::new(0),
-            recoveries: AtomicUsize::new(0),
-        }))
-    }
-
-    fn no_locator(
         descriptor: ResolvedModelDescriptor,
         account: &[u8],
         starts: Arc<AtomicU32>,
@@ -1304,27 +1234,17 @@ impl CrashRecoveryModel {
         outcome_unknown: bool,
         start_marker: Option<PathBuf>,
     ) -> TestResult<Arc<Self>> {
-        let model = Self::new(
+        let authority = scripted_authority(&descriptor, account)?;
+        Ok(Arc::new(Self {
             descriptor,
-            account,
-            plakous_test_support::ScriptedRecoveryState::new(),
+            authority,
+            observation: crate::test_model::context_observation()?,
             starts,
             count_path,
-        )?;
-        let model = Arc::into_inner(model).ok_or("new crash model was unexpectedly shared")?;
-        Ok(Arc::new(Self {
-            recovery_locator: false,
             outcome_unknown,
             start_marker,
-            ..model
+            preparations: AtomicUsize::new(0),
         }))
-    }
-
-    fn work_counts(&self) -> (usize, usize) {
-        (
-            self.preparations.load(Ordering::Acquire),
-            self.recoveries.load(Ordering::Acquire),
-        )
     }
 }
 
@@ -1338,20 +1258,6 @@ impl LanguageModel for CrashRecoveryModel {
             .validate(&self.descriptor, checked_at)
             .map(|()| self.authority.clone());
         Box::pin(async move { result })
-    }
-
-    fn recover_call(
-        self: Arc<Self>,
-        request: ModelCallRecoveryRequest,
-    ) -> ModelCallRecoveryOperation {
-        self.recoveries.fetch_add(1, Ordering::AcqRel);
-        let scripted = Arc::new(
-            plakous_test_support::ScriptedModel::new(self.descriptor.clone(), [])
-                .with_runtime_authority(self.authority.clone())
-                .with_context_observation(self.observation.clone())
-                .with_call_recovery(self.recovery.clone()),
-        );
-        scripted.recover_call(request)
     }
 
     fn prepare_call(
@@ -1419,17 +1325,12 @@ impl LanguageModel for CrashRecoveryModel {
                 .with_runtime_authority(self.authority.clone())
                 .with_context_observation(self.observation.clone())
                 .with_content_sensitive_observation();
-        let scripted = if self.recovery_locator {
-            scripted.with_call_recovery(self.recovery.clone())
-        } else {
-            scripted
-        };
         let scripted = Arc::new(scripted);
         let prepared = scripted.prepare_call(plan, context)?;
         let starts = Arc::clone(&self.starts);
         let count_path = self.count_path.clone();
         let start_marker = self.start_marker.clone();
-        Ok(prepared.map_start_with_control(move |start| {
+        Ok(prepared.map_start(move |start| {
             Box::pin(async move {
                 let next = starts.fetch_add(1, Ordering::AcqRel).saturating_add(1);
                 durable_test_write(&count_path, next.to_string().as_bytes()).map_err(|_| {
@@ -1458,7 +1359,6 @@ struct CompactionCrashPaths {
     root: PathBuf,
     database: PathBuf,
     marker: PathBuf,
-    oracle: PathBuf,
     physical_starts: PathBuf,
     source: PathBuf,
 }
@@ -1468,7 +1368,6 @@ impl CompactionCrashPaths {
         Self {
             database: root.join("sessions.sqlite3"),
             marker: root.join("cut.reached"),
-            oracle: root.join("provider-oracle.json"),
             physical_starts: root.join("physical-starts"),
             source: root.join("source-locator"),
             root,
@@ -1551,20 +1450,9 @@ async fn run_paid_compaction_crash_child(
     paths: &CompactionCrashPaths,
 ) -> TestResult {
     durable_test_write(&paths.physical_starts, b"0")?;
-    let recovery = plakous_test_support::ScriptedRecoveryState::new();
     let starts = Arc::new(AtomicU32::new(0));
     let sqlite = SqliteRowStore::open(&paths.database, MemoryStoreLimits::default())?;
-    let store = Arc::new(CrashCutStore::armed(
-        sqlite,
-        cut,
-        paths.marker.clone(),
-        CrashOracle {
-            recovery: recovery.clone(),
-            starts: Arc::clone(&starts),
-            oracle_path: paths.oracle.clone(),
-            count_path: paths.physical_starts.clone(),
-        },
-    ));
+    let store = Arc::new(CrashCutStore::armed(sqlite, cut, paths.marker.clone()));
     let sessions = AgentSessions::new(SessionBackend::from_store(
         store.clone(),
         RuntimeDurability::Required,
@@ -1603,9 +1491,10 @@ async fn run_paid_compaction_crash_child(
     let model = CrashRecoveryModel::new(
         descriptor()?,
         b"sqlite-sigkill-account",
-        recovery,
         starts,
         paths.physical_starts.clone(),
+        false,
+        None,
     )?;
     let result = sessions
         .compact(CompactSessionRequest::new(
@@ -1624,19 +1513,12 @@ async fn run_no_locator_crash_child(
     paths: &CompactionCrashPaths,
 ) -> TestResult {
     durable_test_write(&paths.physical_starts, b"0")?;
-    let recovery = plakous_test_support::ScriptedRecoveryState::new();
     let starts = Arc::new(AtomicU32::new(0));
     let sqlite = SqliteRowStore::open(&paths.database, MemoryStoreLimits::default())?;
     let store = Arc::new(CrashCutStore::armed_no_locator(
         sqlite,
         cut,
         paths.marker.clone(),
-        CrashOracle {
-            recovery,
-            starts: Arc::clone(&starts),
-            oracle_path: paths.oracle.clone(),
-            count_path: paths.physical_starts.clone(),
-        },
     ));
     let sessions = AgentSessions::new(SessionBackend::from_store(
         store.clone(),
@@ -1673,7 +1555,7 @@ async fn run_no_locator_crash_child(
         return Err("no-locator source did not reopen as an attached driver".into());
     };
     durable_test_write(&paths.source, source.to_string().as_bytes())?;
-    let model = CrashRecoveryModel::no_locator(
+    let model = CrashRecoveryModel::new(
         descriptor()?,
         b"sqlite-sigkill-no-locator-account",
         starts,
@@ -1724,26 +1606,19 @@ async fn verify_compaction_reopen(
         || -> TestResult<u32> { Ok(std::fs::read_to_string(&paths.physical_starts)?.parse()?) };
     assert_eq!(physical_starts()?, expected_starts);
     let starts = Arc::new(AtomicU32::new(expected_starts));
-    let model = if paid.is_some() {
-        CrashRecoveryModel::new(
-            descriptor()?,
-            b"sqlite-sigkill-account",
-            plakous_test_support::ScriptedRecoveryState::from_snapshot(&std::fs::read(
-                &paths.oracle,
-            )?)?,
-            starts,
-            paths.physical_starts.clone(),
-        )?
+    let account: &[u8] = if paid.is_some() {
+        b"sqlite-sigkill-account"
     } else {
-        CrashRecoveryModel::no_locator(
-            descriptor()?,
-            b"sqlite-sigkill-no-locator-account",
-            starts,
-            paths.physical_starts.clone(),
-            false,
-            None,
-        )?
+        b"sqlite-sigkill-no-locator-account"
     };
+    let model = CrashRecoveryModel::new(
+        descriptor()?,
+        account,
+        starts,
+        paths.physical_starts.clone(),
+        false,
+        None,
+    )?;
     let workspace = Arc::new(WorkspacePolicy::host(&paths.root, ".")?);
     let store = Arc::new(CrashCutStore::observing(SqliteRowStore::open(
         &paths.database,
@@ -1783,7 +1658,7 @@ async fn verify_compaction_reopen(
     };
     for attempt in 0..2 {
         let commits = store.commit_count();
-        let work = model.work_counts();
+        let work = model.preparations.load(Ordering::Acquire);
         let OpenSessionOutcome::Opened { session, .. } = sessions
             .open(OpenSessionRequest::new(
                 SessionOperationId::new(format!("reopen:compaction:{attempt}"))?,
@@ -1798,7 +1673,7 @@ async fn verify_compaction_reopen(
         if attempt == 1 {
             assert_eq!(settled, at);
             assert_eq!(store.commit_count(), commits);
-            assert_eq!(model.work_counts(), work);
+            assert_eq!(model.preparations.load(Ordering::Acquire), work);
         }
         assert_eq!(physical_starts()?, expected_starts);
         let rows = store.open(source.session_id()).await?;
@@ -1806,11 +1681,10 @@ async fn verify_compaction_reopen(
         assert_eq!(rows.session.head.checkpoint, settled.checkpoint_id());
         let commits = store.commit_count();
         // Folding a recorded summary measures the successor locally; no cut
-        // may ask the provider for a recovery or dispatch another call.
-        let measured = model.work_counts();
-        assert_eq!(measured.1, 0);
+        // may dispatch another call.
+        let measured = model.preparations.load(Ordering::Acquire);
         if !applied || paid == Some(CompactionCrashCut::SuccessReceiptLost) {
-            assert_eq!(measured.0, 0);
+            assert_eq!(measured, 0);
         }
         let receipt = sessions
             .compact(request(operation.clone(), source)?)
@@ -1835,7 +1709,7 @@ async fn verify_compaction_reopen(
             assert_eq!(rows.provider_state, before.provider_state);
         }
         assert_eq!(store.commit_count(), commits);
-        assert_eq!(model.work_counts(), measured);
+        assert_eq!(model.preparations.load(Ordering::Acquire), measured);
         assert_eq!(physical_starts()?, expected_starts);
         at = settled;
     }
@@ -1862,14 +1736,13 @@ async fn verify_compaction_reopen(
         assert_eq!(from, at);
         assert_ne!(target, at);
         assert_eq!(session.release().await?, target);
-        let work = model.work_counts();
-        assert!(work.0 > 0);
-        assert_eq!(work.1, 0);
+        let work = model.preparations.load(Ordering::Acquire);
+        assert!(work > 0);
         let repeated = sessions.compact(request(retry.clone(), at)?).await?;
         assert!(matches!(repeated, CompactSessionOutcome::Compacted {
             operation_id, source, target: to, ..
         } if operation_id == retry && source == at && to == target));
-        assert_eq!(model.work_counts(), work);
+        assert_eq!(model.preparations.load(Ordering::Acquire), work);
         assert_eq!(physical_starts()?, expected_starts + 1);
     }
     Ok(())
@@ -4184,8 +4057,7 @@ mod portable_history {
         let scripted = Arc::new(
             plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
                 .with_runtime_authority(authority.clone())
-                .with_context_observation(crate::test_model::context_observation()?)
-                .with_call_recovery(plakous_test_support::ScriptedRecoveryState::new()),
+                .with_context_observation(crate::test_model::context_observation()?),
         );
         let history = Arc::new(Mutex::new(None));
         let model: Arc<dyn LanguageModel> = {

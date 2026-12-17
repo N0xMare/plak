@@ -1,6 +1,6 @@
 //! Pull-driven deterministic model scenarios for neutral conformance tests.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
 use std::num::NonZeroU32;
@@ -10,18 +10,14 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 use futures_core::Stream;
-use serde::{Deserialize, Serialize};
-use thiserror::Error;
 
 use plakous_model::{
     BlockStart, BlockStarted, CancellationToken, CanonicalHistory, CountObservation, Digest,
-    DigestDomain, LanguageModel, ModelCallContext, ModelCallRecoveryError,
-    ModelCallRecoveryOperation, ModelCallRecoveryRequest, ModelCallRecoveryResult, ModelError,
-    ModelErrorKind, ModelEvent, ModelPreparationContext, ModelPreparationError,
-    ModelPreparationErrorKind, ModelRequest, ModelResponse, ModelStream, OutputLocation,
-    PreparedCacheUse, PreparedCallError, PreparedCallRecord, PreparedModelCall,
-    PreparedModelProjection, PreparedOutputLimit, PreparedTokenProjection,
-    ProviderCallRecoveryLocator, ResolvedModelDescriptor, ResponseStarted, RuntimeModelAuthority,
+    DigestDomain, LanguageModel, ModelCallContext, ModelError, ModelErrorKind, ModelEvent,
+    ModelPreparationContext, ModelPreparationError, ModelPreparationErrorKind, ModelRequest,
+    ModelResponse, ModelStream, OutputLocation, PreparedCacheUse, PreparedCallError,
+    PreparedCallRecord, PreparedModelCall, PreparedModelProjection, PreparedOutputLimit,
+    PreparedTokenProjection, ResolvedModelDescriptor, ResponseStarted, RuntimeModelAuthority,
     RuntimeModelAuthorityError, RuntimeModelAuthorityOperation, StartModelCall, Timestamp,
     ValidatedRequestPlan,
 };
@@ -248,15 +244,14 @@ impl ModelScenario {
     /// — the pre-harness-plan form and [`ExpectedRequest::Any`] — cannot know
     /// the digest in advance and would otherwise script a response that the
     /// runtime rejects as belonging to another plan.
-    fn bind_runtime_plan_digest(&mut self, plan_digest: Digest) -> Result<(), ModelError> {
+    fn bind_runtime_plan_digest(&mut self, plan_digest: Digest) {
         if matches!(
             self.expected,
             ExpectedRequest::Exact(_) | ExpectedRequest::PlanDigest(_)
         ) {
-            return Ok(());
+            return;
         }
-        let mut steps = self.steps.clone();
-        for step in &mut steps {
+        for step in &mut self.steps {
             let ScenarioStep::Emit(event) = step else {
                 continue;
             };
@@ -269,12 +264,6 @@ impl ModelScenario {
                     .with_metadata(started.metadata().clone());
                 }
                 ModelEvent::ResponseCompleted(response) => {
-                    if response.family_artifact_candidate().is_some() {
-                        return Err(ModelError::new(
-                            ModelErrorKind::InvalidEvent,
-                            "scripted response with a family artifact cannot rebind its plan digest",
-                        ));
-                    }
                     *response = ModelResponse::new(
                         response.output().to_vec(),
                         response.finish().clone(),
@@ -287,8 +276,6 @@ impl ModelScenario {
                 _ => {}
             }
         }
-        self.steps = steps;
-        Ok(())
     }
 }
 
@@ -315,302 +302,6 @@ fn exactly_matches_before_runtime_harness_plan(
         && expected.native() == actual.native()
 }
 
-#[allow(
-    clippy::large_enum_variant,
-    reason = "deterministic recovery fixtures retain exact terminal values inline"
-)]
-#[derive(Clone, Debug, Deserialize, Serialize)]
-enum ScriptedRecoveryOutcome {
-    NotDispatched,
-    Ambiguous,
-    Completed(ModelResponse),
-    DefinitelyFailed(ModelError),
-}
-
-#[derive(Clone, Debug)]
-struct ScriptedRecoveryEntry {
-    record: PreparedCallRecord,
-    request: ModelCallRecoveryRequest,
-    outcome: ScriptedRecoveryOutcome,
-    starts: u32,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct ScriptedRecoverySnapshotEntry {
-    record: PreparedCallRecord,
-    outcome: ScriptedRecoveryOutcome,
-    starts: u32,
-}
-
-const MAX_SCRIPTED_RECOVERY_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
-
-/// Invalid deterministic scripted recovery snapshot.
-#[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
-#[non_exhaustive]
-pub enum ScriptedRecoverySnapshotError {
-    /// Exact provider recovery scope or terminal facts were invalid.
-    #[error(transparent)]
-    Recovery(#[from] ModelCallRecoveryError),
-    /// Snapshot encoding or decoding failed.
-    #[error("scripted provider call recovery snapshot codec failed")]
-    Codec,
-    /// Snapshot facts were duplicate or contradictory.
-    #[error("scripted provider call recovery snapshot is invalid")]
-    Invalid,
-    /// Snapshot bytes exceeded the strict test bound.
-    #[error("scripted provider call recovery snapshot exceeds its retention bound")]
-    TooLarge,
-}
-
-/// Restart-shareable deterministic provider-call recovery authority.
-///
-/// A fresh [`ScriptedModel`] may be given a clone of this value to simulate a
-/// process restart. The state is keyed only by the sealed locator/request, and
-/// recovery reads it without consuming scenarios or starting a call.
-#[derive(Clone, Default)]
-pub struct ScriptedRecoveryState {
-    entries: Arc<Mutex<HashMap<Digest, ScriptedRecoveryEntry>>>,
-}
-
-impl ScriptedRecoveryState {
-    /// Creates an empty deterministic recovery registry.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    fn register(&self, record: PreparedCallRecord) -> Result<(), ModelCallRecoveryError> {
-        let request = record.recovery_request()?;
-        let mut entries = match self.entries.lock() {
-            Ok(entries) => entries,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        match entries.get(&request.identity()) {
-            Some(entry) if entry.request == request => Ok(()),
-            Some(_) => Err(ModelCallRecoveryError::ForeignScope {
-                field: "scripted recovery registry",
-            }),
-            None => {
-                entries.insert(
-                    request.identity(),
-                    ScriptedRecoveryEntry {
-                        record,
-                        request,
-                        outcome: ScriptedRecoveryOutcome::NotDispatched,
-                        starts: 0,
-                    },
-                );
-                Ok(())
-            }
-        }
-    }
-
-    /// Serializes the complete deterministic recovery authority for restart tests.
-    ///
-    /// # Errors
-    ///
-    /// Rejects serialization failure or a snapshot beyond the scripted bound.
-    pub fn snapshot(&self) -> Result<Vec<u8>, ScriptedRecoverySnapshotError> {
-        let entries = match self.entries.lock() {
-            Ok(entries) => entries,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let mut snapshot = entries
-            .values()
-            .map(|entry| ScriptedRecoverySnapshotEntry {
-                record: entry.record.clone(),
-                outcome: entry.outcome.clone(),
-                starts: entry.starts,
-            })
-            .collect::<Vec<_>>();
-        snapshot.sort_by(|left, right| {
-            left.record
-                .identity()
-                .identity_bytes()
-                .cmp(&right.record.identity().identity_bytes())
-        });
-        let bytes =
-            serde_json::to_vec(&snapshot).map_err(|_| ScriptedRecoverySnapshotError::Codec)?;
-        if bytes.len() > MAX_SCRIPTED_RECOVERY_SNAPSHOT_BYTES {
-            return Err(ScriptedRecoverySnapshotError::TooLarge);
-        }
-        Ok(bytes)
-    }
-
-    /// Reconstructs a fresh deterministic recovery authority from a snapshot.
-    ///
-    /// # Errors
-    ///
-    /// Rejects oversized, malformed, duplicate, contradictory, or foreign
-    /// prepared/outcome state.
-    pub fn from_snapshot(bytes: &[u8]) -> Result<Self, ScriptedRecoverySnapshotError> {
-        if bytes.len() > MAX_SCRIPTED_RECOVERY_SNAPSHOT_BYTES {
-            return Err(ScriptedRecoverySnapshotError::TooLarge);
-        }
-        let snapshot: Vec<ScriptedRecoverySnapshotEntry> =
-            serde_json::from_slice(bytes).map_err(|_| ScriptedRecoverySnapshotError::Codec)?;
-        let state = Self::new();
-        for entry in snapshot {
-            let request = entry.record.recovery_request()?;
-            let valid_starts = matches!(&entry.outcome, ScriptedRecoveryOutcome::NotDispatched)
-                && entry.starts == 0
-                || !matches!(&entry.outcome, ScriptedRecoveryOutcome::NotDispatched)
-                    && entry.starts == 1;
-            if !valid_starts {
-                return Err(ScriptedRecoverySnapshotError::Invalid);
-            }
-            match &entry.outcome {
-                ScriptedRecoveryOutcome::NotDispatched => {
-                    ModelCallRecoveryResult::proven_not_dispatched(&request, None)?;
-                }
-                ScriptedRecoveryOutcome::Ambiguous => {
-                    ModelCallRecoveryResult::ambiguous(&request, None, None)?;
-                }
-                ScriptedRecoveryOutcome::Completed(response) => {
-                    ModelCallRecoveryResult::completed(
-                        &request,
-                        response.clone(),
-                        response.usage(),
-                        None,
-                    )?;
-                }
-                ScriptedRecoveryOutcome::DefinitelyFailed(error) => {
-                    ModelCallRecoveryResult::definitely_failed(
-                        &request,
-                        error.clone(),
-                        None,
-                        None,
-                    )?;
-                }
-            }
-            let mut entries = match state.entries.lock() {
-                Ok(entries) => entries,
-                Err(poisoned) => poisoned.into_inner(),
-            };
-            if entries
-                .insert(
-                    request.identity(),
-                    ScriptedRecoveryEntry {
-                        record: entry.record,
-                        request,
-                        outcome: entry.outcome,
-                        starts: entry.starts,
-                    },
-                )
-                .is_some()
-            {
-                return Err(ScriptedRecoverySnapshotError::Invalid);
-            }
-        }
-        Ok(state)
-    }
-
-    fn begin(&self, request: &ModelCallRecoveryRequest) -> bool {
-        let mut entries = match self.entries.lock() {
-            Ok(entries) => entries,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let Some(entry) = entries.get_mut(&request.identity()) else {
-            return false;
-        };
-        if entry.request != *request
-            || !matches!(entry.outcome, ScriptedRecoveryOutcome::NotDispatched)
-        {
-            return false;
-        }
-        entry.starts = entry.starts.saturating_add(1);
-        entry.outcome = ScriptedRecoveryOutcome::Ambiguous;
-        true
-    }
-
-    fn complete(&self, request: &ModelCallRecoveryRequest, response: ModelResponse) {
-        let mut entries = match self.entries.lock() {
-            Ok(entries) => entries,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if let Some(entry) = entries.get_mut(&request.identity())
-            && entry.request == *request
-            && matches!(entry.outcome, ScriptedRecoveryOutcome::Ambiguous)
-        {
-            entry.outcome = ScriptedRecoveryOutcome::Completed(response);
-        }
-    }
-
-    fn fail(&self, request: &ModelCallRecoveryRequest, error: ModelError) {
-        let mut entries = match self.entries.lock() {
-            Ok(entries) => entries,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if let Some(entry) = entries.get_mut(&request.identity())
-            && entry.request == *request
-            && matches!(entry.outcome, ScriptedRecoveryOutcome::Ambiguous)
-            && error.kind() != ModelErrorKind::OutcomeUnknown
-        {
-            entry.outcome = ScriptedRecoveryOutcome::DefinitelyFailed(error);
-        }
-    }
-
-    fn recover(
-        &self,
-        request: &ModelCallRecoveryRequest,
-    ) -> Result<ModelCallRecoveryResult, ModelCallRecoveryError> {
-        let entries = match self.entries.lock() {
-            Ok(entries) => entries,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let Some(entry) = entries.get(&request.identity()) else {
-            return ModelCallRecoveryResult::unavailable(request);
-        };
-        if entry.request != *request {
-            return ModelCallRecoveryResult::unavailable(request);
-        }
-        match &entry.outcome {
-            ScriptedRecoveryOutcome::NotDispatched => {
-                ModelCallRecoveryResult::proven_not_dispatched(request, None)
-            }
-            ScriptedRecoveryOutcome::Ambiguous => {
-                ModelCallRecoveryResult::ambiguous(request, None, None)
-            }
-            ScriptedRecoveryOutcome::Completed(response) => ModelCallRecoveryResult::completed(
-                request,
-                response.clone(),
-                response.usage(),
-                None,
-            ),
-            ScriptedRecoveryOutcome::DefinitelyFailed(error) => {
-                ModelCallRecoveryResult::definitely_failed(request, error.clone(), None, None)
-            }
-        }
-    }
-
-    /// Returns the number of admitted physical starts for one exact locator.
-    #[must_use]
-    pub fn start_count(&self, request: &ModelCallRecoveryRequest) -> u32 {
-        let entries = match self.entries.lock() {
-            Ok(entries) => entries,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        entries
-            .get(&request.identity())
-            .filter(|entry| entry.request == *request)
-            .map_or(0, |entry| entry.starts)
-    }
-}
-
-impl fmt::Debug for ScriptedRecoveryState {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let entries = match self.entries.lock() {
-            Ok(entries) => entries.len(),
-            Err(poisoned) => poisoned.into_inner().len(),
-        };
-        formatter
-            .debug_struct("ScriptedRecoveryState")
-            .field("tracked_calls", &entries)
-            .finish_non_exhaustive()
-    }
-}
-
 /// A pull-driven, transport-free implementation of [`LanguageModel`].
 pub struct ScriptedModel {
     descriptor: ResolvedModelDescriptor,
@@ -619,7 +310,6 @@ pub struct ScriptedModel {
     /// Replace the observation's token count with canonical history bytes.
     content_sensitive_observation: bool,
     content_filter_instruction: Option<String>,
-    recovery: Option<ScriptedRecoveryState>,
     /// Wire maximum sealed at preparation, when it must differ from the request bound.
     prepared_output_limit: Option<NonZeroU32>,
     scenarios: Mutex<VecDeque<ModelScenario>>,
@@ -640,7 +330,6 @@ impl ScriptedModel {
             context_observation: None,
             content_sensitive_observation: false,
             content_filter_instruction: None,
-            recovery: None,
             prepared_output_limit: None,
             scenarios: Mutex::new(scenarios.into_iter().collect()),
             captured_plans: Mutex::new(Vec::new()),
@@ -655,7 +344,6 @@ impl ScriptedModel {
     }
 
     /// Keep scripted authority revalidation and provide test-specific preparation.
-    /// Recovery stays unsupported, even if the scripted preparation records a locator.
     #[must_use]
     pub fn with_preparer<F>(self: Arc<Self>, prepare: F) -> impl LanguageModel
     where
@@ -727,13 +415,6 @@ impl ScriptedModel {
     #[must_use]
     pub fn with_content_filter_instruction(mut self, instruction: String) -> Self {
         self.content_filter_instruction = Some(instruction);
-        self
-    }
-
-    /// Opts this scripted fixture into restart-safe provider-call recovery.
-    #[must_use]
-    pub fn with_call_recovery(mut self, recovery: ScriptedRecoveryState) -> Self {
-        self.recovery = Some(recovery);
         self
     }
 
@@ -836,23 +517,6 @@ impl LanguageModel for ScriptedModel {
         Box::pin(async move { result })
     }
 
-    fn recover_call(
-        self: Arc<Self>,
-        request: ModelCallRecoveryRequest,
-    ) -> ModelCallRecoveryOperation {
-        let result = self.recovery.as_ref().map_or_else(
-            || ModelCallRecoveryResult::unsupported(&request),
-            |recovery| {
-                if request.validate_for_descriptor(&self.descriptor).is_err() {
-                    ModelCallRecoveryResult::unavailable(&request)
-                } else {
-                    recovery.recover(&request)
-                }
-            },
-        );
-        Box::pin(async move { result })
-    }
-
     fn prepare_call(
         self: Arc<Self>,
         plan: ValidatedRequestPlan,
@@ -869,39 +533,13 @@ impl LanguageModel for ScriptedModel {
         if !expected_authority.same_selected_authority(context.authority()) {
             return Err(RuntimeModelAuthorityError::ForeignAuthority.into());
         }
-        let recovery_receipt = self
-            .recovery
-            .as_ref()
-            .map(|_| {
-                Digest::sha256(
-                    DigestDomain::ProviderOperation,
-                    1,
-                    &[
-                        b"plakous-model/scripted-provider-recovery-receipt-v1",
-                        &plan.digest().identity_bytes(),
-                    ],
-                )
-                .map(|digest| *digest.bytes())
-            })
-            .transpose()
-            .map_err(PreparedCallError::from)?;
-        let wire = recovery_receipt
-            .map_or_else(
-                || serde_json::to_vec(&(plan.request().model_input_identity(), plan.decisions())),
-                |receipt| {
-                    serde_json::to_vec(&(
-                        plan.request().model_input_identity(),
-                        plan.decisions(),
-                        receipt,
-                    ))
-                },
-            )
+        let wire = serde_json::to_vec(&(plan.request().model_input_identity(), plan.decisions()))
             .map_err(|_| {
-                ModelPreparationError::rejected(
-                    ModelPreparationErrorKind::Projection,
-                    "scripted request projection serialization failed",
-                )
-            })?;
+            ModelPreparationError::rejected(
+                ModelPreparationErrorKind::Projection,
+                "scripted request projection serialization failed",
+            )
+        })?;
         let wire_size = u64::try_from(wire.len()).map_err(|_| {
             ModelPreparationError::rejected(
                 ModelPreparationErrorKind::ResourceLimit,
@@ -982,27 +620,8 @@ impl LanguageModel for ScriptedModel {
             PreparedCacheUse::None,
             output_limit,
         )?;
-        let recovery_locator = recovery_receipt
-            .map(|receipt| ProviderCallRecoveryLocator::seal(&projection, NonZeroU32::MIN, receipt))
-            .transpose()
-            .map_err(PreparedCallError::from)?;
-        let record = PreparedCallRecord::for_prepared_with_recovery_locator(
-            &self.descriptor,
-            &plan,
-            projection,
-            &context,
-            recovery_locator,
-        )?;
-        let recovery_request = record
-            .recovery_locator()
-            .map(|_| record.recovery_request())
-            .transpose()
-            .map_err(PreparedCallError::from)?;
-        if let Some(recovery) = &self.recovery {
-            recovery
-                .register(record.clone())
-                .map_err(PreparedCallError::from)?;
-        }
+        let record =
+            PreparedCallRecord::for_prepared(&self.descriptor, &plan, projection, &context)?;
         let captured_record = record.clone();
         let prepared_wire: Arc<[u8]> = wire.into();
         Ok(PreparedModelCall::new(record, move |call_context| {
@@ -1012,7 +631,6 @@ impl LanguageModel for ScriptedModel {
                 record: Some(captured_record),
                 prepared_wire: Some(prepared_wire),
                 call_context: Some(call_context),
-                recovery_request,
                 scenario: None,
                 loaded: false,
                 completed: false,
@@ -1059,7 +677,6 @@ struct ScriptStartFuture {
     record: Option<PreparedCallRecord>,
     prepared_wire: Option<Arc<[u8]>>,
     call_context: Option<ModelCallContext>,
-    recovery_request: Option<ModelCallRecoveryRequest>,
     scenario: Option<ModelScenario>,
     loaded: bool,
     completed: bool,
@@ -1146,21 +763,7 @@ impl Future for ScriptStartFuture {
                     format!("prepared request did not match scenario; plan digest {plan_digest}"),
                 )));
             }
-            if let Err(error) = scenario.bind_runtime_plan_digest(plan_digest) {
-                self.model.restore_scenario(scenario);
-                self.completed = true;
-                return Poll::Ready(Err(error));
-            }
-            if let (Some(recovery), Some(request)) = (&self.model.recovery, &self.recovery_request)
-                && !recovery.begin(request)
-            {
-                self.model.restore_scenario(scenario);
-                self.completed = true;
-                return Poll::Ready(Err(ModelError::new(
-                    ModelErrorKind::OutcomeUnknown,
-                    "scripted provider call locator was already started",
-                )));
-            }
+            scenario.bind_runtime_plan_digest(plan_digest);
             self.model.capture(plan.clone(), record.clone());
             self.scenario = Some(scenario);
             self.loaded = true;
@@ -1203,11 +806,6 @@ impl Future for ScriptStartFuture {
             }
             ScenarioStart::Error(error) => {
                 let error = error.clone();
-                if let (Some(recovery), Some(request)) =
-                    (&self.model.recovery, &self.recovery_request)
-                {
-                    recovery.fail(request, error.clone());
-                }
                 self.completed = true;
                 Poll::Ready(Err(error))
             }
@@ -1234,18 +832,12 @@ impl ScriptStartFuture {
         self.plan = None;
         self.record = None;
         self.prepared_wire = None;
-        let recovery = self
-            .model
-            .recovery
-            .clone()
-            .zip(self.recovery_request.take());
         self.completed = true;
         Poll::Ready(Ok(Box::pin(ScriptStream {
             steps: scenario.steps.into(),
             call_context,
             terminal: false,
             completed_response: false,
-            recovery,
         })))
     }
 }
@@ -1265,7 +857,6 @@ struct ScriptStream {
     call_context: ModelCallContext,
     terminal: bool,
     completed_response: bool,
-    recovery: Option<(ScriptedRecoveryState, ModelCallRecoveryRequest)>,
 }
 
 impl Stream for ScriptStream {
@@ -1293,11 +884,8 @@ impl Stream for ScriptStream {
                     let Some(ScenarioStep::Emit(event)) = self.steps.pop_front() else {
                         return Poll::Pending;
                     };
-                    if let ModelEvent::ResponseCompleted(response) = &event {
+                    if let ModelEvent::ResponseCompleted(_) = &event {
                         self.completed_response = true;
-                        if let Some((recovery, request)) = &self.recovery {
-                            recovery.complete(request, response.clone());
-                        }
                     }
                     return Poll::Ready(Some(Ok(event)));
                 }
@@ -1325,9 +913,6 @@ impl Stream for ScriptStream {
                     let Some(ScenarioStep::Error(error)) = self.steps.pop_front() else {
                         return Poll::Pending;
                     };
-                    if let Some((recovery, request)) = &self.recovery {
-                        recovery.fail(request, error.clone());
-                    }
                     self.terminal = true;
                     return Poll::Ready(Some(Err(error)));
                 }

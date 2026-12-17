@@ -2,7 +2,7 @@
 //! seed a new one.
 //!
 //! The carrier holds committed history and named JSON values, but no live
-//! operation ledger, context anchors, family artifacts or provider
+//! operation ledger, context anchors or provider
 //! continuation. Provider-opaque replay material (encrypted reasoning,
 //! thinking signatures, opaque items, native compaction items) travels with it
 //! but seeds the new session only when the seeding runtime binds the same

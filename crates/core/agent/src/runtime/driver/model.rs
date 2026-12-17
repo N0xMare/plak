@@ -4,8 +4,8 @@ use crate::runtime::admission::validate_configuration_runtime_authority;
 use crate::runtime::compaction::request::compact_runtime_endpoint_error;
 use crate::runtime::continuation::{previous_response, runtime_component};
 use crate::runtime::driver::model_cleanup::{
-    ModelCleanupOutcome, agent_model_timeout, ambiguous_compaction_error,
-    join_cancelled_control_start, join_cancelled_control_stream,
+    ModelCleanupOutcome, agent_model_timeout, join_cancelled_model_start,
+    join_cancelled_model_stream,
 };
 use crate::runtime::driver::{Driver, ModelOperationResult, ModelStartAdmission, RoundRequest};
 use crate::runtime::observation::budget::observation_bytes_for_sent_status;
@@ -22,10 +22,9 @@ use futures_util::StreamExt;
 use plakous_model::{
     AttemptId, ContextStatus, ContextStatusKind, ConversationView, ModelCacheAffinity,
     ModelCallContext, ModelError, ModelErrorKind, ModelErrorPhase, ModelEvent, ModelOperationRoot,
-    ModelPreparationContext, ModelPreparationError, ModelRequest, ModelResponse, ModelStreamItem,
-    PreparedModelCall, ProviderCallRecoveryLocatorStage, ProviderState, RequestMetadata,
-    ResolvedModelDescriptor, StableRequestPrefix, Timestamp, ToolChoice, Usage,
-    ValidatedRequestPlan, ValidationMode,
+    ModelPreparationContext, ModelPreparationError, ModelRequest, ModelResponse, PreparedModelCall,
+    ProviderState, RequestMetadata, ResolvedModelDescriptor, StableRequestPrefix, Timestamp,
+    ToolChoice, Usage, ValidatedRequestPlan, ValidationMode,
 };
 use plakous_model::{ModelDispatchFence, ModelDispatchRetry, ModelJournalLocator};
 use std::num::NonZeroU32;
@@ -494,23 +493,6 @@ impl Driver {
             )
             .await?;
         *operation_id = Some(prepared_operation);
-        if let Some(locator) = prepared_record.recovery_locator() {
-            let evidence = runtime_component(
-                RuntimeComponentKind::Operation,
-                serde_json::to_vec(locator).map_err(|_| {
-                    AgentError::new(
-                        AgentErrorKind::Internal,
-                        "prepared provider recovery locator could not be encoded",
-                    )
-                })?,
-            )?;
-            self.transition_operation(
-                command.turn_id,
-                prepared_operation,
-                DurableOperationState::LocatorBound(evidence),
-            )
-            .await?;
-        }
         let (fence, mut dispatch_intent) = if prepared.deferred_dispatch() {
             let (sender, receiver) = tokio::sync::mpsc::channel(1);
             let fence = ModelDispatchFence::new(move |locator, retry| {
@@ -633,7 +615,7 @@ impl Driver {
             if crate::executor::now() >= operation_deadline {
                 return Err(self.model_timeout_error());
             }
-            let mut start = prepared.start_with_control(context);
+            let mut start = prepared.start(context);
             let mut task_context = std::task::Context::from_waker(std::task::Waker::noop());
             if dispatch_intent.is_none() {
                 let _ = command.shared.events.publish(
@@ -667,7 +649,7 @@ impl Driver {
                     command.cancellation.cancel();
                     let acknowledgement = match result {
                         Ok(mut stream) => {
-                            join_cancelled_control_stream(
+                            join_cancelled_model_stream(
                                 &mut stream,
                                 self.config.model_cleanup_timeout,
                             )
@@ -684,14 +666,14 @@ impl Driver {
                 tokio::select! {
                     () = &mut operation_timeout => {
                         command.cancellation.cancel();
-                        return Err(self.project_timed_out_model_error(join_cancelled_control_start(start, self.config.model_cleanup_timeout).await));
+                        return Err(self.project_timed_out_model_error(join_cancelled_model_start(start, self.config.model_cleanup_timeout).await));
                     }
                     () = command.cancellation.cancelled() => {
-                        return Err(self.project_cancelled_model_error(join_cancelled_control_start(start, self.config.model_cleanup_timeout).await));
+                        return Err(self.project_cancelled_model_error(join_cancelled_model_start(start, self.config.model_cleanup_timeout).await));
                     }
                     () = self.shutdown.cancelled() => {
                         command.cancellation.cancel();
-                        return Err(self.project_cancelled_model_error(join_cancelled_control_start(start, self.config.model_cleanup_timeout).await));
+                        return Err(self.project_cancelled_model_error(join_cancelled_model_start(start, self.config.model_cleanup_timeout).await));
                     }
                     intent = next_dispatch_intent(&mut dispatch_intent) => {
                         self.admit_relay_dispatch(command, attempt_id, prepared_operation, intent).await?;
@@ -706,7 +688,7 @@ impl Driver {
                     control = self.control_receiver.recv() => {
                         let Some(control) = control else {
                             command.cancellation.cancel();
-                            return Err(self.project_cancelled_model_error(join_cancelled_control_start(start, self.config.model_cleanup_timeout).await));
+                            return Err(self.project_cancelled_model_error(join_cancelled_model_start(start, self.config.model_cleanup_timeout).await));
                         };
                         Box::pin(self.handle_control(Some(command), control)).await;
                     }
@@ -714,7 +696,7 @@ impl Driver {
                         if command.cancellation.is_cancelled() || self.shutdown.is_cancelled() {
                             command.cancellation.cancel();
                             let acknowledgement = match result {
-                                Ok(mut stream) => join_cancelled_control_stream(&mut stream, self.config.model_cleanup_timeout).await,
+                                Ok(mut stream) => join_cancelled_model_stream(&mut stream, self.config.model_cleanup_timeout).await,
                                 Err(error) => ModelCleanupOutcome::Joined(Some(error)),
                             };
                             return Err(self.project_cancelled_model_error(acknowledgement));
@@ -728,15 +710,14 @@ impl Driver {
         };
         let mut completed = None;
         let mut ttft_stamped = false;
-        let mut learned_locator = false;
         loop {
             let next = tokio::select! {
                 () = command.cancellation.cancelled() => {
-                    return Err(self.project_cancelled_model_error(join_cancelled_control_stream(&mut stream, self.config.model_cleanup_timeout).await));
+                    return Err(self.project_cancelled_model_error(join_cancelled_model_stream(&mut stream, self.config.model_cleanup_timeout).await));
                 }
                 () = self.shutdown.cancelled() => {
                     command.cancellation.cancel();
-                    return Err(self.project_cancelled_model_error(join_cancelled_control_stream(&mut stream, self.config.model_cleanup_timeout).await));
+                    return Err(self.project_cancelled_model_error(join_cancelled_model_stream(&mut stream, self.config.model_cleanup_timeout).await));
                 }
                 intent = next_dispatch_intent(&mut dispatch_intent) => {
                     self.admit_relay_dispatch(command, attempt_id, prepared_operation, intent).await?;
@@ -754,7 +735,7 @@ impl Driver {
                 control = self.control_receiver.recv() => {
                     let Some(control) = control else {
                         command.cancellation.cancel();
-                        return Err(self.project_cancelled_model_error(join_cancelled_control_stream(&mut stream, self.config.model_cleanup_timeout).await));
+                        return Err(self.project_cancelled_model_error(join_cancelled_model_stream(&mut stream, self.config.model_cleanup_timeout).await));
                     };
                     Box::pin(self.handle_control(Some(command), control)).await;
                     continue;
@@ -766,11 +747,8 @@ impl Driver {
                 let acknowledgement = match next {
                     Some(Err(error)) => ModelCleanupOutcome::Joined(Some(error)),
                     Some(Ok(_)) => {
-                        join_cancelled_control_stream(
-                            &mut stream,
-                            self.config.model_cleanup_timeout,
-                        )
-                        .await
+                        join_cancelled_model_stream(&mut stream, self.config.model_cleanup_timeout)
+                            .await
                     }
                     None => ModelCleanupOutcome::Joined(None),
                 };
@@ -779,60 +757,8 @@ impl Driver {
             let Some(item) = next else {
                 break;
             };
-            let item =
+            let event =
                 item.map_err(|error| self.project_model_error(error, ModelErrorPhase::Stream))?;
-            let event = match item {
-                ModelStreamItem::RecoveryLocatorBound(locator) => {
-                    if learned_locator
-                        || locator.availability_stage()
-                            != ProviderCallRecoveryLocatorStage::LearnedAfterDispatch
-                        || prepared_record
-                            .recovery_request_with_locator(locator.clone())
-                            .is_err()
-                    {
-                        command.cancellation.cancel();
-                        let _ = join_cancelled_control_stream(
-                            &mut stream,
-                            self.config.model_cleanup_timeout,
-                        )
-                        .await;
-                        return Err(ambiguous_compaction_error(
-                            "provider produced contradictory recovery locator evidence",
-                        ));
-                    }
-                    let evidence = runtime_component(
-                        RuntimeComponentKind::Operation,
-                        serde_json::to_vec(&locator).map_err(|_| {
-                            AgentError::new(
-                                AgentErrorKind::Internal,
-                                "learned provider recovery locator could not be encoded",
-                            )
-                        })?,
-                    )?;
-                    if self
-                        .transition_operation(
-                            command.turn_id,
-                            prepared_operation,
-                            DurableOperationState::LocatorBound(evidence),
-                        )
-                        .await
-                        .is_err()
-                    {
-                        command.cancellation.cancel();
-                        let _ = join_cancelled_control_stream(
-                            &mut stream,
-                            self.config.model_cleanup_timeout,
-                        )
-                        .await;
-                        return Err(ambiguous_compaction_error(
-                            "learned provider recovery locator was not durably bound",
-                        ));
-                    }
-                    learned_locator = true;
-                    continue;
-                }
-                ModelStreamItem::Event(event) => event,
-            };
             if completed.is_some() {
                 return Err(self.model_failure(
                     ModelErrorKind::InvalidEvent,

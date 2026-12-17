@@ -14,11 +14,7 @@ async fn fold_once(
         agent.checkpoint().id(),
     );
     let identity = DurableCompactionIdentity::new(operation, source)?;
-    let (mut builder, model) = recovery_compaction_fixture(
-        workspace,
-        plakous_test_support::ScriptedRecoveryState::new(),
-        fixture,
-    )?;
+    let (mut builder, model) = recovery_compaction_fixture(workspace, fixture)?;
     if !agent
         .checkpoint()
         .canonical()

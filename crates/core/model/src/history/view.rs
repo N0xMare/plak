@@ -212,7 +212,7 @@ pub struct ConversationPrefixIdentity {
 
 /// Compact identity of ordered canonical items only.
 ///
-/// This identity is reserved for family-artifact source and coverage facts.
+/// This identity tracks the items covered by a stored response.
 /// Unlike [`ConversationPrefixIdentity`], completing or regrouping semantic
 /// segments cannot change it. It is therefore not suitable for token,
 /// protected-group, or complete [`ConversationView`] identity.
@@ -367,7 +367,7 @@ impl ConversationView {
 
     /// Identifies an ordered canonical-item prefix without segment boundaries.
     ///
-    /// This narrow identity exists for family-artifact coverage. Request,
+    /// This narrow identity tracks stored response coverage. Request,
     /// token, and protected-group identities must continue to use the complete
     /// segment-boundary-aware projection.
     ///
@@ -395,7 +395,7 @@ impl ConversationView {
         })
     }
 
-    /// Stages ordered appended items for family-artifact coverage validation.
+    /// Stages ordered appended items for stored response coverage validation.
     ///
     /// The returned identity is exactly the identity the same items have after
     /// a later complete semantic-group commit. No incomplete history segment is

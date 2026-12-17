@@ -292,11 +292,8 @@ async fn a_summary_cut_off_at_its_output_bound_is_rejected_and_publishes_nothing
     )
     .await?;
     let identity = DurableCompactionIdentity::new("compact:length-summary", source)?;
-    let (builder, model) = recovery_compaction_fixture(
-        workspace,
-        plakous_test_support::ScriptedRecoveryState::new(),
-        CompactionFixtureOutcome::LengthSummary,
-    )?;
+    let (builder, model) =
+        recovery_compaction_fixture(workspace, CompactionFixtureOutcome::LengthSummary)?;
     let outcome = agent
         .session_endpoint()
         .compact_session(AgentCompactSessionRequest::new(

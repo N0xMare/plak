@@ -16,19 +16,18 @@ use crate::runtime::compaction::{
     DurableCompactionIdentity, DurableCompactionRequestRecord, ExactCompactionRuntime,
 };
 use crate::runtime::context::pending_user_segment;
-use crate::runtime::continuation::{runtime_component, runtime_manifest_error};
+use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::driver::Driver;
 use crate::runtime::operation_record::working_lifecycle_for_root;
 use crate::{
-    AgentCompactSessionOutcome, AgentError, AgentErrorKind, AgentSessionEndpointError,
-    CheckpointId, DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, RuntimeComponentKind,
+    AgentCompactSessionOutcome, AgentError, AgentSessionEndpointError, DurableOperationKind,
+    DurableOperationRecord, DurableOperationState, DurableOperationTransition,
 };
 use plakous_model::{
     ContextHistoryPlan, ModelCacheAffinity, ModelError, ModelErrorKind, ModelErrorPhase,
     ModelOperationRoot, ModelPreparationContext, ModelPreparationError, ModelRequest,
-    PreparedCallRecord, ProviderCallRecoveryLocator, ProviderCallRecoveryLocatorStage,
-    RequestMetadata, SemanticCompactionCut, ValidatedRequestPlan, ValidationMode,
+    PreparedCallRecord, RequestMetadata, SemanticCompactionCut, ValidatedRequestPlan,
+    ValidationMode,
 };
 use std::sync::Arc;
 
@@ -352,74 +351,5 @@ impl Driver {
         self.publish_ledger(identity.prepared_checkpoint, lifecycle, ledger)
             .await?;
         Ok((compaction_operation, provider_operation))
-    }
-
-    pub(super) async fn persist_compaction_locator(
-        &mut self,
-        identity: DurableCompactionIdentity,
-        provider_operation: OperationId,
-        checkpoint_id: CheckpointId,
-        locator: &ProviderCallRecoveryLocator,
-        expected_stage: ProviderCallRecoveryLocatorStage,
-    ) -> Result<(), AgentError> {
-        if locator.availability_stage() != expected_stage
-            || locator.operation_root() != ModelOperationRoot::SessionWorkflow(identity.workflow_id)
-        {
-            return Err(AgentError::new(
-                AgentErrorKind::Model,
-                "provider recovery locator belongs to another compaction stage or root",
-            ));
-        }
-        let ledger = {
-            let manifest = self.authority.checkpoint();
-            let provider = manifest
-                .ledger()
-                .operation(provider_operation.0)
-                .ok_or_else(|| {
-                    AgentError::new(
-                        AgentErrorKind::Internal,
-                        "compaction provider operation disappeared",
-                    )
-                })?;
-            let prepared: PreparedCallRecord = serde_json::from_slice(provider.request().bytes())
-                .map_err(|_| {
-                AgentError::new(
-                    AgentErrorKind::Session,
-                    "prepared compaction provider call is not reconstructive",
-                )
-            })?;
-            prepared
-                .recovery_request_with_locator(locator.clone())
-                .map_err(|_| {
-                    AgentError::new(
-                        AgentErrorKind::Model,
-                        "provider recovery locator does not match the prepared compaction call",
-                    )
-                })?;
-            let evidence = runtime_component(
-                RuntimeComponentKind::Operation,
-                serde_json::to_vec(locator).map_err(|_| {
-                    AgentError::new(
-                        AgentErrorKind::Internal,
-                        "provider recovery locator could not be encoded",
-                    )
-                })?,
-            )?;
-            let target = DurableOperationState::LocatorBound(evidence);
-            manifest
-                .ledger()
-                .transition_operation(
-                    provider_operation.0,
-                    DurableOperationTransition::new(checkpoint_id, target),
-                )
-                .map_err(runtime_manifest_error)?
-        };
-        let lifecycle = working_lifecycle_for_root(
-            ModelOperationRoot::SessionWorkflow(identity.workflow_id),
-            &ledger,
-        )?;
-        self.publish_ledger(checkpoint_id, lifecycle, ledger)
-            .await?;
-        Ok(())
     }
 }

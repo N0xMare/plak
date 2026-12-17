@@ -38,7 +38,7 @@ pub(in crate::runtime) fn relay_locator_component(
 ) -> Result<ReconstructiveComponent, AgentError> {
     if locator.deadline_unix_ms == 0
         || locator.reference.is_empty()
-        || locator.reference.len() > plakous_model::MAX_PROVIDER_CALL_RECOVERY_LOCATOR_BYTES
+        || locator.reference.len() > plakous_model::MAX_JOURNAL_REFERENCE_BYTES
         || locator.decoder.is_empty()
         || locator.decoder.len() > plakous_model::MAX_JOURNAL_DECODER_BYTES
     {

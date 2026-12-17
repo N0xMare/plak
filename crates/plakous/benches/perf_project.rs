@@ -38,7 +38,7 @@ use plakous::model::{
     ToolOutputContract, TurnId, ValidationMode, WorkingProjection, WorkingProjectionLimits,
 };
 use plakous::tools::{ArgumentLimits, SchemaLimits, ValidatedToolSchema};
-use plakous_model::{ActiveFamilyArtifact, StandardIntegrationAuthority};
+use plakous_model::StandardIntegrationAuthority;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -47,7 +47,6 @@ const FIXTURE: &str = "provider-neutral-segmented-projection-v5";
 const FIXTURE_REVISION: u32 = 5;
 const HISTORY_SWEEP_ITEMS: &[usize] = &[0, 16, 64, 256];
 const HISTORY_SEGMENT_ITEMS: usize = 8;
-const FAMILY_ARTIFACT_SWEEP_BYTES: &[usize] = &[64, 4_096, 65_536, 1_048_576];
 const SAMPLES: usize = 4;
 const PROTOCOL_FAMILY: &str = "perf.synthetic-responses-family";
 const LOWERING_REVISION: &str = "perf-synthetic-lowering-v2";
@@ -83,13 +82,19 @@ fn main() -> BenchResult<()> {
             measure_sample(&fixture, &history, &working_segment, target_items, sample)?;
         }
     }
-    measure_family_artifact_growth(&fixture)?;
+    println!(
+        "{}",
+        json!({ "schema": SCHEMA, "kind": "tool-schema-trace", "fixture": FIXTURE, "post_primary_tool_schema_trace": measure_tool_schema_trace()? })
+    );
     Ok(())
 }
 
 fn run_isolated_probe(arguments: &[String]) -> BenchResult<()> {
     let [operation, scale, iterations, trailing @ ..] = arguments else {
-        return Err("usage: perf_project --isolated-probe <project-round|family-artifact|tool-schema> <scale> <iterations>".into());
+        return Err(
+            "usage: perf_project --isolated-probe <project-round|tool-schema> <scale> <iterations>"
+                .into(),
+        );
     };
     if trailing.iter().any(|argument| argument != "--bench") {
         return Err("unknown trailing isolated perf-project probe argument".into());
@@ -115,20 +120,6 @@ fn run_isolated_probe(arguments: &[String]) -> BenchResult<()> {
                 let serialized = serde_json::to_vec(&round)?;
                 exact_bytes = exact_bytes.saturating_add(serialized.len());
                 black_box(fixture.synthetic_prepared_evidence(&round)?);
-                completed = completed.saturating_add(1);
-            }
-        }
-        "family-artifact" => {
-            for _ in 0..iterations {
-                let artifact = ActiveFamilyArtifact::new(
-                    PROTOCOL_FAMILY,
-                    1,
-                    1,
-                    fixture.descriptor.binding_digest()?,
-                    vec![0xA5; scale],
-                )?;
-                exact_bytes = exact_bytes.saturating_add(serde_json::to_vec(&artifact)?.len());
-                black_box(artifact.integrity());
                 completed = completed.saturating_add(1);
             }
         }
@@ -213,7 +204,6 @@ fn emit_metadata() {
             },
             "history_sweep_items": HISTORY_SWEEP_ITEMS,
             "history_segment_items": HISTORY_SEGMENT_ITEMS,
-            "family_artifact_sweep_bytes": FAMILY_ARTIFACT_SWEEP_BYTES,
             "samples_per_point": SAMPLES,
             "cold_warm_rule": {
                 "classification": "not claimed",
@@ -241,7 +231,7 @@ fn emit_metadata() {
             },
             "explicit_non_claims": [
                 "no allocation count or allocated-byte evidence",
-                "no real Responses-family artifact codec or provider managed-cache measurement",
+                "no provider managed-cache measurement",
                 "no allocator-wide transient-clone trace beyond the explicit public handle-clone probes",
                 "no object-write, restart-memory, CAS, or provider-wire evidence"
             ],
@@ -270,51 +260,6 @@ fn is_stable_host_id(value: &str) -> bool {
             value.to_ascii_lowercase().as_str(),
             "localhost" | "unknown" | "host" | "stable-host-id" | "<stable-host-id>"
         )
-}
-
-fn measure_family_artifact_growth(fixture: &StableFixture) -> BenchResult<()> {
-    for &opaque_bytes in FAMILY_ARTIFACT_SWEEP_BYTES {
-        let started = Instant::now();
-        let artifact = ActiveFamilyArtifact::new(
-            PROTOCOL_FAMILY,
-            1,
-            1,
-            fixture.descriptor.binding_digest()?,
-            vec![0xA5; opaque_bytes],
-        )?;
-        let construction_elapsed_ns = elapsed_ns(started);
-        let clone_started = Instant::now();
-        let cloned = artifact.clone();
-        let clone_elapsed_ns = elapsed_ns(clone_started);
-        let exact_opaque_allocation_shared = std::ptr::eq(artifact.bytes(), cloned.bytes());
-        assert!(exact_opaque_allocation_shared);
-        assert_eq!(artifact.integrity(), cloned.integrity());
-        let serialized_envelope_bytes = serde_json::to_vec(&artifact)?.len();
-        let tool_schema_trace = FAMILY_ARTIFACT_SWEEP_BYTES
-            .last()
-            .is_some_and(|last| opaque_bytes == *last)
-            .then(measure_tool_schema_trace)
-            .transpose()?;
-        println!(
-            "{}",
-            json!({
-                "schema": SCHEMA,
-                "kind": "family-artifact-growth-sample",
-                "fixture": FIXTURE,
-                "opaque_bytes": opaque_bytes,
-                "serialized_envelope_bytes": serialized_envelope_bytes,
-                "construction_and_integrity_hash_elapsed_ns": construction_elapsed_ns,
-                "handle_clone_elapsed_ns": clone_elapsed_ns,
-                "clone_shared_exact_opaque_byte_allocation": exact_opaque_allocation_shared,
-                "integrity": artifact.integrity(),
-                "retained_bytes": Value::Null,
-                "post_primary_tool_schema_trace": tool_schema_trace,
-                "scope": "public neutral ActiveFamilyArtifact envelope with synthetic opaque bytes; construction timing includes validation, Arc conversion, and integrity hashing",
-                "non_claim": "not a provider-family codec, runtime artifact rotation, allocator-retained-byte, or managed-cache measurement",
-            })
-        );
-    }
-    Ok(())
 }
 
 struct HistoryAdvanceEvidence {
@@ -688,7 +633,6 @@ struct StableFixture {
     prefix: StableRequestPrefix,
     descriptor: ResolvedModelDescriptor,
     authority: RuntimeModelAuthority,
-    active_family_artifact: ActiveFamilyArtifact,
     cache_affinity: ModelCacheAffinity,
 }
 
@@ -767,13 +711,6 @@ impl StableFixture {
             native.clone(),
             None,
         )?;
-        let active_family_artifact = ActiveFamilyArtifact::new(
-            PROTOCOL_FAMILY,
-            1,
-            1,
-            descriptor.binding_digest()?,
-            Vec::from(b"perf-project-synthetic-active-family-artifact-v1".as_slice()),
-        )?;
         let cache_affinity = ModelCacheAffinity::from_runtime_entropy(
             SessionId::try_from(Uuid::from_u128(0x104))?,
             BranchId::try_from(Uuid::from_u128(0x105))?,
@@ -795,7 +732,6 @@ impl StableFixture {
             prefix,
             descriptor,
             authority,
-            active_family_artifact,
             cache_affinity,
         })
     }
@@ -838,22 +774,8 @@ impl StableFixture {
         let plan = self
             .descriptor
             .validate_request(request.clone(), ValidationMode::Strict)?;
-        let artifact_clone = self.active_family_artifact.clone();
-        assert!(std::ptr::eq(
-            self.active_family_artifact.bytes(),
-            artifact_clone.bytes()
-        ));
         let context = ModelPreparationContext::new(self.authority.clone(), timestamp(2)?)
-            .with_active_family_artifact(artifact_clone)
             .with_cache_affinity(self.cache_affinity.clone());
-        let artifact_bytes_shared = std::ptr::eq(
-            self.active_family_artifact.bytes(),
-            context
-                .active_family_artifact()
-                .expect("active artifact")
-                .bytes(),
-        );
-        assert!(artifact_bytes_shared);
         let max_output_tokens = request
             .limits()
             .max_output_tokens()
@@ -894,21 +816,15 @@ impl StableFixture {
             wire_digest,
             wire_size,
             token_projection,
-            PreparedCacheUse::ActiveFamilyArtifactAndRuntimeAffinity {
-                artifact: self.active_family_artifact.integrity(),
+            PreparedCacheUse::RuntimeAffinity {
                 affinity: self.cache_affinity.identity(),
             },
             Some(output_limit),
         )?;
         projection.validate_for_plan(&self.descriptor, &plan)?;
         assert_eq!(
-            projection.active_artifact(),
-            Some(self.active_family_artifact.integrity())
-        );
-        assert_eq!(
             projection.cache_use(),
-            PreparedCacheUse::ActiveFamilyArtifactAndRuntimeAffinity {
-                artifact: self.active_family_artifact.integrity(),
+            PreparedCacheUse::RuntimeAffinity {
                 affinity: self.cache_affinity.identity(),
             }
         );
@@ -1041,21 +957,6 @@ impl StableFixture {
                     "epoch": self.cache_affinity.epoch(),
                     "prepared_projection_identity_equal": projection.cache_affinity() == Some(self.cache_affinity.identity()),
                     "claim_scope": "exact synthetic runtime-owned branch affinity identity carried through the neutral prepared projection; not a provider cache-hit claim",
-                },
-                "active_family_artifact": {
-                    "status": "measured-synthetic-active-artifact",
-                    "family": self.active_family_artifact.family(),
-                    "schema_revision": self.active_family_artifact.schema_revision(),
-                    "codec_revision": self.active_family_artifact.codec_revision(),
-                    "binding": self.active_family_artifact.binding(),
-                    "integrity": self.active_family_artifact.integrity(),
-                    "opaque_bytes": self.active_family_artifact.bytes().len(),
-                    "serialized_envelope_bytes": serde_json::to_vec(&self.active_family_artifact)?.len(),
-                    "retained_bytes": Value::Null,
-                    "retained_bytes_status": "not-measured: ActiveFamilyArtifact exposes exact opaque bytes but no retained-size bound, and this benchmark has no allocator probe",
-                    "clone_shared_exact_opaque_byte_allocation": artifact_bytes_shared,
-                    "request_path": "ModelPreparationContext::with_active_family_artifact plus PreparedCacheUse::ActiveFamilyArtifact",
-                    "claim_scope": "neutral synthetic artifact envelope only; not a real Responses artifact codec/reuse proof",
                 },
             }),
         })
@@ -1369,7 +1270,7 @@ fn measure_tool_schema_trace() -> BenchResult<Value> {
     Ok(json!({
         "fixture": "portable-draft-2020-12-flat-required-properties-v1",
         "property_sweep": PROPERTY_SWEEP,
-        "timing_position": "after all primary projection/request and family-artifact timings",
+        "timing_position": "after all primary projection/request timings",
         "construction_scope": "ToolDefinition construction including SemanticJsonV1 canonicalization, PortableToolSchemaV1 validation, and semantic identities",
         "compile_scope": "ValidatedToolSchema::compile over an already frozen PortableToolSchemaV1",
         "validation_scope": "ValidatedToolSchema::validate_arguments including strict parse, bounded local validation, canonicalization, and digest",

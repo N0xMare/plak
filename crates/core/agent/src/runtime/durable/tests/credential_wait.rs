@@ -208,11 +208,8 @@ async fn idle_compaction_wait_case(interrupt: bool, after_prepare: bool) -> Test
         93_000,
     )
     .await?;
-    let (mut builder, model) = recovery_compaction_fixture(
-        Arc::clone(&workspace),
-        plakous_test_support::ScriptedRecoveryState::new(),
-        CompactionFixtureOutcome::Summary,
-    )?;
+    let (mut builder, model) =
+        recovery_compaction_fixture(Arc::clone(&workspace), CompactionFixtureOutcome::Summary)?;
     let waiting = Arc::new(WaitingCompaction {
         inner: Arc::clone(&model),
         ready: AtomicBool::new(after_prepare),
@@ -246,11 +243,8 @@ async fn idle_compaction_wait_case(interrupt: bool, after_prepare: bool) -> Test
     .await?;
     assert_eq!(model.starts.load(Ordering::Acquire), 0);
     assert_eq!(waiting.prepared.load(Ordering::Acquire), after_prepare);
-    let (other_builder, _) = recovery_compaction_fixture(
-        workspace,
-        plakous_test_support::ScriptedRecoveryState::new(),
-        CompactionFixtureOutcome::Summary,
-    )?;
+    let (other_builder, _) =
+        recovery_compaction_fixture(workspace, CompactionFixtureOutcome::Summary)?;
     let second = tokio::time::timeout(
         Duration::from_secs(1),
         agent

@@ -2476,7 +2476,7 @@ fn hosted_continuations_have_no_unrecoverable_published_state() -> TestResult {
 }
 
 #[test]
-fn locator_evidence_is_provider_or_compaction_only_and_latest_supersedes() -> TestResult {
+fn locator_evidence_is_provider_or_compaction_only() -> TestResult {
     let operation = component(RuntimeComponentKind::Operation, b"operation-request")?;
     let prepared_locator = component(RuntimeComponentKind::Operation, b"prepared-locator")?;
     let learned_locator = component(RuntimeComponentKind::Operation, b"learned-locator")?;
@@ -2504,7 +2504,6 @@ fn locator_evidence_is_provider_or_compaction_only_and_latest_supersedes() -> Te
             ),
         ],
     )?;
-    assert_eq!(record.latest_locator(), Some(&learned_locator));
     assert_eq!(record.transitions().len(), 5);
 
     let proven_not_dispatched = DurableOperationRecord::new(

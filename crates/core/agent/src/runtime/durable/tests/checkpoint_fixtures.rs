@@ -33,12 +33,11 @@ pub(super) fn recovery_session_builder(
 
 pub(super) fn recovery_compaction_fixture(
     workspace: Arc<WorkspacePolicy>,
-    recovery: plakous_test_support::ScriptedRecoveryState,
     outcome: CompactionFixtureOutcome,
 ) -> TestResult<(AgentBuilder, Arc<RecoveryCompactionModel>)> {
     let descriptor = durable_test_descriptor("test.route")?;
     let authority = artifact_authority(&descriptor, 1)?;
-    let model = RecoveryCompactionModel::new(descriptor, authority.clone(), recovery, outcome)?;
+    let model = RecoveryCompactionModel::new(descriptor, authority.clone(), outcome)?;
     Ok((
         recovery_session_builder(workspace, Arc::clone(&model), authority),
         model,

@@ -25,7 +25,6 @@ pub use error::{
 mod authority;
 mod cancellation;
 mod dispatch_parking;
-mod family_artifact;
 mod preparation;
 mod prepared_call;
 mod provider_state;
@@ -34,8 +33,8 @@ mod response_journal;
 
 #[doc(hidden)]
 pub use response_journal::{
-    MAX_JOURNAL_DECODER_BYTES, ModelDispatchFence, ModelDispatchRetry, ModelJournalLocator,
-    ModelJournalRecovery, ModelJournalRecoveryOperation,
+    MAX_JOURNAL_DECODER_BYTES, MAX_JOURNAL_REFERENCE_BYTES, ModelDispatchFence, ModelDispatchRetry,
+    ModelJournalLocator, ModelJournalRecovery, ModelJournalRecoveryOperation,
 };
 
 pub use authority::{
@@ -44,14 +43,6 @@ pub use authority::{
 };
 pub use cancellation::{CancellationFuture, CancellationToken};
 pub use dispatch_parking::ModelDispatchParking;
-pub use family_artifact::{
-    ActiveFamilyArtifact, FamilyArtifactError, FamilyArtifactProducerFacts,
-    MAX_FAMILY_ARTIFACT_BYTES,
-};
-pub(crate) use family_artifact::{
-    family_artifact_integrity, validate_family_bytes, validate_family_digest, validate_family_id,
-    validate_family_revisions,
-};
 pub use preparation::{
     MAX_PREPARED_WIRE_BYTES, ModelCacheAffinity, ModelCacheAffinityError, ModelPreparationContext,
     ModelPreparationError, ModelPreparationErrorKind, PreparedCacheUse, PreparedModelProjection,
@@ -63,13 +54,8 @@ pub use provider_state::{
     ProviderStateKind,
 };
 pub use recovery::{
-    MAX_PREPARED_CALL_RECORD_BYTES, MAX_PROVIDER_CALL_RECOVERY_LOCATOR_BYTES,
-    MODEL_CALL_RECOVERY_EVIDENCE_SEMANTIC_REVISION, MODEL_CALL_RECOVERY_REQUEST_SEMANTIC_REVISION,
-    MODEL_CALL_RECOVERY_RESULT_SEMANTIC_REVISION, ModelCallRecoveryError,
-    ModelCallRecoveryEvidence, ModelCallRecoveryOutcome, ModelCallRecoveryRequest,
-    ModelCallRecoveryResult, PREPARED_CALL_RECORD_SEMANTIC_REVISION,
-    PROVIDER_OPERATION_SEMANTIC_REVISION, PROVIDER_RECOVERY_LOCATOR_SEMANTIC_REVISION,
-    PreparedCallRecord, ProviderCallRecoveryLocator, ProviderCallRecoveryLocatorStage,
+    MAX_PREPARED_CALL_RECORD_BYTES, PREPARED_CALL_RECORD_SEMANTIC_REVISION,
+    PROVIDER_OPERATION_SEMANTIC_REVISION, PreparedCallRecord,
 };
 
 /// Owned context shared by preparation-independent model work.
@@ -197,28 +183,6 @@ impl ModelCallContext {
 /// independent completion handle.
 pub type ModelStream = Pin<Box<dyn Stream<Item = Result<ModelEvent, ModelError>> + Send + 'static>>;
 
-/// Closed semantic item emitted by a locator-aware model operation stream.
-#[derive(Clone, Debug, PartialEq)]
-pub enum ModelStreamItem {
-    /// One ordinary structural model event.
-    Event(ModelEvent),
-    /// A provider recovery locator became durably relevant to this call.
-    ///
-    /// This is semantic control input for the runtime owner. It must never be
-    /// projected as an observational agent event.
-    RecoveryLocatorBound(ProviderCallRecoveryLocator),
-}
-
-impl From<ModelEvent> for ModelStreamItem {
-    fn from(event: ModelEvent) -> Self {
-        Self::Event(event)
-    }
-}
-
-/// Locator-aware semantic model stream used by the runtime recovery path.
-pub type ModelControlStream =
-    Pin<Box<dyn Stream<Item = Result<ModelStreamItem, ModelError>> + Send + 'static>>;
-
 /// An owned future that starts a model stream.
 ///
 /// Consuming [`PreparedModelCall::start`] and the returned future's first poll
@@ -230,25 +194,8 @@ pub type ModelControlStream =
 pub type StartModelCall =
     Pin<Box<dyn Future<Output = Result<ModelStream, ModelError>> + Send + 'static>>;
 
-/// One-shot start future retaining semantic locator-control items.
-pub type StartModelCallWithControl =
-    Pin<Box<dyn Future<Output = Result<ModelControlStream, ModelError>> + Send + 'static>>;
-
 /// An owned future for a narrow optional model operation.
 pub type ModelOperation<T> = Pin<Box<dyn Future<Output = Result<T, ModelError>> + Send + 'static>>;
-
-/// An owned read-only provider-call recovery operation.
-///
-/// This future may inspect provider-owned evidence for the supplied exact
-/// locator. It must never start, recreate, resume, or otherwise mutate a model
-/// call, including when the result is ambiguous or unavailable.
-pub type ModelCallRecoveryOperation = Pin<
-    Box<
-        dyn Future<Output = Result<ModelCallRecoveryResult, ModelCallRecoveryError>>
-            + Send
-            + 'static,
-    >,
->;
 
 /// One bounded, credential-free reachability operation.
 pub type ReachabilityProbeOperation =
@@ -373,18 +320,6 @@ pub trait LanguageModel: Send + Sync + 'static {
     /// API-key and custom routes do not wait by default.
     fn wait_for_runtime_authority(self: Arc<Self>) -> RuntimeModelAuthorityWaitOperation {
         Box::pin(async { Err(RuntimeModelAuthorityError::Unavailable) })
-    }
-
-    /// Reads provider-owned evidence for one exact previously prepared call.
-    ///
-    /// The default is deliberately unsupported. Recovery is classification
-    /// only: it must not start a new physical call, and `Ambiguous`,
-    /// `Unsupported`, or `Unavailable` never authorize redispatch.
-    fn recover_call(
-        self: Arc<Self>,
-        request: ModelCallRecoveryRequest,
-    ) -> ModelCallRecoveryOperation {
-        Box::pin(async move { ModelCallRecoveryResult::unsupported(&request) })
     }
 
     /// Reattaches to the exact recorded journal. There is no start capability

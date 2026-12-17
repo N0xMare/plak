@@ -8,8 +8,7 @@ use crate::runtime::{OperationId, PromptCommand};
 use crate::{AgentError, AgentErrorKind};
 use plakous_model::{
     CancellationToken, ModelCallContext, ModelError, ModelEvent, ModelResponse, PreparedCallRecord,
-    PreparedModelCall, ProviderCallRecoveryLocator, ProviderCallRecoveryLocatorStage, TurnId,
-    ValidatedRequestPlan,
+    PreparedModelCall, TurnId, ValidatedRequestPlan,
 };
 /// Canonical publication remains with Driver. This owner retains only the
 /// one-shot provider capability, fixed call budget and observed stream evidence.
@@ -24,7 +23,6 @@ pub(in super::super) struct LiveCompaction {
     pub(in crate::runtime) plan: ValidatedRequestPlan,
     pub(in crate::runtime) runtime: ExactCompactionRuntime,
     deadline: Option<Instant>,
-    learned_locator: Option<ProviderCallRecoveryLocator>,
     phase: Phase,
 }
 
@@ -34,16 +32,6 @@ enum Phase {
         completed: Option<Box<ModelResponse>>,
     },
     Drained,
-}
-
-pub(in super::super) struct ValidatedCompactionLocator {
-    locator: ProviderCallRecoveryLocator,
-}
-
-impl ValidatedCompactionLocator {
-    pub(in super::super) fn locator(&self) -> &ProviderCallRecoveryLocator {
-        &self.locator
-    }
 }
 
 pub(in super::super) enum CompactionStreamError {
@@ -79,7 +67,6 @@ impl LiveCompaction {
             plan,
             runtime,
             deadline: None,
-            learned_locator: None,
             phase: Phase::Prepared(Box::new(prepared)),
         }
     }
@@ -105,31 +92,6 @@ impl LiveCompaction {
                 ))
             }
         }
-    }
-
-    pub(in super::super) fn validate_locator(
-        &self,
-        locator: ProviderCallRecoveryLocator,
-    ) -> Result<ValidatedCompactionLocator, AgentError> {
-        if !matches!(self.phase, Phase::Started { .. })
-            || self.learned_locator.is_some()
-            || locator.availability_stage()
-                != ProviderCallRecoveryLocatorStage::LearnedAfterDispatch
-            || self
-                .prepared_record
-                .recovery_request_with_locator(locator.clone())
-                .is_err()
-        {
-            return Err(ambiguous_compaction_error(
-                "provider produced contradictory compaction recovery evidence",
-            ));
-        }
-        Ok(ValidatedCompactionLocator { locator })
-    }
-
-    /// Only called after Driver has durably published this exact locator.
-    pub(in super::super) fn locator_published(&mut self, locator: ValidatedCompactionLocator) {
-        self.learned_locator = Some(locator.locator);
     }
 
     pub(in super::super) fn observe_event(

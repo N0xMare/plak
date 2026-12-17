@@ -263,8 +263,7 @@ fn counting_compaction_binding(
         plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
             .with_runtime_authority(authority.clone())
             .with_context_observation(crate::test_model::context_observation()?)
-            .with_content_sensitive_observation()
-            .with_call_recovery(plakous_test_support::ScriptedRecoveryState::new()),
+            .with_content_sensitive_observation(),
     );
     let model: Arc<dyn LanguageModel> = {
         let starts = Arc::clone(starts);
@@ -401,10 +400,8 @@ async fn compact_under_pressure(
     ))
 }
 
-/// The paid compaction's prepare and its prepared recovery locator (the
-/// first fence out of `Prepared`) are the last ordinary commits that fit; the
-/// dispatch after the locator and the completion land in the settlement
-/// reserve, so it publishes once and a retry never dispatches again.
+/// Preparation and dispatch are the last ordinary commits that fit. Completion
+/// uses the settlement reserve, so a retry never dispatches again.
 #[tokio::test]
 async fn sqlite_paid_compaction_completion_settles_past_the_ordinary_threshold() -> TestResult {
     let fixture = compaction_fixture().await?;

@@ -527,11 +527,8 @@ async fn an_idle_compaction_parked_on_its_placement_observes_interruption() -> T
         agent.branch_id(),
         agent.checkpoint().id(),
     );
-    let (builder, model) = recovery_compaction_fixture(
-        workspace,
-        plakous_test_support::ScriptedRecoveryState::new(),
-        CompactionFixtureOutcome::Summary,
-    )?;
+    let (builder, model) =
+        recovery_compaction_fixture(workspace, CompactionFixtureOutcome::Summary)?;
     let builder = builder.with_runner_services(services.clone());
     let interrupted = Arc::new(AtomicBool::new(false));
     let probe = Arc::clone(&interrupted);

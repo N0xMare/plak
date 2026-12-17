@@ -11,12 +11,9 @@
 //! - every UUID becomes `<uuid-N>`, numbered by first appearance in the case,
 //!   so equal identifiers stay equal and distinct ones stay distinct.
 //!
-//! Stream events are compared as JSON with three further edits: content-free
+//! Stream events are compared as JSON with two further edits: content-free
 //! `StreamActivity` events are dropped and every `*_ms` timing becomes
-//! `"<ms>"`, since both measure wall time; and a terminal's
-//! `family_artifact_candidate` is removed, because Redesign 2 replaces the
-//! Responses family artifact with replay-envelope scope (decision 2) while
-//! the canonical response itself must stay identical.
+//! `"<ms>"`, since both measure wall time.
 //!
 //! `PLAK_UPDATE_GOLDENS=1 cargo test -p plakous-providers --all-features
 //! --test parity` rewrites every golden from the current code. The isolated

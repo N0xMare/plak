@@ -11,15 +11,11 @@ use serde::Serialize;
 use thiserror::Error;
 
 use super::authority::RuntimeModelAuthorityError;
-use super::recovery::{ModelCallRecoveryError, PreparedCallRecord};
-use super::{
-    ModelCallContext, ModelControlStream, ModelError, ModelErrorKind, ModelStream, ModelStreamItem,
-    StartModelCall, StartModelCallWithControl,
-};
+use super::recovery::PreparedCallRecord;
+use super::{ModelCallContext, ModelError, ModelErrorKind, ModelStream, StartModelCall};
 use futures_util::StreamExt;
 
-type StartPreparedModelCall =
-    Box<dyn FnOnce(ModelCallContext) -> StartModelCallWithControl + Send + 'static>;
+type StartPreparedModelCall = Box<dyn FnOnce(ModelCallContext) -> StartModelCall + Send + 'static>;
 
 /// One non-cloneable, non-serializable, one-shot prepared model call.
 ///
@@ -28,7 +24,7 @@ type StartPreparedModelCall =
 /// cancel or bound it but cannot replace target, body, cache, or token facts.
 pub struct PreparedModelCall {
     record: PreparedCallRecord,
-    start: Option<StartPreparedModelCall>,
+    start: StartPreparedModelCall,
     deferred_dispatch: bool,
 }
 
@@ -39,20 +35,9 @@ impl PreparedModelCall {
     where
         F: FnOnce(ModelCallContext) -> StartModelCall + Send + 'static,
     {
-        Self::new_with_control(record, move |context| {
-            semantic_start_from_events(start(context))
-        })
-    }
-
-    /// Couples an inert record to a locator-aware one-shot start capability.
-    #[must_use]
-    pub fn new_with_control<F>(record: PreparedCallRecord, start: F) -> Self
-    where
-        F: FnOnce(ModelCallContext) -> StartModelCallWithControl + Send + 'static,
-    {
         Self {
             record,
-            start: Some(Box::new(start)),
+            start: Box::new(start),
             deferred_dispatch: false,
         }
     }
@@ -86,34 +71,11 @@ impl PreparedModelCall {
     {
         let Self {
             record,
-            mut start,
+            start,
             deferred_dispatch,
         } = self;
-        match start.take() {
-            Some(start) => Self::new(record, move |context| {
-                map(events_start_from_semantic(start(context)))
-            }),
-            None => Self::new(record, move |_| missing_prepared_start()),
-        }
-        .with_deferred_dispatch(deferred_dispatch)
-    }
-
-    /// Wraps the locator-aware start future without projecting control items.
-    #[must_use]
-    pub fn map_start_with_control<F>(self, map: F) -> Self
-    where
-        F: FnOnce(StartModelCallWithControl) -> StartModelCallWithControl + Send + 'static,
-    {
-        let Self {
-            record,
-            mut start,
-            deferred_dispatch,
-        } = self;
-        match start.take() {
-            Some(start) => Self::new_with_control(record, move |context| map(start(context))),
-            None => Self::new_with_control(record, move |_| missing_prepared_control_start()),
-        }
-        .with_deferred_dispatch(deferred_dispatch)
+        Self::new(record, move |context| map(start(context)))
+            .with_deferred_dispatch(deferred_dispatch)
     }
 
     /// Runs prepared-call construction, start, and stream polls inside one
@@ -131,44 +93,34 @@ impl PreparedModelCall {
     {
         let Self {
             record,
-            mut start,
+            start,
             deferred_dispatch,
         } = self;
-        match start.take() {
-            Some(start) => {
-                let enter = Arc::new(enter);
-                Self::new_with_control(record, move |context| {
-                    let enter = Arc::clone(&enter);
-                    let mut call = {
-                        let _guard = enter();
-                        start(context)
-                    };
-                    Box::pin(async move {
-                        let stream = std::future::poll_fn(|cx| {
-                            let _guard = enter();
-                            call.as_mut().poll(cx)
-                        })
-                        .await?;
-                        Ok(Box::pin(ScopedControlStream {
-                            inner: stream,
-                            enter,
-                            _guard: PhantomData,
-                        }) as ModelControlStream)
-                    })
+        let enter = Arc::new(enter);
+        Self::new(record, move |context| {
+            let enter = Arc::clone(&enter);
+            let mut call = {
+                let _guard = enter();
+                start(context)
+            };
+            Box::pin(async move {
+                let stream = std::future::poll_fn(|cx| {
+                    let _guard = enter();
+                    call.as_mut().poll(cx)
                 })
-            }
-            None => Self::new_with_control(record, move |_| missing_prepared_control_start()),
-        }
+                .await?;
+                Ok(Box::pin(ScopedModelStream {
+                    inner: stream,
+                    enter,
+                    _guard: PhantomData,
+                }) as ModelStream)
+            })
+        })
         .with_deferred_dispatch(deferred_dispatch)
     }
 
     /// Consumes the sole start capability under attempt-only controls.
     pub fn start(self, context: ModelCallContext) -> StartModelCall {
-        events_start_from_semantic(self.start_with_control(context))
-    }
-
-    /// Consumes the sole start capability while preserving locator controls.
-    pub fn start_with_control(mut self, context: ModelCallContext) -> StartModelCallWithControl {
         if context.attempt_id() != self.record.projection.attempt_id {
             return Box::pin(async {
                 Err(ModelError::new(
@@ -177,12 +129,9 @@ impl PreparedModelCall {
                 ))
             });
         }
-        let Some(start) = self.start.take() else {
-            return missing_prepared_control_start();
-        };
         let prepared_call = self.record.identity();
         let attempt_id = context.attempt_id();
-        let call = start(context);
+        let call = (self.start)(context);
         Box::pin(async move {
             let stream = call.await.map_err(|mut error| {
                 error.bind_dispatch_rejection(prepared_call, attempt_id);
@@ -193,62 +142,23 @@ impl PreparedModelCall {
                     error.bind_dispatch_rejection(prepared_call, attempt_id);
                     error
                 })
-            })) as ModelControlStream)
+            })) as ModelStream)
         })
     }
 }
 
-fn semantic_start_from_events(start: StartModelCall) -> StartModelCallWithControl {
-    Box::pin(async move {
-        let stream = start.await?;
-        Ok(Box::pin(stream.map(|item| item.map(ModelStreamItem::Event))) as ModelControlStream)
-    })
-}
-
-fn events_start_from_semantic(start: StartModelCallWithControl) -> StartModelCall {
-    Box::pin(async move {
-        let stream = start.await?;
-        Ok(Box::pin(stream.map(|item| match item {
-            Ok(ModelStreamItem::Event(event)) => Ok(event),
-            Ok(ModelStreamItem::RecoveryLocatorBound(_)) => Err(ModelError::new(
-                ModelErrorKind::InvalidEvent,
-                "locator-aware stream requires PreparedModelCall::start_with_control",
-            )),
-            Err(error) => Err(error),
-        })) as ModelStream)
-    })
-}
-
-fn missing_prepared_start() -> StartModelCall {
-    Box::pin(async {
-        Err(ModelError::new(
-            ModelErrorKind::Protocol,
-            "prepared call lost its sole start capability",
-        ))
-    })
-}
-
-fn missing_prepared_control_start() -> StartModelCallWithControl {
-    Box::pin(async {
-        Err(ModelError::new(
-            ModelErrorKind::Protocol,
-            "prepared call lost its sole start capability",
-        ))
-    })
-}
-
-struct ScopedControlStream<F, G> {
-    inner: ModelControlStream,
+struct ScopedModelStream<F, G> {
+    inner: ModelStream,
     enter: Arc<F>,
     _guard: PhantomData<fn() -> G>,
 }
 
-impl<F, G> Stream for ScopedControlStream<F, G>
+impl<F, G> Stream for ScopedModelStream<F, G>
 where
     F: Fn() -> G + Send + Sync + 'static,
     G: 'static,
 {
-    type Item = Result<ModelStreamItem, ModelError>;
+    type Item = Result<crate::ModelEvent, ModelError>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
@@ -430,9 +340,6 @@ pub enum PreparedCallError {
     /// Serialized facts disagreed with their integrity identity.
     #[error("prepared call integrity mismatch")]
     IntegrityMismatch,
-    /// A provider recovery locator was absent, malformed, or foreign.
-    #[error(transparent)]
-    CallRecovery(#[from] ModelCallRecoveryError),
     /// Digest construction failed.
     #[error(transparent)]
     Digest(#[from] crate::DigestError),

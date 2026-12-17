@@ -1206,14 +1206,12 @@ pub(super) struct RecoveryCompactionModel {
     pub(super) scripted: Arc<plakous_test_support::ScriptedModel>,
     pub(super) outcome: CompactionFixtureOutcome,
     pub(super) starts: AtomicUsize,
-    pub(super) recover_calls: AtomicUsize,
 }
 
 impl RecoveryCompactionModel {
     pub(super) fn new(
         descriptor: ResolvedModelDescriptor,
         authority: RuntimeModelAuthority,
-        recovery: plakous_test_support::ScriptedRecoveryState,
         outcome: CompactionFixtureOutcome,
     ) -> TestResult<Arc<Self>> {
         let scenario = plakous_test_support::ModelScenario::new(
@@ -1228,13 +1226,11 @@ impl RecoveryCompactionModel {
                 "agent-scripted-exact-v1",
                 64,
             )?)
-            .with_content_sensitive_observation()
-            .with_call_recovery(recovery);
+            .with_content_sensitive_observation();
         Ok(Arc::new(Self {
             scripted: Arc::new(scripted),
             outcome,
             starts: AtomicUsize::new(0),
-            recover_calls: AtomicUsize::new(0),
         }))
     }
 }
@@ -1245,14 +1241,6 @@ impl LanguageModel for RecoveryCompactionModel {
         checked_at: Timestamp,
     ) -> RuntimeModelAuthorityOperation {
         Arc::clone(&self.scripted).revalidate_runtime_authority(checked_at)
-    }
-
-    fn recover_call(
-        self: Arc<Self>,
-        request: ModelCallRecoveryRequest,
-    ) -> ModelCallRecoveryOperation {
-        self.recover_calls.fetch_add(1, Ordering::AcqRel);
-        Arc::clone(&self.scripted).recover_call(request)
     }
 
     fn prepare_call(

@@ -424,9 +424,8 @@ pub enum TelemetryObservationKind {
     /// A model operation began.
     ModelStarted,
     /// A model operation's stable request prefix differs from the one that
-    /// produced the active family artifact. A Responses route still replays
-    /// the artifact when only tool selection differs and prepares fresh
-    /// otherwise. Emitted only when this driver observed the producing round.
+    /// produced the current provider state. Emitted only when this driver
+    /// observed the producing round.
     ModelArtifactPrefixDrift {
         /// The stable-prefix fields that differ, by name only.
         fields: plakous_model::StableRequestPrefixDrift,

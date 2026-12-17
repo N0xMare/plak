@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::authority::{RuntimeModelAuthority, RuntimeModelAuthorityError};
-use super::family_artifact::ActiveFamilyArtifact;
 use super::prepared_call::PreparedCallError;
 use crate::{
     AttemptId, BranchId, ContextAdmissionError, ContextStatus, CountObservation, Digest,
@@ -46,7 +45,8 @@ validated_struct! {
         wire_digest: Digest,
         wire_size: u64,
         pub(super) token_projection: PreparedTokenProjection,
-        active_artifact: Option<Digest>,
+        // Epoch 42 includes this null slot in the projection and its identity.
+        active_artifact: (),
         cache_affinity: Option<Digest>,
         cache_use: PreparedCacheUse,
         output_limit: Option<PreparedOutputLimit>,
@@ -81,7 +81,7 @@ struct PreparedModelProjectionContent<'a> {
     wire_digest: Digest,
     wire_size: u64,
     token_projection: Digest,
-    active_artifact: Option<Digest>,
+    active_artifact: (),
     cache_affinity: Option<Digest>,
     cache_use: PreparedCacheUse,
     output_limit: Option<Digest>,
@@ -270,7 +270,6 @@ impl fmt::Debug for ProviderResponseId {
 pub struct ModelPreparationContext {
     pub(super) authority: RuntimeModelAuthority,
     pub(super) prepared_at: Timestamp,
-    active_family_artifact: Option<ActiveFamilyArtifact>,
     provider_state: Option<super::ProviderState>,
     cache_affinity: Option<ModelCacheAffinity>,
     previous_response_metadata: Option<crate::ModelResponseMetadata>,
@@ -288,7 +287,6 @@ impl ModelPreparationContext {
         Self {
             authority,
             prepared_at,
-            active_family_artifact: None,
             provider_state: None,
             cache_affinity: None,
             previous_response_metadata: None,
@@ -382,13 +380,6 @@ impl ModelPreparationContext {
         self.previous_response_metadata.as_ref()
     }
 
-    /// Fixes the sole active family artifact before lowering.
-    #[must_use]
-    pub fn with_active_family_artifact(mut self, artifact: ActiveFamilyArtifact) -> Self {
-        self.active_family_artifact = Some(artifact);
-        self
-    }
-
     /// Supplies the provider state the same route returned last for this
     /// session, unchanged. A family that cannot decode it prepares fresh.
     #[must_use]
@@ -416,12 +407,6 @@ impl ModelPreparationContext {
         self.prepared_at
     }
 
-    /// Returns the sole active artifact fixed for this lowering.
-    #[must_use]
-    pub const fn active_family_artifact(&self) -> Option<&ActiveFamilyArtifact> {
-        self.active_family_artifact.as_ref()
-    }
-
     /// Returns the latest provider state supplied for this lowering.
     #[must_use]
     pub const fn provider_state(&self) -> Option<&super::ProviderState> {
@@ -441,20 +426,8 @@ impl ModelPreparationContext {
 pub enum PreparedCacheUse {
     /// No provider-visible cache facility is used.
     None,
-    /// Reuse is authorized solely by the fixed active family artifact.
-    ActiveFamilyArtifact {
-        /// Integrity identity of the exact active artifact.
-        artifact: Digest,
-    },
     /// The exact runtime-owned branch affinity was emitted on the wire.
     RuntimeAffinity {
-        /// Redacted identity of the exact branch affinity.
-        affinity: Digest,
-    },
-    /// Both the active family artifact and runtime affinity were used.
-    ActiveFamilyArtifactAndRuntimeAffinity {
-        /// Integrity identity of the exact active artifact.
-        artifact: Digest,
         /// Redacted identity of the exact branch affinity.
         affinity: Digest,
     },
@@ -910,8 +883,6 @@ impl PreparedOutputLimit {
 pub enum ModelPreparationErrorKind {
     /// The admitted plan cannot be lowered for this exact provider binding.
     InvalidRequest,
-    /// The attached family artifact failed reuse validation; no call was prepared.
-    ArtifactReuse,
     /// Required route/model behavior has no certified lowering.
     UnsupportedCapability,
     /// Exact family projection or serialization failed.

@@ -744,7 +744,7 @@ pub enum ForkSessionOutcome {
         source: SessionLocator,
         /// New independent branch.
         target: SessionLocator,
-        /// Family-artifact disposition.
+        /// Provider state disposition.
         portability: ArtifactPortability,
         /// Sequence of the `Branched` record that published the target.
         feed_seq: Option<FeedSeq>,

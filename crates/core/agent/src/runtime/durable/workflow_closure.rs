@@ -157,16 +157,6 @@ pub(in crate::runtime) fn decode_compaction_operations(
             "compaction recovery request, prepared call, and provider root disagree",
         ));
     }
-    if let Some(locator) = prepared.recovery_locator()
-        && (locator.operation_root() != root
-            || locator.request() != request.request.identity()
-            || locator.projection() != prepared.projection().identity()
-            || prepared.recovery_request().is_err())
-    {
-        return Err(integrity(
-            "compaction recovery locator disagrees with the prepared call",
-        ));
-    }
     Ok(DecodedCompactionWorkflow::Paid(Box::new(
         DurableCompactionOperations {
             compaction,

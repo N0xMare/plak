@@ -9,9 +9,8 @@ use plakous_model::subscription_limit::{
     TurnScopedSubscriptionRequestGate,
 };
 use plakous_model::{
-    LanguageModel, ModelCallRecoveryOperation, ModelCallRecoveryRequest, ModelError,
-    ModelErrorKind, ModelOperationRoot, ModelOperationScope, ModelPreparationContext,
-    ModelPreparationError, ModelPreparationErrorKind, PreparedModelCall,
+    LanguageModel, ModelError, ModelErrorKind, ModelOperationRoot, ModelOperationScope,
+    ModelPreparationContext, ModelPreparationError, ModelPreparationErrorKind, PreparedModelCall,
     RuntimeModelAuthorityOperation, Timestamp, ValidatedRequestPlan,
 };
 
@@ -97,13 +96,6 @@ impl LanguageModel for TurnScopedNativeModel {
         self: Arc<Self>,
     ) -> plakous_model::RuntimeModelAuthorityWaitOperation {
         Arc::clone(&self.inner).wait_for_runtime_authority()
-    }
-
-    fn recover_call(
-        self: Arc<Self>,
-        request: ModelCallRecoveryRequest,
-    ) -> ModelCallRecoveryOperation {
-        Arc::clone(&self.inner).recover_call(request)
     }
 
     fn recover_round(

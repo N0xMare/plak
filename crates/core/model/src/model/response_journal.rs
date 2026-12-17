@@ -14,6 +14,9 @@ pub struct ModelJournalLocator {
     pub decoder: String,
 }
 
+/// Maximum encoded relay reference accepted by the journal ledger.
+pub const MAX_JOURNAL_REFERENCE_BYTES: usize = 4_096;
+
 /// Maximum encoded response-decoder configuration accepted by the journal ledger.
 pub const MAX_JOURNAL_DECODER_BYTES: usize = 128 * 1024;
 

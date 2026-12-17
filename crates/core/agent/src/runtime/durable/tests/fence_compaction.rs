@@ -164,11 +164,7 @@ async fn compact_session_from_endpoint_during_in_flight_model_is_busy() -> TestR
     .await?;
     let checkpoint = agent.checkpoint();
     let topology = checkpoint.topology();
-    let (builder, _) = recovery_compaction_fixture(
-        workspace,
-        plakous_test_support::ScriptedRecoveryState::new(),
-        CompactionFixtureOutcome::Summary,
-    )?;
+    let (builder, _) = recovery_compaction_fixture(workspace, CompactionFixtureOutcome::Summary)?;
     let compact = tokio::time::timeout(
         Duration::from_millis(100),
         agent
@@ -434,11 +430,8 @@ async fn an_idle_compaction_note_opens_the_next_turn_once() -> TestResult {
             .is_some()
     );
     let topology = agent.checkpoint().topology();
-    let (builder, _) = recovery_compaction_fixture(
-        Arc::clone(&workspace),
-        plakous_test_support::ScriptedRecoveryState::new(),
-        CompactionFixtureOutcome::Summary,
-    )?;
+    let (builder, _) =
+        recovery_compaction_fixture(Arc::clone(&workspace), CompactionFixtureOutcome::Summary)?;
     let outcome = agent
         .session_endpoint()
         .compact_session(AgentCompactSessionRequest::new(

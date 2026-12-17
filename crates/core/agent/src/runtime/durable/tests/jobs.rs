@@ -499,7 +499,6 @@ async fn promoted_job_survives_turn_and_records_quiescent_terminal_once() -> Tes
     let topology = after.topology();
     let (_, compaction_model) = recovery_compaction_fixture(
         Arc::new(WorkspacePolicy::host(directory.path(), ".")?),
-        plakous_test_support::ScriptedRecoveryState::new(),
         CompactionFixtureOutcome::Summary,
     )?;
     let configured = configured_test_model(

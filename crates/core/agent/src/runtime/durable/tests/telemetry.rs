@@ -920,11 +920,8 @@ async fn manual_compaction_after_a_deferred_fence_check_records_no_threshold() -
         agent.branch_id(),
         agent.checkpoint().id(),
     );
-    let (builder, _model) = recovery_compaction_fixture(
-        Arc::clone(&workspace),
-        plakous_test_support::ScriptedRecoveryState::new(),
-        CompactionFixtureOutcome::Summary,
-    )?;
+    let (builder, _model) =
+        recovery_compaction_fixture(Arc::clone(&workspace), CompactionFixtureOutcome::Summary)?;
     agent
         .session_endpoint()
         .compact_session(AgentCompactSessionRequest::new(

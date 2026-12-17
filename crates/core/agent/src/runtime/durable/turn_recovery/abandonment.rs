@@ -21,11 +21,8 @@ use crate::runtime::continuation::{RestoredContinuationFrame, decode_restored_co
 /// dispatched with no result. A live owner that loses sight of one outcome
 /// delivers `RecoveryRequired` and finalizes the command, but leaves the
 /// operation it could not see outstanding. Nothing can establish those outcomes
-/// afterwards: recovery classification is read-only, and
-/// `LanguageModel::recover_call` is unsupported on every route. So the only way
-/// forward is to record the uncertainty and continue, and this fold is the one
-/// authority for what may be closed that way. Only a newly opened owner reads
-/// it, before that owner accepts work.
+/// afterwards without journal evidence. Only a newly opened owner runs this
+/// fold to decide which operations it can close as uncertain before accepting work.
 ///
 /// It accepts provider attempts, tool effects, joined process sessions and one
 /// compaction. A pending effect decision or hosted continuation is restored

@@ -85,7 +85,6 @@ pub fn event<T: serde::Serialize>(canon: &mut Canon, value: &T) -> Option<String
 fn normalize(value: &mut serde_json::Value) {
     match value {
         serde_json::Value::Object(object) => {
-            object.remove("family_artifact_candidate");
             for (key, field) in object.iter_mut() {
                 if key.ends_with("_ms") && field.is_number() {
                     *field = serde_json::Value::String("<ms>".to_owned());

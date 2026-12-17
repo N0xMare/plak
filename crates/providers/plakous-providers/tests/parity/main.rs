@@ -32,9 +32,9 @@ use std::fmt::Write as _;
 
 use futures_util::StreamExt as _;
 use plakous_model::{
-    ActiveFamilyArtifact, BranchId, CancellationToken, ConfiguredLanguageModel, ModelCacheAffinity,
-    ModelCallContext, ModelError, ModelEvent, ModelPreparationContext, ModelRequest, ModelResponse,
-    SessionId, Timestamp, ValidationMode,
+    BranchId, CancellationToken, ConfiguredLanguageModel, ModelCacheAffinity, ModelCallContext,
+    ModelError, ModelEvent, ModelPreparationContext, ModelRequest, ModelResponse, SessionId,
+    Timestamp, ValidationMode,
 };
 
 use plans::Plan;
@@ -55,7 +55,6 @@ enum Stop {
 async fn execute(
     configured: &ConfiguredLanguageModel,
     request: ModelRequest,
-    active: Option<ActiveFamilyArtifact>,
     now: Timestamp,
 ) -> Result<(Vec<ModelEvent>, ModelResponse), Stop> {
     let attempt = request.metadata().attempt_id();
@@ -70,10 +69,7 @@ async fn execute(
         .revalidate_runtime_authority(now)
         .await
         .map_err(|error| Stop::Refused("authority", error.to_string()))?;
-    let mut context = ModelPreparationContext::new(authority, now).with_cache_affinity(affinity()?);
-    if let Some(active) = active {
-        context = context.with_active_family_artifact(active);
-    }
+    let context = ModelPreparationContext::new(authority, now).with_cache_affinity(affinity()?);
     let prepared = model
         .prepare_call(plan, context)
         .map_err(|error| Stop::Refused("preparation", error.to_string()))?;
@@ -115,20 +111,6 @@ fn affinity() -> Result<ModelCacheAffinity, Stop> {
     build().map_err(|()| Stop::Refused("affinity", "fixed cache affinity is invalid".to_owned()))
 }
 
-/// The replay artifact a terminal offers the next turn, as the runtime keeps it.
-fn active_artifact(terminal: &ModelResponse) -> TestResult<Option<ActiveFamilyArtifact>> {
-    let Some(candidate) = terminal.family_artifact_candidate() else {
-        return Ok(None);
-    };
-    Ok(Some(ActiveFamilyArtifact::new(
-        candidate.family(),
-        candidate.schema_revision(),
-        candidate.codec_revision(),
-        candidate.binding(),
-        candidate.bytes().to_vec(),
-    )?))
-}
-
 /// Runs `plan` on `route` and returns its request golden.
 async fn request_golden(route: Route, plan: Plan) -> TestResult<String> {
     let replies = plan.replies();
@@ -142,11 +124,10 @@ async fn request_golden(route: Route, plan: Plan) -> TestResult<String> {
         }
         Ok(configured) => {
             let mut history = plan.history()?;
-            let mut active = None;
             for turn in 0..replies.len() {
                 let request =
                     plan.request(&configured, history.clone(), turn as u128, route.now())?;
-                match execute(&configured, request, active.take(), route.now()).await {
+                match execute(&configured, request, route.now()).await {
                     Err(Stop::Refused(stage, message)) => {
                         let _ =
                             writeln!(outcomes, "turn {}: refused at {stage}: {message}", turn + 1);
@@ -169,7 +150,6 @@ async fn request_golden(route: Route, plan: Plan) -> TestResult<String> {
                             turn + 1,
                             terminal.finish().reason()
                         );
-                        active = active_artifact(&terminal)?;
                         history = Plan::next_history(history, terminal.output(), turn as u128)?;
                     }
                 }

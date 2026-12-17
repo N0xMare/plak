@@ -5,28 +5,9 @@ use std::sync::Arc;
 use futures_util::StreamExt;
 
 use plakous_model::{
-    LanguageModel, ModelCallContext, ModelCallRecoveryError, ModelCallRecoveryRequest,
-    ModelCallRecoveryResult, ModelError, ModelEvent, ModelPreparationContext,
+    LanguageModel, ModelCallContext, ModelError, ModelEvent, ModelPreparationContext,
     ModelPreparationError, ModelRequest, ModelResponse, ResolvedModelDescriptor, ValidationMode,
 };
-
-/// Runs and validates one read-only provider-call recovery classification.
-///
-/// This helper never prepares or starts a model call. Ambiguous, unsupported,
-/// and unavailable results remain classifications and cannot authorize replay.
-///
-/// # Errors
-///
-/// Returns provider recovery construction errors or rejects a result bound to
-/// another request, plan, response, usage fact, or evidence receipt.
-pub async fn recover_model_operation(
-    model: Arc<dyn LanguageModel>,
-    request: ModelCallRecoveryRequest,
-) -> Result<ModelCallRecoveryResult, ModelCallRecoveryError> {
-    let result = model.recover_call(request.clone()).await?;
-    result.validate_for_request(&request)?;
-    Ok(result)
-}
 
 /// Runs one prepared model operation to its self-contained terminal aggregate.
 ///

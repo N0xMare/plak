@@ -4,21 +4,21 @@ use crate::{AgentError, AgentErrorKind};
 use futures_util::StreamExt;
 use plakous_model::{ModelError, ModelErrorKind, ModelErrorPhase, ModelErrorTarget, ModelResponse};
 use std::time::Duration;
-pub(super) async fn join_cancelled_control_start(
-    start: plakous_model::StartModelCallWithControl,
+pub(super) async fn join_cancelled_model_start(
+    start: plakous_model::StartModelCall,
     timeout: Duration,
 ) -> ModelCleanupOutcome {
-    match crate::executor::timeout(timeout, drain_cancelled_control_start(start)).await {
+    match crate::executor::timeout(timeout, drain_cancelled_model_start(start)).await {
         Ok(result) => result,
         Err(_) => ModelCleanupOutcome::Unjoined(model_cleanup_timeout_error()),
     }
 }
 
-async fn drain_cancelled_control_start(
-    mut start: plakous_model::StartModelCallWithControl,
+async fn drain_cancelled_model_start(
+    mut start: plakous_model::StartModelCall,
 ) -> ModelCleanupOutcome {
     match start.as_mut().await {
-        Ok(mut stream) => drain_cancelled_control_stream(&mut stream).await,
+        Ok(mut stream) => drain_cancelled_model_stream(&mut stream).await,
         Err(error) => ModelCleanupOutcome::Joined(Some(error)),
     }
 }
@@ -47,18 +47,18 @@ pub(super) fn resolve_model_operation(
     }
 }
 
-pub(super) async fn join_cancelled_control_stream(
-    stream: &mut plakous_model::ModelControlStream,
+pub(super) async fn join_cancelled_model_stream(
+    stream: &mut plakous_model::ModelStream,
     timeout: Duration,
 ) -> ModelCleanupOutcome {
-    match crate::executor::timeout(timeout, drain_cancelled_control_stream(stream)).await {
+    match crate::executor::timeout(timeout, drain_cancelled_model_stream(stream)).await {
         Ok(result) => result,
         Err(_) => ModelCleanupOutcome::Unjoined(model_cleanup_timeout_error()),
     }
 }
 
-async fn drain_cancelled_control_stream(
-    stream: &mut plakous_model::ModelControlStream,
+async fn drain_cancelled_model_stream(
+    stream: &mut plakous_model::ModelStream,
 ) -> ModelCleanupOutcome {
     const MAX_CLEANUP_EVENTS: usize = 100_000;
     for _ in 0..MAX_CLEANUP_EVENTS {
@@ -70,7 +70,7 @@ async fn drain_cancelled_control_stream(
     }
     ModelCleanupOutcome::Unjoined(ModelError::new(
         ModelErrorKind::ResourceLimit,
-        "cancelled model control stream exceeded its joined cleanup event limit",
+        "cancelled model stream exceeded its joined cleanup event limit",
     ))
 }
 
