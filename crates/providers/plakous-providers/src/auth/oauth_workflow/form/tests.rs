@@ -1,7 +1,6 @@
 use super::{
-    access_needs_refresh, authorization_code_token_form, capped_deadline, decode_json_bounded,
-    refresh_token_form, remaining_until, unsigned_access_token_exp, urlencoded_form,
-    urlencoded_form_bytes,
+    authorization_code_token_form, decode_json_bounded, refresh_token_form, remaining_until,
+    unsigned_access_token_exp,
 };
 use crate::auth::oauth_workflow::OAuthWorkflowError;
 use base64::Engine as _;
@@ -11,21 +10,6 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Deserialize, PartialEq)]
 struct Sample {
     value: u32,
-}
-
-#[test]
-fn form_encodes_pairs_in_order_and_escapes() {
-    let form = urlencoded_form(&[
-        ("grant_type", "authorization_code"),
-        ("redirect_uri", "http://127.0.0.1:56121/callback"),
-        ("scope", "openid profile"),
-    ]);
-    assert_eq!(
-        form.as_str(),
-        "grant_type=authorization_code&redirect_uri=http%3A%2F%2F127.0.0.1%3A56121%2Fcallback&scope=openid+profile"
-    );
-    let bytes = urlencoded_form_bytes(&[("a", "1"), ("b", "2")]);
-    assert_eq!(bytes.as_slice(), b"a=1&b=2");
 }
 
 #[test]
@@ -42,10 +26,6 @@ fn authorization_code_token_form_is_stable() {
             ("code_verifier", "verifier"),
         ]
     );
-    let encoded = urlencoded_form(&fields);
-    assert!(encoded.contains("grant_type=authorization_code"));
-    assert!(encoded.contains("code=code-value"));
-    assert!(encoded.contains("code_verifier=verifier"));
 }
 
 #[test]
@@ -59,10 +39,6 @@ fn refresh_token_form_is_stable() {
             ("client_id", "public-client"),
         ]
     );
-    let encoded = urlencoded_form(&fields);
-    assert!(encoded.contains("grant_type=refresh_token"));
-    assert!(encoded.contains("refresh_token=refresh-secret"));
-    assert!(encoded.contains("client_id=public-client"));
 }
 
 #[test]
@@ -108,35 +84,10 @@ fn unsigned_access_token_exp_reads_exp_and_rejects_malformed() {
 }
 
 #[test]
-fn capped_deadline_never_passes_the_flow_deadline() {
-    let now = Instant::now();
-    let deadline = now + Duration::from_secs(10);
-    assert_eq!(
-        capped_deadline(deadline, Duration::from_secs(3), now),
-        Some(now + Duration::from_secs(3))
-    );
-    assert_eq!(
-        capped_deadline(deadline, Duration::from_secs(30), now),
-        Some(deadline)
-    );
-    assert_eq!(
-        capped_deadline(deadline, Duration::from_secs(3), deadline),
-        None
-    );
-}
-
-#[test]
 fn remaining_until_is_positive_only() {
     let now = Instant::now();
     let deadline = now + Duration::from_secs(5);
     assert_eq!(remaining_until(deadline, now), Some(Duration::from_secs(5)));
     assert_eq!(remaining_until(now, now), None);
     assert_eq!(remaining_until(now, deadline), None);
-}
-
-#[test]
-fn access_needs_refresh_respects_skew() {
-    assert!(!access_needs_refresh(1_000, 100, 60));
-    assert!(access_needs_refresh(150, 100, 60));
-    assert!(access_needs_refresh(100, 100, 0));
 }

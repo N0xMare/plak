@@ -1,40 +1,16 @@
-//! Pure urlencoded form builders, bounded JSON decode, and JWT timing hints.
+//! Token endpoint form fields, bounded JSON decode, and JWT timing hints.
 
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use zeroize::Zeroizing;
 
 use super::OAuthWorkflowError;
 
-/// Encodes `fields` as `application/x-www-form-urlencoded` into a zeroizing string.
-///
-/// Field order is preserved. Values may contain secrets; the returned buffer is
-/// zeroized on drop.
-#[must_use]
-pub fn urlencoded_form(fields: &[(&str, &str)]) -> Zeroizing<String> {
-    Zeroizing::new(
-        url::form_urlencoded::Serializer::new(String::new())
-            .extend_pairs(fields.iter().copied())
-            .finish(),
-    )
-}
-
-/// Encodes `fields` as `application/x-www-form-urlencoded` into zeroizing bytes.
-///
-/// Equivalent to [`urlencoded_form`] with a UTF-8 byte view of the same payload.
-#[must_use]
-pub fn urlencoded_form_bytes(fields: &[(&str, &str)]) -> Zeroizing<Vec<u8>> {
-    let mut form = urlencoded_form(fields);
-    let bytes = std::mem::take(&mut *form).into_bytes();
-    Zeroizing::new(bytes)
-}
-
 /// Returns the standard authorization-code token endpoint field pairs.
 ///
-/// Callers pass the result to [`urlencoded_form`] or [`urlencoded_form_bytes`].
+/// Callers encode the result as an `application/x-www-form-urlencoded` body.
 /// The verifier and code are not copied; they remain borrowed.
 #[must_use]
 pub fn authorization_code_token_form<'a>(
@@ -54,7 +30,7 @@ pub fn authorization_code_token_form<'a>(
 
 /// Returns the standard refresh-token grant field pairs.
 ///
-/// Callers pass the result to [`urlencoded_form`] or [`urlencoded_form_bytes`].
+/// Callers encode the result as an `application/x-www-form-urlencoded` body.
 /// The refresh token is not copied; it remains borrowed.
 #[must_use]
 pub fn refresh_token_form<'a>(
@@ -169,21 +145,6 @@ pub fn remaining_until(deadline: Instant, now: Instant) -> Option<Duration> {
     } else {
         Some(deadline.duration_since(now))
     }
-}
-
-/// Deadline of one request inside a flow: `now + cap`, never past `deadline`.
-///
-/// Returns [`None`] when `now >= deadline`.
-#[must_use]
-pub fn capped_deadline(deadline: Instant, cap: Duration, now: Instant) -> Option<Instant> {
-    remaining_until(deadline, now)?;
-    Some(deadline.min(now.checked_add(cap).unwrap_or(deadline)))
-}
-
-/// `true` when access expiry is at or inside the refresh skew window.
-#[must_use]
-pub fn access_needs_refresh(expires_at: u64, now: u64, skew_seconds: u64) -> bool {
-    expires_at <= now.saturating_add(skew_seconds)
 }
 
 #[cfg(test)]

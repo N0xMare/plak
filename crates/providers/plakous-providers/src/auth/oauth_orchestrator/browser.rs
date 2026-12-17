@@ -1,10 +1,6 @@
-//! Browser loopback accept/read/write orchestrator for subscription OAuth.
-//!
-//! Ladder: bind → accept → loopback peer → read HTTP/1.1 head → dialect parse →
-//! optional preflight → complete callback → write outcome. Dialects own redirect
-//! grammar, CORS preflight, crypto, token exchange, and response copy bytes.
+//! Browser loopback bind, request-head read and bounded write for
+//! subscription OAuth callbacks.
 
-use std::future::Future;
 use std::time::Instant;
 
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
@@ -12,66 +8,6 @@ use tokio::net::TcpListener;
 #[cfg(test)]
 use tokio::net::TcpStream;
 use zeroize::{Zeroize as _, Zeroizing};
-
-/// One accepted loopback connection's classified request.
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum LoopbackConnectionEvent<C, P> {
-    /// Final authorization callback (success or provider-error query).
-    Callback(C),
-    /// Dialect-owned preflight (e.g. CORS OPTIONS); session continues.
-    Preflight(P),
-}
-
-/// Dialect hooks for the shared browser loopback accept session.
-pub trait BrowserLoopbackHooks {
-    /// Redaction-safe dialect error.
-    type Error;
-    /// Parsed callback payload (code/state or provider error).
-    type Callback;
-    /// Parsed preflight payload; unused dialects never produce it.
-    type Preflight;
-    /// Successful login output.
-    type Output;
-
-    /// Absolute deadline for the whole accept session.
-    fn deadline(&self) -> Instant;
-    /// Maximum connections before fail-closed (1 Codex; 4 xAI).
-    fn max_connections(&self) -> usize {
-        1
-    }
-    /// Hard bound on request-head bytes (including terminator).
-    fn max_request_bytes(&self) -> usize {
-        8 * 1024
-    }
-    /// Accept/read deadline expiry (`LoginExpired` vs `Callback` is dialect branding).
-    fn deadline_error(&self) -> Self::Error;
-    /// Peer/grammar/oversized/truncated loopback failure.
-    fn callback_error(&self) -> Self::Error;
-    /// Parse a complete request head (`local_port` for host:port pin checks).
-    ///
-    /// # Errors
-    ///
-    /// Dialect callback/grammar error for any invalid request.
-    fn parse_request(
-        &mut self,
-        request: &[u8],
-        local_port: u16,
-    ) -> Result<LoopbackConnectionEvent<Self::Callback, Self::Preflight>, Self::Error>;
-    /// HTTP response bytes for a preflight (orchestrator writes them).
-    fn preflight_response_bytes(&self, preflight: &Self::Preflight) -> Vec<u8>;
-    /// HTTP response bytes for callback success/failure (best-effort write).
-    fn callback_response_bytes(&self, complete: Result<&Self::Output, &Self::Error>) -> Vec<u8>;
-    /// Token exchange / identity / durable install for one callback.
-    ///
-    /// # Errors
-    ///
-    /// Correlation, token, identity, or store failure.
-    fn complete_callback(
-        &mut self,
-        callback: Self::Callback,
-    ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send;
-}
 
 /// Bind the first free `127.0.0.1` port from `ports`.
 ///
@@ -165,79 +101,6 @@ pub async fn write_all_before_deadline(
     })
     .await
     .map_err(|_| timed_out())?
-}
-
-/// Run the shared loopback accept session until one callback completes.
-///
-/// # Errors
-///
-/// Propagates dialect errors. Transport/deadline map via hooks.
-pub async fn run_browser_loopback_session<H>(
-    listener: TcpListener,
-    hooks: &mut H,
-) -> Result<H::Output, H::Error>
-where
-    H: BrowserLoopbackHooks,
-{
-    let local_port = listener
-        .local_addr()
-        .map_err(|_| hooks.callback_error())?
-        .port();
-    let max_connections = hooks.max_connections().max(1);
-    for _ in 0..max_connections {
-        let deadline = hooks.deadline();
-        let remaining = deadline
-            .checked_duration_since(Instant::now())
-            .ok_or_else(|| hooks.deadline_error())?;
-        let (mut stream, peer) = tokio::time::timeout(remaining, listener.accept())
-            .await
-            .map_err(|_| hooks.deadline_error())?
-            .map_err(|_| hooks.callback_error())?;
-        if !peer.ip().is_loopback() {
-            return Err(hooks.callback_error());
-        }
-        let request = match read_http11_request_head(
-            &mut stream,
-            hooks.max_request_bytes(),
-            hooks.deadline(),
-        )
-        .await
-        {
-            Ok(request) => request,
-            Err(kind) => {
-                let err = match kind {
-                    ReadRequestHeadError::Deadline => hooks.deadline_error(),
-                    ReadRequestHeadError::Invalid => hooks.callback_error(),
-                };
-                let page = hooks.callback_response_bytes(Err(&err));
-                let _ = write_all_before_deadline(&mut stream, &page, hooks.deadline()).await;
-                return Err(err);
-            }
-        };
-        match hooks.parse_request(&request, local_port) {
-            Ok(LoopbackConnectionEvent::Preflight(preflight)) => {
-                let page = hooks.preflight_response_bytes(&preflight);
-                write_all_before_deadline(&mut stream, &page, hooks.deadline())
-                    .await
-                    .map_err(|_| hooks.callback_error())?;
-            }
-            Ok(LoopbackConnectionEvent::Callback(callback)) => {
-                let outcome = hooks.complete_callback(callback).await;
-                let page = match &outcome {
-                    Ok(output) => hooks.callback_response_bytes(Ok(output)),
-                    Err(error) => hooks.callback_response_bytes(Err(error)),
-                };
-                let _ = write_all_before_deadline(&mut stream, &page, hooks.deadline()).await;
-                return outcome;
-            }
-            Err(error) => {
-                let page = hooks.callback_response_bytes(Err(&error));
-                let _ = write_all_before_deadline(&mut stream, &page, hooks.deadline()).await;
-                return Err(error);
-            }
-        }
-    }
-    Err(hooks.callback_error())
 }
 
 #[cfg(test)]

@@ -8,8 +8,9 @@
 //!
 //! ## Browser loopback
 //!
-//! Accept session ladder: bind → accept → loopback peer → read HTTP/1.1 head →
-//! dialect parse → optional preflight → complete callback → write response.
+//! Bind a pinned loopback port, read one bounded HTTP/1.1 request head, and
+//! write the result page before a deadline; `crate::oauth::loopback` owns the
+//! accept session.
 //!
 //! ## JWKS
 //!
@@ -41,7 +42,7 @@ mod revoke;
 #[cfg(test)]
 mod test_support;
 
-/// Content-free signed identity rejection classification (feature `jwt`).
+/// The signed identity decode boundary (feature `auth-jwt`).
 #[cfg(feature = "auth-jwt")]
 pub mod jwt;
 
@@ -49,8 +50,8 @@ pub use body::{AuthBodyError, is_json_media_type, pull_auth_body};
 pub use claims::{AudienceClaim, SubjectClaim};
 
 pub use browser::{
-    BrowserLoopbackHooks, LoopbackConnectionEvent, ReadRequestHeadError, bind_loopback_listener,
-    read_http11_request_head, run_browser_loopback_session, write_all_before_deadline,
+    ReadRequestHeadError, bind_loopback_listener, read_http11_request_head,
+    write_all_before_deadline,
 };
 pub use hooks::{
     BuildRequestFailure, ClaimedRefreshHooks, ClaimedRevokeHooks, CredentialRefreshDetail,
@@ -60,34 +61,6 @@ pub use hooks::{
 pub use jwks::{FetchedJwks, JwksCache, JwksResolvePolicy, parse_cache_control_max_age};
 pub use refresh::run_claimed_refresh;
 pub use revoke::run_claimed_revoke;
-
-pub use crate::auth::oauth_workflow::RefreshForce;
-
-/// Decide whether to claim the fence returned by the store's single
-/// inspection. A non-Ready payload must not be read to decide:
-/// only the exact claim may open it.
-///
-/// # Errors
-/// Returns the dialect's refusal when this record cannot be refreshed.
-pub fn select_refresh_fence<E>(
-    fence: crate::auth::CredentialFence,
-    ready_due: Option<bool>,
-    force: bool,
-    reclaim_unknown: bool,
-    not_refreshable: E,
-) -> Result<Option<crate::auth::CredentialFence>, E> {
-    use crate::auth::CredentialStatus;
-    match ready_due {
-        Some(false) if !force => Ok(None),
-        Some(_) => Ok(Some(fence)),
-        None if fence.status() == CredentialStatus::RefreshRequired
-            || (reclaim_unknown && fence.status() == CredentialStatus::RefreshOutcomeUnknown) =>
-        {
-            Ok(Some(fence))
-        }
-        None => Err(not_refreshable),
-    }
-}
 
 struct RefreshAttempt {
     generation: u64,

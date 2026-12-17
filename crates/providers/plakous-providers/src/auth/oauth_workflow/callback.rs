@@ -18,8 +18,6 @@ pub struct CallbackQueryPolicy {
     pub max_keys: usize,
     /// Whether `error_uri` is an allowed parameter.
     pub allow_error_uri: bool,
-    /// Ignore unrecognized response parameters (RFC 6749 section 4.1.2).
-    pub ignore_unknown_parameters: bool,
     /// Maximum authorization `code` length.
     pub max_code_bytes: usize,
     /// Maximum `state` length.
@@ -37,25 +35,6 @@ pub struct CallbackQueryPolicy {
 }
 
 impl CallbackQueryPolicy {
-    /// Standard OAuth policy: ignore unrecognized response parameters, retain
-    /// duplicate checks and bounds for recognized parameters.
-    #[must_use]
-    pub const fn standard() -> Self {
-        Self {
-            max_query_bytes: 8 * 1024,
-            max_keys: 6,
-            allow_error_uri: true,
-            ignore_unknown_parameters: true,
-            max_code_bytes: 16 * 1024,
-            max_state_bytes: 128,
-            max_error_bytes: 128,
-            max_error_description_bytes: 1024,
-            max_error_uri_bytes: 2048,
-            exact_scope: None,
-            require_equals_in_fields: false,
-        }
-    }
-
     /// Codex-style callback policy (no `error_uri`, max four keys, exact scopes).
     #[must_use]
     pub const fn codex(exact_scope: &'static str) -> Self {
@@ -63,7 +42,6 @@ impl CallbackQueryPolicy {
             max_query_bytes: 8 * 1024,
             max_keys: 4,
             allow_error_uri: false,
-            ignore_unknown_parameters: false,
             max_code_bytes: 16 * 1024,
             max_state_bytes: 128,
             max_error_bytes: 128,
@@ -81,7 +59,6 @@ impl CallbackQueryPolicy {
             max_query_bytes: 8 * 1024,
             max_keys: 6,
             allow_error_uri: true,
-            ignore_unknown_parameters: false,
             max_code_bytes: 4096,
             max_state_bytes: 128,
             max_error_bytes: 128,
@@ -140,9 +117,8 @@ impl Eq for OAuthCallbackOutcome {}
 /// Parses an OAuth callback query string under `policy`.
 ///
 /// Recognizes `code`, `state`, `scope`, `error`, `error_description`, and
-/// optionally `error_uri`. Unrecognized keys are ignored only when policy
-/// allows it; duplicate recognized keys, mixed success/error and bound
-/// violations fail closed.
+/// optionally `error_uri`. Unrecognized keys, duplicate recognized keys,
+/// mixed success/error and bound violations fail closed.
 ///
 /// # Errors
 ///
@@ -168,15 +144,10 @@ pub fn parse_oauth_callback_query(
             key.as_ref(),
             "code" | "state" | "scope" | "error" | "error_description"
         ) || (policy.allow_error_uri && key.as_ref() == "error_uri");
-        if !allowed {
-            if policy.ignore_unknown_parameters {
-                continue;
-            }
-            return Err(OAuthWorkflowError::Callback);
-        }
-        if values
-            .insert(key.into_owned(), Zeroizing::new(value.into_owned()))
-            .is_some()
+        if !allowed
+            || values
+                .insert(key.into_owned(), Zeroizing::new(value.into_owned()))
+                .is_some()
             || values.len() > policy.max_keys
         {
             return Err(OAuthWorkflowError::Callback);

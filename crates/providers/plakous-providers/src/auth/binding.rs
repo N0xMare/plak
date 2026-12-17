@@ -5,7 +5,6 @@ use std::fmt;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sha2::{Digest as _, Sha256};
-use subtle::ConstantTimeEq as _;
 use thiserror::Error;
 use zeroize::Zeroize as _;
 
@@ -15,8 +14,6 @@ const RANDOM_TOKEN_BYTES: usize = 32;
 const GENERATED_TOKEN_LENGTH: usize = 43;
 const MIN_PKCE_VERIFIER_LENGTH: usize = 43;
 const MAX_PKCE_VERIFIER_LENGTH: usize = 128;
-const MIN_CALLBACK_VALUE_LENGTH: usize = 32;
-const MAX_CALLBACK_VALUE_LENGTH: usize = 128;
 
 /// A validated, non-cloneable PKCE code verifier.
 pub struct PkceVerifier(SecretString);
@@ -111,16 +108,6 @@ impl PkceS256 {
         })
     }
 
-    /// Builds a pair from a validated verifier.
-    #[must_use]
-    pub fn from_verifier(verifier: PkceVerifier) -> Self {
-        let challenge = verifier.challenge();
-        Self {
-            verifier,
-            challenge,
-        }
-    }
-
     /// Returns the non-cloneable verifier.
     #[must_use]
     pub const fn verifier(&self) -> &PkceVerifier {
@@ -146,8 +133,7 @@ impl fmt::Debug for PkceS256 {
 
 /// Cryptographic OAuth state and OIDC nonce correlation values.
 ///
-/// Both values are non-cloneable and verified in constant time over fixed
-/// bounded buffers.
+/// Both values are non-cloneable and redacted from `Debug`.
 pub struct CallbackBinding {
     state: SecretString,
     nonce: SecretString,
@@ -167,29 +153,6 @@ impl CallbackBinding {
         })
     }
 
-    /// Validates caller-supplied state and nonce values without cloning them.
-    ///
-    /// This is primarily useful when a higher layer supplies its own
-    /// cryptographically random values.
-    ///
-    /// # Errors
-    ///
-    /// Rejects values outside the bounded URL-safe token grammar.
-    pub fn new(state: SecretString, nonce: SecretString) -> Result<Self, BindingError> {
-        if !valid_token(
-            state.expose_secret(),
-            MIN_CALLBACK_VALUE_LENGTH,
-            MAX_CALLBACK_VALUE_LENGTH,
-        ) || !valid_token(
-            nonce.expose_secret(),
-            MIN_CALLBACK_VALUE_LENGTH,
-            MAX_CALLBACK_VALUE_LENGTH,
-        ) {
-            return Err(BindingError::InvalidCallbackBinding);
-        }
-        Ok(Self { state, nonce })
-    }
-
     /// Borrows state for the authorization request.
     #[must_use]
     pub fn expose_state(&self) -> &str {
@@ -200,28 +163,6 @@ impl CallbackBinding {
     #[must_use]
     pub fn expose_nonce(&self) -> &str {
         self.nonce.expose_secret()
-    }
-
-    /// Verifies both returned values in constant time over fixed buffers.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BindingError::CallbackMismatch`] without identifying which
-    /// correlation value failed.
-    pub fn verify(&self, returned_state: &str, returned_nonce: &str) -> Result<(), BindingError> {
-        let state_matches = constant_time_bounded_eq(
-            self.state.expose_secret().as_bytes(),
-            returned_state.as_bytes(),
-        );
-        let nonce_matches = constant_time_bounded_eq(
-            self.nonce.expose_secret().as_bytes(),
-            returned_nonce.as_bytes(),
-        );
-        if state_matches & nonce_matches {
-            Ok(())
-        } else {
-            Err(BindingError::CallbackMismatch)
-        }
     }
 }
 
@@ -245,12 +186,6 @@ pub enum BindingError {
     /// The verifier violates RFC 7636 bounds or grammar.
     #[error("invalid PKCE verifier")]
     InvalidPkceVerifier,
-    /// State or nonce violates the fixed callback bounds or grammar.
-    #[error("invalid callback binding")]
-    InvalidCallbackBinding,
-    /// Returned state or nonce did not match.
-    #[error("OAuth callback binding mismatch")]
-    CallbackMismatch,
 }
 
 /// Generates one URL-safe OAuth correlation token (for bare `state` dialects).
@@ -300,42 +235,6 @@ fn valid_token(value: &str, minimum: usize, maximum: usize) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~'))
 }
 
-/// Verifies an OAuth callback state in constant time over bounded buffers.
-///
-/// # Errors
-///
-/// Returns `CallbackMismatch` for empty, oversized or mismatched state.
-pub fn verify_callback_state(expected: &str, returned: &str) -> Result<(), BindingError> {
-    if constant_time_bounded_eq(expected.as_bytes(), returned.as_bytes()) & !expected.is_empty() {
-        Ok(())
-    } else {
-        Err(BindingError::CallbackMismatch)
-    }
-}
-
-fn constant_time_bounded_eq(expected: &[u8], returned: &[u8]) -> bool {
-    let mut expected_padded = [0_u8; MAX_CALLBACK_VALUE_LENGTH];
-    let mut returned_padded = [0_u8; MAX_CALLBACK_VALUE_LENGTH];
-    let expected_bounded = expected.len() <= MAX_CALLBACK_VALUE_LENGTH;
-    let returned_bounded = returned.len() <= MAX_CALLBACK_VALUE_LENGTH;
-    if expected_bounded {
-        expected_padded[..expected.len()].copy_from_slice(expected);
-    }
-    if returned_bounded {
-        returned_padded[..returned.len()].copy_from_slice(returned);
-    }
-    let bytes_equal = expected_padded.ct_eq(&returned_padded);
-    let lengths_equal = expected
-        .len()
-        .to_le_bytes()
-        .ct_eq(&returned.len().to_le_bytes());
-    let result =
-        expected_bounded & returned_bounded & bool::from(bytes_equal) & bool::from(lengths_equal);
-    expected_padded.zeroize();
-    returned_padded.zeroize();
-    result
-}
-
 #[cfg(test)]
 #[allow(
     clippy::expect_used,
@@ -343,17 +242,6 @@ fn constant_time_bounded_eq(expected: &[u8], returned: &[u8]) -> bool {
     reason = "unit tests may assert with expect/unwrap"
 )]
 mod tests {
-    #[test]
-    fn callback_state_verification_is_bounded_and_exact() {
-        assert!(verify_callback_state("random-state", "random-state").is_ok());
-        for returned in ["", "random-stat", "random-state-extra", "wrong-state"] {
-            assert!(verify_callback_state("random-state", returned).is_err());
-        }
-        assert!(verify_callback_state("", "").is_err());
-        let oversized = "a".repeat(MAX_CALLBACK_VALUE_LENGTH + 1);
-        assert!(verify_callback_state(&oversized, &oversized).is_err());
-    }
-
     #[test]
     fn login_selection_epoch_has_one_encoding() {
         let first = generate_login_selection_epoch().unwrap();
@@ -399,27 +287,7 @@ mod tests {
         assert_eq!(callback.expose_state().len(), GENERATED_TOKEN_LENGTH);
         assert_eq!(callback.expose_nonce().len(), GENERATED_TOKEN_LENGTH);
         assert_ne!(callback.expose_state(), callback.expose_nonce());
-        Ok(())
-    }
-
-    #[test]
-    fn callback_requires_both_values() -> Result<(), BindingError> {
-        let state = String::from("01234567890123456789012345678901state");
-        let nonce = String::from("01234567890123456789012345678901nonce");
-        let binding = CallbackBinding::new(
-            SecretString::from(state.clone()),
-            SecretString::from(nonce.clone()),
-        )?;
-        assert_eq!(binding.verify(&state, &nonce), Ok(()));
-        assert_eq!(
-            binding.verify(&format!("{state}x"), &nonce),
-            Err(BindingError::CallbackMismatch)
-        );
-        assert_eq!(
-            binding.verify(&state, &"x".repeat(10_000)),
-            Err(BindingError::CallbackMismatch)
-        );
-        assert!(!format!("{binding:?}").contains(&state));
+        assert!(!format!("{callback:?}").contains(callback.expose_state()));
         Ok(())
     }
 }

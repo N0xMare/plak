@@ -3,56 +3,43 @@ use super::{
     parse_absolute_redirect_query, parse_loopback_callback_target, parse_oauth_callback_query,
     parse_remote_authorization_input,
 };
-use crate::auth::oauth_pins::{browser_test_pins, oidc_test_pins};
 use crate::auth::oauth_workflow::OAuthWorkflowError;
 use zeroize::Zeroizing;
 
+const BROWSER_SCOPES: &str = "openid offline_access";
+const BROWSER_REDIRECT: &str = "http://localhost:1455/callback";
+const OIDC_SCOPES: &str = "openid profile offline_access";
+const OIDC_REDIRECT: &str = "http://127.0.0.1:56121/callback";
+
 #[test]
-fn standard_callbacks_ignore_extensions_but_reject_duplicate_recognized_keys() {
-    let policy = CallbackQueryPolicy::standard();
-    let redirect = "http://127.0.0.1:49152/callback";
-    let query = "code=c&state=s&session_state=keycloak&other=value&other=ignored";
-    assert!(
-        parse_absolute_redirect_query(&format!("{redirect}?{query}"), redirect, policy).is_ok()
-    );
-    assert!(
-        parse_loopback_callback_target(
-            "127.0.0.1:49152",
-            &format!("/callback?{query}"),
-            redirect,
-            policy
-        )
-        .is_ok()
-    );
-    for query in [
-        "code=c&state=s&state=s",
-        "code=c&code=c&state=s",
-        "error=denied&error=denied&state=s",
-        "error=denied&state=s&error_description=x&error_description=x",
-        "error=denied&state=s&error_uri=x&error_uri=x",
-    ] {
-        assert!(
-            parse_oauth_callback_query(query, policy).is_err(),
-            "{query}"
-        );
-    }
+fn pinned_policies_reject_unknown_and_duplicate_keys() {
     for policy in [
         CallbackQueryPolicy::codex("openid"),
         CallbackQueryPolicy::xai("openid"),
     ] {
-        assert!(parse_oauth_callback_query(query, policy).is_err());
+        for query in [
+            "code=c&state=s&session_state=keycloak",
+            "code=c&state=s&state=s",
+            "code=c&code=c&state=s",
+            "error=denied&error=denied&state=s",
+            "error=denied&state=s&error_description=x&error_description=x",
+        ] {
+            assert!(
+                parse_oauth_callback_query(query, policy).is_err(),
+                "{query}"
+            );
+        }
     }
 }
 
 #[test]
 fn browser_policy_accepts_success_and_error() {
-    let pins = browser_test_pins();
-    let policy = CallbackQueryPolicy::codex(pins.scopes);
+    let policy = CallbackQueryPolicy::codex(BROWSER_SCOPES);
     let state = "state-value-state-value-state-value-01";
     let success = parse_oauth_callback_query(
         &format!(
             "code=auth-code&state={state}&scope={}",
-            urlencoding_scope(pins.scopes)
+            urlencoding_scope(BROWSER_SCOPES)
         ),
         policy,
     )
@@ -86,15 +73,10 @@ fn browser_policy_accepts_success_and_error() {
 
 #[test]
 fn oidc_policy_parses_absolute_redirect() {
-    let pins = oidc_test_pins();
-    let policy = CallbackQueryPolicy::xai(pins.scopes);
+    let policy = CallbackQueryPolicy::xai(OIDC_SCOPES);
     let state = "state-value-state-value-state-value-01";
-    let full = format!(
-        "{}?code=browser-code&state={state}",
-        pins.loopback_redirect_uri
-    );
-    let outcome =
-        parse_absolute_redirect_query(&full, pins.loopback_redirect_uri, policy).expect("absolute");
+    let full = format!("{OIDC_REDIRECT}?code=browser-code&state={state}");
+    let outcome = parse_absolute_redirect_query(&full, OIDC_REDIRECT, policy).expect("absolute");
     assert_eq!(
         outcome,
         OAuthCallbackOutcome::AuthorizationCode {
@@ -104,8 +86,8 @@ fn oidc_policy_parses_absolute_redirect() {
     );
     assert_eq!(
         parse_absolute_redirect_query(
-            &format!("{}?code=x&state={state}#frag", pins.loopback_redirect_uri),
-            pins.loopback_redirect_uri,
+            &format!("{OIDC_REDIRECT}?code=x&state={state}#frag"),
+            OIDC_REDIRECT,
             policy,
         ),
         Err(OAuthWorkflowError::Callback)
@@ -113,7 +95,7 @@ fn oidc_policy_parses_absolute_redirect() {
     assert_eq!(
         parse_absolute_redirect_query(
             "http://evil.example/callback?code=x&state=y",
-            pins.loopback_redirect_uri,
+            OIDC_REDIRECT,
             policy,
         ),
         Err(OAuthWorkflowError::Callback)
@@ -122,36 +104,28 @@ fn oidc_policy_parses_absolute_redirect() {
 
 #[test]
 fn remote_input_accepts_exact_redirect_or_attempt_bound_bare_code() {
-    let pins = browser_test_pins();
-    let policy = CallbackQueryPolicy::codex(pins.scopes);
+    let policy = CallbackQueryPolicy::codex(BROWSER_SCOPES);
     let state = "attempt-state-attempt-state-attempt-state";
     let bare = "opaque/code+safe_value=1234";
     assert_eq!(
-        parse_remote_authorization_input(bare, state, pins.loopback_redirect_uri, policy,)
-            .expect("bare code"),
+        parse_remote_authorization_input(bare, state, BROWSER_REDIRECT, policy).expect("bare code"),
         OAuthCallbackOutcome::AuthorizationCode {
             code: Zeroizing::new(bare.to_owned()),
             state: Zeroizing::new(state.to_owned()),
         }
     );
-    let full = format!(
-        "{}?code=full-code&state={state}",
-        pins.loopback_redirect_uri
-    );
-    assert!(
-        parse_remote_authorization_input(&full, state, pins.loopback_redirect_uri, policy,).is_ok()
-    );
+    let full = format!("{BROWSER_REDIRECT}?code=full-code&state={state}");
+    assert!(parse_remote_authorization_input(&full, state, BROWSER_REDIRECT, policy).is_ok());
 }
 
 #[test]
 fn remote_input_rejection_is_payload_free() {
-    let pins = browser_test_pins();
     let secret = "secret-code?with=query";
     let error = parse_remote_authorization_input(
         secret,
         "attempt-state-attempt-state-attempt-state",
-        pins.loopback_redirect_uri,
-        CallbackQueryPolicy::codex(pins.scopes),
+        BROWSER_REDIRECT,
+        CallbackQueryPolicy::codex(BROWSER_SCOPES),
     )
     .expect_err("invalid input");
     assert!(!format!("{error:?}").contains(secret));

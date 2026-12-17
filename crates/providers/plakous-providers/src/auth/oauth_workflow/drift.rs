@@ -1,7 +1,6 @@
-//! Pure comparisons against compiled subscription contracts; no discovery adoption.
+//! Pure comparison of a granted scope against a compiled subscription contract.
 
-use crate::auth::{CompatibilityDrift, oauth_pins::SubscriptionOAuthPins};
-use serde_json::Value;
+use crate::auth::CompatibilityDrift;
 
 /// Checks only the scopes the caller actually requires, not its full request.
 /// An omitted scope means the requested scope under RFC 6749 §5.1.
@@ -26,59 +25,28 @@ pub fn validate_granted_scope(
     Ok(())
 }
 
-/// Compares OIDC metadata with exact compiled endpoints and requested scopes.
-/// The caller continues using only its compiled URLs after this succeeds.
-///
-/// # Errors
-///
-/// Names the mismatched field without retaining served URLs or response prose.
-pub fn validate_subscription_oidc(
-    pins: SubscriptionOAuthPins,
-    metadata: &Value,
-) -> Result<(), CompatibilityDrift> {
-    let origin = pins.auth_origin.trim_end_matches('/');
-    for (field, path) in [
-        ("issuer", ""),
-        ("authorization_endpoint", pins.authorize_path),
-        ("token_endpoint", pins.token_path),
-        (
-            "device_authorization_endpoint",
-            pins.device_authorization_path,
-        ),
-        ("revocation_endpoint", pins.revoke_path),
-        ("userinfo_endpoint", pins.userinfo_path),
-        ("jwks_uri", pins.jwks_path),
-    ] {
-        let expected = if field == "issuer" {
-            pins.auth_origin.to_owned()
-        } else {
-            format!("{origin}{path}")
-        };
-        if metadata.get(field).and_then(Value::as_str) != Some(expected.as_str()) {
-            return Err(CompatibilityDrift::Endpoint { field });
-        }
-    }
-    if let Some(scopes) = metadata.get("scopes_supported") {
-        let supported = scopes.as_array().ok_or(CompatibilityDrift::Endpoint {
-            field: "scopes_supported",
-        })?;
-        if supported.iter().any(|scope| !scope.is_string())
-            || pins
-                .scopes
-                .split_ascii_whitespace()
-                .any(|scope| !supported.iter().any(|value| value.as_str() == Some(scope)))
-        {
-            return Err(CompatibilityDrift::Endpoint {
-                field: "scopes_supported",
-            });
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
-#[allow(
-    clippy::expect_used,
-    reason = "Fail fast on deterministic OIDC metadata fixtures."
-)]
-mod tests;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn granted_scope_requires_only_needed_scopes_and_accepts_supersets() {
+        for scope in ["openid", ""] {
+            assert_eq!(
+                validate_granted_scope(Some(scope), "openid profile"),
+                Err(CompatibilityDrift::GrantedScope)
+            );
+        }
+        for scope in [
+            "profile openid",
+            "openid profile extra",
+            "openid profile profile",
+        ] {
+            assert_eq!(
+                validate_granted_scope(Some(scope), "openid profile"),
+                Ok(())
+            );
+        }
+        assert_eq!(validate_granted_scope(None, "openid profile"), Ok(()));
+    }
+}
