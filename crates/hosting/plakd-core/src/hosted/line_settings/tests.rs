@@ -393,6 +393,59 @@ fn admission_refuses_invalid_hosted_settings() {
     }
 }
 
+#[test]
+fn admission_refuses_an_undescribed_reachable_template_and_a_duplicate_spawn() {
+    let mut valid = settings();
+    let lead = valid.templates["lead"].clone();
+    let template = |description: &str, spawns: &[&str]| HostedTemplate {
+        description: description.to_owned(),
+        spawns: spawns.iter().map(|name| (*name).to_owned()).collect(),
+        ..lead.clone()
+    };
+    valid.default_profile.working_set = vec!["scout".to_owned()];
+    valid
+        .templates
+        .insert("scout".into(), template("Scouts.", &["helper"]));
+    valid
+        .templates
+        .insert("helper".into(), template("Helps.", &["scout"]));
+    // Reached by nothing: neither the root template nor an unused one
+    // needs a card.
+    valid.templates.insert("idle".into(), template("", &[]));
+    assert_eq!(admit_hosted_settings(&valid), Ok(()));
+    let named = |change: fn(&mut HostedSettings)| {
+        let mut invalid = valid.clone();
+        change(&mut invalid);
+        admit_hosted_settings(&invalid)
+    };
+    for (expected, change) in [
+        (
+            "template `helper` needs a description",
+            (|s: &mut HostedSettings| {
+                s.templates.get_mut("helper").unwrap().description = " ".into();
+            }) as fn(&mut HostedSettings),
+        ),
+        ("template `helper` needs a description", |s| {
+            s.templates.get_mut("helper").unwrap().description.clear();
+            s.default_profile.working_set.clear();
+            s.profiles.insert("team".into(), s.default_profile.clone());
+            s.profiles.get_mut("team").unwrap().working_set = vec!["scout".into()];
+        }),
+        ("template `scout` spawns `helper` twice", |s| {
+            s.templates
+                .get_mut("scout")
+                .unwrap()
+                .spawns
+                .push("helper".into());
+        }),
+    ] {
+        let Err(HostedSettingsError::InvalidInput(message)) = named(change) else {
+            panic!("admitted: {expected}");
+        };
+        assert!(message.contains(expected), "{message}");
+    }
+}
+
 fn compat_settings() -> HostedSettings {
     let mut settings = settings();
     settings.openai_compat = Some(HostedOpenAiCompat {

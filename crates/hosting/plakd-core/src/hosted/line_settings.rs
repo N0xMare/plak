@@ -161,6 +161,37 @@ pub fn admit_hosted_settings(settings: &HostedSettings) -> Result<(), HostedSett
         if !valid_trigger(template.compaction_trigger_percent) {
             return Err(InvalidInput(format!("template `{name}` {trigger_error}")));
         }
+        let spawns = &template.spawns;
+        if let Some((_, spawn)) = spawns
+            .iter()
+            .enumerate()
+            .find(|(index, spawn)| spawns[..*index].contains(spawn))
+        {
+            return Err(InvalidInput(format!(
+                "template `{name}` spawns `{spawn}` twice"
+            )));
+        }
+    }
+    // Every template a menu reaches, from a working set through `spawns`,
+    // is offered by its card's description.
+    let mut pending: Vec<&str> = std::iter::once(&settings.default_profile)
+        .chain(settings.profiles.values())
+        .flat_map(|profile| profile.working_set.iter().map(String::as_str))
+        .collect();
+    let mut reached = std::collections::BTreeSet::new();
+    while let Some(name) = pending.pop() {
+        let Some(template) = settings.templates.get(name) else {
+            continue;
+        };
+        if !reached.insert(name) {
+            continue;
+        }
+        if template.description.trim().is_empty() {
+            return Err(InvalidInput(format!(
+                "template `{name}` needs a description: a spawn menu offers it"
+            )));
+        }
+        pending.extend(template.spawns.iter().map(String::as_str));
     }
     for (index, principal) in settings.principals.iter().enumerate() {
         if principal.is_empty()
