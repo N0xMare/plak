@@ -1692,7 +1692,19 @@ impl<H: LineHost> LineActor<H> {
             ))
             .await;
         let outcome = match outcome {
-            Ok(outcome) => compaction_label(&outcome),
+            Ok(outcome) => {
+                // The transcript shows one fixed line for every failure, so
+                // the facade's diagnostic reaches the operator only here.
+                if let CompactSessionOutcome::Failed {
+                    diagnostic: Some(diagnostic),
+                    ..
+                } = &outcome
+                {
+                    self.host
+                        .report(&format!("line compact failed: {diagnostic}"));
+                }
+                compaction_label(&outcome)
+            }
             // Nothing was decided: back off under the same operation up to the
             // failure cap so a stuck compaction cannot wedge queued turns forever.
             Err(error)
