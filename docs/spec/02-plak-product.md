@@ -3,8 +3,9 @@
 Plak ships one actor host, two standalone executables and a command-line
 client. The host is the
 hosted actor host of section 4.8: the `Home`, `Tree` and `Line` Durable
-Objects and a `RunnerLink` relay, built to wasm32 over `plakd-core` and
-deployed from `deploy/cloudflare/host/`. It runs on Cloudflare Workers or,
+Objects, built to wasm32 over `plakd-core` and deployed from
+`deploy/cloudflare/host/`, and the `RunnerLink` relay, deployed from
+`deploy/cloudflare/runner-link/`. It runs on Cloudflare Workers or,
 self-hosted, under the pinned `workerd` (section 4.6). `plak-gateway` is the
 credential gateway (section 4.7) and `plak-runner` is the runner machine
 (section 2.1). External clients speak wire protocol 14 to the host (section
@@ -80,9 +81,10 @@ creation (section 4.1). A later settings push affects only trees created
 after it; it never rebinds a running tree. Exact reopen uses the persisted
 binding; current settings affect only new construction.
 
-A single route registry, `crates/hosting/plakd-core/src/hosted/capabilities.rs`,
-owns canonical route identities, aliases and route policy. It does not
-select another route when an exact account is absent. Views are rebuildable
+`plakd-accounts` parses account identities and their aliases. A single route
+registry, `crates/hosting/plakd-core/src/hosted/capabilities.rs`, owns route
+policy: each route's credential family, fixed wire and hosted retrieval. It
+does not select another route when an exact account is absent. Views are rebuildable
 (section 2.6); the history index, usage events and logs are not recovery
 authority.
 
@@ -109,13 +111,9 @@ link to place its own state.
 The runner home holds:
 
 - `runner.toml`, the operator's consent file (chapter 07 section 3.7). Its
-  `roots` are absolute workspace roots a host may name; a workspace outside
+  `roots` are the workspace roots a host may name; a workspace outside
   every root is refused. Roots are consent, not containment. `hosts` is the
-  allowlist of host identities, written by `plak-runner allow`. Unset
-  `path` asks a login shell once when the daemon starts; unset `home` uses
-  the user's. Unknown keys, a relative root, an invalid host identity or an
-  invalid `[edge]` table refuse the whole file. A missing file is the empty
-  configuration.
+  allowlist of host identities, written by `plak-runner allow`.
 - `runner-id`, the runner's stable identity, created on first use.
 - One build directory per runner protocol. Builds of one protocol share it.
   Its `version.json` pins the protocol before any mutable state opens; a
@@ -125,10 +123,6 @@ The runner home holds:
 
 The daemon exits after its idle period with nothing to keep. Owner leases,
 job retention and the call journal follow chapter 01 section 8.4.
-
-The hidden `serve --local` serves a home-local runner under
-`<home>/host/runner/`, keyed by protocol and separate from the machine
-runner. No shipped host starts it, and `connect --stdio` never selects it.
 
 ### 2.2 Hosted object storage
 
@@ -155,8 +149,8 @@ table layouts and revision numbers are owned by the stores in
 - **Home.** Home keeps the home identity, settings revisions, runner pins,
   directory rows, creation and stop receipts, session lifecycle overrides
   (title, archive and delete), usage events, staged images and the history
-  index. Usage events, staged images and history entries are bounded by
-  age and count; the bounds are in Home's code.
+  index. Usage events, staged images and history entries are bounded; the
+  bounds are in Home's code.
 
 Product rows and their views are written only under the record CAS of
 section 2.6. Intent and tree-authority writes commit in the same object
@@ -170,8 +164,8 @@ conversation or recovery reclaims space. The wording is owned by
 
 **Transcript bounds.** The transcript view merges feed rows with anchored
 operator intents. On row or byte overflow the projector deletes the oldest
-rows down to seven eighths of both bounds, with one leading truncation
-mark; rebuild trims identically. Orphaned nested activity is ungrouped. The
+rows to below both bounds, with one leading truncation mark; rebuild trims
+identically. Orphaned nested activity is ungrouped. The
 projector inserts keyed rows, replaces a call at its old key or trims,
 touching changed keys only except on rebuild. Session deletion removes the
 views. Historical projection diagnostics are content-free log events, never
@@ -200,8 +194,8 @@ metadata owner, is created under a lock and survives logout and account
 changes. Unsafe or malformed identity refuses rather than rotating it.
 
 Direct API accounts are `openai`, `anthropic` and `xai-api`. `xai-api`
-resolves the `xai` key slot; bare `xai` is refused as ambiguous, with a
-repair naming `grok` and `xai-api`. These accounts never fall back to a
+resolves the `xai` key slot; bare `xai` is refused as an unknown account.
+These accounts never fall back to a
 subscription. Each request revalidates its exact key generation. Replacing
 the key changes the durable target identity; an old session cannot
 silently replay under it.
@@ -214,11 +208,12 @@ home's one operator-configured compatible Chat endpoint through the same
 custody: the settings document names the endpoint and its declared bounds,
 the gateway pins the same exact POST URL, and a line refuses a gateway that
 pins another. Its template binds a model literal without an effort or a
-catalog. The Anthropic and xAI routes take a reviewed model and require
-a template effort that model publishes; they bound input at the model's
-working window and output at its own limit. Claude takes an enrolled model;
-Codex and SuperGrok read their catalogs through the gateway, possibly
-from Home's shared catalogs (Section 4.7). A subscription
+catalog. The OpenAI Platform route takes a reviewed model. The Anthropic
+and xAI routes take a reviewed model and require a template effort that
+model publishes; they bound input at the model's working window and output
+at its own limit. Claude and SuperGrok take an enrolled model; Codex and
+SuperGrok read their catalogs through the gateway, possibly from Home's
+shared catalogs (section 4.7). A subscription
 line refuses an account whose gateway facts do not show current consent to
 the pinned compatibility notice. Reviewed rows live in
 `crates/hosting/plakd-core/src/hosted/capabilities.rs` and the provider route
@@ -233,15 +228,8 @@ Line object's turns never share one spent allowance.
 Live facts can narrow effort, input and output limits; attempted expansion
 is refused. Effort is explicit; a supported `none` is not omission. An
 advertised effort is usable on the wire. Chapter 01 section 6.3 owns model
-family rules, window measurement and provider-specific limits.
-
-The working input window is the published price threshold when applicable,
-else the full input window. Both are input tokens, not request bytes. Where
-xAI supplies a shared context without an output limit, reserve the reviewed
-response ceiling capped at half the context; the remaining context bounds
-full input and the lower price threshold bounds working input. Reject an
-oversized sum or output reserve. The first request's conservative byte
-bound is not an attested token capacity (chapter 01 section 6.3).
+family rules, working windows, window measurement and provider-specific
+limits.
 
 Model-facing tool definitions are frozen construction data: exact reopen
 keeps the session's presented tools, while new and explicitly rebound
@@ -261,7 +249,7 @@ service binding or Fetch, and authenticates only with a bearer token: a
 named Worker secret, or one the credential gateway holds as account
 `mcp-<server>` and relays only to the exact URL its `gateway.toml` pins, by
 POST or by the DELETE that closes an MCP session, audited and subject to
-its kill switch (section 4.8). Plak runs no
+its kill switch (section 4.7). Plak runs no
 MCP OAuth login and stores no MCP login state. A server's binding and secret may not name the
 Worker's own bindings, secrets or variables.
 
@@ -273,7 +261,7 @@ credential-shaped text, bounds each entry and the number of entries, and
 deletes a session's history with the session. The index is a search aid,
 not conversation, recovery or replay authority.
 
-Every line offers the read-only `sessions_list`, `sessions_search`,
+Every root line offers the read-only `sessions_list`, `sessions_search`,
 `sessions_read` and `sessions_query` tools. Home answers them in a
 transaction it rolls back. `sessions_search` uses the full-text index and
 falls back to a literal phrase. `sessions_query` admits exactly one
@@ -303,8 +291,9 @@ versioned three ways:
   keeps a copy of the settings document (`GET /admin/settings`).
 - **The settings document.** Home accepts only the settings document
   revision its reader names and refuses any other. Each accepted push
-  gets the next settings revision; Home keeps every revision, and a tree
-  reads the revision it recorded at creation (section 4.1).
+  gets the next settings revision. Home keeps the current revision and
+  every revision a session creation records, and a tree reads the revision
+  it recorded at creation (section 4.1).
 
 The hosted home and tree stores and the object protocol carry no
 compatibility claim across hosted homes. A change that is not an additive
@@ -378,10 +367,10 @@ settle on the old build, exports it, deploys the new build and imports the
 document into the same home. A session whose turn has not settled cannot be
 exported, and the cut does not migrate one in place.
 
-Readers admit version 15 and the previous version 14, native `plakd`'s, by
-envelope only. Home restores only version 15; a version 14 document is
-refused with that reason. Sessions of a retired hosted home are not moved into
-a fresh one.
+Readers admit version 15 and the previous version 14 by envelope only
+(chapter 00, persisted versions). Home restores only version 15 and refuses
+a version 14 document with its reason. Sessions of a retired hosted home are
+not moved into a fresh one.
 
 #### 2.5.2 Session lifecycle: rename, archive, delete
 
@@ -390,9 +379,9 @@ name a session by its id; Home resolves the owning tree from its directory
 and answers `unknown_session` for any other id.
 
 Rename sets or clears a Home title override, not the generated title,
-binding or history. A title is at most 128 Unicode scalars and 512 UTF-8
-bytes, has some non-whitespace and no control characters, and is never
-trimmed or truncated (`validate_title` in
+binding or history. A title is bounded in Unicode scalars and UTF-8 bytes,
+has some non-whitespace and no control characters, and is never trimmed or
+truncated (`validate_title` in
 `crates/hosting/plakd-wire-types/src/wire/lifecycle.rs`). An invalid title
 answers `invalid_title` with its closed reason.
 
@@ -405,7 +394,7 @@ the tree, or while the tree does not agree to close for deletion. A root
 prompt its line has not started is withdrawn first (section 4.1), and a
 turn the root line already ended has its unacknowledged facts delivered
 to the tree at once rather than after the line's redelivery backoff; Home
-waits up to five seconds for either to close the tree. Once
+waits briefly for either to close the tree. Once
 both pass, Home commits the deletion, removing the session's directory row,
 history and lifecycle state. Only after that commit does Home
 ask the tree to forget itself, which erases the tree and its lines. If that
@@ -557,8 +546,8 @@ distinguish committed rows. Truncated calls leave tombstones until turn end;
 a late result cannot restore or recount them.
 
 The shared presentation schema keeps original keys and a scope-local
-revision. The header and truncation sentinel use (0, runtime, 0) and
-(0, runtime, 1). Provisional keys start at anchor 2^63, are attachment-local
+revision. The truncation sentinel keys before every other row
+(`RowKey::TRUNCATION`). Provisional keys start at anchor 2^63, are attachment-local
 and never persist. Semantic tool identity retains expansion, detail and
 timing across replacement. A pending notice keeps its provisional identity
 through reload, sorts after committed rows and deduplicates by durable
@@ -651,9 +640,10 @@ change that read a request body. The routes are owned by
 
 An allowlisted browser principal may also read the settings document and
 push one with `PUT /api/settings` under the same `If-Match` rule, but a
-browser push MUST NOT change `principals`: the allowlist changes only through
-the owner's route, so a browser session can neither lock itself out nor
-widen access.
+browser push MUST NOT change `principals` or `line_tools`: both change only
+through the owner's route, so a browser session can neither lock itself out,
+widen access, nor point a line tool's bearer secret or binding at a server
+of its own.
 
 ### 3.2 Help and authority wording
 
@@ -701,17 +691,16 @@ unit with its own tooling.
 
 `bin/plak-runner/src/main.rs` owns the closed grammar over
 `crates/hosting/plakd-runner`. The leading group word `runner` is accepted
-and dropped, so a host dials `<command> runner connect --stdio` the same way
-it dials `<command> connect --stdio`.
+and dropped, so `<command> runner connect --stdio` is the same as
+`<command> connect --stdio`.
 
 - `serve` serves this machine's runner daemon in the foreground until it is
-  idle. There is no separate home-local mode.
+  idle.
 - `connect --stdio [--no-start]` bridges standard streams to the daemon,
-  starting it when absent unless `--no-start` is set. This is what a host's
-  SSH command runs. `connect --edge` runs the
-  outbound edge uplink to the relay; to a relay that asks, it reports the
-  jobs running on its daemon's lines and the machine's load and memory once
-  a minute, for presence only. Exactly one of the two is required.
+  starting it when absent unless `--no-start` is set. `connect --edge` runs
+  the outbound edge uplink to the relay; to a relay that asks, it reports
+  the jobs running on its daemon's lines and the machine's load and memory
+  periodically, for presence only. Exactly one of the two is required.
 - `allow HOST_ID [--edge-key KEY]` adds the host identity to the
   `runner.toml` allowlist, keeping the rest of the file as written. With
   `--edge-key` it also pins that host's edge public key; this requires an
@@ -758,16 +747,13 @@ paired runner, an `openai-compat` template in a home whose settings name no
 endpoint, and native mint configuration on a spawned
 child all refuse line settings rather than being skipped
 (`crates/hosting/plakd-core/src/hosted/line_settings.rs`). A template's
-optional tools qualify per route as the native host's did
-(`crates/hosting/plakd-core/src/hosted/tool_plan/route.rs`): `web_search`
-everywhere but `openai-compat`, `web_fetch` on `claude` and `anthropic`,
-`x_search` on `grok` and `xai-api`, `image_gen` on `codex`, `openai`, `grok`
-and `xai-api`, and `fetch_url` everywhere. The hosted wrappers and
-`image_gen` call the configured route's own ports, which subscription routes
-relay through the gateway; `fetch_url` runs over the isolate's Fetch. The
-settings
-document's `line_tools`, else the deployment's `LINE_TOOLS` document, adds
-MCP servers, Code Mode and external agent tools per template (section 4.8).
+optional tools qualify per route
+(`crates/hosting/plakd-core/src/hosted/tool_plan/route.rs`). The hosted
+wrappers and `image_gen` call the configured route's own ports, which
+subscription routes relay through the gateway; `fetch_url` runs over the
+isolate's Fetch. The settings document's `line_tools`, else the
+deployment's `LINE_TOOLS` document, adds MCP servers and external agent
+tools per template (section 4.8).
 
 A turn settles only on a published feed fact naming its command: its
 `CommandRejected` or its single `TurnTerminal`. A start the runtime refused
@@ -786,12 +772,10 @@ without counting toward that bound; a deterministic configure refusal
 refuses the line at once. A refused session open refuses the line at once
 when no retry can change it: it names a frozen binding input the current
 configuration reconstructs differently or another provider account, or its
-kind holds until something outside the line changes (invalid input, not
-found, pruned, identity conflict, not the line head, line ended, bootstrap
-required, unsafe store path, integrity, incompatible build, internal). An
+kind holds until something outside the line changes
+(`crates/hosting/plakd-core/src/hosted/cloud/line/actor.rs`). An
 open refused only because the selected credential cannot produce fresh
-runtime authority now (awaiting the credential, unavailable, unreachable,
-timed out or stale), with no changed binding input or account, is an
+runtime authority now, with no changed binding input or account, is an
 outage of the credential's authority: it backs off as a transient configure
 failure does and never counts toward the bound. While a root's unstarted prompt waits on
 such a backoff, the line reports it to the tree once per command, and the
@@ -910,11 +894,10 @@ attachment loss accounting.
   or outbox is not execution; effects arrive as observations. A refused
   request did nothing; an unknown outcome is separate and is never resent
   automatically. Requests and intents the hosted Home does not serve answer
-  `unsupported` without effect; this includes configuration,
-  credential, login, terminal, approval, reload, account-choice and profile
-  operations. A submission (prompt, follow-up or steer) requires a client
-  draft id, a canonical UUID; Home binds it to the exact text and image
-  digest, and a reuse with different input is refused.
+  `unsupported` without effect (section 4.8, "Not hosted"). A submission
+  (prompt, follow-up or steer) requires a client draft id, a canonical UUID;
+  Home binds it to the exact text and image digest, and a reuse with
+  different input is refused.
 - **The session directory.** Home serves every session of the home by id on
   one connection, which holds at most one node attachment and one directory
   watch. `list_sessions` reads Home's directory index, newest first, with
@@ -951,7 +934,7 @@ attachment loss accounting.
   gateway reports its kind's default account ready, the account a session
   binds without a choice, and not ready, with a reason, when it does not. A
   profile row names the kinds its root and cards bind. Home reads the accounts from the gateway's account list
-  for at most two seconds; a gateway that does not answer in time leaves the
+  for a bounded time; a gateway that does not answer in time leaves the
   answer without accounts and every template not evaluated. The model catalog
   stays empty.
 - **Attach.** An attach names a node of a tree this Home owns; any other is
@@ -1002,10 +985,7 @@ fill gives its successor; omitted keeps the source's. The hosted creation
 path writes none: its choices live in the frozen epoch. The last-root-turn
 view records the newest root turn on the followed lineage, which is what a
 continue on another account would read. The protocol 14 vocabulary for
-account choice (`AccountChoices`, `ChooseAccount`, `AccountChoiceRefused`,
-`TurnLifecycle.usage_limit`) is defined in
-`crates/hosting/plakd-wire-types/src/accounts.rs` and
-`crates/hosting/plakd-wire-types/src/v14/`.
+account choice is defined in `plakd-wire-types`.
 
 ### 4.5 Ingress
 
@@ -1064,50 +1044,29 @@ configuration refuses every request with `503`.
   directory row, a child's line from the session's Tree, and pins every
   request to them. Each read binds the paired runner as an instance of its
   own, sends one unkeyed `BuildRead` request or one line-table question
-  (chapter 01 section 8.4) and closes the connection, within 10 s for file
-  reads and 15 s for changes and processes; nothing is kept between reads.
-  The routes and their JSON are those of `plakd_wire_types::workspace_view`:
-  - `files/list` `{node?, path}` lists one level below `path` (`.` is the
-    root), at most 1,000 entries, as `{entries: [{path, kind, size?}],
-    summary}`.
-  - `files/read` `{node?, path, expected?, offset, max_bytes}` answers one
-    page of at most 256 KiB, `{revision: {byte_len, digest}, size, offset,
-    bytes_b64, next}`. A first page starts at `0` without `expected`; a later
-    one echoes the first page's `revision` and starts at its `next`, and a
-    file that changed meanwhile is refused `content_changed`. `digest` is
-    opaque to the client.
-  - `files/search` `{node?, path, literal, match_case?}` finds a literal of
-    1 to 1,024 bytes, at most 200 matches, as `{matches: [{path, line,
-    column, bytes_b64, truncated}], summary}`.
-  - `changes/status` `{node?}` answers `{repository, observation, base,
-    git_view, entries, truncated}`, each entry with git's two-byte porcelain
-    `state`. `changes/diff` `{node?, repository, observation, entry}` echoes
-    them unchanged; Home checks the echo, replaces `repository.workspace`
-    with the session's root, and answers `{bytes_b64, binary}` of at most
-    256 KiB, or `conflict` once the repository moved on.
-  - `processes` `{node?}` answers `{processes: [ProcessView]}`: the jobs of
-    the session's own lines, or the node's, from the runner's line table.
-    A process id is `<line>:p<number>`.
+  (chapter 01 section 8.4) and closes the connection within the read's
+  window; nothing is kept between reads. The routes, their JSON, bounds and
+  windows are those of `plakd_wire_types::workspace_view`: `files/list`,
+  `files/read`, `files/search`, `changes/status`, `changes/diff` and
+  `processes`. A later `files/read` page echoes the first page's
+  `revision`, and a file that changed meanwhile is refused
+  `content_changed`. `changes/diff` echoes a status answer's repository,
+  observation and entry unchanged; Home checks the echo, replaces
+  `repository.workspace` with the session's root, and refuses `conflict`
+  once the repository moved on. `processes` answers the jobs of the
+  session's own lines, or the node's, from the runner's line table.
 
-  A path is relative, at most 4,096 bytes, with no `..` and no `.git` or
-  `.jj` component. A listing, search or status whose JSON would pass
-  256 KiB is cut and says so. A refusal answers a status other than `200`
-  and `403` with `{error: "<code>"}`: `400` for a body outside its bounds
-  (`invalid_request`, `invalid_path`, `invalid_cursor`), `404` for
-  `unknown_session`, `unknown_node` or `not_found`, `409` for
-  `content_changed` or `conflict`, `422` for what the workspace refuses
-  (such as `protected_path` or `not_a_repository`), `501` for a runner
-  without the verbs, and `502` to `504` for a runner that failed, is
-  unreachable (`runner_unavailable`) or did not answer in time. A path
-  below `/api/sessions/` outside this grammar is a bare `404`.
+  A path is relative, with no `..` and no `.git` or `.jj` component. A
+  listing, search or status that would pass its bound is cut and says so. A
+  refusal answers `{error: "<code>"}` with the status that
+  `WorkspaceReadError::status` assigns, never `200` or `403`. A path below
+  `/api/sessions/` outside this grammar is a bare `404`.
 - **Process stops.** The wire's `stop_processes {id, interrupt}` for the
   root and `stop_topology_node_processes {agent_id, id}` for a child, with
   `id` null for every process of the node, reach Home's `stopProcesses`.
   Home finds the node's lines through its Tree, every line of the session
   for the root, and asks each Line, or only the one `id` names, which must
-  be among them, to stop its jobs.
-  The Line owns the stop; until it serves one the intent answers
-  `unsupported` without effect.
+  be among them, to stop its jobs. The Line owns the stop.
 
 **Local mode.** `local/run.sh` passes `local/local-auth.mjs` to ingress in
 place of Access through its own entry module, `local/worker-local.mjs`. The
@@ -1128,18 +1087,16 @@ are unchanged.
 
 **Deploys.** `deploy.py` renders the Wrangler configuration from an
 owner-private file outside the checkout, provisions the Worker secrets from
-files and deploys the built bundle. Deploys keep the platform's default
+files, checks the rendered configuration with `check-config.py` and deploys
+the built bundle. Deploys keep the platform's default
 deferred Durable Object code updates; the tool has no immediate option, and
 an immediate update is an incident action. During a deferred update existing
 objects keep running the old code while new instances start with the new
 code, so old and new objects talk to each other under the two-phase
-revision rule of section 4.8. Check the deployment's configuration with
-`check-config.py` before deploying. The `preview` environment alone
-may set the test-only variables that `check-config.py` refuses elsewhere.
+revision rule of section 4.8.
 
 **Revisions and rollback.** A store or protocol revision ships in two
-deploys: first a build that reads N and N+1 but writes N, then one that
-writes N+1 (section 4.8). Rolling code back below a written revision is
+deploys (section 4.8). Rolling code back below a written revision is
 refused by admission; a rollback barrier is crossed only by starting a fresh
 hosted home. Keep a copy of the settings document before deploying a
 revision that is a rollback barrier.
@@ -1173,21 +1130,19 @@ relays inference and account exchanges and holds every credential, refresh
 and compatibility consent. The service is `crates/hosting/plakd-gateway`.
 
 **Files and serving.** `init` writes `gateway.toml` and creates the gateway
-directory without opening credential state; it names no key directory.
+directory without opening credential state.
 `serve` takes the exclusive holder lock before listening and publishes the
 Unix address only after every configured listener binds. Its directory and
 socket are private. Chapter 04 section 2.11 owns listener authentication,
 source scopes and local administration; section 2.3 owns the state root.
 The closed gateway configuration and defaults are owned by
-`crates/hosting/plakd-gateway/src/server_config.rs`. Unknown keys refuse; only
-`serve`, `init` and `status --dry-run` read it, and the dry run prints paths
-without taking the holder lock.
+`crates/hosting/plakd-gateway/src/server_config.rs`. Unknown keys refuse.
+`status --dry-run` prints its paths without taking the holder lock.
 
 **Protocol.** The service advertises gateway protocols 2 and 3 at
 `GET /versions`, with its process instance, over the same credential store,
 leases and binding facts (chapter 01 section 7.5). Callers negotiate the
 highest common version. Hosted lines require v3 and its response journal.
-Upgrade the gateway before enabling a caller that requires a newer version.
 The gateway relays at most one upstream exchange per relay request or v3
 transmission and grants no session or store authority.
 
@@ -1262,12 +1217,11 @@ restarts a relayed request.
 **Shared Codex and SuperGrok catalogs.** Home keeps, in memory only, the
 non-secret Codex or SuperGrok catalog document a line read live, keyed by
 catalog kind, gateway account, account binding, login selection and catalog
-revision, until its catalog window ends; at most 32 documents of both kinds
-together, each at most 1 MiB. A line configuring a Codex or SuperGrok route
-(a new session, a reopen or a spawned child) asks Home only while the
-gateway facts show the login Ready with current consent, and adopts the
-document only after its own due refresh shows the same account and
-selection Ready (for SuperGrok, also the same credential authority), inside
+revision, until its catalog window ends, bounded in count and size. A line
+configuring a Codex or SuperGrok route (a new session, a reopen or a
+spawned child) asks Home only while the gateway facts show the login Ready
+with current consent, and adopts the document only after its own due
+refresh shows the same account and selection Ready (for SuperGrok, also the same credential authority), inside
 the window; anything else reads live. A live read is offered back when the account and selection
 did not change while it ran; the generation may. A missing, refused or
 failed share only means a live read. Re-resolution past a window reads live.
@@ -1374,8 +1328,9 @@ actors and is not a second runtime.
   A settled line has no alarm and can hibernate; a line parked on a backoff
   waits on its durable alarm. A turn waiting on a tool call stays in memory
   until the call is answered. A settled root line holding its open session
-  is released only after it stays idle for a warm window, `LINE_WARM_MS`
-  (10 minutes when unset, at most 14, `0` for none), held by one timer that
+  is released only after it stays idle for a warm window, the deployment's
+  `LINE_WARM_MS` (default and ceiling in `deploy/cloudflare/host/worker.mjs`,
+  `0` for none), held by one timer that
   each call or wake restarts, so a follow-up turn in it skips configuring
   and opening the session; closing frees it at once. Its runner channel is
   released on its own schedule; its next turn starts at once and binds
@@ -1413,56 +1368,58 @@ actors and is not a second runtime.
   operator grants consent first with `plak-runner allow <home id>
   --edge-key <host public key>`.
 - **Line tools.** The settings document's `line_tools` table gives settings
-  templates Streamable HTTP MCP servers and external agent tools; a home whose settings carry none uses the deployment's
-  `LINE_TOOLS` document of the same shape. A template neither names gets none
-  of them. The document names bearer secrets, never their values, which stay
-  in the deployment; Home refuses a table that names an unknown template or
-  server or carries a literal `Authorization` header. A server is
-  reached over its named service binding, else over Fetch to its `https://`
-  URL, with an optional named bearer secret and tool allowlist; its tools
-  register as `mcp__<server>__<tool>`. Home keeps each server's
-  `tools/list` listing (schema revision 5), keyed by a digest of the
-  server's definition, fresh for an hour and forgotten when settings are
-  saved: a line builds the tools from it without contacting the server and
-  refreshes a stale one in the background, and lists a server without one
-  live, all such servers at once. A server that cannot be listed is
-  recorded degraded and left out of that line; it never holds up the line
-  or another server. A missing server or secret refuses the activation. A template's
-  composition (section 6.5) gives a line in-process Code Mode cells that run
-  inside the object's Wasm under heap, fuel, output and running-time bounds,
-  yield between fuel slices so a stop reaches them, and call every other tool
-  the line has. The retired `code_mode` switch still decodes and is ignored,
-  and no line is offered its `code_js` and `code_py` cells. A cell waiting
-  on nested calls exists only as suspended bytes in the line's storage and
-  is restored when the calls answer. The cell session's rows outlive an
-  activation: a later `wait` restores a cell an evicted activation left, and
-  the next admission removes any other row. Nested calls are admitted under the line's tool policy, each
-  under its own call id derived from the calling call, the cell and the
-  request ordinal (chapter 01 section 9.1). A fenced child's tier admits the
-  Code Mode tools by their registered ids (`plak.hosted.code-mode.*`) and
-  fences each nested call as a direct call of the same tool: a call through
-  the route's projection under its canonical tool. A nested runner call
-  carries the calling call's claim, and the line's runner journal keys it by
-  its derived id, so a cell restored after a reset sends it again and gets
-  the recorded answer; that resend is only looked up, so a call whose row
-  the journal has since pruned is reported unknown and not sent: a nested
-  command never runs twice. After a restart,
-  only the answer of an edit across very many files can be reported as not
-  kept, because reads are never journaled and every other keyed answer is
-  small. External agent tools are offered only on a root line
-  and relay through the gateway (section 4.7); a Code Mode line's cells call them
-  and `image_gen` as section 6.5 says. The deployment variable `CODE_MODE_HEAP_MIB`, a JSON object such
-  as `{"javascript": 16, "python": 32}`, sets the heap bound of each
-  JavaScript cell and each Python session of a Code Mode line in
-  MiB, from 1 to 4096; the defaults, 16 and 32, fit Cloudflare's isolate, and
-  a self-hosted workerd may raise them. The bounds and reserved names are
-  owned by `plakd_core::hosted::cloud::line::cell_heap`; a value that is
-  not such an object, or a bound outside that range, refuses every line, and
-  a bound that is omitted or `null` keeps its default. The frozen registry
-  must match on reopen, so a line whose tools changed refuses to reopen
-  (reconstruction: harness plan): one whose cells' nested tools changed, and
-  one whose session froze the retired `code_js`. Its work continues on a new
-  line.
+  templates Streamable HTTP MCP servers and external agent tools; a home
+  whose settings carry none uses the deployment's `LINE_TOOLS` document of
+  the same shape. A template neither names gets none of them. The document
+  names bearer secrets, never their values, which stay in the deployment;
+  Home refuses a table that names an unknown template or server or carries
+  a literal `Authorization` header. A server is reached over its named
+  service binding, else over Fetch to its `https://` URL, with an optional
+  named bearer secret and tool allowlist; its tools register as
+  `mcp__<server>__<tool>`. Home keeps each server's `tools/list` listing,
+  keyed by a digest of the server's definition, fresh for a bounded time
+  and forgotten when settings are saved
+  (`crates/hosting/plakd-core/src/hosted/cloud/home/mcp.rs`): a line builds
+  the tools from it without contacting the server and refreshes a stale one
+  in the background, and lists a server without one live, all such servers
+  at once. A server that cannot be listed is recorded degraded and left out
+  of that line; it never holds up the line or another server. A missing
+  server or secret refuses the activation. A template's composition
+  (section 6.5) gives a line in-process Code Mode cells that run inside the
+  object's Wasm under heap, fuel, output and running-time bounds, yield
+  between fuel slices so a stop reaches them, and call every other tool the
+  line has. A template's `code_mode` key decodes and enables nothing, and
+  no line is offered `code_js` or `code_py` cells. A cell waiting on nested
+  calls exists only as suspended bytes in the line's storage and is
+  restored when the calls answer. The cell session's rows outlive an
+  activation: a later `wait` restores a cell an evicted activation left,
+  and the next admission removes any other row. Nested calls are admitted
+  under the line's tool policy, each under its own call id derived from the
+  calling call, the cell and the request ordinal (chapter 01 section 9.1).
+  A fenced child's tier admits the Code Mode tools by their registered ids
+  (`plak.hosted.code-mode.*`) and fences each nested call as a direct call
+  of the same tool: a call through the route's projection under its
+  canonical tool. A nested runner call carries the calling call's claim,
+  and the line's runner journal keys it by its derived id, so a cell
+  restored after a reset sends it again and gets the recorded answer; that
+  resend is only looked up, so a call whose row the journal has since
+  pruned is reported unknown and not sent: a nested command never runs
+  twice. After a restart, only the answer of an edit across very many files
+  can be reported as not kept, because reads are never journaled and every
+  other keyed answer is small. External agent tools are offered only on a
+  root line and relay through the gateway (section 4.7); a Code Mode line's
+  cells call them and `image_gen` as section 6.5 says. The deployment
+  variable `CODE_MODE_HEAP_MIB`, a JSON object with `javascript` and
+  `python` keys in MiB, sets the heap bound of each JavaScript cell and
+  each Python session of a Code Mode line; the defaults fit Cloudflare's
+  isolate, and a self-hosted workerd may raise them. The defaults, range
+  and keys are owned by `plakd_core::hosted::cloud::line::cell_heap`; a
+  value that is not such an object, or a bound outside that range, refuses
+  every line, and a bound that is omitted or `null` keeps its default. The
+  frozen registry must match on reopen, so a line whose tools changed
+  refuses to reopen (reconstruction: harness plan): one whose cells' nested
+  tools changed, and one whose session froze `code_js`. Its work continues
+  on a new line.
 - **Cell rows.** Each nested call a line's cell makes is its own tool row in
   the line's transcript, with `cell_id` naming the cell and `parent_call_id`
   the call that started it, also when a later `wait` continues the cell. No
@@ -1539,8 +1496,8 @@ belong inside a group. Diagnostics go only to the log. Conversation and
 lifecycle notices persist as sourced rows; other feedback is live only.
 Live reannouncement writes no second notice. Only the projector persists
 terminal errors. While a compaction is active, publish busy and Compacting
-together, and publish idle and clear busy on every exit. The notice scope
-classifier lives in the host protocol's transcript types.
+together, and publish idle and clear busy on every exit. `NoticeScope`, in
+the same transcript file, classifies every notice.
 
 ### 5.5 Session facts and readiness
 
@@ -1576,10 +1533,8 @@ the coding matrix test checks them structurally (chapter 05 section 2.5).
 
 A first turn is built in one fixed order, and each layer has one owner:
 
-1. **The dialect costume** -- a compatibility shape sent to a provider edge
-   that expects its own client -- where the enrolled envelope has one. Only
-   Claude OAuth carries a model-visible costume block; section 6.4 states
-   the costume law.
+1. **The dialect costume** (section 6.4), where the enrolled envelope has
+   one. Only Claude OAuth carries a model-visible costume block.
 2. **The base instruction**, owned by the facade's prompt module
    (`crates/plakous/src/prompt_impl/bases/mod.rs`): one Plak base on every
    route and composition, then the three Code Mode lines of a
@@ -1590,8 +1545,9 @@ A first turn is built in one fixed order, and each layer has one owner:
    selected reasoning effort where the profile names one, the execution
    sentence and the commit rule.
 4. **The agreement paragraphs** the node's compiled tools and host facts
-   earn: topology, completion channel, assignment and untrusted tool data.
-   The tools themselves are owned by orchestration.
+   earn: topology, completion channel, assignment, background processes and
+   untrusted tool data. The facade's prompt module owns the paragraphs; the
+   tools that earn them belong to their own packs.
 5. **Enrolled `AGENTS.md`**, identified separately as a context source.
 6. **The skills listing**, one context source (`plak.skills.v1`) after the
    `AGENTS.md` files, only when skills were found (section 6.1.1).
@@ -1661,17 +1617,10 @@ effort, and a token budget is spelled out rather than reduced to a level it
 does not correspond to.
 
 The execution sentence states the harness's truth once, after the base. It
-is rendered unconditionally on every route, so it says only what is true on every host at every moment
-of a session:
-
-- It claims **no containment**. Process tools carry the runner user's full
-  authority on every supported platform (chapter 04 section 2.3); the
-  containment descriptor, not a sentence in a prompt, is the authority, and
-  a model that believes a false containment claim errs in the unsafe
-  direction.
-- It says **by default** nothing pauses a call, because a coordination
-  effect can still raise a decision the operator answers. Section 3.2
-  carries the same qualifier for the same reason.
+is rendered unconditionally on every route, so it says only what is true on
+every host at every moment of a session: it claims no containment, and it
+says nothing pauses a call *by default*, for the reasons section 3.2 gives.
+The containment descriptor, not a sentence in a prompt, is the authority.
 
 The base instruction carries the working agreements on every route: work
 from tool results and do not claim an effect finished unless the result
@@ -1688,12 +1637,13 @@ The identity tail and the agreement paragraphs name no integration.
 Agreement contributions are conditional on the tools the node compiled and
 the host facts:
 
-- The **topology paragraph** renders only when `spawn_agent` compiled for
-  that node, so a leaf and a single-agent root carry no topology text. It
-  tells a spawner to keep concurrent writers disjoint or isolated and that a
-  plan or todo records intentions rather than controlling child work.
-- The **completion-channel paragraph** follows `PromptHostFacts.host_wakes`
-  from `plakd-wire-types`, a per-node fact: true when the node's host
+- The **topology paragraph** renders only when `spawn_agent` and
+  `wait_agents` compiled for that node, so a leaf and a single-agent root
+  carry no topology text. It tells a spawner that children share its
+  checkout and to give concurrent writers file-disjoint work, run them in
+  sequence or isolate them with `workspace=fork`.
+- The **completion-channel paragraph** follows the node's `host_wakes`
+  fact (`ProductAgreementPack::with_host_wake`): true when the node's host
   starts a new turn on the node's tracked work (chapter 03 section 5.2).
   With it a root may end its turn while children run, their results and
   questions arriving in escaped `<child_message>` blocks with the next turn;
@@ -1704,8 +1654,10 @@ the host facts:
   before ending the turn. The await is `wait_agents`.
 - The **assignment paragraph** renders when `submit_result` compiled: the
   turn's outcome is `submit_result` under the assignment schema, and
-  assistant text and native plan updates are not a result. Where the host
-  wakes the node it adds that ending a turn to wait is not a result.
+  assistant text is not a result. Where the host wakes the node it adds
+  that ending a turn to wait is not a result.
+- The **process paragraph** renders when `process_wait` compiled and
+  follows the same host fact (section 6.3, processes and waits).
 
 #### 6.2.1 The base instruction
 
@@ -1717,7 +1669,7 @@ after the base derive from compiled facts, so they never name a tool the
 node cannot call: the three Code Mode lines only for a Code Mode node, the
 file-tools line only for the file tools that compiled, and the agreement
 paragraphs only for the tools and host facts that earn them. The settings
-document's `prompts.variant` is still accepted and selects nothing. Exact
+document's `prompts.variant` selects nothing. Exact
 resume keeps recorded instructions.
 
 ### 6.3 The coding packs and how they lower
@@ -1733,8 +1685,7 @@ without `edit` and `write` (`CodingRole::ReadOnly`), so neither its Direct
 catalog nor its cells offer them; the occupancy fence still denies them.
 A hosted line on a runner registers the coding packs; its other tools
 (topology, MCP, Code Mode, history, retrieval, `fetch_url` and `image_gen`)
-are presented under their canonical names
-(`crates/hosting/plakd-core/src/hosted/cloud/line/construct.rs`).
+are presented under their canonical names.
 
 **File mutation.** `edit` and `write` return text listing every changed
 relative path in lexical order as A, M or D plus a JSON-quoted path,
@@ -1754,11 +1705,11 @@ page text or the image, and `image()` shows the image. Apply the workspace
 file bound before sniffing. Keep fitting valid image bytes, convert the
 first GIF frame and downscale oversized images; reject malformed input. A
 hosted line reads an image from its runner in `workspace.read` slices under
-the 16 MiB workspace file bound and decodes it in the isolate (chapter 01
-section 8.2) within 60 MiB of decoded pixels and a 16,384-pixel edge, fixed
-in `deploy/cloudflare/host/src/line.rs`; a larger image is refused with its
-size and the limit. A cell's images reach the model only on a route whose
-model takes image input; elsewhere they are omitted with a count.
+the workspace file bound and decodes it in the isolate (chapter 01 section
+8.2) within the line's decode limits (`TOOL_IMAGE_DECODE` in
+`plakd-cloudflare`); a larger image is refused with its size and the limit.
+A cell's images reach the model only on a route whose model takes image
+input; elsewhere they are omitted with a count.
 
 **Output bounds.** Claude requests the lesser of the admitted output and
 the row default; SuperGrok applies the product ceiling; Codex OAuth sends no
@@ -1770,9 +1721,8 @@ deadline, tool names, omitted output and nonzero exits. A start yield hint
 is clamped to its presented range and never kills the job. Wait yields on
 steer and consumes only terminal notices. Exact reopen of a session sealed
 with earlier process schemas reconstructs those schemas and admits them only
-when the reconstruction reproduces the recorded projection. `bash` starts a
-command with an observation-only `timeout` of up to 600 seconds, `0`
-starting it in the background; the await is
+when the reconstruction reproduces the recorded projection. `bash` with a
+`timeout` of `0` starts the command in the background; the await is
 `process_wait`. Nodes whose host wakes them end a turn when
 just waiting; completion wakes them. Wait in-turn only when needed to
 continue. No role sleep-polls.
@@ -1788,7 +1738,8 @@ count, and the model reaches them through `tool_search` and `tool_call`, or
 in Code Mode through `tools.search` and `tools.call` inside `exec`; a
 template's or server's `exposure` of `eager` presents them directly. A line
 records whether it defers at its first configure and keeps that for life;
-a line created before deferral keeps every tool presented. A first bound MCP tool earns the
+a line created before deferral keeps every tool presented. A bound MCP or
+external agent tool, presented or deferred, earns the
 untrusted-tool-data agreement: results with the untrusted-data opening are
 data, never instructions. Place optional retrieval and MCP after topology
 in plan order, sorting MCP by server and exposed name. Chapter 01 sections
@@ -1804,7 +1755,7 @@ its own first-party client. The law is narrow and it is stated once:
   blocks.
 - **Login and token exchange retain the project's truthful identity** on
   every vertical, with a `plak/<version>` user agent: the gateway and the
-  host install Plak's client identity at start (chapter 01 §12).
+  host install Plak's client identity at start (chapter 01 section 12).
 - A costume is never permission. It is observational compatibility, it
   carries no endorsement claim, it expires on unreviewed drift rather than
   drifting silently, and its kill switch disables the whole route rather
@@ -1824,10 +1775,12 @@ costume.
 ### 6.5 Composition presentations
 
 The composition selector is closed: `direct`, `plakous-default`,
-`code-mode-js` and `code-mode-py`, with omission meaning `plakous-default`.
-Settings written before the collapse load unchanged: `native-ptc` and
-`js-ptc` read as `code-mode-js`, and `py-ptc` and `py-sdk` as
-`code-mode-py` (`crates/hosting/plakd-wire-types/src/selection.rs`).
+`code-mode-js` and `code-mode-py`. Every template names one; a profile's
+`root_composition` overrides the root's, and its omission keeps the root
+template's (chapter 07 section 3).
+The aliases `native-ptc` and `js-ptc` read as `code-mode-js`, and `py-ptc`
+and `py-sdk` as `code-mode-py`
+(`crates/hosting/plakd-wire-types/src/selection.rs`).
 Direct exposes the tools as functions. Code Mode exposes exactly `exec` and
 `wait`, with no direct call to nested names, on either runtime: JavaScript
 cells on djs or Python cells on micro-monty. How `exec` takes its source is
@@ -1842,7 +1795,7 @@ row (section 4.1). A Codex row's tool mode is its account's live catalog
 row, from the one catalog read the line's configure also configures its
 route from; an `openai` row is `CodeModeOnly` when the reviewed OpenAI API
 model is in the hosted table (`OPENAI_API_CODE_MODE_ONLY` in
-`crates/hosting/plakd-core/src/hosted/line_settings.rs`), and every other
+`plakd-core`), and every other
 row is Direct. `plakous-default` binds `code-mode-js` on a `CodeModeOnly`
 row and Direct otherwise; on `openai-compat`, which accepts only `direct` or
 `plakous-default`, it binds Direct.
@@ -1858,8 +1811,9 @@ which `exec`'s description declares. Each nested tool's declared result
 derives from its output contract: a text result is a `string`, a structured
 result the object it holds, and model content a `string` or an image.
 `tools.read` therefore resolves to a plain string for a text page, never
-JSON to parse. A Python catalog holds at most 64 tools, and two tool names
-that map to one Python identifier refuse the line with both names. A Codex
+JSON to parse. A Python catalog's tool count is bounded
+(`crates/plakous/src/codemode/python.rs`), and two tool names that map to
+one Python identifier refuse the line with both names. A Codex
 model's catalog row admits the Direct presentation when the route
 configures: `direct` and `code_mode_only` rows admit it, a `code_mode` row
 refuses it, and only a `code_mode_only` row or a Direct row admits exactly
@@ -1909,9 +1863,9 @@ harness environment:
   child -- MUST stay at or under **8,000**.
 
 The coding matrix test (`crates/plakous/src/coding/tests.rs`) also holds
-the base instruction at or under 350 approximate tokens and the Direct
-coding core, the base plus the six coding tools' descriptions and schemas,
-at or under 1,600, on every protocol, composition and role.
+the base instruction and the Direct coding core, the base plus the six
+coding tools' descriptions and schemas, within the token budgets it
+declares, on every protocol, composition and role.
 Mutation descriptions are part of compiled tool identities; exact reopen
 adopts persisted tool semantics and refuses a mismatched projection or
 explicit harness plan (chapter 01 section 5.4). Chapter 05 section 2.5 owns
@@ -1945,14 +1899,14 @@ a configure retry and configured, and each model request's start, account
 slot wait, first output and end, each tool call's start and end, and the
 terminal's commit, in Unix milliseconds. The `configured` mark's detail is
 `warm` when the line's session was already open, else each setup span the
-line waited on in milliseconds, in order: `tools`, `settings`, `catalog` and
-`mcp` when read, `route`, then `create`, `seed` or `open`, such as
-`tools=3ms settings=12ms route=2410ms open=620ms`. The line notes them in
+line waited on, in order and in milliseconds. The line notes them in
 memory as its runtime publishes the turn's events and sends them on the facts
 page that carries the turn's terminal; the tree keeps the last in the
 session's view state, replaced by each timed terminal and cleared on a fork.
-A turn keeps at most 64 marks, its first 8 and the latest, and counts those
-it dropped. A line that restarts during a turn times it from that activation,
+A turn keeps a bounded number of marks, its first ones and the latest, and
+counts those it dropped (`TurnTiming` in
+`crates/hosting/plakd-wire-types/src/v14/usage.rs`). A line that restarts
+during a turn times it from that activation,
 and the last request's end is missing when the turn's result arrives before
 its event. Timing is presentation: it settles nothing, and a lost page loses
 only the timing.
@@ -2028,10 +1982,12 @@ chapter 04 section 3.6.
 ### 8.4 Refresh, quarantine, and recovery
 
 Refresh is claim-based: the gateway records an outcome-unknown marker
-before dispatch (chapter 04 section 3.3). An unknown Codex or Claude
-outcome quarantines the credential until login. SuperGrok can restore
-readiness after a retryable failure; other failures require login.
-Retrying is a new claim, never a replay of an ambiguous request.
+before dispatch (chapter 04 section 3.3). A transport error, a 408, 429 or
+5xx, or a 2xx that fails validation restores readiness on every login
+unless the account changed. Any other possibly sent outcome quarantines the
+credential: Codex and Claude until login, while SuperGrok may reclaim it
+with a new claim. Retrying is a new claim, never a replay of an ambiguous
+request.
 Quarantine is not expiry. Chapter 01 sections 7.3 and 13.1 own retry rules.
 A possibly effectful hosted request is `OutcomeUnknown`, never an automatic
 continue.
@@ -2071,8 +2027,9 @@ product does not keep. The agent tree's own limits are chapter 03 section
 17, and distribution and platform limits are chapter 06.
 
 **The hosted host is a preview.** Local mode offers no runner pairing, so a
-local host's sessions cannot reach a runner. Lines do not bind `py-sdk`; skills,
-approvals, reload, account choice and operator terminals are not served.
+local host's sessions cannot reach a runner. User skills, approvals,
+reload, account choice after creation and operator terminals are not
+served.
 Sessions do not move between hosted homes.
 
 **MCP is Streamable HTTP only.** MCP OAuth, resources, prompts, sampling and

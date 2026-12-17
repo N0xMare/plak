@@ -51,10 +51,8 @@ do not grant tools, and mismatched live definitions or invalid arguments
 refuse unsent. Every MCP tool is mutating regardless of server-supplied
 annotations, and dispatch is
 exclusive per server regardless of annotations. Write ahead; possibly acted calls are unknown and not
-replayed. Results carry the untrusted-data label and no stderr. Resources
-require the opt-in tool and their URIs are passed to the server, never
-read locally. Only the operator can expand prompts: one labeled user
-message, never assistant history. No sampling or elicitation authority.
+replayed. Results carry the untrusted-data label and no stderr. The client
+has no resource, prompt, sampling or elicitation authority.
 
 Provider terminal refusal may discard provisional text, reasoning and
 requested client tools without synthetic outcomes. It cannot erase
@@ -67,8 +65,8 @@ pending or executed effects, earlier history or hosted reconciliation.
 Construction canonicalizes root and absolute cwd and verifies containment.
 Tool arguments first become relative suffixes: absolute paths require the
 canonical root as a lexical prefix; parent, root and prefix components refuse.
-Every target, and for a write its nearest existing parent, must resolve
-canonically beneath the root; a symlink that resolves outside refuses as
+Each operation rechecks the root's identity and examines every component
+beneath it without following links: any symbolic link refuses as
 `SymlinkEscape`, and a file parent refuses as `NotADirectory`. Containment is
 checked before each operation and is not race-free against a concurrent
 same-user writer; shells are the wider boundary anyway (§2.2). Process cwd
@@ -85,19 +83,18 @@ components for edits, not `.plak`.
 Operator Files/Changes are narrower: saved-workspace only, refusing absolute,
 traversing, bad UTF-8, NUL or administrative requests and paths that resolve
 outside. Skip bad UTF-8 result names with a count. Protect the product home and
-resolved XDG Plak state in both overlap directions on the execution machine,
-even for local unrestricted roots. An identical spelling on another machine
+resolved XDG Plak state in both overlap directions on the execution machine.
+An identical spelling on another machine
 confers nothing. Use bounded, cancelable work; audit only validated
 session/node ids, never paths, content or tokens. Changes is a separate
 fixed-query executor (§2.6).
 
-**Job output.** Text read/search only, for the exact spelling issued to the
+**Job output.** Text read only, for the exact spelling issued to the
 same session and branch in this process. Other job-prefix paths refuse before
 I/O. Never persist or reissue admission. Reads open the private jobs directory,
 require a private regular file and stop with a typed error if the file was
 evicted or replaced. Stream bounded pages and lines; don't claim completeness
-past the bound. Search uses replacement for invalid UTF-8 and withdraws matches
-in a file containing NUL.
+past the bound.
 
 **Skills.** The user skill root existing at construction or attach is fixed.
 Remote reads use the runner's home and root, never a host fallback. Project
@@ -112,14 +109,10 @@ Arbitrary argv always requests destructive and network-capable authority.
 Start with empty env and the captured PATH/HOME defaults; no environment
 or credential delegation exists. Use a physical nonroot
 HOME, not durable descriptor material; basename lookup uses only absolute
-PATH entries. Literal process_session_exec preserves argv/stdin and
-explicit open stdin, never inserts a shell. JJ copies enforce an upward
+PATH entries. A literal `process_session_start` command preserves argv and
+stdin and never inserts a shell. JJ copies enforce an upward
 repo discovery ceiling even for absolute Git and env-aware gix; restore it
 after profiles and override service env. Explicit or hostile access is outside it.
-
-Operator PTYs use the runner account's validated interactive shell and
-curated runner environment, never browser command/vars or host credentials.
-Startup roots do not constrain subsequent commands. See §2.9 for cleanup.
 
 Own each process group through pipe join and bounded TERM/KILL, never signal
 after reaping its leader. Leader exit alone does not settle live members:
@@ -130,14 +123,16 @@ Procfs visibility limits and escaped descendants are residual risks.
 Joined leaders without proven cleanup transfer to a reaper. Stop, release,
 attempt end and hard cap terminate the group. Ordinary tool PTYs ignore
 HUP for joined leftovers; macOS may revoke output after leader exit.
-Host loss relinquishes leftovers, never signals stored PIDs. Only explicit
-`plakd run --leave-jobs-running` releases them alive with unowned drains
-and no future cleanup promise. Process-group cleanup is not containment.
+Host loss relinquishes leftovers, never signals stored PIDs. Only an
+explicit disown releases them alive, with no later cleanup (chapter 01
+§8.5). Process-group cleanup is not containment.
 
 ### 2.3 What the containment descriptor says
 
-`Host` is the only execution class. Files use canonical-path containment
-(§2.1) on every platform; processes and network inherit executor
+`Runner` is the only execution class that runs tools; the in-process host
+backend is the local runner, and a wasm32 host without tools has no
+filesystem, process or network authority. Files use the no-follow
+containment of §2.1 on every platform; processes and network inherit executor
 authority, including services. Validate against the runner's own OS tag
 and refuse unsupported tags or mismatched axes. Fakes declare simulated
 processes and denied network, not host authority. A descriptor is not an
@@ -153,7 +148,7 @@ operations and inject tracked-secret and immutability policy by convention.
 ### 2.5 What the harness does not promise
 
 Human approval is not a default tool pause; only coordination effects use
-approval. Credentials are private plaintext, not an OS keychain. Native
+approval, and the hosted host requests none. Credentials are private plaintext, not an OS keychain. Native
 code, a malicious same-UID writer and coherent whole-home/VM restore are
 outside the protection boundary.
 
@@ -224,16 +219,14 @@ settings; without it Fetch would reach that zone's origin behind them.
 
 ### 2.9 Runners
 
-The native host does not listen publicly for runners. Over SSH the host
-dials the runner. Use a known immutable host key,
-fixed strict noninteractive argv and a validated configured destination
-and stable executable. No forwarding, sent environment, local/remote
-command override, shared master, tty or prompts. Shell authority is the
-runner user's. Private same-UID daemon socket and lifetime lock prevent
+The host reaches runners only through the edge carrier below; it does not
+listen for runners or dial them over SSH. Shell authority is the runner
+user's. Private same-UID daemon socket and lifetime lock prevent
 peer spoofing/replacing a live socket. Stdio is just a bridge.
 
-For edge transport the runner uplink and native host both open outbound
-WSS to the machine's relay. Ingress authenticates and scopes each role
+For edge transport the runner uplink opens outbound WSS to the machine's
+relay; hosted objects reach the relay through a cross-script Durable Object
+binding. Ingress authenticates and scopes each role
 and machine, but ingress credentials confer no runner or home authority.
 Use distinct ingress and endpoint keys per role and deployment. Keep
 private endpoint keys and ingress credentials in endpoint-private
@@ -258,7 +251,7 @@ liveness. Runner protocol v10 separates active-link liveness from explicit
 owner renewal (chapter 01 §8.4). Link loss discards link queues and
 credits; reconnect authenticates and binds anew, using existing exact
 runner-instance and owner-fenced reconciliation. Raw streams and input
-do not replay. A failed edge link never falls back to SSH.
+do not replay.
 
 Pair on the runner protocol version and pin the runner key and machine
 identity after runner consent for the home ID; the source revision and
@@ -267,10 +260,7 @@ protocol version does not pair. Unpaired work refuses unsent; Lines/Ping
 inspection never dispatches and sees only own host's redacted lines,
 except runner-home inspection across hosts.
 Unpair requires terminal job evidence and doesn't edit runner consent.
-Home-local is only its own home, process-only, without pairing, service
-spawn or credential fields; SSH never reaches it. Use
-the captured host process paths/PATH there and runner env (chapter 07 §3.7)
-for machine daemons. No secret value crosses. Runner stdio resolves named
+Machine daemons use the runner env (chapter 07 §3.7). No secret value crosses. Runner stdio resolves named
 secrets locally at spawn (uniform missing/refusal), available to all
 paired hosts, not host- or server-bound; HTTP never runs there.
 
@@ -282,13 +272,12 @@ placement/pin writes and local commits under the home lock. Include dormant
 local roots and copies. Missing machine evidence requires re-pair,
 never local fallback. Remote qualification uses runner-owned paths; the
 existing search listing/context exception is documented in 01 §8.4.
-Serving hosts share runner custody; standalone composition requires it
-exclusively and refuses before dialing a competing host.
 
 Host ID names the home; instance names the current custodian. On the
-hosted host each line object and each tree object is its own instance
-of the same home: a line instance holds only its line and a tree instance
-issues only tree steps (chapter 01 §8.4). Hosted objects reach runners
+hosted host each object that binds a runner is its own instance of the
+same home: a line instance holds only its line, a tree instance issues
+only tree steps, and Home only pairs and reads (chapter 01 §8.4, chapter
+02 §4.5). Hosted objects reach runners
 only through the edge carrier via the machine's runner-link object, as
 endpoint peers with the hosted endpoint key; the runner-link Worker's
 bindings hold no endpoint key, job or lease. The hosted object runs the
@@ -326,110 +315,27 @@ ban. Never adopt PIDs or open foreign stores. Bare refusal/missing socket
 is transient: instance/inode change or a proven-free process lock is
 required for loss. Preserve known terminal facts and immutable producers.
 
-Operator terminals have memory-only host/state/principal/generation
-namespaces, not jobs or agent authority. Reserve before spawn; retry
-recovers only the same id/digest and runner instance. Missing receipts
-never replay. Reconcile same-instance inventory before new input/reclaim;
-another generation cleans up old pins, never adopts. Cleanup-only close
-requires exact reconciled identity and superseded scope. Closed scopes
-cannot be reopened by stale renewal. Principal/connection/generation
-consent is separate from credentials/config. Byte, queue and credit
-limits reject before enqueue; batch validates every grant. Input ack
-proves admission, not execution; reconnect never replays input. Raw
-terminal bytes are not logged, spooled or projected to agents. Awake
-idle/detach/namespace deadlines and quotas are runner-enforced, with
-host-wide principal quotas; bounded receipt exhaustion never blocks
-inventory or normal bind.
-
-Live isolation probe must agree with a fresh child and both kernel identities;
-incomplete can retry, complete mismatch disables. Close/expiry hang up
-the master and escalate on each freshly scanned and rechecked session group.
-An uncertain group does not suppress other proven signals. Hold the
-unreaped anchor until final signal and refuse reuse; Darwin's child handle
-can anchor an unobserved leader, never prove live membership, while Linux
-requires scan identity and valid wait status. EOF is a trigger, not proof.
-Skip remaining escalation only after two fresh empty scans and matching
-exited-leader checks, neither counting as post-reap proof. Require two
-complete post-reap absence scans in a separate window. Escape, ambiguous
-signal or incomplete proof stays termination-unknown, retaining pins.
-Re-proof never signals remembered pids. A bounded orderly shutdown may
-leave unknown work; a termination signal or host upgrade does not join it.
-
-Only proven absence is Exited. Unknown keeps a bounded last-observed
-live set (including tracked escapees). Close and periodic retries can
-re-prove absence on the old session and tracked pid/start identities;
-after reaping they cannot signal those identities. Expired/closed
-namespaces still permit that resolution. Explicit acknowledgement of unreachable
-or unknown work is Lost, releases pins/quota, and proves no death. Require
-continuous observed unbound time or positively removed nonlocal runner
-for unreachable same-instance pins; rebind resets evidence and inventory
-restores pins. Host-only loss discovers survivors; runner-only loss retains
-host-known pins. Combined loss is unlocalized unknown, not automatic
-adoption, cleanup, or a global first-use barrier. Escaped work is residual.
+Runner protocol 10 reserves the operator namespace but serves no operator
+terminal; a paired runner refuses those requests unexecuted (chapter 01
+§8.4).
 
 ### 2.10 The web endpoint
 
-The native host serves an owned private Unix socket through Tailscale Serve,
-not Funnel or public TCP. The hosted host follows §2.12 instead of the
-Serve, forwarded-login and cookie rules below; its consent, capability
-and bounding rules are the same. Trust one forwarded login only on that socket,
-after Serve replacement, and require the exact home allowlist, forwarded
-HTTPS authority and localhost Host. Refuse absent/duplicate/local
-forwarded source. Tag the serving node: its own traffic then lacks
-identity, especially where userspace networking hides local addresses.
-A tag is not a login. A separate maintainer/test loopback mode
-ignores headers and trusts all local uids as its explicit dev login.
+The host's only web endpoint is the Worker ingress of §2.12 (chapter 02
+§4.5). Every response but the WebSocket upgrade carries an enforced
+content security policy:
+same-origin script and connect sources, required Trusted Types, and no
+framing, objects, base URL or form actions. There is no CORS, and ingress
+strips `Access-Control-*` and `Set-Cookie` from what objects and assets
+return. Browser writes and the `/wire` upgrade require the exact configured
+Origin; admin requests carry none and are refused with one. Origin, not
+SameSite, blocks other pages. The exact headers live in
+`deploy/cloudflare/host/src/ingress.mjs`.
 
-Serving cookie is host-only, Secure, HttpOnly and Strict, HMAC-bound
-to login/origin/expiry; upgrades require valid cookie and exact Origin.
-Only GET/HEAD, no CORS or HTTP mutation; wire intents enforce roles.
-No framing. Tailnet nodes can be same-site; Origin, not SameSite,
-blocks other pages. Cookies are not port-scoped, revocation needs key
-rotation, and already-open sockets survive cookie expiry/allow edits.
-An allowed program or compromised tailnet/IdP acts as the serving user.
-
-Capability switches are home-only startup facts, default off; writes
-require matching reads. File and terminal grants are independent.
-Same-user sockets have separate trust but the same validation, consent
-and quotas (§4.7). Console reads are attachment-free observations; deny
-before selector/provider reads. Preserve no-follow bounded home-only
-definitions, withheld hook/env values and exact IDs, not client paths.
-Config grants deferred execution; credential grants change this home's
-account. Console may not edit web, runner/MCP infrastructure, trust or
-arbitrary destinations. No remote face can claim local-only operations.
-Private login challenges reach only the confirmed initiating connection;
-no credential or challenge in unsolicited or model-visible output.
-
-Consent is single-use, expiring and exact action/principal/connection/
-generation-bound. It is not proof of a human or protection from admitted
-scripts/stolen cookies; admission refusal preserves it and quotas.
-Use enrolled attempt quotas for pending logins, not mutation locks.
-For console-enabled UI require enforced CSP: same-origin connect,
-Trusted Types, no inline/eval, framing, objects, base URL, nonce or
-strict-dynamic; script sources are self, hashes or none. Report-only policy
-doesn't count. Only terminal grants WASM evaluation. Reload revalidates
-and preserves the last valid immutable UI on failure.
-
-Picker reads grant no execution/trust or owner. Revalidate placement at
-commit; remote spellings are not local paths; replay reads committed facts
-before resolving runner/config. Draft reservations are host-wide and
-bounded; remember durable acceptance separately from wire delivery.
-No TTL/LRU eviction of admitted IDs; capacity refuses. A new generation
-means unknown reconciliation, never resubmit; IDs are not export history.
-Exact account remedies never switch credentials. Session/directory
-access is the serving user's, including all saved sessions, with no
-project trust grant. Stop is per served session, independent of attachment.
-Allow one stop at a time per connection; log its face and login.
-Never open dormant work just to stop it or seize another holder.
-Maintain residency and target through detach/successor until reply;
-unsettled runner termination is not stopped. CLI mutations go through
-the host if held; only proven absence permits store-owning offline
-fallback, not handshake failure or an uncertain reply.
-
-Bound connections, upgrades, frame bytes and outbound queues, dropping
-slow peers. Auth refusals are uniform except unsupported method; log
-categories, never cookies/keys, frame bodies, raw workspace bytes or
-terminal content. Process display follows §5.
+Bound connections, tickets, message bytes and outbound output, dropping
+slow peers. Auth refusals are bare and uniform except an unsupported
+method; log categories, never assertions, frame bodies or raw workspace
+bytes. Process display follows §5.
 
 ### 2.11 Gateway listeners
 
@@ -495,7 +401,7 @@ admits only allowlisted principals and closes a socket when its verified
 expiry passes. The host sets no cookie of its own. Objects are reachable
 only through the Worker's bindings. The browser application serves
 GET/HEAD, the upgrade and the same-Origin writes of chapter 02 §4.5; CSP,
-framing, CORS and consent rules are those of §2.10. An allowlisted
+framing and CORS rules are those of §2.10. An allowlisted
 principal may read the names of directories inside a paired runner's
 consent roots (chapter 02 §4.5). That read reaches no file content, no
 path outside the roots and nothing through a link, and grants no
@@ -506,14 +412,13 @@ client and may stage a runner pin without pairing proof through the admin
 route; production configuration refuses both.
 
 **Admin ingress.** The admin route is home-owner authority, equivalent to
-editing the native home configuration, including the web allowlist and
+editing the home's settings document, including its principals, and its
 runner pins. It requires an Access service token issued only to the home
 owner, with its own audience, distinct from browser, runner and uplink
-credentials; browser sessions cannot reach it. It serves `GET` and `PUT`
-of the hosted settings document, where `PUT` is compare-and-set on the
-settings revision, `POST` of an explicit runner pair or unpair, `GET` of the
-home's diagnostics, `GET` of a session's export document and `POST` of an
-import. An export document holds the session's whole root conversation and
+credentials; browser sessions cannot reach it. It serves the owner admin
+routes of chapter 02 §3.1: the settings document under compare-and-set,
+gateway status, explicit runner pair and unpair, diagnostics, and session
+export and import. An export document holds the session's whole root conversation and
 named state; it is as sensitive as the session, and `plak export` writes it
 `0600` and never over an existing file. Import grants nothing a creation
 would not: the runner, machine pin and workspace check of a new session
@@ -523,7 +428,7 @@ apply, and the history is admitted only by the seed commitment.
 Access credentials are per-deployment Worker secrets, distinct per role.
 They never enter object storage, logs, wire frames, model input or the
 repository, and never cross the runner channel. No provider credential or
-refresh token reaches the hosted host (§3.1). Line objects reach the
+refresh token reaches the hosted host (§3.1). Hosted objects reach the
 gateway only as the hosted caller of §2.11.
 
 ## 3. Credentials
@@ -542,11 +447,13 @@ stores, shared across builds; no fallback into a default.
 Named subscription slots use
 `$XDG_STATE_HOME/plak/subscriptions/accounts/<claude|codex|grok>/<name>/`.
 The directory is the account's lifecycle identity; its `credential.json`,
-`login-host`, `compatibility/` and `catalog/` stay inside it. **One process
-owns the store**: the gateway, or the CLI when it holds custody locally. It
-serializes every account write behind one in-process `Mutex` and publishes each
+`compatibility/` and `catalog/` stay inside it. **One process
+owns the store**: the gateway service, which holds the store's holder lock;
+its login, logout, refresh and key verbs reach it as clients. It
+serializes every account write behind one in-process lock and publishes each
 record by writing a private temporary file, syncing it and renaming it
-atomically. There are no cross-process locks, holder records or inode checks.
+atomically. A per-provider private lock file guards compatibility state, and
+named-slot creation and removal recheck the slot directory's identity.
 
 Explicit login creates a missing named directory. Abandoned creation removes
 only a directory it created that still holds no record. Removing a signed-out
@@ -566,14 +473,11 @@ use only their exact named shelf, without environment/default fallback.
 Diagnostics expose only the source or short fingerprint, never a provider
 label or key fragment; OAuth labels are not inferred offline.
 
-Named, runner and web-cookie shelves are disjoint. Config contains
-references, never values; a trusted project supplies no secrets. Masked
-set and names-only list are local operator actions. Runner names resolve at
-spawn in its own shelf, not the host shelf. Cookie key is private random
-state created exclusively, used only for endpoint cookies and never
-carried; rotation invalidates all cookies. MCP servers authenticate only
-with named secrets read at connect; their values never enter config,
-definition digests, frozen tool records or logs. Optional log targets are
+API, named and runner secret shelves are disjoint. Config contains
+references, never values. Runner
+names resolve at spawn in the runner's own shelf, never on the host. MCP
+servers authenticate only with named secrets (chapter 02 §2.3); their
+values never enter config, definition digests, frozen tool records or logs. Optional log targets are
 verified owned regular no-follow opens; unsafe targets degrade logging.
 
 ### 3.2 Permissions are verified, not merely set
@@ -588,14 +492,15 @@ secret buffers, without serialization, Debug or unbounded input.
 
 Persist the next generation as `Unknown` before sending a refresh or revoke;
 only that persisted claim reaches the wire. Proven unsent restores Ready at a
-new generation; possible send stays `Unknown` without replay. Finishing
+new generation. A transport error, 408, 429 or 5xx, or a 2xx that fails
+validation restores Ready at the claimed generation unless the account
+changed; any other possible send stays `Unknown` without replay. Finishing
 requires a clean, complete, same-account Ready at the matching generation.
 Readers never wait for the network round trip and get no secret or dispatch
 authority from status. Inactive profiles cannot lease. A changed login
-selection forbids borrowing the new grant. SuperGrok's documented retryable
-unknown uses a new claim, not ambiguous POST replay; Codex and Claude require
-new login. MCP definite `invalid_grant` retires; ambiguity leaves `Unknown`,
-and a new refresh token is committed in the claimed generation before reuse.
+selection forbids borrowing the new grant. SuperGrok can reclaim an
+`Unknown` refresh with a new claim, not ambiguous POST replay; Codex and
+Claude require new login.
 
 Versioned credential, profile/receipt and recovery formats are refused,
 not converted. Older unusable records can retire locally; login warns
@@ -699,25 +604,24 @@ Copying identical key bytes between slots does not merge authority.
 
 Do not expose credentials in prompt, metadata, hook, result, checkpoint
 or observation. Hooks start cleared with only admitted nonsecret
-environment and tree context. Evaluators start cleared with no tool,
-store, provider or credential authority; only validated nested calls
-return through the host. Exact reopen verifies canonical worker path
-and bytes, not current override, and Custom cannot borrow native
-enrollment by copying its strings. Snapshot secret exclusion is not a
+environment and tree context. Code Mode cells hold no tool, store,
+provider or credential authority; only validated nested calls return
+through the host (chapter 01 §9.1). A Custom model cannot borrow native
+enrollment by copying its strings (chapter 01 §6.6). Snapshot secret
+exclusion is not a
 promise against arbitrary data a shell writes.
 
 ### 3.6 Login surfaces
 
 Login/logout/refresh/key edits are explicit operator actions, never
-agent requests; MCP, named secrets, pairing and trust are CLI-only.
-The host owns a cancellable opaque pending authority; only the initiating
+agent requests. The gateway owns a cancellable opaque pending authority; only the initiating
 connection gets the pinned challenge. Validate input without consuming
 or exchanging it; check consent, deadline and CAS again at completion.
 Classify failure at the real effect boundary, not by wording.
 
 Native browser login uses revision-pinned PKCE S256, exact redirect
-origin/authority/path/query and constant-time state. SSH refuses local
-mode. Claude state is independent of verifier, which stays out of auth
+origin/authority/path/query and constant-time state. The gateway refuses a
+login that would complete through a local loopback callback. Claude state is independent of verifier, which stays out of auth
 URL. Pasted input is bounded/zeroized, echo disabled with cooked signals,
 and terminal flags restored on every exit. Codex remote is pinned
 device-code with server verifier checked against S256; secret codes/
@@ -725,18 +629,9 @@ verifiers are never logged/stored. Show one-time user code only to the
 initiator; cancellation before approval writes no credential.
 
 An MCP HTTP credential goes only to its configured endpoint URL; the client
-runs no authorization discovery and follows no redirect.
+runs no authorization discovery and follows no redirect. Plak runs no MCP
+OAuth login (chapter 02 §2.3).
 
-MCP ignores unknown callback parameters but refuses duplicate recognized
-ones, keeping redirect/state/issuer fences. Local uses the chosen
-loopback redirect; remote uses supported device grant or bounded
-paste-back (no listener; fallback only before displaying a device code).
-Validate scope alphabet before rendering remedy text; never echo
-arbitrary scopes or raw server text. Login-required/under-scoped calls
-refuse and name operator login. Remote logout verifies before effects;
-possible dispatched revocation failure stays Unknown, unsent restores.
-Unavailable revocation, explicit local logout or changed binding may
-retire locally without sending old secrets; say the grant may remain.
 Imported direct API state keeps its exact credential binding; no silent
 credential replacement or replay.
 
@@ -769,13 +664,12 @@ provider-native authority; only exact replay envelopes do.
 
 SQLite SHM is temporary coordination, not persistent session authority. Ordinary
 unsupported-runtime inspection preserves database and WAL bytes while allowing
-temporary SHM updates during read-only database access. Another build's state
-directory is never opened at all (chapter 02 section 2.5).
+temporary SHM updates during read-only database access.
 The same-key binding preflight uses those read-only snapshots, never runtime,
 runner or credential authority. It reports release-owned executable compatibility
 and inactive lineage separately; an MCP contract remains externally owned and
-unaffected rather than being upgraded or guessed from its name. Differential
-upgrade refusal is described in chapter 02 §4.5. Shell filesystem observations
+unaffected rather than being upgraded or guessed from its name. Upgrade
+and rollback refusal is described in chapter 02 §4.6. Shell filesystem observations
 are not persisted as machine-specific executor identity inputs (chapter 01 §5).
 Within one runtime enrollment, each spawn revalidates the same canonical target,
 regular-file kind and executable mode. Existing exact route/auth
@@ -790,15 +684,6 @@ binding evidence is omitted; a generation change does not forge lineage.
 ### 4.3 Spend authority is separate and explicit
 
 A key, env, plan or approval alone never dispatches paid platform work.
-Ordinary open doesn't alter this authority. Export exact recovery token
-before creating one fixed provider-wide authority; plan and confirm an
-exact digest before publishing. Write request journal/token, witness
-charge, then ledger reserve. Exact retry is idempotent; settlement or
-abandonment does not refund lifetime envelope. A separate private XDG
-witness detects restore; witness-ahead only recovers the exact journaled
-pre-ledger window. Unjournaled snapshot, replacement descriptor or
-reinitialization refuses before credentials or network. Coherent restore
-and malicious same-user writer are outside the guarantee.
 
 Hosted retrieval and image generation are template-granted side requests
 on the exact session route/credential, bounded by the enrolled request
@@ -830,9 +715,8 @@ file a fork re-read. A fork a crash interrupted is either published (its feed
 record names the successor, projected without a second read) or withdrawn at
 reopen with a notice to run it again; reopening never re-reads them on its
 own. The skills listing (each skill's name, description and path) follows the
-same rule; a skill's body is not frozen: the model reads it, and Claude's
-`Skill` tool loads it, from disk when it is used, so its current bytes are what
-the model sees. Nothing in `SKILL.md` grants a tool, an authority or a
+same rule; a skill's body is not frozen: the model reads it from disk with the
+read tool when it is used, so its current bytes are what the model sees. Nothing in `SKILL.md` grants a tool, an authority or a
 permission: Claude Code front matter such as `allowed-tools` is ignored.
 
 ### 4.5 Installed-build inspection and private carry files
@@ -840,45 +724,6 @@ permission: Claude Code front matter such as `allowed-tools` is ignored.
 Product-owned read-only inspection proves no runtime admission. Carry
 files are private, bounded portability input, never direct mutable state
 or credential/dispatch authority.
-
-### 4.6 Reload requests are a same-user local channel
-
-Only the home switch enables same-user reload requests. Private
-`run/reload-requests/` is outside state keys, with owner-only verified
-no-follow regular files. Bind session, pid/start, state key and instance
-nonce; refuse stale/wrong versions and mismatched expected binary.
-Announce serviced sessions only; renew missing/replaced own announcements,
-never remove another. Replacement of untaken request records superseded;
-outcomes expire. Publish refusal/notice even unattached. Never restart,
-handoff, redispatch or submit a continuation. Local stamped build probes
-and reload intents/observations refuse on socket/web; client authentication
-cannot mint that stamp. Actual host upgrade is an operator restart.
-
-### 4.7 The host socket is a same-user local channel
-
-Private `<home>/host/run/<state key>.sock` is 0600 beneath 0700 dirs.
-Check socket path length, owner and kernel peer UID before reading;
-unverifiable peers close silently. State-key lock owns bind/removal;
-remove only own inode. Home-wide lock fences starts across all keys.
-Check all kernel locks/sockets, no-follow owned private records and
-non-writable-by-others dirs. Unsafe, unreadable, missing socket or stale
-PID does not prove absence. Discovery never stops another host.
-
-Same-user grants no more than a shell. Stdio can relay (also through an
-authenticated SSH shell), verifies peer and dirs, consumes no separate
-handshake and never retries ambiguous input. EOF detaches only. Bounded
-discovery/welcome; failed checks refuse, not embed. Auto-start is explicit
-local, only after proven absence, no installed unit or SSH marker. It
-passes only the starter allowlist without credentials or overrides and
-owns detached supervision/private bounded diagnostics.
-
-Plan notices are advisory and same-user datagrams convey no authority;
-upgrade remains stop/start under ordinary custody, not an RPC handoff.
-Socket clients share home directory/session access, not trust or
-local-only controls. Console consent, request validation, etags and
-principal quotas still apply (§2.10). ChooseAccount binds an exact Ready
-home reference only to the attachment; no credential/config write or
-login; Continue submits through the ordinary ledger/queue.
 
 ## 5. Redaction
 
@@ -905,24 +750,28 @@ canonical history of a child node of the attached session's agent tree (shared
 by its fork and rebind lineage). A call detail (spec 02
 §4.3) is read by call id from the attached session's committed canonical
 history, or else from that session's own transcript row for the id, redacted
-again and clipped to 8 KiB per side. A request that names a child agent id
+again and clipped. A request that names a child agent id
 reads only that non-root node's own bound session, never a row of the attached
 session; the tree root, an unknown node and a node without a bound session are
 refused. A call id from any other session is refused rather than looked up
-elsewhere. The canonical read redacts before it clips, over a window of the
-256 KiB bound plus a 16 KiB margin: when the source runs past the window, the
-last 16 KiB of the redacted text is held back as well, so a credential cut by
-the window is never returned in part unless it is longer than the margin.
-Result parts past the window are not concatenated.
+elsewhere. The canonical read redacts before it clips, over a window of its
+bound plus a margin: when the source runs past the window, the last margin of
+the redacted text is held back as well, so a credential cut by the window is
+never returned in part unless it is longer than the margin. Result parts past
+the window are not concatenated. The bounds live in
+`crates/plakous/src/sessions/call_detail.rs` and
+`crates/hosting/plakd-core/src/hosted/cloud/call_detail.rs`.
 An agent transcript (spec 03 §16) shows only a non-root node of the attached
 session's tree, read from that node's own bound session; its tool rows carry the
 already-redacted observations of committed calls, and their subject and detail
-pass the same redaction and bounds as live rows. A history read never redacts
-more than a 20 KiB window of any one argument or result string; past 64 KiB it
-holds back the last 16 KiB of the redacted window, as the call-detail read does,
-so a credential cut by the window is not shown in part. A JSON result past 64 KiB
-is parsed with each string leaf and key cut to that window as it is read, so the
-JSON key rule still redacts every leaf under a credential-named key.
+pass the same redaction and bounds as live rows. A history read redacts only a
+bounded window of any one argument or result string and, past the size it
+observes exactly, holds back the redacted window's last margin as the
+call-detail read does, so a credential cut by the window is not shown in part.
+A JSON result past that size is parsed with each string leaf and key cut to the
+window as it is read, so the JSON key rule still redacts every leaf under a
+credential-named key. The window, margin and size live in
+`crates/core/agent/src/runtime/observation/mod.rs`.
 
 Use the ordered text redactor (including unterminated private keys,
 credential headers/tokens, URLs and assignments); keep syntax/quotes
@@ -949,10 +798,9 @@ remaining cleanup. Never report failed cleanup as joined success.
 In-tree Rust forbids unsafe; vendor types, not upstream remote execution.
 Locked audited dependencies and sanitized fixtures only. JJ mutation
 takes a per-repository Plak lock outside the tree mutex; canceling a waiter
-does not stop a started step before its deadline. Evaluators
-have independent queue, heap, stack, frame and output bounds, not an OS
-sandbox. Saturation is loss; cancellation and bounded kill/reap remain
-available if the worker stalls. Validate exact worker identity pre-spawn.
+does not stop a started step before its deadline. Code Mode engines run
+in process under heap, fuel, recursion and output bounds, not an OS sandbox
+(chapter 01 §9.1).
 Python has no real files, env, imports, OS entropy or sleep; virtual path,
 clock and seeded randomness are not host capabilities. No pre-run type
 checker. Nested tools remain subject to core admission.
@@ -969,18 +817,19 @@ issuer first; deleting local state is not revocation.
 Explicitly document residual authority and qualify only the evidence
 actually tested. Same-user shell/native access is not contained. Fetch
 can disclose data via public URLs; no private-network guarantee applies
-to operator-configured MCP metadata URLs. Model results and tool output
+to operator-configured MCP endpoint URLs. Model results and tool output
 can carry sensitive data beyond the redactor's known patterns.
 
 ### Store ownership trust boundary
 
 A session store has one writer by construction. A second native process
-opening an owned SQLite store receives typed `Busy`; it never takes over.
+opening an owned SQLite store receives typed `Ownership`; it never takes over.
+`Busy` is lock contention.
 Same-UID processes that bypass the store's lock, duplicated homes and copied
 store files are outside the protection boundary.
 
 Credential clocks use system time in supported builds, not review dates.
 Test clock seams are absent from default, release and maintainer and
 confer no embedder authority. No shipped client or terminal appearance
-config; host authorization, jobs, reload and native secret-input
-restoration remain server-owned.
+config; host authorization, jobs and native secret-input restoration
+remain server-owned.
