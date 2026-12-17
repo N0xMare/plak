@@ -136,6 +136,7 @@ pub static SPEC: RouteSpec = RouteSpec {
         finalize_body: Some(finalize_body),
         classify_error: Some(classify_error),
         wrapped_overload: false,
+        untyped_stream: false,
     },
     record: RecordSpec {
         lowering_revision: "anthropic.claude.oauth.lowering.2026-10-09.v12",

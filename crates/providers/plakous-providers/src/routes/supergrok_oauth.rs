@@ -250,6 +250,7 @@ pub static SPEC: RouteSpec = RouteSpec {
         finalize_body: None,
         classify_error: Some(classify_error),
         wrapped_overload: false,
+        untyped_stream: false,
     },
     record: RecordSpec {
         family: "responses-family",

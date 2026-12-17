@@ -404,6 +404,9 @@ pub struct RouteHooks {
     /// A 401 `authentication_error` wrapping an upstream 503 overload is
     /// retried as that 503, never a credential rejection.
     pub wrapped_overload: bool,
+    /// The upstream may omit `Content-Type` on its event stream, so a 2xx
+    /// without one is read as the stream. Any other media type still fails.
+    pub untyped_stream: bool,
 }
 
 impl RouteHooks {
@@ -413,6 +416,7 @@ impl RouteHooks {
         finalize_body: None,
         classify_error: None,
         wrapped_overload: false,
+        untyped_stream: false,
     };
 }
 

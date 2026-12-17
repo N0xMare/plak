@@ -401,7 +401,8 @@ async fn attempt(
             return (failure.transmission(), end);
         }
     };
-    let end = if head.status.is_success() && !is_event_stream(&head.headers) {
+    let untyped = dispatch.spec.hooks.untyped_stream;
+    let end = if head.status.is_success() && !is_event_stream(&head.headers, untyped) {
         // Replaying cannot turn another body into a stream.
         let _ = head.body.close().await;
         let mut error = ModelError::new(
@@ -763,10 +764,15 @@ async fn error_response(
     }
 }
 
-fn is_event_stream(headers: &Headers) -> bool {
-    headers
-        .get(&HeaderName::from_static("content-type"))
-        .and_then(|value| value.to_str().ok())
+/// Whether a success head carries an event stream. `untyped` admits a head
+/// with no `Content-Type` at all.
+fn is_event_stream(headers: &Headers, untyped: bool) -> bool {
+    let Some(value) = headers.get(&HeaderName::from_static("content-type")) else {
+        return untyped;
+    };
+    value
+        .to_str()
+        .ok()
         .and_then(|value| value.trim_start().get(..17))
         .is_some_and(|media| media.eq_ignore_ascii_case("text/event-stream"))
 }

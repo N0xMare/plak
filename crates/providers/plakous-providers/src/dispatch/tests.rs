@@ -238,11 +238,16 @@ static WRAPPED: RouteSpec = route(RouteHooks {
     wrapped_overload: true,
     ..RouteHooks::NONE
 });
+static UNTYPED: RouteSpec = route(RouteHooks {
+    untyped_stream: true,
+    ..RouteHooks::NONE
+});
 static SUPERGROK: RouteSpec = route(RouteHooks {
     headers: RouteHooks::NONE.headers,
     finalize_body: None,
     classify_error: Some(version_gate),
     wrapped_overload: false,
+    untyped_stream: false,
 });
 
 // ------------------------------------------------------------------- peer
@@ -272,6 +277,8 @@ enum Peer {
     JsonOk,
     /// A 200 event stream with these frames.
     Sse(&'static str),
+    /// A complete stream whose head names no media type.
+    UntypedOk,
 }
 
 async fn read_request(stream: &mut TcpStream) -> std::io::Result<usize> {
@@ -331,6 +338,10 @@ async fn serve(mut stream: TcpStream, action: Peer) -> std::io::Result<()> {
                  content-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
             );
+            stream.write_all(reply.as_bytes()).await?;
+        }
+        Peer::UntypedOk => {
+            let reply = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\ndata: delta\n\ndata: done\n\n";
             stream.write_all(reply.as_bytes()).await?;
         }
         Peer::Sse(frames) => {
@@ -1095,14 +1106,34 @@ async fn a_wrapped_overload_retries_as_a_503_without_a_refresh() {
     assert_eq!(custodian.rejections(), 1);
 }
 
-/// A 200 that is not an event stream fails once as a protocol error.
+/// A 200 that is not an event stream fails once as a protocol error. A head
+/// with no media type is the stream only on a route whose upstream omits it,
+/// and such a route still refuses another media type.
 #[tokio::test]
 async fn a_200_that_is_not_an_event_stream_is_never_replayed() {
-    let (origin, connections) = peer(vec![Peer::JsonOk; 4]).await;
-    let outcome = Case::new(ReplaySafety::CostOnly).run(origin).await;
-    assert_eq!(outcome.result.unwrap_err().kind(), ModelErrorKind::Protocol);
-    assert_eq!(connections.load(Ordering::SeqCst), 1);
-    assert_eq!(outcome.retries.len(), 0);
+    for (route, script, streams) in [
+        (&PLAIN, Peer::JsonOk, false),
+        (&PLAIN, Peer::UntypedOk, false),
+        (&UNTYPED, Peer::JsonOk, false),
+        (&UNTYPED, Peer::UntypedOk, true),
+    ] {
+        let (origin, connections) = peer(vec![script; 4]).await;
+        let outcome = Case {
+            route,
+            ..Case::new(ReplaySafety::CostOnly)
+        }
+        .run(origin)
+        .await;
+        match outcome.result {
+            Ok(_) => assert!(streams, "an untyped head streamed on a typed route"),
+            Err(error) => {
+                assert!(!streams, "{error:?}");
+                assert_eq!(error.kind(), ModelErrorKind::Protocol);
+            }
+        }
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
+        assert_eq!(outcome.retries.len(), 0);
+    }
 }
 
 /// An in-band server error replays before answer output and never after;
