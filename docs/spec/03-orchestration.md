@@ -2111,7 +2111,10 @@ Spawn, mail, wait, interrupt, close, submit and adoption keep sections 4
 to 9. A topology tool call of a line is an object-protocol request keyed
 by line, call and attempt and answered with the receipt of the tree
 transition; a retried call returns that receipt. Tree-to-line commands
-carry the line's expected head and attempt as receiver expectations. A
+to a child carry the line's expected head and attempt as receiver
+expectations. A root prompt carries no head: the root's line admits it
+against its own turn and queue, and the tree's projected head trails the
+line's own commits, such as a compaction's successor. A
 command accepted earlier keeps its receipt; a later tree generation
 reconciles against receipts and never erases them.
 

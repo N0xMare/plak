@@ -269,14 +269,8 @@ async fn coordinator_store_replays_ordered_root_and_child_effects_after_reset() 
             .collect::<Vec<_>>(),
         [(1, "a-child"), (2, "b-child")]
     );
-    assert_eq!(
-        root_frames[0].expect.line_head,
-        row.locator.map(|locator| locator.to_string())
-    );
-    assert_ne!(
-        root_frames[0].expect.line_head,
-        child_frames[0].expect.line_head
-    );
+    assert_eq!(root_frames[0].expect.line_head, None);
+    assert!(child_frames[0].expect.line_head.is_some());
 
     // Redelivery after the reset reaches a real line object out of order.
     let child = Line::open(CHILD_LINE);

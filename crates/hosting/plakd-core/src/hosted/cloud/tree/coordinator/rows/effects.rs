@@ -3,7 +3,7 @@ use super::{
 };
 use crate::hosted::cloud::{Error, Expectations, Receipt, Settlement};
 use crate::hosted::product::{CommandEffect, EffectOutcome, RootCommandSubmission, line_object};
-use crate::hosted::sessions::{digest_parts, projector::SubmissionKind};
+use crate::hosted::sessions::digest_parts;
 use crate::orchestration::tree::AgentCommandKind;
 
 impl From<Error> for TreeStoreError {
@@ -101,23 +101,12 @@ pub(in super::super) fn command_effect(
                 .ok_or_else(|| {
                     TreeStoreError::corrupt("root command does not match its product submission")
                 })?;
-            let head = if matches!(
-                submission.kind,
-                SubmissionKind::SendNowSteer | SubmissionKind::HostWake
-            ) || submission.target_turn_id.is_some()
-            {
-                // Mid-turn steers, queued follow-ups and host wakes are
-                // fenced by turn/queue admission in Line, not by a stale
-                // checkpoint locator that moves while a turn streams or
-                // settles.
-                None
-            } else {
-                super::view_state(tx, root)?.map_or(session.locator, |(_, views)| {
-                    views.projected_locator(session.locator)
-                })
-            };
+            // A root command is fenced by the Line's turn and queue
+            // admission, not by the head the tree last projected: that head
+            // trails the Line's own commits, such as a turn that streams or
+            // settles or a compaction that just published its successor.
             (
-                head.map(|locator| locator.to_string()),
+                None,
                 Some(RootCommandSubmission {
                     session_id: root.to_owned(),
                     kind: submission.kind,

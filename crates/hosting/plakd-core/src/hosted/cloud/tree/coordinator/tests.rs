@@ -965,7 +965,8 @@ fn a_seeded_root_stages_commands_only_once_its_genesis_is_committed() {
     let next = tree.alarm(30).unwrap().remove(0);
     let effect: CommandEffect = decode(&next.envelope.body).unwrap();
     assert_eq!(effect.command.command_id, "pending");
-    assert_eq!(effect.expected_locator, Some(locator.to_string()));
+    // A root prompt waits on the line's own admission, not a head.
+    assert_eq!(effect.expected_locator, None);
     tree.acknowledge(&fake_line(dir, &next, true, false), 30)
         .unwrap();
     assert_eq!(tree.alarm(30).unwrap(), []);
