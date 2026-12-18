@@ -57,5 +57,4 @@ fn register_custom_model() -> Result<RegisteredLanguageModel, Box<dyn Error>> {
 fn main() {
     let registered = register_custom_model().expect("custom model registers");
     let _ = registered.executable();
-    assert!(ConsumerModel.reachability_probe().is_none());
 }

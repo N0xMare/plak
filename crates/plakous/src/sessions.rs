@@ -583,15 +583,3 @@ impl ExactSource {
     reason = "session workflow integration tests keep each complete fault/publication scenario together"
 )]
 mod tests;
-
-/// Unsupported implementation bridge for process-local hosting capabilities.
-#[doc(hidden)]
-pub mod internal {
-    /// Captures only the selected model's content-free, exact-route probe.
-    #[must_use]
-    pub fn reachability_probe(
-        runtime: &super::SessionRuntimeBinding,
-    ) -> Option<plakous_model::ReachabilityProbe> {
-        plakous_agent::internal::facade_support::agent_builder_reachability_probe(&runtime.builder)
-    }
-}

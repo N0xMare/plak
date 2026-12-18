@@ -1,13 +1,12 @@
 //! Object-safe model calls, cancellation context, facets, and typed errors.
 
-use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
 use futures_core::Stream;
 
-use crate::{AttemptId, ModelEvent, ModelOperationRoot, RouteId, Timestamp, ValidatedRequestPlan};
+use crate::{AttemptId, ModelEvent, ModelOperationRoot, Timestamp, ValidatedRequestPlan};
 
 mod error;
 
@@ -193,60 +192,6 @@ pub type StartModelCall =
 /// An owned future for a narrow optional model operation.
 pub type ModelOperation<T> = Pin<Box<dyn Future<Output = Result<T, ModelError>> + Send + 'static>>;
 
-/// One bounded, credential-free reachability operation.
-pub type ReachabilityProbeOperation =
-    Pin<Box<dyn Future<Output = Result<(), crate::ModelNetworkFailure>> + Send + 'static>>;
-
-/// A cloneable probe bound to the same immutable route as an executable model.
-#[derive(Clone)]
-pub struct ReachabilityProbe {
-    route: RouteId,
-    run: Arc<
-        dyn Fn(CancellationToken, std::time::Instant) -> ReachabilityProbeOperation + Send + Sync,
-    >,
-}
-
-impl fmt::Debug for ReachabilityProbe {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ReachabilityProbe")
-            .field("route", &"<redacted>")
-            .finish_non_exhaustive()
-    }
-}
-
-impl ReachabilityProbe {
-    /// Binds a content-free operation to an exact route identity.
-    #[must_use]
-    pub fn new(
-        route: RouteId,
-        run: impl Fn(CancellationToken, std::time::Instant) -> ReachabilityProbeOperation
-        + Send
-        + Sync
-        + 'static,
-    ) -> Self {
-        Self {
-            route,
-            run: Arc::new(run),
-        }
-    }
-
-    /// Returns the immutable route key for sharing network readiness observations.
-    #[must_use]
-    pub const fn route(&self) -> &RouteId {
-        &self.route
-    }
-
-    /// Starts one probe bounded by caller cancellation and an absolute deadline.
-    pub fn run(
-        &self,
-        cancellation: CancellationToken,
-        deadline: std::time::Instant,
-    ) -> ReachabilityProbeOperation {
-        (self.run)(cancellation, deadline)
-    }
-}
-
 /// Opaque non-cloneable lifetime capability for one admitted model root.
 ///
 /// The runtime retains this value from root admission through terminal
@@ -264,11 +209,6 @@ pub trait LanguageModel: Send + Sync + 'static {
         None
     }
 
-    /// Returns a credential-free probe of this model's exact route, if available.
-    /// Scripted and custom models without network reachability use `None`.
-    fn reachability_probe(&self) -> Option<ReachabilityProbe> {
-        None
-    }
     /// Host-authored developer instruction for one content-filtered retry.
     ///
     /// Returning `None` disables this retry. The host records the returned

@@ -29,10 +29,6 @@ impl LanguageModel for GuidedModel {
         self.inner.reference_compaction_trigger()
     }
 
-    fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
-        self.inner.reachability_probe()
-    }
-
     fn content_filter_retry_instruction(&self) -> Option<String> {
         Some(self.instruction.clone())
     }

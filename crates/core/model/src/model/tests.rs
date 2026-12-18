@@ -4,7 +4,7 @@ use std::num::NonZeroU32;
 use super::*;
 use crate::{
     BranchId, Digest, DigestDomain, ModelAdapterProfileId, ModelId, ProtocolId,
-    ResolvedModelDescriptor, SessionId,
+    ResolvedModelDescriptor, RouteId, SessionId,
 };
 
 fn authority_descriptor() -> Result<ResolvedModelDescriptor, crate::IdentityError> {

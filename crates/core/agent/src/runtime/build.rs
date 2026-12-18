@@ -183,9 +183,6 @@ impl AgentBuilder {
     pub(crate) fn has_job_host(&self) -> bool {
         self.job_host.is_some()
     }
-    pub(crate) fn reachability_probe(&self) -> Option<plakous_model::ReachabilityProbe> {
-        self.model.reachability_probe()
-    }
 
     pub(crate) fn session_input_window(&self) -> Option<(Option<u64>, u64)> {
         use plakous_model::CapacityRule;

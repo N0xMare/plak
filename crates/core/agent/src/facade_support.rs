@@ -559,14 +559,6 @@ pub fn history_nested_tools<S: std::hash::BuildHasher>(
     nested
 }
 
-/// Content-free exact-route probe from the selected model, before the builder is consumed.
-#[must_use]
-pub fn agent_builder_reachability_probe(
-    builder: &AgentBuilder,
-) -> Option<plakous_model::ReachabilityProbe> {
-    builder.reachability_probe()
-}
-
 /// Offline destination-dialect validation before a trusted seed is persisted.
 ///
 /// # Errors

@@ -5455,8 +5455,7 @@ or facade bridges that return them, even if marked `pub`.
 Official sibling use of internal modules,
 hidden runner ports and service selection (Sections 8.4 and 8.5), or
 the display-only redactor (chapter 04 Section 5) grants no separate
-runtime, store or credential authority. Hidden reachability captures only
-an exact-route content-free probe, no request, credentials or topology.
+runtime, store or credential authority.
 Host job attachment, retention, attributed stops and views remain available.
 
 ### 12.1 Feature closures
@@ -5617,17 +5616,6 @@ without retry; Chat includes non-replayed in-band refusal, and exhausted
 quota asserts no refusal class. Each request starts unclassified: never
 inherit an earlier classification or infer one from prose. This is
 sanitized diagnostic text, not durable encoding or replay authority.
-
-`LanguageModel::reachability_probe()` defaults to None. Network-backed providers
-return a cloneable `ReachabilityProbe` keyed by the executable model's immutable
-route. `run` accepts cancellation and an absolute deadline and returns only a
-closed `ModelNetworkFailure` or success. The probe uses the same client TLS
-configuration and exact origin as dispatch, performs DNS, TCP and TLS/ALPN only,
-and sends no HTTP bytes, headers or credentials. It always opens a fresh
-connection and drops it unpooled; it neither checks subscription eligibility nor
-grants inference/replay authority. Captive portals that cannot verify TLS fail
-the probe. Native model wrappers forward the probe unchanged. Custom/scripted
-models without a probe let the host use its fixed network backoff.
 
 Open owns interrupted-turn closure (Section 5.5). Neither the facade nor
 the component's sibling bridge offers `reconcile_turn` or its request,
