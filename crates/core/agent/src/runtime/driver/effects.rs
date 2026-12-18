@@ -61,8 +61,7 @@ impl Driver {
         )
         .await?;
         let call_id = call.call_id();
-        let lineage =
-            ToolCallerLineageView::from_lineage(call.correlation().caller_lineage(), None);
+        let lineage = ToolCallerLineageView::from_lineage(call.correlation().caller_lineage());
         let (progress, progress_receiver) = ProgressSink::channel(
             self.config.tool_progress_capacity,
             call_id,

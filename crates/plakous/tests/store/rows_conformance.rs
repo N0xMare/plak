@@ -490,7 +490,6 @@ fn reads_as_of_a_checkpoint_survive_rewrites_epochs_and_prune() -> TestResult {
         source_index: Some(0),
         kind: CallKind::Effect,
         mutating: true,
-        parent: None,
     };
     let prepared = AttemptPhase::Prepared {
         op: 2,
@@ -792,7 +791,6 @@ fn multi_megabyte_tool_settlement_reopens_in_bounded_parts_and_is_reclaimed() ->
         source_index: Some(0),
         kind: CallKind::Effect,
         mutating: false,
-        parent: None,
     };
     let result = ToolResultBlock::new(
         intent.call,
@@ -1732,7 +1730,6 @@ fn commits_are_held_to_their_admission_class() -> TestResult {
                     source_index: Some(0),
                     kind: CallKind::Effect,
                     mutating: true,
-                    parent: None,
                 }),
             ),
         ],
@@ -1876,7 +1873,6 @@ fn kept_usage_totals_equal_a_full_recount() -> TestResult {
                     source_index: Some(0),
                     kind: CallKind::Effect,
                     mutating: true,
-                    parent: None,
                 }),
                 body: Some(big.clone()),
             }),
@@ -1988,7 +1984,6 @@ fn a_masked_original_outlives_its_pruned_source_on_its_call() -> TestResult {
         source_index: Some(0),
         kind: CallKind::Effect,
         mutating: true,
-        parent: None,
     };
     let prepared = AttemptPhase::Prepared {
         op: 2,

@@ -378,26 +378,6 @@ pub(crate) fn working_lifecycle_for_root(
                 RecoveryObligationKind::ProcessSession,
                 RecoveryAction::EffectEvidenceRequired,
             ),
-            (
-                DurableOperationKind::CompositionEvaluation { .. }
-                | DurableOperationKind::CompositionContinuation { .. }
-                | DurableOperationKind::CompositionChild { .. },
-                DurableOperationState::Dispatched
-                | DurableOperationState::LocatorBound(_)
-                | DurableOperationState::OutcomeUnknown(_),
-            ) => (
-                RecoveryObligationKind::CodeCell,
-                RecoveryAction::EvaluationAbandonmentRequired,
-            ),
-            (
-                DurableOperationKind::CompositionEvaluation { .. }
-                | DurableOperationKind::CompositionContinuation { .. }
-                | DurableOperationKind::CompositionChild { .. },
-                DurableOperationState::Prepared,
-            ) => (
-                RecoveryObligationKind::CodeCell,
-                RecoveryAction::ProvenNotDispatched,
-            ),
             (DurableOperationKind::Command { .. }, DurableOperationState::Prepared) => (
                 RecoveryObligationKind::Command,
                 RecoveryAction::ProvenNotDispatched,
@@ -461,9 +441,6 @@ pub(crate) fn working_lifecycle_for_root(
             }
         };
         phase = match action {
-            RecoveryAction::ProvenNotDispatched if kind == RecoveryObligationKind::CodeCell => {
-                WorkingRecoveryPhase::EffectReconciliation
-            }
             RecoveryAction::RestoreEffectDecision
                 if phase != WorkingRecoveryPhase::EffectReconciliation =>
             {
@@ -476,10 +453,7 @@ pub(crate) fn working_lifecycle_for_root(
                     phase
                 }
             }
-            RecoveryAction::EffectEvidenceRequired
-            | RecoveryAction::EvaluationAbandonmentRequired => {
-                WorkingRecoveryPhase::EffectReconciliation
-            }
+            RecoveryAction::EffectEvidenceRequired => WorkingRecoveryPhase::EffectReconciliation,
             RecoveryAction::ProviderEvidenceRequired | RecoveryAction::ProvenNotDispatched
                 if !matches!(
                     phase,
@@ -641,11 +615,6 @@ pub(super) fn retain_quiescent_ledger_with_anchor(
             || latest_harness.is_some_and(|pair| pair.contains(&record.operation_id()))
             || command_kind_turn_id(record).is_some_and(|turn_id| kept_roots.contains(&turn_id))
     };
-    let groups = operations
-        .iter()
-        .filter(|record| base(record))
-        .filter_map(|record| composition_group(record))
-        .collect::<BTreeSet<_>>();
     ledger
         .retained(
             anchor,
@@ -657,10 +626,7 @@ pub(super) fn retain_quiescent_ledger_with_anchor(
                     || last_root
                         .is_some_and(|index| command.sequence() == commands[index].sequence())
             },
-            |record| {
-                base(record)
-                    || composition_group(record).is_some_and(|group| groups.contains(&group))
-            },
+            base,
         )
         .map_err(|_| {
             AgentError::new(
@@ -673,22 +639,6 @@ pub(super) fn retain_quiescent_ledger_with_anchor(
 fn command_kind_turn_id(record: &DurableOperationRecord) -> Option<TurnId> {
     match record.kind() {
         DurableOperationKind::Command { turn_id } => *turn_id,
-        _ => None,
-    }
-}
-
-/// The evaluation a composition record belongs to, named by its operation.
-fn composition_group(record: &DurableOperationRecord) -> Option<u64> {
-    match record.kind() {
-        DurableOperationKind::CompositionEvaluation { .. } => Some(record.operation_id()),
-        DurableOperationKind::CompositionContinuation {
-            evaluation_operation_id,
-            ..
-        }
-        | DurableOperationKind::CompositionChild {
-            evaluation_operation_id,
-            ..
-        } => Some(*evaluation_operation_id),
         _ => None,
     }
 }
@@ -768,9 +718,6 @@ fn operation_root(record: &DurableOperationRecord) -> Option<ModelOperationRoot>
         | DurableOperationKind::Effect { turn_id, .. }
         | DurableOperationKind::ToolBatchContinuation { turn_id, .. }
         | DurableOperationKind::ServerPauseContinuation { turn_id, .. }
-        | DurableOperationKind::CompositionEvaluation { turn_id, .. }
-        | DurableOperationKind::CompositionContinuation { turn_id, .. }
-        | DurableOperationKind::CompositionChild { turn_id, .. }
         | DurableOperationKind::ProcessSession { turn_id, .. } => {
             Some(ModelOperationRoot::Turn(*turn_id))
         }
@@ -796,9 +743,6 @@ pub(super) const fn operation_kind_turn_id(kind: &DurableOperationKind) -> Optio
         | DurableOperationKind::Effect { turn_id, .. }
         | DurableOperationKind::ToolBatchContinuation { turn_id, .. }
         | DurableOperationKind::ServerPauseContinuation { turn_id, .. }
-        | DurableOperationKind::CompositionEvaluation { turn_id, .. }
-        | DurableOperationKind::CompositionContinuation { turn_id, .. }
-        | DurableOperationKind::CompositionChild { turn_id, .. }
         | DurableOperationKind::ProcessSession { turn_id, .. } => Some(*turn_id),
         DurableOperationKind::Compaction { .. } => None,
     }
@@ -837,9 +781,6 @@ const fn kind_obligation(kind: &DurableOperationKind) -> RecoveryObligationKind 
         | DurableOperationKind::ServerPauseContinuation { .. } => {
             RecoveryObligationKind::HostedContinuation
         }
-        DurableOperationKind::CompositionEvaluation { .. }
-        | DurableOperationKind::CompositionContinuation { .. }
-        | DurableOperationKind::CompositionChild { .. } => RecoveryObligationKind::CodeCell,
         DurableOperationKind::ProcessSession { .. } => RecoveryObligationKind::ProcessSession,
         DurableOperationKind::Commit { .. } => RecoveryObligationKind::Commit,
         DurableOperationKind::Compaction { .. } => RecoveryObligationKind::Compaction,

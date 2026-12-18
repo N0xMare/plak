@@ -293,21 +293,12 @@ impl FeedJobTerminal {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum FeedCall {
-    /// An effect or Code Cell call and, once committed, its result.
+    /// An effect call and, once committed, its result.
     Tool {
         /// The committed call block (canonical and exposed names, arguments).
         call: Box<ToolCallBlock>,
         /// The committed result, absent until it is committed.
         result: Option<Box<ToolResultBlock>>,
-    },
-    /// A Code Cell's nested call, as its operation record holds it.
-    Nested {
-        /// The nested call identity.
-        call_id: CallId,
-        /// The nested tool name.
-        name: plakous_model::ToolName,
-        /// The nested call's arguments, as JSON text.
-        arguments: Option<String>,
     },
     /// A process session.
     Job {
@@ -474,15 +465,6 @@ fn read_call(
                 },
             })
         }
-        Some(FeedOperationCall::Nested {
-            call_id,
-            name,
-            arguments,
-        }) => Some(FeedCall::Nested {
-            call_id,
-            name,
-            arguments,
-        }),
         Some(FeedOperationCall::Job(row)) => Some(FeedCall::Job {
             number: row.as_ref().map(|row| row.number),
             command: row.as_ref().map(|row| row.command.clone()),
@@ -752,7 +734,7 @@ impl AgentSessions {
         }
         Ok(FeedItemsOutcome::Items {
             checkpoint: request.checkpoint,
-            items: transcript::project_items(&items, source.ledger(), request.first_ordinal),
+            items: transcript::project_items(&items, request.first_ordinal),
         })
     }
 

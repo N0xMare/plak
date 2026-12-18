@@ -4620,32 +4620,24 @@ the Lark grammars. The pragma parser is adapted from upstream Codex
 ### 9.2 Retired local composition
 
 The native agent has no programmatic-composition driver: every tool call is a
-Direct call. The session encodings keep decode-only composition vocabulary
-that no build writes:
+Direct call. No epoch-42 store holds a composition operation, an interpreter
+observation or a composition marker, because composition was retired before
+the epoch-42 cut and older stores are refused in place (chapter 00), so the
+agent decodes none of them. The stored encodings keep only names that change
+at the next format cut:
 
 - `ToolPresentationMode::{LocalComposition, LocalCompositionOnly}` and
-  `ToolCallerLineage::LocalProgrammatic`;
-- `DurableOperationKind::{CompositionEvaluation, CompositionChild,
-  CompositionContinuation}`, `RecoveryObligationKind::CodeCell` and
-  `RecoveryAction::EvaluationAbandonmentRequired`;
-- `FeedOperationKind::CodeCell`, `FeedCallerLineage::LocalProgrammatic` and
-  the `plakous-local-composition-child-*` evidence labels;
-- the four marker executor ids in `plakous_tools`, and the interpreter
-  observation slot.
-
-Every checkpoint this build writes carries the Direct tool mode, a
-marker-free registry, the workspace-facts-then-job-limits environment, no
-interpreter observation, and no composition operation or Code Cell
-obligation.
+  `ToolCallerLineage::LocalProgrammatic` in the model crate;
+- `FeedOperationKind::CodeCell` and `FeedCallerLineage::LocalProgrammatic`;
+- the unused `tool_calls` kind codes 2 to 4 and the always-null `parent_op`
+  column, which a store read refuses as corrupt when set;
+- the `interpreter` member of the context column, always `null`, and the
+  always-absent `parent_call_id` of tool caller lineage.
 
 Creating or reopening a session refuses with `IncompatibleSession` when its
-checkpoint holds a non-Direct tool mode, a composition marker in its tool
-registry, the attachment suffix in its execution environment, an interpreter
-observation, a Code Cell obligation, or a composition operation that never
-finalized (`holds_retired_composition` in
-`crates/core/agent/src/manifest/revalidation.rs`). The refusal dispatches nothing,
-and the session stays readable. Canonical tool authority refuses a registry
-that binds a marker executor, so no rebind carries one forward.
+provider configuration names a non-Direct tool mode (`holds_retired_composition`
+in `crates/core/agent/src/manifest/revalidation.rs`). The refusal dispatches
+nothing, and the session stays readable.
 
 ### 9.3 Session-owned named state
 
@@ -5299,12 +5291,8 @@ commands by their exact ids.
 
 `feed_items` projects a page of committed items as transcript items, in
 canonical order. Canonical position is zero-based and independent of the
-page; a rewrite can rekey it. A synthetic fragment shares the owner's
-position. Part offsets reserve disjoint ranges for all retained child
-bindings in acceptance order, even if fragments exceed the decode budget. Aging out binding metadata can rekey
-only synthetic fragment offsets, never a canonical item position or stored
-fact. Rewriting history can rekey the observational positions. Neither
-positions nor offsets are stored or exported identifiers.
+page; a rewrite can rekey it. Positions are not stored or exported
+identifiers.
 
 Project text/refusal, display reasoning with visibility, call/result
 observations, compaction markers and inline image metadata without bytes.
@@ -5313,20 +5301,6 @@ result content beyond the preview or replay envelopes. Call parts include exact
 canonical and exposed names and call ID; call and result lineage includes
 caller class, execution identity, depth and nested ordinal. The result
 subject is stored host presentation metadata, not parsed from preview text.
-
-Capture the immutable ledger under the history lock. Local parentage needs
-an exact child/evaluation receipt and indexed evaluation, not order, tool
-name or operation ID alone; seeded history has a fresh ledger. Markers and
-continuations expose local-programmatic lineage and explicit owner for
-calls in the window, with cell identity from same-owner nested lineage.
-The opening marker owns itself. Binding inspection is bounded; pruning
-leaves absent receipts absent without erasing canonical observations.
-Inject eligible local Effect exchanges after their in-window marker in
-durable request order, from canonical storage types and bounded redaction;
-skip duplicate history IDs and pruned, oversize, undecodable or unresolved
-effects.
-Finalized latest-root effects remain retained; earlier effects may disappear
-while correlation survives. No raw reconstructive bytes escape.
 
 Transcript previews share the live redactors and are exact for bounded sources.
 Larger sources use a bounded UTF-8 window and withhold its redacted tail
@@ -5339,8 +5313,7 @@ keys by full text, including oversized keys. Transient decoding copies are
 allowed; retained strings are bounded. Preserve structured facts after JSON
 redaction and clipping; malformed JSON falls back to truncated text. Projection
 bounds and exact preview mechanics live in
-`crates/plakous/src/sessions/transcript.rs`; per-effect decoding bounds live in
-`history_nested_tools` in `crates/core/agent/src/facade_support.rs`.
+`crates/plakous/src/sessions/transcript.rs`.
 
 `last_operator_input_unix_ms` scans the attached checkpoint in memory, newest
 first, for committed User/UserInput text with a UUIDv7 timestamp. Skip exact

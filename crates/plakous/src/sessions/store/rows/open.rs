@@ -20,6 +20,8 @@ pub(super) const CALL_COLUMNS: &str = "op_id, phase, root_id, attempt_id, call_i
 
 pub(super) fn decode_call(c: &impl Sql, id: &str, row: &Row<'_>) -> Result<CallPhaseRow> {
     let phase = match int_at(row, 1)? {
+        // No call has a composition parent any more.
+        1 if opt_int_at(row, 8)?.is_some() => return Err(corrupt()),
         1 => CallPhase::Prepared(CallIntent {
             attempt: parse(&opt_text_at(row, 3)?.ok_or_else(corrupt)?)?,
             call: parse(&opt_text_at(row, 4)?.ok_or_else(corrupt)?)?,
@@ -28,7 +30,6 @@ pub(super) fn decode_call(c: &impl Sql, id: &str, row: &Row<'_>) -> Result<CallP
                 .transpose()?,
             kind: call_kind(opt_int_at(row, 6)?.ok_or_else(corrupt)?)?,
             mutating: opt_int_at(row, 7)?.ok_or_else(corrupt)? != 0,
-            parent: opt_int_at(row, 8)?.map(unsigned).transpose()?,
         }),
         2 => CallPhase::DecisionRequired,
         3 => CallPhase::Claimed,

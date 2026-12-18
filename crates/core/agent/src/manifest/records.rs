@@ -7,7 +7,6 @@ use std::sync::Arc;
 use super::{
     DurableCommandRecord, DurableOperationKind, DurableOperationRecord, DurableOperationState,
     DurableOperationTransition, MAX_RUNTIME_RECORDS, StateError, TurnId,
-    validate_composition_graph,
 };
 
 /// The driver's live records in command sequence and operation id order.
@@ -108,15 +107,6 @@ impl RuntimeOperationLedger {
             .binary_search_by_key(&id, |r| r.operation_id)
             .ok()?;
         Some(&self.operations[index])
-    }
-
-    pub(crate) fn newest_operations(&self, max: usize) -> Vec<&DurableOperationRecord> {
-        self.operations
-            .iter()
-            .rev()
-            .take(max)
-            .map(Arc::as_ref)
-            .collect()
     }
 
     pub(crate) fn command_count(&self) -> usize {
@@ -246,10 +236,6 @@ impl RuntimeOperationLedger {
         self.retired_local_tool_attempts
             .filter(|(root, _)| *root == turn_id)
             .map_or(0, |(_, n)| n)
-    }
-
-    pub(crate) fn validate_composition_evidence(&self) -> Result<(), StateError> {
-        validate_composition_graph(self)
     }
 
     pub(crate) const fn retired_counter(&self) -> Option<(TurnId, u64)> {

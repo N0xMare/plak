@@ -1,7 +1,7 @@
 //! The working checkpoints this build can recover, and exact reopen rehydration.
 //!
-//! A quiescent checkpoint of the current format epoch reopens unless it holds
-//! retired local-composition state. A working checkpoint reopens when a newly
+//! A quiescent checkpoint of the current format epoch reopens unless its
+//! provider configuration names a retired composition tool mode. A working checkpoint reopens when a newly
 //! opened owner abandons its unfinished turn — the abandonment fold is the
 //! one authority for that — or restores its recorded continuation. There are
 //! no ranges, wildcards or checkpoint-supplied authority.
@@ -10,8 +10,7 @@ use plakous_model::{Digest, Timestamp, ToolPresentationMode};
 use thiserror::Error;
 
 use super::{
-    BindingReference, DriverState, DurableOperationKind, DurableOperationState, HeadKind,
-    RecoveryObligationKind, ResolvedHarnessPlan, RevalidationFact, StateError,
+    BindingReference, DriverState, HeadKind, ResolvedHarnessPlan, RevalidationFact, StateError,
 };
 
 /// A working checkpoint whose phase and obligations this build cannot recover.
@@ -20,7 +19,7 @@ use super::{
 pub struct UnsupportedRecoveryScope;
 
 /// Accepts every head the one recovery predicate does not refuse (spec 01
-/// §5.5) and that holds no retired local-composition state.
+/// §5.5) and whose tool mode is not a retired composition mode.
 pub(crate) fn require_recoverable(
     checkpoint: &DriverState,
 ) -> Result<(), UnsupportedRecoveryScope> {
@@ -32,36 +31,16 @@ pub(crate) fn require_recoverable(
     }
 }
 
-/// Whether a checkpoint holds state only the retired local-composition stack
-/// of v0.0.5 wrote: a composition tool mode, a marker in its tool registry,
-/// the attachment suffix in its execution environment, an interpreter
-/// observation, a Code Cell obligation, or a composition operation that never
-/// finalized. The session still decodes and reads; no build resumes it.
+/// Whether the checkpoint's provider configuration names one of the model
+/// crate's retired local-composition tool modes. The agent has no composition
+/// driver, so such a session still decodes and reads but no build resumes it.
 pub(crate) fn holds_retired_composition(state: &DriverState) -> bool {
-    let tools = state.tools();
     state
         .provider_configuration()
         .effective()
         .behavior()
         .tool_mode
         != ToolPresentationMode::Direct
-        || crate::runtime::environment_has_composition(tools.environment().bytes())
-        || crate::runtime::tool_registry_descriptor(tools.registry())
-            .is_ok_and(|registry| registry.holds_composition_marker())
-        || state.interpreter_observation().is_some()
-        || state
-            .lifecycle()
-            .obligations()
-            .iter()
-            .any(|obligation| obligation.kind() == RecoveryObligationKind::CodeCell)
-        || state.ledger().operations().into_iter().any(|record| {
-            matches!(
-                record.kind(),
-                DurableOperationKind::CompositionEvaluation { .. }
-                    | DurableOperationKind::CompositionChild { .. }
-                    | DurableOperationKind::CompositionContinuation { .. }
-            ) && !matches!(record.state(), DurableOperationState::Finalized(_))
-        })
 }
 
 /// Fresh externally owned facts a reopen must match.

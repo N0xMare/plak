@@ -430,10 +430,9 @@ pub enum ToolCallerClass {
 /// engine name. `Direct` is the default, so a non-programmatic call reports
 /// [`ToolCallerClass::Direct`] with every other member absent.
 ///
-/// The canonical [`plakous_model::ToolCallerLineage`] remains the authority;
-/// `parent_call_id` is the one member the canonical value does not carry, and
-/// it is supplied at publication time from the owning local-composition marker
-/// call rather than added to canonical content.
+/// The canonical [`plakous_model::ToolCallerLineage`] remains the authority.
+/// `parent_call_id` named the owning marker call of the retired local
+/// composition; it is always absent and stays only for its serialized shape.
 #[derive(Clone, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolCallerLineageView {

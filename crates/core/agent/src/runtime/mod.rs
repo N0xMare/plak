@@ -17,7 +17,6 @@ pub use driver::OPERATION_BUDGET_WRAP_UP_NOTE;
 pub(crate) use driver::{last_operator_input_unix_ms, paid_fold_failed_since_last_round};
 pub(crate) use observation::{
     history_tool_call_observation, history_tool_result_observation_with_subject,
-    normalized_tool_failure,
 };
 use plakous_model::{
     BranchId, CancellationToken, CanonicalHistory, Clock, CompiledProviderConfiguration,
@@ -64,7 +63,7 @@ pub use durable::turn_recovery::{CheckpointRecoveryVerdict, checkpoint_recovery_
 
 mod build;
 pub use build::compile_explicit_runtime_profile;
-pub(crate) use build::{environment_has_composition, stored_job_config, tool_registry_descriptor};
+pub(crate) use build::stored_job_config;
 
 mod admission;
 
@@ -96,8 +95,6 @@ mod cleanup;
 mod compaction;
 
 mod driver;
-pub(crate) use driver::{DurableEffectIntentEnvelope, DurableUndispatchedToolRequest};
-pub(crate) use terminal::DurableAgentError;
 mod prompts;
 mod request_slots;
 mod reresolution;

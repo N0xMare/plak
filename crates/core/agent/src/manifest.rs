@@ -48,7 +48,6 @@ pub use context_state::{
 #[cfg(test)]
 pub(crate) use jobs::fixture_job_owner;
 pub use jobs::{JobLedger, JobRow, JobTerminal, JobTerminalStatus, LineJobTerminal};
-use operations::validate_composition_graph;
 
 pub use lifecycle::{
     RecoveryAction, RecoveryHandlerSignature, RecoveryObligation, RecoveryObligationKind,
@@ -64,7 +63,7 @@ pub(crate) use revalidation::{holds_retired_composition, require_recoverable};
 
 use crate::session::rows::OpenRoot;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -77,8 +76,7 @@ use plakous_model::{
     HistorySegment, HistorySegmentKind, LineId, LocalDurabilityDisposition, ModelAdapterProfileId,
     ModelCacheAffinity, ModelFamilyId, ModelId, ModelOperationRoot, ProtocolId, ProviderState,
     ReasoningEffortDisposition, ReasoningPolicy, RouteId, SemanticCompactionCut, SessionId,
-    SessionWorkflowRootId, StableRequestPrefix, Timestamp, ToolCallBlock, TurnId, Usage,
-    WorkingProjection,
+    SessionWorkflowRootId, StableRequestPrefix, Timestamp, TurnId, Usage, WorkingProjection,
 };
 use plakous_tools::{
     TOOL_EXPOSURE_DESCRIPTOR_CODEC_REVISION, TOOL_EXPOSURE_DESCRIPTOR_V2_CODEC_REVISION,
@@ -343,47 +341,6 @@ pub enum DurableOperationKind {
         /// Provider attempt whose response paused server execution.
         attempt_id: AttemptId,
     },
-    /// One driver-mediated local composition evaluation.
-    CompositionEvaluation {
-        /// Exact admitted root turn.
-        turn_id: TurnId,
-        /// Provider attempt that proposed the outer marker call.
-        attempt_id: AttemptId,
-        /// Exact outer exec/wait call identity.
-        call_id: CallId,
-        /// Assistant source order.
-        source_index: u32,
-    },
-    /// One control/observation continuation bound to an existing evaluation.
-    CompositionContinuation {
-        /// Exact admitted root turn.
-        turn_id: TurnId,
-        /// Provider attempt that proposed the control call.
-        attempt_id: AttemptId,
-        /// Exact outer wait/control call identity.
-        call_id: CallId,
-        /// Assistant source order.
-        source_index: u32,
-        /// The one owning composition evaluation operation.
-        evaluation_operation_id: u64,
-    },
-    /// One nested bridge request durably bound to its owning composition.
-    CompositionChild {
-        /// Exact admitted root turn.
-        turn_id: TurnId,
-        /// Provider attempt that proposed the outer composition call.
-        attempt_id: AttemptId,
-        /// Driver-derived canonical nested tool-call identity.
-        call_id: CallId,
-        /// Owning composition evaluation operation.
-        evaluation_operation_id: u64,
-        /// Exact interpreter generation that emitted the nested request.
-        interpreter_generation: u64,
-        /// Exact evaluator cell identity that emitted the nested request.
-        cell_id: String,
-        /// Driver acceptance sequence within the evaluation.
-        request_sequence: u32,
-    },
     /// One direct-host process lifetime that must remain Working until joined.
     ProcessSession {
         /// Exact admitted root turn.
@@ -490,50 +447,6 @@ checked_record! {
     } => new
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-struct CompositionEvaluationRequest {
-    version: u32,
-    descriptor_identity: Digest,
-    host_identity: Vec<u8>,
-    call: ToolCallBlock,
-    arguments_digest: Digest,
-    source_digest: Option<Digest>,
-    result_entry_id: EntryId,
-}
-
-#[derive(serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-struct CompositionContinuationRequest {
-    version: u32,
-    descriptor_identity: Digest,
-    host_identity: Vec<u8>,
-    evaluation_operation_id: u64,
-    call: ToolCallBlock,
-    arguments_digest: Digest,
-    result_entry_id: EntryId,
-}
-
-fn composition_child_call_id(binding: Digest) -> Result<CallId, StateError> {
-    let bytes = crate::derived_id::bytes(binding);
-    CallId::try_from(uuid::Uuid::from_bytes(bytes)).map_err(|_| StateError::InvalidLedger)
-}
-
-fn decode_exact_composition_request<T>(bytes: &[u8], expected_tag: &str) -> Result<T, StateError>
-where
-    T: serde::de::DeserializeOwned + serde::Serialize,
-{
-    let (tag, request): (String, T) =
-        serde_json::from_slice(bytes).map_err(|_| StateError::InvalidLedger)?;
-    if tag != expected_tag
-        || serde_json::to_vec(&(tag.as_str(), &request)).map_err(|_| StateError::InvalidLedger)?
-            != bytes
-    {
-        return Err(StateError::InvalidLedger);
-    }
-    Ok(request)
-}
-
 /// Exact branch source recorded for a forked checkpoint lineage.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ForkLineage {
@@ -590,61 +503,6 @@ pub enum RuntimeDurability {
     Disabled,
 }
 
-/// Closed availability of one external stateful interpreter generation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub enum InterpreterAvailability {
-    /// The named generation is live and may accept a cell.
-    Available,
-    /// The previous process state is unavailable; source is never reconstructed or replayed.
-    Reset,
-}
-
-/// Closed reason an interpreter generation was reset.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub enum InterpreterResetReason {
-    /// A new agent/process incarnation opened durable state.
-    ProcessReopen,
-    /// The host process or its owner was lost.
-    HostLost,
-    /// Exact host/client protocol validation failed.
-    ProtocolViolation,
-    /// Cancellation destroyed the generation.
-    Cancellation,
-    /// A bound attachment, catalog, or environment drifted.
-    Drift,
-    /// Agent shutdown joined the generation.
-    AgentShutdown,
-}
-
-/// Last exact acknowledgement observed from the interpreter boundary.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub enum InterpreterAcknowledgedBoundary {
-    /// The exact generation launched and passed its handshake.
-    Launch,
-    /// The host acknowledged the named source immediately before evaluator entry.
-    SourceAccepted,
-    /// The host acknowledged one correlated child result.
-    ChildResultAccepted,
-    /// The host emitted the cell's sole terminal outcome.
-    Terminal,
-    /// Destruction completed with a joined process tree.
-    Join,
-}
-
-checked_record! {
-    /// Reconstruction-complete semantic observation of external interpreter state.
-    ///
-    /// Evaluator memory, source, frames, and VM bytes are intentionally absent.
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct InterpreterObservation {
-        generation: u64,
-        availability: InterpreterAvailability,
-        reset_reason: Option<InterpreterResetReason>,
-        affected_cell: Option<String>,
-        last_acknowledged: Option<InterpreterAcknowledgedBoundary>,
-    } => new
-}
-
 /// One reopen that applied a freshly derived output bound in place of the one
 /// the session was created under.
 ///
@@ -676,7 +534,6 @@ pub struct DriverState {
     tools: ToolBindings,
     ledger: RuntimeOperationLedger,
     provider_state: Option<ProviderState>,
-    interpreter_observation: Option<InterpreterObservation>,
     jobs: JobLedger,
     durability: RuntimeDurability,
 }
@@ -706,7 +563,6 @@ impl DriverState {
         tools: ToolBindings,
         ledger: RuntimeOperationLedger,
         provider_state: Option<ProviderState>,
-        interpreter_observation: Option<InterpreterObservation>,
         jobs: JobLedger,
         named_state: NamedState,
         durability: RuntimeDurability,
@@ -742,7 +598,6 @@ impl DriverState {
         canonical
             .context
             .validate_binding(topology.session_id, topology.branch_id)?;
-        validate_composition_graph(&ledger)?;
         validate_lifecycle(&lifecycle, &canonical, &ledger)?;
         Ok(Self {
             history_epoch: 0,
@@ -760,7 +615,6 @@ impl DriverState {
             tools,
             ledger,
             provider_state,
-            interpreter_observation,
             jobs,
             durability,
         })
@@ -889,12 +743,6 @@ impl DriverState {
         self.provider_state.as_ref()
     }
 
-    /// Returns the optional stateful-interpreter semantic observation.
-    #[must_use]
-    pub const fn interpreter_observation(&self) -> Option<&InterpreterObservation> {
-        self.interpreter_observation.as_ref()
-    }
-
     /// Returns the declared persistence guarantee.
     #[must_use]
     pub const fn durability(&self) -> RuntimeDurability {
@@ -962,9 +810,6 @@ pub enum StateError {
         /// Stable field name.
         field: &'static str,
     },
-    /// Interpreter availability, generation, or reset facts contradict one another.
-    #[error("runtime interpreter observation is invalid")]
-    InvalidInterpreterObservation,
     /// Topology or lineage is impossible.
     #[error("runtime checkpoint topology is invalid")]
     InvalidTopology,
@@ -1208,5 +1053,3 @@ fn bounded_text(value: String, maximum: usize, field: &'static str) -> Result<St
     reason = "negative assertions use expect/expect_err to preserve precise typed failure diagnostics"
 )]
 mod tests;
-#[cfg(test)]
-pub(crate) use tests::composition_graph_records;

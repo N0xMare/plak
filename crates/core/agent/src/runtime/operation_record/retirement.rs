@@ -3,7 +3,7 @@
 use super::{
     AgentError, AgentErrorKind, COMMAND_RETENTION_WINDOW, DurableOperationKind,
     DurableOperationRecord, DurableOperationState, ModelOperationRoot, RuntimeOperationLedger,
-    TurnId, composition_group, is_accepted_root, operation_turn_id, recorded_provider_response,
+    TurnId, is_accepted_root, operation_turn_id, recorded_provider_response,
 };
 use crate::manifest::RetentionAnchor;
 use crate::runtime::compaction::record::compaction_checkpoint_id;
@@ -51,9 +51,6 @@ fn retire_at(
     if ledger.operation_count() < high_water {
         return Ok(ledger.clone());
     }
-    ledger
-        .validate_composition_evidence()
-        .map_err(crate::runtime::continuation::runtime_manifest_error)?;
     let Some((_, mut pins)) = frontier(ledger, turn)? else {
         return Ok(ledger.clone());
     };
@@ -160,12 +157,7 @@ fn removed_attempts(
         .filter(|record| {
             retained.operation(record.operation_id()).is_none()
                 && operation_turn_id(record) == Some(turn)
-                && matches!(
-                    record.kind(),
-                    DurableOperationKind::Effect { .. }
-                        | DurableOperationKind::CompositionEvaluation { .. }
-                        | DurableOperationKind::CompositionContinuation { .. }
-                )
+                && matches!(record.kind(), DurableOperationKind::Effect { .. })
                 && record.transitions().iter().any(|transition| {
                     matches!(transition.state(), DurableOperationState::Dispatched)
                 })
@@ -388,50 +380,4 @@ fn provider_pins(
         }
     }
     Ok(())
-}
-
-fn groups(ledger: &RuntimeOperationLedger) -> BTreeMap<u64, u64> {
-    let records = ledger.operations();
-    let child_calls = records
-        .iter()
-        .filter_map(|record| match record.kind() {
-            DurableOperationKind::CompositionEvaluation {
-                attempt_id,
-                call_id,
-                ..
-            } => Some(((*attempt_id, *call_id), record.operation_id())),
-            DurableOperationKind::CompositionChild {
-                attempt_id,
-                call_id,
-                evaluation_operation_id,
-                ..
-            }
-            | DurableOperationKind::CompositionContinuation {
-                attempt_id,
-                call_id,
-                evaluation_operation_id,
-                ..
-            } => Some(((*attempt_id, *call_id), *evaluation_operation_id)),
-            _ => None,
-        })
-        .collect::<BTreeMap<_, _>>();
-    records
-        .iter()
-        .filter_map(|record| {
-            let owner = composition_group(record).or_else(|| match record.kind() {
-                DurableOperationKind::Effect {
-                    attempt_id,
-                    call_id,
-                    ..
-                }
-                | DurableOperationKind::EffectDecision {
-                    attempt_id,
-                    call_id,
-                    ..
-                } => child_calls.get(&(*attempt_id, *call_id)).copied(),
-                _ => None,
-            })?;
-            Some((record.operation_id(), owner))
-        })
-        .collect()
 }

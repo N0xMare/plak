@@ -416,7 +416,6 @@ fn fixture_with_context(
         tools,
         ledger,
         None,
-        None,
         crate::manifest::JobLedger::default(),
         state.named,
         RuntimeDurability::Required,

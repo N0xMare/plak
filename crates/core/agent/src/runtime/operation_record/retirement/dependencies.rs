@@ -2,7 +2,7 @@
 
 use super::{
     AgentError, BTreeSet, DurableOperationKind, DurableOperationRecord, ModelOperationRoot,
-    RuntimeOperationLedger, TurnId, corrupt, groups, workflow,
+    RuntimeOperationLedger, TurnId, corrupt, workflow,
 };
 use crate::runtime::OperationId;
 use crate::runtime::continuation::{
@@ -16,7 +16,6 @@ pub(super) fn close_dependencies(
     turn: TurnId,
 ) -> Result<(), AgentError> {
     let records = ledger.operations();
-    let groups = groups(ledger);
     loop {
         let before = pins.len();
         for record in &records {
@@ -39,17 +38,6 @@ pub(super) fn close_dependencies(
                 .iter()
                 .filter(|record| workflow(record).is_some_and(|id| workflows.contains(&id)))
                 .map(|record| record.operation_id()),
-        );
-        let live_groups = groups
-            .iter()
-            .filter(|(id, _)| pins.contains(id))
-            .map(|(_, group)| *group)
-            .collect::<BTreeSet<_>>();
-        pins.extend(
-            groups
-                .iter()
-                .filter(|(_, group)| live_groups.contains(group))
-                .map(|(id, _)| *id),
         );
         if pins.len() == before {
             return Ok(());

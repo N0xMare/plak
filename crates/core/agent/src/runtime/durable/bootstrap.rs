@@ -167,8 +167,8 @@ impl DurableSessionRuntime {
         if holds_retired_composition(&loaded.checkpoint) {
             return Err(AgentError::new(
                 AgentErrorKind::IncompatibleSession,
-                "durable checkpoint holds retired local-composition state; the session stays \
-                 readable but cannot resume",
+                "durable checkpoint names a retired local-composition tool mode; the session \
+                 stays readable but cannot resume",
             ));
         }
         require_recoverable(&loaded.checkpoint).map_err(|_| {

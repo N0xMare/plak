@@ -411,7 +411,6 @@ pub(in crate::runtime) fn initial_memory_checkpoint(
         tool_manifest,
         RuntimeOperationLedger::new(Vec::new(), Vec::new()).map_err(runtime_manifest_error)?,
         None,
-        None,
         jobs,
         named_state,
         durability,

@@ -19,26 +19,6 @@ use crate::{
     ToolRuntimeError, ValidatedToolSchema,
 };
 
-/// The retired product JavaScript (`exec_js`/`wait_js`) composition marker
-/// executor.
-pub const PRODUCT_JAVASCRIPT_DRIVER_MARKER_EXECUTOR_ID_V1: &str =
-    "plakous.product-javascript-composition.driver-marker.v1";
-
-/// Whether an executor id is a retired composition marker. Version 0.0.5
-/// registered a composition's outer tools as driver-mediated markers under
-/// these ids (Codex Code Mode, product JavaScript, Python cells and the typed
-/// Python SDK), so a descriptor saved then is recognised and refused: no build
-/// registers, dispatches or reopens one.
-fn is_composition_marker_executor(executor_id: &str) -> bool {
-    matches!(
-        executor_id,
-        "plakous.codex-code-mode.driver-marker.v1"
-            | PRODUCT_JAVASCRIPT_DRIVER_MARKER_EXECUTOR_ID_V1
-            | "plakous.python-ptc.driver-marker.v1"
-            | "plakous.python-sdk.driver-marker.v1"
-    )
-}
-
 /// Pre-integration V1 registry revision used only by the retained custom-profile path.
 pub const TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION: u32 = 2;
 /// Pre-integration V1 exposure revision used only by the retained custom-profile path.
@@ -590,21 +570,11 @@ impl FrozenToolRegistryDescriptor {
             .map_err(|_| ToolDescriptorError::InvalidSemantics)
     }
 
-    /// Whether any registration binds a retired composition marker executor.
-    #[must_use]
-    pub fn holds_composition_marker(&self) -> bool {
-        self.wire
-            .registrations
-            .iter()
-            .any(|registration| is_composition_marker_executor(&registration.executor_id))
-    }
-
     /// Returns the exact canonical executor/capability authority.
     ///
     /// # Errors
     ///
-    /// Returns an error if the descriptor is invalid, cannot be bounded, or
-    /// holds a retired composition marker.
+    /// Returns an error if the descriptor is invalid or cannot be bounded.
     pub fn canonical_authority_identity(&self) -> Result<Digest, ToolDescriptorError> {
         self.validate()?;
         let limits = serde_json::to_vec(&self.wire.limits)
@@ -615,9 +585,6 @@ impl FrozenToolRegistryDescriptor {
         ];
         let mut authorities = Vec::new();
         for registration in &self.wire.registrations {
-            if is_composition_marker_executor(&registration.executor_id) {
-                return Err(ToolDescriptorError::InvalidSemantics);
-            }
             let identity = &registration.identity;
             let (executor_id, executor_binding_identity) =
                 canonical_executor_authority(registration)?;

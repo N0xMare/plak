@@ -10,10 +10,9 @@ use plakous_model::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    DriverState, ForkLineage, InterpreterObservation, JobLedger, JobRow, ModelRouteBinding,
-    NamedState, ProducerProvenance, ReconstructiveComponent, RuntimeCanonicalState,
-    RuntimeContextState, RuntimeLifecycle, RuntimeOperationLedger, RuntimeTopology, StateError,
-    ToolBindings, json, parse,
+    DriverState, ForkLineage, JobLedger, JobRow, ModelRouteBinding, NamedState, ProducerProvenance,
+    ReconstructiveComponent, RuntimeCanonicalState, RuntimeContextState, RuntimeLifecycle,
+    RuntimeOperationLedger, RuntimeTopology, StateError, ToolBindings, json, parse,
 };
 use crate::runtime::operation_record::working_lifecycle_for_root;
 use crate::session::rows::{JobRow as StoredJob, JobWrite, NamedStateWrite, OpenedRows, RowDelta};
@@ -37,7 +36,9 @@ struct SessionContext {
     fork: Option<ForkLineage>,
     context: RuntimeContextState,
     working: WorkingProjection,
-    interpreter: Option<InterpreterObservation>,
+    // The retired interpreter observation slot. It is always null; it stays
+    // until the next format cut so stored context bytes do not change.
+    interpreter: Option<()>,
     // A consumed job leaves no row, but its number must never be reused.
     next_job: u32,
 }
@@ -72,7 +73,7 @@ impl DriverState {
             fork: self.topology.fork,
             context: self.canonical.context.clone(),
             working: self.canonical.working.clone(),
-            interpreter: self.interpreter_observation.clone(),
+            interpreter: None,
             next_job: self.jobs.next_id(),
         })
         .map_err(incompatible)
@@ -149,7 +150,6 @@ impl DriverState {
             binding.tools,
             ledger,
             provider_state,
-            context.interpreter,
             jobs,
             named,
             session.durability,

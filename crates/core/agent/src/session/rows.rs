@@ -127,12 +127,6 @@ pub struct SegmentRow {
 pub enum CallKind {
     /// A tool effect.
     Effect,
-    /// A composition evaluation.
-    CompositionEvaluation,
-    /// A composition continuation.
-    CompositionContinuation,
-    /// A composition child call.
-    CompositionChild,
     /// A process session.
     ProcessSession,
 }
@@ -163,8 +157,6 @@ pub struct CallIntent {
     pub kind: CallKind,
     /// Whether running it again could repeat an effect.
     pub mutating: bool,
-    /// Owning composition evaluation.
-    pub parent: Option<u64>,
 }
 
 /// One phase a tool call reached.

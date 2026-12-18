@@ -121,11 +121,6 @@ impl Driver {
                 call_id,
                 attempt_id,
                 ..
-            }
-            | crate::DurableOperationKind::CompositionChild {
-                call_id,
-                attempt_id,
-                ..
             } => Some((*call_id, *attempt_id)),
             _ => None,
         }

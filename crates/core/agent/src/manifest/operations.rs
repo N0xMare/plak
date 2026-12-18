@@ -1,13 +1,11 @@
 use super::{
-    BTreeMap, BTreeSet, CheckpointId, CompositionContinuationRequest, CompositionEvaluationRequest,
-    Digest, DigestDomain, DurableCommandDisposition, DurableCommandRecord, DurableOperationKind,
+    CheckpointId, Digest, DurableCommandDisposition, DurableCommandRecord, DurableOperationKind,
     DurableOperationRecord, DurableOperationState, DurableOperationTransition,
-    MAX_DURABLE_OPERATION_TRANSITIONS, MAX_ID_BYTES, NonZeroU64, OperationStateClass,
-    PROCESS_SESSION_ID_BYTES, PendingEffectDecisionState, ProcessSessionId,
-    ProcessSessionOwnerGeneration, ReconstructiveComponent, RecoveryObligationKind,
-    RuntimeComponentKind, RuntimeOperationLedger, RuntimeOperationRoot, RuntimeWorkingRoot,
-    StateError, TurnId, composition_child_call_id, decode_exact_composition_request,
-    expect_component, fmt, portable_id, validate_operation_transitions,
+    MAX_DURABLE_OPERATION_TRANSITIONS, NonZeroU64, OperationStateClass, PROCESS_SESSION_ID_BYTES,
+    PendingEffectDecisionState, ProcessSessionId, ProcessSessionOwnerGeneration,
+    ReconstructiveComponent, RecoveryObligationKind, RuntimeComponentKind, RuntimeOperationRoot,
+    RuntimeWorkingRoot, StateError, TurnId, expect_component, fmt, portable_id,
+    validate_operation_transitions,
 };
 
 impl DurableCommandRecord {
@@ -158,9 +156,6 @@ impl DurableOperationKind {
             | Self::Effect { turn_id, .. }
             | Self::ToolBatchContinuation { turn_id, .. }
             | Self::ServerPauseContinuation { turn_id, .. }
-            | Self::CompositionEvaluation { turn_id, .. }
-            | Self::CompositionContinuation { turn_id, .. }
-            | Self::CompositionChild { turn_id, .. }
             | Self::ProcessSession { turn_id, .. } => Some(RuntimeOperationRoot::Turn(*turn_id)),
             Self::Compaction { workflow_id } => {
                 Some(RuntimeOperationRoot::SessionWorkflow(*workflow_id))
@@ -177,9 +172,6 @@ impl DurableOperationKind {
             Self::ToolBatchContinuation { .. } | Self::ServerPauseContinuation { .. } => {
                 RecoveryObligationKind::HostedContinuation
             }
-            Self::CompositionEvaluation { .. }
-            | Self::CompositionContinuation { .. }
-            | Self::CompositionChild { .. } => RecoveryObligationKind::CodeCell,
             Self::ProcessSession { .. } => RecoveryObligationKind::ProcessSession,
             Self::Commit { .. } => RecoveryObligationKind::Commit,
             Self::Compaction { .. } => RecoveryObligationKind::Compaction,
@@ -300,7 +292,6 @@ impl DurableOperationRecord {
             return Err(StateError::InvalidLedger);
         }
         expect_component(&request, RuntimeComponentKind::Operation)?;
-        validate_operation_kind(&kind)?;
         validate_operation_transitions(&kind, &transitions)?;
         if transitions.iter().any(|transition| {
             matches!(
@@ -316,9 +307,7 @@ impl DurableOperationRecord {
             .any(|transition| matches!(transition.state, DurableOperationState::LocatorBound(_)))
             && !matches!(
                 &kind,
-                DurableOperationKind::Provider { .. }
-                    | DurableOperationKind::Compaction { .. }
-                    | DurableOperationKind::CompositionEvaluation { .. }
+                DurableOperationKind::Provider { .. } | DurableOperationKind::Compaction { .. }
             )
         {
             return Err(StateError::InvalidLedger);
@@ -401,199 +390,4 @@ impl DurableOperationRecord {
     pub(crate) fn transitions(&self) -> &[DurableOperationTransition] {
         &self.transitions
     }
-}
-
-fn validate_operation_kind(kind: &DurableOperationKind) -> Result<(), StateError> {
-    if let DurableOperationKind::CompositionChild {
-        evaluation_operation_id,
-        interpreter_generation,
-        cell_id,
-        request_sequence,
-        ..
-    } = kind
-        && (*evaluation_operation_id == 0
-            || *interpreter_generation == 0
-            || cell_id.is_empty()
-            || cell_id.len() > MAX_ID_BYTES
-            || *request_sequence == 0)
-    {
-        return Err(StateError::InvalidLedger);
-    }
-    Ok(())
-}
-
-pub(super) fn validate_composition_graph(
-    ledger: &RuntimeOperationLedger,
-) -> Result<(), StateError> {
-    struct Evaluation {
-        turn_id: TurnId,
-        descriptor_identity: Digest,
-        host_identity: Vec<u8>,
-    }
-
-    let operations = ledger.operations();
-    let mut evaluations = BTreeMap::new();
-    for record in &operations {
-        let DurableOperationKind::CompositionEvaluation {
-            turn_id, call_id, ..
-        } = record.kind()
-        else {
-            continue;
-        };
-        let request: CompositionEvaluationRequest = decode_exact_composition_request(
-            record.request().bytes(),
-            "plakous-local-composition-evaluation-v2",
-        )?;
-        if request.version != 2 || request.call.call_id() != *call_id {
-            return Err(StateError::InvalidLedger);
-        }
-        evaluations.insert(
-            record.operation_id(),
-            Evaluation {
-                turn_id: *turn_id,
-                descriptor_identity: request.descriptor_identity,
-                host_identity: request.host_identity,
-            },
-        );
-    }
-
-    let mut evaluation_attempts = evaluations
-        .keys()
-        .map(|operation_id| (*operation_id, BTreeSet::new()))
-        .collect::<BTreeMap<_, _>>();
-    for record in &operations {
-        match record.kind() {
-            DurableOperationKind::CompositionEvaluation { attempt_id, .. } => {
-                evaluation_attempts
-                    .get_mut(&record.operation_id())
-                    .ok_or(StateError::InvalidLedger)?
-                    .insert(*attempt_id);
-            }
-            DurableOperationKind::CompositionContinuation {
-                attempt_id,
-                evaluation_operation_id,
-                ..
-            } if evaluations.contains_key(evaluation_operation_id) => {
-                evaluation_attempts
-                    .get_mut(evaluation_operation_id)
-                    .ok_or(StateError::InvalidLedger)?
-                    .insert(*attempt_id);
-            }
-            _ => {}
-        }
-    }
-
-    let mut child_lineage = BTreeMap::<u64, (u64, String, BTreeSet<u32>)>::new();
-    for record in operations {
-        match record.kind() {
-            DurableOperationKind::CompositionContinuation {
-                turn_id,
-                call_id,
-                evaluation_operation_id,
-                ..
-            } => {
-                let parent = evaluations
-                    .get(evaluation_operation_id)
-                    .ok_or(StateError::InvalidLedger)?;
-                let request: CompositionContinuationRequest = decode_exact_composition_request(
-                    record.request().bytes(),
-                    "plakous-local-composition-continuation-v1",
-                )?;
-                if request.version != 1
-                    || request.evaluation_operation_id != *evaluation_operation_id
-                    || request.call.call_id() != *call_id
-                    || parent.turn_id != *turn_id
-                    || request.descriptor_identity != parent.descriptor_identity
-                    || request.host_identity != parent.host_identity
-                {
-                    return Err(StateError::InvalidLedger);
-                }
-            }
-            DurableOperationKind::CompositionChild {
-                turn_id,
-                attempt_id,
-                call_id,
-                evaluation_operation_id,
-                interpreter_generation,
-                cell_id,
-                request_sequence,
-            } => {
-                let parent = evaluations
-                    .get(evaluation_operation_id)
-                    .ok_or(StateError::InvalidLedger)?;
-                let edge: (String, u64, u64, String, u32, Digest, Vec<u8>) =
-                    serde_json::from_slice(record.request().bytes())
-                        .map_err(|_| StateError::InvalidLedger)?;
-                let canonical = serde_json::to_vec(&(
-                    edge.0.as_str(),
-                    edge.1,
-                    edge.2,
-                    edge.3.as_str(),
-                    edge.4,
-                    edge.5,
-                    &edge.6,
-                ))
-                .map_err(|_| StateError::InvalidLedger)?;
-                let request_digest = Digest::sha256(
-                    DigestDomain::ProviderOperation,
-                    3,
-                    &[b"plakous-agent/local-composition-child-request-v1", &edge.6],
-                )
-                .map_err(|_| StateError::InvalidLedger)?;
-                let binding = Digest::sha256(
-                    DigestDomain::ProviderOperation,
-                    4,
-                    &[b"plakous-agent/local-composition-child-edge-v2", &canonical],
-                )
-                .map_err(|_| StateError::InvalidLedger)?;
-                let nested: (String, String, String, String, Option<serde_json::Value>) =
-                    serde_json::from_slice(&edge.6).map_err(|_| StateError::InvalidLedger)?;
-                if canonical != record.request().bytes()
-                    || edge.0 != "plakous-local-composition-child-edge-v2"
-                    || edge.1 != *evaluation_operation_id
-                    || edge.2 != *interpreter_generation
-                    || edge.3 != *cell_id
-                    || edge.4 != *request_sequence
-                    || edge.5 != request_digest
-                    || nested.0 != "plakous-local-composition-child-request-v1"
-                    || nested.1 != *cell_id
-                    || serde_json::to_vec(&(
-                        nested.0.as_str(),
-                        nested.1.as_str(),
-                        nested.2.as_str(),
-                        nested.3.as_str(),
-                        &nested.4,
-                    ))
-                    .map_err(|_| StateError::InvalidLedger)?
-                        != edge.6
-                    || composition_child_call_id(binding)? != *call_id
-                    || parent.turn_id != *turn_id
-                    || !evaluation_attempts
-                        .get(evaluation_operation_id)
-                        .is_some_and(|attempts| attempts.contains(attempt_id))
-                {
-                    return Err(StateError::InvalidLedger);
-                }
-                let lineage = child_lineage
-                    .entry(*evaluation_operation_id)
-                    .or_insert_with(|| (*interpreter_generation, cell_id.clone(), BTreeSet::new()));
-                if lineage.0 != *interpreter_generation
-                    || lineage.1 != *cell_id
-                    || !lineage.2.insert(*request_sequence)
-                {
-                    return Err(StateError::InvalidLedger);
-                }
-            }
-            _ => {}
-        }
-    }
-    if child_lineage.values().any(|(_, _, sequences)| {
-        sequences
-            .iter()
-            .copied()
-            .ne(1..=u32::try_from(sequences.len()).unwrap_or(u32::MAX))
-    }) {
-        return Err(StateError::InvalidLedger);
-    }
-    Ok(())
 }

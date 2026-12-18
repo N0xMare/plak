@@ -250,8 +250,6 @@ pub enum RecoveryAction {
     ProviderEvidenceRequired,
     /// Obtain executor-owned evidence for the exact effect.
     EffectEvidenceRequired,
-    /// Abandon one possibly-started local composition without replay.
-    EvaluationAbandonmentRequired,
     /// Terminalize only with exact proof of non-dispatch.
     ProvenNotDispatched,
     /// Fold an already proven outcome.

@@ -165,18 +165,14 @@ impl ToolCallerLineageView {
         Self::default()
     }
 
-    /// Projects the canonical caller lineage minted on the child call.
-    ///
-    /// `parent_call_id` names the outer local-composition marker call that owns
-    /// the evaluator cell; it is `None` for a direct call, and `None` for a
-    /// provider-hosted program that does not name an owning call.
+    /// Projects the canonical caller lineage minted on the call.
     #[must_use]
-    pub fn from_lineage(lineage: &ToolCallerLineage, parent_call_id: Option<CallId>) -> Self {
+    pub fn from_lineage(lineage: &ToolCallerLineage) -> Self {
         match lineage {
             ToolCallerLineage::ProviderProgrammatic { execution_id, .. } => Self {
                 class: ToolCallerClass::ProviderProgrammatic,
                 cell_id: Some(Arc::from(execution_id.as_str())),
-                parent_call_id,
+                parent_call_id: None,
                 nested_ordinal: None,
                 depth: None,
             },
@@ -188,27 +184,11 @@ impl ToolCallerLineageView {
             } => Self {
                 class: ToolCallerClass::LocalProgrammatic,
                 cell_id: Some(Arc::from(cell_id.as_str())),
-                parent_call_id,
+                parent_call_id: None,
                 nested_ordinal: Some(*request_sequence),
                 depth: Some(*depth),
             },
             ToolCallerLineage::Direct => Self::direct(),
-        }
-    }
-
-    /// Returns the lineage of an outer local-composition marker call.
-    ///
-    /// The marker owns a cell rather than belonging to one, so it carries no
-    /// parent, no ordinal, and no depth. `cell_id` is the driver's active cell
-    /// when the interpreter has already minted one.
-    #[must_use]
-    pub fn local_composition_marker(cell_id: Option<&str>) -> Self {
-        Self {
-            class: ToolCallerClass::LocalProgrammatic,
-            cell_id: cell_id.map(Arc::from),
-            parent_call_id: None,
-            nested_ordinal: None,
-            depth: None,
         }
     }
 
@@ -224,7 +204,7 @@ impl ToolCallerLineageView {
         self.cell_id.as_deref()
     }
 
-    /// Returns the outer marker call that owns the cell, when nested.
+    /// Returns the retired owning marker call; always `None`.
     #[must_use]
     pub const fn parent_call_id(&self) -> Option<CallId> {
         self.parent_call_id
@@ -240,12 +220,6 @@ impl ToolCallerLineageView {
     #[must_use]
     pub const fn depth(&self) -> Option<u16> {
         self.depth
-    }
-
-    /// Returns `true` when the call is the outer marker owning an evaluator cell.
-    #[must_use]
-    pub const fn is_composition_marker(&self) -> bool {
-        matches!(self.class, ToolCallerClass::LocalProgrammatic) && self.parent_call_id.is_none()
     }
 
     pub(super) fn retained_bytes(&self) -> usize {

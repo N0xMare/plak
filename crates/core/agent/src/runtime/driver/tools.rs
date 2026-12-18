@@ -221,7 +221,6 @@ impl Driver {
                             attempt,
                             lineage: ToolCallerLineageView::from_lineage(
                                 call.correlation().caller_lineage(),
-                                None,
                             ),
                             reason,
                             detail: Some(Arc::from(bounded_rejection_detail(&detail))),
@@ -749,7 +748,6 @@ impl Driver {
                         identity: audit_identity.clone(),
                         lineage: ToolCallerLineageView::from_lineage(
                             call.correlation().caller_lineage(),
-                            None,
                         ),
                     },
                 );
@@ -1066,10 +1064,7 @@ impl Driver {
             EventContext::call(command.turn_id, attempt_id, call.call_id()),
             AgentEventKind::ToolAuthorized {
                 identity: audit_identity.clone(),
-                lineage: ToolCallerLineageView::from_lineage(
-                    call.correlation().caller_lineage(),
-                    None,
-                ),
+                lineage: ToolCallerLineageView::from_lineage(call.correlation().caller_lineage()),
             },
         );
         let execution =
@@ -1208,8 +1203,7 @@ impl Driver {
         projection_receipt: Option<ToolProjectionReceiptV2>,
         authorization: IndexedToolAuthority,
     ) -> IndexedToolFuture {
-        let lineage =
-            ToolCallerLineageView::from_lineage(call.correlation().caller_lineage(), None);
+        let lineage = ToolCallerLineageView::from_lineage(call.correlation().caller_lineage());
         let telemetry_context = self
             .telemetry_context
             .with_turn(command.turn_id)

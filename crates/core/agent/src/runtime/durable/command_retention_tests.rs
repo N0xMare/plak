@@ -151,7 +151,6 @@ async fn full_settled_ledger_reclaims_capacity_after_durable_reopen() -> TestRes
         prior.tools().clone(),
         ledger,
         prior.provider_state().cloned(),
-        prior.interpreter_observation().cloned(),
         prior.jobs().clone(),
         prior.named_state().clone(),
         prior.durability(),

@@ -53,7 +53,6 @@ pub(in crate::runtime::durable) async fn checkpoint() -> TestResult<DriverState>
         prior.tools().clone(),
         prior.ledger().clone(),
         prior.provider_state().cloned(),
-        prior.interpreter_observation().cloned(),
         jobs,
         prior
             .named_state()

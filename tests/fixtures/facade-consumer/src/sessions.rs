@@ -18,9 +18,7 @@ pub(crate) fn surface_is_nameable() {
         let _: Option<&plakous::agent::AgentError> = session.replay_validation_error();
     };
     let _ = SessionBackend::memory().and_then(AgentSessions::new);
-    let _ = |item: &plakous::sessions::SessionTranscriptItem| -> (u64, u32) {
-        (item.position(), item.part_offset())
-    };
+    let _ = |item: &plakous::sessions::SessionTranscriptItem| -> u64 { item.position() };
     let _ = |part: &SessionTranscriptPart| match part {
         SessionTranscriptPart::ToolCall {
             call_id,

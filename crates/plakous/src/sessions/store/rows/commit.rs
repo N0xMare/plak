@@ -810,10 +810,8 @@ fn insert_call<C: Sql>(c: &C, session: SessionId, seq: u64, row: &CallPhaseRow) 
             intent.and_then(|intent| intent.source_index).map(i64::from),
             intent.map(|_| call_kind_code(kind)),
             intent.map(|intent| intent.mutating),
-            intent
-                .and_then(|intent| intent.parent)
-                .map(int)
-                .transpose()?,
+            // The retired composition parent; no call has one.
+            Option::<i64>::None,
             outcome,
             body,
             len

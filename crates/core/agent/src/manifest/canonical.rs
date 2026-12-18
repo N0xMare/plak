@@ -1,10 +1,8 @@
-//! Canonical state, topology and interpreter observations.
+//! Canonical state and topology.
 
 use super::{
-    CanonicalHistory, ConversationView, InterpreterAcknowledgedBoundary, InterpreterAvailability,
-    InterpreterObservation, InterpreterResetReason, MAX_ID_BYTES, OutputBoundRederived,
-    RuntimeCanonicalState, RuntimeContextState, RuntimeTopology, StableRequestPrefix, StateError,
-    WorkingProjection, bounded_text,
+    CanonicalHistory, ConversationView, OutputBoundRederived, RuntimeCanonicalState,
+    RuntimeContextState, RuntimeTopology, StableRequestPrefix, StateError, WorkingProjection,
 };
 
 impl RuntimeTopology {
@@ -69,77 +67,6 @@ impl RuntimeCanonicalState {
     #[must_use]
     pub fn projection(&self) -> ConversationView {
         ConversationView::from_shared(self.history.clone(), self.working.clone())
-    }
-}
-
-impl InterpreterObservation {
-    /// Creates one validated closed observation.
-    pub fn new(
-        generation: u64,
-        availability: InterpreterAvailability,
-        reset_reason: Option<InterpreterResetReason>,
-        affected_cell: Option<String>,
-        last_acknowledged: Option<InterpreterAcknowledgedBoundary>,
-    ) -> Result<Self, StateError> {
-        if generation == 0
-            || matches!(availability, InterpreterAvailability::Available) != reset_reason.is_none()
-        {
-            return Err(StateError::InvalidInterpreterObservation);
-        }
-        let affected_cell = affected_cell
-            .map(|cell| bounded_text(cell, MAX_ID_BYTES, "interpreter affected cell"))
-            .transpose()?;
-        let cell_boundary = matches!(
-            last_acknowledged,
-            Some(
-                InterpreterAcknowledgedBoundary::SourceAccepted
-                    | InterpreterAcknowledgedBoundary::ChildResultAccepted
-            )
-        );
-        let cell_consistent = cell_boundary == affected_cell.is_some()
-            || matches!(availability, InterpreterAvailability::Reset)
-                && last_acknowledged.is_none();
-        let availability_consistent = match availability {
-            InterpreterAvailability::Available => last_acknowledged
-                .is_some_and(|boundary| !matches!(boundary, InterpreterAcknowledgedBoundary::Join)),
-            InterpreterAvailability::Reset => true,
-        };
-        if !cell_consistent || !availability_consistent {
-            return Err(StateError::InvalidInterpreterObservation);
-        }
-        Ok(Self {
-            generation,
-            availability,
-            reset_reason,
-            affected_cell,
-            last_acknowledged,
-        })
-    }
-
-    /// Last observed interpreter generation; reopening must not reuse it.
-    #[must_use]
-    pub const fn generation(&self) -> u64 {
-        self.generation
-    }
-    /// Whether the observed external generation remains available.
-    #[must_use]
-    pub const fn availability(&self) -> InterpreterAvailability {
-        self.availability
-    }
-    /// Why an unavailable interpreter generation was reset.
-    #[must_use]
-    pub const fn reset_reason(&self) -> Option<InterpreterResetReason> {
-        self.reset_reason
-    }
-    /// Cell affected by the reset, without its source or evaluator state.
-    #[must_use]
-    pub fn affected_cell(&self) -> Option<&str> {
-        self.affected_cell.as_deref()
-    }
-    /// Last external acknowledgement, not authority to replay the cell.
-    #[must_use]
-    pub const fn last_acknowledged(&self) -> Option<InterpreterAcknowledgedBoundary> {
-        self.last_acknowledged
     }
 }
 

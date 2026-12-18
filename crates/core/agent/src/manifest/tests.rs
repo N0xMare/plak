@@ -23,8 +23,8 @@ use plakous_model::{
     ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningPolicy,
     ReasoningSummaryDisposition, ReplayDisposition, ResolvedModelDescriptor,
     ResolvedProviderAuthorityBinding, ResponseStateDisposition, RetentionDisposition,
-    RuntimeModelAuthority, SelectedProviderConfiguration, TextBlock, ToolCallState, ToolChoice,
-    ToolCorrelation, ToolExecutionOwner, ToolName,
+    RuntimeModelAuthority, SelectedProviderConfiguration, TextBlock, ToolCallBlock, ToolCallState,
+    ToolChoice, ToolCorrelation, ToolExecutionOwner, ToolName,
 };
 use uuid::Uuid;
 
@@ -647,7 +647,6 @@ fn manifest_with_bounds(
         tools,
         ledger,
         Some(provider_state),
-        None,
         JobLedger::default(),
         NamedState::default(),
         RuntimeDurability::Required,
@@ -873,92 +872,22 @@ fn lifecycle_rejects_invalid_or_excess_obligations() -> TestResult {
     Ok(())
 }
 
+/// The retired interpreter slot stays in the stored context column as
+/// `null` until the format cut; a stored observation no longer opens.
 #[test]
-fn interpreter_observation_is_closed_and_checkpoint_round_trips() -> TestResult {
-    assert!(
-        InterpreterObservation::new(
-            0,
-            InterpreterAvailability::Reset,
-            Some(InterpreterResetReason::ProcessReopen),
-            None,
-            None,
-        )
-        .is_err()
-    );
-    for (availability, reason, cell, boundary) in [
-        (InterpreterAvailability::Available, None, None, None),
-        (
-            InterpreterAvailability::Available,
-            None,
-            Some("foreign-cell".to_owned()),
-            Some(InterpreterAcknowledgedBoundary::Launch),
-        ),
-        (
-            InterpreterAvailability::Available,
-            None,
-            None,
-            Some(InterpreterAcknowledgedBoundary::SourceAccepted),
-        ),
-        (
-            InterpreterAvailability::Available,
-            None,
-            None,
-            Some(InterpreterAcknowledgedBoundary::Join),
-        ),
-        (
-            InterpreterAvailability::Reset,
-            Some(InterpreterResetReason::HostLost),
-            Some("joined-cell".to_owned()),
-            Some(InterpreterAcknowledgedBoundary::Join),
-        ),
-    ] {
-        assert_eq!(
-            InterpreterObservation::new(1, availability, reason, cell, boundary),
-            Err(StateError::InvalidInterpreterObservation)
-        );
-    }
-    assert!(
-        InterpreterObservation::new(
-            1,
-            InterpreterAvailability::Available,
-            Some(InterpreterResetReason::HostLost),
-            None,
-            None,
-        )
-        .is_err()
-    );
-    let observation = InterpreterObservation::new(
-        7,
-        InterpreterAvailability::Available,
-        None,
-        Some("cell-7".to_owned()),
-        Some(InterpreterAcknowledgedBoundary::SourceAccepted),
-    )?;
-    let prior = manifest(
+fn retired_interpreter_slot_stays_null_in_the_context_column() -> TestResult {
+    let checkpoint = manifest(
         ProducerProvenance::new("plakous", "observation-build", "offline")?,
         None,
     )?;
-    let checkpoint = DriverState::new(
-        prior.provenance.clone(),
-        prior.topology,
-        prior.lifecycle.clone(),
-        prior.harness_plan.clone(),
-        prior.provider_configuration.clone(),
-        prior.canonical.clone(),
-        prior.binding.clone(),
-        prior.tools.clone(),
-        prior.ledger.clone(),
-        prior.provider_state.clone(),
-        Some(observation.clone()),
-        prior.jobs.clone(),
-        NamedState::default(),
-        prior.durability,
-    )?;
-    let rows = opened(&checkpoint)?;
-    let decoded = DriverState::from_rows(&rows)?;
-    assert_eq!(decoded.interpreter_observation(), Some(&observation));
-    assert!(holds_retired_composition(&decoded));
-    assert!(require_recoverable(&decoded).is_err());
+    let context = checkpoint.context_bytes()?;
+    assert!(String::from_utf8(context.clone())?.contains("\"interpreter\":null"));
+    let mut rows = opened(&checkpoint)?;
+    assert_eq!(DriverState::from_rows(&rows)?.context_bytes()?, context);
+    rows.session.context = String::from_utf8(context)?
+        .replace("\"interpreter\":null", "\"interpreter\":{\"generation\":7}")
+        .into_bytes();
+    assert!(DriverState::from_rows(&rows).is_err());
     Ok(())
 }
 
@@ -1829,379 +1758,6 @@ fn process_session_identity_kind_and_closed_lifetime_round_trip() -> TestResult 
     let ledger = RuntimeOperationLedger::new(Vec::new(), vec![record])?;
     assert_eq!(
         ledger.append_operation(duplicate),
-        Err(StateError::InvalidLedger)
-    );
-    Ok(())
-}
-
-#[test]
-fn composition_evaluation_locator_round_trips_without_source_replay_authority() -> TestResult {
-    let turn_id = id(89_021)?;
-    let request = component(
-        RuntimeComponentKind::Operation,
-        b"source-digest/start-fence/cell/nested-sequence/child-refs/cleanup-v1",
-    )?;
-    let locator = component(
-        RuntimeComponentKind::Operation,
-        b"cell-7/sequence-2/children-11,12/active",
-    )?;
-    let record = DurableOperationRecord::new(
-        91,
-        DurableOperationKind::CompositionEvaluation {
-            turn_id,
-            attempt_id: id(89_022)?,
-            call_id: id(89_023)?,
-            source_index: 3,
-        },
-        request,
-        vec![
-            DurableOperationTransition::new(id(89_024)?, DurableOperationState::Prepared),
-            DurableOperationTransition::new(id(89_025)?, DurableOperationState::Dispatched),
-            DurableOperationTransition::new(
-                id(89_026)?,
-                DurableOperationState::LocatorBound(locator),
-            ),
-        ],
-    )?;
-    assert_operation_round_trips(&record)?;
-    assert_eq!(
-        record.kind().obligation_kind(),
-        RecoveryObligationKind::CodeCell
-    );
-    Ok(())
-}
-
-#[test]
-fn composition_child_round_trip_binds_parent_sequence_and_canonical_call() -> TestResult {
-    let turn_id = id(89_031)?;
-    let record = DurableOperationRecord::new(
-        92,
-        DurableOperationKind::CompositionChild {
-            turn_id,
-            attempt_id: id(89_032)?,
-            call_id: id(89_033)?,
-            evaluation_operation_id: 91,
-            interpreter_generation: 4,
-            cell_id: "cell-4".to_owned(),
-            request_sequence: 7,
-        },
-        component(
-            RuntimeComponentKind::Operation,
-            b"parent-91/sequence-7/runtime-call/digest/input-v1",
-        )?,
-        vec![
-            DurableOperationTransition::new(id(89_034)?, DurableOperationState::Prepared),
-            DurableOperationTransition::new(id(89_035)?, DurableOperationState::Dispatched),
-            DurableOperationTransition::new(
-                id(89_036)?,
-                DurableOperationState::Completed(component(
-                    RuntimeComponentKind::Operation,
-                    b"canonical-child-outcome-v1",
-                )?),
-            ),
-        ],
-    )?;
-    assert_operation_round_trips(&record)?;
-    assert_eq!(
-        record.kind().obligation_kind(),
-        RecoveryObligationKind::CodeCell
-    );
-    for kind in [
-        DurableOperationKind::CompositionChild {
-            turn_id,
-            attempt_id: id(89_032)?,
-            call_id: id(89_033)?,
-            evaluation_operation_id: 91,
-            interpreter_generation: 0,
-            cell_id: "cell-4".to_owned(),
-            request_sequence: 7,
-        },
-        DurableOperationKind::CompositionChild {
-            turn_id,
-            attempt_id: id(89_032)?,
-            call_id: id(89_033)?,
-            evaluation_operation_id: 91,
-            interpreter_generation: 4,
-            cell_id: String::new(),
-            request_sequence: 7,
-        },
-    ] {
-        assert_eq!(
-            DurableOperationRecord::new(
-                93,
-                kind,
-                component(RuntimeComponentKind::Operation, b"invalid-child")?,
-                vec![DurableOperationTransition::new(
-                    id(89_037)?,
-                    DurableOperationState::Prepared,
-                )],
-            ),
-            Err(StateError::InvalidLedger)
-        );
-    }
-    Ok(())
-}
-
-fn composition_call(call_id: CallId, tool: &str) -> TestResult<ToolCallBlock> {
-    Ok(ToolCallBlock::new(
-        call_id,
-        ToolName::new(tool)?,
-        ToolExecutionOwner::Local,
-        ToolCallState::Requested,
-        ToolCorrelation::new(None, None, plakous_model::ToolCallerLineage::Direct)?,
-        "{}",
-    )?)
-}
-
-fn finalized_composition_transitions(seed: u128) -> TestResult<Vec<DurableOperationTransition>> {
-    let evidence = component(RuntimeComponentKind::Operation, b"composition-outcome-v1")?;
-    Ok(vec![
-        DurableOperationTransition::new(id(seed)?, DurableOperationState::Prepared),
-        DurableOperationTransition::new(id(seed + 1)?, DurableOperationState::Dispatched),
-        DurableOperationTransition::new(
-            id(seed + 2)?,
-            DurableOperationState::Completed(evidence.clone()),
-        ),
-        DurableOperationTransition::new(id(seed + 3)?, DurableOperationState::Finalized(evidence)),
-    ])
-}
-
-pub(crate) fn composition_graph_records() -> TestResult<Vec<DurableOperationRecord>> {
-    let turn_id = id(89_201)?;
-    let attempt_id = id(89_202)?;
-    let evaluation_call_id = id(89_203)?;
-    let evaluation_request = CompositionEvaluationRequest {
-        version: 2,
-        descriptor_identity: digest(DigestDomain::ProviderOperation, b"descriptor")?,
-        host_identity: b"host-v1".to_vec(),
-        call: composition_call(evaluation_call_id, "exec")?,
-        arguments_digest: digest(DigestDomain::ProviderOperation, b"arguments")?,
-        source_digest: Some(digest(DigestDomain::Blob, b"source")?),
-        result_entry_id: id(89_204)?,
-    };
-    let evaluation = DurableOperationRecord::new(
-        101,
-        DurableOperationKind::CompositionEvaluation {
-            turn_id,
-            attempt_id,
-            call_id: evaluation_call_id,
-            source_index: 1,
-        },
-        ReconstructiveComponent::new(
-            RuntimeComponentKind::Operation,
-            1,
-            serde_json::to_vec(&(
-                "plakous-local-composition-evaluation-v2",
-                evaluation_request,
-            ))?,
-        )?,
-        finalized_composition_transitions(89_210)?,
-    )?;
-
-    let continuation_call_id = id(89_220)?;
-    let continuation_request = CompositionContinuationRequest {
-        version: 1,
-        descriptor_identity: digest(DigestDomain::ProviderOperation, b"descriptor")?,
-        host_identity: b"host-v1".to_vec(),
-        evaluation_operation_id: 101,
-        call: composition_call(continuation_call_id, "wait")?,
-        arguments_digest: digest(DigestDomain::ProviderOperation, b"wait-arguments")?,
-        result_entry_id: id(89_221)?,
-    };
-    let continuation = DurableOperationRecord::new(
-        102,
-        DurableOperationKind::CompositionContinuation {
-            turn_id,
-            attempt_id,
-            call_id: continuation_call_id,
-            source_index: 2,
-            evaluation_operation_id: 101,
-        },
-        ReconstructiveComponent::new(
-            RuntimeComponentKind::Operation,
-            1,
-            serde_json::to_vec(&(
-                "plakous-local-composition-continuation-v1",
-                continuation_request,
-            ))?,
-        )?,
-        finalized_composition_transitions(89_230)?,
-    )?;
-
-    let cell_id = "cell-101";
-    let nested_request = serde_json::to_vec(&(
-        "plakous-local-composition-child-request-v1",
-        cell_id,
-        "runtime-call-1",
-        "read_file",
-        &Some(serde_json::json!({"path": "README.md"})),
-    ))?;
-    let request_digest = Digest::sha256(
-        DigestDomain::ProviderOperation,
-        3,
-        &[
-            b"plakous-agent/local-composition-child-request-v1",
-            &nested_request,
-        ],
-    )?;
-    let edge_request = serde_json::to_vec(&(
-        "plakous-local-composition-child-edge-v2",
-        101_u64,
-        7_u64,
-        cell_id,
-        1_u32,
-        request_digest,
-        &nested_request,
-    ))?;
-    let edge_binding = Digest::sha256(
-        DigestDomain::ProviderOperation,
-        4,
-        &[
-            b"plakous-agent/local-composition-child-edge-v2",
-            &edge_request,
-        ],
-    )?;
-    let child = DurableOperationRecord::new(
-        103,
-        DurableOperationKind::CompositionChild {
-            turn_id,
-            attempt_id,
-            call_id: composition_child_call_id(edge_binding)?,
-            evaluation_operation_id: 101,
-            interpreter_generation: 7,
-            cell_id: cell_id.to_owned(),
-            request_sequence: 1,
-        },
-        ReconstructiveComponent::new(RuntimeComponentKind::Operation, 1, edge_request)?,
-        finalized_composition_transitions(89_240)?,
-    )?;
-    Ok(vec![evaluation, continuation, child])
-}
-
-fn composition_continuation_with_request(
-    record: &DurableOperationRecord,
-    request: CompositionContinuationRequest,
-) -> TestResult<DurableOperationRecord> {
-    Ok(DurableOperationRecord::new(
-        record.operation_id(),
-        record.kind().clone(),
-        ReconstructiveComponent::new(
-            RuntimeComponentKind::Operation,
-            1,
-            serde_json::to_vec(&("plakous-local-composition-continuation-v1", request))?,
-        )?,
-        record.transitions().to_vec(),
-    )?)
-}
-
-#[test]
-fn whole_composition_graph_round_trips_through_operation_records() -> TestResult {
-    let records = composition_graph_records()?;
-    let decoded: Vec<DurableOperationRecord> = parse(&json(&records)?)?;
-    assert_eq!(decoded, records);
-    validate_composition_graph(&RuntimeOperationLedger::new(Vec::new(), decoded)?)?;
-    Ok(())
-}
-
-#[test]
-fn whole_composition_graph_rejects_foreign_continuation_descriptor() -> TestResult {
-    let records = composition_graph_records()?;
-    let mut request: CompositionContinuationRequest = decode_exact_composition_request(
-        records[1].request().bytes(),
-        "plakous-local-composition-continuation-v1",
-    )?;
-    request.descriptor_identity = digest(DigestDomain::ProviderOperation, b"foreign-descriptor")?;
-    let continuation = composition_continuation_with_request(&records[1], request)?;
-    let ledger = RuntimeOperationLedger::new(Vec::new(), vec![records[0].clone(), continuation])?;
-
-    assert_eq!(
-        validate_composition_graph(&ledger),
-        Err(StateError::InvalidLedger)
-    );
-    Ok(())
-}
-
-#[test]
-fn whole_composition_graph_rejects_foreign_continuation_host() -> TestResult {
-    let records = composition_graph_records()?;
-    let mut request: CompositionContinuationRequest = decode_exact_composition_request(
-        records[1].request().bytes(),
-        "plakous-local-composition-continuation-v1",
-    )?;
-    request.host_identity = b"foreign-host".to_vec();
-    let continuation = composition_continuation_with_request(&records[1], request)?;
-    let ledger = RuntimeOperationLedger::new(Vec::new(), vec![records[0].clone(), continuation])?;
-
-    assert_eq!(
-        validate_composition_graph(&ledger),
-        Err(StateError::InvalidLedger)
-    );
-    Ok(())
-}
-
-#[test]
-fn whole_composition_graph_rejects_foreign_and_contradictory_edges() -> TestResult {
-    let records = composition_graph_records()?;
-    let evaluation = records[0].clone();
-    let continuation = &records[1];
-    let child = &records[2];
-
-    let foreign_continuation = DurableOperationRecord::new(
-        continuation.operation_id(),
-        match continuation.kind() {
-            DurableOperationKind::CompositionContinuation {
-                turn_id,
-                attempt_id,
-                call_id,
-                source_index,
-                ..
-            } => DurableOperationKind::CompositionContinuation {
-                turn_id: *turn_id,
-                attempt_id: *attempt_id,
-                call_id: *call_id,
-                source_index: *source_index,
-                evaluation_operation_id: 999,
-            },
-            _ => unreachable!(),
-        },
-        continuation.request().clone(),
-        continuation.transitions().to_vec(),
-    )?;
-    let ledger =
-        RuntimeOperationLedger::new(Vec::new(), vec![evaluation.clone(), foreign_continuation])?;
-    assert_eq!(
-        validate_composition_graph(&ledger),
-        Err(StateError::InvalidLedger)
-    );
-
-    let wrong_sequence = DurableOperationRecord::new(
-        child.operation_id(),
-        match child.kind() {
-            DurableOperationKind::CompositionChild {
-                turn_id,
-                attempt_id,
-                call_id,
-                evaluation_operation_id,
-                interpreter_generation,
-                cell_id,
-                ..
-            } => DurableOperationKind::CompositionChild {
-                turn_id: *turn_id,
-                attempt_id: *attempt_id,
-                call_id: *call_id,
-                evaluation_operation_id: *evaluation_operation_id,
-                interpreter_generation: *interpreter_generation,
-                cell_id: cell_id.clone(),
-                request_sequence: 2,
-            },
-            _ => unreachable!(),
-        },
-        child.request().clone(),
-        child.transitions().to_vec(),
-    )?;
-    let ledger = RuntimeOperationLedger::new(Vec::new(), vec![evaluation, wrong_sequence])?;
-    assert_eq!(
-        validate_composition_graph(&ledger),
         Err(StateError::InvalidLedger)
     );
     Ok(())
@@ -3081,36 +2637,20 @@ fn rehydration_reconstructs_plan_and_refuses_an_unrecoverable_working_scope() ->
 #[test]
 fn a_round_tripped_records_absent_field_shape_is_frozen() -> TestResult {
     // Present since the format existed: `null`, and it must stay `null`.
-    let request = CompositionEvaluationRequest {
-        version: 2,
-        descriptor_identity: Digest::sha256(DigestDomain::ToolDefinition, 1, &[b"descriptor"])?,
-        host_identity: b"host".to_vec(),
-        call: ToolCallBlock::new(
-            CallId::try_from(Uuid::from_u128(77_001))?,
-            ToolName::new("probe")?,
-            ToolExecutionOwner::Local,
-            ToolCallState::Requested,
-            ToolCorrelation::default(),
-            "{}",
-        )?,
-        arguments_digest: Digest::sha256(DigestDomain::ToolDefinition, 1, &[b"arguments"])?,
-        source_digest: None,
-        result_entry_id: EntryId::try_from(Uuid::from_u128(77_002))?,
-    };
-    let value = serde_json::to_value(&request)?;
+    let checkpoint = manifest(
+        ProducerProvenance::new("plakous", "frozen-shape", "offline")?,
+        None,
+    )?;
+    let context: serde_json::Value = serde_json::from_slice(&checkpoint.context_bytes()?)?;
     assert_eq!(
-        value.get("source_digest"),
+        context.get("fork"),
         Some(&serde_json::Value::Null),
         "an absent field that has always been written as null must stay null, \
          or every record already on disk stops round tripping"
     );
     // And the record the encoder produces is readable by the decoder that
     // enforces the round trip.
-    let bytes = serde_json::to_vec(&("plakous-local-composition-evaluation-v2", &request))?;
-    decode_exact_composition_request::<CompositionEvaluationRequest>(
-        &bytes,
-        "plakous-local-composition-evaluation-v2",
-    )?;
+    DriverState::from_rows(&opened(&checkpoint)?)?;
 
     // Added later: omitted when absent, so older bytes re-encode unchanged.
     let usage = crate::TurnUsage::default();

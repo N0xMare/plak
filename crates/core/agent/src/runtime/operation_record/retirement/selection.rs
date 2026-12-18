@@ -1,8 +1,8 @@
 //! Delete closed referrers before the evidence they still reference.
 
 use super::{
-    AgentError, BTreeMap, BTreeSet, RuntimeOperationLedger, TurnId, corrupt, groups,
-    record_dependencies, workflow,
+    AgentError, BTreeMap, BTreeSet, RuntimeOperationLedger, TurnId, corrupt, record_dependencies,
+    workflow,
 };
 
 #[derive(Default)]
@@ -46,7 +46,7 @@ pub(super) fn oldest_eligible(
 
 fn membership(ledger: &RuntimeOperationLedger) -> BTreeMap<u64, u64> {
     let records = ledger.operations();
-    let mut membership = groups(ledger);
+    let mut membership = BTreeMap::new();
     let mut workflows = BTreeMap::new();
     for record in &records {
         if let Some(workflow) = workflow(record) {

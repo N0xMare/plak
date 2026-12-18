@@ -575,68 +575,6 @@ fn retirement_pins_three_failed_pairs_latest_success_and_distinct_harness_pair()
 }
 
 #[test]
-fn retirement_keeps_a_yielded_locator_bound_group_and_its_below_p_children() -> TestResult {
-    let (ledger, turn) = retirement_fixture(200, RoundDecision::Continue)?;
-    let group = crate::manifest::composition_graph_records()?;
-    let mut records = ledger
-        .operations()
-        .into_iter()
-        .filter(|record| !(101..=103).contains(&record.operation_id()))
-        .cloned()
-        .collect::<Vec<_>>();
-    for record in group {
-        let mut kind = record.kind().clone();
-        match &mut kind {
-            DurableOperationKind::CompositionEvaluation { turn_id, .. }
-            | DurableOperationKind::CompositionContinuation { turn_id, .. }
-            | DurableOperationKind::CompositionChild { turn_id, .. } => *turn_id = turn,
-            _ => return Err("composition fixture kind".into()),
-        }
-        let mut transitions = record.transitions().to_vec();
-        if record.operation_id() == 101 {
-            transitions.truncate(2);
-            transitions.push(DurableOperationTransition::new(
-                checkpoint(99)?,
-                DurableOperationState::LocatorBound(runtime_component(
-                    RuntimeComponentKind::Operation,
-                    b"yielded cell locator".to_vec(),
-                )?),
-            ));
-        }
-        records.push(DurableOperationRecord::new(
-            record.operation_id(),
-            kind,
-            record.request().clone(),
-            transitions,
-        )?);
-    }
-    records.sort_by_key(DurableOperationRecord::operation_id);
-    let source =
-        RuntimeOperationLedger::new(ledger.commands().into_iter().cloned().collect(), records)?;
-    let retained = retire_at(&source, turn, &BTreeSet::new(), 16)?;
-    assert!(retained.operation_count() < source.operation_count());
-    for id in [101, 102, 103] {
-        assert_eq!(
-            retained.operation(id),
-            source.operation(id),
-            "live group {id}"
-        );
-    }
-    validate_live_retirement(&source, &retained, turn)?;
-    let stripped = retained.without_retirement_source();
-    let lifecycle = crate::runtime::operation_record::working_lifecycle(turn, &stripped)?;
-    let checkpoint = crate::state_fixture::fixture_with_history_and_ledger(
-        plakous_model::CanonicalHistory::default(),
-        3,
-        true,
-        Some(stripped.clone()),
-        Some(lifecycle),
-    )?;
-    assert_eq!(checkpoint.ledger(), &stripped);
-    Ok(())
-}
-
-#[test]
 fn retirement_keeps_receipt_controls_and_owned_roots_outside_the_window() -> TestResult {
     let (ledger, turn) = retirement_fixture(100, RoundDecision::Continue)?;
     let owned = TurnId::try_from(uuid::Uuid::from_u128(0x900))?;

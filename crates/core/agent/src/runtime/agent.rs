@@ -642,15 +642,14 @@ impl Agent {
             ViewAttachment,
             plakous_model::CanonicalHistory,
             crate::manifest::RuntimeTopology,
-            crate::manifest::RuntimeOperationLedger,
         ),
         ViewError,
     > {
-        let (history, topology, ledger, attachment) = self
+        let (history, topology, attachment) = self
             .inner
             .authority
             .committed_history_with(|| self.inner.events.attach(request));
-        Ok((attachment?, history, topology, ledger))
+        Ok((attachment?, history, topology))
     }
 
     /// Reconnects after a compatible cursor or returns a fresh atomic attachment.

@@ -308,8 +308,6 @@ pub enum SessionRecoveryAction {
     ProviderEvidenceRequired,
     /// Obtain executor-owned evidence for the exact effect.
     EffectEvidenceRequired,
-    /// Abandon a possibly-started local composition without replaying its source or children.
-    EvaluationAbandonmentRequired,
     /// Terminalize only with exact proof of non-dispatch.
     ProvenNotDispatched,
     /// Fold an already proven outcome.
@@ -389,9 +387,6 @@ pub(super) fn obligation_report(
     let action = match obligation.action() {
         RecoveryAction::ProviderEvidenceRequired => SessionRecoveryAction::ProviderEvidenceRequired,
         RecoveryAction::EffectEvidenceRequired => SessionRecoveryAction::EffectEvidenceRequired,
-        RecoveryAction::EvaluationAbandonmentRequired => {
-            SessionRecoveryAction::EvaluationAbandonmentRequired
-        }
         RecoveryAction::ProvenNotDispatched => SessionRecoveryAction::ProvenNotDispatched,
         RecoveryAction::FinalizationRequired => SessionRecoveryAction::FinalizationRequired,
         RecoveryAction::RestoreEffectDecision => SessionRecoveryAction::RestoreEffectDecision,

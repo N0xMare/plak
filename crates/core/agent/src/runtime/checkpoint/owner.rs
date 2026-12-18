@@ -644,22 +644,21 @@ impl CheckpointReader {
         lock_mutex(&self.state).conversation()
     }
     /// Runs `observe` while no checkpoint can be published and returns the
-    /// committed history, topology and immutable ledger it ran against, so
-    /// all four describe one instant.
+    /// committed history and topology it ran against, so all three describe
+    /// one instant.
     pub(in crate::runtime) fn committed_history_with<R>(
         &self,
         observe: impl FnOnce() -> R,
     ) -> (
         plakous_model::CanonicalHistory,
         crate::manifest::RuntimeTopology,
-        crate::manifest::RuntimeOperationLedger,
         R,
     ) {
         let state = lock_mutex(&self.state);
         let manifest = &state.checkpoint;
         let history = manifest.canonical().history().clone();
         let topology = manifest.topology();
-        (history, topology, manifest.ledger().clone(), observe())
+        (history, topology, observe())
     }
 }
 pub(in crate::runtime) fn uncommitted_tool_calls(
@@ -677,59 +676,28 @@ pub(in crate::runtime) fn uncommitted_tool_calls(
             }
         }
     }
-    // Nested calls live in the ledger, not model history. Finalized operations
+    // Unfinished effects in the ledger count too. Finalized operations
     // already committed their semantic exchange and must not be rolled back.
     for record in manifest.ledger().operations() {
         if matches!(record.state(), crate::DurableOperationState::Finalized(_)) {
             continue;
         }
-        match record.kind() {
-            crate::DurableOperationKind::Effect {
-                turn_id: root,
-                call_id,
-                ..
-            } if *root == turn_id => {
-                let request = crate::runtime::durable::effect_recovery::decode_effect_call(record)?;
-                let call = request.call();
-                if call.call_id() != *call_id {
-                    return Err(AgentError::new(
-                        AgentErrorKind::Session,
-                        "abandoned tool identity conflicts",
-                    ));
-                }
-                calls.insert(*call_id, call.exposed_name().clone());
+        if let crate::DurableOperationKind::Effect {
+            turn_id: root,
+            call_id,
+            ..
+        } = record.kind()
+            && *root == turn_id
+        {
+            let request = crate::runtime::durable::effect_recovery::decode_effect_call(record)?;
+            let call = request.call();
+            if call.call_id() != *call_id {
+                return Err(AgentError::new(
+                    AgentErrorKind::Session,
+                    "abandoned tool identity conflicts",
+                ));
             }
-            crate::DurableOperationKind::CompositionChild {
-                turn_id: root,
-                call_id,
-                ..
-            } if *root == turn_id => {
-                type ChildEdge = (String, u64, u64, String, u32, Digest, Vec<u8>);
-                type ChildRequest = (String, String, String, ToolName, serde::de::IgnoredAny);
-                let edge: ChildEdge =
-                    serde_json::from_slice(record.request().bytes()).map_err(|_| {
-                        AgentError::new(
-                            AgentErrorKind::Session,
-                            "abandoned nested tool identity is invalid",
-                        )
-                    })?;
-                let request: ChildRequest = serde_json::from_slice(&edge.6).map_err(|_| {
-                    AgentError::new(
-                        AgentErrorKind::Session,
-                        "abandoned nested tool name is invalid",
-                    )
-                })?;
-                if edge.0 != "plakous-local-composition-child-edge-v2"
-                    || request.0 != "plakous-local-composition-child-request-v1"
-                {
-                    return Err(AgentError::new(
-                        AgentErrorKind::Session,
-                        "abandoned nested tool identity conflicts",
-                    ));
-                }
-                calls.insert(*call_id, request.3);
-            }
-            _ => {}
+            calls.insert(*call_id, call.exposed_name().clone());
         }
     }
     Ok(calls.into_iter().collect())

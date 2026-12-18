@@ -8,7 +8,7 @@ use crate::{ReconstructiveComponent, RuntimeOperationLedger};
 use plakous_model::{AttemptId, CallId};
 
 fn intent(record: &Record) -> Result<CallIntent, AgentError> {
-    let (attempt, call, source_index, kind, mutating, parent) = match *record.kind() {
+    let (attempt, call, source_index, kind, mutating) = match *record.kind() {
         Kind::Effect {
             attempt_id,
             call_id,
@@ -24,7 +24,6 @@ fn intent(record: &Record) -> Result<CallIntent, AgentError> {
                 Some(source_index),
                 CallKind::Effect,
                 mutating,
-                None,
             )
         }
         Kind::EffectDecision { attempt_id, .. } => {
@@ -34,48 +33,8 @@ fn intent(record: &Record) -> Result<CallIntent, AgentError> {
                 record.request_identity(),
             )))
             .map_err(|_| corrupt())?;
-            (attempt_id, call, None, CallKind::Effect, true, None)
+            (attempt_id, call, None, CallKind::Effect, true)
         }
-        Kind::CompositionEvaluation {
-            attempt_id,
-            call_id,
-            source_index,
-            ..
-        } => (
-            attempt_id,
-            call_id,
-            Some(source_index),
-            CallKind::CompositionEvaluation,
-            true,
-            None,
-        ),
-        Kind::CompositionContinuation {
-            attempt_id,
-            call_id,
-            source_index,
-            evaluation_operation_id,
-            ..
-        } => (
-            attempt_id,
-            call_id,
-            Some(source_index),
-            CallKind::CompositionContinuation,
-            true,
-            Some(evaluation_operation_id),
-        ),
-        Kind::CompositionChild {
-            attempt_id,
-            call_id,
-            evaluation_operation_id,
-            ..
-        } => (
-            attempt_id,
-            call_id,
-            None,
-            CallKind::CompositionChild,
-            true,
-            Some(evaluation_operation_id),
-        ),
         Kind::ProcessSession {
             session_id,
             turn_id,
@@ -86,7 +45,7 @@ fn intent(record: &Record) -> Result<CallIntent, AgentError> {
             let attempt = AttemptId::try_from(turn_id.as_uuid()).map_err(|_| corrupt())?;
             let call = CallId::try_from(uuid::Uuid::from_bytes(session_id.as_bytes()))
                 .map_err(|_| corrupt())?;
-            (attempt, call, None, CallKind::ProcessSession, true, None)
+            (attempt, call, None, CallKind::ProcessSession, true)
         }
         _ => return Err(corrupt()),
     };
@@ -96,7 +55,6 @@ fn intent(record: &Record) -> Result<CallIntent, AgentError> {
         source_index,
         kind,
         mutating,
-        parent,
     })
 }
 
@@ -108,9 +66,6 @@ fn phase(record: &Record, state: &State) -> Result<Option<CallPhase>, AgentError
         State::Dispatched => CallPhase::Dispatched,
         State::Completed(evidence) => {
             let failed = evidence.bytes().starts_with(br#"["failed"#)
-                || evidence
-                    .bytes()
-                    .starts_with(br#"["plakous-local-composition-child-failure"#)
                 || (evidence
                     .bytes()
                     .starts_with(br#"["completed-tool-outcome-v1"#)

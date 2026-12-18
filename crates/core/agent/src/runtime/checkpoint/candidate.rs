@@ -161,7 +161,6 @@ pub(in crate::runtime) fn successor_candidate(
         prior.tools().clone(),
         ledger,
         family,
-        prior.interpreter_observation().cloned(),
         facts.jobs,
         facts.named_state,
         prior.durability(),

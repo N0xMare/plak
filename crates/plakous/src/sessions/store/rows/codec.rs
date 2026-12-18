@@ -398,10 +398,8 @@ pub(super) fn frame_kind(code: i64) -> Result<FrameKind> {
 
 pub(super) const fn call_kind_code(kind: CallKind) -> i64 {
     match kind {
+        // Codes 2 to 4 named the retired composition kinds and stay unused.
         CallKind::Effect => 1,
-        CallKind::CompositionEvaluation => 2,
-        CallKind::CompositionContinuation => 3,
-        CallKind::CompositionChild => 4,
         CallKind::ProcessSession => 5,
     }
 }
@@ -409,9 +407,6 @@ pub(super) const fn call_kind_code(kind: CallKind) -> i64 {
 pub(super) fn call_kind(code: i64) -> Result<CallKind> {
     Ok(match code {
         1 => CallKind::Effect,
-        2 => CallKind::CompositionEvaluation,
-        3 => CallKind::CompositionContinuation,
-        4 => CallKind::CompositionChild,
         5 => CallKind::ProcessSession,
         _ => return Err(corrupt()),
     })

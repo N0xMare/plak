@@ -446,13 +446,7 @@ pub(super) fn terminal_turn_usage(
                     .record_model_operation(reported)
                     .map_err(|_| overflow())?;
             }
-            // A finalized v0.0.5 composition evaluation or wait still counts
-            // as the local tool attempt it was when a history keeps it.
-            DurableOperationKind::Effect { .. }
-            | DurableOperationKind::CompositionEvaluation { .. }
-            | DurableOperationKind::CompositionContinuation { .. }
-                if dispatched(record) =>
-            {
+            DurableOperationKind::Effect { .. } if dispatched(record) => {
                 usage.record_local_tool_attempt().map_err(|_| overflow())?;
             }
             _ => {}

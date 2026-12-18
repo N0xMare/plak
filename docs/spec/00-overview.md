@@ -119,7 +119,7 @@ classes and directory policy.
 | Crate | Directory | Layer | Role |
 | --- | --- | --- | --- |
 | `plakous-model` | `crates/core/model` | `core` | Provider-neutral model contracts: the object-safe `LanguageModel` boundary, validated descriptors and capabilities, canonical tool definitions and schemas, model events and the validated complete response |
-| `plakous-tools` | `crates/core/tools` | `core` | Portable tool contracts, registries, exposure and projection maps with their durable descriptors and retired composition markers, policy, the `ToolPack` seam and its compiler, deferred tool search, prompt pins and the standard identity vocabulary; and the execution environment with its local backend (process sessions, jobs and their output, workspace files, text search and change tracking) and the runner backend client |
+| `plakous-tools` | `crates/core/tools` | `core` | Portable tool contracts, registries, exposure and projection maps with their durable descriptors, policy, the `ToolPack` seam and its compiler, deferred tool search, prompt pins and the standard identity vocabulary; and the execution environment with its local backend (process sessions, jobs and their output, workspace files, text search and change tracking) and the runner backend client |
 | `plakous-agent` | `crates/core/agent` | `core` | The single-agent runtime: private single-owner driver, canonical history, checkpoints, tool/effect scheduling, compaction, telemetry sink. Implementation lives in the unsupported `internal` tier of the same package |
 | `plakous-image` | `crates/common/image` | `common` | The one image sniffer (re-exported by `plakous-tools`) and, under `normalize`, the one tool-result image normalizer: decode within caller-given limits, downscale by area averaging and re-encode; no runtime, and it reads no files |
 | `plakous-runner` | `crates/runtimes/runner` | `engine` | Portable `protocol` framing and wire types (chapter 01 §8.4); with `native`, the host link, runner service and retention endpoint, joined in process as a loopback for conformance. Product use is through the facade's hidden `plakous::runner` |
@@ -198,8 +198,8 @@ upgrades stay within a cut. Sessions cross a cut offline by settled export
 and import (chapter 02 §2.5.1), never by opening an older-epoch store as
 session authority.
 
-Reopening a checkpoint that holds retired local-composition state returns
-`IncompatibleSession` (chapter 01 §9.2). Direct sessions reopen unchanged.
+Reopening a checkpoint whose provider configuration names a retired
+local-composition tool mode returns `IncompatibleSession` (chapter 01 §9.2). Direct sessions reopen unchanged.
 
 The first exception is the session export document. A reader MUST admit
 export documents of its own version and of the immediately previous version

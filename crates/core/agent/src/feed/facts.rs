@@ -262,11 +262,6 @@ fn operation_kind(
         | DurableOperationKind::EffectDecision { .. }
         | DurableOperationKind::ToolBatchContinuation { .. }
         | DurableOperationKind::ServerPauseContinuation { .. }
-        // The retired local-composition records yield no fact; no build
-        // commits one.
-        | DurableOperationKind::CompositionEvaluation { .. }
-        | DurableOperationKind::CompositionChild { .. }
-        | DurableOperationKind::CompositionContinuation { .. }
         | DurableOperationKind::Commit { .. } => return None,
     })
 }
@@ -281,9 +276,6 @@ fn operation_turn(record: &DurableOperationRecord) -> Option<TurnId> {
         | DurableOperationKind::Effect { turn_id, .. }
         | DurableOperationKind::ToolBatchContinuation { turn_id, .. }
         | DurableOperationKind::ServerPauseContinuation { turn_id, .. }
-        | DurableOperationKind::CompositionEvaluation { turn_id, .. }
-        | DurableOperationKind::CompositionContinuation { turn_id, .. }
-        | DurableOperationKind::CompositionChild { turn_id, .. }
         | DurableOperationKind::ProcessSession { turn_id, .. } => Some(*turn_id),
         DurableOperationKind::Compaction { .. } => None,
     }

@@ -940,7 +940,6 @@ fn prepare_branch_checkpoint(
                 .map_err(runtime_manifest_error)?
         },
         None,
-        None,
         jobs,
         source_manifest.named_state().clone(),
         source_manifest.durability(),

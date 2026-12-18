@@ -94,7 +94,6 @@ fn checkpoint_with_review_ledger(
         prior.tools().clone(),
         ledger,
         prior.provider_state().cloned(),
-        prior.interpreter_observation().cloned(),
         prior.jobs().clone(),
         prior.named_state().clone(),
         prior.durability(),

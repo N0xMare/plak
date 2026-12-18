@@ -616,12 +616,6 @@ fn call_read(call: FeedCall) -> CallRead {
                     .join("\n"),
             }),
         },
-        FeedCall::Nested {
-            name, arguments, ..
-        } => CallRead::Nested {
-            name: name.as_str().to_owned(),
-            arguments,
-        },
         FeedCall::Job {
             number,
             command,

@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use plakous_model::{
-    CallId, CheckpointId, Digest, FinishReason, ToolCallBlock, ToolCallerLineage, ToolName, TurnId,
+    CallId, CheckpointId, FinishReason, ToolCallBlock, ToolCallerLineage, ToolName, TurnId,
 };
 
 use super::compaction::residency::record::{ResidencyEvidence, ResidencyRequest};
@@ -415,16 +415,6 @@ pub enum FeedOperationCall {
         /// The block the request holds.
         requested: Box<ToolCallBlock>,
     },
-    /// A Code Cell's nested call: its name and arguments as its operation
-    /// record holds them.
-    Nested {
-        /// The nested call identity.
-        call_id: CallId,
-        /// The nested tool name.
-        name: ToolName,
-        /// The nested call's arguments, as JSON text.
-        arguments: Option<String>,
-    },
     /// A process session and its job row, while the ledger retains it.
     Job(Option<JobRow>),
     /// A steer command's text.
@@ -460,17 +450,8 @@ fn operation_call(
             }),
             Err(_) => Some(FeedOperationCall::Call(*call_id)),
         },
-        crate::DurableOperationKind::EffectDecision { call_id, .. }
-        | crate::DurableOperationKind::CompositionEvaluation { call_id, .. } => {
+        crate::DurableOperationKind::EffectDecision { call_id, .. } => {
             Some(FeedOperationCall::Call(*call_id))
-        }
-        crate::DurableOperationKind::CompositionChild { call_id, .. } => {
-            let (name, arguments) = nested_request(record)?;
-            Some(FeedOperationCall::Nested {
-                call_id: *call_id,
-                name,
-                arguments,
-            })
         }
         crate::DurableOperationKind::ProcessSession { session_id, .. } => {
             Some(FeedOperationCall::Job(checkpoint.and_then(|state| {
@@ -503,23 +484,6 @@ fn operation_call(
         }
         _ => None,
     })
-}
-
-/// The name and arguments of a retired Code Cell nested call, for reads of
-/// a v0.0.5 ledger.
-fn nested_request(
-    record: &DurableOperationRecord,
-) -> Result<(ToolName, Option<String>), AgentError> {
-    type ChildEdge = (String, u64, u64, String, u32, Digest, Vec<u8>);
-    type ChildRequest = (String, String, String, ToolName, Option<serde_json::Value>);
-    let invalid = || integrity("nested tool operation request could not be reconstructed");
-    let edge: ChildEdge =
-        serde_json::from_slice(record.request().bytes()).map_err(|_| invalid())?;
-    let request: ChildRequest = serde_json::from_slice(&edge.6).map_err(|_| invalid())?;
-    Ok((
-        request.3,
-        request.4.as_ref().map(serde_json::Value::to_string),
-    ))
 }
 
 /// The text frame of a canonical steer command (tag, turn, text).

@@ -11,10 +11,6 @@ mod tests;
 
 const JOB_CONFIG_ENVIRONMENT_TAG: &[u8] = b"\0plakous-agent/job-limits-v1\0";
 
-// v0.0.5 inserted a local-composition attachment between the workspace facts
-// and the job limits; no build writes it now.
-const COMPOSITION_ENVIRONMENT_TAG: &[u8] = b"\0plakous-agent/local-composition-attachment-v2\0";
-
 // v2: the runner follows the operating system.
 const WORKSPACE_ENVIRONMENT_TAG: &[u8] = b"plakous-agent/workspace-environment-v2\0";
 
@@ -98,15 +94,6 @@ pub(in crate::runtime) fn stable_runtime_environment_component(
     let mut bytes = stable_workspace_environment_bytes(workspace, backend)?;
     append_job_config(&mut bytes, job_config);
     runtime_component(RuntimeComponentKind::ExecutionEnvironment, bytes)
-}
-
-/// Whether recorded environment bytes carry the retired local-composition
-/// attachment suffix. Workspace paths hold no NUL, so the tag cannot occur
-/// anywhere else.
-pub(crate) fn environment_has_composition(bytes: &[u8]) -> bool {
-    bytes
-        .windows(COMPOSITION_ENVIRONMENT_TAG.len())
-        .any(|window| window == COMPOSITION_ENVIRONMENT_TAG)
 }
 
 fn append_job_config(bytes: &mut Vec<u8>, config: plakous_tools::JobConfig) {

@@ -68,7 +68,6 @@ pub async fn seed_saturated_operation_ledger(
             source_index: Some(0),
             kind: CallKind::Effect,
             mutating: false,
-            parent: None,
         };
         let prepared = Transition::new(checkpoint()?, State::Prepared);
         let dispatched = Transition::new(checkpoint()?, State::Dispatched);

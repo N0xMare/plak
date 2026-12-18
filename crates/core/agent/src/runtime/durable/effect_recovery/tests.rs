@@ -301,7 +301,7 @@ async fn prepared_undispatched_cut_refuses_external_success_evidence() -> Result
         .find(|record| matches!(record.kind(), DurableOperationKind::Effect { .. }))
         .ok_or("effect")?;
     let call = super::decode_effect_call(effect)?.into_call();
-    let request: crate::runtime::DurableUndispatchedToolRequest = (
+    let request: crate::runtime::driver::DurableUndispatchedToolRequest = (
         "proven-not-dispatched-tool-v1".into(),
         digest(b"undispatched")?,
         call,
@@ -359,7 +359,7 @@ async fn prepared_undispatched_cut_refuses_external_success_evidence() -> Result
 #[test]
 fn undispatched_request_decoder_checks_the_recorded_tag() -> Result<(), TestError> {
     for tag in ["proven-not-dispatched-tool-v1", "other-tool-v1"] {
-        let request: crate::runtime::DurableUndispatchedToolRequest = (
+        let request: crate::runtime::driver::DurableUndispatchedToolRequest = (
             tag.into(),
             digest(b"request")?,
             recovery_call()?,

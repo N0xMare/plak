@@ -1,15 +1,8 @@
-//! A session the retired local-composition stack of v0.0.5 wrote stays
-//! readable, and its reopen returns `IncompatibleSession`; a Direct session
-//! reopens from the exact stored bytes.
+//! A session whose provider configuration names a retired local-composition
+//! tool mode stays readable, and its create and reopen return
+//! `IncompatibleSession`; a Direct session reopens from the exact stored bytes.
 
 use super::*;
-use plakous_tools::{
-    FrozenToolRegistryDescriptor, PRODUCT_JAVASCRIPT_DRIVER_MARKER_EXECUTOR_ID_V1,
-    TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION, ToolExecutorBindingIdentity,
-};
-
-const JOB_LIMITS_TAG: &[u8] = b"\0plakous-agent/job-limits-v1\0";
-const COMPOSITION_TAG: &[u8] = b"\0plakous-agent/local-composition-attachment-v2\0";
 
 fn builder(
     workspace: Arc<WorkspacePolicy>,
@@ -85,101 +78,6 @@ async fn genesis(
         .clone()
         .ok_or("the create published no genesis")?;
     Ok((created, DriverState::from_rows(&stored)?))
-}
-
-/// The same checkpoint with other tool-runtime components, as v0.0.5 wrote
-/// them for a composition session.
-fn with_tools(
-    checkpoint: &DriverState,
-    registry: Option<ReconstructiveComponent>,
-    environment: Option<ReconstructiveComponent>,
-) -> TestResult<DriverState> {
-    let prior = checkpoint;
-    let tools = prior.tools();
-    let tools = crate::manifest::ToolBindings::new(
-        registry.unwrap_or_else(|| tools.registry().clone()),
-        tools.exposure().clone(),
-        environment.unwrap_or_else(|| tools.environment().clone()),
-        tools.effect_policy().clone(),
-        tools.policy().clone(),
-    )?;
-    Ok(DriverState::new(
-        prior.provenance().clone(),
-        prior.topology(),
-        prior.lifecycle().clone(),
-        prior.harness_plan_component().clone(),
-        prior.provider_configuration().clone(),
-        prior.canonical().clone(),
-        prior.binding().clone(),
-        tools,
-        prior.ledger().clone(),
-        prior.provider_state().cloned(),
-        prior.interpreter_observation().cloned(),
-        prior.jobs().clone(),
-        prior.named_state().clone(),
-        prior.durability(),
-    )?)
-}
-
-/// The environment with the attachment suffix v0.0.5 placed between the
-/// workspace facts and the job limits.
-fn composition_environment(checkpoint: &DriverState) -> TestResult<ReconstructiveComponent> {
-    let environment = checkpoint.tools().environment();
-    let bytes = environment.bytes();
-    let split = bytes
-        .windows(JOB_LIMITS_TAG.len())
-        .position(|window| window == JOB_LIMITS_TAG)
-        .ok_or("the environment ends with its job limits")?;
-    let mut composed = bytes[..split].to_vec();
-    composed.extend_from_slice(COMPOSITION_TAG);
-    composed.extend_from_slice(
-        &Digest::sha256(DigestDomain::ExecutionEnvironment, 1, &[b"attachment"])?.identity_bytes(),
-    );
-    composed.extend_from_slice(&bytes[split..]);
-    Ok(ReconstructiveComponent::new(
-        RuntimeComponentKind::ExecutionEnvironment,
-        environment.codec_revision(),
-        composed,
-    )?)
-}
-
-/// A registry whose one registration binds the retired JavaScript marker, in
-/// the codec of `checkpoint`'s registry.
-fn marker_registry(checkpoint: &DriverState) -> TestResult<ReconstructiveComponent> {
-    let mut marker = ToolRegistryBuilder::default();
-    marker.register(ToolRegistration::new(
-        RegisteredToolId::new("plakous.product-javascript-composition.run-marker.v1")?,
-        ToolExecutorId::new(PRODUCT_JAVASCRIPT_DRIVER_MARKER_EXECUTOR_ID_V1)?,
-        ToolExecutorBindingIdentity::new(1, &[b"marker-binding"])?,
-        ToolDefinition::new(
-            ToolName::new("exec_js")?,
-            "1.0.0",
-            "Retired composition marker.",
-            ToolInputContract::structured(json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "properties": {},
-                "required": [],
-                "additionalProperties": false
-            }))?,
-            ToolOutputContract::model_content(128, 1_048_576)?,
-            ToolConcurrency::Serial,
-            ToolEffect::ReadOnly,
-        )?,
-        Arc::new(plakous_test_support::ScriptedTool::new([])),
-    ))?;
-    let descriptor = FrozenToolRegistryDescriptor::capture(&marker.freeze())?;
-    let revision = checkpoint.tools().registry().codec_revision();
-    let bytes = if revision == TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION {
-        descriptor.encode_v2()?
-    } else {
-        descriptor.encode_v1()?
-    };
-    Ok(ReconstructiveComponent::new(
-        RuntimeComponentKind::ToolRegistry,
-        revision,
-        bytes,
-    )?)
 }
 
 /// Writes `checkpoint` as the head of a fresh store, reads it back, and opens
@@ -261,16 +159,6 @@ async fn retired_composition_sessions_read_but_reopen_as_incompatible() -> TestR
         );
         retired.push((case, checkpoint));
     }
-    retired.extend([
-        (
-            "attachment environment suffix",
-            with_tools(&direct, None, Some(composition_environment(&direct)?))?,
-        ),
-        (
-            "composition marker registry",
-            with_tools(&direct, Some(marker_registry(&direct)?), None)?,
-        ),
-    ]);
     for (case, checkpoint) in retired {
         let (read, opened) = store_and_open(&workspace, &checkpoint).await?;
         assert_eq!(read, checkpoint, "{case}: the session stays readable");

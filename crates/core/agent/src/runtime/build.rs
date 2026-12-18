@@ -16,7 +16,7 @@ pub(super) use checkpoint::{
 
 pub use environment::compile_explicit_runtime_profile;
 use environment::stable_workspace_environment_digest;
-pub(crate) use environment::{environment_has_composition, stored_job_config};
+pub(crate) use environment::stored_job_config;
 pub(super) use environment::{
     live_job_config, require_same_runner, stable_runtime_environment_component,
     stable_workspace_environment_bytes,

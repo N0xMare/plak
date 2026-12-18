@@ -23,8 +23,6 @@ pub enum RecoveryObligationKind {
     Effect,
     /// Closed provider-hosted round continuation frame.
     HostedContinuation,
-    /// Driver-mediated composition cell whose possible start forbids replay.
-    CodeCell,
     /// Direct-host process lifetime whose original owner cannot be restored.
     ProcessSession,
     /// Checkpoint commit.
@@ -48,8 +46,6 @@ pub enum RecoveryAction {
     RestoreToolBatch,
     /// Restore one exact provider server pause before dispatching its continuation.
     RestoreServerPause,
-    /// Abandon a possibly-started local composition without replaying source or children.
-    EvaluationAbandonmentRequired,
     /// Terminalize only after exact non-dispatch evidence.
     ProvenNotDispatched,
     /// Fold already-proven evidence and commit a terminal checkpoint.
@@ -616,7 +612,6 @@ fn recovery_phase_matches(phase: WorkingRecoveryPhase, obligation: RecoveryOblig
         ) | (
             WorkingRecoveryPhase::EffectReconciliation,
             RecoveryAction::EffectEvidenceRequired
-                | RecoveryAction::EvaluationAbandonmentRequired
                 | RecoveryAction::RestoreToolBatch
                 | RecoveryAction::RestoreServerPause
                 | RecoveryAction::ProviderEvidenceRequired
@@ -688,29 +683,12 @@ fn recovery_action_matches(
         RecoveryAction::EffectEvidenceRequired => {
             matches!(
                 record.kind,
-                DurableOperationKind::Effect { .. }
-                    | DurableOperationKind::ProcessSession { .. }
-                    | DurableOperationKind::CompositionEvaluation { .. }
-                    | DurableOperationKind::CompositionContinuation { .. }
-                    | DurableOperationKind::CompositionChild { .. }
+                DurableOperationKind::Effect { .. } | DurableOperationKind::ProcessSession { .. }
             ) && matches!(
                 record.state(),
                 DurableOperationState::Prepared
                     | DurableOperationState::Claimed(_)
                     | DurableOperationState::Dispatched
-                    | DurableOperationState::LocatorBound(_)
-                    | DurableOperationState::OutcomeUnknown(_)
-            )
-        }
-        RecoveryAction::EvaluationAbandonmentRequired => {
-            matches!(
-                record.kind,
-                DurableOperationKind::CompositionEvaluation { .. }
-                    | DurableOperationKind::CompositionContinuation { .. }
-                    | DurableOperationKind::CompositionChild { .. }
-            ) && matches!(
-                record.state(),
-                DurableOperationState::Dispatched
                     | DurableOperationState::LocatorBound(_)
                     | DurableOperationState::OutcomeUnknown(_)
             )

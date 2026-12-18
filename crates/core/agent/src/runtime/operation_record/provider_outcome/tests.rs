@@ -124,7 +124,7 @@ fn a_non_canonical_or_malformed_record_is_corrupt_and_other_evidence_is_none() -
     }
     let other = runtime_component(
         RuntimeComponentKind::Operation,
-        b"[\"plakous-code-cell-abandonment-evidence-v1\",{}]".to_vec(),
+        b"[\"plakous-agent/abandoned-tool-effect-v1\",{}]".to_vec(),
     )?;
     assert_eq!(ProviderOutcome::decode(&other)?, None);
     Ok(())
