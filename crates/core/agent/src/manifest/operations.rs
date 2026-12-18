@@ -148,7 +148,9 @@ impl RuntimeWorkingRoot {
 }
 
 impl DurableOperationKind {
-    pub(super) fn operation_root(&self) -> Option<RuntimeOperationRoot> {
+    /// The logical root the operation belongs to. A command that names no
+    /// turn has none here; its request may still name one.
+    pub(crate) fn operation_root(&self) -> Option<RuntimeOperationRoot> {
         match self {
             Self::Command { turn_id } => turn_id.map(RuntimeOperationRoot::Turn),
             Self::Provider { root, .. } | Self::Commit { root } => Some(*root),
@@ -163,7 +165,13 @@ impl DurableOperationKind {
         }
     }
 
-    pub(super) fn obligation_kind(&self) -> RecoveryObligationKind {
+    /// The turn the operation belongs to, if its root is a turn.
+    pub(crate) fn turn_id(&self) -> Option<TurnId> {
+        self.operation_root()
+            .and_then(RuntimeOperationRoot::turn_id)
+    }
+
+    pub(crate) fn obligation_kind(&self) -> RecoveryObligationKind {
         match self {
             Self::Command { .. } => RecoveryObligationKind::Command,
             Self::Provider { .. } => RecoveryObligationKind::ProviderAttempt,

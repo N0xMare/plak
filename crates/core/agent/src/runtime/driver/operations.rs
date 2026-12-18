@@ -23,9 +23,8 @@ use crate::runtime::observation::{
 };
 use crate::runtime::operation_record::{
     FailTurnShape, ProviderOutcome, RoundDecision, effect_operation_intent_digest,
-    ledger_needs_retention, operation_kind_turn_id, operation_turn_id, provider_outcome,
-    provider_terminal_state, retain_quiescent_ledger, working_lifecycle,
-    working_lifecycle_for_root,
+    ledger_needs_retention, operation_turn_id, provider_outcome, provider_terminal_state,
+    retain_quiescent_ledger, working_lifecycle, working_lifecycle_for_root,
 };
 use crate::runtime::terminal::{
     DurableAgentError, DurableTerminalOutcome, DurableTerminalResultRecord,

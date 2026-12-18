@@ -16,9 +16,7 @@ use crate::runtime::durable::{
     DurableEffectEvidenceRecoveryRequest, DurableSessionAddress, DurableSessionRuntime,
     EffectEvidencePreparation,
 };
-use crate::runtime::operation_record::{
-    completed_tool_outcome_component, operation_kind_turn_id, working_lifecycle,
-};
+use crate::runtime::operation_record::{completed_tool_outcome_component, working_lifecycle};
 use crate::runtime::terminal::finalized_operation_evidence;
 use crate::session::row_store::{RowTarget, RowsAt, RowsRead};
 use crate::session::rows::SessionState;
@@ -297,7 +295,7 @@ fn prepare_effect_evidence_publication(
     if !matches!(record.kind(), DurableOperationKind::Effect { .. }) {
         return Ok(EffectEvidencePreparation::Conflict);
     }
-    if operation_kind_turn_id(record.kind()) != Some(*turn_id) {
+    if record.kind().turn_id() != Some(*turn_id) {
         return Ok(EffectEvidencePreparation::Conflict);
     }
     match record.state() {

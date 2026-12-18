@@ -134,7 +134,7 @@ pub(crate) fn commit_facts(
                 if let Some(state) = reported_state(transition.state()) {
                     facts.push(FeedFact::OperationAdvanced {
                         operation_id: record.operation_id(),
-                        turn_id: operation_turn(record),
+                        turn_id: record.kind().turn_id(),
                         kind: kind.clone(),
                         state,
                     });
@@ -264,21 +264,6 @@ fn operation_kind(
         | DurableOperationKind::ServerPauseContinuation { .. }
         | DurableOperationKind::Commit { .. } => return None,
     })
-}
-
-fn operation_turn(record: &DurableOperationRecord) -> Option<TurnId> {
-    match record.kind() {
-        DurableOperationKind::Command { turn_id } => *turn_id,
-        DurableOperationKind::Provider { root, .. } | DurableOperationKind::Commit { root } => {
-            root.turn_id()
-        }
-        DurableOperationKind::EffectDecision { turn_id, .. }
-        | DurableOperationKind::Effect { turn_id, .. }
-        | DurableOperationKind::ToolBatchContinuation { turn_id, .. }
-        | DurableOperationKind::ServerPauseContinuation { turn_id, .. }
-        | DurableOperationKind::ProcessSession { turn_id, .. } => Some(*turn_id),
-        DurableOperationKind::Compaction { .. } => None,
-    }
 }
 
 fn owning_turn(lifecycle: &RuntimeLifecycle) -> Option<TurnId> {

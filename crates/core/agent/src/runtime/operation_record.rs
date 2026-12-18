@@ -414,7 +414,7 @@ pub(crate) fn working_lifecycle_for_root(
             (
                 kind,
                 DurableOperationState::Completed(_) | DurableOperationState::ProvenNotDispatched(_),
-            ) => (kind_obligation(kind), RecoveryAction::FinalizationRequired),
+            ) => (kind.obligation_kind(), RecoveryAction::FinalizationRequired),
             (_, DurableOperationState::OutcomeUnknown(_)) => {
                 return Err(AgentError::new(
                     AgentErrorKind::Internal,
@@ -710,42 +710,10 @@ pub(super) fn operation_turn_id(record: &DurableOperationRecord) -> Option<TurnI
 }
 
 fn operation_root(record: &DurableOperationRecord) -> Option<ModelOperationRoot> {
-    match record.kind() {
-        DurableOperationKind::Command {
-            turn_id: Some(turn_id),
-        }
-        | DurableOperationKind::EffectDecision { turn_id, .. }
-        | DurableOperationKind::Effect { turn_id, .. }
-        | DurableOperationKind::ToolBatchContinuation { turn_id, .. }
-        | DurableOperationKind::ServerPauseContinuation { turn_id, .. }
-        | DurableOperationKind::ProcessSession { turn_id, .. } => {
-            Some(ModelOperationRoot::Turn(*turn_id))
-        }
-        DurableOperationKind::Provider { root, .. } | DurableOperationKind::Commit { root } => {
-            Some(*root)
-        }
-        DurableOperationKind::Compaction { workflow_id } => {
-            Some(ModelOperationRoot::SessionWorkflow(*workflow_id))
-        }
-        DurableOperationKind::Command { turn_id: None } => {
-            command_operation_turn_id(record).map(ModelOperationRoot::Turn)
-        }
-    }
-}
-
-pub(super) const fn operation_kind_turn_id(kind: &DurableOperationKind) -> Option<TurnId> {
-    match kind {
-        DurableOperationKind::Command { turn_id } => *turn_id,
-        DurableOperationKind::Provider { root, .. } | DurableOperationKind::Commit { root } => {
-            root.turn_id()
-        }
-        DurableOperationKind::EffectDecision { turn_id, .. }
-        | DurableOperationKind::Effect { turn_id, .. }
-        | DurableOperationKind::ToolBatchContinuation { turn_id, .. }
-        | DurableOperationKind::ServerPauseContinuation { turn_id, .. }
-        | DurableOperationKind::ProcessSession { turn_id, .. } => Some(*turn_id),
-        DurableOperationKind::Compaction { .. } => None,
-    }
+    record
+        .kind()
+        .operation_root()
+        .or_else(|| command_operation_turn_id(record).map(ModelOperationRoot::Turn))
 }
 
 pub(super) fn effect_operation_intent_digest(
@@ -769,22 +737,6 @@ pub(super) fn effect_operation_intent_digest(
             )
         })?;
     Ok(envelope.intent_digest)
-}
-
-const fn kind_obligation(kind: &DurableOperationKind) -> RecoveryObligationKind {
-    match kind {
-        DurableOperationKind::Command { .. } => RecoveryObligationKind::Command,
-        DurableOperationKind::Provider { .. } => RecoveryObligationKind::ProviderAttempt,
-        DurableOperationKind::EffectDecision { .. } => RecoveryObligationKind::EffectDecision,
-        DurableOperationKind::Effect { .. } => RecoveryObligationKind::Effect,
-        DurableOperationKind::ToolBatchContinuation { .. }
-        | DurableOperationKind::ServerPauseContinuation { .. } => {
-            RecoveryObligationKind::HostedContinuation
-        }
-        DurableOperationKind::ProcessSession { .. } => RecoveryObligationKind::ProcessSession,
-        DurableOperationKind::Commit { .. } => RecoveryObligationKind::Commit,
-        DurableOperationKind::Compaction { .. } => RecoveryObligationKind::Compaction,
-    }
 }
 
 pub(super) fn tool_operation_binding(

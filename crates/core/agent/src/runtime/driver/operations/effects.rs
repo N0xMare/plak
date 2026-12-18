@@ -7,8 +7,8 @@ use super::{
     DurableOperationState, DurableOperationTransition, EffectDispatchIntent, HistorySegment,
     OperationId, Ordering, RuntimeComponentKind, RuntimeLifecycle, RuntimeWorkingRoot, TurnId,
     durable_command_effect, durable_rejection, effect_intent_bytes, effect_operation_intent_digest,
-    ledger_needs_retention, operation_kind_turn_id, rejection_code, runtime_component,
-    runtime_manifest_error, working_lifecycle,
+    ledger_needs_retention, rejection_code, runtime_component, runtime_manifest_error,
+    working_lifecycle,
 };
 
 impl Driver {
@@ -190,7 +190,7 @@ impl Driver {
                 "effect claim is not bound to a prepared effect",
             ));
         }
-        if operation_kind_turn_id(effect.kind()) != Some(turn_id) {
+        if effect.kind().turn_id() != Some(turn_id) {
             return Err(AgentError::new(
                 AgentErrorKind::InvalidInput,
                 "effect claim targets another turn",
