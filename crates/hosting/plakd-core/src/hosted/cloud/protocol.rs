@@ -148,15 +148,8 @@ fn protocol_schema(tx: &impl Sql, step: SchemaStep) -> Result<()> {
             }
         }
         SchemaStep::Validate(_) => {
-            for (name, ddl) in schema {
-                let matches = tx.optional(
-                    "SELECT sql FROM sqlite_schema WHERE name=?1",
-                    &[Text(name)],
-                    |row| Ok(row.text(0)? == *ddl),
-                )?;
-                if matches != Some(true) {
-                    return Err(Error::Protocol("unexpected object protocol schema"));
-                }
+            if !sql::has_schema(tx, schema)? {
+                return Err(Error::Protocol("unexpected object protocol schema"));
             }
         }
         SchemaStep::MigrateTo(_) => {}
@@ -185,6 +178,7 @@ impl Object {
     /// # Errors
     /// Returns an error for a mismatched object identity, unsupported stored
     /// revision, exhausted generation counter, or a failed SQL operation.
+    #[cfg(test)]
     pub fn admit<S: Sql>(
         tx: &S,
         id: String,

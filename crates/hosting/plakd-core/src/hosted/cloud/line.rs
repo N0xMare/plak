@@ -589,15 +589,8 @@ fn schema<S: Sql>(tx: &S, step: SchemaStep) -> Result<()> {
             tx.run("DROP TABLE line_topology_v8", &[])?;
         }
         SchemaStep::Validate(revision) => {
-            for (name, ddl) in tables(revision)? {
-                let matches = tx.optional(
-                    "SELECT sql FROM sqlite_schema WHERE name=?1",
-                    &[Text(name)],
-                    |row| Ok(row.text(0)? == *ddl),
-                )?;
-                if matches != Some(true) {
-                    return Err(Error::Protocol("unexpected line schema"));
-                }
+            if !super::sql::has_schema(tx, tables(revision)?)? {
+                return Err(Error::Protocol("unexpected line schema"));
             }
         }
         SchemaStep::MigrateTo(_) => return Err(Error::Protocol("no line migration")),

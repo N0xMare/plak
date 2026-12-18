@@ -265,15 +265,8 @@ fn views(revision: u64) -> &'static [(&'static str, &'static str)] {
 
 fn validate_schema(tx: &impl Sql, revision: u64) -> Result<()> {
     let expected: Vec<_> = tables(revision)?.collect();
-    for (name, ddl) in expected.iter().copied().chain(views(revision)) {
-        if tx.optional(
-            "SELECT sql FROM sqlite_schema WHERE name=?1",
-            &[Text(name)],
-            |row| Ok(row.text(0)? == *ddl),
-        )? != Some(true)
-        {
-            return Err(Error::Protocol("unexpected home schema"));
-        }
+    if !super::sql::has_schema(tx, expected.iter().copied().chain(views(revision)))? {
+        return Err(Error::Protocol("unexpected home schema"));
     }
     tx.visit(
         "SELECT name FROM sqlite_schema WHERE type='table' AND name<>'cloud_admission'

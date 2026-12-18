@@ -4,7 +4,7 @@ mod admission;
 #[cfg(test)]
 mod native;
 
-pub use admission::{Admission, SchemaStep, admit, admit_in};
+pub use admission::{Admission, SchemaStep, admit_in, has_schema};
 #[cfg(test)]
 pub use native::{NativeDatabase, NativeTransaction};
 
@@ -297,7 +297,18 @@ pub fn check_cell(bytes: usize) -> Result<(), Error> {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::{Bind, Database, Error, NativeDatabase, SchemaStep, Sql, admit, admit_in};
+    use super::{Admission, Bind, Database, Error, NativeDatabase, SchemaStep, Sql, admit_in};
+
+    /// Admission in a transaction of its own.
+    fn admit<D: Database, E: From<Error>>(
+        database: &D,
+        app: &str,
+        write_revision: u64,
+        max_readable_revision: u64,
+        schema: impl FnMut(&D::Tx<'_>, SchemaStep) -> Result<(), E>,
+    ) -> Result<Admission, E> {
+        database.transaction(|tx| admit_in(tx, app, write_revision, max_readable_revision, schema))
+    }
 
     #[test]
     fn a_compatible_writer_preserves_a_newer_schema_revision() {

@@ -1,4 +1,4 @@
-use super::{Bind, Database, Error, Sql};
+use super::{Bind, Error, Sql};
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS cloud_admission(
     singleton INTEGER PRIMARY KEY CHECK(singleton=1), app TEXT NOT NULL,
@@ -54,17 +54,26 @@ pub enum SchemaStep {
     MigrateTo(u64),
 }
 
-/// Admits an object once at activation and advances its generation.
+/// Whether each named object exists with exactly this DDL. Other objects
+/// in the catalog are the caller's to judge.
 ///
-/// See [`admit_in`] for the schema callback contract.
-pub fn admit<D: Database, E: From<Error>>(
-    database: &D,
-    app: &str,
-    write_revision: u64,
-    max_readable_revision: u64,
-    schema: impl FnMut(&D::Tx<'_>, SchemaStep) -> Result<(), E>,
-) -> Result<Admission, E> {
-    database.transaction(|tx| admit_in(tx, app, write_revision, max_readable_revision, schema))
+/// # Errors
+/// Returns a failed SQL operation.
+pub fn has_schema<'a>(
+    tx: &impl Sql,
+    objects: impl IntoIterator<Item = &'a (&'a str, &'a str)>,
+) -> Result<bool, Error> {
+    for (name, ddl) in objects {
+        let matches = tx.optional(
+            "SELECT sql FROM sqlite_schema WHERE name=?1",
+            &[Bind::Text(name)],
+            |row| Ok(row.text(0)? == *ddl),
+        )?;
+        if matches != Some(true) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Admits an object inside the caller's transaction without opening a

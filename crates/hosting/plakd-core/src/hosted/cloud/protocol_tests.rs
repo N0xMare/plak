@@ -490,11 +490,15 @@ fn admission_migrates_skipped_revisions_atomically_through_the_shared_row() {
         .unwrap();
     assert_eq!(reopened.admission.schema_revision(), 4);
     assert_eq!(reopened.generation(), 3);
-    let shared = sql::admit::<_, Error>(&instance.db, "line", 4, 4, |_, step| {
-        assert_eq!(step, SchemaStep::Validate(4));
-        Ok(())
-    })
-    .unwrap();
+    let shared = instance
+        .db
+        .transaction(|tx| {
+            sql::admit_in::<_, Error>(tx, "line", 4, 4, |_, step| {
+                assert_eq!(step, SchemaStep::Validate(4));
+                Ok(())
+            })
+        })
+        .unwrap();
     assert_eq!(shared.generation(), 4);
     assert!(matches!(
         instance.db.transaction(|tx| reopened.bind(tx).map(|_| ())),
