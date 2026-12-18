@@ -1,4 +1,4 @@
-use super::{admit_git_invocation, install, install_jj, is_minted_occupancy_copy, shim_present};
+use super::{install, install_jj, is_minted_occupancy_copy, shim_present};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -22,6 +22,27 @@ fn output_retrying(command: &mut Command) -> std::process::Output {
         }
     }
     panic!("shim stayed busy");
+}
+
+/// Runs the installed shim in `copy` with `args` and `env`: `true` when it
+/// lets git run, `false` when the fence itself refuses.
+fn shim_admits(copy: &Path, args: &[&str], env: &[(&str, &str)]) -> bool {
+    let shim = install(copy).unwrap();
+    let output = output_retrying(
+        Command::new(&shim)
+            .args(args)
+            .envs(env.iter().copied())
+            .current_dir(copy),
+    );
+    if output.status.success() {
+        return true;
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("git-redirect refused"),
+        "{args:?}: {stderr}"
+    );
+    false
 }
 
 fn git_repo() -> tempfile::TempDir {
@@ -569,36 +590,16 @@ fn assert_secret_auto_track(child: &crate::workspace::occupancy_vcs::MintedCopy,
 fn cwd_inside_copy_is_admitted() {
     let parent = git_repo();
     let child = mint_child(parent.path(), "c1");
-    admit_git_invocation(&child, &child, &["git", "status"], None, None, None).unwrap();
-    admit_git_invocation(
-        &child,
-        &child,
-        &["git", "-C", ".", "status"],
-        None,
-        None,
-        None,
-    )
-    .unwrap();
+    assert!(shim_admits(&child, &["status"], &[]));
+    assert!(shim_admits(&child, &["-C", ".", "status"], &[]));
 }
 
 #[test]
 fn minus_c_parent_is_denied() {
     let parent = git_repo();
     let child = mint_child(parent.path(), "c1");
-    let error = admit_git_invocation(
-        &child,
-        &child,
-        &["git", "-C", parent.path().to_str().unwrap(), "status"],
-        None,
-        None,
-        None,
-    )
-    .unwrap_err();
-    assert!(error.detail.contains("escapes occupancy copy"));
-    let stuck = format!("-C{}", parent.path().display());
-    assert!(
-        admit_git_invocation(&child, &child, &["git", &stuck, "status"], None, None, None).is_err()
-    );
+    let parent_s = parent.path().to_str().unwrap();
+    assert!(!shim_admits(&child, &["-C", parent_s, "status"], &[]));
 }
 
 #[test]
@@ -606,39 +607,18 @@ fn work_tree_parent_is_denied() {
     let parent = git_repo();
     let child = mint_child(parent.path(), "c1");
     let parent_s = parent.path().to_str().unwrap();
-    assert!(
-        admit_git_invocation(
-            &child,
-            &child,
-            &["git", &format!("--work-tree={parent_s}"), "status"],
-            None,
-            None,
-            None,
-        )
-        .is_err()
-    );
-    assert!(
-        admit_git_invocation(
-            &child,
-            &child,
-            &["git", "--work-tree", parent_s, "status"],
-            None,
-            None,
-            None,
-        )
-        .is_err()
-    );
-    assert!(
-        admit_git_invocation(
-            &child,
-            &child,
-            &["git", "status"],
-            Some(parent_s),
-            None,
-            None
-        )
-        .is_err()
-    );
+    let stuck = format!("--work-tree={parent_s}");
+    assert!(!shim_admits(&child, &[&stuck, "status"], &[]));
+    assert!(!shim_admits(
+        &child,
+        &["--work-tree", parent_s, "status"],
+        &[]
+    ));
+    assert!(!shim_admits(
+        &child,
+        &["status"],
+        &[("GIT_WORK_TREE", parent_s)]
+    ));
 }
 
 #[test]
@@ -647,28 +627,13 @@ fn git_dir_parent_is_denied() {
     let child = mint_child(parent.path(), "c1");
     let parent_git = parent.path().join(".git");
     let parent_git_s = parent_git.to_str().unwrap();
-    assert!(
-        admit_git_invocation(
-            &child,
-            &child,
-            &["git", &format!("--git-dir={parent_git_s}"), "status"],
-            None,
-            None,
-            None,
-        )
-        .is_err()
-    );
-    assert!(
-        admit_git_invocation(
-            &child,
-            &child,
-            &["git", "status"],
-            None,
-            Some(parent_git_s),
-            None
-        )
-        .is_err()
-    );
+    let stuck = format!("--git-dir={parent_git_s}");
+    assert!(!shim_admits(&child, &[&stuck, "status"], &[]));
+    assert!(!shim_admits(
+        &child,
+        &["status"],
+        &[("GIT_DIR", parent_git_s)]
+    ));
 }
 
 #[test]
@@ -676,34 +641,22 @@ fn sibling_worktree_is_denied() {
     let parent = git_repo();
     let c1 = mint_child(parent.path(), "c1");
     let c2 = mint_child(parent.path(), "c2");
-    assert!(
-        admit_git_invocation(
-            &c1,
-            &c1,
-            &["git", "-C", c2.to_str().unwrap(), "status"],
-            None,
-            None,
-            None,
-        )
-        .is_err()
-    );
+    assert!(!shim_admits(
+        &c1,
+        &["-C", c2.to_str().unwrap(), "status"],
+        &[]
+    ));
 }
 
 #[test]
 fn chained_minus_c_into_parent_is_denied() {
     let parent = git_repo();
     let child = mint_child(parent.path(), "c1");
-    assert!(
-        admit_git_invocation(
-            &child,
-            &child,
-            &["git", "-C", "..", "-C", "..", "status"],
-            None,
-            None,
-            None,
-        )
-        .is_err()
-    );
+    assert!(!shim_admits(
+        &child,
+        &["-C", "..", "-C", "..", "status"],
+        &[]
+    ));
 }
 
 #[test]
@@ -825,67 +778,27 @@ fn core_worktree_config_is_denied() {
     let parent = git_repo();
     let child = mint_child(parent.path(), "c1");
     let parent_s = parent.path().to_str().unwrap();
+    let assigned = format!("core.worktree={parent_s}");
     for args in [
-        vec![
-            "git",
-            "--config-env=core.worktree=UNSET_GIT_WORKTREE",
-            "status",
-        ],
-        vec![
-            "git",
-            "--attr-source",
-            "HEAD",
-            "-c",
-            "core.worktree=..",
-            "status",
-        ],
+        &["--config-env=core.worktree=UNSET_GIT_WORKTREE", "status"][..],
+        &["--attr-source", "HEAD", "-c", "core.worktree=..", "status"],
+        &["-c", &assigned, "status"],
     ] {
-        assert!(admit_git_invocation(&child, &child, &args, None, None, None).is_err());
+        assert!(!shim_admits(&child, args, &[]), "{args:?}");
     }
-    assert!(
-        admit_git_invocation(
-            &child,
-            &child,
-            &["git", "-c", &format!("core.worktree={parent_s}"), "status"],
-            None,
-            None,
-            None,
-        )
-        .is_err()
-    );
-    assert!(
-        admit_git_invocation(
-            &child,
-            &child,
-            &["git", "status"],
-            None,
-            None,
-            Some(&format!("core.worktree={parent_s}")),
-        )
-        .is_err()
-    );
-    let shim = install(&child).unwrap();
-    let denied = output_retrying(
-        Command::new(&shim)
-            .args(["-c", &format!("core.worktree={parent_s}"), "status"])
-            .current_dir(&child),
-    );
-    assert!(!denied.status.success());
+    let parameters = format!("'core.worktree'='{parent_s}'");
+    assert!(!shim_admits(
+        &child,
+        &["status"],
+        &[("GIT_CONFIG_PARAMETERS", &parameters)]
+    ));
 }
 
 #[test]
 fn gitfile_git_dir_is_admitted() {
     let parent = git_repo();
     let child = mint_child(parent.path(), "c1");
-    admit_git_invocation(
-        &child,
-        &child,
-        &["git", "--git-dir=.git", "status"],
-        None,
-        None,
-        None,
-    )
-    .unwrap();
+    assert!(shim_admits(&child, &["--git-dir=.git", "status"], &[]));
 }
 
 #[test]
