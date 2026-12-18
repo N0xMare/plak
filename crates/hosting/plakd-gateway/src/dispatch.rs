@@ -1,23 +1,23 @@
-//! One authenticated gateway call. The listener dials relays through the shared
-//! server core; this buffered dispatcher is the admin, facts and refresh path
-//! and the policy the tests call. It never relays.
+//! One authenticated gateway call. The relay server routes it and the
+//! product gateway answers custodied accounts itself; this dispatcher is the
+//! admin, facts and refresh path for everything else, and the policy both
+//! share. It never relays.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use plakous::gateway::protocol::Endpoint;
 use plakous::gateway::protocol::admin::{AdminRefusal, AdminRequest, AdminResponse, DisableTarget};
 use plakous::gateway::protocol::call::{self, CallError};
 use plakous::gateway::protocol::facts::{FactsReply, FactsRequest, RefreshReply, RefreshRequest};
-use plakous::gateway::protocol::refusal::{GatewayRefusal, RefusalBody};
+use plakous::gateway::protocol::refusal::GatewayRefusal;
 use plakous::gateway::protocol::scope::{CallerId, Capability, ScopeSet, SourceNet};
-use plakous::gateway::protocol::{Endpoint, SUPPORTED_VERSIONS, VersionsReply};
 use plakous::gateway::protocol::{GatewayAccount, SecretText};
 
 use super::audit::{Audit, AuditEvent};
 use super::auth::Principal;
 use super::callers::{CallerError, Callers};
 use super::flags::Flags;
-use super::http::{Request, Response};
 use super::server_config::ServerConfig;
 use super::worker::AccountWorker;
 
@@ -106,19 +106,37 @@ impl Drop for CallHold {
     }
 }
 
-/// Runs one call for a principal the gateway has already authenticated.
+/// Answers one admin, facts or refresh call for a principal the gateway has
+/// already authenticated, counted in flight while it runs.
 pub(crate) fn serve_authed(
     state: &Arc<GatewayState>,
     principal: &Principal,
     scopes: Option<&ScopeSet>,
-    request: &Request,
+    endpoint: Endpoint,
+    body: &[u8],
     started: std::time::Instant,
-) -> Response {
-    let _hold = match CallHold::acquire(state, principal) {
-        Ok(hold) => hold,
-        Err(busy) => return refusal_response(&busy),
-    };
-    dispatch(state, principal, scopes, request, started)
+) -> Result<Vec<u8>, GatewayRefusal> {
+    let _hold = CallHold::acquire(state, principal)?;
+    // The local administrator's admin calls decide the kill switch per verb
+    // (`admin_exempt`), so a global disable cannot lock out `enable`.
+    let local_admin_call = principal.is_local_admin() && endpoint == Endpoint::Admin;
+    if let Some(blocked) = killed(state, principal).filter(|_| !local_admin_call) {
+        audit(
+            state,
+            &principal.audit_name(),
+            "killed",
+            None,
+            Some(blocked.code()),
+            started,
+        );
+        return Err(blocked);
+    }
+    match endpoint {
+        Endpoint::Admin => admin(state, principal, scopes, body, started),
+        Endpoint::Facts => facts(state, principal, scopes, body, started),
+        Endpoint::Refresh => refresh(state, principal, scopes, body, started),
+        _ => Err(GatewayRefusal::EnvelopeInvalid {}),
+    }
 }
 
 fn admit_caller(state: &GatewayState, principal: &Principal) -> bool {
@@ -144,78 +162,14 @@ fn release_caller(state: &GatewayState, principal: &Principal) {
     }
 }
 
-fn dispatch(
-    state: &Arc<GatewayState>,
-    principal: &Principal,
-    scopes: Option<&ScopeSet>,
-    request: &Request,
-    started: std::time::Instant,
-) -> Response {
-    // The local administrator's admin calls decide the kill switch per verb
-    // (`admin_exempt`), so a global disable cannot lock out `enable`.
-    let local_admin_call = principal.is_local_admin()
-        && matches!(Endpoint::parse(&request.path), Some((_, Endpoint::Admin)));
-    if let Some(blocked) = killed(state, principal).filter(|_| !local_admin_call) {
-        let verb = if request.path == plakous::gateway::protocol::VERSIONS_PATH {
-            "versions"
-        } else {
-            "killed"
-        };
-        audit(
-            state,
-            &principal.audit_name(),
-            verb,
-            None,
-            Some(blocked.code()),
-            started,
-        );
-        return refusal_response(&blocked);
-    }
-    if request.method == "GET" && request.path == plakous::gateway::protocol::VERSIONS_PATH {
-        let body = VersionsReply {
-            versions: SUPPORTED_VERSIONS.to_vec(),
-            instance: state.instance.clone(),
-        };
-        audit(
-            state,
-            &principal.audit_name(),
-            "versions",
-            None,
-            None,
-            started,
-        );
-        return json_ok(&body);
-    }
-    let Some((version, endpoint)) = Endpoint::parse(&request.path) else {
-        return refusal_response(&GatewayRefusal::EnvelopeInvalid {});
-    };
-    if !SUPPORTED_VERSIONS.contains(&version) {
-        return refusal_response(&GatewayRefusal::VersionUnsupported {
-            supported: SUPPORTED_VERSIONS.to_vec(),
-        });
-    }
-    if request.method != "POST" {
-        return refusal_response(&GatewayRefusal::EnvelopeInvalid {});
-    }
-    match endpoint {
-        Endpoint::Admin => admin(state, principal, scopes, request, started),
-        Endpoint::Facts => facts(state, principal, scopes, request, started),
-        Endpoint::Refresh => refresh(state, principal, scopes, request, started),
-        _ => refusal_response(&GatewayRefusal::EnvelopeInvalid {}),
-    }
-}
-
 fn admin(
     state: &GatewayState,
     principal: &Principal,
     scopes: Option<&ScopeSet>,
-    request: &Request,
+    body: &[u8],
     started: std::time::Instant,
-) -> Response {
-    let call: AdminRequest = match call::decode(&request.body) {
-        Ok(call) => call,
-        Err(error) => return call_error(error),
-    };
+) -> Result<Vec<u8>, GatewayRefusal> {
+    let call: AdminRequest = decode(body)?;
     let verb = admin_verb(&call);
     // Resolve pending-login attempt ownership and account before scope & flag
     // checks so cross-caller hijack and account-disable bypass are impossible.
@@ -230,7 +184,7 @@ fn admin(
     let deny = |account: Option<&GatewayAccount>, refusal: GatewayRefusal| {
         let name = principal.audit_name();
         audit(state, &name, verb, account, Some(refusal.code()), started);
-        refusal_response(&refusal)
+        Err(refusal)
     };
     if !principal.is_local_admin() && local_only(&call) {
         audit(
@@ -241,7 +195,7 @@ fn admin(
             Some("local_admin_required"),
             started,
         );
-        return json_ok(&AdminResponse::Refused {
+        return encode(&AdminResponse::Refused {
             refusal: AdminRefusal::LocalAdminRequired {},
         });
     }
@@ -305,7 +259,7 @@ fn admin(
         error.as_deref(),
         started,
     );
-    json_ok(&response)
+    encode(&response)
 }
 
 fn filter_admin_response(
@@ -339,24 +293,21 @@ fn facts(
     state: &GatewayState,
     principal: &Principal,
     scopes: Option<&ScopeSet>,
-    request: &Request,
+    body: &[u8],
     started: std::time::Instant,
-) -> Response {
-    let FactsRequest { accounts } = match call::decode(&request.body) {
-        Ok(call) => call,
-        Err(error) => return call_error(error),
-    };
+) -> Result<Vec<u8>, GatewayRefusal> {
+    let FactsRequest { accounts } = decode(body)?;
     if accounts.len() > call::MAX_FACTS_ACCOUNTS {
-        return refusal_response(&GatewayRefusal::LimitExceeded {});
+        return Err(GatewayRefusal::LimitExceeded {});
     }
     if let Some(refusal) = accounts_scope(principal, scopes, Capability::Relay, &accounts) {
-        return refusal_response(&refusal);
+        return Err(refusal);
     }
     if let Some(refusal) = accounts
         .iter()
         .find_map(|account| blocked(state, principal, Some(account)))
     {
-        return refusal_response(&refusal);
+        return Err(refusal);
     }
     let result = state.accounts.facts(&accounts);
     let error = result.as_ref().err().map(GatewayRefusal::code);
@@ -368,33 +319,27 @@ fn facts(
         error,
         started,
     );
-    match result {
-        Ok(facts) => json_ok(&FactsReply { facts }),
-        Err(refusal) => refusal_response(&refusal),
-    }
+    encode(&FactsReply { facts: result? })
 }
 
 fn refresh(
     state: &GatewayState,
     principal: &Principal,
     scopes: Option<&ScopeSet>,
-    request: &Request,
+    body: &[u8],
     started: std::time::Instant,
-) -> Response {
-    let call: RefreshRequest = match call::decode(&request.body) {
-        Ok(call) => call,
-        Err(error) => return call_error(error),
-    };
+) -> Result<Vec<u8>, GatewayRefusal> {
+    let call: RefreshRequest = decode(body)?;
     if let Some(refusal) = accounts_scope(
         principal,
         scopes,
         Capability::Relay,
         std::slice::from_ref(&call.account),
     ) {
-        return refusal_response(&refusal);
+        return Err(refusal);
     }
     if let Some(refusal) = blocked(state, principal, Some(&call.account)) {
-        return refusal_response(&refusal);
+        return Err(refusal);
     }
     let result = state.accounts.refresh(&call);
     let error = result.as_ref().err().map(GatewayRefusal::code);
@@ -407,10 +352,7 @@ fn refresh(
         error,
         started,
     );
-    match result {
-        Ok(facts) => json_ok(&RefreshReply { facts }),
-        Err(refusal) => refusal_response(&refusal),
-    }
+    encode(&RefreshReply { facts: result? })
 }
 
 fn admin_scope(
@@ -654,30 +596,16 @@ fn refused_admin(refusal: AdminRefusal) -> AdminResponse {
     AdminResponse::Refused { refusal }
 }
 
-fn call_error(error: CallError) -> Response {
-    match error {
-        CallError::TooLarge => refusal_response(&GatewayRefusal::LimitExceeded {}),
-        CallError::Json | CallError::Encode => {
-            refusal_response(&GatewayRefusal::EnvelopeInvalid {})
-        }
-    }
+/// One call body, refused as the relay server refuses a bad envelope.
+pub(crate) fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, GatewayRefusal> {
+    call::decode(body).map_err(|error| match error {
+        CallError::TooLarge => GatewayRefusal::LimitExceeded {},
+        CallError::Json | CallError::Encode => GatewayRefusal::EnvelopeInvalid {},
+    })
 }
 
-pub(crate) fn refusal_response(refusal: &GatewayRefusal) -> Response {
-    let body = RefusalBody {
-        gateway_error: refusal.clone(),
-    };
-    let bytes = serde_json::to_vec(&body).unwrap_or_else(|_| {
-        format!("{{\"gateway_error\":{{\"code\":\"{}\"}}}}", refusal.code()).into_bytes()
-    });
-    Response::json(refusal.http_status(), bytes)
-}
-
-fn json_ok(value: &impl serde::Serialize) -> Response {
-    match call::encode(value) {
-        Ok(bytes) => Response::json(200, bytes),
-        Err(_) => refusal_response(&GatewayRefusal::Internal {}),
-    }
+pub(crate) fn encode(value: &impl serde::Serialize) -> Result<Vec<u8>, GatewayRefusal> {
+    call::encode(value).map_err(|_| GatewayRefusal::Internal {})
 }
 
 pub(crate) fn gate_relay(

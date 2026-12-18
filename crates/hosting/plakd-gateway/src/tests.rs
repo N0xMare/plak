@@ -9,14 +9,14 @@ use plakous::gateway::protocol::call;
 use plakous::gateway::protocol::facts::{FactsReply, FactsRequest};
 use plakous::gateway::protocol::refusal::{GatewayRefusal, RefusalBody};
 use plakous::gateway::protocol::scope::{CallerId, CallerKey, ScopeSet, SourceNet};
-use plakous::gateway::protocol::{Endpoint, GatewayAccount, KEY_HEADER};
+use plakous::gateway::protocol::{Endpoint, GatewayAccount, KEY_HEADER, VERSIONS_PATH};
+use plakous::gateway::server::Peer as ServerPeer;
 
 use super::accounts::GatewayAccounts;
 use super::auth::Peer;
 use super::callers::Callers;
 use super::dispatch::{self, GatewayState};
 use super::flags::Flags;
-use super::http::Request;
 use super::server_config::ServerConfig;
 use super::worker::AccountWorker;
 use plakd_accounts::home::{AccountHome, SecretHome as _};
@@ -103,49 +103,65 @@ fn open_accounts_with(
         .unwrap()
 }
 
-/// Authenticates one buffered call as the listener does, then serves it.
-pub(crate) fn handle(
-    state: &Arc<GatewayState>,
-    peer: &Peer,
-    request: &Request,
-) -> super::http::Response {
-    let started = std::time::Instant::now();
-    if state.draining.load(std::sync::atomic::Ordering::Relaxed) {
-        return dispatch::refusal_response(&GatewayRefusal::Busy {
-            retry_after_ms: 1000,
-        });
-    }
-    if state.inflight.load(std::sync::atomic::Ordering::Relaxed) >= state.config.max_inflight {
-        return dispatch::refusal_response(&GatewayRefusal::Busy {
-            retry_after_ms: 1000,
-        });
-    }
-    let authed = {
-        let callers = match state.callers.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        let presented = request.headers.get(KEY_HEADER).map(String::as_str);
-        match super::auth::authenticate_key(&callers, peer, presented) {
-            Ok((principal, record)) => Ok((principal, record.map(|record| record.scopes.clone()))),
-            Err(refusal) => Err(refusal),
-        }
+/// One buffered call as a test writes it.
+#[derive(Clone, Debug)]
+pub(crate) struct Request {
+    method: String,
+    path: String,
+    headers: BTreeMap<String, String>,
+    body: Vec<u8>,
+}
+
+/// What the listener would answer: the reply with 200, or the refusal's
+/// status and body.
+pub(crate) struct Response {
+    pub status: u16,
+    pub body: Vec<u8>,
+}
+
+/// Serves one call through the product gateway the listener runs, in the
+/// relay server's order: authenticate, answer `/versions`, check the
+/// endpoint and method, then [`GatewayService::call`].
+pub(crate) fn handle(state: &Arc<GatewayState>, peer: &Peer, request: &Request) -> Response {
+    use plakous::gateway::server::GatewayService as _;
+    // Test states keep the listener's socket in the account home.
+    let home = AccountHome::new(state.config.socket.parent().unwrap().to_path_buf());
+    let gateway = super::product::ProductGateway::new(&home, Arc::clone(state));
+    let peer = match peer.address {
+        Some(address) => ServerPeer::Tcp(std::net::SocketAddr::new(address, 0)),
+        None => ServerPeer::Unix {
+            same_user: peer.uid_matches,
+        },
     };
-    let (principal, record_scopes) = match authed {
-        Ok(pair) => pair,
-        Err(refusal) => {
-            dispatch::audit(
-                state,
-                "unauthenticated",
-                "",
-                None,
-                Some(refusal.code()),
-                started,
-            );
-            return dispatch::refusal_response(&refusal);
-        }
-    };
-    dispatch::serve_authed(state, &principal, record_scopes.as_ref(), request, started)
+    let key = request.headers.get(KEY_HEADER).map(String::as_bytes);
+    let answer = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        let principal = gateway.authenticate(&peer, key)?;
+                        if request.path == VERSIONS_PATH && request.method == "GET" {
+                            return Ok(Vec::new());
+                        }
+                        let (version, endpoint) = Endpoint::parse(&request.path)
+                            .filter(|_| request.method == "POST")
+                            .ok_or(GatewayRefusal::EnvelopeInvalid {})?;
+                        gateway.call(&principal, version, endpoint, &request.body).await
+                    })
+            })
+            .join()
+            .unwrap()
+    });
+    match answer {
+        Ok(body) => Response { status: 200, body },
+        Err(gateway_error) => Response {
+            status: gateway_error.http_status(),
+            body: serde_json::to_vec(&RefusalBody { gateway_error }).unwrap(),
+        },
+    }
 }
 
 fn request(method: &str, path: &str, key: Option<&str>, body: Vec<u8>) -> Request {
@@ -175,7 +191,7 @@ fn tcp(ip: &str) -> Peer {
     }
 }
 
-fn refusal(response: &super::http::Response) -> GatewayRefusal {
+fn refusal(response: &Response) -> GatewayRefusal {
     serde_json::from_slice::<RefusalBody>(&response.body)
         .unwrap()
         .gateway_error
@@ -724,7 +740,7 @@ impl KillFixture {
         }
     }
 
-    fn facts(&self, peer: &Peer, key: Option<&str>) -> super::http::Response {
+    fn facts(&self, peer: &Peer, key: Option<&str>) -> Response {
         handle(
             &self.state,
             peer,
@@ -1513,16 +1529,11 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
         &state,
         &caller_principal,
         None,
-        &request(
-            "POST",
-            &Endpoint::Admin.path(2),
-            None,
-            call::encode(&AdminRequest::List {}).unwrap(),
-        ),
+        Endpoint::Admin,
+        &call::encode(&AdminRequest::List {}).unwrap(),
         std::time::Instant::now(),
     );
-    assert_eq!(admin_denied.status, 403);
-    assert_eq!(refusal(&admin_denied), GatewayRefusal::ScopeDenied {});
+    assert_eq!(admin_denied, Err(GatewayRefusal::ScopeDenied {}));
     assert_eq!(
         dispatch::gate_relay(&state, &caller_principal, None, &sandbox),
         Err(GatewayRefusal::ScopeDenied {})

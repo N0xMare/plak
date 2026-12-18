@@ -43,7 +43,6 @@ mod dispatch;
 mod failure;
 mod flags;
 pub mod holder;
-mod http;
 pub mod io_file;
 mod link;
 mod product;

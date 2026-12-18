@@ -8,10 +8,10 @@ use std::sync::atomic::Ordering;
 
 use plakous::gateway::protocol::Endpoint;
 use plakous::gateway::protocol::admin::{AdminRequest, AdminResponse};
-use plakous::gateway::protocol::call::{self, CallError};
+use plakous::gateway::protocol::call;
 use plakous::gateway::protocol::envelope::RelayEnvelope;
 use plakous::gateway::protocol::facts::{FactsReply, FactsRequest, RefreshRequest};
-use plakous::gateway::protocol::refusal::{GatewayRefusal, RefusalBody};
+use plakous::gateway::protocol::refusal::GatewayRefusal;
 use plakous::gateway::protocol::{GatewayAccount, UuidText};
 use plakous::gateway::server::{
     DeliveryEvent, GatewayService, Injection, Peer as ServerPeer, RelayOutcome, RelayRecord,
@@ -22,8 +22,7 @@ use super::account_limit::TicketKey;
 use super::audit::{AuditEvent, stamp};
 use super::auth::{self, Peer, Principal};
 use super::custody::{self, local_custody};
-use super::dispatch::{self, CallHold, GatewayState};
-use super::http::Request;
+use super::dispatch::{self, CallHold, GatewayState, decode, encode};
 use plakd_accounts::home::AccountHome;
 
 pub(crate) struct ProductGateway {
@@ -292,9 +291,7 @@ impl ProductGateway {
     ) -> Result<Vec<u8>, GatewayRefusal> {
         let FactsRequest { accounts } = decode(body)?;
         if !accounts.iter().any(|account| self.custodied(account)) {
-            return self
-                .forward(principal, version, Endpoint::Facts, body)
-                .await;
+            return self.forward(principal, Endpoint::Facts, body).await;
         }
         if accounts.len() > call::MAX_FACTS_ACCOUNTS {
             return Err(GatewayRefusal::LimitExceeded {});
@@ -346,9 +343,7 @@ impl ProductGateway {
     ) -> Result<Vec<u8>, GatewayRefusal> {
         let request: RefreshRequest = decode(body)?;
         if !self.custodied(&request.account) {
-            return self
-                .forward(principal, version, Endpoint::Refresh, body)
-                .await;
+            return self.forward(principal, Endpoint::Refresh, body).await;
         }
         let hold = CallHold::acquire(&self.state, &principal.principal)?;
         dispatch::gate_relay(
@@ -383,10 +378,7 @@ impl ProductGateway {
             Ok(AdminRequest::Refresh { account }) if self.custodied(&account) => {
                 self.operator_refresh(principal, version, account).await
             }
-            _ => {
-                self.forward(principal, version, Endpoint::Admin, body)
-                    .await
-            }
+            _ => self.forward(principal, Endpoint::Admin, body).await,
         }
     }
 
@@ -441,35 +433,29 @@ impl ProductGateway {
         encode(&response)
     }
 
+    /// Hands a call the account worker answers to the blocking dispatcher.
     async fn forward(
         &self,
         principal: &Authed,
-        version: u16,
         endpoint: Endpoint,
         body: &[u8],
     ) -> Result<Vec<u8>, GatewayRefusal> {
-        let request = Request {
-            method: "POST".to_owned(),
-            path: endpoint.path(version),
-            #[cfg(test)]
-            headers: std::collections::BTreeMap::new(),
-            body: body.to_vec(),
-        };
         let state = Arc::clone(&self.state);
         let inner = principal.principal.clone();
         let scopes = principal.scopes.clone();
-        let response = tokio::task::spawn_blocking(move || {
+        let body = body.to_vec();
+        tokio::task::spawn_blocking(move || {
             dispatch::serve_authed(
                 &state,
                 &inner,
                 scopes.as_ref(),
-                &request,
+                endpoint,
+                &body,
                 std::time::Instant::now(),
             )
         })
         .await
-        .map_err(|_| GatewayRefusal::Internal {})?;
-        from_response(response)
+        .map_err(|_| GatewayRefusal::Internal {})?
     }
 
     fn record(
@@ -583,26 +569,4 @@ fn map_peer(peer: &ServerPeer) -> Peer {
 
 fn busy(retry_after_ms: u64) -> GatewayRefusal {
     GatewayRefusal::Busy { retry_after_ms }
-}
-
-fn decode<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, GatewayRefusal> {
-    match call::decode(body) {
-        Ok(value) => Ok(value),
-        Err(CallError::TooLarge) => Err(GatewayRefusal::LimitExceeded {}),
-        Err(CallError::Json | CallError::Encode) => Err(GatewayRefusal::EnvelopeInvalid {}),
-    }
-}
-
-fn encode(value: &impl serde::Serialize) -> Result<Vec<u8>, GatewayRefusal> {
-    call::encode(value).map_err(|_| GatewayRefusal::Internal {})
-}
-
-fn from_response(response: super::http::Response) -> Result<Vec<u8>, GatewayRefusal> {
-    if response.status == 200 {
-        return Ok(response.body);
-    }
-    match serde_json::from_slice::<RefusalBody>(&response.body) {
-        Ok(body) => Err(body.gateway_error),
-        Err(_) => Err(GatewayRefusal::Internal {}),
-    }
 }
