@@ -115,7 +115,7 @@ pub(in crate::runtime) fn rehydrate_runtime_indexes(
                         command_id.clone(),
                         record.sequence(),
                         record.turn_id(),
-                        control_error_from_durable(rejection)?,
+                        control_error_from_durable(rejection),
                     ),
                     ActorCommandEffect::Rejected,
                 ),

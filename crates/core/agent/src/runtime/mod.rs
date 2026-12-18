@@ -756,7 +756,7 @@ enum DurableActorCommandEffect {
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 struct DurableControlRejection {
-    kind: String,
+    kind: crate::ControlErrorKind,
     message: String,
 }
 

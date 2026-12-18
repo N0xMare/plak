@@ -281,59 +281,24 @@ pub(super) fn actor_command_effect(
 
 pub(super) fn durable_rejection(error: &ControlError) -> DurableControlRejection {
     DurableControlRejection {
-        kind: durable_control_error_kind(error.kind()).to_owned(),
+        kind: error.kind(),
         message: error.message().to_owned(),
     }
 }
 
-pub(super) const fn durable_control_error_kind(kind: ControlErrorKind) -> &'static str {
-    match kind {
-        ControlErrorKind::Backpressure => "Backpressure",
-        ControlErrorKind::LedgerFull => "LedgerFull",
-        ControlErrorKind::Shutdown => "Shutdown",
-        ControlErrorKind::ForeignTurn => "ForeignTurn",
-        ControlErrorKind::Stale => "Stale",
-        ControlErrorKind::WrongEffectDecision => "WrongEffectDecision",
-        ControlErrorKind::Expired => "Expired",
-        ControlErrorKind::Cancelled => "Cancelled",
-        ControlErrorKind::WrongPhase => "WrongPhase",
-        ControlErrorKind::QueueFull => "QueueFull",
-        ControlErrorKind::InvalidInput => "InvalidInput",
-        ControlErrorKind::IdentityConflict => "IdentityConflict",
-        ControlErrorKind::Internal => "Internal",
-        ControlErrorKind::StoragePressure => "StoragePressure",
-        ControlErrorKind::AdmissionRejected => "AdmissionRejected",
-        ControlErrorKind::OutcomeUnknown => "OutcomeUnknown",
-        ControlErrorKind::Reclaimed => "Reclaimed",
+/// The kind's stored name, which a command record keeps as its rejection code.
+pub(super) fn rejection_code(kind: ControlErrorKind) -> Result<String, AgentError> {
+    match serde_json::to_value(kind) {
+        Ok(serde_json::Value::String(code)) => Ok(code),
+        _ => Err(AgentError::new(
+            AgentErrorKind::Internal,
+            "control error kind has no stored name",
+        )),
     }
 }
 
-pub(super) fn control_error_from_durable(
-    rejection: &DurableControlRejection,
-) -> Result<ControlError, AgentError> {
-    let kind = match rejection.kind.as_str() {
-        "Backpressure" => ControlErrorKind::Backpressure,
-        "Shutdown" => ControlErrorKind::Shutdown,
-        "ForeignTurn" => ControlErrorKind::ForeignTurn,
-        "Stale" => ControlErrorKind::Stale,
-        "WrongEffectDecision" => ControlErrorKind::WrongEffectDecision,
-        "Expired" => ControlErrorKind::Expired,
-        "Cancelled" => ControlErrorKind::Cancelled,
-        "WrongPhase" => ControlErrorKind::WrongPhase,
-        "QueueFull" => ControlErrorKind::QueueFull,
-        "InvalidInput" => ControlErrorKind::InvalidInput,
-        "IdentityConflict" => ControlErrorKind::IdentityConflict,
-        "Internal" => ControlErrorKind::Internal,
-        "StoragePressure" => ControlErrorKind::StoragePressure,
-        "Reclaimed" => ControlErrorKind::Reclaimed,
-        _ => {
-            return Err(AgentError::new(
-                AgentErrorKind::Session,
-                "durable command rejection kind is unsupported",
-            ));
-        }
-    };
-    Ok(ControlError::new(kind, &rejection.message))
+pub(super) fn control_error_from_durable(rejection: &DurableControlRejection) -> ControlError {
+    ControlError::new(rejection.kind, &rejection.message)
 }
 
 pub(super) fn effect_intent_bytes(intent: &EffectDispatchIntent) -> Result<Vec<u8>, AgentError> {

@@ -771,7 +771,7 @@ impl DurableSessionStoreError {
                 current,
                 max,
                 limit: admission.limit,
-                admission: Some(admission.class.into_admission()),
+                admission: Some(admission.class),
             }),
             Self::BackendUnavailable => SessionStoreError::BackendUnavailable,
             Self::BackendBusy => SessionStoreError::BackendBusy,
@@ -1220,35 +1220,13 @@ pub(in crate::runtime) enum DurableSessionStoreError {
 /// limit its threshold derives from. Hosts branch on the class.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub(in crate::runtime) struct DurableCapacityAdmission {
-    class: DurableAdmissionClass,
+    class: StoreAdmission,
     limit: u64,
 }
 
 impl DurableCapacityAdmission {
-    const fn new(admission: StoreAdmission, limit: u64) -> Self {
-        let class = match admission {
-            StoreAdmission::Ordinary => DurableAdmissionClass::Ordinary,
-            StoreAdmission::Settlement => DurableAdmissionClass::Settlement,
-            StoreAdmission::Recovery => DurableAdmissionClass::Recovery,
-        };
+    const fn new(class: StoreAdmission, limit: u64) -> Self {
         Self { class, limit }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
-enum DurableAdmissionClass {
-    Ordinary,
-    Settlement,
-    Recovery,
-}
-
-impl DurableAdmissionClass {
-    const fn into_admission(self) -> StoreAdmission {
-        match self {
-            Self::Ordinary => StoreAdmission::Ordinary,
-            Self::Settlement => StoreAdmission::Settlement,
-            Self::Recovery => StoreAdmission::Recovery,
-        }
     }
 }
 

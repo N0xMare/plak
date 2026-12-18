@@ -1,9 +1,57 @@
 use super::*;
-use crate::runtime::control::{command_binding, command_canonical_bytes, durable_rejection};
+use crate::runtime::control::{
+    command_binding, command_canonical_bytes, control_error_from_durable, durable_rejection,
+    rejection_code,
+};
 use crate::{
     CheckpointId, CommandId, ControlError, ControlErrorKind, DurableOperationTransition,
     TurnCommand,
 };
+
+/// Every control error kind and store admission class round-trips through
+/// the names command and terminal records already store.
+#[test]
+fn durable_kind_names_round_trip_unchanged() -> Result<(), Box<dyn std::error::Error>> {
+    use ControlErrorKind as K;
+    for (kind, name) in [
+        (K::Backpressure, "Backpressure"),
+        (K::LedgerFull, "LedgerFull"),
+        (K::Shutdown, "Shutdown"),
+        (K::ForeignTurn, "ForeignTurn"),
+        (K::Stale, "Stale"),
+        (K::WrongEffectDecision, "WrongEffectDecision"),
+        (K::Expired, "Expired"),
+        (K::Cancelled, "Cancelled"),
+        (K::WrongPhase, "WrongPhase"),
+        (K::QueueFull, "QueueFull"),
+        (K::InvalidInput, "InvalidInput"),
+        (K::IdentityConflict, "IdentityConflict"),
+        (K::Internal, "Internal"),
+        (K::StoragePressure, "StoragePressure"),
+        (K::AdmissionRejected, "AdmissionRejected"),
+        (K::OutcomeUnknown, "OutcomeUnknown"),
+        (K::Reclaimed, "Reclaimed"),
+    ] {
+        assert_eq!(rejection_code(kind)?, name);
+        let rejection = durable_rejection(&ControlError::new(kind, "refused"));
+        let bytes = serde_json::to_vec(&rejection)?;
+        assert_eq!(
+            bytes,
+            format!(r#"{{"kind":"{name}","message":"refused"}}"#).into_bytes()
+        );
+        let decoded = serde_json::from_slice(&bytes)?;
+        assert_eq!(control_error_from_durable(&decoded).kind(), kind);
+    }
+    for (class, name) in [
+        (crate::StoreAdmission::Ordinary, "\"Ordinary\""),
+        (crate::StoreAdmission::Settlement, "\"Settlement\""),
+        (crate::StoreAdmission::Recovery, "\"Recovery\""),
+    ] {
+        assert_eq!(serde_json::to_string(&class)?, name);
+        assert_eq!(serde_json::from_str::<crate::StoreAdmission>(name)?, class);
+    }
+    Ok(())
+}
 
 #[test]
 fn retention_keeps_owned_roots_outside_the_settled_command_window()

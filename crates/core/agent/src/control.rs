@@ -372,7 +372,10 @@ impl EffectDecisionRef {
 }
 
 /// Stable category for a command rejection or ingress failure.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+///
+/// Durable command records store the variant name, so renaming a variant
+/// changes the stored format.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[non_exhaustive]
 pub enum ControlErrorKind {
     /// The bounded command ingress is currently full.

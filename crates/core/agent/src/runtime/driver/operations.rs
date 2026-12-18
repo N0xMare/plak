@@ -13,7 +13,7 @@ use crate::runtime::checkpoint::identity::history_segment_kind;
 use crate::runtime::checkpoint::io::DurabilityCommitTelemetry;
 use crate::runtime::continuation::{runtime_component, runtime_manifest_error};
 use crate::runtime::control::{
-    durable_command_effect, durable_control_error_kind, durable_rejection, effect_intent_bytes,
+    durable_command_effect, durable_rejection, effect_intent_bytes, rejection_code,
 };
 use crate::runtime::driver::Driver;
 use crate::runtime::driver::admitted_round::AdmittedRound;

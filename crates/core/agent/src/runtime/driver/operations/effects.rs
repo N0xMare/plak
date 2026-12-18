@@ -6,9 +6,9 @@ use super::{
     DurableCommandEnvelope, DurableCommandRecord, DurableOperationKind, DurableOperationRecord,
     DurableOperationState, DurableOperationTransition, EffectDispatchIntent, HistorySegment,
     OperationId, Ordering, RuntimeComponentKind, RuntimeLifecycle, RuntimeWorkingRoot, TurnId,
-    durable_command_effect, durable_control_error_kind, durable_rejection, effect_intent_bytes,
-    effect_operation_intent_digest, ledger_needs_retention, operation_kind_turn_id,
-    runtime_component, runtime_manifest_error, working_lifecycle,
+    durable_command_effect, durable_rejection, effect_intent_bytes, effect_operation_intent_digest,
+    ledger_needs_retention, operation_kind_turn_id, rejection_code, runtime_component,
+    runtime_manifest_error, working_lifecycle,
 };
 
 impl Driver {
@@ -263,7 +263,9 @@ impl Driver {
                 } else {
                     DurableCommandDisposition::Rejected
                 },
-                rejection.map(|error| durable_control_error_kind(error.kind()).to_owned()),
+                rejection
+                    .map(|error| rejection_code(error.kind()))
+                    .transpose()?,
             )
             .map_err(runtime_manifest_error)?;
             let mut ledger = manifest

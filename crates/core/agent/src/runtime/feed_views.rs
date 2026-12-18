@@ -13,7 +13,6 @@ use super::compaction::{
     DurableCompactionIdentity, DurableCompactionPublicationEvidence,
     DurableCompactionRequestRecord, DurablePlaceholderEvidence, DurablePlaceholderRequestRecord,
 };
-use super::control::control_error_from_durable;
 use super::durable::DurableSessionAddress;
 use super::durable::effect_recovery::decode_effect_call;
 use super::durable::turn_recovery::controls::steering_not_applied;
@@ -40,11 +39,7 @@ pub(crate) struct CommandView {
 pub(crate) fn command_view(record: &DurableCommandRecord) -> Result<CommandView, AgentError> {
     let envelope = command_envelope(record)?;
     let kind = command_kind(&envelope.canonical_input)?;
-    let rejection = envelope
-        .rejection
-        .as_ref()
-        .map(|rejection| control_error_from_durable(rejection).map(|error| error.kind()))
-        .transpose()?;
+    let rejection = envelope.rejection.as_ref().map(|rejection| rejection.kind);
     Ok(CommandView { kind, rejection })
 }
 

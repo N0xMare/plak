@@ -101,7 +101,10 @@ pub enum StoreCapacityBound {
 /// the reserve; recording the outcome of work already dispatched may use half
 /// of it; recovery may use all of it. The caller that owns the write's meaning
 /// chooses the class; it is never a user setting.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+///
+/// A capacity refusal recorded in a terminal result stores the variant name,
+/// so renaming a variant changes the stored format.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum StoreAdmission {
     /// Begins new work: a root turn, a prompt, a prepare record, the first
     /// fence of an operation out of `Prepared` (later transitions of an
