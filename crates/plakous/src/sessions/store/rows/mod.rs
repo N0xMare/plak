@@ -89,7 +89,7 @@ macro_rules! impl_row_store {
                 Box::pin(async move { self.with(|c, m| rows::create(c, m, &request)) })
             }
             fn open(&self, session: SessionId) -> StoreFuture<'_, OpenedRows> {
-                Box::pin(async move { self.with(|c, m| rows::open(c, m, session)) })
+                Box::pin(async move { self.with(|c, _| rows::open(c, session)) })
             }
             fn commit(&self, commit: Commit) -> StoreFuture<'_, Committed> {
                 Box::pin(async move { self.with(|c, m| rows::commit(c, m, &commit)) })

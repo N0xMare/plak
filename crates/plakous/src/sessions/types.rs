@@ -48,7 +48,7 @@ impl SessionLocator {
     }
 }
 
-fn parse_locator_part<T>(part: Option<&str>, _field: &'static str) -> Result<T, AgentSessionsError>
+fn parse_locator_part<T>(part: Option<&str>) -> Result<T, AgentSessionsError>
 where
     T: FromStr,
 {

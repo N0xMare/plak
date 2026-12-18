@@ -418,13 +418,10 @@ impl LineHost for Host {
                 SessionOperationId::new(operation).map_err(|error| transient(&error))?;
             // The store admits the tree's recorded commitment; the facade then
             // checks the delivered history against it.
-            let sessions = SessionBackend::open_seeded_wasm_sql(
-                self.runtime.clone(),
-                self.sql.clone(),
-                &seed.history_digest,
-            )
-            .and_then(AgentSessions::new)
-            .map_err(|error| transient(&error))?;
+            let sessions =
+                SessionBackend::open_seeded_wasm_sql(self.sql.clone(), &seed.history_digest)
+                    .and_then(AgentSessions::new)
+                    .map_err(|error| transient(&error))?;
             let request = CreateSessionRequest::new(operation, SessionRuntimeBinding::new(builder))
                 .with_history(history);
             match sessions
@@ -706,7 +703,7 @@ impl LineObject {
         };
         codemode::sweep(&database).map_err(js_error)?;
         let runtime = WasmRuntime::new();
-        let sessions = SessionBackend::open_wasm_sql(runtime.clone(), sql.clone())
+        let sessions = SessionBackend::open_wasm_sql(sql.clone())
             .and_then(AgentSessions::new)
             .map_err(js_error)?;
         let (topology, requests) = topology::topology_port();

@@ -7,7 +7,6 @@ use plakous_agent::internal::rows::{
 };
 use plakous_agent::internal::{FeedSeq, SessionId, SessionStoreError};
 
-use super::Meta;
 use super::codec::{
     Body, Result, all, attempt_outcome, blob_at, call_kind, call_outcome, corrupt, frame_kind,
     int_at, load_session, opt_blob_at, opt_int_at, opt_text_at, parse, parse_root, purpose,
@@ -78,7 +77,6 @@ pub(super) fn decode_attempt(c: &impl Sql, id: &str, row: &Row<'_>) -> Result<At
 
 pub(in crate::sessions::store) fn open<C: Sql>(
     c: &mut C,
-    _meta: &Meta,
     session: SessionId,
 ) -> Result<OpenedRows> {
     c.write(|c| {

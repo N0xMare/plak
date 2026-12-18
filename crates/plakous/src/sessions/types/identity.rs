@@ -103,9 +103,9 @@ impl FromStr for SessionLocator {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let mut parts = value.split('/');
-        let session_id = parse_locator_part(parts.next(), "session")?;
-        let branch_id = parse_locator_part(parts.next(), "branch")?;
-        let checkpoint_id = parse_locator_part(parts.next(), "checkpoint")?;
+        let session_id = parse_locator_part(parts.next())?;
+        let branch_id = parse_locator_part(parts.next())?;
+        let checkpoint_id = parse_locator_part(parts.next())?;
         if parts.next().is_some() {
             return Err(invalid_locator());
         }

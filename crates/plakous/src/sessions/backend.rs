@@ -38,11 +38,8 @@ impl SessionBackend {
     /// # Errors
     /// Returns a redacted refusal if the object's SQL store cannot be admitted.
     #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
-    pub fn open_wasm_sql(
-        runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,
-        host: js_sys::Function,
-    ) -> Result<Self, AgentSessionsError> {
-        Self::open_wasm_line(runtime, host, None)
+    pub fn open_wasm_sql(host: js_sys::Function) -> Result<Self, AgentSessionsError> {
+        Self::open_wasm_line(host, None)
     }
 
     /// [`Self::open_wasm_sql`] for a new line reserved for the commitment
@@ -54,16 +51,14 @@ impl SessionBackend {
     /// Refuses an invalid/conflicting reservation or a store that cannot open.
     #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
     pub fn open_seeded_wasm_sql(
-        runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,
         host: js_sys::Function,
         recorded_seed: &str,
     ) -> Result<Self, AgentSessionsError> {
-        Self::open_wasm_line(runtime, host, Some(recorded_seed))
+        Self::open_wasm_line(host, Some(recorded_seed))
     }
 
     #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
     fn open_wasm_line(
-        _runtime: Arc<dyn plakous_model::Runtime + Send + Sync>,
         host: js_sys::Function,
         seed: Option<&str>,
     ) -> Result<Self, AgentSessionsError> {

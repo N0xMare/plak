@@ -36,16 +36,6 @@ impl Custody {
         }
     }
 
-    /// Custody whose routes send through `transport` (a gateway's,
-    /// `plakous::gateway::GatewayCustody::custody`).
-    #[must_use]
-    pub const fn relayed(transport: RouteTransport) -> Self {
-        Self {
-            transport,
-            custodian: None,
-        }
-    }
-
     /// Custody whose routes send through `transport` and whose subscription
     /// logins `custodian` holds: facts, refresh and custodied fields.
     #[must_use]
