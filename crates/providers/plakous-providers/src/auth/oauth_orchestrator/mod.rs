@@ -2,7 +2,7 @@
 //!
 //! ## Claimed refresh / revoke
 //!
-//! Linear durable ladder: profile check → needs-refresh → begin-refresh →
+//! Linear durable ladder: needs-refresh → begin-refresh →
 //! execute-claimed-http → quarantine-on-fail / complete-on-success (and the
 //! symmetric revoke terminal).
 //!
@@ -84,26 +84,6 @@ fn emit_refresh(
     http_status: Option<u16>,
     transport_phase: Option<crate::transport::Phase>,
 ) {
-    emit_refresh_detailed(
-        observer,
-        attempt,
-        phase,
-        failure_class,
-        http_status,
-        transport_phase,
-        CredentialRefreshDetail::default(),
-    );
-}
-
-fn emit_refresh_detailed(
-    observer: Option<&dyn CredentialRefreshObserver>,
-    attempt: &RefreshAttempt,
-    phase: CredentialRefreshPhase,
-    failure_class: Option<CredentialRefreshFailureClass>,
-    http_status: Option<u16>,
-    transport_phase: Option<crate::transport::Phase>,
-    detail: CredentialRefreshDetail,
-) {
     let Some(observer) = observer else {
         return;
     };
@@ -114,7 +94,7 @@ fn emit_refresh_detailed(
         transport_phase,
         elapsed: attempt.started.elapsed(),
         generation: attempt.generation,
-        detail,
+        detail: CredentialRefreshDetail::default(),
     };
     let _ = catch_unwind(AssertUnwindSafe(|| observer.observe(event)));
 }

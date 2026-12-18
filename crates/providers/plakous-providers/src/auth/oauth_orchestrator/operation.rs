@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use super::{
     BuildRequestFailure, CredentialRefreshFailureClass as Class, CredentialRefreshPhase as Phase,
-    ExchangeDialect, RefreshAttempt, emit_refresh, emit_refresh_detailed, http_status_class,
-    pull_claimed_body, transport_failure_class,
+    ExchangeDialect, RefreshAttempt, emit_refresh, http_status_class, pull_claimed_body,
+    transport_failure_class,
 };
 use crate::auth::{
     ClaimedHttpDisposition, ClaimedHttpResponse, CredentialFence, PrivateCredentialStore,
@@ -54,16 +54,7 @@ pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
                     ),
                 },
             };
-            let detail = hooks.failure_detail(&error);
-            emit_refresh_detailed(
-                hooks.observer(),
-                &attempt,
-                phase,
-                Some(class),
-                None,
-                None,
-                detail,
-            );
+            emit_refresh(hooks.observer(), &attempt, phase, Some(class), None, None);
             return Err(error);
         }
     };
@@ -78,7 +69,7 @@ pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
         Err(error) => {
             let disposition = error.disposition();
             let cause = error.transport_failure();
-            let error = hooks.map_claimed_http_error(store, error).await;
+            let error = hooks.map_claimed_http_error(error);
             let retryable = disposition == ClaimedHttpDisposition::QuarantinedMayHaveTransmitted
                 && cause.is_some_and(|failure| failure.kind() != ErrorKind::Cancelled);
             let restorable = retryable && hooks.restores_ready(&error);
@@ -129,15 +120,13 @@ pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
                     http_status_class(status)
                 }
             });
-            let detail = hooks.failure_detail(&error);
-            emit_refresh_detailed(
+            emit_refresh(
                 hooks.observer(),
                 &attempt,
                 phase,
                 Some(class),
                 http,
                 cause.map(Failure::phase),
-                detail,
             );
             return Err(error);
         }

@@ -7,14 +7,13 @@ use std::time::{Duration, Instant};
 use crate::transport::{Client as HttpClient, ExchangeControl, Limits, Method, Origin, Request};
 
 use crate::auth::oauth_orchestrator::hooks::{
-    BuildRequestFailure, ClaimedRefreshHooks, CredentialRefreshDetail,
-    CredentialRefreshFailureClass, CredentialRefreshFailureReason, CredentialRefreshObserver,
-    CredentialRefreshPhase,
+    BuildRequestFailure, ClaimedRefreshHooks, CredentialRefreshFailureClass,
+    CredentialRefreshObserver, CredentialRefreshPhase,
 };
 use crate::auth::{
     AccountBinding, ClaimedHttpError, ClaimedHttpResponse, CredentialFence, CredentialGeneration,
-    CredentialRecord, CredentialStatus, PrivateCredentialStore, PrivateStoreError, RefreshClaim,
-    SecretBytes, SubscriptionIntegrationProfileId,
+    CredentialRecord, CredentialStatus, PrivateStoreError, RefreshClaim, SecretBytes,
+    SubscriptionIntegrationProfileId,
 };
 
 struct ScriptedHooks<'a> {
@@ -43,10 +42,6 @@ impl crate::auth::oauth_orchestrator::ExchangeDialect for ScriptedHooks<'_> {
     type Error = &'static str;
     type Prepared = ();
     type Validated = CredentialRecord;
-
-    fn check_profile(&mut self) -> impl Future<Output = Result<(), Self::Error>> {
-        std::future::ready(Ok(()))
-    }
 
     fn build(
         &mut self,
@@ -92,12 +87,8 @@ impl crate::auth::oauth_orchestrator::ExchangeDialect for ScriptedHooks<'_> {
         }
     }
 
-    fn map_claimed_http_error(
-        &mut self,
-        _store: &PrivateCredentialStore,
-        _error: ClaimedHttpError,
-    ) -> impl Future<Output = Self::Error> {
-        std::future::ready("transport")
+    fn map_claimed_http_error(&mut self, _error: ClaimedHttpError) -> Self::Error {
+        "transport"
     }
 
     fn map_store_error(&mut self, _error: PrivateStoreError) -> Self::Error {
@@ -106,23 +97,6 @@ impl crate::auth::oauth_orchestrator::ExchangeDialect for ScriptedHooks<'_> {
 
     fn observer(&self) -> Option<&dyn CredentialRefreshObserver> {
         Some(self.observer)
-    }
-
-    fn failure_detail(&mut self, error: &Self::Error) -> CredentialRefreshDetail {
-        match *error {
-            "corrupt" => CredentialRefreshDetail {
-                reason: Some(CredentialRefreshFailureReason::StoredCredential),
-                ..CredentialRefreshDetail::default()
-            },
-            "validate" => CredentialRefreshDetail {
-                reason: Some(CredentialRefreshFailureReason::IdTokenExp),
-                expires_in_secs: Some(21_600),
-                id_token_iat_age_secs: Some(3_700),
-                id_token_exp_in_secs: Some(-100),
-                ..Default::default()
-            },
-            _ => CredentialRefreshDetail::default(),
-        }
     }
 }
 
@@ -245,11 +219,6 @@ async fn leave_quarantined_emits_began_then_quarantined() -> TestResult {
     assert_eq!(
         events[1].failure_class,
         Some(CredentialRefreshFailureClass::Validation)
-    );
-    assert_eq!(events[0].detail, CredentialRefreshDetail::default());
-    assert_eq!(
-        events[1].detail.reason,
-        Some(CredentialRefreshFailureReason::StoredCredential)
     );
     Ok(())
 }
@@ -449,16 +418,6 @@ async fn validate_failure_emits_quarantined() -> TestResult {
     assert_eq!(
         events[1].failure_class,
         Some(CredentialRefreshFailureClass::Validation)
-    );
-    assert_eq!(
-        events[1].detail,
-        CredentialRefreshDetail {
-            reason: Some(CredentialRefreshFailureReason::IdTokenExp),
-            expires_in_secs: Some(21_600),
-            id_token_iat_age_secs: Some(3_700),
-            id_token_exp_in_secs: Some(-100),
-            ..Default::default()
-        }
     );
     Ok(())
 }

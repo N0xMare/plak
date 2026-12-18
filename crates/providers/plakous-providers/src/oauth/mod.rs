@@ -1135,9 +1135,6 @@ mod native {
         type Error = CustodyError;
         type Prepared = (TokenSet, AccountIdentity);
         type Validated = CredentialRecord;
-        async fn check_profile(&mut self) -> Result<(), CustodyError> {
-            Ok(())
-        }
         fn build(
             &mut self,
             claim: &RefreshClaim,
@@ -1196,11 +1193,7 @@ mod native {
                 .map_err(|_| CustodyError::Store)?;
             self.core.record(next, &tokens, &id)
         }
-        async fn map_claimed_http_error(
-            &mut self,
-            _: &PrivateCredentialStore,
-            error: ClaimedHttpError,
-        ) -> CustodyError {
+        fn map_claimed_http_error(&mut self, error: ClaimedHttpError) -> CustodyError {
             if let Some(permit) = &mut self.permit
                 && error.transport_failure().is_some_and(|failure| {
                     failure.transmission() == crate::transport::TransmissionFact::NotStarted
@@ -1232,12 +1225,8 @@ mod native {
         url: &'static str,
     }
     impl claimed::ClaimedRevokeHooks for Revoke<'_> {
-        type Output = ();
         async fn fence_to_revoke(&mut self) -> Result<CredentialFence, CustodyError> {
             self.fence.take().ok_or(CustodyError::AccountChanged)
-        }
-        fn output_from_revoked(&mut self, _: CredentialGeneration) -> Result<(), CustodyError> {
-            Ok(())
         }
     }
     impl ExchangeDialect for Revoke<'_> {
@@ -1247,9 +1236,6 @@ mod native {
         type Error = CustodyError;
         type Prepared = ();
         type Validated = ();
-        async fn check_profile(&mut self) -> Result<(), CustodyError> {
-            Ok(())
-        }
         fn build(
             &mut self,
             claim: &RefreshClaim,
@@ -1306,11 +1292,7 @@ mod native {
             }
             Ok(())
         }
-        async fn map_claimed_http_error(
-            &mut self,
-            _: &PrivateCredentialStore,
-            error: ClaimedHttpError,
-        ) -> CustodyError {
+        fn map_claimed_http_error(&mut self, error: ClaimedHttpError) -> CustodyError {
             claimed_error(&error)
         }
         fn map_store_error(&mut self, error: PrivateStoreError) -> CustodyError {

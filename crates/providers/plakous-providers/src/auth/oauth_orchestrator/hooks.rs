@@ -10,8 +10,8 @@ pub use super::portable::{
     HttpStatusClass,
 };
 use crate::auth::{
-    ClaimedHttpError, ClaimedHttpResponse, CredentialFence, CredentialGeneration, CredentialRecord,
-    PrivateCredentialStore, PrivateStoreError, RefreshClaim,
+    ClaimedHttpError, ClaimedHttpResponse, CredentialFence, CredentialRecord, PrivateStoreError,
+    RefreshClaim,
 };
 
 /// How to dispose of an unstarted claim when request construction fails.
@@ -36,7 +36,6 @@ pub trait ExchangeDialect {
     /// State carried from claim payload through response validation.
     type Prepared: Send;
     type Validated: Send + 'static;
-    fn check_profile(&mut self) -> impl Future<Output = Result<(), Self::Error>> + Send;
     fn build(
         &mut self,
         claim: &RefreshClaim,
@@ -54,24 +53,12 @@ pub trait ExchangeDialect {
         prepared: Self::Prepared,
         response: &mut ClaimedHttpResponse,
     ) -> impl Future<Output = Result<Self::Validated, Self::Error>> + Send;
-    fn map_claimed_http_error(
-        &mut self,
-        store: &PrivateCredentialStore,
-        error: ClaimedHttpError,
-    ) -> impl Future<Output = Self::Error> + Send;
+    fn map_claimed_http_error(&mut self, error: ClaimedHttpError) -> Self::Error;
 
     /// Map a bare private-store failure.
     fn map_store_error(&mut self, error: PrivateStoreError) -> Self::Error;
     fn observer(&self) -> Option<&dyn CredentialRefreshObserver> {
         None
-    }
-
-    /// Content-free sub-reason and response numbers for a failed refresh.
-    ///
-    /// Called once before the failure is observed; the error is never logged.
-    fn failure_detail(&mut self, error: &Self::Error) -> CredentialRefreshDetail {
-        let _ = error;
-        CredentialRefreshDetail::default()
     }
 
     /// Whether a started exchange that failed retryably (a transport error,
@@ -94,12 +81,7 @@ pub trait ClaimedRefreshHooks: ExchangeDialect<Validated = CredentialRecord> {
 }
 
 pub trait ClaimedRevokeHooks: ExchangeDialect<Prepared = (), Validated = ()> {
-    type Output;
     fn fence_to_revoke(
         &mut self,
     ) -> impl Future<Output = Result<CredentialFence, Self::Error>> + Send;
-    fn output_from_revoked(
-        &mut self,
-        generation: CredentialGeneration,
-    ) -> Result<Self::Output, Self::Error>;
 }

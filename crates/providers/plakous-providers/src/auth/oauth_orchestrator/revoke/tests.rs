@@ -12,9 +12,9 @@ use crate::auth::oauth_orchestrator::hooks::{
     CredentialRefreshObserver, CredentialRefreshPhase,
 };
 use crate::auth::{
-    ClaimedHttpError, ClaimedHttpResponse, CredentialFence, CredentialGeneration, CredentialRecord,
-    CredentialSlotId, CredentialStatus, PrivateCredentialStore, PrivateStoreError, RefreshClaim,
-    SecretBytes, SubscriptionIntegrationProfileId,
+    ClaimedHttpError, ClaimedHttpResponse, CredentialFence, CredentialRecord, CredentialSlotId,
+    CredentialStatus, PrivateCredentialStore, PrivateStoreError, RefreshClaim, SecretBytes,
+    SubscriptionIntegrationProfileId,
 };
 
 struct ScriptedRevokeHooks<'a> {
@@ -31,10 +31,6 @@ impl crate::auth::oauth_orchestrator::ExchangeDialect for ScriptedRevokeHooks<'_
     type Error = &'static str;
     type Prepared = ();
     type Validated = ();
-
-    fn check_profile(&mut self) -> impl Future<Output = Result<(), Self::Error>> {
-        std::future::ready(Ok(()))
-    }
 
     fn build(
         &mut self,
@@ -81,12 +77,8 @@ impl crate::auth::oauth_orchestrator::ExchangeDialect for ScriptedRevokeHooks<'_
         std::future::ready(self.accept)
     }
 
-    fn map_claimed_http_error(
-        &mut self,
-        _store: &PrivateCredentialStore,
-        _error: ClaimedHttpError,
-    ) -> impl Future<Output = Self::Error> {
-        std::future::ready("transport")
+    fn map_claimed_http_error(&mut self, _error: ClaimedHttpError) -> Self::Error {
+        "transport"
     }
 
     fn map_store_error(&mut self, error: PrivateStoreError) -> Self::Error {
@@ -323,7 +315,6 @@ async fn revoke_accept_failure_reopens_quarantined() -> TestResult {
     Ok(())
 }
 impl ClaimedRevokeHooks for ScriptedRevokeHooks<'_> {
-    type Output = ();
     fn fence_to_revoke(&mut self) -> impl Future<Output = Result<CredentialFence, Self::Error>> {
         let fence = self.fence.clone();
         if let Some((store, remaining)) = &mut self.peer_refreshes
@@ -344,11 +335,5 @@ impl ClaimedRevokeHooks for ScriptedRevokeHooks<'_> {
             *remaining -= 1;
         }
         std::future::ready(Ok(fence))
-    }
-    fn output_from_revoked(
-        &mut self,
-        _generation: CredentialGeneration,
-    ) -> Result<Self::Output, Self::Error> {
-        Ok(())
     }
 }

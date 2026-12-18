@@ -10,7 +10,7 @@ use crate::auth::{PrivateCredentialStore, PrivateStoreError};
 
 /// Run the shared claimed-refresh ladder for one dialect.
 ///
-/// Ladder: profile check → needs-refresh → begin-refresh → build request →
+/// Ladder: needs-refresh → begin-refresh → build request →
 /// authorize-dispatch → execute-claimed-http → validate → complete (or
 /// quarantine on any post-start failure).
 ///
@@ -28,7 +28,6 @@ pub async fn run_claimed_refresh<H>(
 where
     H: ClaimedRefreshHooks,
 {
-    hooks.check_profile().await?;
     let Some(mut fence) = hooks.fence_needing_refresh().await? else {
         return Ok(());
     };

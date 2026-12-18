@@ -10,7 +10,7 @@ use crate::auth::{PrivateCredentialStore, PrivateStoreError};
 
 /// Run the shared claimed-revoke ladder for one dialect.
 ///
-/// Ladder: profile check → fence → begin-refresh (claim) → build revoke request →
+/// Ladder: fence → begin-refresh (claim) → build revoke request →
 /// execute-claimed-http → accept response → revoke tombstone (or quarantine).
 ///
 /// Requires a Tokio runtime with its blocking pool and time driver enabled.
@@ -23,11 +23,10 @@ pub async fn run_claimed_revoke<H>(
     store: &PrivateCredentialStore,
     client: &HttpClient,
     hooks: &mut H,
-) -> Result<H::Output, H::Error>
+) -> Result<(), H::Error>
 where
     H: ClaimedRevokeHooks,
 {
-    hooks.check_profile().await?;
     let mut fence = hooks.fence_to_revoke().await?;
     let started = Instant::now();
     let mut backoff = ClaimBackoff::new();
@@ -53,7 +52,7 @@ where
             Err(error) => return Err(hooks.map_store_error(error)),
         }
     };
-    let generation = super::operation::run(
+    super::operation::run(
         store,
         client,
         claim,
@@ -61,8 +60,8 @@ where
         started,
         |store, response, ()| store.logout_claimed_http(response),
     )
-    .await?;
-    hooks.output_from_revoked(generation)
+    .await
+    .map(|_| ())
 }
 
 #[cfg(test)]
