@@ -13,32 +13,11 @@ use crate::orchestration::tree::{PersistedTree, ProductAgentTree, TreeStoreError
 
 use super::cells::CHUNK_SCHEMA;
 use super::rows::{load_tree, write_tree};
-use super::schema::{COORDINATOR_PRODUCT_OBJECTS, SCHEMA_OBJECTS};
+use super::schema::{PRODUCT_OBJECTS, TREE_OBJECTS};
 
 const APP: &str = "plakd.tree";
 const FORMAT: u64 = 1;
 const IDENTITY: &str = "CREATE TABLE coordinator_tree(singleton INTEGER PRIMARY KEY CHECK(singleton=1),tree_id TEXT NOT NULL,deleted TEXT NOT NULL CHECK(deleted IN('no','yes')))";
-
-// Native file custody is not part of the coordinator's schema.
-const OBJECTS: &[&str] = &[
-    "agent_trees",
-    "agent_nodes",
-    "agent_grants",
-    "agent_operations",
-    "agent_messages",
-    "agent_attempts",
-    "agent_attempts_request_key",
-    "agent_candidates",
-    "agent_workspaces",
-    "agent_commands",
-    "agent_feed_cursors",
-    "agent_nodes_tree",
-    "child_conversations",
-    "node_session_heads",
-    "agent_tree_epochs",
-    "agent_tree_runner_ancestors",
-    "agent_retired_children",
-];
 
 /// A tree store in its coordinator's Durable Object SQLite database.
 pub struct DoTreeStore<D> {
@@ -273,20 +252,19 @@ fn admit_tree(
     tree_id: &str,
     transport_objects: &[&str],
 ) -> Result<(), TreeStoreError> {
-    if transport_objects.iter().any(|name| {
-        OBJECTS.contains(name)
-            || COORDINATOR_PRODUCT_OBJECTS.contains(name)
-            || matches!(
-                *name,
-                "cloud_admission" | "coordinator_tree" | "tree_cell_chunks"
-            )
-    }) {
+    let objects = [
+        ("coordinator_tree", IDENTITY),
+        ("tree_cell_chunks", CHUNK_SCHEMA),
+    ]
+    .iter()
+    .chain(TREE_OBJECTS)
+    .chain(PRODUCT_OBJECTS);
+    if transport_objects
+        .iter()
+        .any(|name| *name == "cloud_admission" || objects.clone().any(|(owned, _)| owned == name))
+    {
         return Err(bad_schema());
     }
-    let product_objects = SCHEMA_OBJECTS
-        .iter()
-        .copied()
-        .filter(|(name, _)| COORDINATOR_PRODUCT_OBJECTS.contains(name));
     let mut catalog = Vec::new();
     tx.visit(
         "SELECT name,sql FROM sqlite_schema WHERE substr(name,1,4)<>'_cf_' AND substr(name,1,7)<>'sqlite_' AND name<>'cloud_admission' LIMIT 128",
@@ -299,23 +277,10 @@ fn admit_tree(
     if catalog.len() == 128 {
         return Err(bad_schema());
     }
-    let objects = [
-        ("coordinator_tree", IDENTITY),
-        ("tree_cell_chunks", CHUNK_SCHEMA),
-    ]
-    .into_iter()
-    .chain(
-        SCHEMA_OBJECTS
-            .iter()
-            .copied()
-            .filter(|(name, _)| OBJECTS.contains(name)),
-    )
-    .chain(product_objects)
-    .map(|(name, ddl)| (name, hosted_ddl(ddl)));
     match step {
         SchemaStep::Create(FORMAT) if catalog.is_empty() => {
             for (_, ddl) in objects {
-                tx.run(&ddl, &[])?;
+                tx.run(ddl, &[])?;
             }
             if tx.run(
                 "INSERT INTO coordinator_tree VALUES(1,?1,'no')",
@@ -330,7 +295,7 @@ fn admit_tree(
             for (name, ddl) in objects {
                 let Some(index) = catalog
                     .iter()
-                    .position(|(found, actual)| found == name && actual == &ddl)
+                    .position(|(found, actual)| found == name && actual == ddl)
                 else {
                     return Err(bad_schema());
                 };
@@ -346,35 +311,6 @@ fn admit_tree(
         _ => return Err(bad_schema()),
     }
     Ok(())
-}
-
-// The application codec still validates decoded JSON. SQLite sees either
-// inline JSON (the original CHECK) or a reference, never a JSON fragment.
-fn hosted_ddl(ddl: &str) -> String {
-    const REQUEST_KEY_INDEX: &str = "ON agent_attempts(tree_id,request_key)";
-    if ddl.contains(REQUEST_KEY_INDEX) {
-        // A chunk reference also contains its owning row. Index only the
-        // content digest for chunked request keys, with a distinct storage
-        // class so no inline text can collide with a digest.
-        return ddl.replace(
-            REQUEST_KEY_INDEX,
-            "ON agent_attempts(tree_id,CASE typeof(request_key) WHEN 'blob' THEN CAST(json_extract(CAST(request_key AS TEXT),'$.digest') AS BLOB) ELSE request_key END)",
-        );
-    }
-    [
-        ("forked_from", "forked_from IS NULL OR json_valid(forked_from)"),
-        ("applied_terminal_read_seqs", "json_valid(applied_terminal_read_seqs) AND json_type(applied_terminal_read_seqs)='array'"),
-        ("commits", "json_valid(commits) AND json_type(commits)='array'"),
-        ("summary", "json_valid(summary) AND length(CAST(summary AS BLOB))<=2097152"),
-        ("state", "json_valid(state) AND json_type(state,'$.calls') IS NULL AND json_type(state,'$.open_turns') IS NULL AND json_type(state,'$.processes') IS NULL"),
-        ("row", "json_valid(row) AND json_type(row,'$.kind')='text'"),
-        ("value", "json_valid(value)"),
-    ]
-    .into_iter()
-    .find(|(_, check)| ddl.contains(check))
-    .map_or_else(|| ddl.to_owned(), |(column, check)| {
-        ddl.replace(check, &format!("CASE WHEN typeof({column})='blob' THEN 1 ELSE ({check}) END"))
-    })
 }
 
 fn identity(tx: &impl Sql) -> Result<(String, bool), TreeStoreError> {
