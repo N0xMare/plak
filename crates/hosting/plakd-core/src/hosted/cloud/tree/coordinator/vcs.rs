@@ -26,14 +26,12 @@ use plakd_wire_types::vcs::{
     AdoptFailure, AdoptLanding, MintedCopy, RefreshApplied, RefreshPreparation, VcsCall, VcsError,
     VcsErrorKind, VcsSnapshot,
 };
-use plakous::runner::protocol::{
-    HostFrame, Operation, Request, RequestClass, RunnerFrame, capabilities,
-};
+use plakous::runner::protocol::{HostFrame, RequestClass, RunnerFrame, capabilities};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::hosted::cloud::LocalTimerKind;
-use crate::hosted::cloud::runner::{EFFECT_WINDOW_MS, Link, LinkError, RunnerRoute, digest};
+use crate::hosted::cloud::runner::{EFFECT_WINDOW_MS, Link, LinkError, Rpc, RunnerRoute};
 use crate::orchestration::tree::intents::{
     HeldMessage, ParkedCall, VcsDispatch, VcsStageClass, VcsStageIntent, VcsStageKind,
 };
@@ -421,11 +419,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         if !host.proceed(VcsCut::Recorded) {
             return Ok(false);
         }
-        let operation = Operation {
-            verb: "vcs.effect".to_owned(),
-            payload: intent.call.clone(),
-        };
-        let Ok(digest) = digest(&operation) else {
+        let Ok(rpc) = Rpc::new("vcs.effect", intent.call.clone()) else {
             self.settle(
                 id,
                 &intent,
@@ -434,21 +428,15 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             )?;
             return Ok(false);
         };
-        let request = Request {
-            request_id: link.next_id(),
-            class: RequestClass::TreeOperation {
-                tree_id: self.store.tree_id().to_owned(),
-                operation_id: intent.step_key(id),
-            },
-            owner: None,
-            deadline_ms: Some(EFFECT_WINDOW_MS),
-            digest,
-            replay: replay.is_some(),
-            age_ms: replay
-                .as_ref()
-                .and_then(|sent| u64::try_from(now.saturating_sub(sent.at_ms)).ok()),
-            operation,
+        let class = RequestClass::TreeOperation {
+            tree_id: self.store.tree_id().to_owned(),
+            operation_id: intent.step_key(id),
         };
+        let mut request = rpc.request(link, class, None, EFFECT_WINDOW_MS);
+        if let Some(sent) = &replay {
+            request.replay = true;
+            request.age_ms = u64::try_from(now.saturating_sub(sent.at_ms)).ok();
+        }
         let request_id = request.request_id.clone();
         // The request is written on the exchange's first poll, which
         // `select` makes before it asks whether to read the answer.
@@ -551,20 +539,12 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         runner: &dyn crate::hosted::cloud::runner::RunnerHost,
         call: &Value,
     ) -> std::result::Result<RunnerFrame, LinkError> {
-        let operation = Operation {
-            verb: "vcs.read".to_owned(),
-            payload: call.clone(),
-        };
-        let request = Request {
-            request_id: link.next_id(),
-            class: RequestClass::BuildRead,
-            owner: None,
-            deadline_ms: Some(READ_WINDOW_MS),
-            digest: digest(&operation)?,
-            replay: false,
-            age_ms: None,
-            operation,
-        };
+        let request = Rpc::new("vcs.read", call.clone())?.request(
+            link,
+            RequestClass::BuildRead,
+            None,
+            READ_WINDOW_MS,
+        );
         link.exchange(runner, HostFrame::Request(request), READ_WINDOW_MS)
             .await
     }
