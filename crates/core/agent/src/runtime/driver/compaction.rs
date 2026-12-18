@@ -9,6 +9,7 @@ use crate::runtime::compaction::{
     CompactOrigin, DurableCompactionIdentity, ExactCompactionRuntime,
 };
 use crate::runtime::driver::Driver;
+use crate::runtime::driver::context::{require_head, stale_head};
 use crate::runtime::durable::DurableSessionAddress;
 use crate::runtime::observation::{
     compaction_event_reason, compaction_session_event_outcome, compaction_telemetry_tokens,
@@ -199,19 +200,12 @@ impl Driver {
             return Err(AgentSessionEndpointError::Busy);
         }
         let checkpoint = self.authority.checkpoint();
-        let topology = checkpoint.topology();
-        if (
-            topology.session_id,
-            topology.branch_id,
-            topology.checkpoint_id,
-        ) != (request.session_id, request.branch_id, request.checkpoint_id)
-        {
-            return Err(AgentSessionEndpointError::Stale {
-                session_id: topology.session_id,
-                branch_id: topology.branch_id,
-                checkpoint_id: topology.checkpoint_id,
-            });
-        }
+        require_head(
+            &checkpoint.topology(),
+            request.session_id,
+            request.branch_id,
+            request.checkpoint_id,
+        )?;
         let working_empty = checkpoint.canonical().working().segments().is_empty();
         let busy = match origin {
             CompactOrigin::Endpoint => {
@@ -284,13 +278,8 @@ impl Driver {
                     ))
                 })?;
                 let current = self.authority.checkpoint();
-                let topology = current.topology();
                 if current.id() != checkpoint.id() {
-                    return Err(AgentSessionEndpointError::Stale {
-                        session_id: topology.session_id,
-                        branch_id: topology.branch_id,
-                        checkpoint_id: topology.checkpoint_id,
-                    });
+                    return Err(stale_head(&current.topology()));
                 }
                 if self.active_root.is_some()
                     || !matches!(current.lifecycle(), RuntimeLifecycle::Quiescent)
