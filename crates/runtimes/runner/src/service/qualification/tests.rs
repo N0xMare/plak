@@ -80,7 +80,7 @@ impl Fixture {
             class: RequestClass::BuildRead,
             owner: None,
             deadline_ms: Some(1000),
-            digest: crate::wire::digest(&operation),
+            digest: operation.digest().unwrap(),
             replay: false,
             age_ms: None,
             operation,
@@ -170,7 +170,7 @@ async fn paired_qualification_reads_under_root_admission_without_persisting_any_
     );
     let mut outside = fixture.request(RunnerVerb::ProbeWorkspace);
     outside.operation.payload["path"] = json!(fixture.root.path().join("home"));
-    outside.digest = crate::wire::digest(&outside.operation);
+    outside.digest = outside.operation.digest().unwrap();
     peer.send(HostFrame::Request(outside)).await;
     assert!(matches!(peer.next().await, RunnerFrame::Error { .. }));
     peer.send(HostFrame::Ping { nonce: 7 }).await;
@@ -204,7 +204,7 @@ async fn a_bound_paired_host_lists_directories_and_keeps_no_authority() {
     let request = |payload: Value| {
         let mut request = fixture.request(RunnerVerb::WorkspaceDirectories);
         request.operation.payload = payload;
-        request.digest = crate::wire::digest(&request.operation);
+        request.digest = request.operation.digest().unwrap();
         HostFrame::Request(request)
     };
     let mut peer = Peer::connect(&fixture, bind("paired")).await;
@@ -376,7 +376,7 @@ async fn paired_operator_controls_are_unsupported() {
         },
     };
     request.operation.verb = "operator.terminal.open".into();
-    request.digest = crate::wire::digest(&request.operation);
+    request.digest = request.operation.digest().unwrap();
     peer.send(HostFrame::Request(request)).await;
     assert!(matches!(peer.next().await,
         RunnerFrame::Refused { refusal: Refusal::Unsupported { what }, .. }

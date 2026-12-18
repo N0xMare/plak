@@ -1,9 +1,8 @@
-//! Owner encoding and canonical operation digests shared by both runner call paths.
+//! Owner encoding, request building and answer mapping for the test runner hosts.
 
 use crate::protocol::{LineOwner, Operation, Refusal, Request, RequestClass, RunnerFrame};
 use plakous_tools::internal::runner::{RunnerCall, RunnerClass, RunnerFailure};
 use serde_json::Value;
-use sha2::{Digest as _, Sha256};
 
 pub(super) fn wire_owner(owner: &plakous_tools::LineOwner) -> LineOwner {
     LineOwner {
@@ -12,17 +11,6 @@ pub(super) fn wire_owner(owner: &plakous_tools::LineOwner) -> LineOwner {
         branch: owner.branch().to_string(),
         fence: owner.fence(),
     }
-}
-
-/// Lowercase hex SHA-256 of the operation's canonical (RFC 8785) JSON.
-pub(crate) fn digest(operation: &Operation) -> String {
-    use std::fmt::Write as _;
-    let bytes = serde_json_canonicalizer::to_vec(operation).unwrap_or_default();
-    let mut text = String::with_capacity(64);
-    for byte in Sha256::digest(&bytes) {
-        let _ = write!(text, "{byte:02x}");
-    }
-    text
 }
 
 pub(crate) fn request(
@@ -71,7 +59,7 @@ pub(crate) fn request(
                 .saturating_add(u64::from(deadline.nanoseconds() / 1_000_000))
                 .saturating_sub(plakous_model::now_unix_millis())
         }),
-        digest: digest(&operation),
+        digest: operation.digest().unwrap_or_default(),
         replay: false,
         age_ms: None,
         operation,

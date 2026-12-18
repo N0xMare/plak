@@ -24,7 +24,6 @@ plakd-accounts.workspace = true
 plakd-wire-types.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-serde_json_canonicalizer.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futures-util = { workspace = true, features = ["std"] }

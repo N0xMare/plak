@@ -168,15 +168,14 @@ impl fmt::Display for LinkError {
 
 impl std::error::Error for LinkError {}
 
-/// Lowercase hex SHA-256 of the operation's canonical (RFC 8785) JSON, the
-/// request digest the runner keys a call by.
+/// The request digest the runner keys a call by ([`Operation::digest`]).
 ///
 /// # Errors
 /// Returns an error if the operation cannot be encoded.
 pub fn digest(operation: &Operation) -> Result<String, LinkError> {
-    let bytes = serde_json_canonicalizer::to_vec(operation)
-        .map_err(|_| LinkError::Refused("operation is not canonical JSON"))?;
-    Ok(hex(&Sha256::digest(bytes)))
+    operation
+        .digest()
+        .map_err(|_| LinkError::Refused("operation is not canonical JSON"))
 }
 
 /// Prepared before opening a channel: a journal hit only needs the digest.

@@ -23,8 +23,6 @@ native = [
     "dep:plakous-model",
     "dep:plakous-tools",
     "dep:rustix",
-    "dep:serde_json_canonicalizer",
-    "dep:sha2",
     "dep:tokio",
     "dep:uuid",
 ]
@@ -35,8 +33,8 @@ plakous-model = { workspace = true, optional = true }
 plakous-tools = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-serde_json_canonicalizer = { workspace = true, optional = true }
-sha2 = { workspace = true, optional = true }
+serde_json_canonicalizer.workspace = true
+sha2.workspace = true
 tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "rt", "sync", "time"], optional = true }
 uuid = { workspace = true, features = ["v4"], optional = true }
 

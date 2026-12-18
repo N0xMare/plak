@@ -12,6 +12,20 @@ fn owner(generation: u64, fence: u64) -> LineOwner {
     }
 }
 
+/// Host and runner key at-most-once calls by this digest, so its bytes are
+/// pinned: RFC 8785 sorts keys and keeps non-ASCII text raw.
+#[test]
+fn the_request_digest_is_sha256_of_canonical_json() {
+    let operation = Operation {
+        verb: "fs_read".into(),
+        payload: json!({"path": "a/b", "limit": 10, "z": [1, "é"], "a": null}),
+    };
+    assert_eq!(
+        operation.digest().unwrap(),
+        "e27d5f5eb98a712705dec0c6addd5fe2f6fb6cf1515cd380dec0ad1fd1460830"
+    );
+}
+
 #[test]
 fn frames_split_from_any_chunking_of_the_stream() {
     let first = HostFrame::Ping { nonce: 7 };

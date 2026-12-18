@@ -80,7 +80,10 @@ pub(crate) fn request_allowed(request: &Request) -> bool {
         && request.owner.is_none()
         && !request.replay
         && request.age_ms.is_none()
-        && request.digest == crate::wire::digest(&request.operation)
+        && request
+            .operation
+            .digest()
+            .is_ok_and(|digest| digest == request.digest)
         && RunnerVerb::parse(&request.operation.verb).is_some_and(|verb| {
             matches!(
                 verb,

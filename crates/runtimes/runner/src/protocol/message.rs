@@ -196,6 +196,26 @@ pub struct Operation {
     pub payload: Value,
 }
 
+impl Operation {
+    /// Lowercase hex SHA-256 of the operation's canonical (RFC 8785) JSON:
+    /// the request digest the runner keys a call by, so host and runner
+    /// must compute it alike.
+    ///
+    /// # Errors
+    /// The operation has no canonical JSON form.
+    pub fn digest(&self) -> serde_json::Result<String> {
+        use sha2::{Digest as _, Sha256};
+        use std::fmt::Write as _;
+        let bytes = serde_json_canonicalizer::to_vec(self)?;
+        Ok(Sha256::digest(bytes)
+            .iter()
+            .fold(String::with_capacity(64), |mut text, byte| {
+                let _ = write!(text, "{byte:02x}");
+                text
+            }))
+    }
+}
+
 /// One request.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
