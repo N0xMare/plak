@@ -90,6 +90,8 @@ mod placeholders;
 mod provenance;
 mod record_tests;
 mod reopen;
+#[cfg(feature = "test-hooks")]
+mod restored_decisions;
 mod retired_composition;
 mod seeded_history;
 mod segment_pressure;

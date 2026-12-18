@@ -1,0 +1,179 @@
+//! A restored effect decision with calls after it. The fixtures use the
+//! ledger-retirement batch model and the ledger headroom hook.
+
+use super::*;
+
+/// Asks for an effect decision only for the listed call ids.
+struct DecideOnCalls(ToolPolicyRevision, Vec<u128>);
+
+impl ToolPolicy for DecideOnCalls {
+    fn revision(&self) -> ToolPolicyRevision {
+        self.0.clone()
+    }
+
+    fn evaluate(&self, request: ToolPolicyRequest) -> ToolPolicyFuture {
+        let decide = self
+            .1
+            .contains(&request.invocation().call_id().as_uuid().as_u128());
+        Box::pin(async move {
+            Ok(if decide {
+                ToolPolicyDecision::DecisionRequired(EffectDecisionPrompt::new("approve one call"))
+            } else {
+                ToolPolicyDecision::Allowed
+            })
+        })
+    }
+}
+
+/// One mutating batch of `probe` calls 0x6000.. whose `decide` calls need an
+/// approval, over a tool that records what it ran.
+struct DecisionBatch {
+    workspace: Arc<WorkspacePolicy>,
+    descriptor: ResolvedModelDescriptor,
+    authority: RuntimeModelAuthority,
+    model: Arc<plakous_test_support::ScriptedModel>,
+    tool: Arc<plakous_test_support::ScriptedTool>,
+    registry: FrozenToolRegistry,
+    decide: Vec<u128>,
+}
+
+impl DecisionBatch {
+    fn new(directory: &std::path::Path, calls: usize, decide: &[u128]) -> TestResult<Self> {
+        let descriptor = durable_test_descriptor("test.route")?;
+        let authority = artifact_authority(&descriptor, 1)?;
+        let model = ledger_retirement::batch_model_for_calls(
+            &descriptor,
+            &authority,
+            [vec![("probe".to_owned(), "{}".to_owned()); calls]],
+        )?;
+        let tool = Arc::new(plakous_test_support::ScriptedTool::new(
+            (0..calls).map(|_| ToolOutcome::success_text("ok")),
+        ));
+        Ok(Self {
+            workspace: Arc::new(WorkspacePolicy::host(directory, ".")?),
+            descriptor,
+            authority,
+            model,
+            registry: mutating_tool_registry_over(Arc::clone(&tool))?,
+            tool,
+            decide: decide.to_vec(),
+        })
+    }
+
+    fn builder(&self) -> TestResult<AgentBuilder> {
+        let configured = configured_test_model(
+            self.model.clone(),
+            self.descriptor.clone(),
+            self.authority.clone(),
+            &self.registry,
+            LocalDurabilityDisposition::DurableRequired,
+            ContextAdmissionRequirement::AnyBounded,
+        )?;
+        Ok(AgentBuilder::new(
+            configured,
+            self.registry.clone(),
+            Arc::clone(&self.workspace),
+        )
+        .tool_policy(Arc::new(DecideOnCalls(
+            ToolPolicyRevision::new("test.decide-on-calls", 1)?,
+            self.decide.clone(),
+        )))
+        .request_policy(AgentRequestPolicy::new(
+            GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
+            ReasoningPolicy::Disabled,
+        ))
+        .identity_sources(
+            Arc::new(FixedClock::new(Timestamp::new(10, 0)?)),
+            Arc::new(SystemIdGenerator),
+        ))
+    }
+
+    /// The call ids the tool ran, in order.
+    fn ran(&self) -> Vec<u128> {
+        self.tool
+            .captured()
+            .into_iter()
+            .map(|invocation| invocation.call_id().as_uuid().as_u128())
+            .collect()
+    }
+}
+
+/// Starts `command` and crashes its driver once the batch pauses for an
+/// effect decision; returns that pause's address.
+async fn crash_at_the_decision(
+    sessions: &DurableSessionRuntime,
+    batch: &DecisionBatch,
+    name: &str,
+    command: &CommandId,
+) -> TestResult<DurableSessionAddress> {
+    let original = sessions
+        .create(&format!("create:{name}"), batch.builder()?)
+        .await?;
+    let _turn = original
+        .start(command.clone(), "run the batch")
+        .await?
+        .into_turn()
+        .ok_or("root unexpectedly duplicated")?;
+    let address = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let checkpoint = original.checkpoint();
+            if matches!(
+                checkpoint.lifecycle(),
+                RuntimeLifecycle::Working {
+                    recovery_phase: WorkingRecoveryPhase::EffectDecision,
+                    ..
+                }
+            ) {
+                break DurableSessionAddress::new(
+                    original.session_id(),
+                    original.branch_id(),
+                    checkpoint.id(),
+                );
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    original.abort_driver_for_test();
+    tokio::task::yield_now().await;
+    Ok(address)
+}
+
+/// A restored effect decision with calls after it runs the rest of the batch
+/// in source order: the call before the pause is not run again, the approved
+/// call runs once and the call after it runs once.
+#[tokio::test]
+async fn a_restored_decision_runs_the_calls_after_it_once_in_order() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let batch = DecisionBatch::new(directory.path(), 3, &[0x6001])?;
+    let store = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
+    let command = CommandId::new("root:decision-suffix")?;
+    let address = crash_at_the_decision(&sessions, &batch, "decision-suffix", &command).await?;
+    assert_eq!(batch.ran(), [0x6000]);
+    let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
+        .open("open:decision-suffix", address, batch.builder()?)
+        .await?
+    else {
+        return Err("pending decision did not restore as working".into());
+    };
+    let decision = turn
+        .pending_decision()
+        .ok_or("restored effect decision was absent")?
+        .clone();
+    turn.control()
+        .allow_effect(
+            decision,
+            EffectDecisionAuditId::new("test:decision-suffix")?,
+        )
+        .await?;
+    let result = tokio::time::timeout(Duration::from_secs(10), turn.result().result()).await??;
+    assert!(
+        matches!(result.outcome(), TurnResultOutcome::Completed(_)),
+        "{:?}",
+        result.outcome()
+    );
+    assert_eq!(batch.ran(), [0x6000, 0x6001, 0x6002]);
+    agent.shutdown().await?;
+    Ok(())
+}
