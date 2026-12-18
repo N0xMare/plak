@@ -437,7 +437,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         let request = Request {
             request_id: link.next_id(),
             class: RequestClass::TreeOperation {
-                tree_id: self.store.claim().tree_id.clone(),
+                tree_id: self.store.tree_id().to_owned(),
                 operation_id: intent.step_key(id),
             },
             owner: None,

@@ -215,7 +215,6 @@ pub struct ProductAgentTree {
 }
 
 mod commands;
-mod custody;
 mod epoch_bound;
 mod lineage;
 mod loss_notice;
@@ -230,11 +229,10 @@ mod tree_store;
 mod turns;
 
 pub use commands::{AgentCommand, AgentCommandKind, CommandFact};
-pub use custody::{CustodyClaim, CustodyHost, HostInstance};
 use lineage::TreeLineage;
 pub use lineage::{ForkedFrom, NodeLineId, NodePlacement, NodeWorkspace, TreeEpochs};
 pub use loss_notice::split_loss_notice;
-pub use tree_store::{PersistedTree, Revision, TreeStoreError, TreeStoreErrorKind, fence_revision};
+pub use tree_store::{PersistedTree, TreeStoreError, TreeStoreErrorKind, fence_revision};
 
 impl ProductAgentTree {
     /// One persisted message by id, for a deliverer that holds only the id.
@@ -272,15 +270,6 @@ impl ProductAgentTree {
     /// Every node, keyed by agent id. The store writes these rows verbatim.
     pub fn nodes(&self) -> &BTreeMap<String, NodeRecord> {
         &self.nodes
-    }
-
-    /// Records the revision a store acknowledged for this handle.
-    ///
-    /// The store's compare-and-swap token: the next save must
-    /// find exactly this revision, so a handle that publishes without
-    /// acknowledging is refused rather than allowed to overwrite.
-    pub fn acknowledge_revision(&mut self, revision: Revision) {
-        self.stored_revision = revision.value();
     }
 
     /// Every node's compiled grant, keyed by agent id.

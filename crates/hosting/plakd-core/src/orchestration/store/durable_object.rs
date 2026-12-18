@@ -9,10 +9,7 @@ use std::sync::{
 use crate::hosted::cloud::sql::{
     Admission, Bind, Database, Error, SchemaStep, Sql, admit_in, sql_i64,
 };
-use crate::orchestration::tree::{
-    CustodyClaim, CustodyHost, HostInstance, PersistedTree, ProductAgentTree, Revision,
-    TreeStoreError, fence_revision,
-};
+use crate::orchestration::tree::{PersistedTree, ProductAgentTree, TreeStoreError, fence_revision};
 
 use super::cells::CHUNK_SCHEMA;
 use super::rows::{load_tree, write_tree};
@@ -47,7 +44,7 @@ const OBJECTS: &[&str] = &[
 pub struct DoTreeStore<D> {
     database: D,
     admission: Admission,
-    claim: CustodyClaim,
+    tree_id: String,
     baseline: Mutex<Option<PersistedTree>>,
     invalidate: AtomicBool,
 }
@@ -78,37 +75,15 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
             Ok::<_, TreeStoreError>((admission, component))
         })?;
         Ok((
-            Self::with_admission(tree_id, database, admission)?,
+            Self {
+                database,
+                admission,
+                tree_id,
+                baseline: Mutex::new(None),
+                invalidate: AtomicBool::new(false),
+            },
             component,
         ))
-    }
-
-    fn with_admission(
-        tree_id: String,
-        database: D,
-        admission: Admission,
-    ) -> Result<Self, TreeStoreError> {
-        let fence = admission.generation();
-        // This identity is only a local claim; runner binds have their own
-        // identity.
-        let host = CustodyHost {
-            host_id: tree_id.clone(),
-            instance: HostInstance::parse(&format!("0-{fence:016x}"))
-                .map_err(TreeStoreError::corrupt)?,
-            binary: None,
-            host_name: "tree coordinator".to_owned(),
-        };
-        Ok(Self {
-            database,
-            admission,
-            claim: CustodyClaim {
-                tree_id,
-                host,
-                fence,
-            },
-            baseline: Mutex::new(None),
-            invalidate: AtomicBool::new(false),
-        })
     }
 
     /// This activation's exact generation. Do not route it through a JS Number.
@@ -123,10 +98,10 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
         self.admission.schema_revision()
     }
 
-    /// This coordinator generation's claim over its tree.
+    /// The tree this coordinator holds.
     #[must_use]
-    pub fn claim(&self) -> &CustodyClaim {
-        &self.claim
+    pub fn tree_id(&self) -> &str {
+        &self.tree_id
     }
 
     fn transaction<T>(
@@ -145,7 +120,7 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
         if self.invalidate.swap(false, Ordering::Relaxed) {
             *baseline = None;
         }
-        let result = if tree_id == self.claim.tree_id {
+        let result = if tree_id == self.tree_id {
             self.database.transaction(|tx| {
                 self.admission.require_current(tx)?;
                 operation(tx, &mut baseline)
@@ -157,13 +132,6 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
             *baseline = None;
         }
         result
-    }
-
-    fn require_claim(&self, claim: &CustodyClaim) -> Result<(), TreeStoreError> {
-        if *claim != self.claim {
-            return Err(TreeStoreError::not_in_custody("stale tree custody claim"));
-        }
-        Ok(())
     }
 
     /// Whether the store already holds this tree, without decoding it.
@@ -183,7 +151,7 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
         &self,
         read: impl FnOnce(&D::Tx<'_>, Option<&ProductAgentTree>) -> Result<T, TreeStoreError>,
     ) -> Result<T, TreeStoreError> {
-        let id = &self.claim.tree_id;
+        let id = &self.tree_id;
         self.transaction(id, |tx, cached| {
             Self::refresh(tx, id, cached)?;
             read(tx, cached.as_ref().map(PersistedTree::rows))
@@ -194,32 +162,8 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
         &self,
         read: impl FnOnce(&D::Tx<'_>) -> Result<T, TreeStoreError>,
     ) -> Result<T, TreeStoreError> {
-        self.transaction(&self.claim.tree_id, |tx, _| read(tx))
+        self.transaction(&self.tree_id, |tx, _| read(tx))
     }
-    /// Publishes a tree and additional coordinator-local SQL in one fenced
-    /// transaction. The callback sees the proposed tree rows and must not
-    /// mutate the tree tables or dispatch effects; any refusal rolls the
-    /// whole publication back.
-    pub fn save_with<T>(
-        &self,
-        tree: &ProductAgentTree,
-        claim: &CustodyClaim,
-        alongside: impl FnOnce(&D::Tx<'_>) -> Result<T, TreeStoreError>,
-    ) -> Result<(Revision, T), TreeStoreError> {
-        let tree_id = &tree.tree_id;
-        self.transaction(tree_id, |tx, cached| {
-            self.require_claim(claim)?;
-            Self::refresh(tx, tree_id, cached)?;
-            Self::publish(tx, cached.as_ref(), tree)?;
-            let extra = alongside(tx)?;
-            // An external save can carry process-local state. Cache rows
-            // only after reconstructing them from the committed tables.
-            Self::discard_settled(tx, tree_id)?;
-            *cached = None;
-            Ok((Revision::published(tree.revision), extra))
-        })
-    }
-
     pub(crate) fn update_with<T>(
         &self,
         update: impl FnOnce(&D::Tx<'_>, &mut ProductAgentTree) -> Result<T, TreeStoreError>,
@@ -237,7 +181,7 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
         &self,
         update: impl FnOnce(&D::Tx<'_>, &mut Option<ProductAgentTree>) -> Result<T, TreeStoreError>,
     ) -> Result<T, TreeStoreError> {
-        let tree_id = &self.claim.tree_id;
+        let tree_id = &self.tree_id;
         self.transaction(tree_id, |tx, cached| {
             Self::refresh(tx, tree_id, cached)?;
             let mut tree = cached.clone().map(PersistedTree::into_rows);
@@ -269,7 +213,7 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
 
     #[cfg(test)]
     pub(crate) fn assert_hosted_baseline(&self) -> Result<(), TreeStoreError> {
-        let id = &self.claim.tree_id;
+        let id = &self.tree_id;
         self.transaction(id, |tx, cached| {
             let baseline = cached
                 .as_ref()

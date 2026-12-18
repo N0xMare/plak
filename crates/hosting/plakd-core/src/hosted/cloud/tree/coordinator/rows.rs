@@ -68,7 +68,7 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
 
     /// Loads a committed root row in the current coordinator generation.
     pub fn product_session(&self, id: &str) -> Result<Option<SessionRow>> {
-        self.read_with(|tx| session(tx, &self.claim().tree_id, id))
+        self.read_with(|tx| session(tx, self.tree_id(), id))
     }
 
     /// Loads committed views for a root or child conversation.

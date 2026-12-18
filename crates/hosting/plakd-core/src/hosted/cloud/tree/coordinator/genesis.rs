@@ -74,7 +74,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         now: i64,
     ) -> Result<Value> {
         let (id, epoch, runner) = (&request.tree_id, &request.profile.epoch, &request.runner);
-        if id != &self.store.claim().tree_id
+        if id != self.store.tree_id()
             || request.home_id.is_empty()
             || request.settings_revision == 0
             || runner.validate().is_err()

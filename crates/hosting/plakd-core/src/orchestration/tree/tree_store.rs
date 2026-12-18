@@ -45,8 +45,8 @@ pub enum TreeStoreErrorKind {
         /// Maximum supported format revision.
         readable: u64,
     },
-    /// The write's custody claim no longer holds the tree: it was released or
-    /// superseded. Nothing was written.
+    /// This coordinator generation no longer holds the tree: a newer
+    /// activation fenced it, or the tree was deleted. Nothing was written.
     NotInCustody,
 }
 
@@ -207,34 +207,6 @@ impl PersistedTree {
 
     pub(crate) fn into_rows(self) -> ProductAgentTree {
         self.0
-    }
-}
-
-/// The revision a store acknowledged for one published tree.
-///
-/// Only a store publish mints one, so the only way a handle's
-/// `stored_revision` can move is a publish that actually happened.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[must_use = "a published revision the caller does not acknowledge leaves its handle stale"]
-pub struct Revision(u64);
-
-impl Revision {
-    /// The revision a store just published. Called by a store implementation
-    /// reporting what it wrote.
-    pub const fn published(value: u64) -> Self {
-        Self(value)
-    }
-
-    /// The acknowledged revision as a number, for a store's own fence.
-    #[must_use]
-    pub const fn value(self) -> u64 {
-        self.0
-    }
-}
-
-impl std::fmt::Display for Revision {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{}", self.0)
     }
 }
 

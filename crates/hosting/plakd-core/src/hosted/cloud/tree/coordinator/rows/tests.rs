@@ -5,7 +5,7 @@ use plakd_wire_types::topology::WriterMode;
 use plakous::sessions::{AgentSessions, SessionLocator, SessionOperationId, feed::FeedSeq};
 
 use crate::hosted::binding::CompositionSelection;
-use crate::hosted::cloud::sql::{self, NativeDatabase};
+use crate::hosted::cloud::sql::{self, NativeDatabase, NativeTransaction};
 use crate::hosted::cloud::{Acknowledgement, Delivery, Receipt, Settlement};
 use crate::hosted::product::{CommandEffect, EffectOutcome, line_object};
 use crate::hosted::sessions::SessionNode;
@@ -223,27 +223,40 @@ fn fixture(path: &Path) -> (ProductAgentTree, SessionRow, Submission, String) {
     (tree, row, submission, child)
 }
 
+/// Publishes `tree` and runs `alongside` in one fenced coordinator
+/// transaction; any refusal rolls both back.
+fn save<T>(
+    store: &DoTreeStore<NativeDatabase>,
+    tree: &ProductAgentTree,
+    alongside: impl FnOnce(&NativeTransaction<'_>) -> std::result::Result<T, TreeStoreError>,
+) -> std::result::Result<T, TreeStoreError> {
+    store.coordinate(|tx, current| {
+        let result = alongside(tx)?;
+        *current = Some(tree.clone());
+        Ok(result)
+    })
+}
+
 #[tokio::test]
 async fn coordinator_store_replays_ordered_root_and_child_effects_after_reset() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("coordinator.sqlite3");
     let (tree, row, submission, _) = fixture(directory.path());
     let (store, object) = open(&path);
-    let (_, staged) = store
-        .save_with(&tree, store.claim(), |tx| {
-            assert_eq!(save_session(tx, &tree, &row)?, 1);
-            submit(tx, ROOT, &submission)?;
-            let staged = [
-                command_effect(tx, &tree, &submission.command_id)?,
-                command_effect(tx, &tree, "a-child")?,
-                command_effect(tx, &tree, "b-child")?,
-            ];
-            for effect in &staged {
-                enqueue_effect(tx, &object, effect, 50)?;
-            }
-            Ok(staged)
-        })
-        .unwrap();
+    let staged = save(&store, &tree, |tx| {
+        assert_eq!(save_session(tx, &tree, &row)?, 1);
+        submit(tx, ROOT, &submission)?;
+        let staged = [
+            command_effect(tx, &tree, &submission.command_id)?,
+            command_effect(tx, &tree, "a-child")?,
+            command_effect(tx, &tree, "b-child")?,
+        ];
+        for effect in &staged {
+            enqueue_effect(tx, &object, effect, 50)?;
+        }
+        Ok(staged)
+    })
+    .unwrap();
     let (reopened, object) = open(&path);
     assert!(store.product_session(ROOT).is_err());
     assert!(store.outbox_pending(&object, "x", 1).is_err());
@@ -289,14 +302,14 @@ async fn coordinator_store_replays_ordered_root_and_child_effects_after_reset() 
     assert_eq!(outcome, EffectOutcome::Accepted);
 
     let tree = reopened.load(ROOT).unwrap().unwrap().into_rows();
-    let duplicate = reopened.save_with(&tree, reopened.claim(), |tx| {
+    let duplicate = save(&reopened, &tree, |tx| {
         enqueue_effect(tx, &object, &staged[1], 50)
     });
     assert_eq!(
         duplicate.unwrap_err().kind,
         crate::orchestration::tree::TreeStoreErrorKind::MessageIdInUse
     );
-    let aborted = reopened.save_with(&tree, reopened.claim(), |tx| {
+    let aborted = save(&reopened, &tree, |tx| {
         let result = object
             .bind(tx)?
             .acknowledge(&first, 60, |_, frame, receipt| {
@@ -331,17 +344,15 @@ async fn coordinator_store_replays_ordered_root_and_child_effects_after_reset() 
     assert_eq!(pending(&child_line), child_frames);
     assert!(!has_product_receipt("a-child"));
     let acknowledge = |receipt: &Receipt| {
-        reopened
-            .save_with(&tree, reopened.claim(), |tx| {
-                Ok(object
-                    .bind(tx)?
-                    .acknowledge(receipt, 60, |_, frame, receipt| {
-                        settle_effect(tx, &tree, frame, receipt).unwrap();
-                        Ok(())
-                    })?)
-            })
-            .unwrap()
-            .1
+        save(&reopened, &tree, |tx| {
+            Ok(object
+                .bind(tx)?
+                .acknowledge(receipt, 60, |_, frame, receipt| {
+                    settle_effect(tx, &tree, frame, receipt).unwrap();
+                    Ok(())
+                })?)
+        })
+        .unwrap()
     };
     assert_eq!(acknowledge(&second), Acknowledgement::Skipped);
     assert!(!has_product_receipt("b-child"));
@@ -353,11 +364,10 @@ async fn coordinator_store_replays_ordered_root_and_child_effects_after_reset() 
     );
     assert!(has_product_receipt("a-child"));
     assert_eq!(acknowledge(&first), Acknowledgement::Skipped);
-    let (_, applied_again) = reopened
-        .save_with(&tree, reopened.claim(), |tx| {
-            acknowledge_effect(tx, &tree, &staged[1], &first.msg_id, outcome)
-        })
-        .unwrap();
+    let applied_again = save(&reopened, &tree, |tx| {
+        acknowledge_effect(tx, &tree, &staged[1], &first.msg_id, outcome)
+    })
+    .unwrap();
     assert!(!applied_again);
     assert_eq!(acknowledge(&second), Acknowledgement::Settled);
     assert_eq!(pending(&child_line), Vec::<Envelope>::new());
@@ -375,36 +385,33 @@ async fn an_unknown_effect_receipt_is_terminal() {
     let path = directory.path().join("coordinator.sqlite3");
     let (mut tree, row, submission, _) = fixture(directory.path());
     let (store, _) = open(&path);
-    let (revision, effect) = store
-        .save_with(&tree, store.claim(), |tx| {
-            save_session(tx, &tree, &row)?;
-            submit(tx, ROOT, &submission)?;
-            let effect = command_effect(tx, &tree, "a-child")?;
-            assert!(acknowledge_effect(
-                tx,
-                &tree,
-                &effect,
-                "receipt",
-                EffectOutcome::OutcomeUnknown
-            )?);
-            Ok(effect)
-        })
-        .unwrap();
-    tree.acknowledge_revision(revision);
+    let effect = save(&store, &tree, |tx| {
+        save_session(tx, &tree, &row)?;
+        submit(tx, ROOT, &submission)?;
+        let effect = command_effect(tx, &tree, "a-child")?;
+        assert!(acknowledge_effect(
+            tx,
+            &tree,
+            &effect,
+            "receipt",
+            EffectOutcome::OutcomeUnknown
+        )?);
+        Ok(effect)
+    })
+    .unwrap();
+    tree.stored_revision = tree.revision;
     for outcome in [EffectOutcome::Accepted, EffectOutcome::Rejected] {
         assert!(
-            store
-                .save_with(&tree, store.claim(), |tx| {
-                    acknowledge_effect(tx, &tree, &effect, "receipt", outcome)
-                })
-                .is_err()
+            save(&store, &tree, |tx| {
+                acknowledge_effect(tx, &tree, &effect, "receipt", outcome)
+            })
+            .is_err()
         );
     }
-    let (_, repeated) = store
-        .save_with(&tree, store.claim(), |tx| {
-            acknowledge_effect(tx, &tree, &effect, "receipt", EffectOutcome::OutcomeUnknown)
-        })
-        .unwrap();
+    let repeated = save(&store, &tree, |tx| {
+        acknowledge_effect(tx, &tree, &effect, "receipt", EffectOutcome::OutcomeUnknown)
+    })
+    .unwrap();
     assert!(!repeated);
 }
 
@@ -422,24 +429,26 @@ async fn coordinator_store_rolls_back_tree_and_product_on_cursor_or_receipt_conf
         plakd_wire_types::views::transcript::TranscriptRow::assistant("é".repeat(1_100_000)),
     );
     let writes = ViewWrites::between(&SessionViews::empty(), &view);
-    let (revision, effect) = store
-        .save_with(&tree, store.claim(), |tx| {
-            save_session(tx, &tree, &row)?;
-            submit(tx, ROOT, &submission)?;
-            save_views(tx, ROOT, tree.node(ROOT).unwrap(), &writes, &view, false)?;
-            save_views(tx, &child, tree.node(CHILD).unwrap(), &writes, &view, false)?;
-            let effect = command_effect(tx, &tree, &submission.command_id)?;
-            assert!(acknowledge_effect(
-                tx,
-                &tree,
-                &effect,
-                "receipt",
-                EffectOutcome::Accepted
-            )?);
-            Ok(effect)
-        })
-        .unwrap();
-    tree.acknowledge_revision(revision);
+    // The child's views need its published conversation rows.
+    save(&store, &tree, |_| Ok(())).unwrap();
+    tree.stored_revision = tree.revision;
+    let effect = save(&store, &tree, |tx| {
+        save_session(tx, &tree, &row)?;
+        submit(tx, ROOT, &submission)?;
+        save_views(tx, ROOT, tree.node(ROOT).unwrap(), &writes, &view, false)?;
+        save_views(tx, &child, tree.node(CHILD).unwrap(), &writes, &view, false)?;
+        let effect = command_effect(tx, &tree, &submission.command_id)?;
+        assert!(acknowledge_effect(
+            tx,
+            &tree,
+            &effect,
+            "receipt",
+            EffectOutcome::Accepted
+        )?);
+        Ok(effect)
+    })
+    .unwrap();
+    tree.stored_revision = tree.revision;
     drop(store);
     let (store, _) = open(&path);
     assert_eq!(store.product_views(ROOT).unwrap().unwrap(), view);
@@ -448,12 +457,12 @@ async fn coordinator_store_rolls_back_tree_and_product_on_cursor_or_receipt_conf
     edited.title = Some("do not publish".to_owned());
     tree.append_epoch(OrchestrationSnapshot::unpinned("next"))
         .unwrap();
-    let stale = store.save_with(&tree, store.claim(), |tx| {
+    let stale = save(&store, &tree, |tx| {
         save_session(tx, &tree, &edited)?;
         save_views(tx, ROOT, tree.node(ROOT).unwrap(), &writes, &view, false)
     });
     assert!(stale.is_err());
-    let contradiction = store.save_with(&tree, store.claim(), |tx| {
+    let contradiction = save(&store, &tree, |tx| {
         save_session(tx, &tree, &edited)?;
         acknowledge_effect(tx, &tree, &effect, "receipt", EffectOutcome::Rejected)
     });
@@ -462,7 +471,7 @@ async fn coordinator_store_rolls_back_tree_and_product_on_cursor_or_receipt_conf
     // that compares the cursor alone never misses a row change.
     let mut rewrite = ViewWrites::between(&view, &view);
     rewrite.touched.clone_from(&writes.touched);
-    let unmoved = store.save_with(&tree, store.claim(), |tx| {
+    let unmoved = save(&store, &tree, |tx| {
         assert_eq!(
             view_state(tx, ROOT)?.map(|(seq, _)| seq.get()),
             Some(view.cursor.get())
@@ -482,10 +491,9 @@ async fn coordinator_store_rolls_back_tree_and_product_on_cursor_or_receipt_conf
     );
     assert_eq!(store.product_session(ROOT).unwrap().unwrap().title, None);
     assert_eq!(store.product_views(ROOT).unwrap().unwrap(), view);
-    let (_, repeated) = store
-        .save_with(&tree, store.claim(), |tx| {
-            acknowledge_effect(tx, &tree, &effect, "receipt", EffectOutcome::Accepted)
-        })
-        .unwrap();
+    let repeated = save(&store, &tree, |tx| {
+        acknowledge_effect(tx, &tree, &effect, "receipt", EffectOutcome::Accepted)
+    })
+    .unwrap();
     assert!(!repeated);
 }
