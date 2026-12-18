@@ -6,19 +6,10 @@ use std::path::Path;
 use tempfile::tempdir;
 
 #[test]
-fn missing_key_remedy_names_the_gateway_environment() {
-    let remedy = missing_api_key_message("openai");
-    assert!(remedy.contains("plak-gateway key set openai"));
-    assert!(remedy.contains("set OPENAI_API_KEY in the gateway service's environment"));
-}
-
-#[test]
 fn every_account_remedy_names_the_gateway_command() {
     let directory = tempdir().unwrap();
     let paths = AccountHome::new(directory.path().join("home"));
     let remedies = [
-        missing_api_key_message("anthropic"),
-        missing_api_key_message("openrouter/work"),
         resolve_api_key(&paths, "codex").unwrap_err(),
         set_api_key(&paths, "codex", zeroize::Zeroizing::new("key".into()))
             .unwrap_err()
@@ -35,10 +26,9 @@ fn every_account_remedy_names_the_gateway_command() {
 }
 
 #[test]
-fn named_api_keys_are_disjoint_from_defaults_siblings_and_generic_secrets() {
+fn named_api_keys_are_disjoint_from_defaults_and_siblings() {
     let directory = tempdir().unwrap();
     let paths = AccountHome::new(directory.path().join("home"));
-    set_named_secret(&paths, "work", "generic-secret").unwrap();
     for vertical in ["openai", "anthropic", "xai-api", "openrouter"] {
         let account = format!("{vertical}/work");
         let sibling = format!("{vertical}/personal");
@@ -75,13 +65,6 @@ fn named_api_keys_are_disjoint_from_defaults_siblings_and_generic_secrets() {
             format!("{vertical}-personal-key")
         );
     }
-    assert_eq!(
-        read_named_secret(&paths, "work")
-            .unwrap()
-            .unwrap()
-            .expose_secret(),
-        "generic-secret"
-    );
 }
 
 fn unshadowed_api_key_account() -> Option<&'static str> {
@@ -154,9 +137,6 @@ fn the_amp_token_is_a_default_only_service_key_file() {
     assert_eq!(env_var_for_account("amp/work"), None);
     // A service key is not a model route.
     assert!("amp".parse::<AccountRef>().is_err());
-    let remedy = missing_api_key_message("amp");
-    assert!(remedy.contains("Amp API key is not set; run `plak-gateway key set amp`"));
-    assert!(remedy.contains("AMP_PAT"));
     let dir = tempdir().unwrap();
     let paths = AccountHome::new(dir.path().join(".plak"));
     paths.ensure_layout().unwrap();
@@ -251,133 +231,132 @@ fn secret_names_follow_the_template_name_grammar() {
 }
 
 #[test]
-fn named_secrets_are_private_files_listed_by_name_only() {
+fn named_api_keys_are_private_files_listed_by_name_only() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = tempdir().unwrap();
     let paths = AccountHome::new(dir.path().join("home"));
-    assert_eq!(list_named_secrets(&paths).unwrap(), Vec::<String>::new());
-    assert!(read_named_secret(&paths, "github").unwrap().is_none());
-    assert!(!remove_named_secret(&paths, "github").unwrap());
+    let key = |value: &str| zeroize::Zeroizing::new(value.to_owned());
+    let openai = Vertical::OpenAi;
+    assert_eq!(
+        list_shelf_secrets(&paths, openai).unwrap(),
+        Vec::<String>::new()
+    );
+    assert!(resolve_api_key(&paths, "openai/github").unwrap().is_none());
+    assert!(!clear_api_key(&paths, "openai/github").unwrap());
 
-    set_named_secret(&paths, "github", "  ghp-offline-fixture\n").unwrap();
-    set_named_secret(&paths, "linear", "lin-offline-fixture").unwrap();
-    let file = home::secret_shelf_file(paths.home(), SecretShelf::Named, "github");
+    set_api_key(&paths, "openai/github", key("  sk-offline-fixture\n")).unwrap();
+    set_api_key(&paths, "openai/linear", key("sk-linear-fixture")).unwrap();
+    let file = home::secret_shelf_file(paths.home(), openai, "github");
     assert_eq!(
         file,
-        home::secrets_dir(paths.home()).join("named/github.secret")
+        home::secrets_dir(paths.home()).join("api/openai/github.secret")
     );
+    let shelf = home::secret_shelf_dir(paths.home(), openai);
     let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode(&file), 0o600);
+    assert_eq!(mode(&shelf), 0o700);
     assert_eq!(
-        mode(&home::secret_shelf_dir(paths.home(), SecretShelf::Named)),
-        0o700
+        resolve_api_key(&paths, "openai/github").unwrap().unwrap(),
+        "sk-offline-fixture"
     );
     assert_eq!(
-        read_named_secret(&paths, "github")
-            .unwrap()
-            .unwrap()
-            .expose_secret(),
-        "ghp-offline-fixture"
+        list_shelf_secrets(&paths, openai).unwrap(),
+        ["github", "linear"]
     );
-    let listed = list_named_secrets(&paths).unwrap();
-    assert_eq!(listed, ["github", "linear"]);
-    let debug = format!("{:?}", read_named_secret(&paths, "github").unwrap());
-    assert!(!debug.contains("ghp-offline-fixture"), "{debug}");
+    let debug = format!("{:?}", read_shelf_secret(&paths, openai, "github").unwrap());
+    assert!(!debug.contains("sk-offline-fixture"), "{debug}");
 
     // A replacement overwrites; no staging file survives.
-    set_named_secret(&paths, "github", "ghp-second").unwrap();
+    set_api_key(&paths, "openai/github", key("sk-second")).unwrap();
     assert_eq!(
-        read_named_secret(&paths, "github")
-            .unwrap()
-            .unwrap()
-            .expose_secret(),
-        "ghp-second"
+        resolve_api_key(&paths, "openai/github").unwrap().unwrap(),
+        "sk-second"
     );
-    assert_eq!(
-        fs::read_dir(home::secret_shelf_dir(paths.home(), SecretShelf::Named))
-            .unwrap()
-            .count(),
-        2
-    );
+    assert_eq!(fs::read_dir(&shelf).unwrap().count(), 2);
 
     // A file other users can read is refused, not used.
     fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-    let refused = read_named_secret(&paths, "github").unwrap_err();
+    let refused = resolve_api_key(&paths, "openai/github").unwrap_err();
     assert!(
         refused.contains("is not a private single-link file"),
         "{refused}"
     );
     assert!(refused.contains("chmod 600"), "{refused}");
-    // So is a permissive named directory.
+    // So is a permissive shelf directory.
     fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
-    fs::set_permissions(
-        home::secret_shelf_dir(paths.home(), SecretShelf::Named),
-        fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
+    fs::set_permissions(&shelf, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(
-        read_named_secret(&paths, "github")
+        resolve_api_key(&paths, "openai/github")
             .unwrap_err()
             .contains("chmod 700")
     );
-    assert!(list_named_secrets(&paths).is_err());
-    assert!(set_named_secret(&paths, "github", "x").is_err());
-    fs::set_permissions(
-        home::secret_shelf_dir(paths.home(), SecretShelf::Named),
-        fs::Permissions::from_mode(0o700),
-    )
-    .unwrap();
+    assert!(list_shelf_secrets(&paths, openai).is_err());
+    assert!(set_api_key(&paths, "openai/github", key("x")).is_err());
+    fs::set_permissions(&shelf, fs::Permissions::from_mode(0o700)).unwrap();
 
     // A hard link could alias the secret elsewhere: refused too.
     let alias = dir.path().join("alias");
     fs::hard_link(&file, &alias).unwrap();
     assert!(
-        read_named_secret(&paths, "github")
+        resolve_api_key(&paths, "openai/github")
             .unwrap_err()
             .contains("single-link")
     );
     fs::remove_file(&alias).unwrap();
 
-    assert!(remove_named_secret(&paths, "github").unwrap());
-    assert!(!remove_named_secret(&paths, "github").unwrap());
-    assert_eq!(list_named_secrets(&paths).unwrap(), ["linear"]);
+    assert!(clear_api_key(&paths, "openai/github").unwrap());
+    assert!(!clear_api_key(&paths, "openai/github").unwrap());
+    assert_eq!(list_shelf_secrets(&paths, openai).unwrap(), ["linear"]);
 
-    for (name, value) in [("Bad", "v"), ("ok", ""), ("ok", "a\u{7}b")] {
-        assert!(set_named_secret(&paths, name, value).is_err(), "{name}");
+    for (account, value) in [
+        ("openai/Bad", "v"),
+        ("openai/ok", ""),
+        ("openai/ok", "a\u{7}b"),
+    ] {
+        assert!(
+            set_api_key(&paths, account, key(value)).is_err(),
+            "{account}"
+        );
     }
-    assert!(set_named_secret(&paths, "big", &"x".repeat(MAX_NAMED_SECRET_BYTES + 1)).is_err());
+    let big = "x".repeat(MAX_NAMED_SECRET_BYTES + 1);
+    assert!(set_api_key(&paths, "openai/big", key(&big)).is_err());
 }
 
 #[test]
-fn all_secret_shelves_accept_owner_read_only_and_refuse_shared_or_unreadable_modes() {
+fn secret_shelves_accept_owner_read_only_and_refuse_shared_or_unreadable_modes() {
     use std::os::unix::fs::PermissionsExt as _;
     let root = tempdir().unwrap();
     let paths = AccountHome::new(root.path().join("home"));
-    for shelf in [
-        SecretShelf::Named,
-        SecretShelf::Runner,
-        SecretShelf::Web,
-        SecretShelf::Api(Vertical::OpenAi),
-    ] {
-        set_shelf_secret(&paths, shelf, "work", "synthetic-secret").unwrap();
-        let path = home::secret_shelf_dir(paths.home(), shelf).join("work.secret");
-        for mode in [0o400, 0o600] {
-            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
-            assert_eq!(
-                read_shelf_secret(&paths, shelf, "work")
-                    .unwrap()
-                    .unwrap()
-                    .expose_secret(),
-                "synthetic-secret"
-            );
-        }
-        for mode in [0o000, 0o200, 0o440, 0o604, 0o644] {
-            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
-            assert!(
-                read_shelf_secret(&paths, shelf, "work").is_err(),
-                "{shelf:?}: {mode:o}"
-            );
-        }
+    set_api_key(
+        &paths,
+        "openai/work",
+        zeroize::Zeroizing::new("synthetic-secret".to_owned()),
+    )
+    .unwrap();
+    // The runner shelf has no writer here; lay it out as the runner reads it.
+    let runner = home::secrets_dir(paths.home()).join("runner");
+    fs::create_dir(&runner).unwrap();
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(runner.join("work.secret"), "synthetic-secret").unwrap();
+    let api = home::secret_shelf_dir(paths.home(), Vertical::OpenAi);
+    assert_private_modes(&api, || read_shelf_secret(&paths, Vertical::OpenAi, "work"));
+    assert_private_modes(&runner, || {
+        private_read::read_runner_secret(paths.home(), "work")
+    });
+}
+
+/// `read` returns the shelf's `work` secret only while the file is the
+/// owner's alone and readable by them.
+fn assert_private_modes(shelf: &Path, read: impl Fn() -> Result<Option<NamedSecret>, String>) {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = shelf.join("work.secret");
+    for mode in [0o400, 0o600] {
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(read().unwrap().unwrap().expose_secret(), "synthetic-secret");
+    }
+    for mode in [0o000, 0o200, 0o440, 0o604, 0o644] {
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        assert!(read().is_err(), "{}: {mode:o}", shelf.display());
     }
 }
 

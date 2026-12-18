@@ -55,13 +55,6 @@ impl From<io::Error> for DaemonError {
     }
 }
 
-/// The socket a runner of `version` listens on in `run_directory`. Socket
-/// paths are short (about 100 bytes), so the triple is hashed.
-#[must_use]
-pub fn socket_path(run_directory: &Path, version: &VersionTriple) -> PathBuf {
-    run_directory.join(format!("{}.sock", protocol_key(version)))
-}
-
 /// The frozen job-retention endpoint a daemon serves in its build directory.
 /// Its path is longer than the native socket's, so it, not the native
 /// socket, bounds how long a runner home's path may be.
@@ -132,10 +125,6 @@ mod triple_tests {
         let rebuilt = VersionTriple::current("other", "release");
         assert_eq!(protocol_key(&current), protocol_key(&rebuilt));
         assert_eq!(
-            socket_path(Path::new("run"), &current),
-            socket_path(Path::new("run"), &rebuilt)
-        );
-        assert_eq!(
             crate::retention::NativeBuild::parse(&protocol_key(&current)).map(|b| b.protocol),
             Some(current.protocol)
         );
@@ -171,7 +160,8 @@ mod triple_tests {
                 retention_only: false,
             };
             floors.record("same-host", &floor).unwrap();
-            let socket = socket_path(&directory, version);
+            let socket = directory.join("run/s.sock");
+            private_directory(&directory.join("run")).unwrap();
             let lock = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -197,6 +187,17 @@ mod triple_tests {
     }
 }
 
+/// Serves the native socket without the retention endpoint, for tests of
+/// one daemon in isolation.
+#[cfg(test)]
+pub(crate) async fn serve_socket(
+    service: RunnerService,
+    socket: &Path,
+    idle_grace: Duration,
+) -> Result<(), DaemonError> {
+    serve_socket_inner(service, socket, idle_grace, None).await
+}
+
 /// Serves `service` on `socket` until the runner is idle for `idle_grace`:
 /// no connection with active work, no job or orphan, no service and no unacknowledged answer
 /// (spec 01 §8.4). The socket is removed on the way out.
@@ -207,23 +208,13 @@ mod triple_tests {
 /// of the same version never unlinks or binds a live one's socket, and a
 /// socket found while holding the lock is a dead daemon's.
 ///
-/// # Errors
-///
-/// Another daemon already holds the lock, or the socket cannot be
-/// prepared.
-pub async fn serve_socket(
-    service: RunnerService,
-    socket: &Path,
-    idle_grace: Duration,
-) -> Result<(), DaemonError> {
-    serve_socket_inner(service, socket, idle_grace, None).await
-}
-
-/// Serve the exact native socket and an independent frozen retention endpoint.
-/// The build directory and its parents must already be owned and private.
+/// It also serves the frozen job-retention endpoint in `build_directory`,
+/// which with its parents must already be owned and private.
 ///
 /// # Errors
-/// Refuses unsafe paths, another live daemon, or endpoint I/O failures.
+///
+/// Another daemon already holds the lock, a path is unsafe, or the socket
+/// or the endpoint cannot be prepared.
 pub async fn serve_socket_with_retention(
     service: RunnerService,
     socket: &Path,

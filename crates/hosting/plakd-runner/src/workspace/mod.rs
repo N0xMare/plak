@@ -29,8 +29,3 @@
 
 pub mod git_redirect_fence;
 pub mod occupancy_vcs;
-#[allow(
-    clippy::module_inception,
-    reason = "retain the checkout facts module layout"
-)]
-pub mod workspace;

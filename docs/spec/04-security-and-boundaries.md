@@ -473,7 +473,7 @@ use only their exact named shelf, without environment/default fallback.
 Diagnostics expose only the source or short fingerprint, never a provider
 label or key fragment; OAuth labels are not inferred offline.
 
-API, named and runner secret shelves are disjoint. Config contains
+API and runner secret shelves are disjoint. Config contains
 references, never values. Runner
 names resolve at spawn in the runner's own shelf, never on the host. MCP
 servers authenticate only with named secrets (chapter 02 §2.3); their

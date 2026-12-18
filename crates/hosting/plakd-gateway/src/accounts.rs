@@ -8,7 +8,7 @@
 use std::future::Future;
 use std::time::{Duration, Instant};
 
-use plakd_accounts::home::{AccountHome, SecretShelf};
+use plakd_accounts::home::AccountHome;
 use plakd_accounts::{AccountRef, ServiceKey, Vertical};
 use plakous::application::ApplicationExecutor;
 use plakous::gateway::protocol::admin::{
@@ -393,11 +393,8 @@ impl GatewayAccounts {
                 Some(provider) => self
                     .block_on(self.subscriptions.named_accounts(provider))?
                     .map_err(AccountError::Subscription)?,
-                None => plakd_accounts::secrets::list_shelf_secrets(
-                    &self.home,
-                    SecretShelf::Api(vertical),
-                )
-                .map_err(|_| AccountError::KeyStore)?,
+                None => plakd_accounts::secrets::list_shelf_secrets(&self.home, vertical)
+                    .map_err(|_| AccountError::KeyStore)?,
             };
             for name in names {
                 if let Ok(account) = format!("{}/{name}", vertical.as_str()).parse() {

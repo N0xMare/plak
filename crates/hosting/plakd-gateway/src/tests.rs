@@ -1672,7 +1672,7 @@ fn io_file_and_api_key_writes_refuse_symlinks() {
     // home::secrets::set_api_key refuses writing through a symlink.
     let home_paths = AccountHome::new(dir.path().join("plak-home"));
     home_paths.ensure_layout().unwrap();
-    let shelf = plakd_accounts::home::SecretShelf::Api(plakd_accounts::Vertical::OpenAi);
+    let shelf = plakd_accounts::Vertical::OpenAi;
     let named_dir = plakd_accounts::home::secret_shelf_dir(home_paths.home(), shelf);
     plakd_accounts::home::ensure_secret_shelf_dir(&home_paths, shelf).unwrap();
     let key_link = named_dir.join("sym.secret");

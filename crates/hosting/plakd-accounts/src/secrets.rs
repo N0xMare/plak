@@ -1,11 +1,12 @@
-//! The product home's secret files: API keys (environment > file > unset)
-//! and the named secret shelves, all private to the current user.
+//! The product home's API keys (environment > file > unset): a default
+//! account's key file and each API vertical's shelf of named keys, all
+//! private to the current user.
 
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::home::{self, SecretHome, SecretShelf};
+use crate::home::{self, SecretHome};
 use crate::private_read;
 use crate::{AccountAdmissionError, AccountRef, ServiceKey, Vertical};
 
@@ -99,24 +100,6 @@ pub struct KeyStatus {
     pub shadowed_file_fingerprint: Option<String>,
 }
 
-/// Missing-key diagnostic names the provider, `plak-gateway key set`, and its environment variable.
-#[must_use]
-pub fn missing_api_key_message(account: &str) -> String {
-    let (name, key_account) = match account {
-        "openai" => ("OpenAI", "openai"),
-        "xai-api" => ("xAI", "xai-api"),
-        "anthropic" => ("Anthropic", "anthropic"),
-        "openrouter" => ("OpenRouter", "openrouter"),
-        "amp" => ("Amp", "amp"),
-        other => (other, other),
-    };
-    let fix = format!("{name} API key is not set; run `plak-gateway key set {key_account}`");
-    match env_var_for_account(account) {
-        Some(env) => format!("{fix} or set {env} in the gateway service's environment"),
-        None => fix,
-    }
-}
-
 /// Resolve API key: environment wins over file store.
 pub fn resolve_api_key(paths: &dyn SecretHome, account: &str) -> Result<Option<String>, String> {
     if !is_api_key_account(account) {
@@ -124,10 +107,9 @@ pub fn resolve_api_key(paths: &dyn SecretHome, account: &str) -> Result<Option<S
             "account `{account}` is not an API-key account; use `plak-gateway login` for OAuth accounts"
         ));
     }
-    if let Some((shelf, name)) = named_shelf(account)? {
-        return Ok(
-            read_shelf_secret(paths, shelf, &name)?.map(|secret| secret.expose_secret().to_owned())
-        );
+    if let Some((vertical, name)) = named_shelf(account)? {
+        return Ok(read_shelf_secret(paths, vertical, &name)?
+            .map(|secret| secret.expose_secret().to_owned()));
     }
     if let Some(name) = env_var_for_account(account)
         && std::env::var_os(name).is_some()
@@ -178,8 +160,8 @@ pub fn set_api_key(
     if key.is_empty() || key.len() > MAX_API_KEY_BYTES || key.chars().any(char::is_control) {
         return Err("API key is empty or too large".to_owned().into());
     }
-    if let Some((shelf, name)) = named_shelf(account)? {
-        return store_shelf_secret(paths, shelf, &name, key, true).map(|_| ());
+    if let Some((vertical, name)) = named_shelf(account)? {
+        return store_shelf_secret(paths, vertical, &name, key);
     }
     paths.ensure_layout()?;
     let path = home::api_key_file(
@@ -195,8 +177,8 @@ pub fn clear_api_key(paths: &dyn SecretHome, account: &str) -> Result<bool, ApiK
         return Err(format!("account `{account}` is not an API-key account").into());
     }
     refuse_env_override(account)?;
-    if let Some((shelf, name)) = named_shelf(account)? {
-        return remove_shelf_secret(paths, shelf, &name).map_err(Into::into);
+    if let Some((vertical, name)) = named_shelf(account)? {
+        return remove_shelf_secret(paths, vertical, &name).map_err(Into::into);
     }
     let path = home::api_key_file(
         paths.home(),
@@ -249,21 +231,18 @@ pub fn key_status(paths: &dyn SecretHome, account: &str) -> Result<KeyStatus, St
     }
 }
 
-/// The shelf and name of a named route account's key; `None` for a default
+/// The vertical and name of a named route account's key; `None` for a default
 /// account or a service key, whose key is the home's key file.
-fn named_shelf(account: &str) -> Result<Option<(SecretShelf, String)>, String> {
+fn named_shelf(account: &str) -> Result<Option<(Vertical, String)>, String> {
     if ServiceKey::parse(account).is_some() || is_mcp_key_account(account) {
         return Ok(None);
     }
     let selected: AccountRef = account
         .parse()
         .map_err(|error: AccountAdmissionError| error.to_string())?;
-    Ok(selected.name().map(|name| {
-        (
-            SecretShelf::Api(selected.vertical()),
-            name.as_str().to_owned(),
-        )
-    }))
+    Ok(selected
+        .name()
+        .map(|name| (selected.vertical(), name.as_str().to_owned())))
 }
 
 #[must_use]
@@ -380,49 +359,14 @@ fn random_staging_path(path: &Path) -> Result<PathBuf, String> {
 
 pub use crate::private_read::{MAX_NAMED_SECRET_BYTES, NamedSecret, validate_secret_name};
 
-/// Stores `value` as `<home>/secrets/named/<name>.secret`, mode 0600, by an
-/// exclusive temporary file renamed over any previous value.
-pub fn set_named_secret(paths: &dyn SecretHome, name: &str, value: &str) -> Result<(), String> {
-    set_shelf_secret(paths, SecretShelf::Named, name, value)
-}
-
-/// Stores `value` on `shelf`, as [`set_named_secret`] does on its own.
-pub fn set_shelf_secret(
-    paths: &dyn SecretHome,
-    shelf: SecretShelf,
-    name: &str,
-    value: &str,
-) -> Result<(), String> {
-    store_shelf_secret(paths, shelf, name, value, true)
-        .map(|_| ())
-        .map_err(|error| error.to_string())
-}
-
-/// Stores one secret on `shelf` only when it has none of that name: `true`
-/// when this call created it, `false` when one was already there (another
-/// process created it first). Never replaces a secret.
-///
-/// # Errors
-///
-/// As [`set_shelf_secret`].
-pub fn create_shelf_secret(
-    paths: &dyn SecretHome,
-    shelf: SecretShelf,
-    name: &str,
-    value: &str,
-) -> Result<bool, String> {
-    store_shelf_secret(paths, shelf, name, value, false).map_err(|error| error.to_string())
-}
-
-/// Writes a private staging file, then renames it over `name` (`replace`)
-/// or links it in only when `name` is absent; `false` when it was present.
+/// Stores one named key on `vertical`'s shelf: a private staging file
+/// renamed over any previous value.
 fn store_shelf_secret(
     paths: &dyn SecretHome,
-    shelf: SecretShelf,
+    vertical: Vertical,
     name: &str,
     value: &str,
-    replace: bool,
-) -> Result<bool, ApiKeyWriteError> {
+) -> Result<(), ApiKeyWriteError> {
     validate_secret_name(name)?;
     let value = value.trim();
     if value.is_empty() || value.len() > MAX_NAMED_SECRET_BYTES {
@@ -433,8 +377,8 @@ fn store_shelf_secret(
     if value.chars().any(char::is_control) {
         return Err("secret value has a control character".to_owned().into());
     }
-    home::ensure_secret_shelf_dir(paths, shelf)?;
-    let path = home::secret_shelf_file(paths.home(), shelf, name);
+    home::ensure_secret_shelf_dir(paths, vertical)?;
+    let path = home::secret_shelf_file(paths.home(), vertical, name);
     if let Ok(meta) = fs::symlink_metadata(&path)
         && meta.file_type().is_symlink()
     {
@@ -445,96 +389,49 @@ fn store_shelf_secret(
     let staging =
         random_staging_path(&path).map_err(|_| "could not store the secret".to_owned())?;
     let written = write_new_private_file(&staging, value.as_bytes()).and_then(|()| {
-        if replace {
-            return fs::rename(&staging, &path)
-                .map(|()| true)
-                .map_err(|_| "could not store the secret".to_owned());
-        }
-        // The rename fails when the name exists, so a concurrent creator's
-        // secret is never replaced.
-        match rustix::fs::renameat_with(
-            rustix::fs::CWD,
-            &staging,
-            rustix::fs::CWD,
-            &path,
-            rustix::fs::RenameFlags::NOREPLACE,
-        ) {
-            Ok(()) => Ok(true),
-            Err(rustix::io::Errno::EXIST) => {
-                let _ = fs::remove_file(&staging);
-                Ok(false)
-            }
-            Err(_) => Err("could not store the secret".to_owned()),
-        }
+        fs::rename(&staging, &path).map_err(|_| "could not store the secret".to_owned())
     });
     if written.is_err() {
         let _ = fs::remove_file(&staging);
     }
-    let created = written?;
-    fs::File::open(home::secret_shelf_dir(paths.home(), shelf))
+    written?;
+    fs::File::open(home::secret_shelf_dir(paths.home(), vertical))
         .and_then(|dir| dir.sync_all())
         .map_err(|_| {
             ApiKeyWriteError::OutcomeUnknown("could not sync the secrets directory".into())
-        })?;
-    Ok(created)
+        })
 }
 
-/// Removes one named secret. `false` when there was none.
-pub fn remove_named_secret(paths: &dyn SecretHome, name: &str) -> Result<bool, String> {
-    remove_shelf_secret(paths, SecretShelf::Named, name)
-}
-
-/// Removes one secret from `shelf`. `false` when there was none.
+/// Removes one named key from `vertical`'s shelf. `false` when there was none.
 pub fn remove_shelf_secret(
     paths: &dyn SecretHome,
-    shelf: SecretShelf,
+    vertical: Vertical,
     name: &str,
 ) -> Result<bool, String> {
     validate_secret_name(name)?;
-    if !home::verify_secret_shelf_dir(paths.home(), shelf)? {
+    if !home::verify_secret_shelf_dir(paths.home(), vertical)? {
         return Ok(false);
     }
-    match fs::remove_file(home::secret_shelf_file(paths.home(), shelf, name)) {
+    match fs::remove_file(home::secret_shelf_file(paths.home(), vertical, name)) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(_) => Err("could not remove the secret".to_owned()),
     }
 }
 
-/// The stored secret names, sorted. Never a value.
-pub fn list_named_secrets(paths: &dyn SecretHome) -> Result<Vec<String>, String> {
-    list_shelf_secrets(paths, SecretShelf::Named)
-}
-
-/// The names stored on `shelf`, sorted. Never a value.
+/// The key names stored on `vertical`'s shelf, sorted. Never a value.
 pub fn list_shelf_secrets(
     paths: &dyn SecretHome,
-    shelf: SecretShelf,
+    vertical: Vertical,
 ) -> Result<Vec<String>, String> {
-    list_shelf_secrets_bounded(paths, shelf, usize::MAX).map(|(names, _, _)| names)
-}
-
-/// Counts raw directory entries, including invalid names, against the bound.
-pub fn list_shelf_secrets_bounded(
-    paths: &dyn SecretHome,
-    shelf: SecretShelf,
-    maximum: usize,
-) -> Result<(Vec<String>, usize, bool), String> {
-    if !home::verify_secret_shelf_dir(paths.home(), shelf)? {
-        return Ok((Vec::new(), 0, false));
+    if !home::verify_secret_shelf_dir(paths.home(), vertical)? {
+        return Ok(Vec::new());
     }
-    let entries = fs::read_dir(home::secret_shelf_dir(paths.home(), shelf))
+    let entries = fs::read_dir(home::secret_shelf_dir(paths.home(), vertical))
         .map_err(|_| "could not read the secrets directory".to_owned())?;
     let mut names = Vec::new();
-    let mut count = 0;
-    let mut truncated = false;
-    for (index, entry) in entries.enumerate() {
-        if index >= maximum {
-            truncated = true;
-            break;
-        }
+    for entry in entries {
         let entry = entry.map_err(|_| "could not read the secrets directory".to_owned())?;
-        count += 1;
         let file_name = entry.file_name();
         let Some(name) = file_name
             .to_str()
@@ -547,31 +444,23 @@ pub fn list_shelf_secrets_bounded(
         }
     }
     names.sort();
-    Ok((names, count, truncated))
+    Ok(names)
 }
 
-/// One named secret, or `None` when it is not stored. The directory chain and
-/// the file must be private to the current user: a file other users could
-/// read is refused, never used.
-pub fn read_named_secret(
-    paths: &dyn SecretHome,
-    name: &str,
-) -> Result<Option<NamedSecret>, String> {
-    read_shelf_secret(paths, SecretShelf::Named, name)
-}
-
-/// One secret from `shelf`, under [`read_named_secret`]'s rules.
+/// One named key from `vertical`'s shelf, or `None` when it is not stored.
+/// The directory chain and the file must be private to the current user: a
+/// file other users could read is refused, never used.
 pub fn read_shelf_secret(
     paths: &dyn SecretHome,
-    shelf: SecretShelf,
+    vertical: Vertical,
     name: &str,
 ) -> Result<Option<NamedSecret>, String> {
     validate_secret_name(name)?;
-    if matches!(shelf, SecretShelf::Api(vertical) if !vertical.is_api()) {
-        return Err("subscription accounts do not have API key shelves".into());
-    }
-    let Some(directory) =
-        private_read::directory(paths.home(), &home::secret_shelf_dir(paths.home(), shelf))?
+    home::refuse_subscription_shelf(vertical)?;
+    let Some(directory) = private_read::directory(
+        paths.home(),
+        &home::secret_shelf_dir(paths.home(), vertical),
+    )?
     else {
         return Ok(None);
     };

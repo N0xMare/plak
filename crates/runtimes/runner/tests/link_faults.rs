@@ -70,7 +70,7 @@ fn workspace(directory: &Path) -> PathBuf {
 }
 
 fn socket(directory: &Path) -> PathBuf {
-    daemon::socket_path(&directory.join("run"), &version())
+    directory.join("run/s.sock")
 }
 
 fn owner(generation: u64, fence: u64) -> LineOwner {

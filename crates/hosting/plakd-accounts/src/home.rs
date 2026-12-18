@@ -202,88 +202,56 @@ pub fn api_key_file(home: &Path, account: &str) -> PathBuf {
     secrets_dir(home).join(format!("{account}.key"))
 }
 
-/// The directory of one shelf of named secrets.
+/// The directory of one API vertical's named keys, `secrets/api/<vertical>/`.
 #[must_use]
-pub fn secret_shelf_dir(home: &Path, kind: SecretShelf) -> PathBuf {
-    if let SecretShelf::Api(vertical) = kind {
-        return secrets_dir(home).join("api").join(vertical.as_str());
-    }
-    secrets_dir(home).join(kind.directory())
+pub fn secret_shelf_dir(home: &Path, vertical: crate::Vertical) -> PathBuf {
+    secrets_dir(home).join("api").join(vertical.as_str())
 }
 
-/// One secret's file on `shelf`. The caller has validated `name`.
+/// One named key's file on `vertical`'s shelf. The caller has validated `name`.
 #[must_use]
-pub fn secret_shelf_file(home: &Path, kind: SecretShelf, name: &str) -> PathBuf {
-    secret_shelf_dir(home, kind).join(format!("{name}.secret"))
+pub fn secret_shelf_file(home: &Path, vertical: crate::Vertical, name: &str) -> PathBuf {
+    secret_shelf_dir(home, vertical).join(format!("{name}.secret"))
 }
 
 /// Creates the shelf's directory 0700 under the private layout, and
 /// refuses one that exists but is not private, exactly as the layout
 /// refuses the secrets directory itself.
-pub fn ensure_secret_shelf_dir(home: &dyn SecretHome, kind: SecretShelf) -> Result<(), String> {
+pub fn ensure_secret_shelf_dir(
+    home: &dyn SecretHome,
+    vertical: crate::Vertical,
+) -> Result<(), String> {
     home.ensure_layout()?;
     let root = home.home();
-    if let SecretShelf::Api(vertical) = kind {
-        if !vertical.is_api() {
-            return Err("subscription accounts do not have API key shelves".into());
-        }
-        ensure_private_child(&secrets_dir(root).join("api"), "API secrets directory")?;
-    }
-    ensure_private_child(&secret_shelf_dir(root, kind), kind.label())
+    refuse_subscription_shelf(vertical)?;
+    ensure_private_child(&secrets_dir(root).join("api"), "API secrets directory")?;
+    ensure_private_child(&secret_shelf_dir(root, vertical), SHELF_LABEL)
 }
 
 /// Whether the shelf's directory exists, verified private along with the
-/// secrets directory above it. Creates nothing.
-pub fn verify_secret_shelf_dir(home: &Path, kind: SecretShelf) -> Result<bool, String> {
-    let dir = secret_shelf_dir(home, kind);
+/// secrets directories above it. Creates nothing.
+pub fn verify_secret_shelf_dir(home: &Path, vertical: crate::Vertical) -> Result<bool, String> {
+    let dir = secret_shelf_dir(home, vertical);
     match fs::symlink_metadata(&dir) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(_) => return Err(format!("could not inspect the {}", kind.label())),
+        Err(_) => return Err(format!("could not inspect the {SHELF_LABEL}")),
     }
     require_private_directory(&secrets_dir(home), "Plak secrets directory")?;
-    if let SecretShelf::Api(vertical) = kind {
-        if !vertical.is_api() {
-            return Err("subscription accounts do not have API key shelves".into());
-        }
-        require_private_directory(&secrets_dir(home).join("api"), "API secrets directory")?;
-    }
-    require_private_directory(&dir, &format!("Plak {}", kind.label()))?;
+    refuse_subscription_shelf(vertical)?;
+    require_private_directory(&secrets_dir(home).join("api"), "API secrets directory")?;
+    require_private_directory(&dir, &format!("Plak {SHELF_LABEL}"))?;
     Ok(true)
 }
 
-/// One shelf of named secrets: the host's, which `[mcp_servers.<id>]` names
-/// for a server on the host, and the runner's, which a runner reads for a
-/// server placed on it. A name on one shelf never resolves from the other.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SecretShelf {
-    /// `secrets/api/<vertical>/`: named, file-only API accounts.
-    Api(crate::Vertical),
-    /// `secrets/named/` (`plakd secret set`).
-    Named,
-    /// `secrets/runner/` (`plakd runner secret set`).
-    Runner,
-    /// `secrets/web/`: the web endpoint's cookie key, which it makes itself.
-    Web,
-}
+const SHELF_LABEL: &str = "API account secrets directory";
 
-impl SecretShelf {
-    pub(crate) const fn directory(self) -> &'static str {
-        match self {
-            Self::Api(_) => "api",
-            Self::Named => "named",
-            Self::Runner => "runner",
-            Self::Web => "web",
-        }
-    }
-
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::Api(_) => "API account secrets directory",
-            Self::Named => "named secrets directory",
-            Self::Runner => "runner secrets directory",
-            Self::Web => "web secrets directory",
-        }
+/// Subscription accounts sign in; only API verticals keep named keys.
+pub(crate) fn refuse_subscription_shelf(vertical: crate::Vertical) -> Result<(), String> {
+    if vertical.is_api() {
+        Ok(())
+    } else {
+        Err("subscription accounts do not have API key shelves".into())
     }
 }
 
