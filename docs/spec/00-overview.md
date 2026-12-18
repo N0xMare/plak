@@ -118,7 +118,7 @@ classes and directory policy.
 
 | Crate | Directory | Layer | Role |
 | --- | --- | --- | --- |
-| `plakous-model` | `crates/core/model` | `core` | Provider-neutral model contracts: the object-safe `LanguageModel` boundary, validated descriptors and capabilities, canonical tool definitions and schemas, deterministic response assembly |
+| `plakous-model` | `crates/core/model` | `core` | Provider-neutral model contracts: the object-safe `LanguageModel` boundary, validated descriptors and capabilities, canonical tool definitions and schemas, model events and the validated complete response |
 | `plakous-tools` | `crates/core/tools` | `core` | Portable tool contracts, registries, exposure maps, execution environments and policy, the `ToolPack` seam and its compiler, durable composition markers and the standard identity vocabulary |
 | `plakous-agent` | `crates/core/agent` | `core` | The single-agent runtime: private single-owner driver, canonical history, checkpoints, tool/effect scheduling, compaction, telemetry sink. Implementation lives in the unsupported `internal` tier of the same package |
 | `plakous-image` | `crates/common/image` | `common` | The one image sniffer (re-exported by `plakous-tools`) and, under `normalize`, the one tool-result image normalizer: decode within caller-given limits, downscale by area averaging and re-encode; no runtime, and it reads no files |

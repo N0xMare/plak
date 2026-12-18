@@ -1,8 +1,6 @@
-//! Structural model events, complete responses, and strict deterministic assembly.
+//! Structural model events and complete responses.
 
-use std::collections::BTreeMap;
 use std::fmt;
-use std::num::NonZeroUsize;
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -10,9 +8,8 @@ use serde_json::value::RawValue;
 use crate::{
     Actor, CitationBlock, ContentBlock, ConversationItem, Digest, DigestDomain, EntryId,
     McpServerId, ModelError, ModelErrorKind, ModelId, ModelProviderRequestId, OutputFormat,
-    Provenance, ReasoningBlock, ReasoningVisibility, RefusalBlock, ReplayEnvelope, SafeDiagnostic,
-    ServedBy, TextBlock, TextPhase, ToolCallBlock, ToolCallState, ToolCorrelation,
-    ToolExecutionOwner, ToolName,
+    Provenance, ReasoningVisibility, ReplayEnvelope, SafeDiagnostic, ServedBy, TextPhase,
+    ToolCallBlock, ToolCallState, ToolCorrelation, ToolExecutionOwner, ToolName,
 };
 
 mod retry;
@@ -21,7 +18,6 @@ pub use retry::{
     ModelRetryDeclineReason, ModelRetryLoss, ModelRetryPhase, ModelStreamActivity,
     ModelTransportFault, PromptCacheDiagnosis, PromptCacheMissReason,
 };
-mod assembly;
 
 /// A stable location for one output block.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
@@ -523,23 +519,6 @@ impl Usage {
     pub const fn cost_micros(self) -> Option<u64> {
         self.cost_micros
     }
-
-    fn is_monotonic_after(self, earlier: Self) -> bool {
-        self.input_tokens >= earlier.input_tokens
-            && self.output_tokens >= earlier.output_tokens
-            && self.reasoning_tokens >= earlier.reasoning_tokens
-            && self.cached_input_tokens >= earlier.cached_input_tokens
-            && self.cache_write_tokens >= earlier.cache_write_tokens
-            && cost_micros_monotonic_after(self.cost_micros, earlier.cost_micros)
-    }
-}
-
-const fn cost_micros_monotonic_after(current: Option<u64>, earlier: Option<u64>) -> bool {
-    match (earlier, current) {
-        (None, _) => true,
-        (Some(_), None) => false,
-        (Some(earlier), Some(current)) => current >= earlier,
-    }
 }
 
 /// A cumulative usage event.
@@ -905,158 +884,6 @@ pub enum ModelEvent {
     ResponseCompleted(ModelResponse),
     /// An unknown remote event was retained for forward compatibility.
     ProviderEvent(ProviderEvent),
-}
-
-#[derive(Debug)]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "OpenAssembly carries bounded assembly maps; boxing would spread indirection through every push path"
-)]
-enum AssemblyState {
-    AwaitingStart,
-    Open(OpenAssembly),
-    Succeeded,
-    Failed,
-}
-
-#[derive(Debug)]
-struct OpenAssembly {
-    started: ResponseStarted,
-    item_ids: BTreeMap<u32, EntryId>,
-    blocks: BTreeMap<OutputLocation, PartialBlock>,
-    usage: Option<Usage>,
-}
-
-/// Resource limits enforced by the structural response assembler.
-#[allow(
-    clippy::struct_field_names,
-    reason = "the max prefix makes every independently configurable bound explicit"
-)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AssemblerLimits {
-    max_events: NonZeroUsize,
-    max_items: NonZeroUsize,
-    max_blocks: NonZeroUsize,
-    max_block_bytes: NonZeroUsize,
-    max_provider_event_bytes: NonZeroUsize,
-}
-
-impl AssemblerLimits {
-    /// Creates an explicit set of nonzero resource limits.
-    #[must_use]
-    pub const fn new(
-        max_events: NonZeroUsize,
-        max_items: NonZeroUsize,
-        max_blocks: NonZeroUsize,
-        max_block_bytes: NonZeroUsize,
-        max_provider_event_bytes: NonZeroUsize,
-    ) -> Self {
-        Self {
-            max_events,
-            max_items,
-            max_blocks,
-            max_block_bytes,
-            max_provider_event_bytes,
-        }
-    }
-
-    /// Returns the maximum accepted event count.
-    #[must_use]
-    pub const fn max_events(self) -> usize {
-        self.max_events.get()
-    }
-
-    /// Returns the maximum output-item count.
-    #[must_use]
-    pub const fn max_items(self) -> usize {
-        self.max_items.get()
-    }
-
-    /// Returns the maximum total output-block count.
-    #[must_use]
-    pub const fn max_blocks(self) -> usize {
-        self.max_blocks.get()
-    }
-
-    /// Returns the maximum bytes accumulated for one streamed block.
-    #[must_use]
-    pub const fn max_block_bytes(self) -> usize {
-        self.max_block_bytes.get()
-    }
-
-    /// Returns the maximum retained bytes for one unknown remote event.
-    #[must_use]
-    pub const fn max_provider_event_bytes(self) -> usize {
-        self.max_provider_event_bytes.get()
-    }
-}
-
-impl Default for AssemblerLimits {
-    fn default() -> Self {
-        Self::new(
-            NonZeroUsize::new(100_000).unwrap_or(NonZeroUsize::MIN),
-            NonZeroUsize::new(1_024).unwrap_or(NonZeroUsize::MIN),
-            NonZeroUsize::new(4_096).unwrap_or(NonZeroUsize::MIN),
-            NonZeroUsize::new(16 * 1024 * 1024).unwrap_or(NonZeroUsize::MIN),
-            NonZeroUsize::new(1024 * 1024).unwrap_or(NonZeroUsize::MIN),
-        )
-    }
-}
-
-#[derive(Debug)]
-enum PartialBlock {
-    Text {
-        phase: Option<TextPhase>,
-        bytes: Vec<u8>,
-    },
-    Reasoning {
-        visibility: Option<ReasoningVisibility>,
-        replay: Option<ReplayEnvelope>,
-        bytes: Vec<u8>,
-    },
-    ToolCall {
-        call_id: crate::CallId,
-        tool: ToolName,
-        owner: ToolExecutionOwner,
-        state: ToolCallState,
-        correlation: ToolCorrelation,
-        bytes: Vec<u8>,
-    },
-    Refusal(Vec<u8>),
-    Complete(ContentBlock),
-}
-
-impl PartialBlock {
-    fn retained_bytes(&self) -> usize {
-        match self {
-            Self::Text { bytes, .. } | Self::ToolCall { bytes, .. } | Self::Refusal(bytes) => {
-                bytes.len()
-            }
-            Self::Reasoning { replay, bytes, .. } => bytes.len().saturating_add(
-                replay
-                    .as_ref()
-                    .map_or(0, |value| value.payload().get().len()),
-            ),
-            Self::Complete(block) => block.retained_bytes(),
-        }
-    }
-}
-
-/// A strict, deterministic observation-consistency checker.
-///
-/// This helper is useful for lossless adapter/projector tests. It is not
-/// semantic result authority: runtime consumers must accept and validate the
-/// self-contained [`ModelEvent::ResponseCompleted`] independently because
-/// bounded nonterminal observations may be dropped. An empty refusal or length
-/// terminal may revoke complete provisional output and unfinished local tool
-/// inputs; identity and usage still agree, and possible tool effects cannot be
-/// discarded.
-#[derive(Debug)]
-pub struct ModelResponseAssembler {
-    state: AssemblyState,
-    expected_plan_digest: Digest,
-    limits: AssemblerLimits,
-    events_seen: usize,
 }
 
 fn invalid_event(message: impl Into<String>) -> ModelError {

@@ -477,7 +477,7 @@ pub mod api_key {
 /// Deterministic repository fixtures are absent as well.
 pub mod model {
     pub use plakous_model::{
-        Actor, AssemblerLimits, AttemptId, AudioBlock, BlockCompleted, BlockStart, BlockStarted,
+        Actor, AttemptId, AudioBlock, BlockCompleted, BlockStart, BlockStarted,
         BranchId, CANONICAL_ITEM_PREFIX_DIGEST_REVISION, CONTEXT_PLANNER_POLICY_REVISION,
         CONTEXT_PLANNER_STRATEGY_REVISION, CachePolicy, CallId, CancellationFuture,
         CancellationToken, CanonicalHistory, CanonicalItemPrefixIdentity, CanonicalSegmentIter,
@@ -518,7 +518,7 @@ pub mod model {
         ModelImplementationIdentity, ModelNetworkFailure, ModelNetworkTransmission, ModelOperation,
         ModelOperationRoot, ModelPreparationContext, ModelPreparationError,
         ModelPreparationErrorKind, ModelProviderCode, ModelProviderRequestId, ModelRequest,
-        ModelRequestBuilder, ModelResponse, ModelResponseAssembler, ModelResponseMetadata,
+        ModelRequestBuilder, ModelResponse, ModelResponseMetadata,
         ModelRetry, ModelRetryCause, ModelRetryDeclineReason, ModelRetryDelay, ModelRetryLoss,
         ModelRetryPhase, ModelRetryRisk, ModelRetryability, ModelStream, ModelStreamActivity,
         ModelTransportFault, NamespaceId, NativeOptions, OpaqueBlock, OpaqueFallback,

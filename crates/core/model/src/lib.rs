@@ -1,8 +1,7 @@
 //! Provider-neutral inference and canonical tool-schema contracts for Plakous.
 //!
 //! The crate owns the validated semantic model shared by protocol adapters,
-//! the object-safe model boundary, deterministic event assembly, and a
-//! provider-neutral model contracts.
+//! the object-safe model boundary and structural model events.
 
 #![deny(
     missing_docs,

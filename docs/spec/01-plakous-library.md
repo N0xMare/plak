@@ -1078,13 +1078,11 @@ complete JSON object input. Provider-hosted program calling (`program`,
 `program_output`) is not admitted; a response carrying it is a protocol
 refusal.
 
-The neutral assembler validates identity, metadata, plan, usage and order
-before empty Refusal or Length can revoke a block. Only local or MCP
-`Requested` calls are revocable, even if canonically closed; open non-tool
-blocks, pending or settled calls, streamed results and possible hosted effects
-cannot be discarded. Messages requires physical `content_block_stop` before
-terminal metadata and holds bounded closed client input until the stop reason
-is known. Under a complete
+Only local or MCP `Requested` calls are revocable, even if canonically
+closed; open non-tool blocks, pending or settled calls, streamed results and
+possible hosted effects cannot be discarded. Messages requires physical
+`content_block_stop` before terminal metadata and holds bounded closed client
+input until the stop reason is known. Under a complete
 tool-use stop without possible hosted effects, malformed syntax may remain an
 unparsed Requested proposal; Chat admits a closed identified function proposal
 similarly. Only Requested client proposals under a tool-call terminal may
@@ -5927,9 +5925,8 @@ the budget, becomes:
   `stream_interrupted` with a `ModelTransportFault` -- a safe transport detail,
   and `output_discarded`). It is ordered after every event of the failed
   request. When `output_discarded` is true every consumer drops what it
-  accumulated for this model call: the stream assembler returns to awaiting a
-  fresh `ResponseStarted`, the driver drops the call's observed usage so the
-  replay's usage is the only one counted, and only the replay's
+  accumulated for this model call: the driver drops the call's observed
+  usage so the replay's usage is the only one counted, and only the replay's
   `ResponseCompleted` reaches canonical history. Dispatch that cannot
   deliver the marker to a live receiver does not replay a discarding
   failure. The event is presentation and control only; it never
