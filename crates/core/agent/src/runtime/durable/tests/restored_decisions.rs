@@ -177,3 +177,132 @@ async fn a_restored_decision_runs_the_calls_after_it_once_in_order() -> TestResu
     agent.shutdown().await?;
     Ok(())
 }
+
+/// The batch-headroom refusal applies to a restored batch's remaining calls:
+/// once the ledger nears its bound, the rest of the batch is refused before
+/// it is journaled, and a further reopen reads the same settled turn.
+#[tokio::test]
+async fn a_restored_decision_refuses_the_calls_past_the_batch_headroom() -> TestResult {
+    // The lowered headroom is process-wide, so the body runs in a child.
+    if std::env::var_os("PLAK_TEST_RESTORED_HEADROOM_CHILD").is_none() {
+        let name = concat!(
+            module_path!(),
+            "::a_restored_decision_refuses_the_calls_past_the_batch_headroom"
+        )
+        .strip_prefix("plakous_agent::")
+        .ok_or("test name")?;
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", name, "--nocapture"])
+            .env("PLAK_TEST_RESTORED_HEADROOM_CHILD", "1")
+            .env("PLAK_TEST_LEDGER_HEADROOM_LIMIT", "16")
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Ok(());
+    }
+    let calls_in_batch = 16;
+    let directory = tempfile::tempdir()?;
+    let batch = DecisionBatch::new(directory.path(), calls_in_batch, &[0x6000])?;
+    let store = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
+    let command = CommandId::new("root:restored-headroom")?;
+    let address = crash_at_the_decision(&sessions, &batch, "restored-headroom", &command).await?;
+    let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
+        .open("open:restored-headroom", address, batch.builder()?)
+        .await?
+    else {
+        return Err("pending decision did not restore as working".into());
+    };
+    let decision = turn
+        .pending_decision()
+        .ok_or("restored effect decision was absent")?
+        .clone();
+    turn.control()
+        .allow_effect(
+            decision,
+            EffectDecisionAuditId::new("test:restored-headroom")?,
+        )
+        .await?;
+    let result = tokio::time::timeout(Duration::from_secs(10), turn.result().result()).await??;
+    assert!(
+        matches!(result.outcome(), TurnResultOutcome::Completed(_)),
+        "{:?}",
+        result.outcome()
+    );
+    // Per call in source order: whether its result is the headroom refusal.
+    let refusals = |result: &TurnResult| {
+        result
+            .conversation()
+            .items()
+            .iter()
+            .flat_map(ConversationItem::blocks)
+            .filter_map(|block| match block {
+                ContentBlock::ToolResult(tool) => Some((
+                    tool.call_id().as_uuid().as_u128(),
+                    tool.parts().iter().any(|part| matches!(part, ToolResultPart::Text(text) if text.text().contains(crate::runtime::operation_record::BATCH_HEADROOM_REFUSAL))),
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let journaled = |checkpoint: &DriverState| {
+        checkpoint
+            .ledger()
+            .operations()
+            .into_iter()
+            .filter_map(|op| match op.kind() {
+                DurableOperationKind::Effect { call_id, .. } => Some(call_id.as_uuid().as_u128()),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>()
+    };
+    let settled = refusals(&result);
+    let ran = batch.ran();
+    let calls = (0..calls_in_batch)
+        .map(|index| 0x6000 + u128::try_from(index).unwrap_or(u128::MAX))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        settled.iter().map(|(call, _)| *call).collect::<Vec<_>>(),
+        calls
+    );
+    // The calls before the bound ran once each, in order; every call after
+    // it was refused and never journaled.
+    assert!(!ran.is_empty() && ran.len() < calls_in_batch, "{ran:?}");
+    assert_eq!(ran, calls[..ran.len()]);
+    assert!(settled[..ran.len()].iter().all(|(_, refused)| !refused));
+    assert!(settled[ran.len()..].iter().all(|(_, refused)| *refused));
+    assert_eq!(
+        journaled(result.checkpoint()),
+        ran.iter().copied().collect::<BTreeSet<_>>()
+    );
+    let address = DurableSessionAddress::new(
+        agent.session_id(),
+        agent.branch_id(),
+        result.checkpoint().id(),
+    );
+    agent.shutdown().await?;
+    let DurableRuntimeOpen::Opened(reopened) = sessions
+        .open("open:restored-headroom-again", address, batch.builder()?)
+        .await?
+    else {
+        return Err("the settled turn did not reopen quiescent".into());
+    };
+    let again = reopened
+        .start(command, "run the batch")
+        .await?
+        .into_result()
+        .ok_or("missing the settled turn's result")?
+        .result()
+        .await?;
+    assert_eq!(again.turn_id(), result.turn_id());
+    assert_eq!(again.checkpoint_id(), result.checkpoint_id());
+    assert!(matches!(again.outcome(), TurnResultOutcome::Completed(_)));
+    assert_eq!(refusals(&again), settled);
+    assert_eq!(batch.ran(), ran);
+    reopened.shutdown().await?;
+    Ok(())
+}
