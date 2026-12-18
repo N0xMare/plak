@@ -13,7 +13,7 @@ use plakous::subscriptions::NativeToolMode;
 use plakous::tools::CompiledSurface;
 
 use super::account::{AccountRef, Vertical, VerticalRoute as _};
-use super::binding::{CompositionSelection, ResolvedProtocol, TargetSelection, WireBinding};
+use super::binding::{CompositionSelection, ResolvedProtocol};
 use super::capabilities::RouteKind;
 use super::tool_plan::{OptionalTool, TemplateToolSelection, unsupported_web_search_option};
 
@@ -482,8 +482,9 @@ pub struct LineSettings {
     pub effort: Option<ReasoningEffort>,
     /// Model's exact wire family.
     pub protocol: ResolvedProtocol,
-    /// Portable target, including the wire binding or exact native tier.
-    pub target: TargetSelection,
+    /// The named Codex processing tier the template selected; `None` is
+    /// Standard.
+    pub processing_tier: Option<&'static str>,
     /// The resolved composition: `direct`, `code-mode-js` or `code-mode-py`.
     pub composition: CompositionSelection,
     /// Optional tools to append to the product core tools, in bind order.
@@ -505,12 +506,8 @@ impl LineSettings {
     /// # Errors
     /// Refuses a tier id the model layer does not accept.
     pub fn processing_tier(&self) -> Result<ProcessingTierDisposition, HostedSettingsError> {
-        let tier = match self.target {
-            TargetSelection::NativePriority => "priority",
-            TargetSelection::NativeUltrafast => "ultrafast",
-            TargetSelection::Native
-            | TargetSelection::OpenRouter { .. }
-            | TargetSelection::Platform { .. } => return Ok(ProcessingTierDisposition::Standard),
+        let Some(tier) = self.processing_tier else {
+            return Ok(ProcessingTierDisposition::Standard);
         };
         ProviderServiceTierId::new(tier)
             .map(ProcessingTierDisposition::ProviderNamed)
@@ -663,7 +660,7 @@ pub fn resolve_line(
         .map_err(|tool| Unsupported {
             feature: tool.to_string(),
         })?;
-    let (protocol, target) = line_target(template, vertical)?;
+    let (protocol, processing_tier) = line_target(template, vertical)?;
     let model = ModelId::new(&template.model).map_err(|error| error.to_string())?;
     let effort = template
         .effort
@@ -685,7 +682,7 @@ pub fn resolve_line(
         model,
         effort,
         protocol,
-        target,
+        processing_tier,
         composition,
         optional_tools,
         openai_compat,
@@ -715,44 +712,41 @@ fn template_kind(account: &str) -> Result<Option<Vertical>, String> {
 fn line_target(
     template: &HostedTemplate,
     vertical: Vertical,
-) -> Result<(ResolvedProtocol, TargetSelection), HostedSettingsError> {
-    use super::binding::OpenRouterRoutingSelection;
+) -> Result<(ResolvedProtocol, Option<&'static str>), HostedSettingsError> {
     use HostedSettingsError::InvalidInput;
     let capability = vertical.capability();
-    let tier = template.processing_tier.as_deref();
-    let target = match capability.kind {
-        RouteKind::Platform(provider) => TargetSelection::Platform { provider },
-        RouteKind::Native(_) => match tier {
-            None => TargetSelection::Native,
-            Some("priority") => TargetSelection::NativePriority,
-            Some("ultrafast") => TargetSelection::NativeUltrafast,
+    let requested = template.processing_tier.as_deref();
+    let tier = match capability.kind {
+        RouteKind::Platform(_) => None,
+        RouteKind::Native(_) => match requested {
+            None => None,
+            Some("priority") => Some("priority"),
+            Some("ultrafast") => Some("ultrafast"),
             Some(_) => return Err(InvalidInput("unsupported processing tier".into())),
         },
-        RouteKind::OpenRouter if tier.is_some() => {
+        RouteKind::OpenRouter if requested.is_some() => {
             return Err(InvalidInput(
                 "processing tier is not configurable on this route".into(),
             ));
         }
         RouteKind::OpenRouter => {
-            let wire = WireBinding::resolve(template.protocol.into());
-            let routing = OpenRouterRoutingSelection::GatewayManaged;
-            return Ok((wire.resolved, TargetSelection::OpenRouter { wire, routing }));
+            return Ok((ResolvedProtocol::for_selection(template.protocol), None));
         }
     };
     if template.protocol != plakd_wire_types::ProtocolSelection::Auto
-        || (tier.is_some() && vertical.is_api())
+        || (requested.is_some() && vertical.is_api())
     {
         return Err(InvalidInput(
             "template wire or tier is not configurable on this route".into(),
         ));
     }
-    if tier.is_some() && vertical != Vertical::Codex {
+    if requested.is_some() && vertical != Vertical::Codex {
         return Err(HostedSettingsError::RouteMismatch);
     }
     let protocol = capability
         .protocol()
         .ok_or_else(|| InvalidInput("hosted route has no fixed wire".into()))?;
-    Ok((protocol, target))
+    Ok((protocol, tier))
 }
 
 #[cfg(test)]

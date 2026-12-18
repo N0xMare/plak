@@ -4,7 +4,7 @@ use super::{
     Database, DoTreeStore, Envelope, Object, ProductAgentTree, Result, RevisionCodec,
     TreeStoreError,
 };
-use crate::hosted::binding::{CompositionSelection, TargetSelection};
+use crate::hosted::binding::CompositionSelection;
 use crate::hosted::cloud::Timer;
 use crate::hosted::cloud::sql::{Bind, Bind::Text, Error::Shape, Row, Sql, sql_i64};
 use crate::hosted::product::SessionRow;
@@ -151,7 +151,7 @@ fn session(tx: &impl Sql, tree: &str, id: &str) -> Result<Option<SessionRow>> {
             .map(|v| v.parse())
             .transpose()
             .map_err(|_| Shape)?,
-        composition: CompositionSelection::parse_config(row.text(8)?).map_err(|_| Shape)?,
+        composition: CompositionSelection::parse(row.text(8)?).map_err(|_| Shape)?,
         node: SessionNode::parse(tree, row.text(9)?).map_err(|_| Shape)?,
         runner: cells::optional_text(tx, &row, 10)?
             .as_deref()
@@ -201,14 +201,15 @@ pub(super) fn save_session(
             CompositionSelection::CodeModeJs => "js-ptc",
             CompositionSelection::CodeModePy => "py-ptc",
         };
-        let target = encode(&TargetSelection::default())?;
         let mut values = common.to_vec();
         values.extend([
             Text(&row.workspace_root),
             Text(&row.workspace_identity),
             integer(row.updated_at)?,
             Text(composition),
-            Text(&target),
+            // Written as the retired target selection's default until the
+            // format cut drops the column.
+            Text("\"native\""),
             Bind::I64(i64::from(row.archived)),
         ]);
         tx.run(

@@ -489,12 +489,7 @@ fn an_openai_compat_line_binds_the_configured_endpoint_and_a_literal_model() {
     assert_eq!(line.model.as_str(), "qwen3-coder");
     assert_eq!(line.effort, None);
     assert_eq!(line.protocol, ResolvedProtocol::Chat);
-    assert_eq!(
-        line.target,
-        TargetSelection::Platform {
-            provider: crate::hosted::binding::PlatformProvider::OpenAiCompat
-        }
-    );
+    assert_eq!(line.processing_tier, None);
     let route = line.openai_compat.expect("configured endpoint");
     assert_eq!(
         route.endpoint.request_url(),
@@ -765,10 +760,7 @@ fn an_openrouter_template_keeps_its_selected_wire() {
         settings.templates.get_mut("lead").unwrap().protocol = selection;
         let line = bind_lead(&settings, "openrouter").expect("openrouter line");
         assert_eq!(line.protocol, wire, "{selection:?}");
-        assert!(matches!(
-            line.target,
-            TargetSelection::OpenRouter { wire: WireBinding { resolved, .. }, .. } if resolved == wire
-        ));
+        assert_eq!(line.processing_tier, None);
     }
 }
 

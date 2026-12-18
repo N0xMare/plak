@@ -991,7 +991,7 @@ and after the renewal fence.
 Hosted sources and catalog lookups take a validated product `AccountRef`.
 Line construction parses the line binding's recorded account into one before
 building the target, rather than inferring a default from the provider; the
-persisted `TargetSelection` records no account. Named
+resolved target records no account. Named
 slots scope source and writer authority, not upstream identity, prompt
 behavior or the default source. Inventory reads validated directory names,
 not secrets or ambient credentials. Upstream-account comparison reads the
