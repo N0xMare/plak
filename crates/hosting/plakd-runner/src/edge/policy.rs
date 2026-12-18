@@ -1,15 +1,27 @@
 //! The runner edge policy both carrier ends share (chapter 04 §2.9): the
-//! authenticated ALPN, the pinned raw Ed25519 key verifier and the relay leg
-//! framing. It does no I/O. The native carrier here and the hosted object's
+//! endpoint key forms, the TLS configuration of each end, the authenticated
+//! ALPN, the pinned raw Ed25519 key verifier and the relay leg framing. It
+//! does no I/O. The native carrier here and the hosted object's
 //! unbuffered carrier in `plakd-cloudflare` both compile this one file.
 
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::client::{AlwaysResolvesClientRawPublicKeys, Resumption};
 use rustls::crypto::{CryptoProvider, verify_tls13_signature_with_raw_key};
-use rustls::pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, UnixTime};
+use rustls::pki_types::{
+    CertificateDer, PrivatePkcs8KeyDer, ServerName, SubjectPublicKeyInfoDer, UnixTime,
+};
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
-use rustls::{CertificateError, DigitallySignedStruct, DistinguishedName, Error, SignatureScheme};
+use rustls::server::{AlwaysResolvesServerRawPublicKeys, NoServerSessionStorage};
+use rustls::sign::CertifiedKey;
+use rustls::time_provider::TimeProvider;
+use rustls::{
+    CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName, Error, ServerConfig,
+    SignatureScheme,
+};
 
 /// The DER prefix of an Ed25519 `SubjectPublicKeyInfo`.
 pub const ED25519_SPKI: &[u8] = b"\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00";
@@ -40,6 +52,101 @@ pub const READ: &str = "edge-read-v1:";
 pub fn alpn(relay_url: &str) -> Vec<u8> {
     let digest = ring::digest::digest(&ring::digest::SHA256, relay_url.as_bytes());
     [LABEL, digest.as_ref()].concat()
+}
+
+/// Decodes a peer's public endpoint key in its printed form (base64url
+/// SPKI); `None` for anything but an Ed25519 key.
+#[must_use]
+pub fn public_key(text: &str) -> Option<Vec<u8>> {
+    let bytes = URL_SAFE_NO_PAD.decode(text).ok()?;
+    (text.len() == 59 && bytes.len() == 44 && bytes.starts_with(ED25519_SPKI)).then_some(bytes)
+}
+
+/// The endpoint key of a PKCS#8 Ed25519 document, presented as its raw
+/// public key; `None` for anything else.
+#[must_use]
+pub fn certified_key(pkcs8: &[u8]) -> Option<CertifiedKey> {
+    let signer =
+        rustls::crypto::ring::sign::any_eddsa_type(&PrivatePkcs8KeyDer::from(pkcs8)).ok()?;
+    let public = signer.public_key()?.as_ref().to_vec();
+    Some(CertifiedKey::new(
+        vec![CertificateDer::from(public)],
+        signer,
+    ))
+}
+
+/// The printed form of an endpoint key's public half.
+#[must_use]
+pub fn printed_public_key(key: &CertifiedKey) -> Option<String> {
+    key.cert
+        .first()
+        .map(|cert| URL_SAFE_NO_PAD.encode(cert.as_ref()))
+}
+
+/// The runner end's TLS 1.3 client: pinned to the host's key, its own raw
+/// key as client certificate, no resumption and no SNI.
+///
+/// # Errors
+/// Refuses equal endpoint keys or a configuration rustls refuses.
+pub fn client_config(
+    key: Arc<CertifiedKey>,
+    host: Vec<u8>,
+    relay_url: &str,
+    clock: Arc<dyn TimeProvider>,
+) -> Result<ClientConfig, &'static str> {
+    distinct(&key, &host)?;
+    let provider = provider();
+    let pin = Arc::new(Pin::new(host, provider.clone()));
+    let mut config = ClientConfig::builder_with_details(provider, clock)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|_| "TLS 1.3 unavailable")?
+        .dangerous()
+        .with_custom_certificate_verifier(pin)
+        .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(key)));
+    config.alpn_protocols = vec![alpn(relay_url)];
+    config.resumption = Resumption::disabled();
+    config.enable_sni = false;
+    Ok(config)
+}
+
+/// The host end's TLS 1.3 server: pinned to the runner's key, its own raw
+/// key as certificate, no session storage and no tickets.
+///
+/// # Errors
+/// Refuses equal endpoint keys or a configuration rustls refuses.
+#[allow(
+    dead_code,
+    reason = "the native runner is the host end only in its tests"
+)]
+pub fn server_config(
+    key: Arc<CertifiedKey>,
+    runner: Vec<u8>,
+    relay_url: &str,
+    clock: Arc<dyn TimeProvider>,
+) -> Result<ServerConfig, &'static str> {
+    distinct(&key, &runner)?;
+    let provider = provider();
+    let pin = Arc::new(Pin::new(runner, provider.clone()));
+    let mut config = ServerConfig::builder_with_details(provider, clock)
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|_| "TLS 1.3 unavailable")?
+        .with_client_cert_verifier(pin)
+        .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(key)));
+    config.alpn_protocols = vec![alpn(relay_url)];
+    config.session_storage = Arc::new(NoServerSessionStorage {});
+    config.send_tls13_tickets = 0;
+    Ok(config)
+}
+
+fn provider() -> Arc<CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
+fn distinct(key: &CertifiedKey, peer: &[u8]) -> Result<(), &'static str> {
+    if key.cert.first().is_none_or(|ours| ours.as_ref() == peer) {
+        return Err("endpoint keys must differ");
+    }
+    Ok(())
 }
 
 /// Accepts only the one pinned raw public key, with no chain, signing with

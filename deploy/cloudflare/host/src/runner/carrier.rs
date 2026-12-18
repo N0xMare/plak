@@ -9,18 +9,14 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustls::client::{AlwaysResolvesClientRawPublicKeys, Resumption, UnbufferedClientConnection};
-use rustls::crypto::CryptoProvider;
-use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
-use rustls::server::{
-    AlwaysResolvesServerRawPublicKeys, NoServerSessionStorage, UnbufferedServerConnection,
-};
+use rustls::client::UnbufferedClientConnection;
+use rustls::pki_types::{ServerName, UnixTime};
+use rustls::server::UnbufferedServerConnection;
 use rustls::sign::CertifiedKey;
 use rustls::time_provider::TimeProvider;
 use rustls::unbuffered::{ConnectionState, EncodeError, EncryptError, UnbufferedStatus};
 
-use super::policy::alpn;
-use super::policy::{ED25519_SPKI, Pin, SERVER_NAME};
+use super::policy::{SERVER_NAME, alpn, certified_key, client_config, server_config};
 /// Ciphertext held before the next record completes.
 const MAX_BUFFERED: usize = 256 * 1024;
 
@@ -41,11 +37,7 @@ impl std::error::Error for CarrierError {}
 /// # Errors
 /// Refuses anything but an Ed25519 key.
 pub fn public_key(text: &str) -> Result<Vec<u8>, CarrierError> {
-    let bytes = base64url(text).ok_or(CarrierError("invalid public key"))?;
-    if text.len() != 59 || bytes.len() != 44 || !bytes.starts_with(ED25519_SPKI) {
-        return Err(CarrierError("invalid public key"));
-    }
-    Ok(bytes)
+    super::policy::public_key(text).ok_or(CarrierError("invalid public key"))
 }
 
 /// Decodes an endpoint private key: the base64url PKCS#8 document the
@@ -54,39 +46,19 @@ pub fn public_key(text: &str) -> Result<Vec<u8>, CarrierError> {
 /// # Errors
 /// Refuses anything but an Ed25519 key.
 pub fn private_key(text: &str) -> Result<Arc<CertifiedKey>, CarrierError> {
-    let bytes = base64url(text.trim()).ok_or(CarrierError("invalid private key"))?;
-    let private = PrivatePkcs8KeyDer::from(bytes);
-    let signer = rustls::crypto::ring::sign::any_eddsa_type(&private)
-        .map_err(|_| CarrierError("invalid private key"))?;
-    let public = signer
-        .public_key()
-        .ok_or(CarrierError("invalid private key"))?
-        .as_ref()
-        .to_vec();
-    Ok(Arc::new(CertifiedKey::new(
-        vec![CertificateDer::from(public)],
-        signer,
-    )))
+    use base64::Engine as _;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(text.trim())
+        .ok()
+        .and_then(|bytes| certified_key(&bytes))
+        .map(Arc::new)
+        .ok_or(CarrierError("invalid private key"))
 }
 
 /// The printed public key of an endpoint key.
 #[must_use]
 pub fn printed_public_key(key: &CertifiedKey) -> String {
-    key.cert
-        .first()
-        .map_or_else(String::new, |cert| base64url_encode(cert.as_ref()))
-}
-
-fn base64url(text: &str) -> Option<Vec<u8>> {
-    use base64::Engine as _;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(text)
-        .ok()
-}
-
-fn base64url_encode(bytes: &[u8]) -> String {
-    use base64::Engine as _;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    super::policy::printed_public_key(key).unwrap_or_default()
 }
 
 #[derive(Debug)]
@@ -200,17 +172,6 @@ pub struct Carrier {
     closed: bool,
 }
 
-fn provider() -> Arc<CryptoProvider> {
-    Arc::new(rustls::crypto::ring::default_provider())
-}
-
-fn distinct(key: &CertifiedKey, peer: &[u8]) -> Result<(), CarrierError> {
-    if key.cert.first().is_none_or(|ours| ours.as_ref() == peer) {
-        return Err(CarrierError("endpoint keys must differ"));
-    }
-    Ok(())
-}
-
 impl Carrier {
     /// The host end (TLS server) pinned to the runner's public key.
     ///
@@ -221,18 +182,9 @@ impl Carrier {
         runner: Vec<u8>,
         relay_url: &str,
     ) -> Result<Self, CarrierError> {
-        distinct(&key, &runner)?;
-        let provider = provider();
-        let pin = Arc::new(Pin::new(runner, provider.clone()));
-        let mut config = rustls::ServerConfig::builder_with_details(provider, Arc::new(Clock))
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(|_| CarrierError("TLS 1.3 unavailable"))?
-            .with_client_cert_verifier(pin)
-            .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(key)));
+        let config =
+            server_config(key, runner, relay_url, Arc::new(Clock)).map_err(CarrierError)?;
         let alpn = alpn(relay_url);
-        config.alpn_protocols = vec![alpn.clone()];
-        config.session_storage = Arc::new(NoServerSessionStorage {});
-        config.send_tls13_tickets = 0;
         let conn = UnbufferedServerConnection::new(Arc::new(config))
             .map_err(|_| CarrierError("server configuration refused"))?;
         Ok(Self::new(Conn::Host(conn), alpn))
@@ -247,19 +199,8 @@ impl Carrier {
         host: Vec<u8>,
         relay_url: &str,
     ) -> Result<Self, CarrierError> {
-        distinct(&key, &host)?;
-        let provider = provider();
-        let pin = Arc::new(Pin::new(host, provider.clone()));
-        let mut config = rustls::ClientConfig::builder_with_details(provider, Arc::new(Clock))
-            .with_protocol_versions(&[&rustls::version::TLS13])
-            .map_err(|_| CarrierError("TLS 1.3 unavailable"))?
-            .dangerous()
-            .with_custom_certificate_verifier(pin)
-            .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(key)));
+        let config = client_config(key, host, relay_url, Arc::new(Clock)).map_err(CarrierError)?;
         let alpn = alpn(relay_url);
-        config.alpn_protocols = vec![alpn.clone()];
-        config.resumption = Resumption::disabled();
-        config.enable_sni = false;
         let name = ServerName::try_from(SERVER_NAME).map_err(|_| CarrierError("server name"))?;
         let conn = UnbufferedClientConnection::new(Arc::new(config), name)
             .map_err(|_| CarrierError("client configuration refused"))?;

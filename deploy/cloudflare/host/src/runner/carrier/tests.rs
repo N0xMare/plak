@@ -1,15 +1,13 @@
 use std::io::Write as _;
 use std::sync::Arc;
 
-use rustls::client::{AlwaysResolvesClientRawPublicKeys, Resumption};
+use base64::Engine as _;
 use rustls::pki_types::ServerName;
 use rustls::sign::CertifiedKey;
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-use super::{
-    Carrier, Pin, SERVER_NAME, alpn, base64url_encode, printed_public_key, private_key, public_key,
-};
+use super::{Carrier, SERVER_NAME, client_config, printed_public_key, private_key, public_key};
 
 const ROUTE: &str = "wss://relay.example/v1/test/aaaa/home";
 /// A route the native runner accepts.
@@ -18,7 +16,8 @@ const RELAY: &str = "wss://edge.invalid/v1/test/c2860307d791f8c906d07dff32e4db81
 fn key() -> Arc<CertifiedKey> {
     let document =
         ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
-    private_key(&base64url_encode(document.as_ref())).unwrap()
+    private_key(&base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(document.as_ref()))
+        .unwrap()
 }
 
 fn spki(key: &CertifiedKey) -> Vec<u8> {
@@ -28,17 +27,8 @@ fn spki(key: &CertifiedKey) -> Vec<u8> {
 /// A buffered runner end with the native carrier's configuration, for
 /// record-level faults the async carrier cannot inject.
 fn native_runner(key: Arc<CertifiedKey>, host: Vec<u8>, route: &str) -> rustls::ClientConnection {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let pin = Arc::new(Pin::new(host, provider.clone()));
-    let mut config = rustls::ClientConfig::builder_with_provider(provider)
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .unwrap()
-        .dangerous()
-        .with_custom_certificate_verifier(pin)
-        .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(key)));
-    config.alpn_protocols = vec![alpn(route)];
-    config.resumption = Resumption::disabled();
-    config.enable_sni = false;
+    let clock = Arc::new(rustls::time_provider::DefaultTimeProvider);
+    let config = client_config(key, host, route, clock).unwrap();
     rustls::ClientConnection::new(Arc::new(config), ServerName::try_from(SERVER_NAME).unwrap())
         .unwrap()
 }

@@ -4,15 +4,10 @@ use std::io::{self, Read as _, Write as _};
 use std::path::{Component, Path};
 use std::sync::Arc;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ring::rand::SecureRandom as _;
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, Stat};
-use rustls::pki_types::CertificateDer;
 use rustls::sign::CertifiedKey;
 use zeroize::Zeroizing;
-
-use super::policy::ED25519_SPKI;
 
 const ED25519_PKCS8: &[u8; 16] =
     b"\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20";
@@ -23,14 +18,7 @@ const DIR: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC);
 
 pub fn public_key(value: &str) -> io::Result<Vec<u8>> {
-    if value.len() != 59 {
-        return Err(invalid());
-    }
-    let bytes = URL_SAFE_NO_PAD.decode(value).map_err(|_| invalid())?;
-    if bytes.len() != 44 || !bytes.starts_with(ED25519_SPKI) {
-        return Err(invalid());
-    }
-    Ok(bytes)
+    super::policy::public_key(value).ok_or_else(invalid)
 }
 
 fn invalid() -> io::Error {
@@ -102,13 +90,7 @@ pub(super) fn load(path: &Path) -> io::Result<Arc<CertifiedKey>> {
 }
 
 fn certified(bytes: &[u8]) -> io::Result<CertifiedKey> {
-    let private = rustls::pki_types::PrivatePkcs8KeyDer::from(bytes);
-    let signer = rustls::crypto::ring::sign::any_eddsa_type(&private).map_err(|_| invalid())?;
-    let public = signer.public_key().ok_or_else(invalid)?.as_ref().to_vec();
-    Ok(CertifiedKey::new(
-        vec![CertificateDer::from(public)],
-        signer,
-    ))
+    super::policy::certified_key(bytes).ok_or_else(invalid)
 }
 
 pub(super) fn public(path: &Path) -> io::Result<String> {
@@ -117,8 +99,7 @@ pub(super) fn public(path: &Path) -> io::Result<String> {
 }
 
 pub(super) fn encoded_public(key: &CertifiedKey) -> io::Result<String> {
-    let cert = key.cert.first().ok_or_else(invalid)?;
-    Ok(URL_SAFE_NO_PAD.encode(cert.as_ref()))
+    super::policy::printed_public_key(key).ok_or_else(invalid)
 }
 
 pub(super) fn generate(path: &Path, replace: bool) -> io::Result<String> {
