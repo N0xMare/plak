@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::{ClientWindows, Loopback};
-use plakous_tools::internal::runner::{RunnerCall, RunnerSessions, runner_environment};
+use plakous_tools::internal::runner::{
+    RunnerCall, RunnerSessions, runner_environment, runner_environment_validated,
+};
 use plakous_tools::{
     ExecutionBackendErrorKind, ExecutionEnvironmentConfig, ExecutionEnvironmentScope,
     JoinedProcessCommand, JoinedProcessOutputCursor, JoinedProcessShellProfile,
@@ -191,6 +193,87 @@ async fn workspace_observations_cannot_bind_a_cold_line_to_a_mismatch() {
     snapshot(&default_only, envelope(&root, &root))
         .await
         .unwrap();
+}
+
+/// A workspace deleted and recreated at the same path is a new root: a new
+/// line there opens on it, while a line bound to the old root still refuses
+/// to touch it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recreated_workspace_opens_a_new_line_and_refuses_the_old_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    let checkout = root.join("checkout");
+    std::fs::create_dir(&checkout).unwrap();
+    let scope =
+        ExecutionEnvironmentScope::Run("00000000-0000-0000-0000-000000000001".parse().unwrap());
+    let version = VersionTriple::current("workspace-recreated", "test");
+    let service = daemon(&root, scope, version.clone(), "boot", true);
+    let bind = Bind {
+        host_id: "host".into(),
+        host_instance: "first".into(),
+        version,
+        inspect: false,
+    };
+    let link = Loopback::join(service.clone(), bind, ClientWindows::default())
+        .await
+        .unwrap();
+    let owner = |line: &str, fence| {
+        plakous_tools::LineOwner::new(
+            line.parse().unwrap(),
+            1,
+            "00000000-0000-0000-0000-0000000000b1".parse().unwrap(),
+            fence,
+        )
+    };
+    let port = |owner| {
+        let backend = link.backend();
+        let environment = runner_environment(
+            scope,
+            &checkout,
+            Path::new("."),
+            ExecutionEnvironmentConfig::default(),
+            backend.clone(),
+        )
+        .unwrap();
+        RunnerSessions::new(&backend, &environment, owner)
+    };
+    // As a hosted Tree reads a file: the runner alone checks the root.
+    let read = |owner| {
+        let environment = runner_environment_validated(
+            scope,
+            &checkout,
+            Path::new("."),
+            ExecutionEnvironmentConfig::default(),
+            link.backend(),
+        )
+        .unwrap()
+        .with_line_owner(owner);
+        let request = plakous_tools::WorkspaceReadSliceRequest::start("marker", 64).unwrap();
+        let control = OperationContext::new(CancellationToken::new()).with_owner(owner);
+        environment.read_workspace(request, control)
+    };
+    let expected = checkout.to_str().unwrap().to_owned();
+    let first = owner("00000000-0000-0000-0000-0000000000a1", 1);
+    let old = port(first);
+    assert_shell(&old, "pwd", &expected, 1).await;
+
+    // Made before the old one goes, so it cannot reuse the old inode.
+    let fresh = root.join("fresh");
+    std::fs::create_dir(&fresh).unwrap();
+    std::fs::remove_dir(&checkout).unwrap();
+    std::fs::rename(&fresh, &checkout).unwrap();
+
+    std::fs::write(checkout.join("marker"), "new root").unwrap();
+
+    let second = owner("00000000-0000-0000-0000-0000000000a2", 2);
+    let new = port(second);
+    assert_eq!(new.jobs().await.unwrap(), Vec::new());
+    assert_shell(&new, "pwd", &expected, 2).await;
+    assert_eq!(&**read(second).await.unwrap().bytes(), b"new root");
+    let refused = read(first).await.unwrap_err();
+    assert_eq!(refused.kind(), ExecutionBackendErrorKind::IdentityMismatch);
+    link.sever();
+    service.shutdown().await;
 }
 
 #[tokio::test]

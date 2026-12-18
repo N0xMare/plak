@@ -984,7 +984,10 @@ impl RunnerService {
             RunnerVerbFamily::Workspace => {
                 crate::workspace::serve(self.inner.workspace_catalog.clone(), verb, payload)
             }
-            RunnerVerbFamily::Environment => self.serve_environment(verb, payload, control),
+            RunnerVerbFamily::Environment => {
+                let line = request.owner.map(|owner| owner.line);
+                self.serve_environment(&host, line.as_deref(), verb, payload, control)
+            }
             RunnerVerbFamily::Probe => match &self.inner.probe_paths {
                 Some(admits) => serve_probe(payload, admits.as_ref()),
                 None => serve_probe(payload, &|_| true),
@@ -1116,6 +1119,8 @@ impl RunnerService {
 
     fn serve_environment(
         &self,
+        host: &str,
+        line: Option<&str>,
         verb: RunnerVerb,
         payload: Value,
         control: OperationContext,
@@ -1127,7 +1132,16 @@ impl RunnerService {
                     .map_err(|_| ServeFailure::Unsupported),
             ));
         }
-        match self.environment_for(&payload) {
+        // A bound line keeps the root it bound, so its effects refuse once
+        // that root is replaced while a new line there gets the new one.
+        let bound = line.and_then(|line| {
+            let (root, cwd) = requested_workspace(&payload)?;
+            let lines = lock(&self.inner.lines);
+            let (_, environment) = lines.get(&(host.to_owned(), line.to_owned()))?;
+            check_workspace(environment, &root, &cwd).ok()?;
+            Some(environment.clone())
+        });
+        match bound.map_or_else(|| self.environment_for(&payload), Ok) {
             Ok(environment) => serve(&environment, verb.as_str(), payload, control),
             Err(failure) => Box::pin(std::future::ready(Err(failure))),
         }
@@ -1146,7 +1160,11 @@ impl RunnerService {
             return Ok(default.clone());
         };
         let mut registered = lock(&self.inner.registered);
-        if let Some(environment) = registered.get(&(root.clone(), cwd.clone())) {
+        // A root deleted and recreated at the same path is another root:
+        // its environment is made again rather than pinning the old one.
+        if let Some(environment) = registered.get(&(root.clone(), cwd.clone()))
+            && environment.matches_descriptor(environment.descriptor())
+        {
             return Ok(environment.clone());
         }
         let environment = workspaces(&root, &cwd).map_err(|error| environment_failure(&error))?;
