@@ -2401,7 +2401,7 @@ pub fn mark_steer_applied<S: Sql>(
 }
 
 /// One queued follow-up: an unsettled turn behind the active one.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct QueuedTurn {
     /// The follow-up's command id, which is also its queue item id.
     pub id: String,
@@ -2412,7 +2412,8 @@ pub struct QueuedTurn {
 }
 
 /// The queued follow-ups and whether their drain waits for the operator.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+/// The Line writes it and Home's viewport reads it.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub struct QueueView {
     /// Queued follow-ups in delivery order.
     pub items: Vec<QueuedTurn>,
@@ -2460,8 +2461,9 @@ fn queue<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Result<QueueView> {
 }
 
 /// An operator change to one queued follow-up, named by its id and the
-/// revision the operator saw.
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize)]
+/// revision the operator saw. Home writes it from a client's queue op and
+/// the Line applies it.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum QueueEdit {
     /// Replace its text.

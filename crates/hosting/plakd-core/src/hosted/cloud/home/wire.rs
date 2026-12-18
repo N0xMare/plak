@@ -4,6 +4,7 @@
 mod directory;
 mod viewport;
 
+use crate::hosted::cloud::line::QueueEdit;
 use plakd_wire_types::v14;
 use plakd_wire_types::views::transcript::TranscriptScope;
 use plakd_wire_types::{SessionIntent, wire};
@@ -175,34 +176,6 @@ enum Action {
     Status { attachment: AttachmentId },
     /// Read paired runners, profiles and optional workspace validation.
     Options { workspace: Option<WorkspaceProbe> },
-}
-
-/// A queue change in the Line's own shape.
-#[derive(Serialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
-enum QueueEdit {
-    Edit {
-        id: String,
-        revision: u64,
-        text: String,
-    },
-    Delete {
-        id: String,
-        revision: u64,
-    },
-    SendNow {
-        id: String,
-        revision: u64,
-    },
-    Move {
-        id: String,
-        revision: u64,
-        new_index: usize,
-    },
-    /// Let a drain paused by an interrupt, failure or recovery run again.
-    Resume,
-    /// Reopen a refused or backing-off line in place.
-    Recover,
 }
 
 /// Preserve the full u64 request identity across the JS boundary.

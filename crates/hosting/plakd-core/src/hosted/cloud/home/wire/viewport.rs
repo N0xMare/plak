@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::ops::Bound::{Excluded, Unbounded};
 
+use crate::hosted::cloud::line::QueueView;
 use plakd_wire_types::observation::{
     Delivery, ObservationClass, QueueDrainState, QueueItem, TurnLifecycle, TurnPhase,
 };
@@ -752,22 +753,6 @@ fn event_frame(
 
 fn invalid() -> WireError {
     WireError::Malformed("invalid hosted viewport".into())
-}
-
-/// One queued follow-up as the Line lists it.
-#[derive(Deserialize)]
-struct QueuedTurn {
-    id: String,
-    revision: u64,
-    text: String,
-}
-
-/// The Line's queue view: its follow-ups and whether their drain waits
-/// for the operator.
-#[derive(Deserialize)]
-struct QueueView {
-    items: Vec<QueuedTurn>,
-    paused: bool,
 }
 
 const MAX_QUEUE_ITEM_PREVIEW_BYTES: usize = 32_768;
