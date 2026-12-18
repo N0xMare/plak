@@ -9,9 +9,9 @@ What the system is and how it behaves, as shipped. Present tense, stated once.
 | [`02-plak-product.md`](02-plak-product.md) | The product: the hosted host's object storage and versioned state, the owner admin routes, the `plak-gateway` and `plak-runner` command lines, sessions and wire protocol 14, prompts and coding packs, usage, and login surfaces |
 | [`03-orchestration.md`](03-orchestration.md) | The agent tree: templates, roster and epoch, grants and tiers, spawn, mail, wait, sealing and candidates, adoption, capacity, Code Mode cells, the copy shim, `on_mint`, persistence and reopen, operator topology requests, hosted tree access, and the known limits |
 | [`04-security-and-boundaries.md`](04-security-and-boundaries.md) | Trust boundaries and the threat register, what is enforced versus convention, credentials and refresh, effects and authority, redaction, panics, unsafe code and supply chain, vulnerability reporting, and residual risk |
-| [`05-testing-and-evidence.md`](05-testing-and-evidence.md) | The gate layers, offline test conventions, the evidence classes, live scenarios and the pre-release bar, the reference product homes, known flaky classes, and review focus |
+| [`05-testing-and-evidence.md`](05-testing-and-evidence.md) | The gate layers, offline test conventions, the evidence classes, live scenarios and the pre-release bar, known flaky classes, and review focus |
 | [`06-build-and-support-surface.md`](06-build-and-support-surface.md) | Support classes and inventories, the crate map and its rules, features, unsafe policy, building and installing, dependency policy, and the maintainer surface |
-| [`07-config-reference.md`](07-config-reference.md) | Product configuration: files and discovery, the grammar, the settings tables, agent templates, the named load and save errors, the epoch digest rule, and the shipped presets |
+| [`07-config-reference.md`](07-config-reference.md) | Product configuration: files and discovery, the grammar, the settings tables, agent templates, the named load and save errors, and the epoch digest rule |
 
 Operator-facing material lives in [`../user-guide/`](../user-guide/).
 

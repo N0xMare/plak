@@ -29,8 +29,8 @@ ordinary single-agent root: even with subagents enabled there is no spawn
 tool, topology paragraph or delegation sentence. Omitted or empty `spawns`
 makes a child a leaf; `may_adopt` requires another spawnable template. Only
 the spawning model routes by card; the host does not classify, route or
-learn. [Built-in roster defaults](07-config-reference.md#7-shipped-presets)
-use one level; deeper delegation needs both reachable templates and depth.
+learn. Deeper delegation needs both reachable templates and a
+[depth bound](07-config-reference.md#3-the-settings-document) that admits it.
 
 ### 1.1 The template card
 

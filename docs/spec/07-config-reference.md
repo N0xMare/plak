@@ -227,18 +227,3 @@ sessions only: each tree reads the settings revision it pinned at creation
 (chapter 02 §2.2), so no key changes a running line. An explicit Fork starts
 a separate tree; repair carry stays explicit, lease- and identity-fenced and
 never auto-prompts.
-
-## 7. Shipped presets
-
-`docs/reference-config/` holds a reference home in the legacy TOML grammar,
-not hosted settings: a Codex `config.toml` and root, worker, reviewer and
-researcher templates under `agents/`. Only the root spawns.
-Reviewers use `read-execute`: no dedicated file-edit tools, but no process
-sandbox. Researcher tools use the route's enabled retrieval plus `fetch_url`
-without per-tool overrides;
-the card states its scope and the capability line names the tools.
-The default roster is one level deep independently of the depth ceiling.
-
-Its comments give each key's type, default and constraint, and its examples
-leave tool/server options commented out. No shipped code or offline test
-loads it or `tests/fixtures/config-scenarios/` (chapter 05 §4).

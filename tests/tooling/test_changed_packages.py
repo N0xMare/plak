@@ -176,7 +176,9 @@ class TouchedPackagesTests(unittest.TestCase):
                 )
 
     def test_loose_test_fixtures_select_all_but_fixture_crates_keep_their_owners(self):
-        self.assertEqual(self.touched("tests/fixtures/config-scenarios/home.toml"), ["--workspace"])
+        self.assertEqual(
+            self.touched("tests/fixtures/facade-consumer/src/main.rs"), ["--workspace"]
+        )
         self.assertEqual(
             self.touched_in(
                 {"tests/fixtures/mcp-fake-server": "plakous-mcp-fake-server"},
@@ -217,7 +219,7 @@ class TouchedPackagesTests(unittest.TestCase):
             "tests/tooling/test_changed_packages.py",
             "Justfile",
             ".config/nextest.toml",
-            "tests/fixtures/config-scenarios/fixture.toml",
+            "tests/fixtures/facade-consumer/Cargo.toml",
         ):
             with self.subTest(path=path):
                 self.assertEqual(selected_modules([path]), full)

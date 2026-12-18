@@ -202,9 +202,6 @@ providers, Code Mode, durability and the other examples.
 - [Configuration](docs/user-guide/configuration.md) and
   [Push settings](docs/user-guide/getting-started.md#push-settings): the
   hosted settings document, with a complete example.
-- [Reference configuration](docs/reference-config/) and
-  [scenario homes](tests/fixtures/config-scenarios/): library and legacy TOML
-  references, not hosted settings.
 - [Changelog](CHANGELOG.md), [contributing](.github/CONTRIBUTING.md) and
   [security policy](.github/SECURITY.md).
 

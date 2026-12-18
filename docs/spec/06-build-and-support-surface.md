@@ -451,7 +451,7 @@ by chapter 05 §1.
 
 RC additionally requires the full offline bar, live smoke and review
 (05 §3.4). Changelog is cut-only from landed commits; deploy main's
-passing tip. A pass after a failed row requires triage (05 §5).
+passing tip. A pass after a failed row requires triage (05 §4).
 
 Desired remote settings are not evidence: full-SHA reviewed actions,
 read-only workflow tokens, security alerts/updates and private reports,

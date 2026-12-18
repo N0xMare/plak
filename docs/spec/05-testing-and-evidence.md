@@ -627,20 +627,7 @@ lengths only; remove headers, credentials, prompt/tool/reasoning/signature
 data, identities and private/host paths. Review before sharing, prefer
 synthetic fixtures, and name the tested client/path and limits.
 
-## 4. Reference product homes
-
-`docs/reference-config/` holds the annotated reference home, and
-`tests/fixtures/config-scenarios/` holds complete scenario homes. Each is a
-`config.toml` plus one flat template file per agent under `agents/`. They are
-TOML references, not hosted settings, and nothing loads them automatically.
-Templates name accounts only, and no credential ever appears in these files.
-
-Each scenario's `config.toml` opens with a comment that names it and
-describes the configuration, and no scenario pins `gpt-5.3-codex-spark` or
-`gpt-5.4-mini`. No offline test loads them, so a schema change must update
-them by hand.
-
-## 5. Known flaky classes
+## 4. Known flaky classes
 
 Remove environmental assumptions without weakening assertions. Physical
 scratch, isolated Git and ephemeral auth ports address ambient collisions;
@@ -666,7 +653,7 @@ Only infrastructure failures without an assessed failed row may retry
 automatically. A later pass on the same tree does not qualify an earlier
 failed row until the failure is triaged.
 
-## 6. Review focus
+## 5. Review focus
 
 Review layering, protocol reuse, fail-closed paid/credential behavior,
 offline coverage, exact necessary live evidence and supported inventory.
@@ -682,7 +669,7 @@ checksum witnesses and distinguish continuation, follow-up and reopen;
 self-verification and imported provenance are not oracles. Unified patch
 fixtures compare exact bytes; incomplete hunks refuse before writes.
 
-### 6.1 Identity, finalization and codec regressions
+### 5.1 Identity, finalization and codec regressions
 
 | Family | Evidence law |
 | --- | --- |
@@ -697,7 +684,7 @@ fixtures compare exact bytes; incomplete hunks refuse before writes.
 | GC and inspection | GC applies the feed before pruning, skips live/recovery/workflow authority and finishes eligible archived deletions. Pending workflows block GC and export until settled or withdrawn. Reopen must derive one compaction row even if the old projection was behind; read-only inspection uses the live recovery predicate without writing. |
 | Compaction queue | Summary-specific evidence distinguishes a paid fold from ordinary turns. At a cut, an accepted item survives in the paused queue and a draft without durable admission does not. Resume may authorize a new workflow, not a second dispatch of an uncertain one. Endpoint loss preserves the exact item and a typed queue remedy; that fixture is not a claim about ordinary reopen. |
 
-### 6.2 Dispatch admission regression evidence
+### 5.2 Dispatch admission regression evidence
 
 Tools and evaluators recheck policy and cancellation after waiting for a
 scheduler permit and before entering the executor; a refusal authorizes no
@@ -715,7 +702,7 @@ allow long ordinary turns, end a non-finishing composition at the operation
 round cap after wrap-up, and restore the cap originally admitted without
 a second wrap-up or a retroactive configuration change.
 
-### 6.3 Tree folds, reopen and measurement
+### 5.3 Tree folds, reopen and measurement
 
 First intent fixes scope/input. Refused consequence restores acknowledged
 view without reviving live ownership; acknowledged effect never repeats.
@@ -739,7 +726,7 @@ aggregate. Renew then commit, at most one bounded pressure reclaim first.
 Branch lifecycle reads don't materialize heads; idle/deleted/repeated close
 must not clone/write unrelated work. Large store benches are opt-in.
 
-### 6.4 Operator console and retained-runner evidence
+### 5.4 Operator console and retained-runner evidence
 
 Drive real sockets/WS for exact wire version, private principal/consent,
 advisory lifecycle and handoff boundaries. Credentials/challenges stay
