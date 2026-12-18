@@ -62,8 +62,6 @@ fn tier_and_schema_are_optional_and_tier_clips_to_the_ceiling() {
     assert_eq!(request.description, "");
     assert_eq!(Tier::Mutate.clipped_to(Tier::ReadOnly), Tier::ReadOnly);
     assert_eq!(Tier::ReadOnly.clipped_to(Tier::Mutate), Tier::ReadOnly);
-    assert!(!Tier::ReadOnly.allows_file_writes());
-    assert!(Tier::Mutate.allows_file_writes());
     assert!(Tier::parse("execute").is_err());
     assert_eq!(SpawnWorkspace::default(), SpawnWorkspace::Inherit);
 }
@@ -413,8 +411,6 @@ fn attempt_status_classification_is_explicit_per_variant() {
     for (status, stopped) in table {
         assert_eq!(status.is_stopped(), stopped, "{status:?}");
     }
-    assert!(WorkspaceStatus::Adopting.is_in_flight());
-    assert!(!WorkspaceStatus::Adopted.is_in_flight());
 }
 
 /// the three node predicates are three readings of one
@@ -478,15 +474,8 @@ fn node_disposition_spellings_round_trip() {
 }
 
 #[test]
-fn working_set_excludes_the_caller_and_bounds_its_size() {
-    let set = WorkingSet::parse(["a", "b", "c"]).unwrap();
-    assert_eq!(
-        set.iter_excluding(Some("b"))
-            .map(TemplateName::as_str)
-            .collect::<Vec<_>>(),
-        ["a", "c"]
-    );
-    assert_eq!(set.iter_excluding(None).count(), 3);
+fn working_set_refuses_duplicates_and_bounds_its_size() {
+    assert!(WorkingSet::parse(["a", "b", "c"]).is_ok());
     assert!(WorkingSet::parse(["a", "a"]).is_err());
     assert!(WorkingSet::parse(["a", "b", "c", "d", "e", "f"]).is_err());
     assert!(WorkingSet::parse(["roster"]).is_err());

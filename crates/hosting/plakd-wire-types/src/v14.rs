@@ -30,7 +30,6 @@ pub use crate::wire::WIRE_VERSION;
 pub const PINNED_SCHEMA: &str = include_str!("../tests/fixtures/protocol-14-wire-schema.json");
 pub const PAGE_TARGET_BYTES: usize = 256 * 1024;
 pub const SESSION_PREVIEW_BYTES: usize = 160;
-pub const ATTACHMENT_STATUS_INTERVAL_SECONDS: u64 = 10;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

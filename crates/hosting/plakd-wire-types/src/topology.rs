@@ -231,16 +231,6 @@ impl WorkingSet {
     pub fn len(&self) -> usize {
         self.names.len()
     }
-
-    /// The spawn menu for a node bound to `self_name`: the set minus itself.
-    pub fn iter_excluding<'a>(
-        &'a self,
-        self_name: Option<&'a str>,
-    ) -> impl Iterator<Item = &'a TemplateName> + 'a {
-        self.names
-            .iter()
-            .filter(move |name| self_name != Some(name.as_str()))
-    }
 }
 
 /// Spawn capability ceiling. Checkout is `workspace` on the spawn, not a
@@ -277,12 +267,6 @@ impl Tier {
             "mutate" => Ok(Self::Mutate),
             _ => Err("tier must be read_only|mutate".to_owned()),
         }
-    }
-
-    /// Plak file-tool writes are admitted on `mutate` only.
-    #[must_use]
-    pub const fn allows_file_writes(self) -> bool {
-        matches!(self, Self::Mutate)
     }
 
     /// Asking above a template's `max_tier` lands at the ceiling; it is not an
@@ -779,12 +763,6 @@ pub enum WorkspaceStatus {
 }
 
 impl WorkspaceStatus {
-    #[must_use]
-    /// Whether a landing or removal is unresolved outside the tree mutex.
-    pub const fn is_in_flight(self) -> bool {
-        matches!(self, Self::Adopting | Self::Discarding)
-    }
-
     /// The status's wire spelling, identical to its serde name.
     #[must_use]
     pub const fn as_str(self) -> &'static str {

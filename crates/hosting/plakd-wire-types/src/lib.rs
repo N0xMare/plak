@@ -73,16 +73,6 @@ mod round_trip_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used, reason = "unit tests")]
 mod wire_serde_tests;
 
-/// Host facts that determine a node's prompt completion channel, not its tool grants.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct PromptHostFacts {
-    /// True when this node's host starts a new turn on the node's tracked work:
-    /// an attached root with continuation enabled, and every child of the
-    /// product's agent tree. False for JSONL roots and embedders without a
-    /// wake loop.
-    pub host_wakes: bool,
-}
-
 mod accounts;
 pub use accounts::{AccountChoice, AccountChoiceRefusal, Vertical};
 pub mod hosted_settings;

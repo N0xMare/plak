@@ -235,20 +235,6 @@ pub struct ActivityItem {
     pub duration_ms: Option<u64>,
 }
 
-impl ActivityItem {
-    /// Fills elapsed time from ordered display timestamps when it is absent.
-    #[must_use]
-    pub fn with_derived_duration(mut self) -> Self {
-        if self.duration_ms.is_none() {
-            self.duration_ms = self
-                .started_at_ms
-                .zip(self.finished_at_ms)
-                .and_then(|(start, finish)| finish.checked_sub(start));
-        }
-        self
-    }
-}
-
 /// Product-visible activity category, separate from model-facing tool names.
 ///
 /// The host is the sole authority for this value. The renderer
@@ -830,17 +816,6 @@ impl BindingUpdate {
             transition: Some(BindingTransition::Rebound {
                 previous: Box::new(previous),
                 current: Box::new(current.clone()),
-            }),
-            current,
-        }
-    }
-
-    #[must_use]
-    pub fn model_switched(previous_model: Option<String>, current: BindingView) -> Self {
-        Self {
-            transition: Some(BindingTransition::ModelSwitched {
-                previous_model,
-                current_model: current.model.clone(),
             }),
             current,
         }

@@ -1,22 +1,5 @@
 use super::*;
 
-fn activity(id: &str, label: &str, correlation_id: Option<&str>) -> ActivityItem {
-    ActivityItem {
-        parent_call_id: None,
-        cell_id: None,
-        id: id.to_owned(),
-        correlation_id: correlation_id.map(str::to_owned),
-        kind: ActivityKind::Tool,
-        label: label.to_owned(),
-        subject: Some("$ cargo test".to_owned()),
-        detail: None,
-        state: ActivityState::Running,
-        started_at_ms: Some(100),
-        finished_at_ms: None,
-        duration_ms: None,
-    }
-}
-
 #[test]
 fn durable_transcript_payload_ceiling_has_presentation_identity_headroom() {
     let mut snapshot = PresentationSnapshot::empty(1);
@@ -33,7 +16,7 @@ fn durable_transcript_payload_ceiling_has_presentation_identity_headroom() {
 }
 
 #[test]
-fn binding_updates_distinguish_rebind_and_model_switch() {
+fn a_rebind_update_carries_its_transition() {
     let a = BindingView {
         session_id: Some("session-a".into()),
         model: Some("grok-4.6".into()),
@@ -44,15 +27,10 @@ fn binding_updates_distinguish_rebind_and_model_switch() {
         model: Some("gpt-5.6-sol".into()),
         ..BindingView::default()
     };
-    let rebound = BindingUpdate::rebound(a.clone(), b.clone());
+    let rebound = BindingUpdate::rebound(a, b);
     assert!(matches!(
         rebound.transition,
         Some(BindingTransition::Rebound { .. })
-    ));
-    let switched = BindingUpdate::model_switched(a.model.clone(), b);
-    assert!(matches!(
-        switched.transition,
-        Some(BindingTransition::ModelSwitched { .. })
     ));
 }
 
@@ -91,12 +69,4 @@ fn mcp_calls_split_their_exposed_name() {
         })
     );
     assert_eq!(McpCall::parse("search_repository"), None);
-}
-
-#[test]
-fn activity_derives_duration() {
-    let mut row = activity("tool-1", "search_repository", None);
-    row.state = ActivityState::Succeeded;
-    row.finished_at_ms = Some(145);
-    assert_eq!(row.with_derived_duration().duration_ms, Some(45));
 }
