@@ -261,7 +261,7 @@ pub struct AgentRequestPolicy {
 ///
 /// The turn loop is one chain of `async fn` polls: `run` → `run_loop` →
 /// `run_admitted_turn` → `run_turn` → `run_turn_from_state` →
-/// `execute_tool_batch` → `execute_restored_admitted` →
+/// `execute_tool_batch` → `continue_tool_batch` →
 /// `execute_mutating_effect` → `apply_process_session_update` →
 /// `prepare_operation` → `publish_checkpoint` → bundle codec. Unoptimized, a
 /// debug build keeps one by-value temporary per awaited future in each poll

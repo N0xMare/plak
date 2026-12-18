@@ -12,23 +12,18 @@ use crate::runtime::compaction::request::apply_completed_model_round_occupancy;
 use crate::runtime::continuation::{
     AwaitEffectDecisionV1, AwaitServerPauseV1, AwaitToolBatchV2, ContinuationBindingReference,
     ContinuationRoot, ContinuationSteering, ContinuationToolSlot, DurableAgentConfig,
-    RestoredContinuationFrame, RestoredHostedFrame, RuntimeContinuation, ToolBatchContinuation,
-    runtime_component, runtime_manifest_error,
+    RestoredContinuationFrame, RestoredHostedFrame, RuntimeContinuation, runtime_component,
+    runtime_manifest_error,
 };
-use crate::runtime::control::{effect_intent_bytes, provider_artifact_transition};
-use crate::runtime::driver::execution::{
-    canonicalize_observed_tool_execution, publish_observation_clip,
-};
+use crate::runtime::control::provider_artifact_transition;
+use crate::runtime::driver::execution::publish_observation_clip;
 use crate::runtime::driver::model_cleanup::resolve_model_operation;
 use crate::runtime::driver::operations;
 use crate::runtime::driver::operations::{CommitPlan, TurnConsequence};
-use crate::runtime::driver::{
-    AdmittedToolCall, AdmittedToolExecution, AuthorizationOutcome, Driver,
-    DurableEffectIntentEnvelope, RoundRequest, ToolAdmission, ToolBatchResult,
-};
+use crate::runtime::driver::{Driver, RoundRequest, ToolBatchResult};
 use crate::runtime::operation_record::{
     DecidedRemedy, FailTurnShape, ProviderAttemptResult, ProviderOutcome, RoundDecision,
-    canonical_tool_operation_binding, operation_turn_id,
+    operation_turn_id,
 };
 use crate::runtime::round_classification::{
     HostedRoundDisposition, RoundClassificationError, RoundClassificationInput, classify_round,
@@ -39,7 +34,7 @@ use crate::runtime::terminal::{
 };
 use crate::runtime::{
     DriverRestoredStartup, OperationId, PromptCommand, QueuedSteering, RestoredEffectDecision,
-    TerminalProposal, ToolExecutionResult, TurnResult,
+    TerminalProposal, TurnResult,
 };
 use crate::tool_runtime::PendingEffectDecision;
 use crate::{

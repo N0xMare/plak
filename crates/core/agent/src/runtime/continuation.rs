@@ -444,6 +444,30 @@ pub(in crate::runtime) enum ContinuationToolSlot {
     },
 }
 
+impl ContinuationToolSlot {
+    pub(in crate::runtime) const fn call(&self) -> &ToolCallBlock {
+        match self {
+            Self::Completed { call, .. }
+            | Self::PendingDecision { call, .. }
+            | Self::NotAdmitted { call, .. } => call,
+        }
+    }
+
+    pub(in crate::runtime) const fn result_entry_id(&self) -> EntryId {
+        match self {
+            Self::Completed {
+                result_entry_id, ..
+            }
+            | Self::PendingDecision {
+                result_entry_id, ..
+            }
+            | Self::NotAdmitted {
+                result_entry_id, ..
+            } => *result_entry_id,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub(in crate::runtime) struct DurableAgentConfig {
     prompt_queue_capacity: usize,

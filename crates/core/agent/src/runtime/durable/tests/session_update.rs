@@ -51,6 +51,14 @@ pub(super) fn mutating_tool_registry_with_outcomes(
 pub(super) fn mutating_tool_registry_with_results(
     outcomes: impl IntoIterator<Item = Result<ToolOutcome, ToolRuntimeError>>,
 ) -> TestResult<FrozenToolRegistry> {
+    mutating_tool_registry_over(Arc::new(plakous_test_support::ScriptedTool::new(outcomes)))
+}
+
+/// A registry whose one mutating `probe` tool is `tool`, so a test can read
+/// what it was asked to run.
+pub(super) fn mutating_tool_registry_over(
+    tool: Arc<plakous_test_support::ScriptedTool>,
+) -> TestResult<FrozenToolRegistry> {
     let definition = ToolDefinition::new(
         ToolName::new("probe")?,
         "1.0.0",
@@ -72,7 +80,7 @@ pub(super) fn mutating_tool_registry_with_results(
         ToolExecutorId::new("probe.executor")?,
         plakous_tools::ToolExecutorBindingIdentity::new(1, &[b"probe.executor"])?,
         definition,
-        Arc::new(plakous_test_support::ScriptedTool::new(outcomes)),
+        tool,
     ))?;
     Ok(registry.freeze())
 }

@@ -120,17 +120,29 @@ impl Driver {
             provider_plan,
             provider_response,
         };
-        let mut progress = ToolBatchProgress {
-            items: vec![None; calls.len()],
-            pending_reads: Vec::new(),
-            read_only: Vec::new(),
-            pending_mutations: Vec::new(),
-            mutation_keys: BTreeSet::new(),
-            dispatched: 0,
-            operations: Vec::new(),
-        };
+        let progress = ToolBatchProgress::settled(vec![None; calls.len()], Vec::new(), 0);
+        Box::pin(self.continue_tool_batch(batch, progress, 0)).await
+    }
+
+    /// Admits and runs `batch.calls[start..]` in source order, after the
+    /// calls `progress` already settled. A fresh batch starts at 0; a batch
+    /// restored from its continuation frame starts after its settled prefix
+    /// and never dispatches a settled call again.
+    pub(in crate::runtime::driver) async fn continue_tool_batch(
+        &mut self,
+        batch: ToolBatchInput<'_>,
+        mut progress: ToolBatchProgress,
+        start: usize,
+    ) -> Result<ToolBatchResult, AgentError> {
+        let ToolBatchInput {
+            command,
+            attempt_id,
+            calls,
+            result_entry_ids,
+            ..
+        } = batch;
         let mut headroom_refused = false;
-        for (index, call) in calls.iter().cloned().enumerate() {
+        for (index, call) in calls.iter().cloned().enumerate().skip(start) {
             if command.cancellation.is_cancelled() || self.shutdown.is_cancelled() {
                 command.cancellation.cancel();
                 return Err(cancelled_error());
@@ -301,7 +313,6 @@ impl Driver {
                         batch,
                         &mut progress,
                         index,
-                        source_index,
                         call,
                         invocation,
                         projection_receipt,
@@ -655,7 +666,6 @@ impl Driver {
         batch: ToolBatchInput<'_>,
         progress: &mut ToolBatchProgress,
         index: usize,
-        source_index: u32,
         call: ToolCallBlock,
         invocation: Box<ToolInvocation>,
         projection_receipt: Option<ToolProjectionReceiptV2>,
@@ -685,7 +695,7 @@ impl Driver {
             );
         }
         let continuation = ToolBatchContinuation {
-            tool_calls,
+            tool_calls: tool_calls.saturating_add(progress.dispatched),
             provider_operation,
             provider_plan,
             provider_response,
@@ -703,6 +713,45 @@ impl Driver {
             &continuation,
         ))
         .await?;
+        Box::pin(self.settle_effect_decision(
+            batch,
+            progress,
+            index,
+            call,
+            *invocation,
+            projection_receipt,
+            authorization,
+            audit_identity,
+        ))
+        .await
+    }
+
+    /// Settles one call's answered effect decision into `progress`: a
+    /// rejection, a superseded approval after a steer, or the authorized
+    /// call, run now when it mutates and with the next read group otherwise.
+    pub(in crate::runtime::driver) async fn settle_effect_decision(
+        &mut self,
+        batch: ToolBatchInput<'_>,
+        progress: &mut ToolBatchProgress,
+        index: usize,
+        call: ToolCallBlock,
+        invocation: ToolInvocation,
+        projection_receipt: Option<ToolProjectionReceiptV2>,
+        authorization: AuthorizationOutcome,
+        audit_identity: ToolAuditIdentity,
+    ) -> Result<(), AgentError> {
+        let ToolBatchInput {
+            command,
+            attempt_id,
+            result_entry_ids,
+            ..
+        } = batch;
+        let source_index = u32::try_from(index).map_err(|_| {
+            AgentError::new(
+                AgentErrorKind::Internal,
+                "tool source index exceeded the durable manifest bound",
+            )
+        })?;
         let authorization = if *self.tool_preempt.borrow() == plakous_tools::ToolPreempt::Steer
             && matches!(authorization, AuthorizationOutcome::Authorized(_))
         {
@@ -752,7 +801,7 @@ impl Driver {
                     },
                 );
                 let execution =
-                    self.admitted_tool_execution(*invocation, projection_receipt, *authorized)?;
+                    self.admitted_tool_execution(invocation, projection_receipt, *authorized)?;
                 let kind = DurableOperationKind::Effect {
                     turn_id: command.turn_id,
                     attempt_id,
@@ -1464,19 +1513,20 @@ pub(super) fn superseded_tool_execution(
 
 /// Batch-level inputs shared by every source-ordered call in one tool batch.
 #[derive(Clone, Copy)]
-struct ToolBatchInput<'a> {
-    command: &'a PromptCommand,
-    attempt_id: AttemptId,
-    calls: &'a [ToolCallBlock],
-    result_entry_ids: &'a [EntryId],
-    tool_calls: usize,
-    provider_operation: OperationId,
-    provider_plan: &'a ValidatedRequestPlan,
-    provider_response: &'a ModelResponse,
+pub(in crate::runtime::driver) struct ToolBatchInput<'a> {
+    pub(in crate::runtime::driver) command: &'a PromptCommand,
+    pub(in crate::runtime::driver) attempt_id: AttemptId,
+    pub(in crate::runtime::driver) calls: &'a [ToolCallBlock],
+    pub(in crate::runtime::driver) result_entry_ids: &'a [EntryId],
+    /// Tool calls the turn dispatched before this batch.
+    pub(in crate::runtime::driver) tool_calls: usize,
+    pub(in crate::runtime::driver) provider_operation: OperationId,
+    pub(in crate::runtime::driver) provider_plan: &'a ValidatedRequestPlan,
+    pub(in crate::runtime::driver) provider_response: &'a ModelResponse,
 }
 
 /// Source-ordered results, the pending read-only group and dispatch counts.
-struct ToolBatchProgress {
+pub(in crate::runtime::driver) struct ToolBatchProgress {
     items: Vec<Option<ConversationItem>>,
     pending_reads: Vec<PendingReadOnly>,
     read_only: Vec<AdmittedToolCall>,
@@ -1484,6 +1534,26 @@ struct ToolBatchProgress {
     mutation_keys: BTreeSet<ToolResourceKey>,
     dispatched: usize,
     operations: Vec<OperationId>,
+}
+
+impl ToolBatchProgress {
+    /// Progress whose settled calls hold their results in `items`, with
+    /// their operations and the calls already dispatched in this batch.
+    pub(in crate::runtime::driver) fn settled(
+        items: Vec<Option<ConversationItem>>,
+        operations: Vec<OperationId>,
+        dispatched: usize,
+    ) -> Self {
+        Self {
+            items,
+            pending_reads: Vec::new(),
+            read_only: Vec::new(),
+            pending_mutations: Vec::new(),
+            mutation_keys: BTreeSet::new(),
+            dispatched,
+            operations,
+        }
+    }
 }
 
 struct PendingMutation {

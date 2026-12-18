@@ -419,11 +419,11 @@ async fn reopen_hosted_tool_batch_after_completed_prefix(
         fixture.with_programmatic_local_tool()?
     };
     let model = Arc::new(fixture);
-    let registry = if two_calls {
-        mutating_tool_registry_with_outcomes(2)?
-    } else {
-        one_mutating_tool_registry()?
-    };
+    let call_count = if two_calls { 2 } else { 1 };
+    let tool = Arc::new(plakous_test_support::ScriptedTool::new(
+        (0..call_count).map(|_| ToolOutcome::success_text("ok")),
+    ));
+    let registry = mutating_tool_registry_over(Arc::clone(&tool))?;
     let store = Arc::new(TestCreateStore::default());
     store.block_after_hosted_effect_count(completed_prefix);
     let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
@@ -473,6 +473,19 @@ async fn reopen_hosted_tool_batch_after_completed_prefix(
         matches!(result.outcome(), TurnResultOutcome::Completed(_)),
         "hosted prefix reopen failed: {:?}",
         result.outcome()
+    );
+    // Across the cut and the reopen, each mutating call ran exactly once:
+    // the completed prefix is not dispatched again.
+    let dispatched = tool
+        .captured()
+        .into_iter()
+        .map(|invocation| invocation.call_id())
+        .collect::<Vec<_>>();
+    assert_eq!(dispatched.len(), call_count, "{dispatched:?}");
+    assert_eq!(
+        dispatched.iter().collect::<BTreeSet<_>>().len(),
+        call_count,
+        "a mutating call ran twice: {dispatched:?}"
     );
     assert_eq!(model.calls.load(Ordering::Acquire), 2);
     assert!(matches!(
@@ -1567,4 +1580,104 @@ async fn invalid_provider_state_version_fails_before_promotion() -> TestResult {
     assert!(result.checkpoint().provider_state().is_none());
     agent.shutdown().await?;
     Ok(())
+}
+
+/// A reopened hosted tool batch whose remaining call needs an effect decision
+/// pauses for it, as the live batch does, and runs each mutating call once.
+#[tokio::test]
+async fn reopened_hosted_tool_batch_pauses_for_a_remaining_decision() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let descriptor = durable_test_descriptor("test.route")?;
+    let model = Arc::new(
+        ArtifactModel::new(
+            descriptor.clone(),
+            artifact_authority(&descriptor, 1)?,
+            1,
+            9_187,
+            false,
+        )
+        .with_tool_first()
+        .with_mixed_programmatic_and_direct_tools()?,
+    );
+    let tool = Arc::new(plakous_test_support::ScriptedTool::new(
+        (0..2).map(|_| ToolOutcome::success_text("ok")),
+    ));
+    let registry = mutating_tool_registry_over(Arc::clone(&tool))?;
+    let store = Arc::new(TestCreateStore::default());
+    store.block_after_hosted_effect_count(1);
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
+    let original = sessions
+        .create(
+            "create:hosted-suffix-decision",
+            durable_decision_builder(Arc::clone(&workspace), Arc::clone(&model), registry.clone())?,
+        )
+        .await?;
+    let mut first = original.prompt("interrupt hosted tool batch").await?;
+    let decision = next_effect_decision(&mut first.take_events()?).await?;
+    let control = first.control();
+    let audit = EffectDecisionAuditId::new("test:hosted-suffix:1")?;
+    let approval = tokio::spawn(async move { control.allow_effect(decision, audit).await });
+    // The cut lands after the first approved call completes.
+    let address = loop {
+        if store.commits_blocked.load(Ordering::Acquire) {
+            break DurableSessionAddress::new(
+                original.session_id(),
+                original.branch_id(),
+                original.checkpoint().id(),
+            );
+        }
+        tokio::task::yield_now().await;
+    };
+    assert_eq!(tool.captured().len(), 1);
+    original.abort_driver_for_test();
+    approval.abort();
+    tokio::task::yield_now().await;
+    store.resume_commits();
+    let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
+        .open(
+            "open:hosted-suffix-decision",
+            address,
+            durable_decision_builder(workspace, Arc::clone(&model), registry)?,
+        )
+        .await?
+    else {
+        return Err("hosted tool-batch cut did not restore as working".into());
+    };
+    let mut live = turn.take_turn().ok_or("restored turn absent")?;
+    let decision = next_effect_decision(&mut live.take_events()?).await?;
+    turn.control()
+        .allow_effect(
+            decision,
+            EffectDecisionAuditId::new("test:hosted-suffix:2")?,
+        )
+        .await?;
+    let result = turn.result().result().await?;
+    assert!(
+        matches!(result.outcome(), TurnResultOutcome::Completed(_)),
+        "{:?}",
+        result.outcome()
+    );
+    let dispatched = tool
+        .captured()
+        .into_iter()
+        .map(|invocation| invocation.call_id())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(tool.captured().len(), 2);
+    assert_eq!(dispatched.len(), 2, "a mutating call ran twice");
+    assert_eq!(model.calls.load(Ordering::Acquire), 2);
+    agent.shutdown().await?;
+    Ok(())
+}
+
+async fn next_effect_decision(events: &mut TurnEvents) -> TestResult<crate::EffectDecisionRef> {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let event = events.recv().await?;
+            if let AgentEventKind::EffectDecisionRequired { decision, .. } = event.kind() {
+                break Ok(decision.clone());
+            }
+        }
+    })
+    .await?
 }

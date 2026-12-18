@@ -1,14 +1,11 @@
 use super::{
-    AdmittedToolCall, AdmittedToolExecution, AgentError, AgentErrorKind, AttemptId,
-    AuthorizationOutcome, AwaitEffectDecisionV1, AwaitServerPauseV1, AwaitToolBatchV2,
-    ContinuationToolSlot, ConversationItem, Digest, Driver, DurableEffectIntentEnvelope,
-    DurableOperationKind, EntryId, ModelRequest, OperationId, PendingEffectDecision, PromptCommand,
-    RestoredHostedFrame, SessionStoreError, ToolAdmission, ToolAuditIdentity,
-    ToolBatchContinuation, ToolBatchResult, ToolCallBlock, ToolExecutionResult, ToolInvocation,
-    ToolProjectionReceiptV2, TurnResult, ValidatedRequestPlan, canonical_tool_operation_binding,
-    canonicalize_observed_tool_execution, effect_intent_bytes, history_segment_kind,
+    AgentError, AwaitEffectDecisionV1, AwaitServerPauseV1, AwaitToolBatchV2, ContinuationToolSlot,
+    Digest, Driver, ModelRequest, OperationId, PendingEffectDecision, PromptCommand,
+    RestoredHostedFrame, SessionStoreError, ToolAuditIdentity, ToolBatchResult, ToolInvocation,
+    ToolProjectionReceiptV2, TurnResult, ValidatedRequestPlan, history_segment_kind,
     provider_artifact_transition, publish_observation_clip,
 };
+use crate::runtime::driver::tools::{ToolBatchInput, ToolBatchProgress};
 
 impl Driver {
     /// The plan a restored frame's provider response was validated under,
@@ -61,26 +58,12 @@ impl Driver {
                 let calls = frame
                     .slots
                     .iter()
-                    .map(|slot| match slot {
-                        ContinuationToolSlot::Completed { call, .. }
-                        | ContinuationToolSlot::PendingDecision { call, .. }
-                        | ContinuationToolSlot::NotAdmitted { call, .. } => call.clone(),
-                    })
+                    .map(|slot| slot.call().clone())
                     .collect::<Vec<_>>();
                 let result_entry_ids = frame
                     .slots
                     .iter()
-                    .map(|slot| match slot {
-                        ContinuationToolSlot::Completed {
-                            result_entry_id, ..
-                        }
-                        | ContinuationToolSlot::PendingDecision {
-                            result_entry_id, ..
-                        }
-                        | ContinuationToolSlot::NotAdmitted {
-                            result_entry_id, ..
-                        } => *result_entry_id,
-                    })
+                    .map(ContinuationToolSlot::result_entry_id)
                     .collect::<Vec<_>>();
                 return Err(Box::pin(self.close_interrupted_tool_batch(
                     command,
@@ -206,26 +189,12 @@ impl Driver {
         let calls = frame
             .slots
             .iter()
-            .map(|slot| match slot {
-                ContinuationToolSlot::Completed { call, .. }
-                | ContinuationToolSlot::PendingDecision { call, .. }
-                | ContinuationToolSlot::NotAdmitted { call, .. } => call.clone(),
-            })
+            .map(|slot| slot.call().clone())
             .collect::<Vec<_>>();
         let result_entry_ids = frame
             .slots
             .iter()
-            .map(|slot| match slot {
-                ContinuationToolSlot::Completed {
-                    result_entry_id, ..
-                }
-                | ContinuationToolSlot::PendingDecision {
-                    result_entry_id, ..
-                }
-                | ContinuationToolSlot::NotAdmitted {
-                    result_entry_id, ..
-                } => *result_entry_id,
-            })
+            .map(ContinuationToolSlot::result_entry_id)
             .collect::<Vec<_>>();
         if promoted {
             let _ = self.apply_steering(command).await?;
@@ -237,7 +206,7 @@ impl Driver {
                 .run_turn_from_state(command, false, tool_calls, Some(continuation_operation))
                 .await;
         }
-        let mut items = frame
+        let items = frame
             .slots
             .iter()
             .map(|slot| match slot {
@@ -246,7 +215,7 @@ impl Driver {
                 | ContinuationToolSlot::NotAdmitted { .. } => None,
             })
             .collect::<Vec<_>>();
-        let mut operations = frame
+        let operations = frame
             .slots
             .iter()
             .filter_map(|slot| match slot {
@@ -254,91 +223,48 @@ impl Driver {
                 _ => None,
             })
             .collect::<Vec<_>>();
+        // The settled prefix is the completed slots; the live loop resumes
+        // after it and never dispatches a completed call again.
         let prefix = operations.len();
-        let mut dispatched = recovered_dispatched;
         let observation_budget_before_batch = self.observation_budget;
-        let suffix = async {
-            for index in prefix..calls.len() {
-                let call = &calls[index];
-                match self.admit_tool(command, frame.attempt_id, call).await? {
-                    ToolAdmission::RejectedBeforeValidation { execution, .. }
-                    | ToolAdmission::RejectedAfterValidation { execution } => {
-                        let operation = self
-                            .prepare_rejected_tool_operation(
-                                command.turn_id,
-                                frame.attempt_id,
-                                u32::try_from(index).map_err(|_| {
-                                    AgentError::from_store(SessionStoreError::corrupt())
-                                })?,
-                                call,
-                                result_entry_ids[index],
-                                &execution,
-                            )
-                            .await?;
-                        let (item, clip) = canonicalize_observed_tool_execution(
-                            result_entry_ids[index],
-                            execution,
-                            &mut self.observation_budget,
-                        )?;
-
-                        publish_observation_clip(
-                            &command.shared,
-                            command.turn_id,
-                            frame.attempt_id,
-                            call.call_id(),
-                            call.exposed_name(),
-                            clip,
-                        );
-
-                        items[index] = Some(item);
-                        operations.push(operation);
-                    }
-                    ToolAdmission::Admitted { execution, .. } => {
-                        Box::pin(self.execute_restored_admitted(
-                            command,
-                            frame.attempt_id,
-                            index,
-                            call,
-                            result_entry_ids[index],
-                            *execution,
-                            &mut items,
-                            &mut operations,
-                            &mut dispatched,
-                        ))
-                        .await?;
-                    }
-                    ToolAdmission::DecisionRequired { .. } => {
-                        return Err(AgentError::new(
-                            AgentErrorKind::OutcomeUnknown,
-                            "hosted batch reopen reached an unpersisted effect decision",
-                        ));
-                    }
-                }
-            }
-            Ok::<(), AgentError>(())
-        }
+        let execution = Box::pin(
+            self.continue_tool_batch(
+                ToolBatchInput {
+                    command,
+                    attempt_id: frame.attempt_id,
+                    calls: &calls,
+                    result_entry_ids: &result_entry_ids,
+                    tool_calls: usize::try_from(frame.tool_calls)
+                        .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?,
+                    provider_operation: frame.provider_operation,
+                    provider_plan: &plan,
+                    provider_response: &frame.provider_response,
+                },
+                ToolBatchProgress::settled(items, operations, recovered_dispatched),
+                prefix,
+            ),
+        )
         .await;
-        if let Err(error) = suffix {
-            self.observation_budget = observation_budget_before_batch;
-            return Err(Box::pin(self.close_interrupted_tool_batch(
-                command,
-                frame.attempt_id,
-                &calls,
-                &result_entry_ids,
-                frame.provider_operation,
-                &frame.provider_response,
-                Some(&frame.slots),
-                error,
-            ))
-            .await);
-        }
+        let execution = match execution {
+            Ok(execution) => execution,
+            Err(error) => {
+                self.observation_budget = observation_budget_before_batch;
+                return Err(Box::pin(self.close_interrupted_tool_batch(
+                    command,
+                    frame.attempt_id,
+                    &calls,
+                    &result_entry_ids,
+                    frame.provider_operation,
+                    &frame.provider_response,
+                    Some(&frame.slots),
+                    error,
+                ))
+                .await);
+            }
+        };
         let mut batch = frame.provider_response.output().to_vec();
-        batch.extend(
-            items
-                .into_iter()
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?,
-        );
+        batch.extend(execution.items);
+        let mut operations = execution.operations;
         operations.push(frame.provider_operation);
         let promoted = self
             .promote_tool_exchange_then_maybe_compact(
@@ -359,7 +285,7 @@ impl Driver {
         command.shared.begin_preparing()?;
         let tool_calls = usize::try_from(frame.tool_calls)
             .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?
-            .saturating_add(dispatched);
+            .saturating_add(execution.dispatched);
         self.run_turn_from_state(command, false, tool_calls, Some(continuation_operation))
             .await
     }
@@ -379,28 +305,14 @@ impl Driver {
         let calls = frame
             .slots
             .iter()
-            .map(|slot| match slot {
-                ContinuationToolSlot::Completed { call, .. }
-                | ContinuationToolSlot::PendingDecision { call, .. }
-                | ContinuationToolSlot::NotAdmitted { call, .. } => call.clone(),
-            })
+            .map(|slot| slot.call().clone())
             .collect::<Vec<_>>();
         let result_entry_ids = frame
             .slots
             .iter()
-            .map(|slot| match slot {
-                ContinuationToolSlot::Completed {
-                    result_entry_id, ..
-                }
-                | ContinuationToolSlot::PendingDecision {
-                    result_entry_id, ..
-                }
-                | ContinuationToolSlot::NotAdmitted {
-                    result_entry_id, ..
-                } => *result_entry_id,
-            })
+            .map(ContinuationToolSlot::result_entry_id)
             .collect::<Vec<_>>();
-        let mut items = frame
+        let items = frame
             .slots
             .iter()
             .map(|slot| match slot {
@@ -408,7 +320,7 @@ impl Driver {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        let mut operations = frame
+        let operations = frame
             .slots
             .iter()
             .take(pending_index)
@@ -421,318 +333,30 @@ impl Driver {
         let authorization =
             Box::pin(self.drive_restored_effect_decision(command, pending_call, pending, frame))
                 .await?;
-        let mut dispatched = 0usize;
-        Box::pin(self.execute_restored_authorization(
+        let batch = ToolBatchInput {
             command,
-            frame.attempt_id,
+            attempt_id: frame.attempt_id,
+            calls: &calls,
+            result_entry_ids: &result_entry_ids,
+            tool_calls: usize::try_from(frame.tool_calls)
+                .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?,
+            provider_operation: frame.provider_operation,
+            provider_plan,
+            provider_response: &frame.provider_response,
+        };
+        let mut progress = ToolBatchProgress::settled(items, operations, 0);
+        let audit_identity = ToolAuditIdentity::from_invocation(&invocation);
+        Box::pin(self.settle_effect_decision(
+            batch,
+            &mut progress,
             pending_index,
-            pending_call,
-            result_entry_ids[pending_index],
+            pending_call.clone(),
             invocation,
             projection_receipt,
             authorization,
-            &mut items,
-            &mut operations,
-            &mut dispatched,
+            audit_identity,
         ))
         .await?;
-        for index in (pending_index + 1)..calls.len() {
-            let call = &calls[index];
-            let admission = self.admit_tool(command, frame.attempt_id, call).await?;
-            match admission {
-                ToolAdmission::RejectedBeforeValidation { execution, .. }
-                | ToolAdmission::RejectedAfterValidation { execution } => {
-                    let operation = self
-                        .prepare_rejected_tool_operation(
-                            command.turn_id,
-                            frame.attempt_id,
-                            u32::try_from(index).map_err(|_| {
-                                AgentError::from_store(SessionStoreError::corrupt())
-                            })?,
-                            call,
-                            result_entry_ids[index],
-                            &execution,
-                        )
-                        .await?;
-                    let (item, clip) = canonicalize_observed_tool_execution(
-                        result_entry_ids[index],
-                        execution,
-                        &mut self.observation_budget,
-                    )?;
-
-                    publish_observation_clip(
-                        &command.shared,
-                        command.turn_id,
-                        frame.attempt_id,
-                        call.call_id(),
-                        call.exposed_name(),
-                        clip,
-                    );
-
-                    items[index] = Some(item);
-                    operations.push(operation);
-                }
-                ToolAdmission::Admitted { execution, .. } => {
-                    Box::pin(self.execute_restored_admitted(
-                        command,
-                        frame.attempt_id,
-                        index,
-                        call,
-                        result_entry_ids[index],
-                        *execution,
-                        &mut items,
-                        &mut operations,
-                        &mut dispatched,
-                    ))
-                    .await?;
-                }
-                ToolAdmission::DecisionRequired {
-                    invocation,
-                    projection_receipt,
-                    pending,
-                    ..
-                } => {
-                    let continuation = ToolBatchContinuation {
-                        tool_calls: usize::try_from(frame.tool_calls)
-                            .unwrap_or(usize::MAX)
-                            .saturating_add(dispatched),
-                        provider_operation: frame.provider_operation,
-                        provider_plan,
-                        provider_response: &frame.provider_response,
-                        calls: &calls,
-                        result_entry_ids: &result_entry_ids,
-                        items: &items,
-                        operations: &operations,
-                        source_index: index,
-                    };
-                    let authorization = Box::pin(self.await_effect_decision(
-                        command,
-                        frame.attempt_id,
-                        call,
-                        *pending,
-                        &continuation,
-                    ))
-                    .await?;
-                    Box::pin(self.execute_restored_authorization(
-                        command,
-                        frame.attempt_id,
-                        index,
-                        call,
-                        result_entry_ids[index],
-                        *invocation,
-                        projection_receipt,
-                        authorization,
-                        &mut items,
-                        &mut operations,
-                        &mut dispatched,
-                    ))
-                    .await?;
-                }
-            }
-        }
-        Ok(ToolBatchResult {
-            items: items
-                .into_iter()
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| {
-                    AgentError::new(
-                        AgentErrorKind::Internal,
-                        "restored tool suffix remained incomplete",
-                    )
-                })?,
-            dispatched,
-            operations,
-        })
-    }
-
-    pub(super) async fn execute_restored_authorization(
-        &mut self,
-        command: &PromptCommand,
-        attempt_id: AttemptId,
-        index: usize,
-        call: &ToolCallBlock,
-        result_entry_id: EntryId,
-        invocation: ToolInvocation,
-        projection_receipt: Option<ToolProjectionReceiptV2>,
-        authorization: AuthorizationOutcome,
-        items: &mut [Option<ConversationItem>],
-        operations: &mut Vec<OperationId>,
-        dispatched: &mut usize,
-    ) -> Result<(), AgentError> {
-        let authorization = if *self.tool_preempt.borrow() == plakous_tools::ToolPreempt::Steer
-            && matches!(authorization, AuthorizationOutcome::Authorized(_))
-        {
-            AuthorizationOutcome::Rejected(self.superseded_tool_execution(call)?.result)
-        } else {
-            authorization
-        };
-        match authorization {
-            AuthorizationOutcome::Rejected(result) => {
-                let execution = ToolExecutionResult::new(result, false);
-                let operation = self
-                    .prepare_rejected_tool_operation(
-                        command.turn_id,
-                        attempt_id,
-                        u32::try_from(index)
-                            .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?,
-                        call,
-                        result_entry_id,
-                        &execution,
-                    )
-                    .await?;
-                let (item, clip) = canonicalize_observed_tool_execution(
-                    result_entry_id,
-                    execution,
-                    &mut self.observation_budget,
-                )?;
-
-                publish_observation_clip(
-                    &command.shared,
-                    command.turn_id,
-                    attempt_id,
-                    call.call_id(),
-                    call.exposed_name(),
-                    clip,
-                );
-
-                items[index] = Some(item);
-                operations.push(operation);
-                Ok(())
-            }
-            AuthorizationOutcome::Authorized(authorized) => {
-                let admitted =
-                    self.admitted_tool_execution(invocation, projection_receipt, *authorized)?;
-                Box::pin(self.execute_restored_admitted(
-                    command,
-                    attempt_id,
-                    index,
-                    call,
-                    result_entry_id,
-                    admitted,
-                    items,
-                    operations,
-                    dispatched,
-                ))
-                .await
-                .map(|_| ())
-            }
-            AuthorizationOutcome::Pending(_) => Err(AgentError::new(
-                AgentErrorKind::Internal,
-                "resolved restored decision remained pending",
-            )),
-        }
-    }
-
-    pub(in crate::runtime::driver) async fn execute_restored_admitted(
-        &mut self,
-        command: &PromptCommand,
-        attempt_id: AttemptId,
-        index: usize,
-        call: &ToolCallBlock,
-        result_entry_id: EntryId,
-        execution: AdmittedToolExecution,
-        items: &mut [Option<ConversationItem>],
-        operations: &mut Vec<OperationId>,
-        dispatched: &mut usize,
-    ) -> Result<Option<plakous_tools::ExecutionValue>, AgentError> {
-        let mut value = None;
-        let source_index = u32::try_from(index)
-            .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
-        let kind = DurableOperationKind::Effect {
-            turn_id: command.turn_id,
-            attempt_id,
-            call_id: call.call_id(),
-            source_index,
-        };
-        match execution {
-            AdmittedToolExecution::ReadOnly {
-                invocation,
-                projection_receipt,
-                authorized,
-                effect,
-            } => {
-                let binding = canonical_tool_operation_binding(index, &invocation)?;
-                let input = serde_json::to_vec(&(binding, call)).map_err(|_| {
-                    AgentError::new(
-                        AgentErrorKind::Internal,
-                        "restored read-only operation input could not be captured",
-                    )
-                })?;
-                let operation_id = self
-                    .prepare_operation(command.turn_id, kind, binding, Some(input), None)
-                    .await?;
-                let audit_identity = ToolAuditIdentity::from_invocation(&invocation);
-                let mut one = vec![None; items.len()];
-                *dispatched = dispatched.saturating_add(
-                    Box::pin(self.execute_read_only_group(
-                        command,
-                        attempt_id,
-                        vec![AdmittedToolCall {
-                            operation_id,
-                            index,
-                            call: call.clone(),
-                            result_entry_id,
-                            audit_identity,
-                            execution: AdmittedToolExecution::ReadOnly {
-                                invocation,
-                                projection_receipt,
-                                authorized,
-                                effect,
-                            },
-                        }],
-                        &mut one,
-                    ))
-                    .await?,
-                );
-                items[index] = one[index].take();
-                operations.push(operation_id);
-            }
-            AdmittedToolExecution::Mutating {
-                invocation,
-                projection_receipt,
-                authorized,
-                intent,
-            } => {
-                self.certify_mutating_effect_recovery()?;
-                let input = serde_json::to_vec(&DurableEffectIntentEnvelope {
-                    intent_digest: intent.digest(),
-                    call: call.clone(),
-                    intent: effect_intent_bytes(&intent)?,
-                })
-                .map_err(|_| {
-                    AgentError::new(
-                        AgentErrorKind::Internal,
-                        "restored mutating intent could not be captured",
-                    )
-                })?;
-                let operation_id = self
-                    .prepare_operation(command.turn_id, kind, intent.digest(), Some(input), None)
-                    .await?;
-                let claimed = self
-                    .claim_mutating_effect(command.turn_id, operation_id, *intent, *authorized)
-                    .await?;
-                let audit_identity = ToolAuditIdentity::from_invocation(&invocation);
-                // Boxed: a nested composition child reaches this frame through
-                // the cell driver and the effect loop, and a debug build's
-                // unboxed poll depth otherwise exhausts a 2 MiB thread stack.
-                let execution = Box::pin(self.execute_mutating_effect(
-                    command,
-                    attempt_id,
-                    operation_id,
-                    *invocation,
-                    projection_receipt,
-                    claimed,
-                    call,
-                    &audit_identity,
-                    result_entry_id,
-                ))
-                .await?;
-                *dispatched = dispatched.saturating_add(usize::from(execution.dispatched));
-                items[index] = Some(execution.item);
-                value = execution.value;
-                operations.push(operation_id);
-            }
-        }
-        Ok(value)
+        Box::pin(self.continue_tool_batch(batch, progress, pending_index + 1)).await
     }
 }
