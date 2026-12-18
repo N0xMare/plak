@@ -830,8 +830,6 @@ pub enum AgentSessionsErrorKind {
     IdentityConflict,
     /// Session ownership or optimistic concurrency was lost.
     Ownership,
-    /// The requested operation requires a settled head.
-    NotQuiescent,
     /// A rebind moved the line's head, so the branch is read-only history. View, export or fork it;
     /// continue work on the line's head.
     NotLineHead,
@@ -850,10 +848,6 @@ pub enum AgentSessionsErrorKind {
     /// request queue was full. Nothing was written; the same request may
     /// succeed when retried.
     StorageBusy,
-    /// Close all handles and explicitly bootstrap the stopped SQLite store.
-    BootstrapRequired,
-    /// Another handle prevented exclusive SQLite ownership during bootstrap.
-    BootstrapBusy,
     /// The store is unavailable or shutting down, or the runtime refused the
     /// request under backpressure.
     StorageUnavailable,

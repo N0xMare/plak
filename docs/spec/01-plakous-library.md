@@ -826,7 +826,7 @@ only to nonempty root genesis, not fork/rebind/clear.
 Same-store carry advances the source line across sessions under Section 5.1,
 transferring the ledger and terminal evidence exactly once. Take source
 head, verify it is Quiescent at commit, and refuse an attached source. An owned head refuses Ownership; unfinished
-heads refuse NotQuiescent; running jobs need JobHost (Section 5.7).
+heads refuse InvalidInput (fork source is not quiescent); running jobs need JobHost (Section 5.7).
 Retry returns the same create receipt. Head lookup uses branch membership
 without loading its checkpoint. A superseded or ended source starts a new
 line with canonical carry provenance; imported provenance is bounded

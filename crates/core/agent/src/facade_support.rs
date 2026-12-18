@@ -232,12 +232,10 @@ pub const fn session_store_origin(error: SessionStoreError) -> SessionStoreOrigi
         SessionStoreError::NotLineHead => SessionStoreOrigin::NotLineHead,
         SessionStoreError::Capacity(capacity) => SessionStoreOrigin::Capacity(capacity),
         SessionStoreError::StorageFull => SessionStoreOrigin::StorageFull,
-        SessionStoreError::BackendBusy | SessionStoreError::BootstrapBusy => {
-            SessionStoreOrigin::Busy
+        SessionStoreError::BackendBusy => SessionStoreOrigin::Busy,
+        SessionStoreError::BackendUnavailable | SessionStoreError::Shutdown => {
+            SessionStoreOrigin::Unavailable
         }
-        SessionStoreError::BackendUnavailable
-        | SessionStoreError::Shutdown
-        | SessionStoreError::BootstrapRequired => SessionStoreOrigin::Unavailable,
         SessionStoreError::Invalid(reason) => SessionStoreOrigin::InvalidInput(reason),
         SessionStoreError::UnsupportedSchema
         | SessionStoreError::UnsupportedCodec

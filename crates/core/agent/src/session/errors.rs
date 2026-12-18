@@ -397,16 +397,6 @@ pub enum SessionStoreError {
     /// A bounded backend queue or lock wait is exhausted.
     #[error("session store backend is busy")]
     BackendBusy,
-    /// The one-time SQLite shape bootstrap requires all older handles to close.
-    #[error(
-        "runtime store bootstrap requires exclusive ownership; close other store handles and retry"
-    )]
-    BootstrapBusy,
-    /// This store requires an explicit stopped-store bootstrap.
-    #[error(
-        "runtime store bootstrap required; close all store handles and bootstrap the stopped store before opening it"
-    )]
-    BootstrapRequired,
     /// Physical storage is exhausted, independently of logical retention limits.
     #[error("session store disk is full")]
     StorageFull,

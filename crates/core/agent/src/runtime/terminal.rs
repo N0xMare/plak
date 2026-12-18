@@ -732,10 +732,8 @@ impl DurableSessionStoreError {
                     .admission
                     .map(|class| DurableCapacityAdmission::new(class, capacity.limit)),
             },
-            SessionStoreError::BackendUnavailable | SessionStoreError::BootstrapRequired => {
-                Self::BackendUnavailable
-            }
-            SessionStoreError::BackendBusy | SessionStoreError::BootstrapBusy => Self::BackendBusy,
+            SessionStoreError::BackendUnavailable => Self::BackendUnavailable,
+            SessionStoreError::BackendBusy => Self::BackendBusy,
             SessionStoreError::Corrupt(reason) => Self::Corrupt(reason),
             SessionStoreError::StorageFull => Self::StorageFull,
             SessionStoreError::UnsupportedSchema => Self::UnsupportedSchema,
