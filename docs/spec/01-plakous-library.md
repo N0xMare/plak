@@ -3029,8 +3029,9 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   transferring to a newer owner, and at lease lapse even without a successor.
   Transfers return bounded call key, prior PID and disposition diagnostics,
   never commands, output or durable job terminals. Explicit and implicit
-  transfers log them once; reports survive crashes and newer owners until the
-  consuming instance acknowledges its stable line/call/PID receipt with Ack.
+  transfers log them once; reports survive host crashes and newer owners until
+  the consuming instance acknowledges its stable line/call/PID receipt with
+  Ack. A report holds no process, so it does not hold idle exit, which drops it.
   Lost acknowledgement retries without re-presenting. An unanswered call
   settles once at full open, unknown then recovery or abandonment, never
   another start. A promotion before host record remains a job for the sweep to

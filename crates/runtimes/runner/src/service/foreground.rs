@@ -44,8 +44,11 @@ impl Authority {
         lock(&self.gates).retain(|_, gate| gate.strong_count() != 0);
     }
 
+    /// Whether a lapsed lease's cleanup has yet to stop its processes. A
+    /// stop report waits for its consumer but holds no process, and its
+    /// holder may never return, so it does not hold idle exit.
     pub(super) fn pending(&self) -> bool {
-        !lock(&self.expiring).is_empty() || !lock(&self.reports).is_empty()
+        !lock(&self.expiring).is_empty()
     }
 
     pub(super) fn has_reports(&self, host: &str, line: &str) -> bool {

@@ -210,13 +210,13 @@ async fn reports_survive_a_new_owner_until_the_consumers_receipt_is_acknowledged
         "second",
         &crate::protocol::foreground_report_id("line", &wrong_pid),
     );
-    assert!(service.inner.foreground.pending());
+    assert!(service.inner.foreground.has_reports("home", "line"));
     service
         .inner
         .foreground
         .acknowledge("home", "second", &receipt);
     assert_eq!(service.foreground_report("home", "second", &owner), []);
-    assert!(!service.inner.foreground.pending());
+    assert!(!service.inner.foreground.has_reports("home", "line"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -508,6 +508,88 @@ async fn pending_foreground_cleanup_prevents_idle_exit_and_releases_its_gate() {
     .await
     .unwrap();
     assert!(lock(&service.inner.foreground.gates).is_empty());
+}
+
+/// A holder that never returns, such as a deleted session's line, leaves the
+/// report of the foreground process its lapse stopped undelivered. The report
+/// stays for a successor, but holds no process, so the runner may go idle.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_undelivered_stop_report_does_not_hold_idle_exit() {
+    let root = tempfile::tempdir().unwrap();
+    let scope =
+        ExecutionEnvironmentScope::Run("00000000-0000-0000-0000-000000000001".parse().unwrap());
+    let (service, link) = queued_link(root.path(), scope).await;
+    let backend = link.backend();
+    let environment = runner_environment(
+        scope,
+        root.path(),
+        ".",
+        ExecutionEnvironmentConfig::default(),
+        backend.clone(),
+    )
+    .unwrap();
+    let owner = plakous_tools::LineOwner::new(
+        "00000000-0000-0000-0000-0000000000a1".parse().unwrap(),
+        1,
+        "00000000-0000-0000-0000-0000000000b1".parse().unwrap(),
+        1,
+    );
+    RunnerSessions::new(&backend, &environment, owner)
+        .start(
+            JoinedProcessStartRequest::new(
+                JoinedProcessCommand::literal("/bin/sh", ["-c".into(), "read line".into()])
+                    .unwrap(),
+                ".",
+                Vec::new(),
+                true,
+                JoinedProcessTerminalMode::Pipes,
+            )
+            .unwrap(),
+            OperationContext::new(plakous_model::CancellationToken::new()).with_class(
+                OperationClass::EffectCall {
+                    call_id: "00000000-0000-0000-0000-000000000001".parse().unwrap(),
+                    attempt_id: "00000000-0000-0000-0000-000000000002".parse().unwrap(),
+                },
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(!service.is_idle(), "a live foreground process holds exit");
+    link.sever();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !lock(&service.inner.hosts).is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    lock(&service.inner.leases).insert(
+        ("home".to_owned(), "before".to_owned()),
+        Instant::now()
+            .checked_sub(service.inner.owner_lease)
+            .unwrap(),
+    );
+    let line_id = owner.line().to_string();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        // Each idle check expires the lapsed lease; its cleanup stops the
+        // process and records the report.
+        while !service.inner.foreground.has_reports("home", &line_id)
+            || !lock(&service.inner.foreground.expiring).is_empty()
+        {
+            let _ = service.is_idle();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        service.is_idle(),
+        "a stop report no holder acknowledged must not keep the runner alive"
+    );
+    assert!(
+        service.inner.foreground.has_reports("home", &line_id),
+        "the report waits for a successor"
+    );
 }
 
 async fn queued_link(
