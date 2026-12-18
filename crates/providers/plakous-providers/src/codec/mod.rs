@@ -377,29 +377,49 @@ pub fn to_body(value: &impl Serialize) -> Result<Vec<u8>, LowerError> {
     })
 }
 
-/// What replaying `tools` can cost, by allowlist: every tool whose `type` is
-/// in `cost_only` (or has no `type`, a plain function) is pure; any other
-/// type, including one nobody classified yet, is a server effect.
-#[must_use]
-pub fn replay_safety(tools: Option<&Value>, cost_only: &[&str]) -> ReplaySafety {
-    let Some(tools) = tools else {
-        return ReplaySafety::CostOnly;
-    };
-    let Some(tools) = tools.as_array() else {
-        return ReplaySafety::ServerEffect;
-    };
-    let pure = tools
-        .iter()
-        .all(|tool| match tool.get("type").map(Value::as_str) {
-            None => true,
-            Some(Some(kind)) => cost_only.contains(&kind),
-            Some(None) => false,
-        });
+/// What replaying top-level `members` can cost, by a grammar's allowlist:
+/// every member is in `cost_only`, every tool passes `client_tool` and every
+/// plugin is disabled. Anything else, including a member or tool type nobody
+/// classified, is a server effect.
+pub(crate) fn replay_safety(
+    members: &Map<String, Value>,
+    cost_only: &[&str],
+    client_tool: fn(&Value) -> bool,
+) -> ReplaySafety {
+    let pure = members.iter().all(|(name, value)| match name.as_str() {
+        "tools" => value
+            .as_array()
+            .is_some_and(|tools| tools.iter().all(client_tool)),
+        "plugins" => value.as_array().is_some_and(|plugins| {
+            plugins
+                .iter()
+                .all(|plugin| plugin.get("enabled") == Some(&Value::Bool(false)))
+        }),
+        name => cost_only.contains(&name),
+    });
     if pure {
         ReplaySafety::CostOnly
     } else {
         ReplaySafety::ServerEffect
     }
+}
+
+/// [`replay_safety`] of an exact JSON body; a body that is not an object is a
+/// server effect.
+pub(crate) fn body_replay_safety(
+    body: &[u8],
+    cost_only: &[&str],
+    client_tool: fn(&Value) -> bool,
+) -> ReplaySafety {
+    serde_json::from_slice::<Map<String, Value>>(body)
+        .map_or(ReplaySafety::ServerEffect, |members| {
+            replay_safety(&members, cost_only, client_tool)
+        })
+}
+
+/// A Chat or Responses client tool: a `function` or `custom` type.
+pub(crate) fn typed_client_tool(tool: &Value) -> bool {
+    matches!(tool["type"].as_str(), Some("function" | "custom"))
 }
 
 /// One finished streamed tool call.

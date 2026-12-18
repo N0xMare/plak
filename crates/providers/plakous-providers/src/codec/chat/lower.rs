@@ -18,7 +18,10 @@ use super::compat::{
     Alias, DetailReplay, MAX_DETAILS, REASONING_DETAIL_KIND, REPLAY_SCHEMA_REVISION, ReplayTarget,
     chat_flags,
 };
-use crate::codec::{LowerCx, LowerError, Lowered, ProviderErrorFacts, ReplaySafety, to_body};
+use crate::codec::{
+    LowerCx, LowerError, Lowered, ProviderErrorFacts, ReplaySafety, body_replay_safety, to_body,
+    typed_client_tool,
+};
 use crate::registry::{CacheKey, ChatCompat};
 
 /// Recorded call arguments use the canonical call bound, not schema limits.
@@ -30,8 +33,23 @@ const MAX_INERT_RECORD_BYTES: usize = 1024 * 1024;
 const CODEC_MEMBERS: &str = "max_completion_tokens max_tokens messages model reasoning \
     session_id stop stream stream_options tool_choice tools";
 /// Top-level members whose replay can only cost duplicate inference.
-const COST_ONLY_MEMBERS: &str = "max_completion_tokens max_tokens messages model plugins \
-    provider reasoning session_id stop stream stream_options temperature tool_choice tools top_p";
+const COST_ONLY_MEMBERS: &[&str] = &[
+    "max_completion_tokens",
+    "max_tokens",
+    "messages",
+    "model",
+    "plugins",
+    "provider",
+    "reasoning",
+    "session_id",
+    "stop",
+    "stream",
+    "stream_options",
+    "temperature",
+    "tool_choice",
+    "tools",
+    "top_p",
+];
 
 /// Whether `name` is one of the space-separated `list`.
 fn listed(list: &str, name: &str) -> bool {
@@ -155,26 +173,7 @@ pub(super) fn lower(plan: &ValidatedRequestPlan, cx: &LowerCx<'_>) -> Result<Low
 /// Classifies the exact body by allowlist: anything but the members above,
 /// `function` and `custom` tools and disabled plugins is a server effect.
 pub(super) fn classify(body: &[u8]) -> ReplaySafety {
-    let Ok(Value::Object(members)) = serde_json::from_slice::<Value>(body) else {
-        return ReplaySafety::ServerEffect;
-    };
-    let pure = members.iter().all(|(name, value)| match name.as_str() {
-        "tools" => value.as_array().is_some_and(|tools| {
-            let client =
-                |tool: &Value| matches!(tool["type"].as_str(), Some("function" | "custom"));
-            tools.iter().all(client)
-        }),
-        "plugins" => value.as_array().is_some_and(|plugins| {
-            let disabled = |plugin: &Value| plugin.get("enabled") == Some(&Value::Bool(false));
-            plugins.iter().all(disabled)
-        }),
-        name => listed(COST_ONLY_MEMBERS, name),
-    });
-    if pure {
-        ReplaySafety::CostOnly
-    } else {
-        ReplaySafety::ServerEffect
-    }
+    body_replay_safety(body, COST_ONLY_MEMBERS, typed_client_tool)
 }
 
 /// Reads a non-success body, including context overflow in relayed text.

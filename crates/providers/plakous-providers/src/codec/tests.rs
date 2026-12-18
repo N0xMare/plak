@@ -4,24 +4,33 @@ use super::*;
 
 #[test]
 fn replay_safety_treats_unclassified_tool_types_as_server_effects() {
-    let pure = ["function", "custom"];
-    assert_eq!(replay_safety(None, &pure), ReplaySafety::CostOnly);
+    let classify = |members: Value| {
+        let Value::Object(members) = members else {
+            panic!("members are an object");
+        };
+        replay_safety(&members, &["model"], typed_client_tool)
+    };
+    assert_eq!(classify(json!({})), ReplaySafety::CostOnly);
     assert_eq!(
-        replay_safety(
-            Some(&json!([{"name": "f"}, {"type": "custom"}, {"type": "function"}])),
-            &pure
-        ),
+        classify(json!({
+            "model": "m",
+            "tools": [{"type": "custom"}, {"type": "function"}],
+            "plugins": [{"id": "web", "enabled": false}],
+        })),
         ReplaySafety::CostOnly
     );
-    for tools in [
-        json!([{"type": "function"}, {"type": "code_interpreter"}]),
-        json!([{"type": 7}]),
-        json!({"type": "function"}),
+    for members in [
+        json!({"tools": [{"type": "function"}, {"type": "code_interpreter"}]}),
+        json!({"tools": [{"type": 7}]}),
+        json!({"tools": [{"name": "f"}]}),
+        json!({"tools": {"type": "function"}}),
+        json!({"plugins": [{"id": "web"}]}),
+        json!({"temperature": 0}),
     ] {
         assert_eq!(
-            replay_safety(Some(&tools), &pure),
+            classify(members.clone()),
             ReplaySafety::ServerEffect,
-            "{tools}"
+            "{members}"
         );
     }
 }

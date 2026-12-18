@@ -28,7 +28,7 @@ use super::{
     Binding, BoundPayload, NATIVE_REPLAY_KIND, NativeReplay, REDACTED_REPLAY_KIND,
     REPLAY_SCHEMA_REVISION, SIGNATURE_REPLAY_KIND, excluded_block, protected_tool_block,
 };
-use crate::codec::{LowerCx, LowerError, Lowered, ReplaySafety, to_body};
+use crate::codec::{LowerCx, LowerError, Lowered, body_replay_safety, to_body};
 use crate::registry::Compat;
 
 /// Anthropic's smallest manual thinking budget.
@@ -308,7 +308,7 @@ pub(crate) fn prepare(
         .chain(projections)
         .collect();
     let lowered = Lowered {
-        replay_safety: replay_safety(&body),
+        replay_safety: body_replay_safety(&body, COST_ONLY_FIELDS, client_tool),
         body,
         output_limit: NonZeroU32::new(max_tokens),
         cache_use,
@@ -798,37 +798,14 @@ const COST_ONLY_FIELDS: &[&str] = &[
     "top_p",
 ];
 
-/// Classifies the exact body by allowlist: client tools (no `type`, or
-/// `custom`) without caller overrides, disabled plugins and the fields
-/// above are cost-only. Anything else, including a field nobody classified,
-/// is a server effect.
-fn replay_safety(body: &[u8]) -> ReplaySafety {
-    let Ok(Value::Object(fields)) = serde_json::from_slice::<Value>(body) else {
-        return ReplaySafety::ServerEffect;
-    };
-    let pure = fields.iter().all(|(name, value)| match name.as_str() {
-        "tools" => value.as_array().is_some_and(|tools| {
-            tools.iter().all(|tool| {
-                tool.as_object().is_some_and(|tool| {
-                    !tool.contains_key("allowed_callers")
-                        && tool
-                            .get("type")
-                            .is_none_or(|kind| kind.as_str() == Some("custom"))
-                })
-            })
-        }),
-        "plugins" => value.as_array().is_some_and(|plugins| {
-            plugins
-                .iter()
-                .all(|plugin| plugin.get("enabled") == Some(&Value::Bool(false)))
-        }),
-        name => COST_ONLY_FIELDS.contains(&name),
-    });
-    if pure {
-        ReplaySafety::CostOnly
-    } else {
-        ReplaySafety::ServerEffect
-    }
+/// A Messages client tool: no `type`, or `custom`, without caller overrides.
+fn client_tool(tool: &Value) -> bool {
+    tool.as_object().is_some_and(|tool| {
+        !tool.contains_key("allowed_callers")
+            && tool
+                .get("type")
+                .is_none_or(|kind| kind.as_str() == Some("custom"))
+    })
 }
 
 /// A tool call whose result the next tool item must carry.

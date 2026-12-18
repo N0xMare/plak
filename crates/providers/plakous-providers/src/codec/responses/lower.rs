@@ -15,7 +15,7 @@ use plakous_model::{
 use serde_json::{Map, Value, json};
 
 use super::replay;
-use crate::codec::{LowerCx, LowerError, Lowered, ReplaySafety, replay_safety, to_body};
+use crate::codec::{LowerCx, LowerError, Lowered, replay_safety, to_body, typed_client_tool};
 use crate::registry::{CacheKey, Instructions, ResponsesCompat, StrictField};
 
 type Body = Map<String, Value>;
@@ -137,7 +137,6 @@ pub(super) fn request(
         input.push(json!({"type":"compaction_trigger"}));
     }
     body.insert("input".into(), Value::Array(input));
-    let mut safety = ReplaySafety::CostOnly;
     for (key, value) in cx.extensions {
         if body.contains_key(key)
             || matches!(
@@ -153,27 +152,17 @@ pub(super) fn request(
                 "route extension conflicts with Responses request",
             ));
         }
-        let pure = match key.as_str() {
-            "provider" | "metadata" | "temperature" | "top_p" => true,
-            "plugins" => value
-                .as_array()
-                .is_some_and(|plugins| plugins.iter().all(|p| p["enabled"] == false)),
-            "tools" => {
-                value
-                    .as_array()
-                    .is_some_and(|tools| tools.iter().all(|t| t.get("type").is_some()))
-                    && replay_safety(Some(value), &["function", "custom"]) == ReplaySafety::CostOnly
-            }
-            _ => false,
-        };
-        if !pure {
-            safety = ReplaySafety::ServerEffect;
-        }
         body.insert(key.clone(), value.clone());
     }
     Ok(Lowered {
         body: to_body(&body)?,
-        replay_safety: safety,
+        // The codec's own members only cost inference; a route extension is
+        // classified by the Responses allowlist.
+        replay_safety: replay_safety(
+            cx.extensions,
+            &["provider", "metadata", "temperature", "top_p"],
+            typed_client_tool,
+        ),
         output_limit,
         cache_use,
         image_count: history.images,
