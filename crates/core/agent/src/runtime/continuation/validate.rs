@@ -10,6 +10,7 @@ use super::{
     canonicalize_observed_tool_execution, collect_local_calls,
 };
 use crate::DurableOperationRecord;
+use crate::runtime::operation_record::ResponseProvenance;
 
 /// Rebuilds the plan a continuation frame's provider response was validated
 /// under, from the prepared call that dispatched it.
@@ -356,10 +357,7 @@ pub(in crate::runtime) fn previous_response(
         ) {
             continue;
         }
-        if let Some(response) = operation
-            .provider_outcome()?
-            .and_then(ProviderOutcome::response)
-        {
+        if let Some(response) = operation.response_provenance()? {
             responses.push((operation.record(), response));
         }
     }
@@ -368,7 +366,7 @@ pub(in crate::runtime) fn previous_response(
 
 /// [`previous_response`] over the responses committed provider records hold.
 fn proven_previous_response(
-    responses: &[(&DurableOperationRecord, &ModelResponse)],
+    responses: &[(&DurableOperationRecord, &ResponseProvenance)],
     plan: &ValidatedRequestPlan,
     authority: &RuntimeModelAuthority,
 ) -> Option<(plakous_model::ModelResponseMetadata, Option<String>)> {
@@ -387,11 +385,7 @@ fn proven_previous_response(
     }
     let mut matched = None;
     for (record, response) in responses {
-        if !response
-            .output()
-            .iter()
-            .any(|item| item.id() == latest.id())
-        {
+        if !response.output_ids.contains(&latest.id()) {
             continue;
         }
         // Two operations claiming the same canonical identity are not provenance.
@@ -403,7 +397,7 @@ fn proven_previous_response(
         // The sealed effective configuration binds the stable descriptor semantics.
         // Comparing historical freshness timestamps would lose attribution on reopen;
         // the current plan still requires its exact fresh descriptor above.
-        if response.plan_digest() != prepared.projection().plan()
+        if response.plan_digest != prepared.projection().plan()
             || source.account_binding() != authority.account_binding()
             || source.credential_authority_binding() != authority.credential_authority_binding()
             || prepared.projection().selected_provider_configuration_id()
@@ -413,10 +407,7 @@ fn proven_previous_response(
         {
             return None;
         }
-        matched = Some((
-            response.metadata().clone(),
-            response.response_id().map(str::to_owned),
-        ));
+        matched = Some((response.metadata.clone(), response.response_id.clone()));
     }
     matched
 }

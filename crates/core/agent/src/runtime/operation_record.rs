@@ -77,13 +77,13 @@ pub(in crate::runtime) fn recorded_relay_locator(
     }
     Ok(Some((locator, budgets, over_budget)))
 }
+pub(crate) use provider_outcome::ResponseProvenance;
 #[cfg(test)]
 pub(in crate::runtime) use provider_outcome::test_support;
 pub(in crate::runtime) use provider_outcome::{
-    DecidedRemedy, FailTurnShape, ProviderAttemptResult, RoundDecision, TurnBudgets,
-    recorded_provider_response,
+    DecidedRemedy, FailTurnShape, ProviderAttemptResult, ProviderOutcome, RoundDecision,
+    TurnBudgets, provider_outcome, recorded_provider_response,
 };
-pub(crate) use provider_outcome::{ProviderOutcome, provider_outcome};
 pub(super) use retirement::{
     has_retirement_boundary, retire_live_ledger, validate_live_retirement,
 };

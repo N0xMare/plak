@@ -9,7 +9,10 @@ use crate::{
     AgentError, AgentErrorKind, DurableOperationKind, DurableOperationRecord,
     DurableOperationState, ReconstructiveComponent, RuntimeComponentKind, SessionStoreError,
 };
-use plakous_model::{ModelOperationRoot, ModelResponse, Usage};
+use plakous_model::{
+    ConversationItem, Digest, EntryId, ModelOperationRoot, ModelResponse, ModelResponseMetadata,
+    Usage,
+};
 
 const PROVIDER_OUTCOME_TAG: &str = "provider-outcome-v2";
 
@@ -124,7 +127,7 @@ impl From<DecidedRemedy> for ContextOverflowRemedy {
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ProviderOutcome {
+pub(in crate::runtime) struct ProviderOutcome {
     pub(in crate::runtime) result: ProviderAttemptResult,
     /// Exactly what the attempt observed: a failed attempt keeps the partial
     /// usage its stream reported; `None` is never filled in.
@@ -208,7 +211,7 @@ impl ProviderOutcome {
 ///
 /// `Completed`, and a `Finalized` that followed `Completed`, are only ever
 /// written with the record itself, so either without it is corrupt.
-pub(crate) fn provider_outcome(
+pub(in crate::runtime) fn provider_outcome(
     record: &DurableOperationRecord,
 ) -> Result<Option<ProviderOutcome>, AgentError> {
     use DurableOperationState::{Completed, Finalized, OutcomeUnknown, ProvenNotDispatched};
@@ -257,6 +260,31 @@ pub(in crate::runtime) fn recorded_provider_response(
             ProviderAttemptResult::Failure(_) => None,
         }),
     )
+}
+
+/// What continuation provenance reads from a recorded response, kept
+/// without the response's content.
+pub(crate) struct ResponseProvenance {
+    pub(in crate::runtime) output_ids: Vec<EntryId>,
+    pub(in crate::runtime) plan_digest: Digest,
+    pub(in crate::runtime) metadata: ModelResponseMetadata,
+    pub(in crate::runtime) response_id: Option<String>,
+}
+
+impl ResponseProvenance {
+    /// The provenance of [`recorded_provider_response`].
+    ///
+    /// # Errors
+    ///
+    /// The record carries a corrupt outcome.
+    pub(crate) fn of_record(record: &DurableOperationRecord) -> Result<Option<Self>, AgentError> {
+        Ok(recorded_provider_response(record)?.map(|response| Self {
+            output_ids: response.output().iter().map(ConversationItem::id).collect(),
+            plan_digest: response.plan_digest(),
+            metadata: response.metadata().clone(),
+            response_id: response.response_id().map(str::to_owned),
+        }))
+    }
 }
 
 /// Synthetic outcome records for ledgers built by tests.

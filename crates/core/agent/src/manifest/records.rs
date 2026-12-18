@@ -10,7 +10,7 @@ use super::{
     DurableOperationTransition, MAX_RUNTIME_RECORDS, StateError, TurnId,
 };
 use crate::AgentError;
-use crate::runtime::operation_record::{ProviderOutcome, provider_outcome};
+use crate::runtime::operation_record::ResponseProvenance;
 
 /// The driver's live records in command sequence and operation id order.
 #[derive(Clone, Debug)]
@@ -23,19 +23,19 @@ pub struct RuntimeOperationLedger {
     retirement_source: Option<Box<LiveRetirementProof>>,
 }
 
-/// One operation record with its round provider outcome, decoded on first
-/// read. Ledgers share unchanged entries, so a driver asking every round
-/// decodes each record once; a replaced record starts a new entry.
+/// One operation record with the provenance of the response it records,
+/// decoded on first read. Ledgers share unchanged entries, so a driver asking
+/// every round decodes each record once; a replaced record starts a new entry.
 pub(crate) struct LedgerOperation {
     record: DurableOperationRecord,
-    provider_outcome: OnceLock<Result<Option<ProviderOutcome>, AgentError>>,
+    response: OnceLock<Result<Option<ResponseProvenance>, AgentError>>,
 }
 
 impl LedgerOperation {
     fn new(record: DurableOperationRecord) -> Self {
         Self {
             record,
-            provider_outcome: OnceLock::new(),
+            response: OnceLock::new(),
         }
     }
 
@@ -43,10 +43,10 @@ impl LedgerOperation {
         &self.record
     }
 
-    /// The record's [`provider_outcome`].
-    pub(crate) fn provider_outcome(&self) -> Result<Option<&ProviderOutcome>, AgentError> {
-        self.provider_outcome
-            .get_or_init(|| provider_outcome(&self.record))
+    /// [`ResponseProvenance::of_record`] for this record.
+    pub(crate) fn response_provenance(&self) -> Result<Option<&ResponseProvenance>, AgentError> {
+        self.response
+            .get_or_init(|| ResponseProvenance::of_record(&self.record))
             .as_ref()
             .map(Option::as_ref)
             .map_err(Clone::clone)
@@ -159,7 +159,7 @@ impl RuntimeOperationLedger {
         self.operations.iter().map(|entry| entry.record()).collect()
     }
 
-    /// Operations in allocation order, with their decoded provider outcomes.
+    /// Operations in allocation order, with their decoded response provenance.
     pub(crate) fn operation_entries(&self) -> impl Iterator<Item = &LedgerOperation> {
         self.operations.iter().map(Arc::as_ref)
     }
