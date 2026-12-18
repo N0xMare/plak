@@ -19,8 +19,8 @@ use serde_json::Value;
 
 use super::suspend::{Header, OpenRequest};
 use super::{
-    CellValue, Completion, Error, Language, OutputItem, Request, Settings, Status, StopReason,
-    SuspendedCell,
+    CellValue, Completion, Error, ImageBudget, Language, OutputItem, Request, Settings, Status,
+    StopReason, SuspendedCell,
 };
 
 const BOOTSTRAP: &str = include_str!("bootstrap.js");
@@ -101,9 +101,7 @@ pub struct JavaScriptCell {
     output: Vec<OutputItem>,
     /// Every text output byte the cell produced, taken or not.
     output_bytes: u64,
-    /// The images the cell showed, taken or not, and what they cost.
-    images: u64,
-    image_bytes: u64,
+    images: ImageBudget,
     next_call: u64,
     fuel_used: u64,
     yielded: Option<u32>,
@@ -248,8 +246,7 @@ impl JavaScriptCell {
             requests: Vec::new(),
             output: Vec::new(),
             output_bytes: 0,
-            images: 0,
-            image_bytes: 0,
+            images: ImageBudget::default(),
             next_call: 1,
             fuel_used: 0,
             yielded: None,
@@ -400,16 +397,7 @@ impl JavaScriptCell {
             OutputItem::Text { text } | OutputItem::Notify { text } => text.len(),
             OutputItem::Audio { url } => url.len(),
             OutputItem::Image { url, .. } => {
-                self.images += 1;
-                self.image_bytes = self
-                    .image_bytes
-                    .saturating_add(u64::try_from(url.len()).unwrap_or(u64::MAX))
-                    .saturating_add(super::IMAGE_PART_ENVELOPE);
-                if self.images > super::MAX_CELL_IMAGES
-                    || self.image_bytes > super::MAX_CELL_IMAGE_BYTES
-                {
-                    return Err(Completion::image_limit(self.images));
-                }
+                self.images.admit(url)?;
                 self.output.push(item);
                 return Ok(());
             }
@@ -662,8 +650,8 @@ impl JavaScriptCell {
                 next_call: self.next_call,
                 fuel_used: self.fuel_used,
                 output_bytes: self.output_bytes,
-                images: self.images,
-                image_bytes: self.image_bytes,
+                images: self.images.images,
+                image_bytes: self.images.bytes,
                 bindings: Vec::new(),
                 prepared: true,
             },
@@ -736,8 +724,10 @@ impl JavaScriptCell {
             requests: Vec::new(),
             output: suspended.header.output.clone(),
             output_bytes: suspended.header.output_bytes,
-            images: suspended.header.images,
-            image_bytes: suspended.header.image_bytes,
+            images: ImageBudget {
+                images: suspended.header.images,
+                bytes: suspended.header.image_bytes,
+            },
             next_call: suspended.header.next_call,
             fuel_used: suspended.header.fuel_used,
             yielded: None,

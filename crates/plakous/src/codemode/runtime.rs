@@ -374,6 +374,116 @@ impl ToolExecutor for Executor {
 const LOST: &str =
     "the host running the cell stopped while it was computing, so nothing of it was kept";
 
+/// The status line words of one runtime.
+struct StatusWords {
+    /// Followed by the cell ID.
+    running: &'static str,
+    completed: &'static str,
+    failed: &'static str,
+    terminated: &'static str,
+}
+
+const JAVASCRIPT_STATUS: StatusWords = StatusWords {
+    running: "Script running with cell ID",
+    completed: "Script completed",
+    failed: "Script failed",
+    terminated: "Script terminated",
+};
+
+const PYTHON_STATUS: StatusWords = StatusWords {
+    running: "Python cell running with cell ID",
+    completed: "Python cell completed",
+    failed: "Python cell failed",
+    terminated: "Python interpreter reset",
+};
+
+/// What one observation shows the model: its status line, output, final
+/// value and error.
+struct Reported {
+    status: String,
+    output: Vec<OutputItem>,
+    value: Option<String>,
+    error: Option<String>,
+}
+
+/// `observed` in `words`, or the session error that is the whole result.
+fn reported(
+    observed: Result<Observation, CellSessionError>,
+    words: &StatusWords,
+) -> Result<Reported, CellSessionError> {
+    let observation = match observed {
+        Ok(observation) => observation,
+        Err(CellSessionError::Failed(error)) => {
+            return Ok(Reported {
+                status: words.failed.to_owned(),
+                output: Vec::new(),
+                value: None,
+                error: Some(error),
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    let (status, value, error) = match observation.state {
+        CellState::Running => (
+            format!("{} {}", words.running, observation.cell),
+            None,
+            None,
+        ),
+        CellState::Done(completion) => match completion.error {
+            Some(error) => (words.failed.to_owned(), None, Some(error)),
+            None => (words.completed.to_owned(), completion.value, None),
+        },
+        CellState::Terminated => (words.terminated.to_owned(), None, None),
+        CellState::Lost => (words.failed.to_owned(), None, Some(LOST.to_owned())),
+    };
+    Ok(Reported {
+        status,
+        output: observation.output,
+        value,
+        error,
+    })
+}
+
+/// One result built at a text budget: the whole result as text when it
+/// shows no image, else its parts.
+enum Fitted {
+    Text(String),
+    Parts(Vec<ToolResultPart>),
+}
+
+/// Builds the result at `budget` and, while it would pass the agent
+/// runtime's bound on one tool result, again with less text. Images, which
+/// cost `image_bytes`, are kept whole: the text gets first as many units as
+/// the images leave room for, at `unit_bytes` each, then half as many,
+/// until the result fits.
+fn fit(
+    failed: bool,
+    image_bytes: u64,
+    unit_bytes: u64,
+    mut budget: usize,
+    mut build: impl FnMut(usize) -> Result<Fitted, ToolRuntimeError>,
+) -> Result<ToolOutcome, ToolRuntimeError> {
+    loop {
+        let parts = match build(budget)? {
+            Fitted::Text(text) => return cell_result(text, failed),
+            Fitted::Parts(parts) => parts,
+        };
+        let outcome = if failed {
+            ToolOutcome::failure(parts)
+        } else {
+            ToolOutcome::success(parts)
+        };
+        match outcome {
+            Err(error) if error.kind() == ToolRuntimeErrorKind::ResourceLimit && budget > 0 => {
+                let room = super::MAX_CELL_IMAGE_BYTES.saturating_sub(image_bytes);
+                let fits = usize::try_from(room / unit_bytes).unwrap_or(usize::MAX);
+                budget = (budget / 2).min(fits);
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
 /// The product JavaScript result grammar: a status, the wall time, then the
 /// output items after the token budget, with a host error appended.
 fn javascript_result(
@@ -381,25 +491,13 @@ fn javascript_result(
     wall: Duration,
     max_tokens: usize,
 ) -> Result<ToolOutcome, ToolRuntimeError> {
-    let (status, output, error) = match observed {
-        Ok(observation) => {
-            let (status, error) = match observation.state {
-                CellState::Running => (
-                    format!("Script running with cell ID {}", observation.cell),
-                    None,
-                ),
-                CellState::Done(completion) => match completion.error {
-                    Some(error) => ("Script failed".to_owned(), Some(error)),
-                    None => ("Script completed".to_owned(), None),
-                },
-                CellState::Terminated => ("Script terminated".to_owned(), None),
-                CellState::Lost => ("Script failed".to_owned(), Some(LOST.to_owned())),
-            };
-            (status, observation.output, error)
-        }
-        Err(CellSessionError::Failed(error)) => {
-            ("Script failed".to_owned(), Vec::new(), Some(error))
-        }
+    let Reported {
+        status,
+        output,
+        error,
+        ..
+    } = match reported(observed, &JAVASCRIPT_STATUS) {
+        Ok(reported) => reported,
         Err(error) => return ToolOutcome::failure_text(error.to_string()),
     };
     let failed = error.is_some();
@@ -423,43 +521,24 @@ fn javascript_result(
     }
     let seconds = (wall.as_secs_f64() * 10.0).round() / 10.0;
     let head = format!("{status}\nWall time {seconds:.1} seconds\nOutput:\n");
-    // Images are kept whole. When they and the text would pass the agent
-    // runtime's bound on one tool result, the text gets fewer tokens,
-    // first as much as the images leave room for, then half as many, until
-    // the result fits.
-    let mut budget = max_tokens;
-    loop {
+    let image_bytes = items
+        .iter()
+        .map(|item| match item {
+            ContentItem::InputImage { image_url, .. } => super::image_cost(image_url),
+            _ => 0,
+        })
+        .sum::<u64>();
+    // Four bytes a token, and room for JSON escapes.
+    fit(failed, image_bytes, 8, max_tokens, |budget| {
         let (mut parts, text) = result_parts(head.clone(), items.clone(), budget)?;
         if parts.is_empty() {
-            return cell_result(text, failed);
+            return Ok(Fitted::Text(text));
         }
         if !text.is_empty() {
             parts.push(text_part(text)?);
         }
-        let outcome = if failed {
-            ToolOutcome::failure(parts)
-        } else {
-            ToolOutcome::success(parts)
-        };
-        match outcome {
-            Err(error) if error.kind() == ToolRuntimeErrorKind::ResourceLimit && budget > 0 => {
-                let images = items
-                    .iter()
-                    .map(|item| match item {
-                        ContentItem::InputImage { image_url, .. } => {
-                            image_url.len() as u64 + super::IMAGE_PART_ENVELOPE
-                        }
-                        _ => 0,
-                    })
-                    .sum::<u64>();
-                let room = super::MAX_CELL_IMAGE_BYTES.saturating_sub(images);
-                // Four bytes a token, and room for JSON escapes.
-                let fits = usize::try_from(room / 8).unwrap_or(usize::MAX);
-                budget = (budget / 2).min(fits);
-            }
-            outcome => return outcome,
-        }
-    }
+        Ok(Fitted::Parts(parts))
+    })
 }
 
 /// The result parts of `items` after `max_tokens`, after `head`: a text
@@ -527,36 +606,17 @@ fn python_result(
     observed: Result<Observation, CellSessionError>,
     max_bytes: usize,
 ) -> Result<ToolOutcome, ToolRuntimeError> {
-    let (status, output, value, error) = match observed {
-        Ok(observation) => {
-            let (status, value, error) = match observation.state {
-                CellState::Running => (
-                    format!("Python cell running with cell ID {}", observation.cell),
-                    None,
-                    None,
-                ),
-                CellState::Done(completion) => match completion.error {
-                    Some(error) => ("Python cell failed".to_owned(), None, Some(error)),
-                    // As a REPL shows it: a `None` result is not echoed.
-                    None => (
-                        "Python cell completed".to_owned(),
-                        completion.value.filter(|value| value != "None"),
-                        None,
-                    ),
-                },
-                CellState::Terminated => ("Python interpreter reset".to_owned(), None, None),
-                CellState::Lost => ("Python cell failed".to_owned(), None, Some(LOST.to_owned())),
-            };
-            (status, observation.output, value, error)
-        }
-        Err(CellSessionError::Failed(error)) => (
-            "Python cell failed".to_owned(),
-            Vec::new(),
-            None,
-            Some(error),
-        ),
+    let Reported {
+        status,
+        output,
+        value,
+        error,
+    } = match reported(observed, &PYTHON_STATUS) {
+        Ok(reported) => reported,
         Err(error) => return ToolOutcome::failure_text(error.to_string()),
     };
+    // As a REPL shows it: a `None` result is not echoed.
+    let value = value.filter(|value| value != "None");
     let failed = error.is_some();
     // The text before each image and after the last, and the images.
     let mut runs = Vec::new();
@@ -569,7 +629,7 @@ fn python_result(
                 .clone()
                 .and_then(|detail| serde_json::from_value(Value::String(detail)).ok());
             if let Some(image) = image_part(url, detail) {
-                image_bytes += url.len() as u64 + super::IMAGE_PART_ENVELOPE;
+                image_bytes += super::image_cost(url);
                 images.push(image);
                 runs.push(std::mem::take(&mut body));
                 continue;
@@ -589,17 +649,13 @@ fn python_result(
         let _ = writeln!(body, "{line}");
     }
     runs.push(body);
-    // Images are kept whole. When they and the text would pass the agent
-    // runtime's bound on one tool result, the text gets fewer bytes, first
-    // as many as the images leave room for, then half as many, until the
-    // result fits.
-    let mut budget = max_bytes;
-    loop {
+    // Room for JSON escapes.
+    fit(failed, image_bytes, 2, max_bytes, |budget| {
         let mut runs = runs.clone();
         cut_runs(&mut runs, budget);
         runs[0].insert_str(0, &format!("{status}\n"));
         if images.is_empty() {
-            return cell_result(runs.remove(0), failed);
+            return Ok(Fitted::Text(runs.remove(0)));
         }
         let mut parts = Vec::new();
         for (index, run) in runs.into_iter().enumerate() {
@@ -610,21 +666,8 @@ fn python_result(
                 parts.push(ToolResultPart::Image(image.clone()));
             }
         }
-        let outcome = if failed {
-            ToolOutcome::failure(parts)
-        } else {
-            ToolOutcome::success(parts)
-        };
-        match outcome {
-            Err(error) if error.kind() == ToolRuntimeErrorKind::ResourceLimit && budget > 0 => {
-                let room = super::MAX_CELL_IMAGE_BYTES.saturating_sub(image_bytes);
-                // Room for JSON escapes.
-                let fits = usize::try_from(room / 2).unwrap_or(usize::MAX);
-                budget = (budget / 2).min(fits);
-            }
-            outcome => return outcome,
-        }
-    }
+        Ok(Fitted::Parts(parts))
+    })
 }
 
 /// Cuts `runs`, in order, to `max_bytes` of text between them: the run

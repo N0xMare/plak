@@ -148,6 +148,33 @@ const RESULT_HEAD_ROOM: u64 = 256;
 /// largest normalized tool-result image fits; a second does not.
 const MAX_CELL_IMAGE_BYTES: u64 = plakous_tools::MAX_TOOL_OUTCOME_BYTES as u64 - RESULT_HEAD_ROOM;
 
+/// What the image at `url` costs against [`MAX_CELL_IMAGE_BYTES`].
+fn image_cost(url: &str) -> u64 {
+    u64::try_from(url.len())
+        .unwrap_or(u64::MAX)
+        .saturating_add(IMAGE_PART_ENVELOPE)
+}
+
+/// The images one cell showed, taken or not, and what they cost, against
+/// [`MAX_CELL_IMAGES`] and [`MAX_CELL_IMAGE_BYTES`].
+#[derive(Clone, Copy, Debug, Default)]
+struct ImageBudget {
+    images: u64,
+    bytes: u64,
+}
+
+impl ImageBudget {
+    /// Counts the image at `url`, or refuses it once either bound is passed.
+    fn admit(&mut self, url: &str) -> Result<(), Completion> {
+        self.images += 1;
+        self.bytes = self.bytes.saturating_add(image_cost(url));
+        if self.images > MAX_CELL_IMAGES || self.bytes > MAX_CELL_IMAGE_BYTES {
+            return Err(Completion::image_limit(self.images));
+        }
+        Ok(())
+    }
+}
+
 /// `bytes` as people read a bound: whole MiB or KiB where exact.
 fn byte_size(bytes: u64) -> String {
     match bytes {

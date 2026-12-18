@@ -29,8 +29,8 @@ use serde_json::Value;
 
 use super::suspend::{Header, OpenRequest};
 use super::{
-    CellValue, Completion, Error, Language, Limits, MAX_CELL_VALUE_DEPTH, OutputItem, Request,
-    Settings, Status, StopReason, SuspendedCell, byte_size, json_depth,
+    CellValue, Completion, Error, ImageBudget, Language, Limits, MAX_CELL_VALUE_DEPTH, OutputItem,
+    Request, Settings, Status, StopReason, SuspendedCell, byte_size, json_depth,
 };
 
 /// Room the host keeps for its status line and separators, within both the
@@ -109,9 +109,7 @@ struct OutputBuffer {
     cap: usize,
     notice: String,
     truncated: Arc<AtomicBool>,
-    /// The images the cell showed, taken or not, and what they cost.
-    images: u64,
-    image_bytes: u64,
+    images: ImageBudget,
 }
 
 impl OutputBuffer {
@@ -127,8 +125,7 @@ impl OutputBuffer {
                 byte_size(limits.output_bytes)
             ),
             truncated: Arc::new(AtomicBool::new(false)),
-            images: 0,
-            image_bytes: 0,
+            images: ImageBudget::default(),
         }
     }
 
@@ -136,22 +133,14 @@ impl OutputBuffer {
     fn restart(&mut self) {
         self.items.clear();
         self.bytes = 0;
-        self.images = 0;
-        self.image_bytes = 0;
+        self.images = ImageBudget::default();
         self.truncated.store(false, Ordering::Release);
     }
 
     /// Buffers an `image(...)`, or refuses it once the cell's images pass
     /// their own bound, apart from the printed-output bound.
     fn image(&mut self, url: String, detail: String) -> Result<(), Completion> {
-        self.images += 1;
-        self.image_bytes = self
-            .image_bytes
-            .saturating_add(u64::try_from(url.len()).unwrap_or(u64::MAX))
-            .saturating_add(super::IMAGE_PART_ENVELOPE);
-        if self.images > super::MAX_CELL_IMAGES || self.image_bytes > super::MAX_CELL_IMAGE_BYTES {
-            return Err(Completion::image_limit(self.images));
-        }
+        self.images.admit(&url)?;
         self.items.push(OutputItem::Image {
             url,
             detail: Some(detail),
@@ -623,9 +612,9 @@ impl PythonSession {
                 .image(url, detail)
                 .map(|()| Resume::Value(HostValue::None)),
             Err(ImageRefusal::Error(error)) => Ok(Resume::Error(error)),
-            Err(ImageRefusal::TooLarge) => {
-                Err(Completion::image_limit(output.images.saturating_add(1)))
-            }
+            Err(ImageRefusal::TooLarge) => Err(Completion::image_limit(
+                output.images.images.saturating_add(1),
+            )),
         }
     }
 
@@ -802,8 +791,8 @@ impl PythonSession {
             (
                 buffer.items.clone(),
                 u64::try_from(buffer.bytes).unwrap_or(u64::MAX),
-                buffer.images,
-                buffer.image_bytes,
+                buffer.images.images,
+                buffer.images.bytes,
             )
         };
         Ok(SuspendedCell {
@@ -847,8 +836,10 @@ impl PythonSession {
             let mut buffer = lock(&output);
             buffer.items.clone_from(&suspended.header.output);
             buffer.bytes = usize::try_from(suspended.header.output_bytes).unwrap_or(usize::MAX);
-            buffer.images = suspended.header.images;
-            buffer.image_bytes = suspended.header.image_bytes;
+            buffer.images = ImageBudget {
+                images: suspended.header.images,
+                bytes: suspended.header.image_bytes,
+            };
         }
         let engine = engine_of(settings);
         let mut session = engine
