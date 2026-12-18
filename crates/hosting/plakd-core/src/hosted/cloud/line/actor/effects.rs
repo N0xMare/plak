@@ -26,6 +26,7 @@ use futures_util::future::{Either, LocalBoxFuture, select};
 use futures_util::stream::FuturesUnordered;
 use plakous::runner::protocol::{
     HostFrame, LineOwner, Request, RequestClass, RunnerFrame, TransferOwner, UnpromotedProcess,
+    foreground_report_id,
 };
 use plakous::sessions::{
     RecoverEffectEvidenceOutcome, RecoverEffectEvidenceRequest, RecoveryRequiredReport,
@@ -362,6 +363,14 @@ impl<H: LineHost> LineActor<H> {
                     let at = self.host.now_ms() + renewal_delay(owner_lease_ms);
                     self.transaction(|protocol| journal::arm_renewal(protocol, at))
                         .map_err(|error| LinkError::Unavailable(error.to_string()))?;
+                    // Logged, so consumed: the runner holds a report until
+                    // its receipt comes back, and presents it to every later
+                    // owner until then. A lost Ack presents it once more.
+                    for report in &stopped {
+                        let _ = link.send(&HostFrame::Ack {
+                            request_id: foreground_report_id(&owner.line, report),
+                        });
+                    }
                     return Ok(unpromoted);
                 }
                 RunnerFrame::StaleOwner { current, .. }

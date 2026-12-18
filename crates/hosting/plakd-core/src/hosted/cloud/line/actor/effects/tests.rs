@@ -916,6 +916,56 @@ fn a_settled_call_stops_its_unpromoted_foreground_process() {
     });
 }
 
+/// A newer owner stops the old owner's foreground process. The line logs
+/// the stop once and acknowledges it, so a later owner is not told again.
+#[test]
+fn a_stopped_foreground_report_is_logged_once_and_acknowledged() {
+    local(async {
+        let fixture = Fixture::new();
+        let (actor, _) = fixture.activate();
+        let line_link = link(&actor);
+        let environment = fixture.environment(Arc::clone(&line_link) as Arc<dyn RunnerLink>);
+        let sessions = RunnerSessions::from_link(
+            Arc::clone(&line_link) as Arc<dyn RunnerLink>,
+            &environment,
+            tools_owner(1),
+        );
+        let command =
+            JoinedProcessCommand::literal("/bin/sh", ["-c".to_owned(), "sleep 30".to_owned()])
+                .unwrap();
+        let request = JoinedProcessStartRequest::new(
+            command,
+            ".",
+            Vec::new(),
+            false,
+            JoinedProcessTerminalMode::Pipes,
+        )
+        .unwrap();
+        served(
+            &actor,
+            sessions.start(request, context(1, &call_id("call-7"))),
+        )
+        .await
+        .unwrap();
+
+        let stopped = |actor: &LineActor<Host>| {
+            actor
+                .host()
+                .reports
+                .borrow()
+                .iter()
+                .filter(|report| report.contains("foreground call(s) stopped"))
+                .count()
+        };
+        let held = actor.runner_link().await.unwrap();
+        actor.transfer(&held, &owner(2)).await.unwrap();
+        assert_eq!(stopped(&actor), 1);
+        let held = actor.runner_link().await.unwrap();
+        actor.transfer(&held, &owner(3)).await.unwrap();
+        assert_eq!(stopped(&actor), 1, "{:?}", actor.host().reports);
+    });
+}
+
 #[test]
 fn a_reset_after_send_replays_under_the_successors_newer_owner() {
     local(async {
