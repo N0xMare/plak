@@ -10,21 +10,6 @@ pub struct ChildArchiveReceipt {
     pub sha256: String,
 }
 
-impl ChildArchiveReceipt {
-    /// Whether both fields satisfy the bounded local receipt encoding.
-    #[must_use]
-    pub fn is_valid(&self) -> bool {
-        !self.id.is_empty()
-            && self.id.len() <= 512
-            && !self.id.chars().any(char::is_control)
-            && self.sha256.len() == 64
-            && self
-                .sha256
-                .bytes()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-    }
-}
-
 /// A bounded local record of a retired child, not an execution target.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

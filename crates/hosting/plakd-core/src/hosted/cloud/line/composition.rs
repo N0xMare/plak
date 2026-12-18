@@ -45,18 +45,6 @@ pub fn pinned<D: Database>(database: &D) -> Result<Option<CompositionSelection>,
     database.transaction(|tx| stored(tx, None))
 }
 
-/// Records `composition` unless the line recorded one already, and returns
-/// the recorded one.
-///
-/// # Errors
-/// Returns a failed SQL operation.
-pub fn pin<D: Database>(
-    database: &D,
-    composition: CompositionSelection,
-) -> Result<CompositionSelection, Error> {
-    database.transaction(|tx| stored(tx, Some(composition))?.ok_or(Error::Shape))
-}
-
 const DISCOVERY: &str = "CREATE TABLE IF NOT EXISTS line_discovery(\
     singleton TEXT PRIMARY KEY NOT NULL CHECK(singleton='line'), \
     exposure TEXT NOT NULL CHECK(exposure IN ('deferred','eager'))) STRICT";
@@ -173,11 +161,11 @@ mod tests {
         let database = NativeDatabase::hosted(rusqlite::Connection::open_in_memory()?);
         assert_eq!(pinned(&database)?, None);
         assert_eq!(
-            pin(&database, CompositionSelection::Direct)?,
+            pin_with_discovery(&database, CompositionSelection::Direct, false)?.0,
             CompositionSelection::Direct
         );
         assert_eq!(
-            pin(&database, CompositionSelection::CodeModeJs)?,
+            pin_with_discovery(&database, CompositionSelection::CodeModeJs, false)?.0,
             CompositionSelection::Direct
         );
         assert_eq!(pinned(&database)?, Some(CompositionSelection::Direct));

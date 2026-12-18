@@ -596,16 +596,6 @@ impl<S: Sql> HomeTransaction<'_, S> {
         )
     }
 
-    /// Submit once, using the same reservation and outbox as an exact stop.
-    pub fn submit_session(
-        &self,
-        identity: &IngressIdentity,
-        request: &SubmitSession,
-        now: i64,
-    ) -> Result<SessionStop> {
-        self.submit_session_with_images(identity, request, &[], now)
-    }
-
     /// Submit a prompt, follow-up, or mid-turn steer with image payloads staged inside the
     /// same reservation transaction (never before replay-fence or ownership checks).
     pub fn submit_session_with_images(

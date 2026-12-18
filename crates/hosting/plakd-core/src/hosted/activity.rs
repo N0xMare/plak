@@ -83,20 +83,15 @@ const SHELL_EXIT_KEYS: [&str; 4] = ["exit_code", "exit_status", "exitCode", "sta
 const FILE_CONTENT_KEYS: [&str; 4] = ["content", "contents", "text", "file_text"];
 
 /// Project a tool call's bounded argument and result previews into readable
-/// text for the transcript.
+/// text for the transcript, with the call's route identity.
 ///
 /// Spec 02 §5.4: tool output renders as text, never as `Arguments:\n{json}`
 /// followed by `Result:\n{json}`. Shell shapes become `$ cmd`, their output
 /// lines, and an `exit N` line when the status is nonzero; file reads become
 /// their content lines; anything else is pretty-printed with real newlines.
 /// Input that is not JSON is already human text and passes through unchanged.
-#[must_use]
-pub fn tool_detail_text(arguments: Option<&str>, result: Option<&str>) -> Option<String> {
-    detail_text(arguments.map(preview_text), result)
-}
-
-/// Render tool arguments with their route identity. Only process-control
-/// arguments are compacted; result previews always use the normal renderer.
+/// Only process-control arguments are compacted; result previews always use
+/// the normal renderer.
 #[must_use]
 pub fn tool_detail_text_for(
     name: &str,

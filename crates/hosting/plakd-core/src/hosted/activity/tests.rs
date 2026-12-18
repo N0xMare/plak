@@ -1,5 +1,10 @@
 use super::*;
 
+/// A tool's detail under a name no route classifies as process control.
+fn render(arguments: Option<&str>, result: Option<&str>) -> Option<String> {
+    tool_detail_text_for("generic_tool", None, arguments, result)
+}
+
 #[test]
 fn review4_probe_compact_process_detail_keeps_non_process_facts() {
     for arguments in [
@@ -13,12 +18,12 @@ fn review4_probe_compact_process_detail_keeps_non_process_facts() {
             serde_json::from_str::<serde_json::Value>(arguments).expect("argument JSON")
         );
         assert_eq!(
-            tool_detail_text(Some(arguments), None).expect("generic detail"),
+            render(Some(arguments), None).expect("generic detail"),
             detail
         );
     }
     assert_eq!(
-        tool_detail_text(Some(r#"{"task_id":"t-9"}"#), None).as_deref(),
+        render(Some(r#"{"task_id":"t-9"}"#), None).as_deref(),
         Some("t-9")
     );
     let result = r#"{"session_id":1,"status":"exited","exit_code":3}"#;
@@ -45,7 +50,7 @@ fn review4_probe_compact_process_detail_keeps_non_process_facts() {
 
 #[test]
 fn shell_results_render_as_command_output_and_status() {
-    let detail = tool_detail_text(
+    let detail = render(
         Some(r#"{"command":"cargo test"}"#),
         Some(r#"{"stdout":"one\ntwo\n","stderr":"warning: slow","exit_code":2}"#),
     )
@@ -146,7 +151,7 @@ fn a_call_that_left_its_process_running_is_not_a_success() {
 
 #[test]
 fn successful_shell_results_omit_the_exit_line() {
-    let detail = tool_detail_text(
+    let detail = render(
         None,
         Some(r#"{"command":"pwd","stdout":"/tmp","exit_code":0}"#),
     )
@@ -156,7 +161,7 @@ fn successful_shell_results_omit_the_exit_line() {
 
 #[test]
 fn file_reads_render_as_content_lines() {
-    let detail = tool_detail_text(
+    let detail = render(
         Some(r#"{"path":"src/main.rs"}"#),
         Some(r#"{"path":"src/main.rs","content":"fn main() {}\n"}"#),
     )
@@ -167,8 +172,8 @@ fn file_reads_render_as_content_lines() {
 
 #[test]
 fn generic_json_is_pretty_printed_with_real_newlines() {
-    let detail = tool_detail_text(None, Some(r#"{"summary":"first\nsecond","count":2}"#))
-        .expect("generic projection");
+    let detail =
+        render(None, Some(r#"{"summary":"first\nsecond","count":2}"#)).expect("generic projection");
     assert!(!detail.contains("\\n"), "literal escape survived: {detail}");
     assert!(detail.contains("first\n"), "unexpected: {detail}");
     assert!(detail.contains("second"), "unexpected: {detail}");
@@ -179,7 +184,7 @@ fn generic_json_is_pretty_printed_with_real_newlines() {
 /// the indentation of the JSON line it started on and nothing more.
 #[test]
 fn multi_line_arguments_are_not_cumulatively_reindented() {
-    let detail = tool_detail_text(
+    let detail = render(
         Some(
             r#"{"file_path":"calc.py","new_string":"def div(a, b):\n    # true division\n    return a / b\n"}"#,
         ),
@@ -197,16 +202,16 @@ fn multi_line_arguments_are_not_cumulatively_reindented() {
 #[test]
 fn plain_text_previews_and_empty_previews_pass_through() {
     assert_eq!(
-        tool_detail_text(None, Some("already human text\n")),
+        render(None, Some("already human text\n")),
         Some("already human text".to_owned())
     );
-    assert_eq!(tool_detail_text(Some("   "), Some("")), None);
+    assert_eq!(render(Some("   "), Some("")), None);
 }
 
 #[test]
 fn json_string_results_lose_their_quotes() {
     assert_eq!(
-        tool_detail_text(None, Some(r#""line one\nline two""#)),
+        render(None, Some(r#""line one\nline two""#)),
         Some("line one\nline two".to_owned())
     );
 }
@@ -219,7 +224,7 @@ fn edit_and_wait_previews_render_as_text_not_json() {
     let arguments = serde_json::json!({ "patch": patch }).to_string();
     let result = serde_json::json!({ "result": "changed_files=1" }).to_string();
     assert_eq!(
-        tool_detail_text(Some(&arguments), Some(&result)),
+        render(Some(&arguments), Some(&result)),
         Some(format!("{patch}\n\nchanged_files=1"))
     );
     let wait = serde_json::json!({
@@ -230,21 +235,17 @@ fn edit_and_wait_previews_render_as_text_not_json() {
     })
     .to_string();
     assert_eq!(
-        tool_detail_text(Some(&wait), None),
+        render(Some(&wait), None),
         Some("wait cell 1 · yield up to 30000 ms".to_owned())
     );
     let terminate = serde_json::json!({ "cell_id": 1, "terminate": true }).to_string();
     assert_eq!(
-        tool_detail_text(Some(&terminate), None),
+        render(Some(&terminate), None),
         Some("wait cell 1 · terminate".to_owned())
     );
     // A two-field object is not a "single string" and still pretty-prints.
     let two = serde_json::json!({ "a": "x", "b": "y" }).to_string();
-    assert!(
-        tool_detail_text(Some(&two), None)
-            .unwrap()
-            .contains("\"a\": \"x\"")
-    );
+    assert!(render(Some(&two), None).unwrap().contains("\"a\": \"x\""));
 }
 
 #[test]
@@ -258,14 +259,14 @@ fn plan_payloads_render_as_bullets_not_json() {
         ]
     })
     .to_string();
-    let detail = tool_detail_text(Some(&arguments), None).expect("plan projection");
+    let detail = render(Some(&arguments), None).expect("plan projection");
     assert_eq!(
         detail,
         "- [completed] wrap thoughts\n- [in_progress] rail groups\n- [pending] fence json"
     );
 
     let snapshot = "revision=3\n- [completed] wrap thoughts\n- [in_progress] rail groups\n- [pending] fence json\n";
-    let combined = tool_detail_text(Some(&arguments), Some(snapshot)).expect("merged plan");
+    let combined = render(Some(&arguments), Some(snapshot)).expect("merged plan");
     assert_eq!(combined, detail, "the snapshot wins over the write payload");
     assert!(!combined.contains("\"todos\""), "{combined}");
     assert!(!combined.contains("revision="), "{combined}");

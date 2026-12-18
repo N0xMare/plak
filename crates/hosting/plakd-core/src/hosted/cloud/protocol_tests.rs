@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::hosted::cloud::revision::WritePhase;
 use crate::hosted::cloud::sql::{self, Database as _, NativeDatabase, NativeTransaction};
-use crate::hosted::cloud::{DueTimer, LocalTimerKind, Timer, apply_latest};
+use crate::hosted::cloud::{DueTimer, LocalTimerKind, Timer};
 
 type TestTransaction<'a, 'db> = ObjectTransaction<'a, NativeTransaction<'db>>;
 
@@ -630,16 +630,6 @@ fn local_timer_claim_rolls_back_with_its_effect_and_cannot_be_replayed() {
     );
     assert!(instance.transaction(|p| p.take_timer(&timer, 100)).unwrap());
     assert!(!instance.transaction(|p| p.take_timer(&timer, 100)).unwrap());
-}
-
-#[test]
-fn projection_accepts_only_a_strictly_newer_revision() {
-    let mut slot = None;
-    assert!(apply_latest(&mut slot, 0, "first"));
-    assert!(apply_latest(&mut slot, 2, "latest"));
-    assert!(!apply_latest(&mut slot, 2, "duplicate"));
-    assert!(!apply_latest(&mut slot, 1, "delayed"));
-    assert_eq!(slot, Some((2, "latest")));
 }
 
 #[derive(Clone, Debug)]

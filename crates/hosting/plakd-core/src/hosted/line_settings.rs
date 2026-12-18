@@ -4,7 +4,6 @@
 use plakd_wire_types::HostedSettings;
 use plakd_wire_types::hosted_settings::{
     HostedLineTools, HostedMcpServer, HostedOpenAiCompat, HostedTemplate, HostedTemplateTools,
-    HostedToolPolicy,
 };
 use plakd_wire_types::topology::{TemplateName, WorkingSet};
 use plakous::agent::HarnessProfileSpec;
@@ -474,7 +473,7 @@ pub fn resolve_profile<'a>(
 /// Validated inputs to the shared prompt and tool builders. Account evidence
 /// and model admission come from the gateway, not this snapshot.
 #[derive(Debug)]
-pub struct LineSettings<'a> {
+pub struct LineSettings {
     /// Exact gateway account. No default or alternate account is looked up.
     pub account: AccountRef,
     /// Exact model literal.
@@ -489,8 +488,6 @@ pub struct LineSettings<'a> {
     pub composition: CompositionSelection,
     /// Optional tools to append to the product core tools, in bind order.
     pub optional_tools: Vec<OptionalTool>,
-    /// Resolved options for the optional tool adapters.
-    pub tool_policy: &'a HostedToolPolicy,
     /// The home's compatible Chat endpoint, on an `openai-compat` line only.
     pub openai_compat: Option<OpenAiCompatRoute>,
     /// Scheduled compaction trigger, as a percent of the context window: the
@@ -501,7 +498,7 @@ pub struct LineSettings<'a> {
     pub full_window: bool,
 }
 
-impl LineSettings<'_> {
+impl LineSettings {
     /// The processing tier the line requests: the exact named Codex tier the
     /// template selected, else Standard.
     ///
@@ -592,15 +589,15 @@ pub enum Followed {
 /// # Errors
 /// Refuses a wrong route, unsupported composition or tool, missing runner,
 /// invalid saved input, or native mint configuration on a child.
-pub fn resolve_line<'a>(
-    settings: &'a HostedSettings,
+pub fn resolve_line(
+    settings: &HostedSettings,
     template: &HostedTemplate,
     account: AccountRef,
     runner: &str,
     root_composition: Option<CompositionSelection>,
     spawned_child: bool,
     followed: Followed,
-) -> Result<LineSettings<'a>, HostedSettingsError> {
+) -> Result<LineSettings, HostedSettingsError> {
     use CompositionSelection::{CodeModeJs, Direct, FollowCatalog};
     use HostedSettingsError::{InvalidInput, RouteMismatch, Unsupported};
     if runner.is_empty() || runner == "local" {
@@ -691,7 +688,6 @@ pub fn resolve_line<'a>(
         target,
         composition,
         optional_tools,
-        tool_policy: &settings.tools,
         openai_compat,
         compaction_trigger_percent: template
             .compaction_trigger_percent

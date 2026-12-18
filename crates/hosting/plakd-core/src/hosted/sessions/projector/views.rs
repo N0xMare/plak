@@ -445,16 +445,6 @@ pub struct SessionViews {
 }
 
 impl SessionViews {
-    /// Updates a binding only from its own branch's projected head. An
-    /// ancestor page of a partially rebuilt successor cannot redirect it.
-    #[must_use]
-    pub fn projected_locator(
-        &self,
-        recorded: Option<plakous::sessions::SessionLocator>,
-    ) -> Option<plakous::sessions::SessionLocator> {
-        self.state.projected_locator(recorded)
-    }
-
     /// Settles intents older than the retained window without inventing facts
     /// or withdrawing a historical clear's successor reservation.
     pub fn consume_before_retention(&mut self, intents: &ProductIntents) {
@@ -473,6 +463,7 @@ impl SessionViews {
 
     /// The empty views of a fork or rebind successor, to rebuild it from its
     /// branch lineage.
+    #[cfg(test)]
     #[must_use]
     pub fn empty_with_lineage(lineage: Vec<LineageStep>) -> Self {
         let mut views = Self::empty();

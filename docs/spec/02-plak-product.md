@@ -458,10 +458,7 @@ submission id to kind, exact bytes, time, revision and target.
 branch fact and publishes binding, notices and successor intents together.
 Seed exact target views at the branch unless retention or a refused seed
 needs a rebuild; never overwrite an existing cursor or take later source
-work. Derive the successor's create operation deterministically from the workflow
-id (`new_session_create_operation_id` in
-`crates/hosting/plakd-core/src/hosted/sessions.rs`) and use the branch commit
-time. Replay never rewinds a projected target. A refused page publishes
+work. Replay never rewinds a projected target. A refused page publishes
 nothing. A deleted target with a retained identity settles without
 resurrection.
 

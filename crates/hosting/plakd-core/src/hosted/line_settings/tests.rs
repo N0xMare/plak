@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
+use plakd_wire_types::hosted_settings::HostedToolPolicy;
 use plakous::subscriptions::NativeToolMode;
 
 /// What every line before the catalog follow resolved against: a Direct row.
@@ -463,10 +464,10 @@ fn compat_settings() -> HostedSettings {
     settings
 }
 
-fn bind_compat<'a>(
-    settings: &'a HostedSettings,
+fn bind_compat(
+    settings: &HostedSettings,
     account: &str,
-) -> Result<LineSettings<'a>, HostedSettingsError> {
+) -> Result<LineSettings, HostedSettingsError> {
     resolve_line(
         settings,
         &settings.templates["lead"],
@@ -639,10 +640,10 @@ fn admission_refuses_an_invalid_openai_compat_endpoint() {
     }
 }
 
-fn bind_lead<'a>(
-    settings: &'a HostedSettings,
+fn bind_lead(
+    settings: &HostedSettings,
     account: &str,
-) -> Result<LineSettings<'a>, HostedSettingsError> {
+) -> Result<LineSettings, HostedSettingsError> {
     resolve_line(
         settings,
         &settings.templates["lead"],

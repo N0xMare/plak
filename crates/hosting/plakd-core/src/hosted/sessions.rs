@@ -23,42 +23,16 @@ pub const MAX_TRANSCRIPT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_PENDING_PROMPTS: usize = 256;
 /// UTF-8 byte ceiling for one prompt's text, independent of attached image bytes.
 pub const MAX_PROMPT_BYTES: usize = 1024 * 1024;
-/// Maximum composer-history entries retained for product recall.
-pub const MAX_PROMPT_HISTORY: usize = 500;
-/// Keeps the fast product shelf useful without allowing 500 individually
-/// valid 1 MiB prompts to retain 500 MiB in every session.
-pub const MAX_PROMPT_HISTORY_BYTES: usize = 4 * 1024 * 1024;
 /// Aggregate text-byte ceiling across all retained queue items.
 pub const MAX_PENDING_QUEUE_BYTES: usize = 16 * 1024 * 1024;
-/// Raw image bytes all queued items of one session may hold together.
-pub const MAX_PENDING_QUEUE_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 /// Redacted tool-detail preview ceiling; this is not a model-output budget.
 pub const MAX_TOOL_ACTIVITY_DETAIL_BYTES: usize = 2 * 1024;
 /// Same ceiling as the host's pending-reasoning buffer: one operator-visible
 /// thought block, never model-facing history.
 pub const MAX_THINKING_ACTIVITY_BYTES: usize = 64 * 1024;
 
-/// Derive the stable canonical-create identity for one product workflow.
-/// Reusing the workflow id reuses the create id, allowing reconciliation
-/// without starting another canonical create after a crash.
-///
-/// # Errors
-/// Refuses an invalid workflow identity or a derived id exceeding its bound.
-pub fn new_session_create_operation_id(workflow_operation_id: &str) -> Result<String, String> {
-    validate_portable_identity(workflow_operation_id, "new session workflow operation")?;
-    let operation = format!("{workflow_operation_id}:create");
-    validate_portable_identity(&operation, "new session create operation")?;
-    Ok(operation)
-}
-
 pub(crate) fn bound_subject(value: &str) -> String {
     bound_subject_to(value, 240)
-}
-
-/// Redact a directory preview before the product folds and byte-bounds it.
-#[must_use]
-pub fn redact_directory_text(text: &str) -> String {
-    plakous::tools::preview_redaction::text(text)
 }
 
 /// A tool or process subject as the live path stores it: redact, then bound
@@ -138,23 +112,6 @@ fn bound_activity(value: String, maximum: usize) -> String {
     format!("{}{marker}", &value[..end])
 }
 
-/// Lineage operation prefix of a session imported from another build's
-/// export document. The source session it names lives under the state key
-/// that follows the prefix, never in this build's store, so a lineage walk
-/// stops at it.
-pub const CARRY_FORWARD_OPERATION_PREFIX: &str = "plak:carry-forward:";
-
-/// The session counters the Context projection states beside the meter.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct ContextCounters {
-    /// Admitted root turns.
-    pub turns: u64,
-    /// Distinct committed tool activity rows.
-    pub tool_calls: u64,
-    /// Committed compactions.
-    pub compactions: u64,
-}
-
 /// Accept only the one lowercase, hyphenated spelling used for durable product
 /// identities. Callers may use the returned value in filesystem paths because
 /// it contains exactly the canonical UUID alphabet and separators.
@@ -168,58 +125,6 @@ pub fn canonical_product_session_id(value: &str) -> Result<&str, String> {
         return Err("session has non-canonical product identity".to_owned());
     }
     Ok(value)
-}
-
-/// Validate the product record's identity and its optional source link.
-///
-/// # Errors
-/// Refuses invalid session ids, a self-link, or an incomplete source link.
-pub fn validate_product_lineage(
-    id: &str,
-    source: Option<&str>,
-    operation: Option<&str>,
-) -> Result<(), String> {
-    canonical_product_session_id(id)?;
-    match (source, operation) {
-        (None, None) => {}
-        (Some(source), Some(operation))
-            if canonical_product_session_id(source).is_ok() && source != id =>
-        {
-            validate_portable_identity(operation, "source workflow operation")?;
-        }
-        _ => return Err("session has incomplete or invalid product lineage".to_owned()),
-    }
-    Ok(())
-}
-
-/// A genesis or cross-build carry owns a tree of its own. Only a successor
-/// staying on its source's tree can inherit it.
-#[must_use]
-pub fn inherited_tree_source<'a>(
-    id: &str,
-    node_tree_id: &str,
-    source: Option<&'a str>,
-    operation: Option<&str>,
-) -> Option<&'a str> {
-    if node_tree_id == id
-        || operation.is_some_and(|operation| operation.starts_with(CARRY_FORWARD_OPERATION_PREFIX))
-    {
-        None
-    } else {
-        source
-    }
-}
-
-fn validate_portable_identity(value: &str, label: &str) -> Result<(), String> {
-    if value.is_empty()
-        || value.len() > 128
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
-    {
-        return Err(format!("delivery has invalid {label} identity"));
-    }
-    Ok(())
 }
 
 // The identity-binding digests a durable session store commits under. They are

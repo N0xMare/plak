@@ -199,12 +199,12 @@ pub fn openrouter_effort(
 /// # Errors
 /// Refuses a missing template, a model that is not the template's, and every
 /// refusal of [`resolve_line`].
-pub fn resolve<'a>(
-    settings: &'a HostedSettings,
+pub fn resolve(
+    settings: &HostedSettings,
     binding: &LineBinding,
     account: AccountRef,
     followed: Followed,
-) -> Result<LineSettings<'a>, HostedSettingsError> {
+) -> Result<LineSettings, HostedSettingsError> {
     let name = binding.template.as_deref().ok_or_else(|| {
         HostedSettingsError::InvalidInput("a hosted line requires a settings template".into())
     })?;
@@ -289,7 +289,7 @@ pub struct LinePlan {
     reason = "each input is one distinct fact of the line's construction"
 )]
 pub fn harness_plan(
-    line: &LineSettings<'_>,
+    line: &LineSettings,
     subagents: bool,
     configured: &ConfiguredLanguageModel,
     registry: &FrozenToolRegistry,

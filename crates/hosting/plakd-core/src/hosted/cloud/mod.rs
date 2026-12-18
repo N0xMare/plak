@@ -81,17 +81,3 @@ impl From<serde_json::Error> for Error {
 
 /// A protocol operation's result.
 pub type Result<T> = std::result::Result<T, Error>;
-
-/// Install a projection only when its incoming revision is strictly newer.
-/// Equal revisions are duplicates; a missed update is repaired by snapshot.
-#[must_use]
-pub fn apply_latest<T>(slot: &mut Option<(u64, T)>, revision: u64, value: T) -> bool {
-    if slot
-        .as_ref()
-        .is_some_and(|(current, _)| *current >= revision)
-    {
-        return false;
-    }
-    *slot = Some((revision, value));
-    true
-}

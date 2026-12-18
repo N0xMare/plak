@@ -66,16 +66,19 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
         self.read_with(|tx| Ok(object.bind(tx)?.due_timers(now, limit)?))
     }
 
+    #[cfg(test)]
     /// Loads a committed root row in the current coordinator generation.
     pub fn product_session(&self, id: &str) -> Result<Option<SessionRow>> {
         self.read_with(|tx| session(tx, self.tree_id(), id))
     }
 
+    #[cfg(test)]
     /// Loads committed views for a root or child conversation.
     pub fn product_views(&self, id: &str) -> Result<Option<SessionViews>> {
         self.read_with(|tx| views(tx, id))
     }
 
+    #[cfg(test)]
     /// Loads the product intent journal after activation or a reset.
     pub fn product_intents(&self, id: &str) -> Result<ProductIntents> {
         self.read_with(|tx| intents(tx, id))

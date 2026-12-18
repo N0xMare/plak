@@ -259,6 +259,7 @@ impl TemplateToolSelection {
     }
 
     /// Whether the list is empty.
+    #[cfg(test)]
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
@@ -287,6 +288,7 @@ impl TemplateToolSelection {
     }
 
     /// The distinct MCP servers the list reaches, in id order.
+    #[cfg(test)]
     pub fn mcp_servers(&self) -> impl Iterator<Item = &McpServerName> {
         self.entries
             .iter()

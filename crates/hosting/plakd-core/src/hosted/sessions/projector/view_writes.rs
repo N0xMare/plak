@@ -54,6 +54,7 @@ impl ViewWrites {
     }
 
     /// The writes that replace stored views, including keyed bookkeeping.
+    #[cfg(test)]
     #[must_use]
     pub fn between(from: &SessionViews, to: &SessionViews) -> Self {
         Self {
@@ -68,6 +69,7 @@ impl ViewWrites {
     }
 
     /// Whether the journal contains no row or bookkeeping writes.
+    #[cfg(test)]
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.touched.is_empty()
@@ -78,6 +80,7 @@ impl ViewWrites {
     }
 }
 
+#[cfg(test)]
 fn changed_keys<K: Clone + Ord, V: PartialEq>(
     from: &BTreeMap<K, V>,
     to: &BTreeMap<K, V>,

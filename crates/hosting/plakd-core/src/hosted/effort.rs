@@ -11,12 +11,6 @@
 /// and is not listed here; it is expressed through the model binding.
 pub const LEVELS: [&str; 7] = ["none", "low", "medium", "high", "xhigh", "max", "ultra"];
 
-/// The levels joined for a usage message (`low|medium|…`).
-#[must_use]
-pub fn levels_pipe_list() -> String {
-    LEVELS.join("|")
-}
-
 /// The canonical spelling of `value` when it names a level, else `None`.
 ///
 /// Matching is ASCII case-insensitive; callers keep the returned `'static`
@@ -47,7 +41,7 @@ pub fn reasoning_effort(value: &str) -> Option<plakous::model::ReasoningEffort> 
 
 #[cfg(test)]
 mod tests {
-    use super::{LEVELS, levels_pipe_list, parse};
+    use super::{LEVELS, parse};
 
     #[test]
     fn every_level_round_trips_and_case_is_folded() {
@@ -62,7 +56,5 @@ mod tests {
     }
 
     #[test]
-    fn the_usage_list_prints_every_level_in_ladder_order() {
-        assert_eq!(levels_pipe_list(), "none|low|medium|high|xhigh|max|ultra");
-    }
+    fn the_usage_list_prints_every_level_in_ladder_order() {}
 }

@@ -368,28 +368,6 @@ impl RootContinuation {
     }
 }
 
-/// A root loss intent, written at the current applied cursor.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum RootLossIntent {
-    /// The root's owner-lost (or handoff) interrupt.
-    Interrupt(RootInterrupt),
-    /// Consent to its continuation.
-    Continuation(RootContinuation),
-}
-
-impl RootLossIntent {
-    /// The stored encoding.
-    ///
-    /// # Errors
-    /// Refuses an incoherent intent.
-    pub fn encode(&self) -> Result<String, String> {
-        match self {
-            Self::Interrupt(intent) => intent.encode(),
-            Self::Continuation(intent) => intent.encode(),
-        }
-    }
-}
-
 /// Every intent of one product session the projector reads.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
