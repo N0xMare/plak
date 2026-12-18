@@ -1,17 +1,16 @@
 //! Typed session requests, outcomes and read-only reports.
 
 use super::{
-    Actor, AgentSessionsError, BranchId, CallId, CheckpointId, CompactionSummary, ContextStatus,
-    Digest, DriverState, DurableSessionAddress, EffectiveProviderConfigurationId, EntryId, FromStr,
+    AgentSessionsError, BranchId, CheckpointId, CompactionSummary, ContextStatus, Digest,
+    DriverState, DurableSessionAddress, EffectiveProviderConfigurationId, FromStr,
     MAX_OPERATION_ID_BYTES, ModelAdapterProfileId, ModelFamilyId, ModelId, OpenedSession,
-    ProtocolId, Provenance, RecoveredTurnHandle, RecoveryAction, RecoveryObligation, RouteId,
-    RuntimeLifecycle, SelectedProviderConfigurationId, SessionId, SessionRuntimeBinding, Timestamp,
-    ToolExecutorId, ToolName, ToolOutcome, WorkingRecoveryPhase, fmt,
+    ProtocolId, RecoveredTurnHandle, RecoveryAction, RecoveryObligation, RouteId, RuntimeLifecycle,
+    SelectedProviderConfigurationId, SessionId, SessionRuntimeBinding, Timestamp, ToolExecutorId,
+    ToolOutcome, WorkingRecoveryPhase, fmt,
 };
 use plakous_agent::UserInput;
 mod binding;
 mod compaction;
-mod history;
 mod identity;
 mod lifecycle;
 mod recovery;
@@ -148,170 +147,6 @@ pub enum RecoverEffectEvidenceOutcome {
         operation_id: SessionOperationId,
         /// Persisted recovery-only authority.
         recovery: RecoveryRequiredReport,
-    },
-}
-
-/// Visibility policy for one canonical-history page.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum SessionHistoryVisibility {
-    /// Structural metadata only; display text is omitted.
-    Metadata,
-    /// Presentation-safe display text derived from canonical history.
-    Content,
-}
-
-/// Current presentation revision for [`SessionHistoryPageRequest`].
-///
-/// Revision 2 projects a committed compaction segment as its own record
-/// instead of an assistant item with no display text.
-pub const SESSION_HISTORY_VISIBILITY_REVISION: u32 = 2;
-pub(super) const MAX_SESSION_HISTORY_PAGE_ITEMS: u32 = 256;
-pub(super) const MAX_SESSION_HISTORY_PAGE_BYTES: u32 = 65_536;
-
-/// Pagination direction over committed canonical history.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum SessionHistoryDirection {
-    /// Oldest remaining items first.
-    Forward,
-    /// Newest remaining items first.
-    Backward,
-}
-
-/// Exact cursor bound to one checkpoint's canonical-history identity.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SessionHistoryCursor {
-    pub(super) locator: SessionLocator,
-    pub(super) history_identity: Digest,
-    pub(super) next_index: u64,
-}
-
-/// Read-only canonical-history page. Opens no mutable driver or store authority.
-pub struct SessionHistoryPageRequest {
-    pub(super) locator: SessionLocator,
-    pub(super) checkpoint_id: CheckpointId,
-    pub(super) visibility: SessionHistoryVisibility,
-    pub(super) visibility_revision: u32,
-    pub(super) direction: SessionHistoryDirection,
-    pub(super) max_items: u32,
-    pub(super) max_bytes: u32,
-    pub(super) cursor: Option<SessionHistoryCursor>,
-}
-
-/// Why a history page cannot be served from the supplied cursor or revision.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum SessionHistoryResnapshot {
-    /// The caller visibility revision is not this release's page projection.
-    VisibilityRevision,
-    /// The cursor's canonical-history identity no longer matches the checkpoint.
-    HistoryIdentity,
-    /// The cursor was minted against a different checkpoint.
-    Checkpoint,
-}
-
-/// One tool block on a history item, named without its payload.
-///
-/// A call carries the exact name the model called; a result carries only the call identity
-/// it answers, because the canonical result block does not repeat the name.
-/// Arguments and result content are never projected here.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SessionHistoryToolBlock {
-    pub(super) call_id: CallId,
-    pub(super) tool: Option<ToolName>,
-}
-
-/// Which committed compaction pass the checkpoint recorded for one segment.
-///
-/// These words are the projection's, not the manifest strategy identifiers.
-/// A segment that the checkpoint's provenance does not name has no pass.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum SessionHistoryCompactionPass {
-    /// A semantic summary replaced a closed prefix.
-    SemanticSummary,
-    /// Tool-result bodies were replaced by placeholders.
-    Placeholder,
-    /// A provider-native compaction committed.
-    Native,
-    /// Unbound replay was omitted offline.
-    ReplayOmission,
-    /// Offline image residency.
-    Residency,
-}
-
-/// How one committed compaction segment is shown.
-///
-/// The summary ciphertext and any provider replay envelope stay in canonical
-/// history and are not copied onto this value.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum SessionHistoryCompaction {
-    /// The segment is a compaction, and this checkpoint's provenance does not
-    /// name it. The count and pass are omitted rather than invented.
-    Unrecorded,
-    /// Provenance names this segment.
-    Recorded {
-        /// Selected source segments the provenance says the pass covered.
-        replaced_segments: u32,
-        /// Which pass committed.
-        pass: SessionHistoryCompactionPass,
-    },
-}
-
-/// Presentation-safe canonical-history item. Display text is redacted in `Debug`.
-#[derive(Clone, Eq, PartialEq)]
-pub struct SessionHistoryItem {
-    pub(super) entry_id: EntryId,
-    pub(super) actor: Actor,
-    pub(super) provenance: Provenance,
-    pub(super) block_count: usize,
-    pub(super) display_text: Option<String>,
-    pub(super) tool_blocks: Vec<SessionHistoryToolBlock>,
-    pub(super) tool_calls: usize,
-    pub(super) tool_results: usize,
-    pub(super) has_non_display_content: bool,
-    /// Set only when this item's segment is a committed compaction.
-    pub(super) compaction: Option<SessionHistoryCompaction>,
-}
-
-impl SessionHistoryItem {
-    pub(super) fn retained_bytes(&self) -> usize {
-        128_usize
-            .saturating_add(self.display_text.as_deref().map_or(0, str::len))
-            .saturating_add(self.tool_blocks.iter().fold(0, |total, block| {
-                total.saturating_add(
-                    64_usize
-                        .saturating_add(block.tool.as_ref().map_or(0, |tool| tool.as_str().len())),
-                )
-            }))
-    }
-}
-
-/// Typed result of one read-only canonical-history page.
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum SessionHistoryPageOutcome {
-    /// Bounded presentation items plus an optional next cursor.
-    Page {
-        /// Exact checkpoint that produced this page.
-        locator: SessionLocator,
-        /// Visibility used to project the items.
-        visibility: SessionHistoryVisibility,
-        /// Canonical-history identity bound into any next cursor.
-        history_identity: Digest,
-        /// Bounded presentation items in the requested direction.
-        items: Vec<SessionHistoryItem>,
-        /// Next page cursor, absent at the end of history.
-        next: Option<SessionHistoryCursor>,
-    },
-    /// The caller must discard its cursor and reload from the current checkpoint.
-    Resnapshot {
-        /// Exact checkpoint currently observed.
-        locator: SessionLocator,
-        /// Why the supplied cursor or revision cannot be used.
-        reason: SessionHistoryResnapshot,
     },
 }
 
@@ -915,6 +750,18 @@ impl PruneHistoryReport {
                 .saturating_add(receipt.calls)
                 .saturating_add(receipt.attempts),
         }
+    }
+
+    /// Returns the unchanged head the prune ran at.
+    #[must_use]
+    pub const fn locator(self) -> SessionLocator {
+        self.locator
+    }
+
+    /// Returns the number of removed item parts, call phases and attempt phases.
+    #[must_use]
+    pub const fn pruned_rows(self) -> u64 {
+        self.pruned_rows
     }
 }
 

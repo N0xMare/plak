@@ -1,8 +1,7 @@
 use super::{
     AgentSessions, AgentSessionsError, AgentSessionsErrorKind, CallId, ExactSource,
-    PortableSessionHistory, RuntimeLifecycle, SessionCallDetailOutcome, SessionHistoryPageOutcome,
-    SessionHistoryPageRequest, SessionLocator, call_detail, committed_compaction_facts,
-    history_page_preflight, project_history_page, require_export_job_terminals,
+    PortableSessionHistory, RuntimeLifecycle, SessionCallDetailOutcome, SessionLocator,
+    call_detail, require_export_job_terminals,
 };
 
 fn require_quiescent(lifecycle: &RuntimeLifecycle) -> Result<(), AgentSessionsError> {
@@ -70,28 +69,6 @@ impl AgentSessions {
                 .checkpoint
                 .lifecycle(),
             RuntimeLifecycle::Quiescent
-        ))
-    }
-
-    /// Pages presentation items from exact canonical history without opening a
-    /// mutable driver or store write. A committed compaction segment projects
-    /// as kind `compaction`; its summary and provider replay envelope are omitted.
-    ///
-    /// # Errors
-    ///
-    /// Returns typed lookup, stale-locator, invalid-input, or backend failure.
-    pub async fn history_page(
-        &self,
-        request: SessionHistoryPageRequest,
-    ) -> Result<SessionHistoryPageOutcome, AgentSessionsError> {
-        if let Some(outcome) = history_page_preflight(&request)? {
-            return Ok(outcome);
-        }
-        let exact = self.load_exact(request.locator, "history_page").await?;
-        Ok(project_history_page(
-            exact.checkpoint.canonical().history(),
-            &request,
-            committed_compaction_facts(&exact.checkpoint),
         ))
     }
 

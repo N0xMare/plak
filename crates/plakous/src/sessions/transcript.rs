@@ -1,63 +1,20 @@
-//! Bounded, newest-first read of committed canonical history as typed
-//! presentation parts, for a host that shows one session's transcript.
+//! Committed canonical history items as typed presentation parts, for a host
+//! that shows one session's transcript.
 
-use super::{CallId, SessionLocator, ToolName, fmt};
+use super::{CallId, ToolName, fmt};
 use plakous_agent::internal::RuntimeOperationLedger;
 use plakous_agent::internal::facade_support::{
-    attach_with_committed_history, history_composition_calls, history_composition_child_owners,
-    history_nested_tools, history_tool_call_observation, history_tool_result_observation,
+    history_composition_calls, history_composition_child_owners, history_nested_tools,
+    history_tool_call_observation, history_tool_result_observation,
 };
-use plakous_agent::{
-    Agent, ToolCallObservation, ToolCallerLineageView, ToolResultObservation, ViewAttachment,
-    ViewError, ViewRequest,
-};
+use plakous_agent::{ToolCallObservation, ToolCallerLineageView, ToolResultObservation};
 use plakous_model::{
-    Actor, CanonicalHistory, ContentBlock, ConversationItem, ConversationView, Provenance,
-    ReasoningVisibility, ToolCallerLineage, WorkingProjection,
+    Actor, ContentBlock, ConversationItem, Provenance, ReasoningVisibility, ToolCallerLineage,
 };
 use std::collections::{HashMap, HashSet};
 
 const MAX_COMPOSITION_RECORDS: usize = 2048;
 type CompositionChildOwners = HashMap<(CallId, u64), CallId>;
-
-/// The newest committed history items of one exact session head, oldest
-/// first. Tool calls and results carry the same bounded, redacted
-/// observations the live tool events carry.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SessionTranscriptTail {
-    locator: SessionLocator,
-    items: Vec<SessionTranscriptItem>,
-    truncated: bool,
-    composition_owners: HashMap<CallId, CallId>,
-}
-
-impl SessionTranscriptTail {
-    /// Returns the exact head that was read.
-    #[must_use]
-    pub const fn locator(&self) -> SessionLocator {
-        self.locator
-    }
-
-    /// Returns the retained items, oldest first.
-    #[must_use]
-    pub fn items(&self) -> &[SessionTranscriptItem] {
-        &self.items
-    }
-
-    /// Whether older items were left out by the item or byte bound.
-    #[must_use]
-    pub const fn truncated(&self) -> bool {
-        self.truncated
-    }
-
-    /// Returns the explicit retained evaluation owner of a marker or
-    /// continuation in this window. An opening marker owns itself.
-    /// No owner is inferred when the durable binding was not retained.
-    #[must_use]
-    pub fn composition_owner(&self, call_id: CallId) -> Option<CallId> {
-        self.composition_owners.get(&call_id).copied()
-    }
-}
 
 /// One committed conversation item as presentation parts.
 #[derive(Clone, Eq, PartialEq)]
@@ -103,37 +60,6 @@ impl SessionTranscriptItem {
     #[must_use]
     pub fn parts(&self) -> &[SessionTranscriptPart] {
         &self.parts
-    }
-
-    fn retained_bytes(&self) -> usize {
-        self.parts.iter().fold(128, |total, part| {
-            total.saturating_add(match part {
-                SessionTranscriptPart::Text(text)
-                | SessionTranscriptPart::Reasoning { text, .. } => text.len(),
-                SessionTranscriptPart::ToolCall {
-                    canonical_name,
-                    exposed_name,
-                    observation,
-                    lineage,
-                    ..
-                } => 64_usize
-                    .saturating_add(lineage.cell_id().map_or(0, str::len))
-                    .saturating_add(canonical_name.as_str().len())
-                    .saturating_add(exposed_name.as_str().len())
-                    .saturating_add(observation.subject().map_or(0, str::len))
-                    .saturating_add(observation.arguments_preview().len()),
-                SessionTranscriptPart::ToolResult {
-                    observation,
-                    lineage,
-                    ..
-                } => 64_usize
-                    .saturating_add(lineage.cell_id().map_or(0, str::len))
-                    .saturating_add(observation.preview().len())
-                    .saturating_add(observation.subject().map_or(0, str::len)),
-                SessionTranscriptPart::Compaction => 64,
-                SessionTranscriptPart::Image { media_type, .. } => 64 + media_type.len(),
-            })
-        })
     }
 }
 
@@ -323,86 +249,6 @@ fn history_lineage(
     ToolCallerLineageView::from_lineage(lineage, owner)
 }
 
-/// One session's committed history, read once and projected on demand. The
-/// projection is synchronous CPU work over shared history, so a host can run
-/// it off its async workers.
-#[derive(Clone)]
-pub struct SessionTranscriptSource {
-    locator: SessionLocator,
-    history: CanonicalHistory,
-    ledger: RuntimeOperationLedger,
-}
-
-impl fmt::Debug for SessionTranscriptSource {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("SessionTranscriptSource")
-            .field("locator", &self.locator)
-            .finish_non_exhaustive()
-    }
-}
-
-impl SessionTranscriptSource {
-    pub(super) const fn new(
-        locator: SessionLocator,
-        history: CanonicalHistory,
-        ledger: RuntimeOperationLedger,
-    ) -> Self {
-        Self {
-            locator,
-            history,
-            ledger,
-        }
-    }
-
-    /// Attaches to `agent`'s live view and captures its committed history at
-    /// the attachment's cursor, atomically: every item in the history was
-    /// presented at or before the cursor, and every later commit lies after
-    /// it, so the snapshot partitions committed rows from the live tail. The
-    /// source's locator is that history's own checkpoint, read in the same
-    /// instant.
-    ///
-    /// # Errors
-    ///
-    /// Returns the attachment's subscriber-admission or view-scope error.
-    pub fn attach(
-        agent: &Agent,
-        request: ViewRequest,
-    ) -> Result<(ViewAttachment, Self), ViewError> {
-        let (attachment, history, topology, ledger) =
-            attach_with_committed_history(agent, request)?;
-        let locator = SessionLocator::new(
-            topology.session_id,
-            topology.branch_id,
-            topology.checkpoint_id,
-        );
-        Ok((attachment, Self::new(locator, history, ledger)))
-    }
-
-    /// Returns the session head the history belongs to.
-    #[must_use]
-    pub const fn locator(&self) -> SessionLocator {
-        self.locator
-    }
-
-    /// Projects the newest items as typed presentation parts, oldest first.
-    /// Items are projected newest first and projection stops at `max_items`
-    /// or `max_bytes` (the newest canonical position group is always kept,
-    /// including all injected fragments), so older history is
-    /// never projected. Tool calls and results carry the observations the
-    /// live tool events carry, read over a bounded redaction window.
-    #[must_use]
-    pub fn tail(&self, max_items: usize, max_bytes: usize) -> SessionTranscriptTail {
-        project_transcript_tail(
-            &self.history,
-            &self.ledger,
-            self.locator,
-            max_items,
-            max_bytes,
-        )
-    }
-}
-
 fn inject_nested_items(
     items: Vec<SessionTranscriptItem>,
     ledger: &RuntimeOperationLedger,
@@ -572,8 +418,8 @@ fn mark_composition(
     bindings
 }
 
-/// Projects exactly `items` as the transcript projects them, with the same
-/// nested Code Cell items and composition markers.
+/// Projects exactly `items` as presentation parts, with their nested Code
+/// Cell items and composition markers.
 pub(super) fn project_items(
     items: &[ConversationItem],
     ledger: &RuntimeOperationLedger,
@@ -594,77 +440,6 @@ pub(super) fn project_items(
     let mut projected = inject_nested_items(projected, ledger);
     mark_composition(&mut projected, ledger);
     projected
-}
-
-fn project_transcript_tail(
-    history: &CanonicalHistory,
-    ledger: &RuntimeOperationLedger,
-    locator: SessionLocator,
-    max_items: usize,
-    max_bytes: usize,
-) -> SessionTranscriptTail {
-    let view = ConversationView::from_shared(history.clone(), WorkingProjection::default());
-    let all = view.items();
-    let child_owners = composition_child_owners(ledger);
-    let mut items = Vec::new();
-    let mut retained = 0_usize;
-    let mut index = all.len();
-    while index > 0 && items.len() < max_items {
-        let item = project_item(&all[index - 1], &child_owners, (index - 1) as u64);
-        let bytes = item.retained_bytes();
-        if !items.is_empty() && retained.saturating_add(bytes) > max_bytes {
-            break;
-        }
-        retained = retained.saturating_add(bytes);
-        items.push(item);
-        index -= 1;
-    }
-    items.reverse();
-    let mut items = inject_nested_items(items, ledger);
-    let bindings = mark_composition(&mut items, ledger);
-    // Marker cell identities add bytes, so enforce the item byte bound again.
-    let mut retained = items.iter().fold(0_usize, |bytes, item| {
-        bytes.saturating_add(item.retained_bytes())
-    });
-    let mut dropped = 0;
-    while dropped < items.len()
-        && (retained > max_bytes || items.len().saturating_sub(dropped) > max_items)
-    {
-        let position = items[dropped].position();
-        let end = dropped
-            + items[dropped..]
-                .iter()
-                .take_while(|item| item.position() == position)
-                .count();
-        // The newest position is indivisible even when its injected fragments
-        // alone exceed the requested window, like one oversized canonical item.
-        if end == items.len() {
-            break;
-        }
-        for item in &items[dropped..end] {
-            retained = retained.saturating_sub(item.retained_bytes());
-        }
-        dropped = end;
-    }
-    items.drain(..dropped);
-    let composition_owners = items
-        .iter()
-        .flat_map(|item| &item.parts)
-        .filter_map(|part| {
-            let (SessionTranscriptPart::ToolCall { call_id, .. }
-            | SessionTranscriptPart::ToolResult { call_id, .. }) = part
-            else {
-                return None;
-            };
-            bindings.get(call_id).map(|owner| (*call_id, *owner))
-        })
-        .collect();
-    SessionTranscriptTail {
-        locator,
-        items,
-        truncated: index > 0 || dropped > 0,
-        composition_owners,
-    }
 }
 
 #[cfg(test)]

@@ -385,13 +385,9 @@ pub(crate) fn exact_session_workflow_is_nameable_through_the_facade() {
         DeleteSessionReport, ForkSessionOutcome, ForkSessionRequest, OpenSessionOutcome,
         OpenSessionRequest, OpenedSession, PortableSessionHistory, RebindSessionOutcome,
         RebindSessionRequest, RecoverEffectEvidenceOutcome, RecoverEffectEvidenceRequest,
-        RecoveryObligationReport, RecoveryRequiredReport, SESSION_HISTORY_VISIBILITY_REVISION,
-        SessionBackend, SessionBindingReport, SessionCallDetail, SessionCallDetailOutcome,
+        RecoveryObligationReport, RecoveryRequiredReport, SessionBackend, SessionBindingReport, SessionCallDetail, SessionCallDetailOutcome,
         SessionCallDetailText, SessionContextStatus, SessionContextStatusKind,
-        SessionEffectEvidence, SessionHistoryCompaction, SessionHistoryCompactionPass,
-        SessionHistoryCursor, SessionHistoryDirection, SessionHistoryItem,
-        SessionHistoryPageOutcome, SessionHistoryPageRequest, SessionHistoryResnapshot,
-        SessionHistoryVisibility, SessionLocator, SessionOperationId, SessionRecoveryAction,
+        SessionEffectEvidence, SessionLocator, SessionOperationId, SessionRecoveryAction,
         SessionRecoveryPhase, SessionRuntimeBinding, SessionTargetBinding,
         SessionWorkflowUnavailable,
     };
@@ -431,15 +427,6 @@ pub(crate) fn exact_session_workflow_is_nameable_through_the_facade() {
     hold(&std::any::type_name::<SessionContextStatus>());
     hold(&std::any::type_name::<SessionContextStatusKind>());
     hold(&std::any::type_name::<SessionEffectEvidence>());
-    hold(&std::any::type_name::<SessionHistoryCompaction>());
-    hold(&std::any::type_name::<SessionHistoryCompactionPass>());
-    hold(&std::any::type_name::<SessionHistoryCursor>());
-    hold(&std::any::type_name::<SessionHistoryDirection>());
-    hold(&std::any::type_name::<SessionHistoryItem>());
-    hold(&std::any::type_name::<SessionHistoryPageOutcome>());
-    hold(&std::any::type_name::<SessionHistoryPageRequest>());
-    hold(&std::any::type_name::<SessionHistoryResnapshot>());
-    hold(&std::any::type_name::<SessionHistoryVisibility>());
     hold(&std::any::type_name::<SessionLocator>());
     hold(&std::any::type_name::<SessionOperationId>());
     hold(&std::any::type_name::<SessionRecoveryAction>());
@@ -501,13 +488,6 @@ pub(crate) fn exact_session_workflow_is_nameable_through_the_facade() {
         sessions.recover_effect_evidence(request).await
     }
 
-    async fn history_page(
-        sessions: &AgentSessions,
-        request: SessionHistoryPageRequest,
-    ) -> Result<SessionHistoryPageOutcome, AgentSessionsError> {
-        sessions.history_page(request).await
-    }
-
     async fn call_detail(
         sessions: &AgentSessions,
         locator: SessionLocator,
@@ -551,7 +531,6 @@ pub(crate) fn exact_session_workflow_is_nameable_through_the_facade() {
         archive,
         delete,
         recover_effect_evidence,
-        history_page,
         call_detail,
         context_status,
         compact,
@@ -560,7 +539,6 @@ pub(crate) fn exact_session_workflow_is_nameable_through_the_facade() {
         compose_memory,
         genesis,
     );
-    hold(&SESSION_HISTORY_VISIBILITY_REVISION);
 
     let _ = compose_sqlite;
 }

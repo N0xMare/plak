@@ -31,8 +31,8 @@ use plakous_agent::{
     Agent, AgentBuilder, AgentError, AgentErrorKind, RecoveredTurnHandle, UserInput,
 };
 use plakous_model::{
-    Actor, BranchId, CallId, CheckpointId, ContextStatus, Digest, EffectiveProviderConfigurationId,
-    EntryId, ModelAdapterProfileId, ModelFamilyId, ModelId, ProtocolId, Provenance, RouteId,
+    BranchId, CallId, CheckpointId, ContextStatus, Digest, EffectiveProviderConfigurationId,
+    ModelAdapterProfileId, ModelFamilyId, ModelId, ProtocolId, RouteId,
     SelectedProviderConfigurationId, SessionId, Timestamp, ToolName,
 };
 use plakous_tools::{ToolExecutorId, ToolOutcome};
@@ -82,17 +82,13 @@ pub use call_detail::{
 mod error;
 mod portable;
 pub use portable::PortableSessionHistory;
-mod read;
 mod transcript;
-pub use transcript::{
-    SessionTranscriptItem, SessionTranscriptPart, SessionTranscriptSource, SessionTranscriptTail,
-};
+pub use transcript::{SessionTranscriptItem, SessionTranscriptPart};
 mod registry;
 mod types;
 pub use attached::OpenedSession;
 pub use error::{AgentSessionsError, SessionStoreAdmission, SessionStorePressure};
 use error::{runtime_error, store_error};
-use read::{committed_compaction_facts, history_page_preflight, project_history_page};
 use registry::{DriverRegistry, SessionBranchKey};
 pub use types::{
     AgentSessionsErrorKind, ArchiveSessionReport, ArtifactPortability, CompactReason,
@@ -102,13 +98,9 @@ pub use types::{
     PruneHistoryReport, RebindRefused, RebindSessionOutcome, RebindSessionRequest,
     RebindToolTransition, ReclaimReport, RecoverEffectEvidenceOutcome,
     RecoverEffectEvidenceRequest, RecoveryObligationReport, RecoveryRequiredReport,
-    SESSION_HISTORY_VISIBILITY_REVISION, SessionBindingReport, SessionContextStatus,
-    SessionContextStatusKind, SessionEffectEvidence, SessionHistoryCompaction,
-    SessionHistoryCompactionPass, SessionHistoryCursor, SessionHistoryDirection,
-    SessionHistoryItem, SessionHistoryPageOutcome, SessionHistoryPageRequest,
-    SessionHistoryResnapshot, SessionHistoryToolBlock, SessionHistoryVisibility, SessionLocator,
-    SessionOperationId, SessionRecoveryAction, SessionRecoveryPhase, SessionTargetBinding,
-    SessionWorkflowUnavailable,
+    SessionBindingReport, SessionContextStatus, SessionContextStatusKind, SessionEffectEvidence,
+    SessionLocator, SessionOperationId, SessionRecoveryAction, SessionRecoveryPhase,
+    SessionTargetBinding, SessionWorkflowUnavailable,
 };
 
 const fn runtime_can_restore_phase(phase: SessionRecoveryPhase) -> bool {

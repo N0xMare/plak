@@ -5297,25 +5297,11 @@ command-coverage inspection or adoption authority. Consumers settle immutable
 submissions through command facts in the change feed and resubmit unresolved
 commands by their exact ids.
 
-`history_page` pages exact branch heads, including Working ones, without a
-mutable driver; it performs no recovery and writes nothing. Stale refusal
-names the current head; no
-silent adoption, uncommitted streams or replay envelopes are returned.
-Each compaction is a `compaction` record; matching provenance supplies the
-selected count and pass, otherwise display is generic. Ciphertext is never
-display text. A Working session is not made runnable or exportable.
-
-Live `SessionTranscriptSource::attach`
-captures view, checkpoint locator and history atomically: presentation of
-committed items precedes the cursor, later commits follow it.
-
-The synchronous tail walks backwards to the first position group over an
-item or byte bound, always including the newest group and its injected
-fragments. Return oldest first and mark omitted older items. Canonical
-position is zero-based and independent of the window; a rewrite can rekey
-it. A synthetic fragment shares the owner's position. Part offsets reserve
-disjoint ranges for all retained child bindings in acceptance order, even
-if fragments exceed the decode budget. Aging out binding metadata can rekey
+`feed_items` projects a page of committed items as transcript items, in
+canonical order. Canonical position is zero-based and independent of the
+page; a rewrite can rekey it. A synthetic fragment shares the owner's
+position. Part offsets reserve disjoint ranges for all retained child
+bindings in acceptance order, even if fragments exceed the decode budget. Aging out binding metadata can rekey
 only synthetic fragment offsets, never a canonical item position or stored
 fact. Rewriting history can rekey the observational positions. Neither
 positions nor offsets are stored or exported identifiers.
@@ -5338,7 +5324,7 @@ leaves absent receipts absent without erasing canonical observations.
 Inject eligible local Effect exchanges after their in-window marker in
 durable request order, from canonical storage types and bounded redaction;
 skip duplicate history IDs and pruned, oversize, undecodable or unresolved
-effects. Charge each exchange and marker identity against tail bounds.
+effects.
 Finalized latest-root effects remain retained; earlier effects may disappear
 while correlation survives. No raw reconstructive bytes escape.
 

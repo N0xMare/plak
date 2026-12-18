@@ -1,9 +1,6 @@
 //! Memory and SQLite semantic-session construction through the facade.
 
-use plakous::sessions::{
-    AgentSessions, AgentSessionsError, SessionBackend, SessionTranscriptPart,
-    SessionTranscriptTail,
-};
+use plakous::sessions::{AgentSessions, AgentSessionsError, SessionBackend, SessionTranscriptPart};
 use std::path::Path;
 
 pub(crate) fn surface_is_nameable() {
@@ -21,7 +18,6 @@ pub(crate) fn surface_is_nameable() {
         let _: Option<&plakous::agent::AgentError> = session.replay_validation_error();
     };
     let _ = SessionBackend::memory().and_then(AgentSessions::new);
-    let _ = |tail: &SessionTranscriptTail, call_id| tail.composition_owner(call_id);
     let _ = |item: &plakous::sessions::SessionTranscriptItem| -> (u64, u32) {
         (item.position(), item.part_offset())
     };

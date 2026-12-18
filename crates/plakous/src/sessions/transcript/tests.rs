@@ -1,6 +1,32 @@
 #![allow(clippy::unwrap_used, reason = "unit tests")]
 
 use super::*;
+use plakous_agent::internal::{
+    DurableOperationKind, DurableOperationRecord, DurableOperationState,
+    DurableOperationTransition, ReconstructiveComponent, RuntimeComponentKind,
+};
+use plakous_model::{
+    CanonicalHistory, ConversationView, HistorySegment, HistorySegmentKind, TextBlock,
+    ToolCallBlock, ToolCallState, ToolCallerLineage, ToolCorrelation, ToolExecutionOwner,
+    ToolResultBlock, ToolResultKind, ToolResultPart, WorkingProjection,
+};
+
+/// One session's committed history and operation ledger, projected whole
+/// the way a feed page projects its items.
+#[derive(Clone)]
+struct Committed {
+    history: CanonicalHistory,
+    ledger: RuntimeOperationLedger,
+}
+
+impl Committed {
+    fn items(&self) -> Vec<SessionTranscriptItem> {
+        let view =
+            ConversationView::from_shared(self.history.clone(), WorkingProjection::default());
+        let items: Vec<_> = view.items().iter().cloned().collect();
+        project_items(&items, &self.ledger, 0)
+    }
+}
 
 #[test]
 fn nested_fragment_slots_survive_window_decode_budget_omissions() {
@@ -34,9 +60,8 @@ fn nested_fragment_slots_survive_window_decode_budget_omissions() {
 #[test]
 fn nested_fragment_offsets_may_rekey_when_binding_evidence_ages_out() {
     let mut source = ledger_only_source();
-    let fragment = |tail: &SessionTranscriptTail| {
-        let item = tail
-            .items()
+    let fragment = |items: &[SessionTranscriptItem]| {
+        let item = items
             .iter()
             .find(|item| {
                 item.parts().iter().any(|part| {
@@ -46,7 +71,7 @@ fn nested_fragment_offsets_may_rekey_when_binding_evidence_ages_out() {
             .unwrap();
         (item.position(), item.part_offset(), item.parts().to_vec())
     };
-    let before = fragment(&source.tail(512, usize::MAX));
+    let before = fragment(&source.items());
     let mut operations: Vec<_> = source.ledger.operations().into_iter().cloned().collect();
     // The oldest child binding leaves the bounded metadata read, while the
     // next child's exact evaluation owner and effect are still retained.
@@ -76,7 +101,7 @@ fn nested_fragment_offsets_may_rekey_when_binding_evidence_ages_out() {
         );
     }
     source.ledger = RuntimeOperationLedger::new(Vec::new(), operations).unwrap();
-    let after = fragment(&source.tail(512, usize::MAX));
+    let after = fragment(&source.items());
     assert_eq!(
         before.0, after.0,
         "the canonical item position is unchanged"
@@ -91,53 +116,6 @@ fn nested_fragment_offsets_may_rekey_when_binding_evidence_ages_out() {
     );
 }
 
-#[test]
-fn bounded_history_positions_and_fragment_offsets_do_not_shift_with_the_window() {
-    let source = source("exec", true);
-    let full = source.tail(512, usize::MAX);
-    for width in [1, 2, 3] {
-        let narrow = source.tail(width, usize::MAX);
-        assert!(full.items().len() >= narrow.items().len());
-        for retained in narrow.items() {
-            let same_position = full
-                .items()
-                .iter()
-                .find(|item| {
-                    item.position() == retained.position()
-                        && item.part_offset() == retained.part_offset()
-                })
-                .unwrap();
-            assert_eq!(same_position, retained);
-            assert_eq!(
-                full.items()
-                    .iter()
-                    .filter(|item| item.position() == retained.position())
-                    .count(),
-                narrow
-                    .items()
-                    .iter()
-                    .filter(|item| item.position() == retained.position())
-                    .count(),
-                "a narrow window must keep every fragment of a retained position"
-            );
-        }
-    }
-    assert!(
-        full.items()
-            .windows(2)
-            .all(|items| (items[0].position(), items[0].part_offset())
-                < (items[1].position(), items[1].part_offset()))
-    );
-}
-use plakous_agent::internal::{
-    DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, ReconstructiveComponent, RuntimeComponentKind,
-};
-use plakous_model::{
-    HistorySegment, HistorySegmentKind, TextBlock, ToolCallBlock, ToolCallState, ToolCallerLineage,
-    ToolCorrelation, ToolExecutionOwner, ToolResultBlock, ToolResultKind, ToolResultPart,
-};
-
 fn id<T: std::str::FromStr>(value: u16) -> T
 where
     T::Err: fmt::Debug,
@@ -147,7 +125,7 @@ where
         .unwrap()
 }
 
-fn source(name: &str, retain_owner: bool) -> SessionTranscriptSource {
+fn source(name: &str, retain_owner: bool) -> Committed {
     let parent = id(1);
     let mut calls = Vec::new();
     let mut results = Vec::new();
@@ -272,30 +250,29 @@ fn source(name: &str, retain_owner: bool) -> SessionTranscriptSource {
             );
         }
     }
-    SessionTranscriptSource::new(
-        SessionLocator::new(id(30), id(31), id(32)),
+    Committed {
         history,
-        RuntimeOperationLedger::new(vec![], operations).unwrap(),
-    )
+        ledger: RuntimeOperationLedger::new(vec![], operations).unwrap(),
+    }
 }
 
 #[test]
-fn transcript_tail_projects_live_lineage_from_explicit_evaluation_receipt() {
+fn transcript_projects_live_lineage_from_explicit_evaluation_receipt() {
     for name in ["exec", "exec_js"] {
         let mut source = source(name, true);
         if name == "exec" {
             append_continuation(&mut source);
         }
-        let tail = source.tail(512, usize::MAX);
+        let items = source.items();
         assert_eq!(
-            tail.items()
+            items
                 .iter()
                 .flat_map(SessionTranscriptItem::parts)
                 .filter(|part| matches!(part, SessionTranscriptPart::ToolCall { .. }))
                 .count(),
             if name == "exec" { 5 } else { 4 }
         );
-        for item in tail.items() {
+        for item in &items {
             for part in item.parts() {
                 let (SessionTranscriptPart::ToolCall {
                     call_id, lineage, ..
@@ -333,9 +310,8 @@ fn transcript_tail_projects_live_lineage_from_explicit_evaluation_receipt() {
 }
 
 #[test]
-fn transcript_tail_without_retained_receipt_keeps_nested_identity_but_no_parent() {
-    let tail = source("exec", false).tail(512, usize::MAX);
-    for item in tail.items() {
+fn transcript_without_retained_receipt_keeps_nested_identity_but_no_parent() {
+    for item in &source("exec", false).items() {
         for part in item.parts().iter().skip(1) {
             let (SessionTranscriptPart::ToolCall { lineage, .. }
             | SessionTranscriptPart::ToolResult { lineage, .. }) = part
@@ -397,8 +373,7 @@ fn probe_seeded_history_operation_id_collision_does_not_reparent_old_nested_call
     )
     .unwrap();
     append_exchange(&mut seeded, id(99), "exec", "text('unrelated')", 200);
-    let tail = seeded.tail(512, usize::MAX);
-    for part in tail.items().iter().flat_map(SessionTranscriptItem::parts) {
+    for part in seeded.items().iter().flat_map(SessionTranscriptItem::parts) {
         let (SessionTranscriptPart::ToolCall {
             call_id, lineage, ..
         }
@@ -422,7 +397,7 @@ fn probe_seeded_history_operation_id_collision_does_not_reparent_old_nested_call
 }
 
 fn append_exchange(
-    source: &mut SessionTranscriptSource,
+    source: &mut Committed,
     call_id: CallId,
     name: &str,
     arguments: &str,
@@ -477,7 +452,7 @@ fn append_exchange(
         .unwrap();
 }
 
-fn append_continuation(source: &mut SessionTranscriptSource) {
+fn append_continuation(source: &mut Committed) {
     source.ledger = source
         .ledger
         .append_operation(
@@ -508,108 +483,24 @@ fn append_continuation(source: &mut SessionTranscriptSource) {
 }
 
 #[test]
-fn continuation_owner_comes_from_the_same_snapshot_not_cell_names() {
+fn continuation_owner_comes_from_the_ledger_not_cell_names() {
     let mut source = source("exec", true);
     append_continuation(&mut source);
-    let call_id = id(5);
-    let tail = source.tail(512, usize::MAX);
-    assert_eq!(tail.composition_owner(id(1)), Some(id(1)));
-    assert_eq!(tail.composition_owner(call_id), Some(id(1)));
-    assert_eq!(tail.composition_owner(id(99)), None);
     assert_eq!(
         history_composition_calls(&source.ledger, 0),
         [] as [(CallId, CallId); 0]
     );
     assert_eq!(
         history_composition_calls(&source.ledger, 1),
-        vec![(call_id, id(1))]
-    );
-    // The captured source is independent of later ledger retirement.
-    let captured = source.clone();
-    source.ledger = RuntimeOperationLedger::new(vec![], vec![]).unwrap();
-    assert_eq!(
-        captured.tail(512, usize::MAX).composition_owner(call_id),
-        Some(id(1))
-    );
-    assert_eq!(
-        source.tail(512, usize::MAX).composition_owner(call_id),
-        None
+        vec![(id(5), id(1))]
     );
 }
 
-#[test]
-fn transcript_lineage_and_marker_identity_are_inside_the_item_byte_bound() {
-    let source = source("exec", true);
-    let full = source.tail(512, usize::MAX);
-    let newest_bytes = full.items().last().unwrap().retained_bytes();
-    let bounded = source.tail(512, newest_bytes);
-    assert!(bounded.truncated());
-    assert_eq!(bounded.items().len(), 1);
-    assert_eq!(bounded.items()[0].retained_bytes(), newest_bytes);
-    assert_eq!(source.tail(0, 0).items(), []);
-}
-
-#[test]
-fn tail_item_truncation_keeps_nested_calls_but_evicts_their_marker() {
-    let mut source = source("exec_js", true);
-    let segments = source.history.segments();
-    let items = segments[0].items();
-    source.history = CanonicalHistory::new(
-        items[0]
-            .blocks()
-            .iter()
-            .zip(items[1].blocks())
-            .enumerate()
-            .map(|(index, (call, result))| {
-                let entry = 300 + u16::try_from(index).unwrap() * 2;
-                HistorySegment::new(
-                    HistorySegmentKind::ToolExchange,
-                    vec![
-                        ConversationItem::new(
-                            id(entry),
-                            Actor::Assistant,
-                            vec![call.clone()],
-                            Provenance::ModelOutput,
-                        )
-                        .unwrap(),
-                        ConversationItem::new(
-                            id(entry + 1),
-                            Actor::Tool,
-                            vec![result.clone()],
-                            Provenance::ToolExecution,
-                        )
-                        .unwrap(),
-                    ],
-                )
-                .unwrap()
-            })
-            .collect(),
-    )
-    .unwrap();
-    let tail = source.tail(2, usize::MAX);
-    assert!(tail.truncated());
-    assert_eq!(tail.items().len(), 2);
-    assert_eq!(tail.composition_owner(id(1)), None);
-    for part in tail.items().iter().flat_map(SessionTranscriptItem::parts) {
-        let (SessionTranscriptPart::ToolCall {
-            call_id, lineage, ..
-        }
-        | SessionTranscriptPart::ToolResult {
-            call_id, lineage, ..
-        }) = part
-        else {
-            unreachable!();
-        };
-        assert_eq!(*call_id, id(4));
-        assert_eq!(lineage.parent_call_id(), Some(id(1)));
-    }
-}
-
-fn ledger_only_source() -> SessionTranscriptSource {
+fn ledger_only_source() -> Committed {
     ledger_source(false)
 }
 
-fn ledger_source(duplicate: bool) -> SessionTranscriptSource {
+fn ledger_source(duplicate: bool) -> Committed {
     let mut source = source("exec_js", true);
     let segments = source.history.segments();
     let items = segments[0].items();
@@ -707,19 +598,17 @@ fn ledger_source(duplicate: bool) -> SessionTranscriptSource {
 #[test]
 fn duplicate_retained_effect_call_ids_are_injected_once() {
     let source = ledger_source(true);
-    let tail = source.tail(512, usize::MAX);
-    let calls = tail.items().iter().flat_map(SessionTranscriptItem::parts)
+    let calls = source.items().iter().flat_map(SessionTranscriptItem::parts)
         .filter(|part| matches!(part, SessionTranscriptPart::ToolCall { call_id, .. } if *call_id == id(2)))
         .count();
     assert_eq!(calls, 1);
 }
 
 #[test]
-fn retained_effects_are_ordered_deduplicated_and_charge_tail_item_and_byte_bounds() {
+fn retained_effects_are_ordered_and_deduplicated() {
     let source = ledger_only_source();
-    let tail = source.tail(512, usize::MAX);
-    let calls = tail
-        .items()
+    let items = source.items();
+    let calls = items
         .iter()
         .flat_map(SessionTranscriptItem::parts)
         .filter_map(|part| {
@@ -731,24 +620,7 @@ fn retained_effects_are_ordered_deduplicated_and_charge_tail_item_and_byte_bound
         })
         .collect::<Vec<_>>();
     assert_eq!(calls, vec![id(1), id(2), id(3), id(4)]);
-    assert_eq!(tail.items().len(), 5);
-    assert!(!tail.truncated());
-    let bounded = source.tail(3, usize::MAX);
-    assert!(bounded.truncated());
-    // The four-fragment marker position is indivisible: do not retain its
-    // suffix with freshly restarted child-row ordinals.
-    assert_eq!(bounded.items().len(), 1);
-    assert!(
-        !bounded
-            .items()
-            .iter()
-            .flat_map(SessionTranscriptItem::parts)
-            .any(
-                |part| matches!(part,SessionTranscriptPart::ToolCall{call_id,..} if *call_id==id(1))
-            )
-    );
-    let bytes = tail.items().last().unwrap().retained_bytes();
-    assert_eq!(source.tail(512, bytes).items().len(), 1);
+    assert_eq!(items.len(), 5);
     let owners = HashSet::from([id(1)]);
     assert!(history_nested_tools(&source.ledger, &owners, 2048, 0).is_empty());
     assert!(history_nested_tools(&source.ledger, &owners, 1, usize::MAX).is_empty());
