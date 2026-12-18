@@ -13,9 +13,7 @@ use plakous_providers::openai as responses;
     not(any(feature = "openai", feature = "codex"))
 ))]
 use plakous_providers::xai as responses;
-use responses::ResponsesImageFlavor;
-#[cfg(test)]
-use responses::{ResponsesImageRequest, ResponsesImageSource};
+use responses::{ResponsesImageFlavor, ResponsesImageRequest, ResponsesImageSource};
 
 use crate::retrieval_outcome::error_of;
 
@@ -34,7 +32,7 @@ mod xai;
 #[cfg(any(feature = "xai", feature = "grok"))]
 pub use xai::XaiImagePort;
 
-#[cfg(test)]
+/// One image request on the route body.
 fn lowered(
     model: &str,
     flavor: ResponsesImageFlavor,

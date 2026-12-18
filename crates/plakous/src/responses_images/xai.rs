@@ -1,10 +1,8 @@
 use super::{
     Arc, ImageGenFuture, ImageGenPort, ImageGenRequest, OperationContext, ResponsesImageFlavor,
-    error_of,
+    error_of, lowered,
 };
-use plakous_providers::routes::xai_api::{
-    ImageFlavor, ImageRequest, ImageSource, XAI_IMAGE_MODEL, XaiImages,
-};
+use plakous_providers::routes::xai_api::{XAI_IMAGE_MODEL, XaiImages};
 
 /// One session's xAI API or SuperGrok image generation as an [`ImageGenPort`].
 pub struct XaiImagePort(Arc<XaiImages>);
@@ -29,20 +27,7 @@ impl ImageGenPort for XaiImagePort {
     fn generate(&self, request: ImageGenRequest, control: OperationContext) -> ImageGenFuture {
         let images = Arc::clone(&self.0);
         Box::pin(async move {
-            let request = ImageRequest {
-                model: XAI_IMAGE_MODEL.into(),
-                flavor: ImageFlavor::Xai,
-                prompt: request.prompt,
-                size: request.size,
-                edit_from: request
-                    .edit_from
-                    .into_iter()
-                    .map(|source| ImageSource {
-                        media_type: source.media_type.into(),
-                        bytes: source.bytes,
-                    })
-                    .collect(),
-            };
+            let request = lowered(XAI_IMAGE_MODEL, ResponsesImageFlavor::Xai, request);
             images
                 .generate(&request, control.cancellation())
                 .await

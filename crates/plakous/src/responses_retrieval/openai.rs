@@ -2,7 +2,8 @@ use super::{
     Arc, OperationContext, RetrievalFuture, RetrievalKind, RetrievalPort, RetrievalRequest, run,
 };
 
-/// One session's OpenAI API hosted web search as a [`RetrievalPort`].
+/// One session's OpenAI API or Codex subscription hosted web search as a
+/// [`RetrievalPort`].
 pub struct OpenAiRetrievalPort(Arc<plakous_providers::routes::openai_api::OpenAiRetrieval>);
 
 impl OpenAiRetrievalPort {

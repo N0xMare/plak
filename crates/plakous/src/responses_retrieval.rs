@@ -19,15 +19,13 @@ use plakous_providers::openai as responses;
 use plakous_providers::xai as responses;
 use responses::{ResponsesRetrievalError, ResponsesRetrievalOutcome, ResponsesRetrievalQuery};
 
-#[cfg(feature = "openai")]
+#[cfg(any(feature = "openai", feature = "codex"))]
 mod openai;
 #[cfg(feature = "openai")]
 pub use openai::OpenAiRetrievalPort;
-
+/// The Codex subscription's executor is the OpenAI API's, so is its port.
 #[cfg(feature = "codex")]
-mod codex;
-#[cfg(feature = "codex")]
-pub use codex::CodexRetrievalPort;
+pub use openai::OpenAiRetrievalPort as CodexRetrievalPort;
 
 #[cfg(any(feature = "xai", feature = "grok"))]
 mod xai;
