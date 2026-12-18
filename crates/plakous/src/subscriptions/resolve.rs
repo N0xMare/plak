@@ -53,14 +53,11 @@ pub(super) struct ProviderResolution {
 }
 
 impl ProviderResolution {
-    pub(super) async fn resolve(
-        &self,
-        attach: bool,
-    ) -> Result<ResolvedProvider, NativeModelResolutionError> {
+    pub(super) async fn resolve(&self) -> Result<ResolvedProvider, NativeModelResolutionError> {
         let requested = self.selected.route().requested_model();
         let refuse = |error| NativeModelResolutionError::after_selection(requested.clone(), error);
 
-        let (mut model, initial) = {
+        let mut model = {
             // The gateway owns its store. Local consent is locked only through
             // resolution, never across subsequent authority revalidation.
             #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
@@ -79,40 +76,35 @@ impl ProviderResolution {
                     &self.subscriptions,
                     requested.clone(),
                     self.gate.clone(),
-                    attach,
+                    false,
                     self.lineage,
                 )
                 .await
                 .map_err(refuse)?
+                .0
         };
-        let authority = if attach {
-            let mut authority = initial.ok_or_else(|| refuse(NativeSubscriptionError::Internal))?;
-            if let Some(witness) = model.evidence.admission_witness() {
-                authority = authority.with_admission_witness(witness.clone());
-            }
-            authority
-        } else {
-            model
-                .model()
-                .revalidate_runtime_authority(timestamp_now().map_err(refuse)?)
-                .await
-                .map_err(|_| {
-                    refuse(NativeSubscriptionError::ProviderAuthorityRevalidationRejected)
-                })?
-        };
+        let authority = model
+            .model()
+            .revalidate_runtime_authority(timestamp_now().map_err(refuse)?)
+            .await
+            .map_err(|_| refuse(NativeSubscriptionError::ProviderAuthorityRevalidationRejected))?;
         model.model = turn_scoped(model.model, Arc::clone(&self.gate));
         configure(&self.selected, self.route, model, authority).map_err(refuse)
     }
 }
 
 impl NativeSubscriptions {
-    async fn resolve_once(
+    /// Shares auth and catalog limits while granting each admitted logical
+    /// root one nonrenewable inference budget through its terminal result.
+    ///
+    /// # Errors
+    /// Rejects an inexact route, unverified authority, unsupported model or
+    /// policy, or a catalog lookup that exceeded its deadline.
+    pub async fn resolve_turn_scoped_provider(
         &self,
         selected: SelectedProviderConfiguration,
         limits: SubscriptionRequestLimits,
         lineage: SessionLineage,
-        attach: bool,
-        deadline: Instant,
     ) -> Result<ResolvedProvider, NativeModelResolutionError> {
         let requested = selected.route().requested_model();
         let route = VERTICALS
@@ -138,7 +130,8 @@ impl NativeSubscriptions {
                 Arc::new(SystemSubscriptionGateClock::default()),
             )),
         };
-        let mut resolved = tokio::time::timeout_at(deadline, plan.resolve(attach))
+        let deadline = Instant::now() + MODEL_CATALOG_DEADLINE;
+        let mut resolved = tokio::time::timeout_at(deadline, plan.resolve())
             .await
             .map_err(|_| {
                 NativeModelResolutionError::after_selection(
@@ -150,84 +143,6 @@ impl NativeSubscriptions {
             resolved.reresolution = Some(Arc::new(plan));
         }
         Ok(resolved)
-    }
-
-    /// Shares auth and catalog limits while granting each admitted logical
-    /// root one nonrenewable inference budget through its terminal result.
-    ///
-    /// # Errors
-    /// Rejects an inexact route, unverified authority, unsupported model or
-    /// policy, or a catalog lookup that exceeded its deadline.
-    pub async fn resolve_turn_scoped_provider(
-        &self,
-        selected: SelectedProviderConfiguration,
-        limits: SubscriptionRequestLimits,
-        lineage: SessionLineage,
-    ) -> Result<ResolvedProvider, NativeModelResolutionError> {
-        self.resolve_once(
-            selected,
-            limits,
-            lineage,
-            false,
-            Instant::now() + MODEL_CATALOG_DEADLINE,
-        )
-        .await
-    }
-
-    /// Local-first attach skips Claude refresh and immediate revalidation.
-    /// Codex/Grok still read authenticated catalogs. First dispatch revalidates.
-    ///
-    /// # Errors
-    /// As [`Self::resolve_turn_scoped_provider`], except immediate revalidation.
-    pub async fn resolve_turn_scoped_provider_for_attach(
-        &self,
-        selected: SelectedProviderConfiguration,
-        limits: SubscriptionRequestLimits,
-    ) -> Result<ResolvedProvider, NativeModelResolutionError> {
-        self.resolve_once(
-            selected,
-            limits,
-            SessionLineage::Root,
-            true,
-            Instant::now() + MODEL_CATALOG_DEADLINE,
-        )
-        .await
-    }
-
-    /// Uses one catalog GET per operation and retries a transient lookup once,
-    /// releasing the failed operation before backoff. Reserves ten seconds for
-    /// creation, acknowledgement and registration within `startup_deadline`.
-    ///
-    /// # Errors
-    /// As [`Self::resolve_turn_scoped_provider`], retaining the lookup cause
-    /// when the startup budget cannot fit a retry.
-    pub async fn resolve_spawned_child_provider(
-        &self,
-        selected: SelectedProviderConfiguration,
-        limits: SubscriptionRequestLimits,
-        startup_deadline: std::time::Instant,
-    ) -> Result<ResolvedProvider, NativeModelResolutionError> {
-        let single = self.clone().without_model_lookup_retries();
-        let attempt = |deadline| {
-            single.resolve_once(
-                selected.clone(),
-                limits,
-                SessionLineage::SpawnedChild,
-                false,
-                deadline,
-            )
-        };
-        let deadline = Instant::from_std(startup_deadline);
-        native!(
-            super::child::resolve(
-                attempt,
-                selected.route().requested_model(),
-                Some(deadline),
-                |delay| self.child_lookup_backoff(delay)
-            )
-            .await,
-            attempt(deadline).await
-        )
     }
 }
 
@@ -264,7 +179,7 @@ mod tests {
         );
         let limits = SubscriptionRequestLimits::new(1, 1, 8, 1_000_000, None, 0)?;
         let result = subscriptions
-            .resolve_turn_scoped_provider_for_attach(foreign, limits)
+            .resolve_turn_scoped_provider(foreign, limits, SessionLineage::Root)
             .await;
         assert_eq!(
             result.err(),

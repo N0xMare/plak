@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    NativeModelCatalog, NativeModelSummary, NativeModelVisibility, NativeProvider,
-    NativeServiceTierSummary, NativeSubscriptionError, NativeToolMode, ReasoningEffort, unix_now,
+    NativeModelSummary, NativeModelVisibility, NativeProvider, NativeSubscriptionError,
+    NativeToolMode, ReasoningEffort, unix_now,
 };
 
 const PERSISTED_CATALOG_SCHEMA: u32 = 1;
@@ -66,29 +66,11 @@ const fn persisted_visibility(visibility: NativeModelVisibility) -> PersistedMod
     }
 }
 
-const fn facade_persisted_visibility(
-    visibility: PersistedModelVisibility,
-) -> NativeModelVisibility {
-    match visibility {
-        PersistedModelVisibility::List => NativeModelVisibility::List,
-        PersistedModelVisibility::Hide => NativeModelVisibility::Hide,
-        PersistedModelVisibility::None => NativeModelVisibility::None,
-    }
-}
-
 const fn persisted_tool_mode(mode: NativeToolMode) -> PersistedNativeToolMode {
     match mode {
         NativeToolMode::Direct => PersistedNativeToolMode::Direct,
         NativeToolMode::CodeMode => PersistedNativeToolMode::CodeMode,
         NativeToolMode::CodeModeOnly => PersistedNativeToolMode::CodeModeOnly,
-    }
-}
-
-const fn facade_persisted_tool_mode(mode: PersistedNativeToolMode) -> NativeToolMode {
-    match mode {
-        PersistedNativeToolMode::Direct => NativeToolMode::Direct,
-        PersistedNativeToolMode::CodeMode => NativeToolMode::CodeMode,
-        PersistedNativeToolMode::CodeModeOnly => NativeToolMode::CodeModeOnly,
     }
 }
 
@@ -130,57 +112,6 @@ fn persisted_catalog_from_models(
             })
             .collect(),
     }
-}
-
-fn native_catalog_from_persisted(
-    provider: NativeProvider,
-    persisted: PersistedNativeModelCatalog,
-) -> Result<NativeModelCatalog, NativeSubscriptionError> {
-    if persisted.schema != PERSISTED_CATALOG_SCHEMA || persisted.provider != provider.as_str() {
-        return Err(NativeSubscriptionError::ModelUnavailable);
-    }
-    let models: Vec<NativeModelSummary> = persisted
-        .models
-        .into_iter()
-        .map(|model| NativeModelSummary {
-            unavailable_reason: None,
-            exact_id: model.exact_id,
-            visibility: facade_persisted_visibility(model.visibility),
-            native_tool_mode: model.native_tool_mode.map(facade_persisted_tool_mode),
-            streaming: model.streaming,
-            tools: model.tools,
-            reasoning_efforts: model.reasoning_efforts,
-            default_reasoning_effort: model.default_reasoning_effort,
-            service_tiers: model
-                .service_tiers
-                .into_iter()
-                .map(|tier| NativeServiceTierSummary {
-                    id: tier.id,
-                    name: tier.name,
-                    description: tier.description,
-                })
-                .collect(),
-            default_service_tier: model.default_service_tier,
-            reported_context_length: model.reported_context_length,
-        })
-        .collect();
-    if models.is_empty() {
-        return Err(NativeSubscriptionError::ModelUnavailable);
-    }
-    Ok(NativeModelCatalog {
-        provider,
-        models,
-        publication_skipped: None,
-    })
-}
-
-pub(super) fn decode_persisted_catalog(
-    bytes: &[u8],
-    provider: NativeProvider,
-) -> Result<NativeModelCatalog, NativeSubscriptionError> {
-    let persisted: PersistedNativeModelCatalog =
-        serde_json::from_slice(bytes).map_err(|_| NativeSubscriptionError::ModelUnavailable)?;
-    native_catalog_from_persisted(provider, persisted)
 }
 
 pub(super) fn encode_catalog_snapshot(

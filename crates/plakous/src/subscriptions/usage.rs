@@ -1,156 +1,17 @@
 //! Subscription usage reads.
 
-use super::{
-    NativeProvider, NativeSubscriptions, SubscriptionUsageRead, SubscriptionUsageUnavailable,
-};
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-mod cache;
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 use super::{
     NativeAuthStatus, NativeSubscriptionError, NativeSubscriptionStatus, PrivateFilesystemLock,
     SubscriptionUsageCredentialState, Timestamp, run_blocking, vertical::NativeFuture,
 };
+use super::{
+    NativeProvider, NativeSubscriptions, SubscriptionUsageRead, SubscriptionUsageUnavailable,
+};
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 use plakous_providers::auth::custody::AccountFacts;
 
 impl NativeSubscriptions {
-    /// Non-secret identity of the exact local consent and credential generations.
-    /// This is an observation fence, not authority to admit work or reuse data
-    /// without revalidating the selected account.
-    ///
-    /// # Errors
-    /// Reports busy or unreadable storage without creating an absent layout.
-    pub async fn account_observation_revision(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<Option<[u8; 32]>, SubscriptionUsageUnavailable> {
-        if !provider.is_compiled() {
-            return Err(SubscriptionUsageUnavailable::NotConnected);
-        }
-        native!(
-            {
-                self.state
-                    .require_provider(provider)
-                    .map_err(|_| SubscriptionUsageUnavailable::LocalState)?;
-                if let Some(gateway) = &self.gateway {
-                    let facts = self
-                        .gateway_facts(gateway, provider)
-                        .await
-                        .map_err(|error| gateway_usage_refusal(&error))?;
-                    return gateway_revision(&facts).map(Some);
-                }
-                let state = self.state.clone();
-                if !run_blocking(move || state.layout_exists())
-                    .await
-                    .map_err(|_| SubscriptionUsageUnavailable::LocalState)?
-                    .map_err(|_| SubscriptionUsageUnavailable::LocalState)?
-                {
-                    return Ok(None);
-                }
-                let lock = self.usage_lock(provider).await?;
-                let revision = self
-                    .usage_snapshot(provider)
-                    .await
-                    .map_err(|_| SubscriptionUsageUnavailable::LocalState)?;
-                lock.verify()
-                    .map_err(|_| SubscriptionUsageUnavailable::LocalState)?;
-                let encoded = serde_json::to_vec(&revision)
-                    .map_err(|_| SubscriptionUsageUnavailable::LocalState)?;
-                Ok(Some(plakous_model::sha256_bytes(&[
-                    b"plak.console-observation.v1",
-                    &encoded,
-                ])))
-            },
-            std::future::ready(Err(SubscriptionUsageUnavailable::NotConnected)).await
-        )
-    }
-    /// Reads allowance without login, token refresh or a refresh retry.
-    /// Console reads coalesce under the exact account's current fence, and
-    /// under local custody can also reuse an observation from a legacy read.
-    /// Legacy reads never consume this cache. `before_get` is awaited only
-    /// on a miss and its output retained as the caller's concurrency permit.
-    pub async fn subscription_usage_read_only<Permit>(
-        &self,
-        provider: NativeProvider,
-        before_get: impl Future<Output = Permit>,
-    ) -> SubscriptionUsageRead {
-        native!(
-            {
-                if !provider.is_compiled() {
-                    return self.usage_unavailable(SubscriptionUsageUnavailable::NotConnected);
-                }
-                if self.state.require_provider(provider).is_err() {
-                    return self.usage_unavailable(SubscriptionUsageUnavailable::LocalState);
-                }
-                if let Some(gateway) = &self.gateway {
-                    return Box::pin(self.gateway_usage_read_only(gateway, provider, before_get))
-                        .await;
-                }
-                let state = self.state.clone();
-                match run_blocking(move || state.layout_exists()).await {
-                    Ok(Ok(true)) => {}
-                    Ok(Ok(false)) => {
-                        return self.usage_unavailable(SubscriptionUsageUnavailable::NotConnected);
-                    }
-                    _ => return self.usage_unavailable(SubscriptionUsageUnavailable::LocalState),
-                }
-                let Some(entry) = cache::entry(self.state.observation_paths(), provider) else {
-                    return self.usage_unavailable(SubscriptionUsageUnavailable::Busy);
-                };
-                let _console = entry.console.lock().await;
-                let mut before_get = Some(before_get);
-                let mut _permit = None;
-                loop {
-                    if let Some(mut changed) = entry.pending() {
-                        let _ = changed.changed().await;
-                        continue;
-                    }
-                    let lock = match self.usage_lock(provider).await {
-                        Ok(lock) => lock,
-                        Err(reason) => return self.usage_unavailable(reason),
-                    };
-                    // Recheck under the same guard a legacy read uses to register its
-                    // in-flight observation, closing the check-then-GET race.
-                    if let Some(mut changed) = entry.pending() {
-                        drop(lock);
-                        let _ = changed.changed().await;
-                        continue;
-                    }
-                    if !matches!(self.status_unlocked(provider).await, Ok(status) if status.compatibility() == super::CompatibilityStatus::Current && status.credential() == NativeAuthStatus::Ready)
-                    {
-                        return self
-                            .usage_unavailable(self.fenced_credential_reason(provider).await);
-                    }
-                    let revision = match self.usage_snapshot(provider).await {
-                        Ok(revision) if lock.verify().is_ok() => revision,
-                        _ => {
-                            return self
-                                .usage_unavailable(SubscriptionUsageUnavailable::LocalState);
-                        }
-                    };
-                    if let Some(observation) =
-                        entry.cached(&cache::Revision::Local(revision.0, revision.1))
-                    {
-                        return observation;
-                    }
-                    if !cache::can_fetch() {
-                        return self.usage_unavailable(SubscriptionUsageUnavailable::Busy);
-                    }
-                    if let Some(acquire) = before_get.take() {
-                        drop(lock);
-                        _permit = Some(acquire.await);
-                        continue;
-                    }
-                    return Box::pin(self.read_usage_prepared(provider, false, lock)).await;
-                }
-            },
-            {
-                drop(before_get);
-                self.subscription_usage(provider).await
-            }
-        )
-    }
-
     #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
     async fn usage_lock(
         &self,
@@ -290,43 +151,7 @@ impl NativeSubscriptions {
         }
     }
 
-    async fn gateway_usage_read_only<Permit>(
-        &self,
-        gateway: &super::custody::SubscriptionGateway,
-        provider: NativeProvider,
-        before_get: impl Future<Output = Permit>,
-    ) -> SubscriptionUsageRead {
-        let Some(entry) =
-            cache::gateway_entry(self.state.observation_paths(), provider, &gateway.custodian)
-        else {
-            return self.usage_unavailable(SubscriptionUsageUnavailable::Busy);
-        };
-        let _console = entry.console.lock().await;
-        let revision = async || {
-            let facts = self.ready_gateway_usage_facts(gateway, provider).await?;
-            if facts.expected_fence().is_none() {
-                return Err(SubscriptionUsageUnavailable::LocalState);
-            }
-            gateway_revision(&facts).map(cache::Revision::Gateway)
-        };
-        let before = match revision().await {
-            Ok(revision) => revision,
-            Err(reason) => return self.usage_unavailable(reason),
-        };
-        if let Some(observation) = entry.cached(&before) {
-            return observation;
-        }
-        let permit = before_get.await;
-        let observation = self.read_gateway_usage_once(provider).await;
-        drop(permit);
-        if !matches!(revision().await, Ok(after) if before == after) {
-            return self.usage_unavailable(SubscriptionUsageUnavailable::AccountChanged);
-        }
-        entry.publish(before, &observation);
-        observation
-    }
-
-    /// Legacy reads stay fresh and may ask the gateway's single writer to
+    /// Gateway reads stay fresh and may ask the gateway's single writer to
     /// refresh a rejected generation before trying again.
     async fn gateway_usage(
         &self,
@@ -402,7 +227,6 @@ impl NativeSubscriptions {
             Ok(snapshot) if lock.verify().is_ok() => snapshot,
             _ => return self.usage_unavailable(SubscriptionUsageUnavailable::LocalState),
         };
-        let flight = cache::Flight::start(self.state.observation_paths(), provider);
         drop(lock);
         let observation = read.await;
         let lock = match self.usage_lock(provider).await {
@@ -410,10 +234,7 @@ impl NativeSubscriptions {
             Err(reason) => return self.usage_unavailable(reason),
         };
         match self.usage_snapshot(provider).await {
-            Ok(after) if before == after && lock.verify().is_ok() => {
-                flight.publish(after, &observation);
-                observation
-            }
+            Ok(after) if before == after && lock.verify().is_ok() => observation,
             _ => self.usage_unavailable(SubscriptionUsageUnavailable::AccountChanged),
         }
     }
@@ -430,30 +251,6 @@ impl NativeSubscriptions {
                 .map(NativeSubscriptionStatus::credential),
         )
     }
-}
-
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-fn gateway_revision(facts: &AccountFacts) -> Result<[u8; 32], SubscriptionUsageUnavailable> {
-    let encoded = serde_json::to_vec(&(
-        facts.profile.as_ref().map(|profile| {
-            (
-                &profile.id,
-                &profile.contract_revision,
-                profile.consent == plakous_providers::auth::custody::Consent::Current,
-            )
-        }),
-        facts
-            .generation
-            .map(plakous_providers::auth::CredentialGeneration::get),
-        facts.account_binding.map(|binding| *binding.as_bytes()),
-        facts.selection_epoch_digest.map(|epoch| *epoch.as_bytes()),
-        facts.status == plakous_providers::auth::custody::CustodyStatus::Ready,
-    ))
-    .map_err(|_| SubscriptionUsageUnavailable::LocalState)?;
-    Ok(plakous_model::sha256_bytes(&[
-        b"plak.console-observation.gateway.v1",
-        &encoded,
-    ]))
 }
 
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]

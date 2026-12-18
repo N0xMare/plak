@@ -19,8 +19,8 @@ use super::SubscriptionPaths;
 use plakous_providers::auth::RecordAge;
 
 use super::{
-    CompatibilityNotice, CompatibilityStatus, NativeAuthStatus, NativeModelCatalog,
-    NativeModelSummary, NativeProvider, NativeSubscriptionError, catalog, run_blocking, unix_now,
+    CompatibilityNotice, CompatibilityStatus, NativeAuthStatus, NativeModelSummary, NativeProvider,
+    NativeSubscriptionError, catalog, run_blocking, unix_now,
 };
 mod filesystem;
 mod locks;
@@ -466,9 +466,6 @@ pub(super) struct SubscriptionState {
 }
 
 impl SubscriptionState {
-    pub(super) fn observation_paths(&self) -> &SubscriptionPaths {
-        &self.paths
-    }
     pub(super) fn slot_id(
         &self,
     ) -> Result<plakous_providers::auth::CredentialSlotId, NativeSubscriptionError> {
@@ -716,12 +713,6 @@ impl SubscriptionState {
 pub(in crate::subscriptions) mod tests;
 
 impl SubscriptionState {
-    pub(super) fn load_persisted_catalog(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<NativeModelCatalog, NativeSubscriptionError> {
-        read_catalog_snapshot(&self.paths.catalog_snapshot_path(provider), provider)
-    }
     pub(super) fn persist_catalog_snapshot(
         &self,
         provider: NativeProvider,
@@ -731,37 +722,6 @@ impl SubscriptionState {
         self.paths.prepare()?;
         write_private_atomic(&self.paths.catalog_snapshot_path(provider), &bytes)
     }
-}
-
-pub(super) fn read_catalog_snapshot(
-    path: &Path,
-    provider: NativeProvider,
-) -> Result<NativeModelCatalog, NativeSubscriptionError> {
-    let bytes = match read_private_limited(path, catalog::MAX_PERSISTED_CATALOG_BYTES) {
-        Err(NativeSubscriptionError::AcceptanceRequired) => {
-            return Err(NativeSubscriptionError::ModelUnavailable);
-        }
-        other => other?,
-    };
-    catalog::decode_persisted_catalog(&bytes, provider)
-}
-
-pub(super) fn write_gateway_catalog_snapshot(
-    path: &Path,
-    catalog: &NativeModelCatalog,
-) -> Result<(), NativeSubscriptionError> {
-    let directory = path
-        .parent()
-        .ok_or(NativeSubscriptionError::UnsafeStorage)?;
-    let parent = directory
-        .parent()
-        .ok_or(NativeSubscriptionError::UnsafeStorage)?;
-    let name = directory
-        .file_name()
-        .ok_or(NativeSubscriptionError::UnsafeStorage)?;
-    open_or_create_private_child(&ensure_state_root(parent)?, name)?;
-    let bytes = catalog::encode_catalog_snapshot(catalog.provider(), catalog.models())?;
-    write_private_atomic(path, &bytes)
 }
 
 #[cfg(all(test, feature = "codex", feature = "grok", feature = "claude"))]

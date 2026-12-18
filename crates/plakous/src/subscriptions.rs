@@ -25,16 +25,10 @@ macro_rules! route {
     };
 }
 
-/// Freshness of exact-fenced read-only allowance observations. This does not
-/// change legacy fresh reads or their caller's per-session projection aging.
-pub const USAGE_OBSERVATION_FRESHNESS: Duration = Duration::from_secs(30);
-
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 mod catalog;
 #[cfg(all(feature = "gateway-client", any(feature = "codex", feature = "grok")))]
 mod catalog_share;
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-mod child;
 #[cfg(feature = "claude")]
 mod claude;
 #[cfg(feature = "codex")]
@@ -155,8 +149,8 @@ const PRIMARY_SLOT: &str = "primary";
 use model_catalog::catalog_operation_deadline;
 use plakous_model::{
     CompiledProviderConfiguration, ConfiguredLanguageModel, Digest, DigestDomain, DigestError,
-    LanguageModel, ResolvedModelDescriptor, RuntimeAdmissionWitness, RuntimeModelAuthority,
-    SubscriptionUsageUnavailable, Timestamp,
+    LanguageModel, ResolvedModelDescriptor, RuntimeModelAuthority, SubscriptionUsageUnavailable,
+    Timestamp,
 };
 #[cfg(all(test, feature = "codex", feature = "grok", feature = "claude"))]
 use plakous_model::{ModelError, ModelPreparationContext};

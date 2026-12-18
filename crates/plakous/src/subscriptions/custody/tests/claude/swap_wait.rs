@@ -115,7 +115,11 @@ impl Swap {
             })?;
         let provider = subscriptions(&paths)?
             .with_custody(&gateway.custody())
-            .resolve_turn_scoped_provider_for_attach(claude_selection(MODEL)?, limits()?)
+            .resolve_turn_scoped_provider(
+                claude_selection(MODEL)?,
+                limits()?,
+                plakous_model::SessionLineage::Root,
+            )
             .await?;
         let clock = Arc::new(FixedClock::new(provider.initial_authority().observed_at()));
         let slots = RequestSlots::new("fixture", NonZeroUsize::MIN);

@@ -45,7 +45,7 @@ impl ResolvedProvider {
                 NativeSubscriptionError::ProviderConfigurationRejected,
             ));
         };
-        let mut fresh = handle.resolve(false).await?;
+        let mut fresh = handle.resolve().await?;
         if !self.admits_fresh(&fresh) {
             return Err(NativeModelResolutionError::after_selection(
                 self.selected_model().clone(),

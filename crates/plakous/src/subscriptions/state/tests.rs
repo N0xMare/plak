@@ -380,7 +380,7 @@ fn provider_login_stages_map_to_exact_payload_free_facade_failures() {
 
 #[cfg(unix)]
 #[test]
-fn persisted_catalog_roundtrip_is_offline() -> Result<(), Box<dyn Error>> {
+fn a_persisted_catalog_stores_no_live_drift() -> Result<(), Box<dyn Error>> {
     let root = unique_test_root("catalog-roundtrip")?;
     let paths = SubscriptionPaths::from_xdg_state_home(&root)?;
     paths.prepare()?;
@@ -403,12 +403,18 @@ fn persisted_catalog_roundtrip_is_offline() -> Result<(), Box<dyn Error>> {
     models.push(refused);
     SubscriptionState::new(paths.clone())
         .persist_catalog_snapshot(NativeProvider::Codex, &models)?;
-    let loaded =
-        SubscriptionState::new(paths.clone()).load_persisted_catalog(NativeProvider::Codex)?;
-    assert_eq!(loaded.models()[0].exact_id(), "gpt-5.6-sol");
+    let stored: serde_json::Value = serde_json::from_slice(&fs::read(
+        paths.catalog_snapshot_path(NativeProvider::Codex),
+    )?)?;
+    let stored = stored["models"]
+        .as_array()
+        .ok_or("stored models")?
+        .iter()
+        .map(|model| model["exact_id"].as_str())
+        .collect::<Vec<_>>();
     assert_eq!(
-        loaded.models().len(),
-        1,
+        stored,
+        [Some("gpt-5.6-sol")],
         "live drift observations must never be stored"
     );
     fs::remove_dir_all(root)?;

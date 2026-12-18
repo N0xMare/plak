@@ -3,8 +3,8 @@
 use super::{
     Arc, CompiledProviderConfiguration, ConfiguredLanguageModel, Digest, DigestDomain, DigestError,
     LanguageModel, ModelId, NativeToolMode, NativeToolModeRequirementError,
-    ResolvedModelDescriptor, RuntimeAdmissionWitness, RuntimeModelAuthority, Timestamp,
-    require_exact_native_tool_mode, resolve::ProviderResolution,
+    ResolvedModelDescriptor, RuntimeModelAuthority, Timestamp, require_exact_native_tool_mode,
+    resolve::ProviderResolution,
 };
 
 /// One gated native model resolution with fresh account-scoped evidence.
@@ -197,14 +197,6 @@ macro_rules! resolve_receipt {
 pub(super) use resolve_receipt;
 
 impl SubscriptionResolutionEvidence {
-    pub(super) fn admission_witness(&self) -> Option<&RuntimeAdmissionWitness> {
-        match &self.exact {
-            #[cfg(feature = "grok")]
-            Some(ExactNativeEvidence::Xai(receipt)) => Some(receipt.runtime_admission_witness()),
-            _ => None,
-        }
-    }
-
     pub(super) fn tool_mode(&self) -> Option<NativeToolMode> {
         match &self.exact {
             #[cfg(feature = "codex")]

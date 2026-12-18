@@ -1,7 +1,5 @@
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 use super::SubscriptionState;
-#[cfg(all(test, any(feature = "codex", feature = "grok", feature = "claude")))]
-use super::child;
 use super::{Duration, NativeProvider, NativeSubscriptionError, SubscriptionPaths, Timestamp, fmt};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -15,8 +13,6 @@ pub(super) const MODEL_CATALOG_DEADLINE: Duration = Duration::from_secs(120);
 /// provider-native route object.
 #[derive(Clone)]
 pub struct NativeSubscriptions {
-    #[cfg(all(test, any(feature = "codex", feature = "grok", feature = "claude")))]
-    pub(super) child_backoff: Option<child::BackoffHook>,
     #[cfg(all(test, feature = "codex"))]
     pub(super) codex_test_transport: Option<(
         plakous_providers::transport::Client,
@@ -200,8 +196,6 @@ impl NativeSubscriptions {
     #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
     pub(super) const fn from_state(state: SubscriptionState) -> Self {
         Self {
-            #[cfg(test)]
-            child_backoff: None,
             #[cfg(all(test, feature = "codex"))]
             codex_test_transport: None,
             #[cfg(all(test, feature = "grok"))]
@@ -250,8 +244,7 @@ impl NativeSubscriptions {
     }
 
     /// Uses one physical attempt per model lookup, including background refresh.
-    /// Child binding may retry the whole operation after releasing its authority;
-    /// receipt renewals are always single-attempt.
+    /// Receipt renewals are always single-attempt.
     #[must_use]
     pub const fn without_model_lookup_retries(mut self) -> Self {
         self.catalog_retries = false;

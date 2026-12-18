@@ -163,19 +163,11 @@ pub struct NativeModelCatalog {
     pub(super) publication_skipped: Option<CatalogPublicationSkipped>,
 }
 
-/// Why a successful live catalog could not confirm a configured snapshot update.
+/// Why a successful live catalog could not update its snapshot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CatalogPublicationSkipped {
-    /// Current account facts could not be confirmed after discovery.
-    FactsUnavailable,
-    /// The account binding or login selection changed during discovery.
-    SelectionChanged,
-    /// The account is not Ready with current compatibility consent.
-    AccountNotReady,
     /// The snapshot could not be written.
     SnapshotWriteFailed,
-    /// Snapshot publication was not confirmed by the deadline.
-    Deadline,
 }
 
 /// How to select one account-admitted model during gated catalog resolution.

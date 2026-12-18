@@ -40,7 +40,11 @@ async fn turn_scoped_grok_47_context_status_uses_the_native_compaction_trigger()
     let subscriptions =
         at_review(&paths, NativeProvider::Xai)?.with_custody(&gateway_custody(&paths, &upstream)?);
     let provider = subscriptions
-        .resolve_turn_scoped_provider_for_attach(grok_selection("grok-4.7")?, limits()?)
+        .resolve_turn_scoped_provider(
+            grok_selection("grok-4.7")?,
+            limits()?,
+            plakous_model::SessionLineage::Root,
+        )
         .await?;
     // Production attaches this wrapper to Codex. Layer it over the real
     // turn-scoped Grok executable here to test that both adapters forward
@@ -168,7 +172,11 @@ async fn a_supergrok_session_reopens_through_a_gateway_with_an_equal_binding_and
         ),
     );
     let bound = direct
-        .resolve_turn_scoped_provider_for_attach(grok_selection(GROK_MODEL)?, limits()?)
+        .resolve_turn_scoped_provider(
+            grok_selection(GROK_MODEL)?,
+            limits()?,
+            plakous_model::SessionLineage::Root,
+        )
         .await?;
     revalidate(&bound).await?;
     dispatch_once(&bound).await?;
@@ -183,7 +191,11 @@ async fn a_supergrok_session_reopens_through_a_gateway_with_an_equal_binding_and
         direct.status(provider).await?
     );
     let reopened = gateway
-        .resolve_turn_scoped_provider_for_attach(grok_selection(GROK_MODEL)?, limits()?)
+        .resolve_turn_scoped_provider(
+            grok_selection(GROK_MODEL)?,
+            limits()?,
+            plakous_model::SessionLineage::Root,
+        )
         .await?;
     assert_eq!(binding(&reopened)?, binding(&bound)?);
     revalidate(&reopened).await?;
@@ -257,7 +269,11 @@ async fn a_named_supergrok_session_reopens_through_a_gateway_with_its_scoped_aut
         ),
     );
     let bound = direct
-        .resolve_turn_scoped_provider_for_attach(grok_selection(GROK_MODEL)?, limits()?)
+        .resolve_turn_scoped_provider(
+            grok_selection(GROK_MODEL)?,
+            limits()?,
+            plakous_model::SessionLineage::Root,
+        )
         .await?;
     dispatch_once(&bound).await?;
     let direct_requests = upstream.take();
@@ -272,7 +288,11 @@ async fn a_named_supergrok_session_reopens_through_a_gateway_with_its_scoped_aut
         direct.status(provider).await?
     );
     let reopened = gateway
-        .resolve_turn_scoped_provider_for_attach(grok_selection(GROK_MODEL)?, limits()?)
+        .resolve_turn_scoped_provider(
+            grok_selection(GROK_MODEL)?,
+            limits()?,
+            plakous_model::SessionLineage::Root,
+        )
         .await?;
     assert_eq!(binding(&reopened)?, binding(&bound)?);
     revalidate(&reopened).await?;

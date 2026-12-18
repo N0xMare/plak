@@ -13,20 +13,10 @@ pub(in crate::subscriptions) struct CatalogFixture {
     pub(in crate::subscriptions) server: tokio::task::JoinHandle<TestResult>,
 }
 
-async fn catalog_server(statuses: Vec<u16>) -> TestResult<CatalogFixture> {
-    scripted_server(statuses, ReadPath::Catalog).await
-}
+/// A Codex usage endpoint answering each of `statuses` in turn.
 pub(in crate::subscriptions) async fn usage_server(
     statuses: Vec<u16>,
 ) -> TestResult<CatalogFixture> {
-    scripted_server(statuses, ReadPath::Usage).await
-}
-enum ReadPath {
-    Catalog,
-    Usage,
-}
-
-async fn scripted_server(statuses: Vec<u16>, path: ReadPath) -> TestResult<CatalogFixture> {
     let rcgen::CertifiedKey { cert, signing_key } =
         rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()])?;
     let certificate = cert.der().clone();
@@ -67,25 +57,11 @@ async fn scripted_server(statuses: Vec<u16>, path: ReadPath) -> TestResult<Catal
             while !head.ends_with(b"\r\n\r\n") {
                 head.push(stream.read_u8().await?);
             }
-            assert!(head.starts_with(match path {
-                ReadPath::Catalog => b"GET /backend-api/codex/models?client_version=".as_slice(),
-                ReadPath::Usage => b"GET /backend-api/wham/usage HTTP/1.1".as_slice(),
-            }));
+            assert!(head.starts_with(b"GET /backend-api/wham/usage HTTP/1.1"));
             count.fetch_add(1, Ordering::SeqCst);
-            // The provider's existing catalog fixture, with one exact direct row.
-            let body = match path {
-                ReadPath::Usage => serde_json::to_vec(
-                    &serde_json::json!({"rate_limit":{"primary_window":{"used_percent":12,"limit_window_seconds":18_000,"reset_at":1_800_000_000}}}),
-                )?,
-                ReadPath::Catalog => serde_json::to_vec(&serde_json::json!({"models": [{
-                    "slug": MODEL, "visibility": "list", "priority": 1,
-                    "supported_in_api": true, "tool_mode": "direct",
-                    "supported_reasoning_levels": [{"effort": "low"}],
-                    "shell_type": "shell_command", "input_modalities": ["text"],
-                    "context_window": 272_000, "max_context_window": 1_000_000,
-                    "effective_context_window_percent": 95, "auto_compact_token_limit": 240_000
-                }]}))?,
-            };
+            let body = serde_json::to_vec(
+                &serde_json::json!({"rate_limit":{"primary_window":{"used_percent":12,"limit_window_seconds":18_000,"reset_at":1_800_000_000}}}),
+            )?;
             stream.write_all(format!("HTTP/1.1 {status} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await?;
             stream.write_all(&body).await?;
             stream.shutdown().await?;
@@ -437,64 +413,4 @@ pub(in crate::subscriptions) fn selection() -> TestResult<SelectedProviderConfig
             local_durability: LocalDurabilityDisposition::Ephemeral,
         },
     )?)
-}
-
-#[tokio::test]
-async fn spawned_child_resolves_through_the_real_codex_catalog_and_releases_backoff_authority()
--> TestResult {
-    for statuses in [vec![503, 200], vec![200], vec![401]] {
-        let CatalogFixture {
-            client,
-            origin,
-            gets,
-            server,
-        } = catalog_server(statuses.clone()).await?;
-        let root = tempfile::tempdir()?;
-        let paths = SubscriptionPaths::from_xdg_state_home(root.path())?;
-        seed(&paths, unix_now()?)?;
-        let mut subscriptions = NativeSubscriptions::new(paths);
-        subscriptions.codex_test_transport = Some((client, origin));
-        let unlocked = subscriptions.clone();
-        let waits = Arc::new(AtomicUsize::new(0));
-        let observed = Arc::clone(&waits);
-        subscriptions.child_backoff = Some(Arc::new(move || {
-            let unlocked = unlocked.clone();
-            let observed = Arc::clone(&observed);
-            Box::pin(async move {
-                assert!(
-                    unlocked
-                        .try_acquire_compatibility_lock(NativeProvider::Codex)
-                        .await
-                        .expect("read exact compatibility lock")
-                        .is_some()
-                );
-                observed.fetch_add(1, Ordering::SeqCst);
-            })
-        }));
-        let limits =
-            SubscriptionRequestLimits::new(8, 3, 4, 1_000_000, Some(Duration::from_secs(300)), 0)?;
-        let result = subscriptions
-            .resolve_spawned_child_provider(
-                selection()?,
-                limits,
-                Instant::now() + Duration::from_secs(120),
-            )
-            .await;
-        if let Ok(provider) = &result {
-            provider.require_native_tool_mode(NativeToolMode::Direct)?;
-        }
-        assert_eq!(
-            result.is_ok(),
-            statuses.last() == Some(&200),
-            "{statuses:?}: {:?}",
-            result.err()
-        );
-        tokio::time::timeout(Duration::from_secs(5), server).await???;
-        assert_eq!(gets.load(Ordering::SeqCst), statuses.len());
-        assert_eq!(
-            waits.load(Ordering::SeqCst),
-            usize::from(statuses.len() == 2)
-        );
-    }
-    Ok(())
 }

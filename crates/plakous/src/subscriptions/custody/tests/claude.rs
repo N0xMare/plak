@@ -98,7 +98,11 @@ async fn a_claude_session_reopens_through_a_gateway_and_sends_identical_messages
     let mut direct = subscriptions(&paths)?;
     direct.claude_test_transport = Some(dialing(&upstream)?);
     let bound = direct
-        .resolve_turn_scoped_provider_for_attach(claude_selection(MODEL)?, limits()?)
+        .resolve_turn_scoped_provider(
+            claude_selection(MODEL)?,
+            limits()?,
+            plakous_model::SessionLineage::Root,
+        )
         .await?;
     revalidate(&bound).await?;
     dispatch_once(&bound).await?;
@@ -106,7 +110,11 @@ async fn a_claude_session_reopens_through_a_gateway_and_sends_identical_messages
 
     let gateway = subscriptions(&paths)?.with_custody(&gateway_custody(&paths, &upstream)?);
     let reopened = gateway
-        .resolve_turn_scoped_provider_for_attach(claude_selection(MODEL)?, limits()?)
+        .resolve_turn_scoped_provider(
+            claude_selection(MODEL)?,
+            limits()?,
+            plakous_model::SessionLineage::Root,
+        )
         .await?;
     assert_eq!(binding(&reopened)?, binding(&bound)?);
     revalidate(&reopened).await?;
@@ -178,7 +186,11 @@ async fn a_relayed_401_is_refreshed_once_by_the_gateway_before_one_redispatch() 
 
     let host = subscriptions(&paths)?.with_custody(&gateway_custody(&paths, &upstream)?);
     let provider = host
-        .resolve_turn_scoped_provider_for_attach(claude_selection(MODEL)?, limits()?)
+        .resolve_turn_scoped_provider(
+            claude_selection(MODEL)?,
+            limits()?,
+            plakous_model::SessionLineage::Root,
+        )
         .await?;
     revalidate(&provider).await?;
     dispatch_once(&provider).await?;
@@ -227,7 +239,11 @@ async fn a_named_claude_session_reopens_through_a_gateway_with_its_scoped_author
     let mut direct = subscriptions(&paths)?.for_named_account(PROVIDER, "work")?;
     direct.claude_test_transport = Some(dialing(&upstream)?);
     let bound = direct
-        .resolve_turn_scoped_provider_for_attach(claude_selection(MODEL)?, limits()?)
+        .resolve_turn_scoped_provider(
+            claude_selection(MODEL)?,
+            limits()?,
+            plakous_model::SessionLineage::Root,
+        )
         .await?;
     dispatch_once(&bound).await?;
     let direct_requests = upstream.take();
@@ -242,7 +258,11 @@ async fn a_named_claude_session_reopens_through_a_gateway_with_its_scoped_author
         direct.status(PROVIDER).await?
     );
     let reopened = gateway
-        .resolve_turn_scoped_provider_for_attach(claude_selection(MODEL)?, limits()?)
+        .resolve_turn_scoped_provider(
+            claude_selection(MODEL)?,
+            limits()?,
+            plakous_model::SessionLineage::Root,
+        )
         .await?;
     assert_eq!(binding(&reopened)?, binding(&bound)?);
     revalidate(&reopened).await?;
@@ -282,7 +302,11 @@ async fn a_claude_session_asks_the_gateway_once_per_setup_and_not_again_per_roun
     .await?;
     let provider = subscriptions(&paths)?
         .with_custody(&gateway.custody())
-        .resolve_turn_scoped_provider_for_attach(claude_selection(MODEL)?, limits()?)
+        .resolve_turn_scoped_provider(
+            claude_selection(MODEL)?,
+            limits()?,
+            plakous_model::SessionLineage::Root,
+        )
         .await?;
     let configure = counted.take();
     // The fixture dispatches one turn; the second round's entry is its
@@ -297,8 +321,9 @@ async fn a_claude_session_asks_the_gateway_once_per_setup_and_not_again_per_roun
     }
     eprintln!("claude gateway calls (facts, refresh): configure {configure:?}, rounds {rounds:?}");
     // Before the facts cache and due check: configure (4, 1), the round
-    // (2, 2) and the next round's entry (1, 1).
-    assert_eq!(configure, (1, 0));
+    // (2, 2) and the next round's entry (1, 1). Configure reads the facts
+    // once and claims the one refresh a turn-scoped resolution makes.
+    assert_eq!(configure, (1, 1));
     assert_eq!(rounds, [(0, 0), (0, 0)]);
     Ok(())
 }

@@ -1267,19 +1267,9 @@ native resolution uses one authenticated row for model, tool mode and tier,
 not a separate catalog probe or an enrollment-based grant. All lineages
 validate named tier on the fresh row; Claude and Grok offer none.
 
-Child resolution takes the caller's absolute startup deadline; generic
-resolution does not select that policy. A transient failure permits one whole
-resolution retry after first-retry lookup jitter
-(`retry_backoff` in `crates/providers/plakous-providers/src/dispatch/lookup.rs`)
-or the longer provider delay, after
-releasing compatibility and lifecycle locks and the Ready lease. It uses the
-earlier startup or operation bound and leaves startup completion margin
-(chapter 03 Section 2.1). Retry only if delay fits its own cap and remaining
-budget covers delay, a full lookup and margin (all three thresholds in
-`crates/plakous/src/subscriptions/child.rs`); otherwise return the cause
-without sleep or dispatch. OpenRouter discovery and API-key child binding
-retain bounded GET retries without those locks. Exact catalog endpoints
-are provider-owned; hosted cache policy is in chapter 02 Section 2.3.
+OpenRouter discovery and API-key child binding retain bounded GET retries.
+Exact catalog endpoints are provider-owned; hosted cache policy is in
+chapter 02 Section 2.3.
 
 Catalog retries are separate from credential and inference retries. The lookup
 policy owns transient status/I/O classes, attempt ceilings, jitter, time and
@@ -1309,9 +1299,8 @@ bound, not a new budget on a stalled GET. An outer timeout reports
 `ModelLookup` with operation-deadline cause and charged dispatch count (possibly
 zero), not provider timeout. An initially exhausted inner budget returns plain
 transport failure. Single attempts classify transient failures as ModelLookup
-with a singular attempt diagnostic and safe cause. Child and rebind errors
-retain the full lookup cause and attempt count, and child admission preserves
-other native subscription causes too.
+with a singular attempt diagnostic and safe cause. Rebind errors retain the
+full lookup cause and attempt count.
 
 401/403 belong to credential handling. Other 4xx, absent models, malformed or
 oversized data, invalid media types and evidence fail immediately. Parsing and
@@ -2084,20 +2073,15 @@ does not by itself change offline Ready. Missing, non-Ready or unreadable
 records fail closed. A moving or owned Unknown usage snapshot reports
 Busy without wait or write.
 
-Console read-only usage never logs in, refreshes or retries with a grant.
-Coalesce per exact account and reuse an observation for at most
-`USAGE_OBSERVATION_FRESHNESS`, only after rechecking the current Ready
-credential, consent and credential generations. Acquire the caller's permit
-only on a miss and hold through the GET. Legacy reads register the GET and
-recheck the same fence before publishing, but do not use that cache. Registry
-exhaustion refuses console misses only. Missing namespaces remain absent;
-revision is an opaque local generation digest, never admission; bounded named
-enumeration supplies sorted names, scan count and truncation.
+A usage read rechecks its consent and credential generations after the GET
+and reports the account changed when they moved. Missing namespaces remain
+absent; bounded named enumeration supplies sorted names, scan count and
+truncation.
 
 Hosted OpenRouter usage supports cancellation and caller deadlines. Its
-optional scope covers legacy and console reads, requiring the actual
+optional scope covers usage reads, requiring the actual
 attempt's full generation and current exact account/source fence, not a
-display fingerprint. Observer failure does not change the legacy result.
+display fingerprint. Observer failure does not change the usage result.
 Credential refresh telemetry carries a closed reason and unverified token
 timing only for diagnosis; identity is matched or not, never secret or id
 material. The credential types own the label and reason inventory.

@@ -1,17 +1,11 @@
 //! Gated model catalog reads and their persisted snapshots.
 
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-use plakous_providers::auth::custody::AccountFacts;
-use std::path::Path;
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-use std::path::PathBuf;
-
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 use super::{
     Arc, CatalogPublicationSkipped, CompatibilityStatus, Future, InMemorySubscriptionRequestGate,
-    MODEL_CATALOG_DEADLINE, NativeAuthStatus, NativeModelSummary, NativeSubscriptionStatus,
+    MODEL_CATALOG_DEADLINE, NativeModelSummary, NativeSubscriptionStatus,
     SubscriptionLimitSnapshot, SubscriptionRequestLimits, SystemSubscriptionGateClock,
-    dispatch_credential_admitted, run_blocking,
+    dispatch_credential_admitted,
 };
 use super::{
     NativeModelCatalog, NativeProvider, NativeSubscriptionError, NativeSubscriptions,
@@ -132,25 +126,6 @@ fn validate_model_catalog_snapshot(
 }
 
 impl NativeSubscriptions {
-    /// Use the product home's cache for gateway-custodied catalogs only.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_gateway_catalog_cache(self, home: &Path) -> Self {
-        native!(
-            {
-                let mut subscriptions = self;
-                if let Some(gateway) = &mut subscriptions.gateway {
-                    gateway.catalog_cache = Some(home.join("cache/subscription-catalogs"));
-                }
-                subscriptions
-            },
-            {
-                let _ = home;
-                self
-            }
-        )
-    }
-
     /// Discovers the current authenticated account-scoped model catalog.
     ///
     /// Compatibility acceptance is validated before constructing an online
@@ -174,29 +149,13 @@ impl NativeSubscriptions {
             let gate = model_catalog_gate()?;
             let deadline = tokio::time::Instant::now() + MODEL_CATALOG_DEADLINE;
             if let Some(gateway) = &self.gateway {
-                let (mut catalog, before) = tokio::time::timeout_at(deadline, async {
-                    let before = self.gateway_facts(gateway, provider).await?;
-                    let status = Self::gateway_status_of(provider, &before)?;
-                    let catalog = self
-                        .discover_catalog(provider, status, gate.clone())
-                        .await?;
-                    Ok::<_, NativeSubscriptionError>((catalog, before))
+                return tokio::time::timeout_at(deadline, async {
+                    let facts = self.gateway_facts(gateway, provider).await?;
+                    let status = Self::gateway_status_of(provider, &facts)?;
+                    self.discover_catalog(provider, status, gate.clone()).await
                 })
                 .await
-                .map_err(|_| catalog_operation_deadline(gate.as_ref()))??;
-                if let Some(directory) = &gateway.catalog_cache {
-                    let publication = tokio::time::timeout_at(deadline, async {
-                        let after = self
-                            .gateway_facts(gateway, provider)
-                            .await
-                            .map_err(|_| CatalogPublicationSkipped::FactsUnavailable)?;
-                        publish_gateway_snapshot(directory, &catalog, &before, &after).await
-                    })
-                    .await
-                    .unwrap_or(Err(CatalogPublicationSkipped::Deadline));
-                    catalog.publication_skipped = publication.err();
-                }
-                return Ok(catalog);
+                .map_err(|_| catalog_operation_deadline(gate.as_ref()))?;
             }
 
             tokio::time::timeout_at(deadline, self.local_catalog(provider, gate.clone()))
@@ -248,92 +207,4 @@ impl NativeSubscriptions {
             publication_skipped: None,
         })
     }
-
-    /// Hydrates the last persisted authenticated catalog without upstream discovery.
-    ///
-    /// Used for local-first TUI attach. A missing snapshot fails closed; stale
-    /// snapshots remain displayable until a background refresh succeeds. Under
-    /// gateway custody, the gateway supplies current account and consent facts;
-    /// only the host-owned snapshot for that exact account is read.
-    ///
-    /// # Errors
-    ///
-    /// Rejects missing compatibility consent, unavailable credentials, absent
-    /// snapshots, and malformed persisted data. Never performs catalog refresh.
-    pub async fn model_catalog_persisted(
-        &self,
-        provider: NativeProvider,
-    ) -> Result<NativeModelCatalog, NativeSubscriptionError> {
-        route!(provider, {
-            if let Some(gateway) = &self.gateway {
-                let directory = gateway
-                    .catalog_cache
-                    .as_deref()
-                    .ok_or(NativeSubscriptionError::GatewayCustody)?;
-                let facts = self.gateway_facts(gateway, provider).await?;
-                require_ready(Self::gateway_status_of(provider, &facts)?)?;
-                let path = gateway_snapshot_path(directory, &facts)?;
-                return run_blocking(move || {
-                    super::state::read_catalog_snapshot(&path, provider)
-                        .map_err(|_| NativeSubscriptionError::ModelUnavailable)
-                })
-                .await?;
-            }
-            let lock = self.acquire_compatibility_lock(provider).await?;
-            require_ready(self.status_unlocked(provider).await?)?;
-            let paths = self.state.clone();
-            let catalog = run_blocking(move || paths.load_persisted_catalog(provider)).await??;
-            lock.verify()?;
-            Ok(catalog)
-        })
-    }
-}
-
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-async fn publish_gateway_snapshot(
-    directory: &Path,
-    catalog: &NativeModelCatalog,
-    before: &AccountFacts,
-    after: &AccountFacts,
-) -> Result<(), CatalogPublicationSkipped> {
-    if before.account_binding != after.account_binding
-        || before.selection_epoch_digest != after.selection_epoch_digest
-    {
-        return Err(CatalogPublicationSkipped::SelectionChanged);
-    }
-    let status = NativeSubscriptions::gateway_status_of(catalog.provider(), after)
-        .map_err(|_| CatalogPublicationSkipped::FactsUnavailable)?;
-    require_ready(status).map_err(|_| CatalogPublicationSkipped::AccountNotReady)?;
-    let path = gateway_snapshot_path(directory, after)
-        .map_err(|_| CatalogPublicationSkipped::FactsUnavailable)?;
-    let catalog = catalog.clone();
-    run_blocking(move || super::state::write_gateway_catalog_snapshot(&path, &catalog))
-        .await
-        .flatten()
-        .map_err(|_| CatalogPublicationSkipped::SnapshotWriteFailed)
-}
-
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-fn require_ready(status: NativeSubscriptionStatus) -> Result<(), NativeSubscriptionError> {
-    match status.compatibility() {
-        CompatibilityStatus::Current => {}
-        CompatibilityStatus::Inactive => return Err(NativeSubscriptionError::ProfileInactive),
-        CompatibilityStatus::Required => return Err(NativeSubscriptionError::AcceptanceRequired),
-    }
-    if status.credential() != NativeAuthStatus::Ready {
-        return Err(NativeSubscriptionError::CredentialUnavailable);
-    }
-    Ok(())
-}
-
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-fn gateway_snapshot_path(
-    directory: &Path,
-    facts: &AccountFacts,
-) -> Result<PathBuf, NativeSubscriptionError> {
-    let binding = facts
-        .account_binding
-        .ok_or(NativeSubscriptionError::AuthenticationBinding)?;
-    let account = facts.slot.as_str().replace('/', "~");
-    Ok(directory.join(format!("{account}-{}.json", binding.to_hex())))
 }
