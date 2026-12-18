@@ -158,7 +158,7 @@ async fn acks_results_and_events_name_the_records_that_made_them_durable() -> Te
         ))
         .await?;
     let locator = session.locator();
-    assert_eq!(sessions.head_running_turn(locator).await?, None);
+    assert!(sessions.head_is_quiescent(locator).await?);
     let root = CommandId::new("root:feed-seq")?;
     let submission = session.agent().start(root.clone(), "hold active").await?;
     let root_seq = submission
@@ -177,10 +177,7 @@ async fn acks_results_and_events_name_the_records_that_made_them_durable() -> Te
         }
     }
     // The head is stable once the blocked model has been dispatched.
-    assert_eq!(
-        sessions.head_running_turn(session.locator()).await?,
-        Some(turn_id)
-    );
+    assert!(!sessions.head_is_quiescent(session.locator()).await?);
     let steer = CommandId::new("steer:feed-seq")?;
     let steer_ack = turn
         .control()
@@ -564,16 +561,14 @@ async fn pruned_terminal_lookup_does_not_compare_an_older_turn_with_later_histor
     };
     assert_eq!(read.result().turn_id(), first.turn_id());
     assert_eq!(read.result().conversation(), first.conversation());
-    let mut outcomes = sessions.feed_terminals(vec![request, request]).await;
-    outcomes.push(sessions.feed_terminal(request).await);
-    for outcome in outcomes {
-        assert_eq!(
-            outcome
-                .expect_err("admission does not publish the terminal")
-                .kind(),
-            AgentSessionsErrorKind::InvalidInput
-        );
-    }
+    assert_eq!(
+        sessions
+            .feed_terminal(request)
+            .await
+            .expect_err("admission does not publish the terminal")
+            .kind(),
+        AgentSessionsErrorKind::InvalidInput
+    );
     Ok(())
 }
 
@@ -919,7 +914,7 @@ async fn abandonment_terminal_report_survives_pruning() -> TestResult {
         ))
         .await?;
     let (head, turn_id) = interrupt_prompt(session, &store).await?;
-    assert_eq!(sessions.head_running_turn(head).await?, Some(turn_id));
+    assert!(!sessions.head_is_quiescent(head).await?);
     let status = sessions
         .context_status(ContextStatusRequest::new(
             SessionOperationId::new("context:recorded-abandonment")?,

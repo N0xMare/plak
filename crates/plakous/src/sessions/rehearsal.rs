@@ -2,9 +2,10 @@
 
 use super::{
     AgentSessions, AgentSessionsError, ExactSource, RecoveryRequiredReport, SessionLocator,
-    SessionRecoveryPhase, checkpoint_job_config,
+    SessionRecoveryPhase,
 };
 use plakous_agent::internal::CheckpointRecoveryVerdict;
+use plakous_agent::internal::facade_support::checkpoint_job_config;
 
 /// What the pure resume predicates permit, before credentialed reconstruction.
 #[doc(hidden)]

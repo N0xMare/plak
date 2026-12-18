@@ -998,30 +998,4 @@ impl AgentSessions {
             abandoned,
         })))
     }
-
-    /// Serves terminal reads in order, sharing identical reads and preserving
-    /// per-request lookup and integrity failures.
-    pub async fn feed_terminals(
-        &self,
-        requests: Vec<FeedTerminalRequest>,
-    ) -> Vec<Result<FeedTerminalOutcome, AgentSessionsError>> {
-        let mut reads = std::collections::BTreeMap::new();
-        let mut outcomes = Vec::with_capacity(requests.len());
-        for request in requests {
-            let key = (
-                request.session,
-                request.branch,
-                request.checkpoint,
-                request.turn_id,
-            );
-            let outcome = match reads.entry(key) {
-                std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert(self.feed_terminal(request).await)
-                }
-            };
-            outcomes.push(outcome.clone());
-        }
-        outcomes
-    }
 }

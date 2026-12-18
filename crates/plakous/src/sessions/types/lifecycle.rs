@@ -1,7 +1,6 @@
 use super::{
-    ArchiveSessionReport, ArchivedSessionReport, CreateSessionRequest, DeleteSessionReport,
-    OpenSessionRequest, ReclaimReport, SessionId, SessionLocator, SessionOperationId,
-    SessionRuntimeBinding,
+    ArchiveSessionReport, CreateSessionRequest, DeleteSessionReport, OpenSessionRequest,
+    ReclaimReport, SessionId, SessionLocator, SessionOperationId, SessionRuntimeBinding,
 };
 
 impl CreateSessionRequest {
@@ -74,19 +73,6 @@ impl ArchiveSessionReport {
         self.previous_revision
     }
     /// Returns the exact archived revision required by deletion.
-    #[must_use]
-    pub const fn archived_revision(self) -> u64 {
-        self.archived_revision
-    }
-}
-
-impl ArchivedSessionReport {
-    /// Returns the archived session identity.
-    #[must_use]
-    pub const fn session_id(self) -> SessionId {
-        self.session_id
-    }
-    /// Returns the exact archived revision deletion requires.
     #[must_use]
     pub const fn archived_revision(self) -> u64 {
         self.archived_revision

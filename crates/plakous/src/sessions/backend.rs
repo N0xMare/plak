@@ -9,7 +9,6 @@ use super::store::SqliteRowStore;
 use super::{AgentSessionsError, error::store_error};
 use plakous_agent::internal::RuntimeDurability;
 use plakous_agent::internal::rows::RowStore;
-use plakous_agent::internal::{StoreBoundUsage, StoreUsage};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 use std::{fmt, sync::Arc};
@@ -149,79 +148,5 @@ impl fmt::Display for SessionStoreBound {
             Self::Objects => "objects",
             Self::ObjectBytes => "object bytes",
         })
-    }
-}
-
-/// Used and configured amount of one aggregate retention bound.
-///
-/// New work stops at [`Self::ordinary_threshold`]; recording the outcome of
-/// running work stops at [`Self::settlement_threshold`]; only recovery may
-/// fill the bound to [`Self::limit`]. Deletion is never refused for capacity.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SessionStoreBoundUsage {
-    bound: SessionStoreBound,
-    usage: StoreBoundUsage,
-}
-
-impl SessionStoreBoundUsage {
-    /// Every aggregate bound of `usage`: checkpoints, objects, object bytes.
-    pub(super) const fn readings(usage: StoreUsage) -> [Self; 3] {
-        let [checkpoints, objects, object_bytes] = usage.bounds();
-        [
-            Self {
-                bound: SessionStoreBound::Checkpoints,
-                usage: checkpoints,
-            },
-            Self {
-                bound: SessionStoreBound::Objects,
-                usage: objects,
-            },
-            Self {
-                bound: SessionStoreBound::ObjectBytes,
-                usage: object_bytes,
-            },
-        ]
-    }
-
-    /// Returns which bound this reading is for.
-    #[must_use]
-    pub const fn bound(&self) -> SessionStoreBound {
-        self.bound
-    }
-
-    /// Returns the retained amount.
-    #[must_use]
-    pub const fn used(&self) -> u64 {
-        self.usage.used()
-    }
-
-    /// Returns the configured bound.
-    #[must_use]
-    pub const fn limit(&self) -> u64 {
-        self.usage.limit()
-    }
-
-    /// Returns the reserve kept for settlement and recovery.
-    #[must_use]
-    pub const fn reserve(&self) -> u64 {
-        self.usage.reserve()
-    }
-
-    /// Returns the amount at which new work stops.
-    #[must_use]
-    pub const fn ordinary_threshold(&self) -> u64 {
-        self.usage.ordinary_threshold()
-    }
-
-    /// Returns the amount at which settlement of running work stops.
-    #[must_use]
-    pub const fn settlement_threshold(&self) -> u64 {
-        self.usage.settlement_threshold()
-    }
-
-    /// Whether new work is refused on this bound.
-    #[must_use]
-    pub const fn ordinary_exhausted(&self) -> bool {
-        self.usage.ordinary_exhausted()
     }
 }

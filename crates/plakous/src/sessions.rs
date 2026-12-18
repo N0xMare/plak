@@ -18,23 +18,22 @@ use plakous_agent::internal::facade_support::{
     AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentCompactionReason,
     AgentSessionEndpointError, CompactionSummary, DriverState, SessionStoreOrigin,
     agent_builder_adapter_profile, agent_builder_target_authority, agent_checkpoint,
-    agent_store_origin, checkpoint_instruction_sources, checkpoint_job_config,
-    checkpoint_registers_tool,
+    agent_store_origin,
 };
 use plakous_agent::internal::rows::{OpenedRows, RowStore, SessionState};
 use plakous_agent::internal::{
     ArchiveSession, DeleteSession, DurableEffectEvidenceRecoveryOutcome,
     DurableEffectEvidenceRecoveryRequest, DurableRuntimeBranchOutcome, DurableRuntimeOpen,
     DurableSessionAddress, DurableSessionRuntime, RecoveryAction, RecoveryObligation,
-    RuntimeLifecycle, RuntimeWorkingRoot, WorkingRecoveryPhase,
+    RuntimeLifecycle, WorkingRecoveryPhase,
 };
 use plakous_agent::{
     Agent, AgentBuilder, AgentError, AgentErrorKind, RecoveredTurnHandle, UserInput,
 };
 use plakous_model::{
     Actor, BranchId, CallId, CheckpointId, ContextStatus, Digest, EffectiveProviderConfigurationId,
-    EntryId, ModelAdapterProfileId, ModelFamilyId, ModelId, OutputBoundDisposition, ProtocolId,
-    Provenance, RouteId, SelectedProviderConfigurationId, SessionId, Timestamp, ToolName, TurnId,
+    EntryId, ModelAdapterProfileId, ModelFamilyId, ModelId, ProtocolId, Provenance, RouteId,
+    SelectedProviderConfigurationId, SessionId, Timestamp, ToolName,
 };
 use plakous_tools::{ToolExecutorId, ToolOutcome};
 
@@ -75,7 +74,7 @@ pub mod test_support {
     pub use super::store::{MemoryFeedLimits, MemoryStoreLimits, SqliteRowStore, commit_trace};
 }
 pub mod feed;
-pub use backend::{SessionBackend, SessionStoreBound, SessionStoreBoundUsage};
+pub use backend::{SessionBackend, SessionStoreBound};
 mod call_detail;
 pub use call_detail::{
     MAX_CALL_DETAIL_SIDE_BYTES, SessionCallDetail, SessionCallDetailOutcome, SessionCallDetailText,
@@ -88,10 +87,7 @@ mod transcript;
 pub use transcript::{
     SessionTranscriptItem, SessionTranscriptPart, SessionTranscriptSource, SessionTranscriptTail,
 };
-mod presentation;
 mod registry;
-#[doc(hidden)]
-pub use presentation::FrozenSessionPresentation;
 mod types;
 pub use attached::OpenedSession;
 pub use error::{AgentSessionsError, SessionStoreAdmission, SessionStorePressure};
@@ -99,12 +95,12 @@ use error::{runtime_error, store_error};
 use read::{committed_compaction_facts, history_page_preflight, project_history_page};
 use registry::{DriverRegistry, SessionBranchKey};
 pub use types::{
-    AgentSessionsErrorKind, ArchiveSessionReport, ArchivedSessionReport, ArtifactPortability,
-    CompactReason, CompactSessionOutcome, CompactSessionRequest, ContextQuery,
-    ContextStatusRequest, CreateSessionOutcome, CreateSessionRequest, DeleteSessionReport,
-    ForkSessionOutcome, ForkSessionRequest, OpenSessionOutcome, OpenSessionRequest,
-    PruneHistoryOutcome, PruneHistoryReport, RebindRefused, RebindSessionOutcome,
-    RebindSessionRequest, RebindToolTransition, ReclaimReport, RecoverEffectEvidenceOutcome,
+    AgentSessionsErrorKind, ArchiveSessionReport, ArtifactPortability, CompactReason,
+    CompactSessionOutcome, CompactSessionRequest, ContextQuery, ContextStatusRequest,
+    CreateSessionOutcome, CreateSessionRequest, DeleteSessionReport, ForkSessionOutcome,
+    ForkSessionRequest, OpenSessionOutcome, OpenSessionRequest, PruneHistoryOutcome,
+    PruneHistoryReport, RebindRefused, RebindSessionOutcome, RebindSessionRequest,
+    RebindToolTransition, ReclaimReport, RecoverEffectEvidenceOutcome,
     RecoverEffectEvidenceRequest, RecoveryObligationReport, RecoveryRequiredReport,
     SESSION_HISTORY_VISIBILITY_REVISION, SessionBindingReport, SessionContextStatus,
     SessionContextStatusKind, SessionEffectEvidence, SessionHistoryCompaction,
@@ -324,8 +320,6 @@ impl fmt::Debug for SessionRuntimeBinding {
 /// crate-owned.
 pub struct AgentSessions {
     store: Arc<dyn RowStore>,
-    /// The backend's store before this handle's feed wrapper.
-    backend: Arc<dyn RowStore>,
     runtime: DurableSessionRuntime,
     drivers: Arc<DriverRegistry>,
     feed: Arc<feed::FeedNotifier>,
@@ -337,7 +331,6 @@ mod branch;
 mod compaction;
 mod maintenance;
 mod open;
-pub use open::OpenVerification;
 mod reads;
 mod recovery;
 #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
@@ -351,62 +344,24 @@ impl AgentSessions {
     /// Returns a typed failure if the private runtime cannot be composed.
     pub fn new(backend: SessionBackend) -> Result<Self, AgentSessionsError> {
         let SessionBackend {
-            store: backend,
+            store,
             durability,
             drivers,
             feed,
             #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
             wasm_line_seed,
         } = backend;
-        let store = feed::NotifyingStore::wrap(Arc::clone(&backend), Arc::clone(&feed), None);
+        let store = feed::NotifyingStore::wrap(store, Arc::clone(&feed), None);
         let runtime = DurableSessionRuntime::current(Arc::clone(&store), durability)
             .map_err(|error| runtime_error(&error))?;
         Ok(Self {
             store,
-            backend,
             runtime,
             drivers,
             feed,
             #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
             wasm_line_seed,
         })
-    }
-
-    /// This service as one host handle uses it: a store wait for capacity
-    /// that a workflow or agent started through the returned handle stops
-    /// once `interrupt` reports true. The probe is read-only and never
-    /// authorizes a write. Every handle shares the backend, its drivers and
-    /// its change feed; each keeps its own interrupt. An agent's own
-    /// interrupt is bound on the agent.
-    #[must_use]
-    pub fn with_storage_interrupt(&self, interrupt: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
-        let store = feed::NotifyingStore::wrap(
-            Arc::clone(&self.backend),
-            Arc::clone(&self.feed),
-            Some(interrupt),
-        );
-        Self {
-            runtime: self.runtime.with_store(Arc::clone(&store)),
-            store,
-            backend: Arc::clone(&self.backend),
-            drivers: Arc::clone(&self.drivers),
-            feed: Arc::clone(&self.feed),
-            #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
-            wasm_line_seed: self.wasm_line_seed.clone(),
-        }
-    }
-
-    /// Reads the backend's aggregate retention usage, one reading per bound
-    /// (checkpoints, item parts, item bytes), against the limits it was opened with.
-    ///
-    /// # Errors
-    /// Returns a typed backend failure.
-    pub async fn store_usage(&self) -> Result<[SessionStoreBoundUsage; 3], AgentSessionsError> {
-        self.backend
-            .usage()
-            .await
-            .map(SessionStoreBoundUsage::readings)
-            .map_err(store_error)
     }
 
     async fn attach(

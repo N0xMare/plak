@@ -1,7 +1,7 @@
 use super::{
-    AgentSessions, AgentSessionsError, AgentSessionsErrorKind, ArchiveSession,
-    ArchiveSessionReport, ArchivedSessionReport, DeleteSession, DeleteSessionReport,
-    PruneHistoryOutcome, PruneHistoryReport, ReclaimReport, SessionId, SessionLocator, store_error,
+    AgentSessions, AgentSessionsError, ArchiveSession, ArchiveSessionReport, DeleteSession,
+    DeleteSessionReport, PruneHistoryOutcome, PruneHistoryReport, ReclaimReport, SessionId,
+    SessionLocator, store_error,
 };
 
 impl AgentSessions {
@@ -18,24 +18,11 @@ impl AgentSessions {
             .map_err(store_error)
     }
 
-    /// Runs a passive WAL checkpoint after a consumer is promptable: a
-    /// native file store copies committed frames into its database file
-    /// without waiting on other connections. The memory and Durable Object
-    /// stores have no WAL to copy.
-    ///
-    /// # Errors
-    /// Returns a typed backend failure, without changing runtime authority.
-    pub async fn passive_checkpoint(&self) -> Result<(), AgentSessionsError> {
-        self.store.flush().await.map(|_| ()).map_err(store_error)
-    }
-
     /// Archives one exact released session revision.
     ///
     /// The consumer owns discovery, retention policy, and confirmation. Plakous
     /// owns the exact compare-and-swap transition and returns the revision that
-    /// can authorize a later semantic deletion. Archived sessions are listed by
-    /// [`Self::archived_sessions`]; a consumer that also archives for reasons
-    /// other than deletion must not finish every listed session as a delete.
+    /// can authorize a later semantic deletion.
     ///
     /// # Errors
     ///
@@ -44,37 +31,9 @@ impl AgentSessions {
         &self,
         locator: SessionLocator,
     ) -> Result<ArchiveSessionReport, AgentSessionsError> {
-        self.archive_at(locator, false).await
-    }
-
-    /// Archives one exact released session even when a head job row has no
-    /// terminal evidence.
-    ///
-    /// The processes are left running. The caller names them. This is the
-    /// operator override for a runner that can never record a terminal.
-    ///
-    /// # Errors
-    ///
-    /// Returns a typed ownership, stale-locator, integrity, or backend failure.
-    /// A running-jobs refusal is not one of them.
-    pub async fn archive_abandoning_jobs(
-        &self,
-        locator: SessionLocator,
-    ) -> Result<ArchiveSessionReport, AgentSessionsError> {
-        self.archive_at(locator, true).await
-    }
-
-    async fn archive_at(
-        &self,
-        locator: SessionLocator,
-        abandon_jobs: bool,
-    ) -> Result<ArchiveSessionReport, AgentSessionsError> {
         let _reservation = self.drivers.reserve_session(locator.session_id)?;
         let source = self.load_exact(locator, "archive_preflight").await?;
-        let mut request = ArchiveSession::new(locator.session_id, source.session_revision);
-        if abandon_jobs {
-            request = request.abandoning_jobs();
-        }
+        let request = ArchiveSession::new(locator.session_id, source.session_revision);
         let receipt = self.store.archive(request).await.map_err(store_error)?;
         Ok(ArchiveSessionReport::from_receipt(receipt))
     }
@@ -103,47 +62,6 @@ impl AgentSessions {
             .await
             .map_err(store_error)?;
         Ok(DeleteSessionReport::from_receipt(receipt))
-    }
-
-    /// Deletes the session `session_id` if it is retained only as an archived
-    /// session: an archive that was accepted but whose deletion did not
-    /// complete. Returns `None` when the store retains no session under this
-    /// identity, live or archived, which is the case once it was deleted.
-    ///
-    /// # Errors
-    ///
-    /// Returns `InvalidInput` when the session is retained but not archived,
-    /// or a typed ownership, integrity, or backend failure.
-    pub async fn delete_archived(
-        &self,
-        session_id: SessionId,
-    ) -> Result<Option<DeleteSessionReport>, AgentSessionsError> {
-        let page_size = std::num::NonZeroUsize::MIN.saturating_add(15);
-        let mut query =
-            plakous_agent::internal::SessionQuery::new(page_size).include_archived(true);
-        let head = loop {
-            let page = self.store.list(query).await.map_err(store_error)?;
-            if let Some(summary) = page
-                .items()
-                .iter()
-                .find(|summary| summary.head().session_id() == session_id)
-            {
-                break summary.head();
-            }
-            match page.next_after() {
-                Some(after) => query = query.after(after),
-                None => return Ok(None),
-            }
-        };
-        if !head.is_archived() {
-            return Err(AgentSessionsError::new(
-                AgentSessionsErrorKind::InvalidInput,
-                "session is retained but not archived",
-            ));
-        }
-        self.delete(session_id, head.revision().get())
-            .await
-            .map(Some)
     }
 
     /// Reclaims superseded history and closed operation rows below the
@@ -180,38 +98,5 @@ impl AgentSessions {
         Ok(PruneHistoryOutcome::Pruned(
             PruneHistoryReport::from_receipt(locator, receipt),
         ))
-    }
-
-    /// Lists the sessions this host's store holds archived but not deleted,
-    /// each with the archived revision [`Self::delete`] needs. A consumer that
-    /// archives only as the first half of a deletion can finish every listed
-    /// session as an interrupted delete; one that archives for other reasons
-    /// must tell them apart itself.
-    ///
-    /// # Errors
-    ///
-    /// Returns a typed integrity or backend failure.
-    pub async fn archived_sessions(
-        &self,
-    ) -> Result<Vec<ArchivedSessionReport>, AgentSessionsError> {
-        const PAGE: std::num::NonZeroUsize = std::num::NonZeroUsize::new(128).unwrap();
-        let mut archived = Vec::new();
-        let mut query = plakous_agent::internal::SessionQuery::new(PAGE).include_archived(true);
-        loop {
-            let page = self.store.list(query).await.map_err(store_error)?;
-            archived.extend(
-                page.items()
-                    .iter()
-                    .map(|summary| summary.head())
-                    .filter(|head| head.is_archived())
-                    .map(|head| {
-                        ArchivedSessionReport::new(head.session_id(), head.revision().get())
-                    }),
-            );
-            let Some(after) = page.next_after() else {
-                return Ok(archived);
-            };
-            query = query.after(after);
-        }
     }
 }

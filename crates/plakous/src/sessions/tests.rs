@@ -66,8 +66,6 @@ use plakous_tools::{
     ToolRegistration, ToolRegistryBuilder, WorkspacePolicy,
 };
 
-mod fork_v1;
-
 mod capacity;
 mod debt;
 mod feed;
@@ -2100,7 +2098,7 @@ async fn create_repeat_exact_open_and_release_use_one_public_workflow() -> TestR
         Some(genesis)
     );
     let stale = sessions
-        .created_job_config(genesis)
+        .export_history(genesis)
         .await
         .expect_err("genesis must not adopt a later head");
     assert_eq!(stale.kind(), AgentSessionsErrorKind::StaleLocator);

@@ -445,11 +445,11 @@ async fn sqlite_refused_compaction_fence_fails_without_recovery_or_dispatch() ->
 }
 
 /// A deletion interrupted after its archive leaves the session archived and
-/// its state retained. Archiving again cannot reach it, but
-/// `delete_archived` finds the archived head and reclaims it; once the
-/// tombstone exists the session counts as gone.
+/// its state retained. Archiving again cannot reach it, but deleting at the
+/// archived revision reclaims it, and a repeated delete replays the same
+/// receipt.
 #[tokio::test]
-async fn sqlite_an_archive_left_by_an_interrupted_delete_is_reclaimed_on_rerun() -> TestResult {
+async fn sqlite_an_archive_left_by_an_interrupted_delete_is_reclaimed_by_delete() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let database = directory.path().join("interrupted-delete.sqlite3");
@@ -459,7 +459,7 @@ async fn sqlite_an_archive_left_by_an_interrupted_delete_is_reclaimed_on_rerun()
         .last()
         .ok_or("no filler session")?;
     let retained = store.usage().await?;
-    sessions.archive(locator).await?;
+    let archived = sessions.archive(locator).await?;
 
     let again = sessions
         .archive(locator)
@@ -471,17 +471,17 @@ async fn sqlite_an_archive_left_by_an_interrupted_delete_is_reclaimed_on_rerun()
         retained.bounds()[0].used()
     );
     let report = sessions
-        .delete_archived(locator.session_id())
-        .await?
-        .ok_or("the archived session was not found")?;
+        .delete(archived.session_id(), archived.archived_revision())
+        .await?;
     assert!(report.reclaimed_checkpoints() > 0);
     let reclaimed = store.usage().await?;
     assert!(reclaimed.bounds()[0].used() < retained.bounds()[0].used());
-    assert!(
+    assert_eq!(
         sessions
-            .delete_archived(locator.session_id())
-            .await?
-            .is_none()
+            .delete(archived.session_id(), archived.archived_revision())
+            .await?,
+        report,
+        "a repeated delete replays its receipt"
     );
     close_store(store, sessions).await
 }

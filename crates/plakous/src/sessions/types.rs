@@ -918,23 +918,6 @@ impl PruneHistoryReport {
     }
 }
 
-/// One archived session the store still holds: the state an interrupted
-/// archive-then-delete leaves.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ArchivedSessionReport {
-    session_id: SessionId,
-    archived_revision: u64,
-}
-
-impl ArchivedSessionReport {
-    pub(super) const fn new(session_id: SessionId, archived_revision: u64) -> Self {
-        Self {
-            session_id,
-            archived_revision,
-        }
-    }
-}
-
 /// Redaction-safe acknowledgement of one exact semantic session deletion.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DeleteSessionReport {

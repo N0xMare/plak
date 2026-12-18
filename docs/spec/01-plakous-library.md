@@ -643,9 +643,8 @@ matching served binding; fork, rebind and compaction do not inherit it.
 OpenRouter compares wire admission projection, not catalog snapshot identity
 (Section 6.5).
 
-`verify_open` runs the same admission and binding construction without
-writing, recovering or executing. Open exposes only the committed projection
-and starts no synthetic turn, provider or tool.
+Open exposes only the committed projection and starts no synthetic turn,
+provider or tool.
 
 New dispatch after quiescent resume requires fresh matching route/account/
 credential authority/model/catalog evidence. It does not update historical
@@ -5306,9 +5305,7 @@ Each compaction is a `compaction` record; matching provenance supplies the
 selected count and pass, otherwise display is generic. Ciphertext is never
 display text. A Working session is not made runnable or exportable.
 
-`transcript_source` uses one committed read without mutable driver or
-write. A moved head on the same session and branch reads at its current
-head; other session/branch is stale. Live `SessionTranscriptSource::attach`
+Live `SessionTranscriptSource::attach`
 captures view, checkpoint locator and history atomically: presentation of
 committed items precedes the cursor, later commits follow it.
 
@@ -5401,12 +5398,6 @@ Running is not a notice. Events are only hints; recheck the ledger at
 admission. Idle wakes, continuation and post-cancel suppression are host
 policy. JobConfig binds foreground and hard budgets; ToolContext's
 turn-scoped preempt watch belongs to host/driver and is not the kill token.
-
-`created_job_config` and `created_tool_registration_and_sources` read the
-recorded job budgets, tool registration and instruction sources from a
-snapshot for inspection and for callers that want to reproduce them; open does
-not require a match (Section 5.4). Typed lookup, stale-head and integrity
-errors do not fall back.
 
 `genesis_locator_for` derives the creation address without store or clock;
 it proves no admission. `accepted_create` authenticates lost publication by
@@ -5638,11 +5629,6 @@ Hosts branch on that class: an `Ordinary` refusal means new work was refused and
 nothing needs recovery; a `Settlement` or `Recovery` refusal means the reserve
 itself is exhausted and the turn needs recovery once space is freed. A
 child-session create refused for capacity is a definite spawn refusal.
-`AgentSessions::delete_archived` deletes a session left archived by an
-interrupted delete at its archived head revision, returns `None` when the
-session is gone, and refuses a retained session that is not archived; together
-with `archive` it makes a host's delete idempotent across a failure between the
-two steps.
 
 At the internal semantic store port, `RowStore::commit` MUST return
 `Corrupt`, `StorageFull`, `Invalid`, or `Capacity` only when nothing was
