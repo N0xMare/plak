@@ -644,8 +644,8 @@ Verify checkout and immutable trees; compare bytes when metadata is
 ambiguous. Cache a verified stamp only outside timestamp ambiguity; skewed
 remote filesystem clocks are unsupported. Dirty compares parent; divergence
 compares exact base. Unexplained files, stale/sparse/conflicted state or
-unproved parent merge never count as clean. JJ copies do not support
-reclamation.
+unproved parent merge never count as clean. The reclamation proof is not such
+a probe: it records the working copy first (section 6.6).
 
 ### 6.3 When a seal runs
 
@@ -682,7 +682,13 @@ unresolved command, is reclaimed once it has been idle for its epoch's
 attempt seals first. The runner then proves the copy holds nothing beyond its
 last seal, or its base when it has none, and removes it (`clean_removed`); a
 copy whose coverage cannot be proved is retained and never reclaimed again.
-Pins survive removal, and a reclaimed copy is not re-tasked (section 5.3).
+The proof refuses secret, ignored and nested-repository content a seal does
+not hold, other than the root build cache and Plak's own fence; on Git also
+submodules and staged content that differs from the working tree. A JJ copy
+has no index: its proof records the working copy as a seal does and refuses
+any file outside that commit, and its removal is the discard's (section 6.2),
+so commits it sealed stay visible in the repository's log. Candidate pins
+survive removal, and a reclaimed copy is not re-tasked (section 5.3).
 
 ### 6.7 Live-fork catch-up
 
@@ -1172,8 +1178,7 @@ Cards omit depth remaining and timing (section 1.1). A schema fingerprint is
 an admission check, not recovery authority (section 14). Fork checkouts use
 independent build state, not an isolation guarantee.
 
-JJ copies mint, seal and adopt, with these limits: refresh is skipped
-(section 6.7), cross-runner transfer is Git only (section 16), and JJ copies
-are never reclaimed (section 6.6). A checkout with both `.git` and `.jj` is
-treated as JJ.
+JJ copies mint, seal, adopt and reclaim, with these limits: refresh is
+skipped (section 6.7) and cross-runner transfer is Git only (section 16). A
+checkout with both `.git` and `.jj` is treated as JJ.
 

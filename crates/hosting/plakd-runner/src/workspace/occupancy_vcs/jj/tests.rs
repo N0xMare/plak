@@ -4,8 +4,8 @@ use plakd_wire_types::topology::WorkspaceMode;
 
 use super::{adopt, jj_ahead_behind, jj_snapshot, validate_jj_copy_base};
 use crate::workspace::occupancy_vcs::{
-    AdoptFailure, AdoptLanding, AdoptRequest, MintRequest, MintedCopy, VcsError, VcsErrorKind,
-    VcsSnapshot, candidate_ref, copy_base_ref, copy_names, digest_text,
+    AdoptFailure, AdoptLanding, AdoptRequest, MintRequest, MintedCopy, ReclamationRefusal,
+    VcsError, VcsErrorKind, VcsSnapshot, candidate_ref, copy_base_ref, copy_names, digest_text,
 };
 use plakous_test_support::vcs::{jj_available, jj_in, jj_repo};
 
@@ -592,4 +592,101 @@ fn a_conflict_refuses_without_touching_the_target() {
         ),
         ""
     );
+}
+
+/// A launch repository that ignores `*.log` and the root build cache.
+fn ignoring_repo() -> tempfile::TempDir {
+    let root = jj_repo();
+    std::fs::write(root.path().join(".gitignore"), "*.log\ntarget/\n").unwrap();
+    jj_in(root.path(), &["commit", "-m", "ignore"]);
+    root
+}
+
+/// A copy whose files are all in its seal, its build cache or Plak's fence
+/// is reclaimed by the removal a discard uses: no workspace, directory or
+/// base pin is left, the candidate pin stays, and reclaiming again changes
+/// nothing.
+#[test]
+fn an_idle_copy_covered_by_its_seal_is_reclaimed_without_a_trace() {
+    if !jj_available() {
+        return;
+    }
+    let root = ignoring_repo();
+    let child = mint(root.path(), "idle", None).unwrap();
+    super::check_reclaimable(&child.path, Some(&child.base)).unwrap();
+    std::fs::write(child.path.join("SEED.txt"), "work\n").unwrap();
+    std::fs::write(child.path.join("NEW.txt"), "new\n").unwrap();
+    let sealed = super::seal(&child.path, &namespace(), "idle-1", &child.base.commit).unwrap();
+    std::fs::create_dir_all(child.path.join("target/debug")).unwrap();
+    std::fs::write(child.path.join("target/debug/cache"), "disposable").unwrap();
+    assert!(child.path.join(".plak/bin/jj").is_file());
+    assert!(child.path.join(".plak/bin/git").is_file());
+    super::check_reclaimable(&child.path, Some(&sealed)).unwrap();
+    forget(root.path(), "idle").unwrap();
+
+    let base_pin = copy_base_ref(&namespace(), "idle");
+    let candidate_pin = candidate_ref(&namespace(), "idle-1");
+    let left = || {
+        (
+            child.path.symlink_metadata().is_ok(),
+            jj_out(root.path(), &["workspace", "list"]).contains("plak-"),
+            git_ref(root.path(), &base_pin),
+            git_ref(root.path(), &candidate_pin),
+        )
+    };
+    let expected = (false, false, None, Some(sealed.commit.clone()));
+    assert_eq!(left(), expected);
+    assert!(super::check_reclaimable(&child.path, Some(&sealed)).is_err());
+    forget(root.path(), "idle").unwrap();
+    assert_eq!(left(), expected);
+}
+
+/// Work no seal covers keeps the whole copy: an edit after the seal, an
+/// ignored file, a secret (even in the build cache), other Plak state, or a
+/// nested repository, which JJ neither records nor reports.
+#[test]
+fn a_copy_holding_unsealed_work_is_refused_and_untouched() {
+    use ReclamationRefusal::{ChangedAfterSeal, StaticCoverage};
+    if !jj_available() {
+        return;
+    }
+    let root = ignoring_repo();
+    for (id, file, refusal) in [
+        ("edited", "SEED.txt", ChangedAfterSeal),
+        ("ignored", "build.log", StaticCoverage),
+        ("secret", "config/.env", StaticCoverage),
+        ("cached-secret", "target/.env", StaticCoverage),
+        ("state", ".plak/notes.txt", StaticCoverage),
+        ("nested", "vendor/lib.rs", StaticCoverage),
+    ] {
+        let child = mint(root.path(), id, None).unwrap();
+        std::fs::write(child.path.join("SEED.txt"), "sealed\n").unwrap();
+        let sealed = super::seal(&child.path, &namespace(), id, &child.base.commit).unwrap();
+        if id == "nested" {
+            std::fs::create_dir(child.path.join("vendor")).unwrap();
+            assert!(
+                std::process::Command::new("git")
+                    .args(["init", "-q", "vendor"])
+                    .current_dir(&child.path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let path = child.path.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "unsealed\n").unwrap();
+        let error = super::check_reclaimable(&child.path, Some(&sealed)).unwrap_err();
+        assert_eq!(error.reclamation_refusal, Some(refusal), "{id}: {error:?}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "unsealed\n",
+            "{id}"
+        );
+        let names = copy_names(&namespace()[..8], id);
+        assert!(
+            jj_out(root.path(), &["workspace", "list"]).contains(&names.jj_workspace),
+            "{id}"
+        );
+    }
 }

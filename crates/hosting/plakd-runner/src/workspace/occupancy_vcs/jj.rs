@@ -1012,6 +1012,94 @@ pub(super) fn mint(request: &super::MintRequest<'_>) -> Result<MintedCopy, VcsEr
     }
 }
 
+/// Proves a copy holds nothing beyond `sealed` before its removal: once the
+/// working copy is recorded, every file in it is in the working-copy commit,
+/// the root build cache or Plak's own fence, and that commit's content is the
+/// seal's. JJ has no index, so no staged second version can hide work.
+pub(super) fn check_reclaimable(path: &Path, sealed: Option<&VcsSnapshot>) -> Result<(), VcsError> {
+    let uncovered = |detail: &str| {
+        VcsError::reclamation_refused(super::ReclamationRefusal::StaticCoverage, detail)
+    };
+    let id = path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .ok_or_else(|| VcsError::mint_unavailable("workspace path has no identity"))?;
+    let repo = Repo::open(path)?;
+    if repo.root != path {
+        return Err(VcsError::mint_unavailable(
+            "copy is not a JJ workspace root; retained",
+        ));
+    }
+    let (namespace, agent) = super::copy_namespace_owner(&repo.git_dir, id)?;
+    let base = repo.read_pin(&super::copy_base_ref(&namespace, &agent))?;
+    let _lock = repo.lock()?;
+    let current = repo.snapshot()?;
+    let tracked = parse_paths(&repo.jj(
+        false,
+        [
+            "--ignore-working-copy",
+            "file",
+            "list",
+            "-r",
+            "@",
+            "-T",
+            "json(path) ++ \"\\n\"",
+        ],
+    )?)?
+    .into_iter()
+    .collect::<std::collections::BTreeSet<_>>();
+    let unreadable = |_| VcsError::mint_unavailable("copy contents could not be listed; retained");
+    let mut directories = vec![PathBuf::new()];
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(path.join(&directory)).map_err(unreadable)? {
+            let entry = entry.map_err(unreadable)?;
+            let relative = directory.join(entry.file_name());
+            let kind = entry.file_type().map_err(unreadable)?;
+            // A directory or special file holds no bytes of its own.
+            if kind.is_dir() {
+                if relative != Path::new(".jj") {
+                    directories.push(relative);
+                }
+                continue;
+            }
+            if !kind.is_file() && !kind.is_symlink() {
+                continue;
+            }
+            let name = relative.to_str().ok_or_else(|| {
+                uncovered("a non-UTF-8 path is not covered by sealing; workspace retained")
+            })?;
+            if tracked.contains(name)
+                || crate::workspace::git_redirect_fence::ignored_path_is_managed(
+                    path,
+                    &relative,
+                    base.as_deref(),
+                )
+            {
+                continue;
+            }
+            if super::is_secret_git_path(name) {
+                return Err(uncovered(
+                    "secret content is not covered by sealing; workspace retained",
+                ));
+            }
+            if !relative.starts_with("target") {
+                return Err(uncovered(
+                    "untracked content is not covered by sealing; workspace retained",
+                ));
+            }
+        }
+    }
+    if let Some(sealed) = sealed
+        && current.content != sealed.content
+    {
+        return Err(VcsError::reclamation_refused(
+            super::ReclamationRefusal::ChangedAfterSeal,
+            "workspace changed after sealing; workspace retained",
+        ));
+    }
+    Ok(())
+}
+
 /// Forgets the copy's workspace, abandons its unused frozen base, removes
 /// the directory, then drops the base pin. Candidate pins are untouched.
 pub(super) fn forget(launch: &Path, path: &Path, namespace: &str) -> Result<(), VcsError> {

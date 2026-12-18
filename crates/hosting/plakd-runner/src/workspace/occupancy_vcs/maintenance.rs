@@ -11,11 +11,8 @@ use super::{ReclamationRefusal, VcsError, git_query};
 /// merely because a checkout is idle. Only exact minted fences and the local
 /// build cache are disposable; uncertainty retains the entire checkout.
 pub fn check_reclaimable(path: &Path, sealed: Option<&super::VcsSnapshot>) -> Result<(), VcsError> {
-    if super::SessionVcs::of_copy(path)? != super::SessionVcs::Git {
-        return Err(VcsError::reclamation_refused(
-            ReclamationRefusal::StaticCoverage,
-            "workspace coverage inspection unavailable for JJ",
-        ));
+    if super::SessionVcs::of_copy(path)? == super::SessionVcs::Jj {
+        return super::jj::check_reclaimable(path, sealed);
     }
     let index = git(path, &["ls-files", "--stage", "-z"])?;
     if index

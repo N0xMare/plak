@@ -933,56 +933,71 @@ fn a_restarted_runner_reruns_a_seal_and_faults_an_adopt() {
 }
 
 /// A sealed copy idle for the epoch's `workspace_idle_seconds` is
-/// reclaimed once its coverage is proved; its candidate stays.
+/// reclaimed once its coverage is proved, on git and on jj; its candidate
+/// stays.
 #[test]
 fn an_idle_copy_is_reclaimed_after_the_epochs_idle_seconds() {
-    local(async {
-        let (fixture, tree) = Fixture::new();
-        let host = fixture.host(&tree, 100);
-        let child = fixture.fork(&tree, "one");
-        settle_stages(&tree, &host).await;
-        run_child(&fixture, &tree, &child, 1, "one\n", 100);
-        settle_stages(&tree, &host).await;
-        let sealed = candidate(&tree, &child);
-        let (path, _) = copy(&tree, &child);
-        let idle = i64::from(rows(&tree, |rows| {
-            rows.caller_epoch(&child).unwrap().workspace_idle_seconds
-        })) * 1000;
-        assert!(idle > 0);
-        let due = rows(&tree, ProductAgentTree::reclaimable);
-        let [(workspace, due)] = due.as_slice() else {
-            panic!("one idle copy: {due:?}");
-        };
-        assert_eq!(workspace, &format!("ws-{child}"));
-        // Idle since its attempt ended, for exactly the epoch's seconds.
-        let ended = rows(&tree, |rows| {
-            rows.attempt(&child).unwrap().ended_at.unwrap()
+    assert!(
+        plakous_test_support::vcs::jj_available(),
+        "workspace tests need jj (PLAK_TEST_JJ or PATH)"
+    );
+    for jj in [false, true] {
+        local(async {
+            let (fixture, tree) = if jj {
+                Fixture::over(plakous_test_support::vcs::jj_repo())
+            } else {
+                Fixture::new()
+            };
+            let host = fixture.host(&tree, 100);
+            let child = fixture.fork(&tree, "one");
+            settle_stages(&tree, &host).await;
+            run_child(&fixture, &tree, &child, 1, "one\n", 100);
+            settle_stages(&tree, &host).await;
+            let sealed = candidate(&tree, &child);
+            let (path, _) = copy(&tree, &child);
+            let idle = i64::from(rows(&tree, |rows| {
+                rows.caller_epoch(&child).unwrap().workspace_idle_seconds
+            })) * 1000;
+            assert!(idle > 0);
+            let due = rows(&tree, ProductAgentTree::reclaimable);
+            let [(workspace, due)] = due.as_slice() else {
+                panic!("one idle copy: {due:?}");
+            };
+            assert_eq!(workspace, &format!("ws-{child}"));
+            // Idle since its attempt ended, for exactly the epoch's seconds.
+            let ended = rows(&tree, |rows| {
+                rows.attempt(&child).unwrap().ended_at.unwrap()
+            });
+            assert_eq!(*due, ended + idle.unsigned_abs());
+            let due = i64::try_from(*due).unwrap();
+            host.now.set(due - 1);
+            tree.run_vcs(&host).await.unwrap();
+            assert_eq!(
+                copy(&tree, &child).1,
+                WorkspaceStatus::Active,
+                "not yet idle"
+            );
+            // The timer survives a reset.
+            drop(tree);
+            let (tree, host) = fixture.reopen(due);
+            settle_stages(&tree, &host).await;
+            assert_eq!(
+                copy(&tree, &child).1,
+                WorkspaceStatus::CleanRemoved,
+                "jj={jj}"
+            );
+            assert!(!path.exists());
+            assert!(rows(&tree, |rows| rows.candidates().contains_key(&sealed)));
+            assert_eq!(fixture.runner.effects(), ["mint", "seal", "unmint"]);
+            // Its candidate still lands from the pin the launch checkout keeps.
+            fixture.call(&tree, "adopt", adopt(&child));
+            settle_stages(&tree, &host).await;
+            let landed = fixture.call(&tree, "adopt", adopt(&child));
+            assert_eq!(landed["result"]["outcome"], "adopted", "{landed}");
+            assert_eq!(seed(&fixture), "one\n");
+            assert_eq!(copy(&tree, &child).1, WorkspaceStatus::CleanRemoved);
         });
-        assert_eq!(*due, ended + idle.unsigned_abs());
-        let due = i64::try_from(*due).unwrap();
-        host.now.set(due - 1);
-        tree.run_vcs(&host).await.unwrap();
-        assert_eq!(
-            copy(&tree, &child).1,
-            WorkspaceStatus::Active,
-            "not yet idle"
-        );
-        // The timer survives a reset.
-        drop(tree);
-        let (tree, host) = fixture.reopen(due);
-        settle_stages(&tree, &host).await;
-        assert_eq!(copy(&tree, &child).1, WorkspaceStatus::CleanRemoved);
-        assert!(!path.exists());
-        assert!(rows(&tree, |rows| rows.candidates().contains_key(&sealed)));
-        assert_eq!(fixture.runner.effects(), ["mint", "seal", "unmint"]);
-        // Its candidate still lands from the pin the launch checkout keeps.
-        fixture.call(&tree, "adopt", adopt(&child));
-        settle_stages(&tree, &host).await;
-        let landed = fixture.call(&tree, "adopt", adopt(&child));
-        assert_eq!(landed["result"]["outcome"], "adopted", "{landed}");
-        assert_eq!(seed(&fixture), "one\n");
-        assert_eq!(copy(&tree, &child).1, WorkspaceStatus::CleanRemoved);
-    });
+    }
 }
 
 /// An adopt the runner answered, or still holds, is learned by replaying
