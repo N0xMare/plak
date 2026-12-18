@@ -25,8 +25,7 @@ use super::{
     XAI_GROK_COMPATIBILITY_PROFILE as PROFILE, XAI_GROK_OPENCODE_SOURCE_REVISION, XaiImages,
     XaiNativeAuthError as Error, XaiNativeAuthManager, XaiRetrieval, enrollment,
 };
-use crate::auth::custody::{AccountFacts, RefreshRequest};
-use crate::auth::subscription_limit::CatalogRequestDispatch;
+use crate::auth::custody::AccountFacts;
 use crate::codec::responses::{
     ResponsesProviderConfigurationError as ConfigError, ResponsesStreamLimits,
     configuration::compile_provider_configuration,
@@ -34,18 +33,13 @@ use crate::codec::responses::{
 use crate::codec::side::{SideRoute, lowest_effort};
 use crate::dispatch::Client;
 use crate::dispatch::DispatchGuard;
-use crate::dispatch::lookup::Instant;
-use crate::dispatch::lookup::{self, LookupBudget};
 use crate::oauth::catalog::{self, Catalog, Receipt};
 use crate::registry::HeaderList;
 use crate::registry::models::SuperGrokRow;
 use crate::routes::custodied;
 use crate::routes::custodied::AdmittedLogin;
 use crate::seam::RouteModel;
-use crate::transport::{
-    Failure, HeaderMap, HeaderName, HeaderValue, Method, Origin, Request, RouteTransport,
-    StatusCode, sensitive_header_value,
-};
+use crate::transport::{HeaderMap, HeaderValue, Origin, RouteTransport};
 
 const FAMILY: &str = "responses-family";
 const FEATURE_REVISION: &str = "plak-xai-subscription-feature-matrix-v8";
@@ -512,6 +506,23 @@ type Resolved = (
     XaiImages,
 );
 
+impl From<custodied::CatalogFetchError> for Error {
+    fn from(error: custodied::CatalogFetchError) -> Self {
+        use custodied::CatalogFetchError as Fetch;
+        match error {
+            Fetch::Custody(error) => error.into(),
+            Fetch::NotReady(status) => Self::of_status(status),
+            Fetch::SelectionChanged => Self::SelectionChanged,
+            Fetch::CredentialHeaders => Self::InvalidStoredCredential,
+            Fetch::CredentialValue => Self::Request,
+            Fetch::Request(error) => error.into(),
+            Fetch::Lookup(error) => Self::Lookup(error),
+            Fetch::Status(status) => Self::HttpStatus(status.as_u16()),
+            Fetch::MediaType => Self::CatalogUnavailable,
+        }
+    }
+}
+
 fn catalog_headers() -> HeaderMap {
     let mut headers = HeaderMap::new();
     for (name, value) in [
@@ -624,72 +635,22 @@ impl XaiNativeAuthManager {
     pub async fn refresh_catalog(&self) -> Result<XaiNativeCatalogReceipt, Error> {
         let slot = &self.slot;
         let custodian = self.custodian()?;
-        let before = custodian.facts(slot).await?;
-        let expected = before
-            .expected_fence()
-            .ok_or(Error::of_status(before.status))?;
-        let facts = custodian
-            .refresh(slot, RefreshRequest::IfDue { expected })
-            .await?;
-        if before.account_binding != facts.account_binding
-            || before.selection_epoch_digest != facts.selection_epoch_digest
-            || before.credential_authority != facts.credential_authority
-        {
-            return Err(Error::SelectionChanged);
-        }
-        let fence = facts
-            .expected_fence()
-            .ok_or(Error::of_status(facts.status))?;
-        let mut fields = custodian.fields(slot, &fence).await?;
-        let _hold = fields.take_hold();
-        if !fields.names().eq(CREDENTIAL_HEADERS.iter().copied()) {
-            return Err(Error::InvalidStoredCredential);
-        }
-        let mut headers = catalog_headers();
-        for (name, field) in fields {
-            headers.insert(
-                HeaderName::from_static(name),
-                sensitive_header_value(field.into_header_bytes()).map_err(|_| Error::Request)?,
-            );
-        }
         #[cfg(not(target_arch = "wasm32"))]
         let client = self.client.clone().with_observer(self.observer.clone());
         #[cfg(target_arch = "wasm32")]
         let client = self.client.clone();
-        let request = Request::new(
-            Origin::parse(ORIGIN).map_err(|_| Error::Request)?,
-            Method::GET,
-            MODELS_PATH,
-            headers,
-            crate::transport::Bytes::new(),
-            client.limits(),
-        )?;
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let budget = if self.retries {
-            LookupBudget::from_deadline(deadline)
-        } else {
-            LookupBudget::single_attempt(deadline)
-        };
-        let mut dispatch = CatalogRequestDispatch::new(self.gate.clone());
-        let reply =
-            lookup::get_with_dispatch(&client, request, budget, catalog::LIMIT, &mut |failure| {
-                dispatch
-                    .observe(failure.map(Failure::transmission))
-                    .map_err(|_| lookup::LookupError::DispatchDenied)
-            })
-            .await
-            .map_err(Error::Lookup)?;
-        if reply.status != StatusCode::OK {
-            return Err(Error::HttpStatus(reply.status.as_u16()));
-        }
-        if !reply
-            .headers
-            .get(&HeaderName::from_static("content-type"))
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(crate::auth::oauth_orchestrator::is_json_media_type)
-        {
-            return Err(Error::CatalogUnavailable);
-        }
+        let (facts, _, body) = custodied::fetch_catalog(custodied::CatalogFetch {
+            custodian: custodian.as_ref(),
+            slot,
+            gate: self.gate.clone(),
+            client: &client,
+            origin: Origin::parse(ORIGIN).map_err(|_| Error::Request)?,
+            path: MODELS_PATH,
+            headers: catalog_headers(),
+            credential_headers: CREDENTIAL_HEADERS,
+            retries: self.retries,
+        })
+        .await?;
         let observed_at = self.clock.now().seconds();
         let wire = |key| facts.wire_identity.get(key).cloned().ok_or(Error::NotReady);
         let snapshot = XaiCatalogSnapshot {
@@ -699,8 +660,7 @@ impl XaiNativeAuthManager {
             source_revision: XaiCatalogSnapshot::revision(),
             observed_at,
             expires_at: observed_at.saturating_add(catalog::TTL),
-            document: String::from_utf8(reply.body.to_vec())
-                .map_err(|_| Error::CatalogUnavailable)?,
+            document: String::from_utf8(body.to_vec()).map_err(|_| Error::CatalogUnavailable)?,
         };
         self.install(snapshot, facts)
     }

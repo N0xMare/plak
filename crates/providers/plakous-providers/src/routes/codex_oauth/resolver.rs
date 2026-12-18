@@ -10,14 +10,9 @@ use super::{
 };
 use crate::auth::{
     CompatibilityDrift,
-    custody::{AccountFacts, IdentityDigest, RefreshRequest},
-    subscription_limit::CatalogRequestDispatch,
+    custody::{AccountFacts, IdentityDigest},
 };
-use crate::dispatch::lookup::Instant;
-use crate::dispatch::{
-    Client,
-    lookup::{self, LookupBudget},
-};
+use crate::dispatch::Client;
 pub use crate::oauth::catalog::ToolMode as CodexCatalogToolMode;
 use crate::oauth::catalog::{self, Catalog, CatalogError, Receipt, Row};
 use crate::routes::openai_api::StandardOpenAiHttpConfig;
@@ -25,10 +20,7 @@ use crate::routes::openai_api::{
     OPENAI_RESPONSES_ADAPTER_REVISION as ADAPTER,
     ResponsesProviderConfigurationError as ConfigError,
 };
-use crate::transport::{
-    Failure, HeaderMap, HeaderName, HeaderValue, Method, Request, RouteTransport, StatusCode,
-    sensitive_header_value,
-};
+use crate::transport::{HeaderMap, HeaderValue, RouteTransport};
 use crate::{
     codec::side::SideRoute, dispatch::DispatchGuard, registry::HeaderList, seam::RouteModel,
 };
@@ -48,7 +40,6 @@ use std::{
     collections::BTreeMap,
     num::{NonZeroU8, NonZeroU32},
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
@@ -221,6 +212,22 @@ impl CodexModelCatalog {
         self.visibility.get(model).copied()
     }
 }
+impl From<custodied::CatalogFetchError> for Error {
+    fn from(error: custodied::CatalogFetchError) -> Self {
+        use custodied::CatalogFetchError as Fetch;
+        match error {
+            Fetch::Custody(error) => error.into(),
+            Fetch::NotReady(_) => Self::Unavailable,
+            Fetch::SelectionChanged => Self::SelectionChanged,
+            Fetch::CredentialHeaders | Fetch::CredentialValue => Self::CatalogCredential,
+            Fetch::Request(_) => Self::Validation,
+            Fetch::Lookup(error) => Self::Lookup(error),
+            Fetch::Status(_) => Self::Provider,
+            Fetch::MediaType => Self::CatalogMediaType,
+        }
+    }
+}
+
 impl From<CatalogError> for Error {
     fn from(error: CatalogError) -> Self {
         match error {
@@ -721,71 +728,18 @@ impl CodexModelResolver {
         let manager = &self.manager;
         let slot = &manager.slot;
         let custodian = manager.custodian()?;
-        let before = custodian.facts(slot).await?;
-        let expected = before.expected_fence().ok_or(Error::Unavailable)?;
-        let facts = custodian
-            .refresh(slot, RefreshRequest::IfDue { expected })
-            .await?;
-        if before.account_binding != facts.account_binding
-            || before.selection_epoch_digest != facts.selection_epoch_digest
-            || before.credential_authority != facts.credential_authority
-        {
-            return Err(Error::SelectionChanged);
-        }
-        let fence = facts.expected_fence().ok_or(Error::Unavailable)?;
-        let mut fields = custodian.fields(slot, &fence).await?;
-        let _hold = fields.take_hold();
-        if !fields.names().eq(CODEX_CREDENTIAL_HEADERS.iter().copied()) {
-            return Err(Error::CatalogCredential);
-        }
-        let mut headers = catalog_headers();
-        for (name, field) in fields {
-            headers.insert(
-                HeaderName::from_static(name),
-                sensitive_header_value(field.into_header_bytes())
-                    .map_err(|_| Error::CatalogCredential)?,
-            );
-        }
-        let request = Request::new(
-            manager.origin.clone(),
-            Method::GET,
-            &catalog_path(),
-            headers,
-            crate::transport::Bytes::new(),
-            self.client.limits(),
-        )
-        .map_err(|_| Error::Validation)?;
-        let deadline = Instant::now() + Duration::from_secs(30);
-        let budget = if self.retries {
-            LookupBudget::from_deadline(deadline)
-        } else {
-            LookupBudget::single_attempt(deadline)
-        };
-        let mut dispatch = CatalogRequestDispatch::new(manager.gate.clone());
-        let reply = lookup::get_with_dispatch(
-            &self.client,
-            request,
-            budget,
-            catalog::LIMIT,
-            &mut |failure| {
-                dispatch
-                    .observe(failure.map(Failure::transmission))
-                    .map_err(|_| lookup::LookupError::DispatchDenied)
-            },
-        )
-        .await
-        .map_err(Error::Lookup)?;
-        if reply.status != StatusCode::OK {
-            return Err(Error::Provider);
-        }
-        if !reply
-            .headers
-            .get(&HeaderName::from_static("content-type"))
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(crate::auth::oauth_orchestrator::is_json_media_type)
-        {
-            return Err(Error::CatalogMediaType);
-        }
+        let (facts, fence, body) = custodied::fetch_catalog(custodied::CatalogFetch {
+            custodian: custodian.as_ref(),
+            slot,
+            gate: manager.gate.clone(),
+            client: &self.client,
+            origin: manager.origin.clone(),
+            path: &catalog_path(),
+            headers: catalog_headers(),
+            credential_headers: CODEX_CREDENTIAL_HEADERS,
+            retries: self.retries,
+        })
+        .await?;
         let observed_at = manager.clock.now().seconds();
         self.install(
             CodexCatalogSnapshot {
@@ -797,7 +751,7 @@ impl CodexModelResolver {
                 source_revision: CodexCatalogSnapshot::revision(),
                 observed_at,
                 expires_at: observed_at.saturating_add(catalog::TTL),
-                document: std::str::from_utf8(&reply.body)
+                document: std::str::from_utf8(&body)
                     .map_err(|_| Error::CatalogDocument)?
                     .into(),
             },

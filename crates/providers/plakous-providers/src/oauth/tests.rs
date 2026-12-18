@@ -468,14 +468,6 @@ async fn catalog_receipt_renews_only_for_the_same_row_and_selection() {
         assert!(!receipt.current(&facts, 21_700));
         facts.generation = Some(CredentialGeneration::new(9).unwrap());
         assert!(!receipt.current(&facts, 101));
-        let next = Catalog::decode(body.as_bytes(), &facts, 101).unwrap();
-        assert!(receipt.renew(&next, 101).unwrap().current(&facts, 101));
-        let changed =
-            Catalog::decode(body.replace("100001", "90000").as_bytes(), &facts, 101).unwrap();
-        assert!(receipt.renew(&changed, 101).is_err());
-        facts.selection_epoch_digest = Some(IdentityDigest::from_bytes([1; 32]));
-        let other = Catalog::decode(body.as_bytes(), &facts, 101).unwrap();
-        assert!(receipt.renew(&other, 101).is_err());
     }
 }
 

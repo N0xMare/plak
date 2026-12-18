@@ -6,14 +6,23 @@
 //! fence again when it injects the fields.
 
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use plakous_model::Clock;
+use zeroize::Zeroizing;
 
 use crate::auth::custody::{
     AccountFacts, CredentialCustodian, CredentialFields, CustodyError, CustodyFuture, CustodySlot,
     CustodyStatus, ExpectedFence, IdentityDigest, RefreshRequest,
 };
-use crate::oauth::OAuthProvider;
+use crate::auth::subscription_limit::{CatalogRequestDispatch, SubscriptionRequestGate};
+use crate::dispatch::Client;
+use crate::dispatch::lookup::{self, Instant, LookupBudget, LookupError};
+use crate::oauth::{OAuthProvider, catalog};
+use crate::transport::{
+    Failure, HeaderMap, HeaderName, Method, Origin, Request, RequestError, StatusCode,
+    sensitive_header_value,
+};
 
 /// One subscription login a custodian holds.
 pub(crate) struct CustodiedAccount {
@@ -151,7 +160,7 @@ impl CredentialCustodian for Remote {
 pub(crate) struct AdmittedLogin {
     pub(crate) custodian: Arc<dyn CredentialCustodian>,
     pub(crate) clock: Arc<dyn Clock>,
-    pub(crate) receipt: crate::oauth::catalog::Receipt,
+    pub(crate) receipt: catalog::Receipt,
     /// Dispatch only the bearer, for a route whose other credential fields
     /// belong to its catalog and usage reads alone.
     pub(crate) bearer_only: bool,
@@ -199,6 +208,133 @@ impl CredentialCustodian for AdmittedLogin {
             })
         })
     }
+}
+
+/// One credential-fenced GET of a subscription login's model catalog.
+pub(crate) struct CatalogFetch<'a> {
+    pub custodian: &'a dyn CredentialCustodian,
+    pub slot: &'a CustodySlot,
+    pub gate: Option<Arc<dyn SubscriptionRequestGate>>,
+    pub client: &'a Client,
+    pub origin: Origin,
+    pub path: &'a str,
+    /// The request headers besides the credential.
+    pub headers: HeaderMap,
+    /// The credential header names the login must supply, in order.
+    pub credential_headers: &'a [&'a str],
+    /// Retries transient failures within the deadline instead of one attempt.
+    pub retries: bool,
+}
+
+/// Why a catalog fetch failed. Each route reports these as its own errors.
+#[cfg_attr(
+    not(feature = "xai-native-auth"),
+    expect(dead_code, reason = "only the Grok resolver reads the status details")
+)]
+pub(crate) enum CatalogFetchError {
+    Custody(CustodyError),
+    /// The login has no fence in this status.
+    NotReady(CustodyStatus),
+    /// The account, selection or authority changed across the refresh.
+    SelectionChanged,
+    /// The login supplied other credential headers than the route sends.
+    CredentialHeaders,
+    /// A credential field is not a valid header value.
+    CredentialValue,
+    Request(RequestError),
+    Lookup(LookupError),
+    Status(StatusCode),
+    /// A 200 reply that is not JSON.
+    MediaType,
+}
+
+impl From<CustodyError> for CatalogFetchError {
+    fn from(error: CustodyError) -> Self {
+        Self::Custody(error)
+    }
+}
+
+/// Refreshes a due login, checks it still names the same account, selection
+/// and authority, and GETs the catalog under its fence within 30 seconds.
+/// Returns the refreshed facts, their fence and the JSON body.
+pub(crate) async fn fetch_catalog(
+    fetch: CatalogFetch<'_>,
+) -> Result<(AccountFacts, ExpectedFence, Zeroizing<Vec<u8>>), CatalogFetchError> {
+    let CatalogFetch {
+        custodian,
+        slot,
+        gate,
+        client,
+        origin,
+        path,
+        mut headers,
+        credential_headers,
+        retries,
+    } = fetch;
+    let before = custodian.facts(slot).await?;
+    let expected = before
+        .expected_fence()
+        .ok_or(CatalogFetchError::NotReady(before.status))?;
+    let facts = custodian
+        .refresh(slot, RefreshRequest::IfDue { expected })
+        .await?;
+    if before.account_binding != facts.account_binding
+        || before.selection_epoch_digest != facts.selection_epoch_digest
+        || before.credential_authority != facts.credential_authority
+    {
+        return Err(CatalogFetchError::SelectionChanged);
+    }
+    let fence = facts
+        .expected_fence()
+        .ok_or(CatalogFetchError::NotReady(facts.status))?;
+    let mut fields = custodian.fields(slot, &fence).await?;
+    let _hold = fields.take_hold();
+    if !fields.names().eq(credential_headers.iter().copied()) {
+        return Err(CatalogFetchError::CredentialHeaders);
+    }
+    for (name, field) in fields {
+        headers.insert(
+            HeaderName::from_static(name),
+            sensitive_header_value(field.into_header_bytes())
+                .map_err(|_| CatalogFetchError::CredentialValue)?,
+        );
+    }
+    let request = Request::new(
+        origin,
+        Method::GET,
+        path,
+        headers,
+        crate::transport::Bytes::new(),
+        client.limits(),
+    )
+    .map_err(CatalogFetchError::Request)?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let budget = if retries {
+        LookupBudget::from_deadline(deadline)
+    } else {
+        LookupBudget::single_attempt(deadline)
+    };
+    let mut dispatch = CatalogRequestDispatch::new(gate);
+    let reply =
+        lookup::get_with_dispatch(client, request, budget, catalog::LIMIT, &mut |failure| {
+            dispatch
+                .observe(failure.map(Failure::transmission))
+                .map_err(|_| LookupError::DispatchDenied)
+        })
+        .await
+        .map_err(CatalogFetchError::Lookup)?;
+    if reply.status != StatusCode::OK {
+        return Err(CatalogFetchError::Status(reply.status));
+    }
+    if !reply
+        .headers
+        .get(&HeaderName::from_static("content-type"))
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(crate::auth::oauth_orchestrator::is_json_media_type)
+    {
+        return Err(CatalogFetchError::MediaType);
+    }
+    Ok((facts, fence, reply.body))
 }
 
 /// Encodes the adapter-owned semantic projection without changing its JSON shape.

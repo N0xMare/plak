@@ -73,6 +73,7 @@ impl Binding {
             selection: facts.selection_epoch_digest.ok_or(CatalogError::Changed)?,
         })
     }
+    #[cfg(any(feature = "openai-native-auth", feature = "xai-native-auth"))]
     fn continues(&self, old: &Self) -> bool {
         self.slot == old.slot
             && self.fence.account_binding == old.fence.account_binding
@@ -112,16 +113,6 @@ impl Receipt {
         now >= self.observed
             && now < self.expires_at()
             && Binding::new(facts).is_ok_and(|binding| binding == self.binding)
-    }
-    pub fn renew(&self, catalog: &Catalog, at: u64) -> Result<Self, CatalogError> {
-        let next = catalog.admit(&self.row.model, at)?;
-        if !next.binding.continues(&self.binding)
-            || next.observed < self.observed
-            || next.row != self.row
-        {
-            return Err(CatalogError::Changed);
-        }
-        Ok(next)
     }
 }
 impl Catalog {
@@ -449,69 +440,4 @@ fn grok<'a>(
             auto_compact,
         },
     }))
-}
-
-#[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
-pub async fn fetch(
-    client: &crate::transport::Client,
-    custodian: &dyn crate::auth::custody::CredentialCustodian,
-    slot: &CustodySlot,
-    gate: Option<std::sync::Arc<dyn crate::auth::subscription_limit::SubscriptionRequestGate>>,
-    budget: crate::dispatch::lookup::LookupBudget,
-    renewing: Option<&Receipt>,
-) -> Result<Catalog, CatalogError> {
-    use super::usage;
-    use crate::auth::{custody::RefreshRequest, subscription_limit::CatalogRequestDispatch};
-    use crate::dispatch::lookup::{LookupError, get_with_dispatch};
-    use CatalogError::{Changed, Unavailable};
-    let url = match slot.kind() {
-        "codex" => "https://chatgpt.com/backend-api/codex/models?client_version=0.177.3",
-        "grok" => "https://cli-chat-proxy.grok.com/v1/models",
-        _ => return Err(CatalogError::Invalid),
-    };
-    let observed = crate::oauth::unix_seconds().ok_or(Unavailable)?;
-    let before = Binding::new(&custodian.facts(slot).await.map_err(|_| Unavailable)?)?;
-    if before.slot != *slot || renewing.is_some_and(|old| !before.continues(&old.binding)) {
-        return Err(Changed);
-    }
-    let facts = custodian
-        .refresh(
-            slot,
-            RefreshRequest::IfDue {
-                expected: before.fence,
-            },
-        )
-        .await
-        .map_err(|_| Unavailable)?;
-    let current = Binding::new(&facts)?;
-    if !current.continues(&before)
-        || facts
-            .access_expires_at_unix_ms
-            .is_none_or(|e| e / 1000 <= observed)
-    {
-        return Err(Changed);
-    }
-    let mut fields = custodian
-        .fields(slot, &current.fence)
-        .await
-        .map_err(|_| Changed)?;
-    let _hold = fields.take_hold();
-    let req =
-        usage::authenticated(client, slot.kind(), url, fields, true).map_err(|_| Unavailable)?;
-    let mut dispatch = CatalogRequestDispatch::new(gate);
-    let reply = get_with_dispatch(client, req, budget, LIMIT, &mut |failure| {
-        dispatch
-            .observe(failure.map(crate::transport::Failure::transmission))
-            .map_err(|_| LookupError::DispatchDenied)
-    })
-    .await
-    .map_err(|_| Unavailable)?;
-    if reply.status.as_u16() != 200 || !usage::is_json(&reply.headers) {
-        return Err(Unavailable);
-    }
-    let catalog = Catalog::decode(&reply.body, &facts, observed)?;
-    if let Some(old) = renewing {
-        old.renew(&catalog, observed)?;
-    }
-    Ok(catalog)
 }
