@@ -1,7 +1,7 @@
 //! One durable agent tree per root session.
 //!
 //! Nodes, grants, attempts, sealed candidates, workspace rows, mail, the
-//! operation ledger, the epoch and its frozen roster, the per-cell budget, the
+//! operation ledger, the epoch and its frozen roster, the
 //! ten tool executors, the process hub, and the tree's own projection.
 //!
 //! It runs **no** inference loop and never opens a session. What a session is,
@@ -75,7 +75,6 @@
     )
 )]
 
-pub mod cell_budget;
 pub mod epoch;
 pub mod store;
 pub mod tree;

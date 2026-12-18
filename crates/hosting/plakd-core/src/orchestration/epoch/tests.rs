@@ -210,3 +210,20 @@ fn the_digest_covers_the_closure_and_the_working_set() {
         .push(name("review"));
     assert!(!edited.digest_matches());
 }
+
+/// The frozen agents-per-cell bound is lower-only, and the ceiling is left
+/// out of the stored snapshot so older digests still match.
+#[test]
+fn the_agents_per_cell_bound_is_lower_only_and_the_ceiling_is_not_written() {
+    let frozen = |value| {
+        let mut input = RosterInput::test_working_set("fixture-tuple");
+        input.bounds.max_agents_per_cell = value;
+        OrchestrationSnapshot::freeze(input)
+    };
+    for (configured, frozen_bound) in [(0, 1), (1, 1), (3, 3), (8, 8), (u16::MAX, 8)] {
+        assert_eq!(frozen(configured).max_agents_per_cell, frozen_bound);
+    }
+    let json = |value| serde_json::to_string(&frozen(value)).unwrap();
+    assert!(!json(8).contains("max_agents_per_cell"));
+    assert!(json(3).contains("\"max_agents_per_cell\":3"));
+}

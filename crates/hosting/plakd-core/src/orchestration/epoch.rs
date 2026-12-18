@@ -12,7 +12,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use plakous::model::sha256_hex;
 use serde::{Deserialize, Serialize};
 
-use crate::orchestration::cell_budget::CEILING_MAX_AGENTS_PER_CELL;
 use crate::orchestration::protocol::{
     DEFAULT_DIRECT_CHILDREN, DEFAULT_GRANT_DEPTH, DEFAULT_TREE_ATTEMPTS, DEFAULT_TREE_NODES,
     Delegation, MAX_DIRECT_CHILDREN, MAX_TREE_ATTEMPTS, MAX_TREE_DEPTH, MAX_TREE_NODES,
@@ -213,28 +212,13 @@ impl BindHints {
         self.pinnable.is_empty() && self.no_native_protocol.is_empty()
     }
 
-    /// May a template binding pin `account` at all?
-    #[must_use]
-    pub fn admits_account(&self, account: &str) -> bool {
-        self.pinnable.contains(account)
-    }
-
-    /// Does `account` speak no native protocol?
-    #[must_use]
-    pub fn refuses_native_protocol(&self, account: &str) -> bool {
-        self.no_native_protocol.contains(account)
-    }
-
-    /// Hints built from two name lists, for a caller that has the roster as
-    /// slices — a test fixture, or a product whose roster is `&[&str]`.
+    /// Hints built from two name lists, for a test fixture.
+    #[cfg(any(test, feature = "test-support"))]
     #[must_use]
     pub fn from_names(pinnable: &[&str], no_native_protocol: &[&str]) -> Self {
-        Self::new(name_set(pinnable), name_set(no_native_protocol))
+        let set = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+        Self::new(set(pinnable), set(no_native_protocol))
     }
-}
-
-fn name_set(names: &[&str]) -> BTreeSet<String> {
-    names.iter().map(|name| (*name).to_owned()).collect()
 }
 
 /// Genesis freeze of root bind + working set. Child bind reads this, not a
@@ -279,13 +263,10 @@ pub struct OrchestrationSnapshot {
     /// `MAX_TREE_ATTEMPTS`.
     #[serde(default = "default_max_attempts")]
     pub max_attempts: u16,
-    /// Agents one Code Mode cell may admit in this epoch;
-    /// lower-only against `CEILING_MAX_AGENTS_PER_CELL`. Frozen here, like the
-    /// four tree bounds, so a config edit never moves a running tree's
-    /// ceiling, and inside the digest like them too: the digest covers this
-    /// epoch's bind authority, and a ceiling that decides whether a spawn is
-    /// admitted is part of it. Still written only when it departs from the
-    /// ceiling, so the serialized shape is unchanged.
+    /// The configured agents-per-Code-Mode-cell bound, clamped into
+    /// `1..=MAX_AGENTS_PER_CELL`. No host enforces it; stored epochs and
+    /// their digests carry it, so it stays until a format cut. Written only
+    /// when it departs from the ceiling.
     #[serde(
         default = "default_max_agents_per_cell",
         skip_serializing_if = "is_default_max_agents_per_cell"
@@ -335,8 +316,11 @@ const fn default_max_attempts() -> u16 {
 /// they were.
 pub const STORED_TRANSIENT_RESUMES: u8 = 1;
 
+/// The frozen `max_agents_per_cell` ceiling and default.
+const MAX_AGENTS_PER_CELL: u16 = 8;
+
 const fn default_max_agents_per_cell() -> u16 {
-    CEILING_MAX_AGENTS_PER_CELL
+    MAX_AGENTS_PER_CELL
 }
 
 #[allow(
@@ -344,7 +328,7 @@ const fn default_max_agents_per_cell() -> u16 {
     reason = "serde skip_serializing_if takes a reference"
 )]
 fn is_default_max_agents_per_cell(value: &u16) -> bool {
-    *value == CEILING_MAX_AGENTS_PER_CELL
+    *value == MAX_AGENTS_PER_CELL
 }
 
 /// Root bind frozen into a snapshot.
@@ -408,7 +392,7 @@ impl EpochBounds {
         max_children: DEFAULT_DIRECT_CHILDREN as u16,
         max_nodes: DEFAULT_TREE_NODES as u16,
         max_attempts: DEFAULT_TREE_ATTEMPTS as u16,
-        max_agents_per_cell: CEILING_MAX_AGENTS_PER_CELL,
+        max_agents_per_cell: MAX_AGENTS_PER_CELL,
     };
 }
 
@@ -558,9 +542,7 @@ impl OrchestrationSnapshot {
             max_children: clamp_bound(bounds.max_children, MAX_DIRECT_CHILDREN as u8),
             max_nodes: clamp_bound(bounds.max_nodes, MAX_TREE_NODES as u8),
             max_attempts: bounds.max_attempts.clamp(1, MAX_TREE_ATTEMPTS as u16),
-            max_agents_per_cell: crate::orchestration::cell_budget::clamp_max_agents_per_cell(
-                bounds.max_agents_per_cell,
-            ),
+            max_agents_per_cell: bounds.max_agents_per_cell.clamp(1, MAX_AGENTS_PER_CELL),
             require_review_evidence: false,
             transient_resumes: STORED_TRANSIENT_RESUMES,
             working_set,

@@ -207,7 +207,7 @@ impl ProductAgentTree {
     }
 
     /// The epoch a node binds and reopens under, and whose per-node policy
-    /// (turn ceiling, mint hook, cell budget) applies to
+    /// (turn ceiling, mint hook) applies to
     /// it. `None` for an unknown node.
     #[must_use]
     pub fn epoch_of(&self, node_id: &str) -> Option<&OrchestrationSnapshot> {
