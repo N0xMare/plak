@@ -157,20 +157,13 @@ pub(crate) async fn terminate(
         .map_err(backend_runtime_error)
 }
 
-/// Promotes a foreground process to a job. Natively it runs inline, as a
-/// promotion always has.
-#[cfg(any(test, target_arch = "wasm32"))]
-#[cfg_attr(
-    not(target_arch = "wasm32"),
-    expect(clippy::unused_async, reason = "awaits the runner on wasm32")
-)]
+/// Promotes a foreground process to a job through the runner. Natively
+/// `promote_job` promotes inline with its output reservation.
+#[cfg(target_arch = "wasm32")]
 pub(crate) async fn promote(
     sessions: &JoinedProcessSessions,
     id: JoinedProcessSessionId,
 ) -> Result<(), plakous_tools::ExecutionBackendError> {
-    #[cfg(not(target_arch = "wasm32"))]
-    return backend::promote(sessions, id);
-    #[cfg(target_arch = "wasm32")]
     backend::promote_awaited(sessions, id).await
 }
 

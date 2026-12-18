@@ -55,6 +55,36 @@ fn a_failed_spool_is_reported_before_the_full_output_line() {
 /// closed stdin still being read.
 const FINISHED_PROCESS_YIELD_MS: u64 = 30_000;
 
+/// A canonical start of `command` on the non-login shell with a whole page.
+fn shell_start(
+    command: impl Into<String>,
+    tty: bool,
+    keep_stdin_open: bool,
+    yield_time_ms: u64,
+) -> CanonicalProcessStartRequest {
+    CanonicalProcessStartRequest {
+        command: command.into(),
+        workdir: PathBuf::from("."),
+        login: false,
+        tty,
+        keep_stdin_open,
+        _model_description: None,
+        yield_time_ms,
+        max_output_bytes: PROCESS_OBSERVATION_BYTES,
+    }
+}
+
+/// A canonical write of `input` that keeps stdin open and observes nothing.
+fn keep_open_write(session_id: u64, input: &str) -> CanonicalProcessWriteRequest {
+    CanonicalProcessWriteRequest {
+        session_id,
+        input: input.to_owned(),
+        disposition: CanonicalProcessInputDisposition::KeepOpen,
+        yield_time_ms: None,
+        max_output_bytes: None,
+    }
+}
+
 #[tokio::test]
 async fn process_values_are_demand_driven_and_leave_canonical_text_unchanged()
 -> Result<(), Box<dyn Error>> {
@@ -139,7 +169,8 @@ async fn leftover_jobs_raise_leader_status_and_the_session_id() -> Result<(), Bo
 
 #[cfg(unix)]
 #[tokio::test]
-async fn unified_exec_non_tty_has_null_stdin_and_pty_accepts_input() -> Result<(), Box<dyn Error>> {
+async fn a_start_without_stdin_has_null_stdin_and_a_pty_accepts_input() -> Result<(), Box<dyn Error>>
+{
     let workspace = tempfile::tempdir()?;
     let environment = ExecutionEnvironment::host(
         plakous_tools::ExecutionEnvironmentScope::Run(RunId::from_str(
@@ -153,24 +184,29 @@ async fn unified_exec_non_tty_has_null_stdin_and_pty_accepts_input() -> Result<(
     let tools = ProcessSessionTools::posix_sh()?;
     for command in ["cat", "test -c /dev/stdin"] {
         let result = tools
-            .exec_command_with_update(
+            .start_canonical(
                 &environment,
-                &json!({"cmd": command, "login": false, "yield_time_ms": FINISHED_PROCESS_YIELD_MS}).to_string(),
+                shell_start(command, false, false, FINISHED_PROCESS_YIELD_MS),
                 control.clone(),
             )
             .await?;
-        assert!(result.joined, "non-tty {command} must finish on EOF");
+        assert!(result.joined, "{command} without stdin must finish on EOF");
         assert_eq!(result.projection.exit_code, Some(0));
     }
-    let result = tools.exec_command_with_update(
-        &environment,
-        r#"{"cmd":"read line; printf 'received:%s' \"$line\"","tty":true,"login":false,"yield_time_ms":0}"#,
-        control.clone(),
-    ).await?;
+    let result = tools
+        .start_canonical(
+            &environment,
+            shell_start(r#"read line; printf 'received:%s' "$line""#, true, true, 0),
+            control.clone(),
+        )
+        .await?;
     let handle = result.projection.session_id.ok_or("missing PTY session")?;
-    let result = ProcessSessionTools::write_stdin_with_update(
+    let result = ProcessSessionTools::write_canonical(
         &environment,
-        &json!({"session_id": handle, "chars": "hello\n", "yield_time_ms": FINISHED_PROCESS_YIELD_MS}).to_string(),
+        &CanonicalProcessWriteRequest {
+            yield_time_ms: Some(FINISHED_PROCESS_YIELD_MS),
+            ..keep_open_write(handle, "hello\n")
+        },
         &control,
     )
     .await?;
@@ -1439,8 +1475,7 @@ async fn forced_backend_retirement_prunes_stale_projection_handles() -> Result<(
 
 #[cfg(unix)]
 #[tokio::test]
-async fn codex_output_does_not_turn_a_short_command_into_a_live_session()
--> Result<(), Box<dyn Error>> {
+async fn output_does_not_turn_a_short_command_into_a_live_session() -> Result<(), Box<dyn Error>> {
     use plakous_tools::{
         ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope,
     };
@@ -1454,11 +1489,18 @@ async fn codex_output_does_not_turn_a_short_command_into_a_live_session()
     )?;
     let sessions = environment.joined_process_sessions()?;
     let tools = ProcessSessionTools::posix_sh()?;
-    let result = tools.exec_command_with_update(
-        &environment,
-        r#"{"cmd":"printf first; sleep 0.05; printf second","login":false,"yield_time_ms":5000}"#,
-        OperationContext::new(plakous_model::CancellationToken::new()),
-    ).await?;
+    let result = tools
+        .start_canonical(
+            &environment,
+            shell_start(
+                "printf first; sleep 0.05; printf second",
+                false,
+                false,
+                5_000,
+            ),
+            OperationContext::new(plakous_model::CancellationToken::new()),
+        )
+        .await?;
     assert_eq!(result.projection.output, "firstsecond");
     assert_eq!(result.projection.exit_code, Some(0));
     assert_eq!(result.projection.session_id, None);
@@ -1467,6 +1509,8 @@ async fn codex_output_does_not_turn_a_short_command_into_a_live_session()
     Ok(())
 }
 
+/// A session that exited with more output than one observation holds keeps
+/// its handle, page by page, until its last byte is read and it is joined.
 #[cfg(unix)]
 #[tokio::test]
 async fn exited_output_over_one_observation_remains_correlatable_until_joined()
@@ -1486,49 +1530,86 @@ async fn exited_output_over_one_observation_remains_correlatable_until_joined()
     let sessions = environment.joined_process_sessions()?;
     let tools = ProcessSessionTools::posix_sh()?;
     let control = OperationContext::new(plakous_model::CancellationToken::new());
-    let first = tools.exec_command_with_update(
-        &environment,
-        &format!(
-            r#"{{"cmd":"head -c {OUTPUT_BYTES} /dev/zero | tr '\\0' x","login":false,"yield_time_ms":5000}}"#
-        ),
-        control.clone(),
-    ).await?;
-    assert_eq!(first.projection.output.len(), PROCESS_OBSERVATION_BYTES);
-    assert_eq!(first.projection.exit_code, None);
-    assert_eq!(first.status, "running");
-    assert!(!first.joined);
-    let handle = first
+    // The process waits for a line, so the start returns before any output.
+    let started = tools
+        .start_canonical(
+            &environment,
+            shell_start(
+                format!("read go; head -c {OUTPUT_BYTES} /dev/zero | tr '\\0' x"),
+                false,
+                true,
+                0,
+            ),
+            control.clone(),
+        )
+        .await?;
+    assert_eq!(started.projection.output, "");
+    assert_eq!(started.status, "running");
+    let handle = started
         .projection
         .session_id
-        .ok_or("bounded observation lost its continuation handle")?;
-    let first_outcome = first.into_outcome()?;
+        .ok_or("a waiting start lost its continuation handle")?;
+    let mut cursor = JoinedProcessOutputCursor::new(started.cursor);
+    let started_outcome = started.into_outcome()?;
     assert!(matches!(
-        process_session_update(&first_outcome),
+        process_session_update(&started_outcome),
         Some(ProcessSessionUpdate::Promoted { .. })
     ));
+    ProcessSessionTools::write_canonical(&environment, &keep_open_write(handle, "go\n"), &control)
+        .await?;
+    let session = ProcessSessionTools::session(&environment, handle)?;
+    let mut changes = session.sessions.job_terminal_changes();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while session
+            .sessions
+            .joined_terminal_status(session.id)
+            .is_none()
+        {
+            changes.changed().await?;
+        }
+        Ok::<_, tokio::sync::watch::error::RecvError>(())
+    })
+    .await??;
 
-    let mut final_observation = ProcessSessionTools::write_stdin_with_update(
+    let first = ProcessSessionTools::observe_bounded_with_update(
         &environment,
-        &format!(r#"{{"session_id":{handle},"chars":""}}"#),
+        handle,
+        5_000,
+        PROCESS_OBSERVATION_BYTES,
+        256,
+        cursor,
+        true,
+        ObservationWait::Hint,
         &control,
     )
     .await?;
-    let mut final_bytes = final_observation.projection.output.len();
+    assert_eq!(first.projection.output.len(), PROCESS_OBSERVATION_BYTES);
+    assert_eq!(first.projection.exit_code, None);
+    assert_eq!(first.projection.session_id, Some(handle));
+    assert_eq!(first.status, "running");
+    assert!(!first.joined);
+    cursor = JoinedProcessOutputCursor::new(first.cursor);
+
+    let mut final_bytes = 0_usize;
+    let mut final_observation = first;
     for _ in 0..8 {
-        if final_observation.joined {
-            break;
-        }
-        final_observation = ProcessSessionTools::observe_with_update(
+        final_observation = ProcessSessionTools::observe_bounded_with_update(
             &environment,
             handle,
             5_000,
-            None,
-            JoinedProcessOutputCursor::new(final_observation.cursor),
+            PROCESS_OBSERVATION_BYTES,
+            256,
+            cursor,
             true,
+            ObservationWait::Hint,
             &control,
         )
         .await?;
         final_bytes = final_bytes.saturating_add(final_observation.projection.output.len());
+        cursor = JoinedProcessOutputCursor::new(final_observation.cursor);
+        if final_observation.joined {
+            break;
+        }
     }
     assert_eq!(final_bytes, OUTPUT_BYTES - PROCESS_OBSERVATION_BYTES);
     assert_eq!(final_observation.projection.session_id, None);
@@ -1609,10 +1690,11 @@ async fn join_before_return_keeps_the_head_and_the_tail_of_a_long_log() -> Resul
     Ok(())
 }
 
+/// Observations of a PTY session page at exactly one bound and resume at
+/// exactly the byte the last one ended on.
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn codex_observations_accumulate_one_bound_and_resume_exactly() -> Result<(), Box<dyn Error>>
-{
+async fn observations_accumulate_one_bound_and_resume_exactly() -> Result<(), Box<dyn Error>> {
     use plakous_tools::{
         ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope,
     };
@@ -1627,86 +1709,116 @@ async fn codex_observations_accumulate_one_bound_and_resume_exactly() -> Result<
     )?;
     let tools = ProcessSessionTools::posix_sh()?;
     let control = OperationContext::new(plakous_model::CancellationToken::new());
-    let first = tools.exec_command_with_update(
-        &environment,
-        &format!(
-            r#"{{"cmd":"stty -echo; head -c {TOTAL_BYTES} /dev/zero | tr '\\0' x; read ignored","login":false,"tty":true}}"#
-        ),
-        control.clone(),
-    ).await?;
-    assert_eq!(first.projection.output.len(), PROCESS_OBSERVATION_BYTES);
-    assert_eq!(first.cursor, PROCESS_OBSERVATION_BYTES as u64);
-    let handle = first
+    // `ready` shows the terminal no longer echoes; the output then waits for
+    // a line, so every page below is already buffered when it is read.
+    let started = tools
+        .start_canonical(
+            &environment,
+            shell_start(
+                format!(
+                    "stty -echo; printf ready; read go; \
+                     head -c {TOTAL_BYTES} /dev/zero | tr '\\0' x; read ignored"
+                ),
+                true,
+                true,
+                0,
+            ),
+            control.clone(),
+        )
+        .await?;
+    let handle = started
         .projection
         .session_id
-        .ok_or("expected retained output")?;
+        .ok_or("expected a live PTY session")?;
+    let mut ready = started.projection.output;
+    let mut base = started.cursor;
+    while ready != "ready" {
+        let observed = ProcessSessionTools::observe_bounded_with_update(
+            &environment,
+            handle,
+            5_000,
+            PROCESS_OBSERVATION_BYTES,
+            256,
+            JoinedProcessOutputCursor::new(base),
+            true,
+            ObservationWait::Output,
+            &control,
+        )
+        .await?;
+        assert!(!observed.projection.output.is_empty(), "no ready line");
+        ready.push_str(&observed.projection.output);
+        base = observed.cursor;
+    }
+    ProcessSessionTools::write_canonical(&environment, &keep_open_write(handle, "go\n"), &control)
+        .await?;
 
-    // Empty writes observe only currently buffered bytes. Wait for the producer
-    // through a non-consuming backend cursor before asserting exact page sizes.
+    // Wait for the producer through a non-consuming backend cursor before
+    // asserting exact page sizes.
     let session = ProcessSessionTools::session(&environment, handle)?;
-    let mut buffered_cursor = JoinedProcessOutputCursor::new(first.cursor);
+    let total = base + TOTAL_BYTES as u64;
+    let mut buffered_cursor = JoinedProcessOutputCursor::new(base);
     let buffering_started = std::time::Instant::now();
-    while buffered_cursor.get() < TOTAL_BYTES as u64 {
+    while buffered_cursor.get() < total {
         buffered_cursor = session
             .sessions
             .poll_from(session.id, buffered_cursor, TOTAL_BYTES, 256)?
             .next_cursor();
         assert!(
             buffering_started.elapsed() < std::time::Duration::from_secs(5),
-            "producer output did not reach the retained buffer: {} / {TOTAL_BYTES}",
+            "producer output did not reach the retained buffer: {} / {total}",
             buffered_cursor.get(),
         );
         std::thread::yield_now();
     }
-    assert_eq!(buffered_cursor.get(), TOTAL_BYTES as u64);
-    assert_eq!(lock_process_cursor(&session.cursor).get(), first.cursor);
+    assert_eq!(buffered_cursor.get(), total);
+    assert_eq!(lock_process_cursor(&session.cursor).get(), base);
 
-    let second = ProcessSessionTools::write_stdin_with_update(
-        &environment,
-        &format!(r#"{{"session_id":{handle},"chars":""}}"#),
-        &control,
-    )
-    .await?;
-    assert_eq!(second.projection.output.len(), PROCESS_OBSERVATION_BYTES);
-    assert_eq!(second.cursor, (2 * PROCESS_OBSERVATION_BYTES) as u64);
-    assert_eq!(second.projection.session_id, Some(handle));
-
-    let final_observation = ProcessSessionTools::write_stdin_with_update(
-        &environment,
-        &format!(r#"{{"session_id":{handle},"chars":""}}"#),
-        &control,
-    )
-    .await?;
-    assert_eq!(final_observation.projection.output, "x".repeat(17));
-    assert_eq!(final_observation.cursor, TOTAL_BYTES as u64);
-    assert!(!final_observation.joined);
-    assert_eq!(final_observation.projection.session_id, Some(handle));
-    let mut joined = ProcessSessionTools::write_stdin_with_update(
-        &environment,
-        &format!(r#"{{"session_id":{handle},"chars":"\n"}}"#),
-        &control,
-    )
-    .await?;
-    for _ in 0..8 {
-        if joined.joined {
-            break;
-        }
-        joined = ProcessSessionTools::observe_with_update(
+    let mut cursor = base;
+    for expected in [PROCESS_OBSERVATION_BYTES, PROCESS_OBSERVATION_BYTES, 17] {
+        let page = ProcessSessionTools::observe_bounded_with_update(
             &environment,
             handle,
             0,
-            None,
-            JoinedProcessOutputCursor::new(joined.cursor),
-            true,
+            PROCESS_OBSERVATION_BYTES,
+            256,
+            JoinedProcessOutputCursor::new(cursor),
+            false,
+            ObservationWait::Hint,
             &control,
         )
         .await?;
-        assert_eq!(joined.projection.output, "");
-        assert_eq!(joined.cursor, TOTAL_BYTES as u64);
+        assert_eq!(page.projection.output, "x".repeat(expected));
+        assert_eq!(page.cursor, cursor + expected as u64);
+        assert_eq!(page.projection.session_id, Some(handle));
+        assert!(!page.joined);
+        cursor = page.cursor;
     }
-    assert!(joined.joined);
-    assert_eq!(joined.cursor, TOTAL_BYTES as u64);
-    assert_eq!(joined.projection.output, "");
+    assert_eq!(cursor, total);
+
+    ProcessSessionTools::write_canonical(&environment, &keep_open_write(handle, "\n"), &control)
+        .await?;
+    let mut joined = None;
+    for _ in 0..8 {
+        let observed = ProcessSessionTools::observe_bounded_with_update(
+            &environment,
+            handle,
+            5_000,
+            PROCESS_OBSERVATION_BYTES,
+            256,
+            JoinedProcessOutputCursor::new(cursor),
+            true,
+            ObservationWait::Hint,
+            &control,
+        )
+        .await?;
+        assert_eq!(observed.projection.output, "");
+        assert_eq!(observed.cursor, total);
+        if observed.joined {
+            joined = Some(observed);
+            break;
+        }
+    }
+    let joined = joined.ok_or("the session never joined")?;
     assert_eq!(joined.projection.session_id, None);
     Ok(())
 }

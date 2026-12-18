@@ -120,7 +120,7 @@ not (
   | test(host_capacity_refuses_the_129th_start_across_services_before_spawn)
   | test(host_service_ignoring_sigterm_is_killed_after_the_grace)
   | test(an_exited_session_reports_its_joined_status_while_active_and_after_retirement)
-  | test(codex_observations_accumulate_one_bound_and_resume_exactly)
+  | test(observations_accumulate_one_bound_and_resume_exactly)
   | test(the_whole_fetch_deadline_bounds_a_stalled_peer)
   | test(deadline_bounds_the_wait_behind_an_in_flight_fetch))
 | (test(service::delegation::tests::loss::)
@@ -203,7 +203,7 @@ default-filter = '''
   | test(host_capacity_refuses_the_129th_start_across_services_before_spawn)
   | test(host_service_ignoring_sigterm_is_killed_after_the_grace)
   | test(an_exited_session_reports_its_joined_status_while_active_and_after_retirement)
-  | test(codex_observations_accumulate_one_bound_and_resume_exactly)
+  | test(observations_accumulate_one_bound_and_resume_exactly)
   | test(the_whole_fetch_deadline_bounds_a_stalled_peer)
   | test(deadline_bounds_the_wait_behind_an_in_flight_fetch)
 '''

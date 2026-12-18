@@ -747,26 +747,6 @@ impl ProcessSessionTools {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn codex_shell(
-        &self,
-        requested: Option<&str>,
-        login: bool,
-    ) -> Result<JoinedProcessShellProfile, ToolRuntimeError> {
-        let profile = if login {
-            &self.login_shell
-        } else {
-            &self.shell
-        };
-        if requested.is_some_and(|requested| requested != profile.executable().to_string_lossy()) {
-            return Err(ToolRuntimeError::new(
-                ToolRuntimeErrorKind::InvalidArguments,
-                "requested shell is not the enrolled shell profile",
-            ));
-        }
-        Ok(profile.clone())
-    }
-
     pub(crate) fn session(
         environment: &plakous_tools::ExecutionEnvironment,
         handle: u64,
@@ -793,35 +773,6 @@ impl ProcessSessionTools {
             pending_utf8,
             quiet_polls,
         })
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn observe_with_update(
-        environment: &plakous_tools::ExecutionEnvironment,
-        handle: u64,
-        yield_time_ms: u64,
-        max_output_tokens: Option<u64>,
-        cursor: JoinedProcessOutputCursor,
-        may_join: bool,
-        control: &OperationContext,
-    ) -> Result<ProcessExecutionResult, ToolRuntimeError> {
-        let max_bytes = max_output_tokens
-            .and_then(|tokens| tokens.checked_mul(4))
-            .and_then(|bytes| usize::try_from(bytes).ok())
-            .unwrap_or(PROCESS_OBSERVATION_BYTES)
-            .clamp(1, PROCESS_OBSERVATION_BYTES);
-        Self::observe_bounded_with_update(
-            environment,
-            handle,
-            yield_time_ms,
-            max_bytes,
-            256,
-            cursor,
-            may_join,
-            ObservationWait::Hint,
-            control,
-        )
-        .await
     }
 
     /// One model-facing observation of a running session: everything it
