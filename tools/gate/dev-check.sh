@@ -576,7 +576,7 @@ run_static_tree_checks() {
   local failed=''
   echo "== fmt =="
   cargo fmt --all --check || failed=fmt
-  # Ruff covers the maintainer Python trees, excluding vendor.
+  # Ruff covers the maintainer Python trees.
   echo "== ruff =="
   ruff check tools tests/tooling || failed="${failed:+$failed }ruff"
   ruff format --check tools tests/tooling || failed="${failed:+$failed }ruff-format"

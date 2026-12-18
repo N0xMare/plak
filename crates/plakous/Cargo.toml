@@ -41,9 +41,8 @@ web-fetch = ["dep:htmd", "dep:url", "plakous-providers/transport", "dep:futures-
 # TypeScript, micro-monty for Python. Pure Rust, `wasm32-unknown-unknown`
 # compatible, with durable suspend and resume of a cell waiting on tool calls.
 # `code_mode_registrations` packages them as `exec` and `wait` tools over an
-# embedder's nested tools and cell store. The `exec` pragma parser comes from
-# the vendored protocol snapshot.
-codemode = ["dep:djs-core", "dep:djs-prelude", "dep:getrandom", "dep:micro-monty", "dep:plakous-codex-code-mode-protocol", "dep:thiserror"]
+# embedder's nested tools and cell store.
+codemode = ["dep:djs-core", "dep:djs-prelude", "dep:getrandom", "dep:micro-monty", "dep:thiserror"]
 # The decoding tool-result image normalizer (`plakous::tools::ToolImageDecoder`):
 # png, jpeg, gif and webp within host-given decode limits, area-averaged
 # downscaling and re-encoding. Pure Rust, `wasm32-unknown-unknown` compatible.
@@ -127,7 +126,6 @@ plakous-agent.workspace = true
 djs-core = { workspace = true, optional = true }
 djs-prelude = { workspace = true, optional = true }
 micro-monty = { workspace = true, optional = true }
-plakous-codex-code-mode-protocol = { workspace = true, optional = true }
 plakous-image = { workspace = true, optional = true }
 plakous-model.workspace = true
 serde = { workspace = true, features = ["derive"] }

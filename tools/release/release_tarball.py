@@ -6,7 +6,7 @@ The tarball holds one top-level directory `plak-<version>-<triple>/` with the
 repository `LICENSE`, `THIRD-PARTY` (third-party material any executable
 reaches through normal dependency edges for the target), and
 `licenses/<name>-<version>/` with the license and NOTICE files those packages
-ship, vendored code included. The closure is the release builds', not the
+ship. The closure is the release builds', not the
 workspace-unified resolve: the same Cargo resolutions as
 `tools/build/shipping-artifacts.sh` (each executable alone, at its default
 features), from `cargo tree -e normal`, with each package's license and
@@ -144,10 +144,9 @@ def release_closure(triple: str) -> set[tuple[str, str]]:
 
 
 def _carries_third_party_material(package: dict, members: set[str]) -> bool:
-    """Includes the facade because its tool descriptions and schemas are adapted."""
-    if package["id"] not in members or package["name"] == "plakous":
-        return True
-    return (package.get("metadata") or {}).get("plakous", {}).get("layer") == "vendor"
+    """Includes the facade because it adapts third-party tool descriptions,
+    schemas and the Code Mode pragma parser."""
+    return package["id"] not in members or package["name"] == "plakous"
 
 
 def third_party(metadata: dict, linked: set[tuple[str, str]] | None = None) -> list[dict]:

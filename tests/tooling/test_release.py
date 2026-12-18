@@ -57,7 +57,7 @@ def write_executables(directory: pathlib.Path, tag: str = "one") -> None:
 
 
 def fake_metadata(base: pathlib.Path) -> dict:
-    """plak-gateway -> (plakous, vendored protocol); plak-runner -> registry
+    """plak-gateway -> plakous; plak-runner -> registry
     `left`; `left` -> `deep`; plak -> `left`.
 
     `testonly` is a dev edge and `buildonly` is a build edge; neither is linked.
@@ -98,14 +98,6 @@ def fake_metadata(base: pathlib.Path) -> dict:
             },
         ),
         package(
-            "vendored-protocol",
-            base / "ws/crates/plakous/vendor/protocol",
-            None,
-            "Apache-2.0",
-            {"LICENSE": "apache", "NOTICE": "notice text", "README.md": "no"},
-        )
-        | {"metadata": {"plakous": {"layer": "vendor"}}},
-        package(
             "left",
             base / "registry/left",
             registry,
@@ -125,14 +117,12 @@ def fake_metadata(base: pathlib.Path) -> dict:
         node(
             "plak-gateway-id",
             ("plakous-id", normal),
-            ("vendored-protocol-id", normal),
             ("testonly-id", [{"kind": "dev", "target": None}]),
             ("buildonly-id", [{"kind": "build", "target": None}]),
         ),
         node("plak-runner-id", ("left-id", normal)),
         node("plak-id", ("left-id", normal)),
         node("plakous-id"),
-        node("vendored-protocol-id"),
         node("left-id", ("deep-id", normal)),
         node("deep-id"),
         node("testonly-id"),
@@ -143,7 +133,6 @@ def fake_metadata(base: pathlib.Path) -> dict:
         "plak-runner-id",
         "plak-id",
         "plakous-id",
-        "vendored-protocol-id",
     ]
     return {
         "packages": packages,
@@ -231,9 +220,6 @@ class ReleaseTarballTests(unittest.TestCase):
                         f"{stem}/licenses/plakous-1.0.0",
                         f"{stem}/licenses/plakous-1.0.0/LICENSE",
                         f"{stem}/licenses/plakous-1.0.0/NOTICE",
-                        f"{stem}/licenses/vendored-protocol-1.0.0",
-                        f"{stem}/licenses/vendored-protocol-1.0.0/LICENSE",
-                        f"{stem}/licenses/vendored-protocol-1.0.0/NOTICE",
                     ]
                 ),
             )
@@ -257,7 +243,7 @@ class ReleaseTarballTests(unittest.TestCase):
                 archive.extractfile(f"{stem}/LICENSE").read(), (ROOT / "LICENSE").read_bytes()
             )
         listed = [line.split()[0] for line in third_party.splitlines()[3:]]
-        self.assertEqual(listed, ["deep", "left", "plakous", "vendored-protocol"])
+        self.assertEqual(listed, ["deep", "left", "plakous"])
         self.assertIn("left 1.0.0  MIT OR Apache-2.0  https://example.invalid/left", third_party)
         self.assertIn("plakous 1.0.0  MIT", third_party)
         self.assertEqual(
@@ -327,7 +313,7 @@ class ReleaseTarballTests(unittest.TestCase):
         with self.assertRaisesRegex(release_tarball.ReleaseError, "unparsed"):
             release_tarball.parse_tree_package("not a package")
 
-    def test_exact_closure_drops_unified_edges_and_keeps_vendored(self) -> None:
+    def test_exact_closure_drops_unified_edges(self) -> None:
         metadata = fake_metadata(self.base / "meta")
         registry = "registry+https://github.com/rust-lang/crates.io-index"
         for name in ("jj-lib", "gix"):
@@ -353,18 +339,17 @@ class ReleaseTarballTests(unittest.TestCase):
                         {"pkg": f"{name}-id", "dep_kinds": [{"kind": None, "target": None}]}
                     )
         unified = [package["name"] for package in release_tarball.third_party(metadata)]
-        self.assertEqual(unified, ["deep", "gix", "jj-lib", "left", "plakous", "vendored-protocol"])
+        self.assertEqual(unified, ["deep", "gix", "jj-lib", "left", "plakous"])
         linked = {
             ("plak-gateway", "1.0.0"),
             ("plak-runner", "1.0.0"),
             ("plak", "1.0.0"),
             ("plakous", "1.0.0"),
-            ("vendored-protocol", "1.0.0"),
             ("left", "1.0.0"),
             ("deep", "1.0.0"),
         }
         exact = [package["name"] for package in release_tarball.third_party(metadata, linked)]
-        self.assertEqual(exact, ["deep", "left", "plakous", "vendored-protocol"])
+        self.assertEqual(exact, ["deep", "left", "plakous"])
         metadata["packages"].append(dict(metadata["packages"][-1], id="gix-other"))
         with self.assertRaisesRegex(release_tarball.ReleaseError, "ambiguous package gix"):
             release_tarball.third_party(metadata, linked | {("gix", "1.0.0")})
@@ -701,7 +686,7 @@ case "$1" in
       *) cat {self.metadata} ;; esac ;;
   tree)
     case "$*" in
-      *"-p plak-gateway"*) printf '%s\\n' 'plak-gateway v1.0.0' 'plakous v1.0.0' 'vendored-protocol v1.0.0' ;;
+      *"-p plak-gateway"*) printf '%s\\n' 'plak-gateway v1.0.0' 'plakous v1.0.0' ;;
       *"-p plak") printf '%s\\n' 'plak v1.0.0' 'left v1.0.0' 'deep v1.0.0' ;;
       *) printf '%s\\n' 'plak-runner v1.0.0' 'left v1.0.0' 'deep v1.0.0' ;;
     esac ;;
@@ -781,7 +766,7 @@ esac""",
                         archive.extractfile(f"plak-{VERSION}-{triple}/THIRD-PARTY").read().decode()
                     )
                 listed = [line.split()[0] for line in third_party.splitlines()[3:]]
-                self.assertEqual(listed, ["deep", "left", "plakous", "vendored-protocol"])
+                self.assertEqual(listed, ["deep", "left", "plakous"])
                 self.assertNotIn("jj-lib", third_party)
                 calls = self.log.read_text().splitlines()
                 builds = [line for line in calls if line.startswith("cargo build")]

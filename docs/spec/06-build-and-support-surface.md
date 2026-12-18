@@ -4,8 +4,7 @@
 
 Plak and Plakous release as one exact cohort. Workspace packages inherit
 the workspace version and internal dependencies; each packaged manifest
-selects its exact cohort. The vendored Code Mode protocol keeps its upstream
-version and is pinned exactly. The registry cohort is defined in §6.5;
+selects its exact cohort. The registry cohort is defined in §6.5;
 a checkout is a complete build.
 Compatibility is limited to the [persisted-version rules](00-overview.md#persisted-versions).
 
@@ -61,8 +60,7 @@ client; no retired alias or shim ships under it.
 
 Cargo metadata owns layout, layers, classes and edges; directory placement
 grants no dependency permission. The checker refuses unreviewed changes and
-nested exclusions; `.plak` is excluded. The vendor crate keeps upstream
-metadata/lints and depends on no workspace crate. The facade's private coding menus
+nested exclusions; `.plak` is excluded. The facade's private coding menus
 may use packs; its prompt module depends on neither packs nor the coding
 menus. Product selection stays in the product. The facade re-exports no host
 authority. The host layer includes protocol contracts and `plakd-core`,
@@ -118,8 +116,7 @@ pin the supported surface (05 §1.1).
 
 Embedded assets live in the package that embeds them. The workspace checker
 keeps `include_str!` and `include_bytes!` inside the package root, including
-in tests. The vendored Code Mode protocol snapshot retains its upstream license,
-notice and provenance.
+in tests.
 
 ## 4. Product features
 
@@ -127,8 +124,8 @@ Features are additive; add a feature only for an independently useful
 capability or cost boundary. Build flags do not change serialized
 capability vocabulary or supply account readiness. The host owns route
 metadata and presentation. Native routes do not imply Code Mode. The
-`codemode` feature links only the in-process evaluator engines and the
-vendored Code Mode protocol, no provider or credential, and also builds for
+`codemode` feature links only the in-process evaluator engines, no provider
+or credential, and also builds for
 `wasm32-unknown-unknown`. The neutral named-state
 JSON carrier is always on. MCP is independent except under full; its auth
 implementation is not a public auth feature. Manifest edges own the
@@ -184,7 +181,7 @@ Inspect the release selection, not all-features test output.
 
 ## 5. Unsafe surface
 
-All local production Rust, including vendor and evaluator code, forbids
+All local production Rust, including evaluator code, forbids
 unsafe. Upstream dependencies may implement safe APIs with unsafe
 internals. Lint and rustdoc inventories live in the workspace and crate
 manifests; no lint exception without focused review and a spec change.
@@ -289,7 +286,7 @@ of the tree. Musl uses the pinned static-PIE toolchain selection (§6.1).
 
 The registry release is `plakous` and its workspace dependency closure,
 including optional dependencies but excluding dev-only edges. Publish
-the cohort in dependency order and reuse the already-indexed vendor pin.
+the cohort in dependency order.
 Dev-dependencies between publishable packages are path-only so Cargo
 omits them from the registry manifests. Verify the packaged cohort
 against a local registry overlay before publication.
@@ -380,10 +377,11 @@ The portable library closures stay free of both.
 
 ### 7.2 Licenses
 
-Workspace MIT does not relicense vendored code. The published `plakous`
-facade package is MIT; its NOTICE attributes the adapted pi tool descriptions
-and schemas, and the release third-party inventory lists the facade with that
-notice. Review allowances by crate and license, not blanket
+Workspace MIT does not relicense adapted third-party code. The published
+`plakous` facade package is MIT; its NOTICE attributes the adapted pi tool
+descriptions and schemas and the Apache-2.0 Codex Code Mode pragma parser and
+descriptions, whose license it ships as `LICENSE-APACHE`, and the release
+third-party inventory lists the facade with that notice. Review allowances by crate and license, not blanket
 permission for a source or license kind.
 Include supplemental upstream attributions and full licenses in release
 notices; the allowlist and confidence threshold live in cargo-deny policy.
@@ -397,12 +395,9 @@ Code Mode uses the facade's in-process djs and micro-monty evaluators. No
 upstream Codex remote client or official native host binary is part of this
 execution path.
 
-The Codex Code Mode pragma parser and description renderer come from
-`plakous-codex-code-mode-protocol`, a workspace path package under
-`crates/plakous/vendor/`, not a Git source. It is a reviewed Apache-2.0
-snapshot of upstream Codex that keeps the upstream `LICENSE` and `NOTICE`;
-its `PROVENANCE.md` records the upstream revision and the exact files and
-digests copied, and a re-vendor follows its update steps.
+The Codex Code Mode pragma parser is adapted into the facade's
+`codemode/presentation/exec/description.rs`; its header and the facade
+`NOTICE` name the upstream revision.
 
 ### 7.4 What is deliberately not depended on
 

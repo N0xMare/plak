@@ -200,7 +200,7 @@ Local verification is the authoritative gate for every layer above; chapter 06
 Density is an informational physical-line report by production ownership,
 not a gate or cap. `tools/perf/check_prod_loc.py` owns the ownership rules;
 check each production source is classified once and exclude test-only,
-generated and vendored sources as defined by the reporter.
+generated sources as defined by the reporter.
 
 ## 2. Offline test conventions
 

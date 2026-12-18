@@ -7,7 +7,7 @@ the workspace.
 A file belongs to the package whose
 directory is its longest prefix. A change to a workspace-wide Cargo input
 (the root manifest, the lockfile, toolchain, lint or nextest config) touches
-every package, as does a change to the vendored renderer snapshot. The
+every package. The
 batch filter adds consumers of runtime binaries beyond Cargo's graph. Other
 files outside any package, such as docs and Python tooling, touch none.
 
@@ -49,7 +49,7 @@ WORKSPACE_INPUTS = {
     "tools/gate/test-tmpdir.sh",
     "tools/gate/dev-tools.pins",
 }
-WORKSPACE_PREFIXES = (".cargo/", "crates/plakous/vendor/codex-code-mode-protocol/")
+WORKSPACE_PREFIXES = (".cargo/",)
 # A fixture crate is a normal package input; loose shared fixtures are not.
 SHARED_TEST_PREFIX = "tests/fixtures/"
 # These binaries and protocols can affect tests without a Cargo dependency

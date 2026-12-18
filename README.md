@@ -227,9 +227,9 @@ is the published `plakous` facade package. Third-party notices are in
 
 Third-party material keeps its upstream license:
 
-- The OpenAI Codex Code Mode protocol snapshot (Apache-2.0) in
-  `crates/plakous/vendor/codex-code-mode-protocol/` carries its upstream
-  license and attribution.
+- The Code Mode `exec` pragma parser and `exec`/`wait` descriptions are
+  adapted from OpenAI Codex (Apache-2.0); `crates/plakous/NOTICE` carries the
+  upstream attribution and `crates/plakous/LICENSE-APACHE` its license.
 - The `plakous` facade links the in-process Code Mode evaluators: micro-monty
   for Python (`MIT AND PSF-2.0 AND Unicode-3.0`) and djs for JavaScript
   (`MIT OR Apache-2.0`). The release `THIRD-PARTY` inventory records their

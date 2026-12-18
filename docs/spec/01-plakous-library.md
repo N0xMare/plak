@@ -4631,8 +4631,8 @@ a result's text and images would pass that bound, the text gets fewer tokens
 
 `plakous::codemode::presentation` holds the model-visible text of `exec` and
 `wait` as pure text and schema over a catalog, for both runtimes, including
-the Lark grammars. The pragma parser comes from the vendored protocol
-snapshot (chapter 06 §7.3).
+the Lark grammars. The pragma parser is adapted from upstream Codex
+(chapter 06 §7.2).
 
 ### 9.2 Retired local composition
 

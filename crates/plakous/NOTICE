@@ -5,3 +5,20 @@ File and shell tool descriptions and schemas adapted from pi
 - pi 1.10.0 (condensed descriptions): Copyright (c) 2026 Earendil Inc.
 - pi 1.1.0 (file and shell tool schemas): Copyright (c) 2025 Mario Zechner.
 The MIT terms are in LICENSE.
+
+Code Mode material adapted from OpenAI Codex
+(https://github.com/openai/codex), under the Apache License, Version 2.0:
+- `exec` pragma parser (src/codemode/presentation/exec/description.rs), from
+  codex-rs/code-mode-protocol/src/description.rs at revision
+  b1a547b1f73ce86205d9222ac19cff334b3b7a2e (version 0.153.3).
+- `exec` and `wait` descriptions (src/codemode/presentation/render_ts.rs),
+  from the same file at rust-v0.173.0, commit
+  fcff6f6317b59220fa4a928b10c8f75cc706960d.
+The Apache-2.0 terms are in LICENSE-APACHE. The upstream NOTICE reads:
+
+  OpenAI Codex
+  Copyright 2025 OpenAI
+
+  This project includes code derived from [Ratatui](https://github.com/ratatui/ratatui), licensed under the MIT license.
+  Copyright (c) 2016-2022 Florian Dehau
+  Copyright (c) 2023-2025 The Ratatui Developers
