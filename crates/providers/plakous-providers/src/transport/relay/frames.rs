@@ -83,6 +83,17 @@ impl RelayResponse {
         }))
     }
 
+    /// Reads the next data chunk, skipping trailers.
+    pub async fn next_data(&mut self) -> Option<Result<Bytes, Failure>> {
+        loop {
+            match self.next_frame().await? {
+                Ok(RelayBodyFrame::Data(bytes)) => return Some(Ok(bytes)),
+                Ok(RelayBodyFrame::Trailers(_)) => {}
+                Err(failure) => return Some(Err(failure)),
+            }
+        }
+    }
+
     /// Detaches, sending owner cancellation only if the shared token is cancelled.
     pub async fn close(mut self) {
         if self.control.cancellation().is_cancelled() {

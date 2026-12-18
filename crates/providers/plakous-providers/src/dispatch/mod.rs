@@ -38,7 +38,9 @@ pub use guard::{Admitted, DispatchGuard, GuardError, Settled};
 use retry::{AttemptFacts, Jitter, ReplaySafety, RetryBudget, RetryFailure, RetryWindow};
 
 use crate::auth::custody::{CredentialFields, pinned};
-use crate::codec::{DecodeCx, DecodeError, DecoderFactory, InBand, Lowered, WireCodec};
+use crate::codec::{
+    DecodeCx, DecodeError, DecoderFactory, InBand, Lowered, Progress, StreamDecoder, WireCodec,
+};
 use crate::registry::{HeaderList, RouteSpec};
 use crate::transport::{
     Bytes, CancellationToken as HttpCancellation, ErrorKind, ExchangeControl, Failure, HeaderMap,
@@ -580,7 +582,6 @@ pub(crate) async fn recover(
     locator: &plakous_model::ModelJournalLocator,
     cancellation: CancellationToken,
 ) -> plakous_model::ModelJournalRecovery {
-    use crate::transport::relay::RelayBodyFrame;
     use crate::transport::relay::{Cancelled, RelayTransmission};
     use plakous_model::ModelJournalRecovery;
 
@@ -646,12 +647,11 @@ pub(crate) async fn recover(
     if !status.is_success() {
         let mut bytes = Vec::new();
         while bytes.len() < MAX_ERROR_BODY && !cancellation.is_cancelled() {
-            match joined(response.next_frame(), &cancellation, &http).await {
-                Some(Ok(RelayBodyFrame::Data(chunk))) => {
+            match joined(response.next_data(), &cancellation, &http).await {
+                Some(Ok(chunk)) => {
                     bytes
                         .extend_from_slice(&chunk[..chunk.len().min(MAX_ERROR_BODY - bytes.len())]);
                 }
-                Some(Ok(RelayBodyFrame::Trailers(_))) => {}
                 Some(Err(_)) => {
                     response.close().await;
                     return ModelJournalRecovery::Unknown;
@@ -674,47 +674,24 @@ pub(crate) async fn recover(
         response.close().await;
         return ModelJournalRecovery::Unknown;
     };
-    let mut sse = SseDecoder::new(limits.sse);
-    let mut remaining = limits.max_bytes;
-    let mut event_budget = limits.max_events;
+    let mut feed = Feed::new(&limits);
     let mut out = Vec::new();
     loop {
-        let frame = joined(response.next_frame(), &cancellation, &http).await;
-        let eof = frame.is_none();
-        let frames = match frame {
-            Some(Ok(RelayBodyFrame::Data(bytes))) => {
-                let Some(left) = remaining.checked_sub(bytes.len()) else {
-                    response.close().await;
-                    return ModelJournalRecovery::Unknown;
-                };
-                remaining = left;
-                sse.push(&bytes)
-            }
-            Some(Ok(RelayBodyFrame::Trailers(_))) => continue,
-            None => sse.finish(),
+        let chunk = match joined(response.next_data(), &cancellation, &http).await {
+            Some(Ok(bytes)) => Some(bytes),
+            None => None,
             Some(Err(_)) => {
                 response.close().await;
                 return ModelJournalRecovery::Unknown;
             }
         };
-        let pushed = match frames {
-            Ok(frames) => frames.into_iter().try_for_each(|frame| {
-                if frame.data().trim() != "[DONE]" {
-                    event_budget = event_budget.checked_sub(1).ok_or_else(|| {
-                        ModelError::new(
-                            ModelErrorKind::ResourceLimit,
-                            "stream event limit exceeded",
-                        )
-                    })?;
-                }
-                decoder.push(frame, &mut out)
-            }),
-            Err(_) if eof => Err(DecodeError::incomplete()),
-            Err(error) => Err(DecodeError::invalid_event(error.to_string())),
-        };
+        let pushed = feed.push(chunk.as_deref(), decoder.as_mut(), &mut out, |_| {});
         out.clear();
         if let Err(error) = pushed {
             response.close().await;
+            let FeedError::Decode(error) = error else {
+                return ModelJournalRecovery::Unknown;
+            };
             let error = error.into_model_error();
             return if error.kind() == ModelErrorKind::IncompleteResponse {
                 ModelJournalRecovery::Unknown
@@ -722,7 +699,7 @@ pub(crate) async fn recover(
                 ModelJournalRecovery::Failure(Box::new(error), None)
             };
         }
-        if eof {
+        if chunk.is_none() {
             break;
         }
     }
@@ -839,9 +816,7 @@ async fn stream(
         output_limit: dispatch.lowered.output_limit,
     };
     let mut decoder = (dispatch.decoder)(&dcx, request_id);
-    let mut sse = SseDecoder::new(dispatch.limits.sse);
-    let mut remaining = dispatch.limits.max_bytes;
-    let mut event_budget = dispatch.limits.max_events;
+    let mut feed = Feed::new(&dispatch.limits);
     let mut out = Vec::new();
     let mut loss = ModelRetryLoss::default();
     let mut delivered = false;
@@ -872,20 +847,12 @@ async fn stream(
             return End::Retry(error, failure);
         };
         let eof = chunk.is_none();
-        let frames = match chunk {
+        let bytes = match chunk {
             Some(Ok(bytes)) => {
                 activity.observe_bytes(&bytes);
-                let Some(left) = remaining.checked_sub(bytes.len()) else {
-                    let _ = body.close().await;
-                    return End::Fail(ModelError::new(
-                        ModelErrorKind::ResourceLimit,
-                        "stream byte limit exceeded",
-                    ));
-                };
-                remaining = left;
-                sse.push(&bytes)
+                Some(bytes)
             }
-            None => sse.finish(),
+            None => None,
             Some(Err(failure)) => {
                 let _ = body.close().await;
                 let error = errors::transport_error(failure);
@@ -902,25 +869,18 @@ async fn stream(
                 };
             }
         };
-        // A residual unterminated frame at EOF is truncation.
-        let pushed = match frames {
-            Ok(frames) => frames.into_iter().try_for_each(|frame| {
-                if frame.data().trim() != "[DONE]" {
-                    event_budget = event_budget.checked_sub(1).ok_or_else(|| {
-                        ModelError::new(
-                            ModelErrorKind::ResourceLimit,
-                            "stream event limit exceeded",
-                        )
-                    })?;
-                }
-                decoder.push(frame, &mut out)?;
-                if let Some(progress) = decoder.progress() {
-                    activity.observe(progress, Instant::now());
-                }
-                Ok(())
-            }),
-            Err(_) if eof => Err(DecodeError::incomplete()),
-            Err(error) => Err(DecodeError::invalid_event(error.to_string())),
+        let pushed = match feed.push(bytes.as_deref(), decoder.as_mut(), &mut out, |progress| {
+            activity.observe(progress, Instant::now());
+        }) {
+            Err(FeedError::ByteLimit) => {
+                let _ = body.close().await;
+                return End::Fail(ModelError::new(
+                    ModelErrorKind::ResourceLimit,
+                    "stream byte limit exceeded",
+                ));
+            }
+            Err(FeedError::Decode(error)) => Err(error),
+            Ok(()) => Ok(()),
         };
         for event in out.drain(..) {
             loss.observe(&event);
@@ -960,6 +920,81 @@ async fn stream(
             End::Done
         }
         Err(error) => decode_failure(error, call, delivered, answered, loss),
+    }
+}
+
+/// One body's SSE framing and stream budgets, feeding the codec's decoder.
+/// A live stream and a journal recovery decode the same bytes through it.
+struct Feed {
+    sse: SseDecoder,
+    remaining_bytes: usize,
+    remaining_events: usize,
+}
+
+/// Why a chunk could not be fed.
+enum FeedError {
+    /// The chunk passes the byte budget; none of it was decoded.
+    ByteLimit,
+    /// Framing, the event budget or the decoder refused.
+    Decode(DecodeError),
+}
+
+impl Feed {
+    fn new(limits: &DispatchLimits) -> Self {
+        Self {
+            sse: SseDecoder::new(limits.sse),
+            remaining_bytes: limits.max_bytes,
+            remaining_events: limits.max_events,
+        }
+    }
+
+    /// Feeds one body chunk, or end of body as `None`, to `decoder`, which
+    /// appends its events to `out`; `progress` sees the decoder's progress
+    /// after each frame. A `[DONE]` sentinel spends no event budget, and a
+    /// residual unterminated frame at end of body is truncation.
+    fn push(
+        &mut self,
+        chunk: Option<&[u8]>,
+        decoder: &mut dyn StreamDecoder,
+        out: &mut Vec<ModelEvent>,
+        mut progress: impl FnMut(Progress),
+    ) -> Result<(), FeedError> {
+        let frames = match chunk {
+            Some(bytes) => {
+                self.remaining_bytes = self
+                    .remaining_bytes
+                    .checked_sub(bytes.len())
+                    .ok_or(FeedError::ByteLimit)?;
+                self.sse.push(bytes)
+            }
+            None => self.sse.finish(),
+        };
+        let frames = frames.map_err(|error| {
+            FeedError::Decode(if chunk.is_none() {
+                DecodeError::incomplete()
+            } else {
+                DecodeError::invalid_event(error.to_string())
+            })
+        })?;
+        frames
+            .into_iter()
+            .try_for_each(|frame| {
+                if frame.data().trim() != "[DONE]" {
+                    self.remaining_events =
+                        self.remaining_events.checked_sub(1).ok_or_else(|| {
+                            ModelError::new(
+                                ModelErrorKind::ResourceLimit,
+                                "stream event limit exceeded",
+                            )
+                        })?;
+                }
+                decoder.push(frame, out)?;
+                if let Some(at) = decoder.progress() {
+                    progress(at);
+                }
+                Ok(())
+            })
+            .map_err(FeedError::Decode)
     }
 }
 
@@ -1179,14 +1214,7 @@ pub(crate) struct Body(Box<crate::transport::relay::RelayResponse>);
 #[cfg(target_arch = "wasm32")]
 impl Body {
     pub(crate) async fn next_chunk(&mut self) -> Option<Result<Bytes, Failure>> {
-        use crate::transport::relay::RelayBodyFrame;
-        loop {
-            match self.0.next_frame().await? {
-                Ok(RelayBodyFrame::Data(bytes)) => return Some(Ok(bytes)),
-                Ok(RelayBodyFrame::Trailers(_)) => {}
-                Err(failure) => return Some(Err(failure)),
-            }
-        }
+        self.0.next_data().await
     }
 
     pub(crate) async fn close(self) -> Result<(), Failure> {
