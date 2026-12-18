@@ -106,16 +106,11 @@ fn error_codes_serialize_snake_case() {
             TopologyErrorCode::TemplateNotSpawnable,
             "template_not_spawnable",
         ),
-        (TopologyErrorCode::InputNotSealed, "input_not_sealed"),
         (TopologyErrorCode::NotSealed, "not_sealed"),
         (TopologyErrorCode::TargetChanged, "target_changed"),
         (TopologyErrorCode::MergeConflict, "merge_conflict"),
         (TopologyErrorCode::FollowupNotIdle, "followup_not_idle"),
         (TopologyErrorCode::FollowupClosed, "followup_closed"),
-        (
-            TopologyErrorCode::FollowupBindingChanged,
-            "followup_binding_changed",
-        ),
         (
             TopologyErrorCode::FollowupRecoveryRequired,
             "followup_recovery_required",
@@ -130,19 +125,8 @@ fn error_codes_serialize_snake_case() {
             "workspace_recovery_required",
         ),
         (TopologyErrorCode::Capacity, "capacity"),
-        (TopologyErrorCode::StorageLow, "storage_low"),
-        (TopologyErrorCode::DepthExhausted, "depth_exhausted"),
         (TopologyErrorCode::AttemptMismatch, "attempt_mismatch"),
         (TopologyErrorCode::NoPendingChildren, "no_pending_children"),
-        (TopologyErrorCode::RecoveryLeaseHeld, "recovery_lease_held"),
-        (
-            TopologyErrorCode::RecoveryVcsAmbiguous,
-            "recovery_vcs_ambiguous",
-        ),
-        (
-            TopologyErrorCode::WorkspaceReferenced,
-            "workspace_referenced",
-        ),
     ] {
         assert_eq!(serde_json::to_value(code).unwrap(), serde_json::json!(wire));
     }

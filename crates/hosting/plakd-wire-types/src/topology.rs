@@ -334,8 +334,6 @@ impl Delegation {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum TopologyErrorCode {
-    /// Reserved wire code; no longer emitted.
-    StepHeld,
     /// The request object carried a field the schema does not define.
     UnknownField,
     /// The request parsed but its field combination is not a legal call.
@@ -360,41 +358,24 @@ pub enum TopologyErrorCode {
     SpawnBudget,
     /// Running-node saturation; carries the running set in the message.
     Capacity,
-    /// Operator storage is below the new-work floor; never a running-set refusal.
-    StorageLow,
     /// A `request_key` was reused for a different brief.
     RequestKeyConflict,
-    /// The spawn would pass the tree's depth bound.
-    DepthExhausted,
     /// The template exists but this caller's menu does not offer it.
     TemplateNotSpawnable,
     /// No template of that name is configured.
     TemplateUnknown,
     /// No workspace of the required shape could be minted.
     MintUnavailable,
-    /// The template's `on_mint` hook exited non-zero or timed out; the copy
-    /// was unminted.
-    MintHookFailed,
-    /// A named input candidate or attempt has not sealed.
-    InputNotSealed,
-    /// The workspace is not the one the request described.
-    WorkspaceIdentityMismatch,
     /// Repository or checkout requires explicit recovery; work is retained.
     WorkspaceRecoveryRequired,
     /// The caller does not own the named workspace.
     WorkspaceNotOwned,
-    /// The workspace still backs a candidate or a running node.
-    WorkspaceReferenced,
-    /// The template names a model this account may not run.
-    ModelNotAdmitted,
     /// The root has no parent to submit to.
     SubmitRootForbidden,
     /// The attempt already submitted a different result.
     SubmitDuplicateConflict,
     /// Submission would leave a running child attempt or process unattended.
     LiveWork,
-    /// Retained wire code; a tree reopens live, so no current host sends it.
-    TreeRestoredPaused,
     /// An earlier operation left this state needing recovery.
     OperationRecoveryRequired,
     /// No candidate of that id exists.
@@ -403,7 +384,9 @@ pub enum TopologyErrorCode {
     NotSealed,
     /// The caller may not adopt from this subtree.
     NotAuthorized,
-    /// The named evidence attempts do not match the candidate.
+    /// The named evidence attempts do not match the candidate. No current
+    /// host sends it; a tree store may still hold it as an operation's
+    /// terminal code.
     EvidenceMismatch,
     /// `expected_target` no longer names the current target snapshot.
     TargetChanged,
@@ -417,16 +400,12 @@ pub enum TopologyErrorCode {
     FollowupNotIdle,
     /// A closed node cannot accept another attempt.
     FollowupClosed,
-    /// The child's account, model, template or authority changed, or the
-    /// recompiling configuration transition was refused. The child stays in
-    /// its prior settled state. Spawn a new child from the template.
-    FollowupBindingChanged,
     /// An uncertain earlier operation must settle before another attempt.
+    /// No current host sends it; a tree store may still hold it as an
+    /// operation's terminal code.
     FollowupRecoveryRequired,
     /// The child workspace was discarded or removed.
     FollowupWorkspaceGone,
-    /// A provider quota refusal blocks the account.
-    QuotaBlocked,
     /// `expected_attempt_id` does not name the node's current attempt.
     AttemptMismatch,
     /// A bare `wait_agents` found no managed child with an unreported result.
@@ -434,33 +413,14 @@ pub enum TopologyErrorCode {
     /// `wait_agents`: the waiting agent's own turn was interrupted or settled,
     /// so the wait is abandoned. Nothing about the watched children changed.
     WaitCallerSettled,
-    /// A child recovery: the child's session lease is still held by another
-    /// owner; retry after the lease period. Like every recovery refusal it
-    /// may have advanced the node's session locator and never settles.
-    RecoveryLeaseHeld,
-    /// A child recovery: this process still owns the child's turn, startup, or
-    /// retirement; it settles on its own or on the next tree open.
-    RecoveryOwnerLive,
     /// A child recovery: the session or tree store refused (for example at
     /// capacity). Never settles.
     RecoveryStorageUnavailable,
-    /// A child recovery: the reopened head needs executor effect evidence this
-    /// host does not hold. Never settles.
-    RecoveryEffectEvidenceRefused,
-    /// A child recovery: an interrupted seal, adopt, or removal is all that
-    /// keeps the node `recovery_required`; its VCS outcome cannot be decided
-    /// exactly, and `stop_agent` with `mode=close` ends the node.
-    RecoveryVcsAmbiguous,
-    /// A child recovery: the child session could not be reopened or recreated
-    /// for another reason the message names. Never settles.
-    RecoverySessionUnavailable,
     /// An `inherit` child shares its parent's checkout, so it runs on the
     /// parent's runner; the spawn named another.
     RunnerMismatch,
     /// The requested runner name is not paired on this host.
     RunnerNotConfigured,
-    /// The runner has not passed its current placement barrier.
-    RunnerUnreachable,
     /// A `fork` or `snapshot` copy on another runner than the parent's is
     /// not carried yet; nothing was minted.
     CrossRunnerCopyUnavailable,
