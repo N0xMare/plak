@@ -20,11 +20,10 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 use super::{
-    DecodeCx, DecodeError, LowerCx, LowerError, Lowered, ProviderErrorFacts, StreamDecoder,
+    DecodeCx, DecodeError, LowerCx, LowerError, Prepared, ProviderErrorFacts, StreamDecoder,
     WireCodec,
 };
 use crate::registry::Api;
-use crate::transport::SseMessage;
 
 mod compat;
 #[cfg(feature = "anthropic")]
@@ -61,27 +60,14 @@ impl WireCodec for MessagesCodec {
         Api::Messages
     }
 
-    fn lower(&self, plan: &ValidatedRequestPlan, cx: &LowerCx<'_>) -> Result<Lowered, LowerError> {
-        prepare(plan, cx).map(|(lowered, _)| lowered)
-    }
-
-    fn lower_with_decoder(
+    fn prepare(
         &self,
         plan: &ValidatedRequestPlan,
         cx: &LowerCx<'_>,
-    ) -> Result<(Lowered, Option<super::DecoderFactory>), LowerError> {
-        let (lowered, factory, _) = self.lower_for_dispatch(plan, cx)?;
-        Ok((lowered, factory))
-    }
-
-    fn lower_for_dispatch(
-        &self,
-        plan: &ValidatedRequestPlan,
-        cx: &LowerCx<'_>,
-    ) -> Result<(Lowered, Option<super::DecoderFactory>, Option<String>), LowerError> {
+    ) -> Result<Prepared, LowerError> {
         let (lowered, binding) = prepare(plan, cx)?;
         let recovery = serde_json::to_string(&binding).ok();
-        let factory: super::DecoderFactory = std::sync::Arc::new(move |_dcx, request_id| {
+        let decoder: super::DecoderFactory = std::sync::Arc::new(move |_dcx, request_id| {
             Box::new(MessagesDecoder::new(
                 binding.clone(),
                 std::sync::Arc::new(plakous_model::SystemClock),
@@ -89,10 +75,14 @@ impl WireCodec for MessagesCodec {
                 request_id,
             ))
         });
-        Ok((lowered, Some(factory), recovery))
+        Ok(Prepared {
+            lowered,
+            decoder,
+            recovery,
+        })
     }
 
-    fn recover_decoder(
+    fn recover(
         &self,
         state: &str,
         cx: &DecodeCx<'_>,
@@ -115,13 +105,6 @@ impl WireCodec for MessagesCodec {
         )))
     }
 
-    /// `DecodeCx` carries neither the plan digest nor the replay facts a
-    /// Messages response must be bound to, so this decoder refuses; build
-    /// [`stream::MessagesDecoder`] from the [`Binding`] [`prepare`] returned.
-    fn decoder(&self, _: &DecodeCx<'_>) -> Box<dyn StreamDecoder> {
-        Box::new(Unbound)
-    }
-
     fn provider_error(&self, _status: u16, body: &[u8]) -> ProviderErrorFacts {
         if body.len() > MAX_ERROR_BODY_BYTES {
             return ProviderErrorFacts::default();
@@ -133,27 +116,6 @@ impl WireCodec for MessagesCodec {
             });
         facts
     }
-}
-
-/// A decoder without the call's binding: it refuses every frame.
-struct Unbound;
-
-impl StreamDecoder for Unbound {
-    fn push(
-        &mut self,
-        _: SseMessage,
-        _: &mut Vec<plakous_model::ModelEvent>,
-    ) -> Result<(), DecodeError> {
-        Err(unbound())
-    }
-
-    fn finish(self: Box<Self>) -> Result<plakous_model::ModelResponse, DecodeError> {
-        Err(unbound())
-    }
-}
-
-fn unbound() -> DecodeError {
-    DecodeError::invalid_event("the Messages decoder was started without its call binding")
 }
 
 /// What one Messages call is bound to: the plan its response answers, the

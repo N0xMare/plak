@@ -299,7 +299,11 @@ impl LanguageModel for RouteModel {
                 "the request names another provider configuration",
             ));
         }
-        let (mut lowered, decoder, recovery) = self.codec.lower_for_dispatch(
+        let codec::Prepared {
+            mut lowered,
+            decoder,
+            recovery,
+        } = self.codec.prepare(
             &plan,
             &LowerCx {
                 compat: &self.spec.compat,

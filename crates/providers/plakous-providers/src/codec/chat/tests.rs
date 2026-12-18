@@ -22,11 +22,16 @@ use uuid::Uuid;
 
 use super::compat::{OPENROUTER, compatible};
 use super::*;
-use crate::codec::{DecodeCx, LowerCx, ReplaySafety};
+use crate::codec::{DecodeCx, LowerCx, Lowered, ReplaySafety};
 use crate::registry::{ChatCompat, Compat, ReasoningField};
 use crate::transport::{SseDecoder, SseLimits};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// The request body the codec prepares for `plan`.
+fn lowered(plan: &ValidatedRequestPlan, cx: &LowerCx<'_>) -> Result<Lowered, LowerError> {
+    CHAT.prepare(plan, cx).map(|prepared| prepared.lowered)
+}
 
 const OPENROUTER_MODEL: &str = "vendor/model-v1";
 const COMPAT_MODEL: &str = "parity-compat-model";
@@ -392,7 +397,7 @@ fn parity(
     let mut bodies = Vec::new();
     for (turn, reply) in replies.iter().enumerate() {
         let plan = route.plan(tools.to_vec(), history.clone())?;
-        let lowered = CHAT.lower(&plan, &route.lower_cx())?;
+        let lowered = lowered(&plan, &route.lower_cx())?;
         assert_eq!(lowered.replay_safety, ReplaySafety::CostOnly);
         bodies.push(String::from_utf8(lowered.body)?);
         let (_, response) = decode(route, &plan, &reply.sse(route.model))?;
@@ -474,9 +479,7 @@ fn route_parity(route: &Route, image: bool) -> TestResult {
         ToolInputContract::Utf8(Utf8TextContractV1::new(65_536)?),
     )?;
     let plan = route.plan(vec![exec], vec![user(0x100, vec![ask()?])?])?;
-    let refused = CHAT
-        .lower(&plan, &route.lower_cx())
-        .expect_err("exec refused");
+    let refused = lowered(&plan, &route.lower_cx()).expect_err("exec refused");
     assert_eq!(
         refused.kind(),
         plakous_model::ModelPreparationErrorKind::UnsupportedCapability
@@ -686,7 +689,7 @@ fn reasoning_details_replay_byte_for_byte_only_on_an_exact_route() -> TestResult
         0,
     )?;
     let replay = route.plan(Vec::new(), history.clone())?;
-    let body = String::from_utf8(CHAT.lower(&replay, &route.lower_cx())?.body)?;
+    let body = String::from_utf8(lowered(&replay, &route.lower_cx())?.body)?;
     assert!(body.contains(&format!(
         r#"{{"role":"assistant","content":"answer","reasoning":"why","reasoning_details":[{detail}]}}"#
     )));
@@ -694,7 +697,7 @@ fn reasoning_details_replay_byte_for_byte_only_on_an_exact_route() -> TestResult
     // A route without exact replay, or another model, refuses the detail.
     let visible = Route::openrouter()?;
     let replay = visible.plan(Vec::new(), history)?;
-    assert!(CHAT.lower(&replay, &visible.lower_cx()).is_err());
+    assert!(lowered(&replay, &visible.lower_cx()).is_err());
     Ok(())
 }
 
@@ -868,18 +871,6 @@ fn in_band_errors_keep_their_typed_status() -> TestResult {
 }
 
 #[test]
-fn the_trait_decoder_refuses_without_a_scope() {
-    let route = Route::openrouter().unwrap();
-    let mut decoder = CHAT.decoder(&route.decode_cx());
-    let mut sse = SseDecoder::new(SseLimits {
-        max_line_bytes: 1024,
-        max_event_bytes: 1024,
-    });
-    let frame = sse.push(b"data: {}\n\n").unwrap().remove(0);
-    assert!(decoder.push(frame, &mut Vec::new()).is_err());
-}
-
-#[test]
 fn replay_safety_and_extensions_are_allowlisted() -> TestResult {
     assert_eq!(
         lower::classify(br#"{"model":"m","messages":[],"plugins":[{"id":"web","enabled":true}]}"#),
@@ -897,7 +888,7 @@ fn replay_safety_and_extensions_are_allowlisted() -> TestResult {
     let mut route = Route::compatible()?;
     route.extensions.insert("messages".to_owned(), json!([]));
     let plan = seed(&route, Vec::new())?;
-    assert!(CHAT.lower(&plan, &route.lower_cx()).is_err());
+    assert!(lowered(&plan, &route.lower_cx()).is_err());
 
     // An unclassified extension is sent but makes the body a server effect.
     let mut route = Route::compatible()?;
@@ -908,7 +899,7 @@ fn replay_safety_and_extensions_are_allowlisted() -> TestResult {
         output_limit_field: "max_completion_tokens",
         ..compatible(false, true)
     });
-    let lowered = CHAT.lower(&plan, &route.lower_cx())?;
+    let lowered = lowered(&plan, &route.lower_cx())?;
     let body: Value = serde_json::from_slice(&lowered.body)?;
     assert_eq!(body["max_completion_tokens"], 64);
     assert!(body.get("max_tokens").is_none());
@@ -936,18 +927,17 @@ fn provider_errors_read_context_overflow_from_relayed_text() {
 fn journal_recovery_binds_the_descriptor_and_account() -> TestResult {
     let route = Route::compatible()?;
     let plan = seed(&route, Vec::new())?;
-    let (_, _, state) = ChatCodec.lower_for_dispatch(&plan, &route.lower_cx())?;
-    let state = state.ok_or("recovery state")?;
+    let state = ChatCodec
+        .prepare(&plan, &route.lower_cx())?
+        .recovery
+        .ok_or("recovery state")?;
     let account = route.context.authority().account_binding();
     let cx = |account| DecodeCx {
         account,
         ..route.decode_cx()
     };
-    let recover = |cx: &DecodeCx<'_>, descriptor| {
-        ChatCodec
-            .recover_decoder(&state, cx, descriptor, None)
-            .is_some()
-    };
+    let recover =
+        |cx: &DecodeCx<'_>, descriptor| ChatCodec.recover(&state, cx, descriptor, None).is_some();
     assert!(recover(&cx(Some(account)), &route.descriptor));
     let other = digest(DigestDomain::ModelBinding, b"other-account")?;
     assert!(!recover(&cx(Some(other)), &route.descriptor));

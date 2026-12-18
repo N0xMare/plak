@@ -11,7 +11,7 @@ use plakous_model::{
 };
 
 use super::{
-    DecodeCx, DecodeError, DecoderFactory, LowerCx, LowerError, Lowered, ProviderErrorFacts,
+    DecodeCx, DecoderFactory, LowerCx, LowerError, Lowered, Prepared, ProviderErrorFacts,
     StreamDecoder, WireCodec,
 };
 use crate::registry::{Api, Compat};
@@ -30,49 +30,16 @@ pub(crate) mod stream;
 /// Static wire-codec entry point for the Responses grammar.
 pub struct ResponsesCodec;
 
-struct Unbound;
-
-impl StreamDecoder for Unbound {
-    fn push(
-        &mut self,
-        _: crate::transport::SseMessage,
-        _: &mut Vec<plakous_model::ModelEvent>,
-    ) -> Result<(), DecodeError> {
-        Err(DecodeError::invalid_event(
-            "the Responses decoder was started without its call binding",
-        ))
-    }
-
-    fn finish(self: Box<Self>) -> Result<plakous_model::ModelResponse, DecodeError> {
-        Err(DecodeError::invalid_event(
-            "the Responses decoder was started without its call binding",
-        ))
-    }
-}
-
 impl WireCodec for ResponsesCodec {
     fn api(&self) -> Api {
         Api::Responses
     }
 
-    fn lower(&self, plan: &ValidatedRequestPlan, cx: &LowerCx<'_>) -> Result<Lowered, LowerError> {
-        Responses::new(plan, cx.descriptor).lower(plan, cx)
-    }
-
-    fn lower_with_decoder(
+    fn prepare(
         &self,
         plan: &ValidatedRequestPlan,
         cx: &LowerCx<'_>,
-    ) -> Result<(Lowered, Option<DecoderFactory>), LowerError> {
-        let (lowered, factory, _) = self.lower_for_dispatch(plan, cx)?;
-        Ok((lowered, factory))
-    }
-
-    fn lower_for_dispatch(
-        &self,
-        plan: &ValidatedRequestPlan,
-        cx: &LowerCx<'_>,
-    ) -> Result<(Lowered, Option<DecoderFactory>, Option<String>), LowerError> {
+    ) -> Result<Prepared, LowerError> {
         let bound = Responses::new(plan, cx.descriptor);
         let lowered = bound.lower(plan, cx)?;
         let recovery =
@@ -87,7 +54,7 @@ impl WireCodec for ResponsesCodec {
                     })
                     .ok()
                 });
-        let factory: DecoderFactory = Arc::new(move |dcx, request_id| {
+        let decoder: DecoderFactory = Arc::new(move |dcx, request_id| {
             let reports = matches!(dcx.compat, Compat::Responses(c) if c.request_id);
             let codec = match request_id {
                 Some(id) if reports => bound.clone().with_request_id(id),
@@ -95,10 +62,14 @@ impl WireCodec for ResponsesCodec {
             };
             codec.decoder(dcx)
         });
-        Ok((lowered, Some(factory), recovery))
+        Ok(Prepared {
+            lowered,
+            decoder,
+            recovery,
+        })
     }
 
-    fn recover_decoder(
+    fn recover(
         &self,
         state: &str,
         cx: &DecodeCx<'_>,
@@ -121,10 +92,6 @@ impl WireCodec for ResponsesCodec {
             codec = codec.with_request_id(id);
         }
         Some(codec.decoder(cx))
-    }
-
-    fn decoder(&self, _cx: &DecodeCx<'_>) -> Box<dyn StreamDecoder> {
-        Box::new(Unbound)
     }
 
     fn provider_error(&self, status: u16, body: &[u8]) -> ProviderErrorFacts {
@@ -233,11 +200,8 @@ impl Responses {
     }
 }
 
-impl WireCodec for Responses {
-    fn api(&self) -> Api {
-        Api::Responses
-    }
-
+impl Responses {
+    /// Lowers `plan`, which must be the plan and target this call was bound to.
     fn lower(&self, plan: &ValidatedRequestPlan, cx: &LowerCx<'_>) -> Result<Lowered, LowerError> {
         let Compat::Responses(flags) = cx.compat else {
             return Err(LowerError::invalid(
@@ -254,12 +218,9 @@ impl WireCodec for Responses {
         lower::request(plan.request(), cx, *flags)
     }
 
+    /// A fresh decoder for one physical attempt of this call.
     fn decoder(&self, cx: &DecodeCx<'_>) -> Box<dyn StreamDecoder> {
         Box::new(stream::Decoder::new(self.clone(), cx))
-    }
-
-    fn provider_error(&self, status: u16, body: &[u8]) -> ProviderErrorFacts {
-        compat::provider_error(status, body)
     }
 }
 

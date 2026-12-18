@@ -43,54 +43,27 @@ pub trait WireCodec: Send + Sync + 'static {
     /// The grammar this codec speaks; a route's [`Compat`] must match it.
     fn api(&self) -> Api;
 
-    /// Lowers `plan` to the exact request body, once per logical call.
+    /// Lowers `plan` once per logical call: the exact request body, the
+    /// call-bound decoder factory and the decoder's recovery state.
     ///
     /// # Errors
     /// Refuses a plan the route cannot carry, before any provider work.
-    fn lower(&self, plan: &ValidatedRequestPlan, cx: &LowerCx<'_>) -> Result<Lowered, LowerError>;
-
-    /// Lowers `plan` and returns a call-bound decoder factory when the codec's
-    /// decoder needs per-call state beyond [`DecodeCx`].
-    ///
-    /// # Errors
-    /// Refuses a plan the route cannot carry, before any provider work.
-    fn lower_with_decoder(
+    fn prepare(
         &self,
         plan: &ValidatedRequestPlan,
         cx: &LowerCx<'_>,
-    ) -> Result<(Lowered, Option<DecoderFactory>), LowerError> {
-        Ok((self.lower(plan, cx)?, None))
-    }
+    ) -> Result<Prepared, LowerError>;
 
-    /// Lowers `plan`, builds the call-bound decoder factory, and returns the
-    /// non-secret serialized decoder state recorded in a v3 relay journal for
-    /// restart recovery.
-    ///
-    /// # Errors
-    /// Refuses a plan the route cannot carry, before any provider work.
-    fn lower_for_dispatch(
+    /// Rebuilds a stream decoder from [`Prepared::recovery`], without the
+    /// original request plan; `None` when the state does not bind to
+    /// `descriptor` and the context's account.
+    fn recover(
         &self,
-        plan: &ValidatedRequestPlan,
-        cx: &LowerCx<'_>,
-    ) -> Result<(Lowered, Option<DecoderFactory>, Option<String>), LowerError> {
-        let (lowered, factory) = self.lower_with_decoder(plan, cx)?;
-        Ok((lowered, factory, None))
-    }
-
-    /// Rebuilds a stream decoder from the serialized state returned by
-    /// [`Self::lower_for_dispatch`], without the original request plan.
-    fn recover_decoder(
-        &self,
-        _state: &str,
-        _cx: &DecodeCx<'_>,
-        _descriptor: &ResolvedModelDescriptor,
-        _request_id: Option<ModelProviderRequestId>,
-    ) -> Option<Box<dyn StreamDecoder>> {
-        None
-    }
-
-    /// A fresh decoder for one physical attempt's response stream.
-    fn decoder(&self, cx: &DecodeCx<'_>) -> Box<dyn StreamDecoder>;
+        state: &str,
+        cx: &DecodeCx<'_>,
+        descriptor: &ResolvedModelDescriptor,
+        request_id: Option<ModelProviderRequestId>,
+    ) -> Option<Box<dyn StreamDecoder>>;
 
     /// Reads a non-success response body.
     fn provider_error(&self, status: u16, body: &[u8]) -> ProviderErrorFacts;
@@ -131,6 +104,17 @@ pub const fn for_api(api: Api) -> Option<&'static dyn WireCodec> {
             }
         }
     }
+}
+
+/// One lowered logical call: what dispatch sends, how it decodes each
+/// physical attempt, and what a relay journal keeps to decode after a restart.
+pub struct Prepared {
+    /// The sealed request.
+    pub lowered: Lowered,
+    /// A fresh decoder per physical attempt, bound to this call's plan.
+    pub decoder: DecoderFactory,
+    /// Non-secret serialized decoder state for [`WireCodec::recover`].
+    pub recovery: Option<String>,
 }
 
 /// What a codec reads besides the plan when it lowers.

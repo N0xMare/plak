@@ -1147,10 +1147,11 @@ fn in_band_api_errors_stay_distinct_from_overload() {
 fn journal_recovery_binds_the_account() {
     let fixture = Fixture::new(Route::AnthropicApi);
     let plan = fixture.plan(Plan::Text, first_history(Plan::Text), 0);
-    let (_, _, state) = super::CODEC
-        .lower_for_dispatch(&plan, &fixture.cx())
+    let state = super::CODEC
+        .prepare(&plan, &fixture.cx())
+        .unwrap()
+        .recovery
         .unwrap();
-    let state = state.unwrap();
     let cx = |account| DecodeCx {
         compat: &fixture.compat,
         protocol: fixture.descriptor.protocol().as_str(),
@@ -1160,7 +1161,7 @@ fn journal_recovery_binds_the_account() {
     };
     let recover = |cx: &DecodeCx<'_>| {
         super::CODEC
-            .recover_decoder(&state, cx, &fixture.descriptor, None)
+            .recover(&state, cx, &fixture.descriptor, None)
             .is_some()
     };
     let account = fixture.context.authority().account_binding();

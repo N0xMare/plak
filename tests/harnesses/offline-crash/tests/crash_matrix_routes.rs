@@ -1490,7 +1490,8 @@ fn lower_on(wire: Wire, items: &[ConversationItem]) -> TestResult<Vec<u8>> {
     };
     Ok(codec::for_api(compat.api())
         .ok_or("missing wire codec")?
-        .lower(&plan, &cx)?
+        .prepare(&plan, &cx)?
+        .lowered
         .body)
 }
 

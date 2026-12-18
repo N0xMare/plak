@@ -2,8 +2,7 @@
 //! The stream is read tolerantly (repeated roles, empty deltas, no `[DONE]`,
 //! no usage); a missing finish reason is truncation. A decoder needs the
 //! plan digest, replay target and an id source, which [`DecodeCx`] lacks:
-//! [`ChatScope`] carries them, so [`ChatCodec::stream`] is the real decoder
-//! and [`WireCodec::decoder`] refuses at the first frame.
+//! [`ChatScope`] carries them into [`ChatCodec::stream`].
 
 pub mod compat;
 mod lower;
@@ -19,7 +18,7 @@ use plakous_model::{
 use compat::{Alias, ReplayTarget};
 
 use crate::codec::{
-    DecodeCx, DecodeError, LowerCx, LowerError, Lowered, ProviderErrorFacts, StreamDecoder,
+    DecodeCx, DecodeError, LowerCx, LowerError, Prepared, ProviderErrorFacts, StreamDecoder,
     WireCodec,
 };
 use crate::registry::{Api, ReasoningField};
@@ -66,24 +65,11 @@ impl WireCodec for ChatCodec {
         Api::Chat
     }
 
-    fn lower(&self, plan: &ValidatedRequestPlan, cx: &LowerCx<'_>) -> Result<Lowered, LowerError> {
-        lower::lower(plan, cx)
-    }
-
-    fn lower_with_decoder(
+    fn prepare(
         &self,
         plan: &ValidatedRequestPlan,
         cx: &LowerCx<'_>,
-    ) -> Result<(Lowered, Option<super::DecoderFactory>), LowerError> {
-        let (lowered, factory, _) = self.lower_for_dispatch(plan, cx)?;
-        Ok((lowered, factory))
-    }
-
-    fn lower_for_dispatch(
-        &self,
-        plan: &ValidatedRequestPlan,
-        cx: &LowerCx<'_>,
-    ) -> Result<(Lowered, Option<super::DecoderFactory>, Option<String>), LowerError> {
+    ) -> Result<Prepared, LowerError> {
         let lowered = lower::lower(plan, cx)?;
         let scope = Self::scope(plan, cx)?;
         let recovery = cx
@@ -91,17 +77,21 @@ impl WireCodec for ChatCodec {
             .semantic_binding_digest()
             .ok()
             .and_then(|digest| serde_json::to_string(&ChatRecovery::new(&scope, digest)).ok());
-        let factory: super::DecoderFactory = Arc::new(move |dcx, request_id| {
+        let decoder: super::DecoderFactory = Arc::new(move |dcx, request_id| {
             let scoped = match request_id {
                 Some(id) => scope.clone().with_request_id(id),
                 None => scope.clone(),
             };
             Self::stream(dcx, scoped)
         });
-        Ok((lowered, Some(factory), recovery))
+        Ok(Prepared {
+            lowered,
+            decoder,
+            recovery,
+        })
     }
 
-    fn recover_decoder(
+    fn recover(
         &self,
         state: &str,
         cx: &DecodeCx<'_>,
@@ -120,12 +110,6 @@ impl WireCodec for ChatCodec {
             scope = scope.with_request_id(id);
         }
         Some(Self::stream(cx, scope))
-    }
-
-    fn decoder(&self, _cx: &DecodeCx<'_>) -> Box<dyn StreamDecoder> {
-        Box::new(Refused(Some(DecodeError::invalid_event(
-            "the Chat decoder needs its call scope",
-        ))))
     }
 
     fn provider_error(&self, status: u16, body: &[u8]) -> ProviderErrorFacts {

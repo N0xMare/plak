@@ -377,18 +377,20 @@ fn assert_model_content(
 ) -> TestResult {
     use plakous_providers::codec::{LowerCx, WireCodec as _, responses::ResponsesCodec};
     let request = plan.request();
-    let lowered = ResponsesCodec.lower(
-        plan,
-        &LowerCx {
-            compat: &plakous_providers::routes::supergrok_oauth::SPEC.compat,
-            descriptor,
-            context,
-            model: descriptor.requested_model().as_str(),
-            max_output: 8192.try_into()?,
-            wire_identity: &BTreeMap::new(),
-            extensions: &serde_json::Map::new(),
-        },
-    )?;
+    let lowered = ResponsesCodec
+        .prepare(
+            plan,
+            &LowerCx {
+                compat: &plakous_providers::routes::supergrok_oauth::SPEC.compat,
+                descriptor,
+                context,
+                model: descriptor.requested_model().as_str(),
+                max_output: 8192.try_into()?,
+                wire_identity: &BTreeMap::new(),
+                extensions: &serde_json::Map::new(),
+            },
+        )?
+        .lowered;
     let body: Value = serde_json::from_slice(&lowered.body)?;
     let output = body["input"]
         .as_array()

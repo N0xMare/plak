@@ -179,7 +179,7 @@ async fn responses_golden(route: Route, relative: &str, reported: &str) -> TestR
     } else {
         &openai_api::OPENAI_API
     };
-    let (lowered, factory) = ResponsesCodec.lower_with_decoder(
+    let prepared = ResponsesCodec.prepare(
         &plan,
         &LowerCx {
             compat: &spec.compat,
@@ -191,7 +191,8 @@ async fn responses_golden(route: Route, relative: &str, reported: &str) -> TestR
             extensions: &serde_json::Map::new(),
         },
     )?;
-    let decoder = factory.ok_or("missing Responses binding")?(
+    let (lowered, factory) = (prepared.lowered, prepared.decoder);
+    let decoder = factory(
         &DecodeCx {
             compat: &spec.compat,
             protocol: spec.protocol,
@@ -286,8 +287,9 @@ async fn chat_stream_parity() -> TestResult {
         Plan::Tools.request(&configured, history.clone(), 0, now)?,
         ValidationMode::Strict,
     )?;
-    let (lowered, factory) = ChatCodec.lower_with_decoder(&plan, &cx)?;
-    let decoder = factory.ok_or("missing Chat binding")?(
+    let prepared = ChatCodec.prepare(&plan, &cx)?;
+    let (lowered, factory) = (prepared.lowered, prepared.decoder);
+    let decoder = factory(
         &DecodeCx {
             compat: cx.compat,
             protocol: openrouter::CHAT.protocol,
@@ -303,7 +305,8 @@ async fn chat_stream_parity() -> TestResult {
         Plan::Tools.request(&configured, next, 1, now)?,
         ValidationMode::Strict,
     )?;
-    let actual: serde_json::Value = serde_json::from_slice(&ChatCodec.lower(&plan, &cx)?.body)?;
+    let actual: serde_json::Value =
+        serde_json::from_slice(&ChatCodec.prepare(&plan, &cx)?.lowered.body)?;
     let golden = read("tests/parity/goldens/requests/openrouter_chat/tools.txt")?;
     let expected: serde_json::Value = serde_json::from_str(
         golden

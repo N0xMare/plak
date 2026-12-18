@@ -19,7 +19,7 @@ use crate::auth::custody::{
     CustodyStatus, ExpectedFence, IdentityDigest, KeyHeaderForm, RefreshRequest,
 };
 use crate::auth::{CompatibilityDrift, CredentialGeneration};
-use crate::codec::{LowerCx, LowerError, Progress, ProviderErrorFacts, StreamDecoder};
+use crate::codec::{LowerCx, LowerError, Prepared, Progress, ProviderErrorFacts, StreamDecoder};
 use crate::registry::{
     Api, AuthSpec, CacheKey, ChatCompat, Compat, HeaderList, ReasoningField, RecordSpec, RouteHooks,
 };
@@ -143,15 +143,18 @@ impl WireCodec for TestCodec {
         Api::Chat
     }
 
-    fn lower(&self, _: &ValidatedRequestPlan, _: &LowerCx<'_>) -> Result<Lowered, LowerError> {
+    fn prepare(&self, _: &ValidatedRequestPlan, _: &LowerCx<'_>) -> Result<Prepared, LowerError> {
         Err(LowerError::invalid("the matrix sends pre-sealed bytes"))
     }
 
-    fn decoder(&self, _: &DecodeCx<'_>) -> Box<dyn StreamDecoder> {
-        Box::new(TestDecoder {
-            done: false,
-            progress: None,
-        })
+    fn recover(
+        &self,
+        _: &str,
+        _: &DecodeCx<'_>,
+        _: &plakous_model::ResolvedModelDescriptor,
+        _: Option<plakous_model::ModelProviderRequestId>,
+    ) -> Option<Box<dyn StreamDecoder>> {
+        None
     }
 
     fn provider_error(&self, _: u16, body: &[u8]) -> ProviderErrorFacts {
@@ -477,7 +480,12 @@ impl Case {
             class: SubscriptionRequestClass::Inference,
             model: "m".to_owned(),
             account: None,
-            decoder: None,
+            decoder: Arc::new(|_, _| {
+                Box::new(TestDecoder {
+                    done: false,
+                    progress: None,
+                })
+            }),
             recovery_decoder: None,
             endpoint: None,
         };

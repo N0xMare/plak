@@ -102,8 +102,8 @@ pub struct Dispatch {
     pub model: String,
     /// The account binding replay envelopes are scoped to.
     pub account: Option<Digest>,
-    /// Call-bound decoder factory from [`WireCodec::lower_with_decoder`].
-    pub decoder: Option<DecoderFactory>,
+    /// Call-bound decoder factory from [`WireCodec::prepare`].
+    pub decoder: DecoderFactory,
     /// Non-secret serialized decoder state persisted in a v3 relay journal
     /// locator so [`recover`] can decode the stream after a restart.
     pub recovery_decoder: Option<String>,
@@ -606,7 +606,7 @@ pub(crate) async fn recover(
         output_limit: round.output_limit(),
     };
     if codec
-        .recover_decoder(&locator.decoder, &dcx, descriptor, None)
+        .recover(&locator.decoder, &dcx, descriptor, None)
         .is_none()
     {
         return ModelJournalRecovery::Unknown;
@@ -669,8 +669,7 @@ pub(crate) async fn recover(
         return ModelJournalRecovery::Failure(Box::new(error), None);
     }
     let request_id = response_request_id(&headers);
-    let Some(mut decoder) = codec.recover_decoder(&locator.decoder, &dcx, descriptor, request_id)
-    else {
+    let Some(mut decoder) = codec.recover(&locator.decoder, &dcx, descriptor, request_id) else {
         response.close().await;
         return ModelJournalRecovery::Unknown;
     };
@@ -838,10 +837,7 @@ async fn stream(
         account: dispatch.account,
         output_limit: dispatch.lowered.output_limit,
     };
-    let mut decoder = dispatch.decoder.as_ref().map_or_else(
-        || dispatch.codec.decoder(&dcx),
-        |make| make(&dcx, request_id),
-    );
+    let mut decoder = (dispatch.decoder)(&dcx, request_id);
     let mut sse = SseDecoder::new(dispatch.limits.sse);
     let mut remaining = dispatch.limits.max_bytes;
     let mut event_budget = dispatch.limits.max_events;

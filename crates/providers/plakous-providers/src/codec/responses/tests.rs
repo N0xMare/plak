@@ -885,7 +885,7 @@ fn codex_registered_headers_bind_the_session_and_compaction_metadata_in_order() 
 #[test]
 fn grok_version_and_provider_error_facts() {
     let f = Fixture::new("grok");
-    let codec = f.codec(f.request(Plan::Text, Plan::Text.history().unwrap()));
+    let codec = ResponsesCodec;
     let version = br#"{"error":"Your Grok CLI version (0.2.93) is outdated. Please update to version 1.0.13 or later via `grok update` or the installation documentation."}"#;
     assert_eq!(
         codec.provider_error(426, version).code.as_deref(),
@@ -1006,8 +1006,8 @@ fn journal_recovery_binds_the_descriptor_and_account() {
         .descriptor
         .validate_request(request, ValidationMode::Strict)
         .unwrap();
-    let (_, _, state) = ResponsesCodec
-        .lower_for_dispatch(
+    let state = ResponsesCodec
+        .prepare(
             &plan,
             &LowerCx {
                 compat: &Compat::Responses(fixture.flags),
@@ -1019,8 +1019,9 @@ fn journal_recovery_binds_the_descriptor_and_account() {
                 extensions: &fixture.extensions,
             },
         )
+        .unwrap()
+        .recovery
         .unwrap();
-    let state = state.unwrap();
     let compat = Compat::Responses(fixture.flags);
     let cx = |account| DecodeCx {
         compat: &compat,
@@ -1031,7 +1032,7 @@ fn journal_recovery_binds_the_descriptor_and_account() {
     };
     let recover = |cx: &DecodeCx<'_>, descriptor| {
         ResponsesCodec
-            .recover_decoder(&state, cx, descriptor, None)
+            .recover(&state, cx, descriptor, None)
             .is_some()
     };
     let account = fixture.context.authority().account_binding();

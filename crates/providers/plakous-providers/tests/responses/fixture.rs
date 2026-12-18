@@ -93,7 +93,7 @@ pub fn bind(
     let plan = descriptor.validate_request(request()?, ValidationMode::Strict)?;
     let account = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"responses-fixture"])?;
     let authority = RuntimeModelAuthority::new(&descriptor, account, account, 1, now, None)?;
-    let (lowered, factory) = ResponsesCodec.lower_with_decoder(
+    let prepared = ResponsesCodec.prepare(
         &plan,
         &LowerCx {
             compat: &spec.compat,
@@ -105,7 +105,8 @@ pub fn bind(
             extensions: &serde_json::Map::new(),
         },
     )?;
-    let decoder = factory.ok_or("missing Responses binding")?(
+    let (lowered, factory) = (prepared.lowered, prepared.decoder);
+    let decoder = factory(
         &DecodeCx {
             compat: &spec.compat,
             protocol: spec.protocol,
