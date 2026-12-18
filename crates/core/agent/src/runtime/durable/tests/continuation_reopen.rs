@@ -1586,6 +1586,18 @@ async fn invalid_provider_state_version_fails_before_promotion() -> TestResult {
 /// pauses for it, as the live batch does, and runs each mutating call once.
 #[tokio::test]
 async fn reopened_hosted_tool_batch_pauses_for_a_remaining_decision() -> TestResult {
+    Box::pin(hosted_suffix_decision(false)).await
+}
+
+/// A second crash while that reopened batch waits for its decision restores
+/// the pause again: the call completed before the first crash still runs
+/// once, and the approved call runs once.
+#[tokio::test]
+async fn a_second_crash_at_the_reopened_hosted_pause_restores_it() -> TestResult {
+    Box::pin(hosted_suffix_decision(true)).await
+}
+
+async fn hosted_suffix_decision(crash_again: bool) -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let descriptor = durable_test_descriptor("test.route")?;
@@ -1634,25 +1646,65 @@ async fn reopened_hosted_tool_batch_pauses_for_a_remaining_decision() -> TestRes
     approval.abort();
     tokio::task::yield_now().await;
     store.resume_commits();
-    let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
-        .open(
-            "open:hosted-suffix-decision",
-            address,
-            durable_decision_builder(workspace, Arc::clone(&model), registry)?,
-        )
+    let builder =
+        || durable_decision_builder(Arc::clone(&workspace), Arc::clone(&model), registry.clone());
+    let DurableRuntimeOpen::RestoredWorking {
+        mut agent,
+        mut turn,
+    } = sessions
+        .open("open:hosted-suffix-decision", address, builder()?)
         .await?
     else {
         return Err("hosted tool-batch cut did not restore as working".into());
     };
     let mut live = turn.take_turn().ok_or("restored turn absent")?;
-    let decision = next_effect_decision(&mut live.take_events()?).await?;
+    let mut decision = next_effect_decision(&mut live.take_events()?).await?;
+    if crash_again {
+        let address = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let checkpoint = agent.checkpoint();
+                if matches!(
+                    checkpoint.lifecycle(),
+                    RuntimeLifecycle::Working {
+                        recovery_phase: WorkingRecoveryPhase::EffectDecision,
+                        ..
+                    }
+                ) {
+                    break DurableSessionAddress::new(
+                        agent.session_id(),
+                        agent.branch_id(),
+                        checkpoint.id(),
+                    );
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        agent.abort_driver_for_test();
+        tokio::task::yield_now().await;
+        let DurableRuntimeOpen::RestoredWorking {
+            agent: again,
+            turn: restored,
+        } = sessions
+            .open("open:hosted-suffix-decision:again", address, builder()?)
+            .await?
+        else {
+            return Err("the reopened pause did not restore as working".into());
+        };
+        decision = restored
+            .pending_decision()
+            .ok_or("restored effect decision was absent")?
+            .clone();
+        agent = again;
+        turn = restored;
+    }
     turn.control()
         .allow_effect(
             decision,
             EffectDecisionAuditId::new("test:hosted-suffix:2")?,
         )
         .await?;
-    let result = turn.result().result().await?;
+    let result = tokio::time::timeout(Duration::from_secs(10), turn.result().result()).await??;
     assert!(
         matches!(result.outcome(), TurnResultOutcome::Completed(_)),
         "{:?}",
