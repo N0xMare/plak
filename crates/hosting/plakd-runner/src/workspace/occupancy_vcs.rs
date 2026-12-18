@@ -69,12 +69,6 @@ pub enum SessionVcs {
     Jj,
 }
 
-/// Whether this path is exactly a minted JJ copy root, not a nested directory.
-#[must_use]
-pub fn is_jj_copy_root(path: &Path) -> bool {
-    copy_layout_kind(path) == Some(SessionVcs::Jj)
-}
-
 /// Only the leaf's parent and grandparent identify a minted copy.
 pub fn copy_layout_kind(path: &Path) -> Option<SessionVcs> {
     let parent = path.parent()?;
@@ -121,7 +115,7 @@ pub fn detect_vcs(launch: &Path) -> Result<SessionVcs, VcsError> {
 /// secret unstage, `write-tree`, `commit-tree`. The working copy, the real
 /// index, and `HEAD` are all left exactly as they were.
 pub fn snapshot(path: &Path, label: &str) -> Result<VcsSnapshot, VcsError> {
-    match detect_vcs(path).or_else(|_| detect_parent_vcs(path))? {
+    match detect_target_vcs(path)? {
         SessionVcs::Git => git_snapshot(path, label),
         SessionVcs::Jj => jj_snapshot(path),
     }
@@ -205,7 +199,7 @@ pub fn candidate_ref(namespace: &str, candidate_id: &str) -> String {
 pub fn candidate_refs(namespace: &str, candidate_id: &str) -> [String; 4] {
     [
         candidate_ref(namespace, candidate_id),
-        pins::reference(namespace, "candidate-bases", candidate_id),
+        candidate_base_ref(namespace, candidate_id),
         pins::reference(namespace, "adopted", &format!("{candidate_id}-before")),
         pins::reference(namespace, "adopted", &format!("{candidate_id}-after")),
     ]
@@ -245,21 +239,7 @@ pub fn unpin_candidate(
     namespace: &str,
     candidate_id: &str,
 ) -> Result<(), VcsError> {
-    let refs = [
-        (candidate_ref(namespace, candidate_id), None),
-        (
-            pins::reference(namespace, "candidate-bases", candidate_id),
-            None,
-        ),
-        (
-            pins::reference(namespace, "adopted", &format!("{candidate_id}-before")),
-            None,
-        ),
-        (
-            pins::reference(namespace, "adopted", &format!("{candidate_id}-after")),
-            None,
-        ),
-    ];
+    let refs = candidate_refs(namespace, candidate_id).map(|reference| (reference, None));
     match SessionVcs::of_copy(child_path)? {
         SessionVcs::Git => pins::update(child_path, namespace, &refs, false),
         SessionVcs::Jj => jj::pin_references(child_path, namespace, &refs, false),
@@ -438,11 +418,8 @@ pub fn ahead_behind(child: &Path, parent: &Path, base: Option<&str>) -> Option<(
 /// Parent observations shared only within one occupancy-probe run, by path and base.
 pub type ParentBehindCache = BTreeMap<(PathBuf, String), Option<u64>>;
 
+/// The VCS of the nearest checkout at or above `path`.
 fn detect_target_vcs(path: &Path) -> Result<SessionVcs, VcsError> {
-    detect_vcs(path).or_else(|_| detect_parent_vcs(path))
-}
-
-fn detect_parent_vcs(path: &Path) -> Result<SessionVcs, VcsError> {
     for ancestor in path.ancestors() {
         if ancestor.join(".jj").exists() || ancestor.join(".git").exists() {
             return detect_vcs(ancestor);
