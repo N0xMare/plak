@@ -40,12 +40,7 @@ impl ToolPolicyRevision {
     /// zero revision.
     pub fn new(policy_id: impl Into<Arc<str>>, revision: u64) -> Result<Self, ToolRuntimeError> {
         let policy_id = policy_id.into();
-        let portable = !policy_id.is_empty()
-            && policy_id.len() <= 128
-            && policy_id.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':' | b'/')
-            });
-        if !portable || revision == 0 {
+        if plakous_model::validate_identifier(&policy_id).is_err() || revision == 0 {
             return Err(ToolRuntimeError::new(
                 ToolRuntimeErrorKind::Policy,
                 "tool policy revision is invalid",
@@ -230,12 +225,7 @@ impl EffectDecisionAuditId {
     /// Returns a policy error for invalid text.
     pub fn new(value: impl Into<Arc<str>>) -> Result<Self, ToolRuntimeError> {
         let value = value.into();
-        let portable = !value.is_empty()
-            && value.len() <= 128
-            && value.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':' | b'/')
-            });
-        if !portable {
+        if plakous_model::validate_identifier(&value).is_err() {
             return Err(ToolRuntimeError::new(
                 ToolRuntimeErrorKind::Policy,
                 "tool decision ID is invalid",

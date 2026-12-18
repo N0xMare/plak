@@ -10,15 +10,7 @@ pub(super) fn malformed() -> ExecutionBackendError {
 }
 
 /// Encodes raw instruction paths and file slices for runner JSON payloads.
-#[must_use]
-pub fn hex(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(text, "{byte:02x}");
-    }
-    text
-}
+pub use plakous_model::hex_lower as hex;
 
 /// Decodes raw bytes from runner JSON payloads.
 ///

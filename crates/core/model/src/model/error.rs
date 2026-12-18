@@ -451,10 +451,7 @@ macro_rules! provider_metadata {
                 let valid_grammar = !value.is_empty()
                     && value.len() <= $maximum
                     && !lowercase.starts_with("bearer")
-                    && value.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric()
-                            || matches!(byte, b'-' | b'_' | b'.' | b':' | b'/')
-                    });
+                    && value.bytes().all(crate::identity::is_identifier_byte);
                 if valid_grammar && SafeDiagnostic::new(&value).as_str() == value {
                     Ok(Self(value))
                 } else {

@@ -1147,9 +1147,7 @@ fn validate_prepared_wire(digest: Digest, size: u64) -> Result<(), PreparedCallE
 fn validate_preparation_label(value: &str) -> Result<(), PreparedCallError> {
     if value.is_empty()
         || value.len() > MAX_PREPARATION_LABEL_BYTES
-        || !value.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':' | b'/')
-        })
+        || !value.bytes().all(crate::identity::is_identifier_byte)
     {
         Err(PreparedCallError::InvalidLabel)
     } else {

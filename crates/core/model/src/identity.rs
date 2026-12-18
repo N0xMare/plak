@@ -407,16 +407,29 @@ impl ModelOperationRoot {
     }
 }
 
-fn validate_identifier(value: &str) -> Result<(), IdentityError> {
+/// Reports whether `byte` belongs to the portable identifier alphabet.
+pub(crate) const fn is_identifier_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':' | b'/')
+}
+
+/// Validates the portable identifier grammar every string identity shares:
+/// 1 to 128 bytes of ASCII letters, digits, `-`, `_`, `.`, `:` and `/`.
+///
+/// # Errors
+///
+/// Returns an error for empty, oversized, or nonportable text.
+pub fn validate_identifier(value: &str) -> Result<(), IdentityError> {
     if value.is_empty() {
         return Err(IdentityError::Empty);
     }
     if value.len() > 128 {
         return Err(IdentityError::TooLong { maximum: 128 });
     }
-    if let Some((index, _)) = value.bytes().enumerate().find(|(_, byte)| {
-        !byte.is_ascii_alphanumeric() && !matches!(byte, b'-' | b'_' | b'.' | b':' | b'/')
-    }) {
+    if let Some((index, _)) = value
+        .bytes()
+        .enumerate()
+        .find(|(_, byte)| !is_identifier_byte(*byte))
+    {
         return Err(IdentityError::InvalidCharacter { index });
     }
     Ok(())

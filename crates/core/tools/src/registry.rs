@@ -52,13 +52,7 @@ macro_rules! stable_id {
             /// Returns a registration error for empty, oversized, or non-portable text.
             pub fn new(value: impl Into<Arc<str>>) -> Result<Self, ToolRuntimeError> {
                 let value = value.into();
-                let valid = !value.is_empty()
-                    && value.len() <= 128
-                    && value.bytes().all(|byte| {
-                        byte.is_ascii_alphanumeric()
-                            || matches!(byte, b'-' | b'_' | b'.' | b':' | b'/')
-                    });
-                if !valid {
+                if plakous_model::validate_identifier(&value).is_err() {
                     return Err(ToolRuntimeError::new(
                         ToolRuntimeErrorKind::Registration,
                         concat!(stringify!($name), " is not a portable identifier"),
