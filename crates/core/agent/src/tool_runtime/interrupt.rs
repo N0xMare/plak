@@ -1,17 +1,17 @@
 use super::{
-    Arc, Duration, EffectiveDeadline, Either, Instant, Interrupt, Timestamp, ToolDispatchError,
-    ToolRuntimeErrorKind, ToolTimer, select,
+    Duration, EffectiveDeadline, Either, Instant, Interrupt, Timestamp, ToolDispatchError,
+    ToolRuntimeErrorKind, select,
 };
+use crate::executor::sleep_until;
 
 pub(super) async fn wait_for_interrupt(
     cancellation: plakous_model::CancellationToken,
     deadline: Instant,
-    timer: Arc<dyn ToolTimer>,
 ) -> Interrupt {
     if cancellation.is_cancelled() {
         return Interrupt::Cancelled;
     }
-    match select(cancellation.cancelled(), timer.sleep_until(deadline)).await {
+    match select(cancellation.cancelled(), sleep_until(deadline)).await {
         Either::Left(((), _)) => Interrupt::Cancelled,
         Either::Right(((), _)) => Interrupt::Deadline,
     }
@@ -21,7 +21,6 @@ pub(super) async fn wait_for_dispatch_interrupt(
     caller_cancellation: plakous_model::CancellationToken,
     execution_cancellation: plakous_model::CancellationToken,
     deadline: Instant,
-    timer: Arc<dyn ToolTimer>,
 ) -> Interrupt {
     if caller_cancellation.is_cancelled() || execution_cancellation.is_cancelled() {
         return Interrupt::Cancelled;
@@ -30,7 +29,7 @@ pub(super) async fn wait_for_dispatch_interrupt(
         caller_cancellation.cancelled(),
         execution_cancellation.cancelled(),
     );
-    match select(Box::pin(either_cancelled), timer.sleep_until(deadline)).await {
+    match select(Box::pin(either_cancelled), sleep_until(deadline)).await {
         Either::Left(_) => Interrupt::Cancelled,
         Either::Right(_) => Interrupt::Deadline,
     }

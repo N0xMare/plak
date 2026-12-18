@@ -2,9 +2,9 @@ use super::*;
 use crate::tool_runtime::{
     DurableToolDispatchObserver, RemoteRevalidationFuture, ToolDispatchObserver,
     ToolDispatchObserverFuture, ToolDispatchPermit, ToolDispatchState, ToolExecutionControl,
-    ToolRuntimeConfig, ToolScheduler, ToolTimer, ToolTimerFuture,
+    ToolRuntimeConfig, ToolScheduler,
 };
-use plakous_model::{CancellationToken, Clock, SystemClock};
+use plakous_model::{CancellationToken, Clock, SystemClock, Timestamp};
 use plakous_tools::internal::runner::{
     RunnerBackend, RunnerCall, RunnerCallFuture, RunnerFailure, RunnerLink, RunnerVerb,
     runner_descriptor, runner_environment, serve_probe,
@@ -70,15 +70,8 @@ impl DurableToolDispatchObserver for Observer {
     }
 }
 
-struct TriggerTimer(CancellationToken);
-impl ToolTimer for TriggerTimer {
-    fn sleep_until(&self, _: std::time::Instant) -> ToolTimerFuture {
-        let trigger = self.0.clone();
-        Box::pin(async move { trigger.cancelled().await })
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// Paused time: the deadline case elapses once nothing else can run.
+#[tokio::test(start_paused = true)]
 async fn remote_claims_check_live_only_at_dispatch_and_interrupt_a_blocked_probe()
 -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
@@ -115,14 +108,12 @@ async fn remote_claims_check_live_only_at_dispatch_and_interrupt_a_blocked_probe
         )?,
         Arc::new(FixedTool(ToolOutcome::success_text("started")?)),
     ))?;
-    let limit = CancellationToken::new();
-    let runtime = ToolRuntime::with_scheduler_and_timer(
+    let runtime = ToolRuntime::with_scheduler(
         registry.freeze(),
         environment,
         Arc::new(AlwaysAllowPolicy),
         ToolScheduler::new(1)?,
         ToolRuntimeConfig::new(1)?,
-        Arc::new(TriggerTimer(limit.clone())),
     );
     let turn = TurnId::try_from(uuid::Uuid::from_u128(662))?;
     let attempt = AttemptId::try_from(uuid::Uuid::from_u128(663))?;
@@ -173,7 +164,12 @@ async fn remote_claims_check_live_only_at_dispatch_and_interrupt_a_blocked_probe
         let (progress, _receiver) = ProgressSink::channel(2, call, Arc::clone(&clock))?;
         let cancel = CancellationToken::new();
         let observer = Arc::new(Observer::default());
-        let control = ToolExecutionControl::new(cancel.clone(), None, clock, progress)
+        // Only the deadline case sets a caller deadline, inside the outer timeout.
+        let deadline = (expected == Some(ToolRuntimeErrorKind::ExecutionTimeout))
+            .then(|| clock.now())
+            .map(|now| Timestamp::new(now.seconds() + 5, now.nanoseconds()))
+            .transpose()?;
+        let control = ToolExecutionControl::new(cancel.clone(), deadline, clock, progress)
             .with_durable_dispatch_observer(observer.clone());
         link.state.store(mode, Ordering::Release);
         let execution = runtime.execute_claimed(claimed, control);
@@ -189,8 +185,6 @@ async fn remote_claims_check_live_only_at_dispatch_and_interrupt_a_blocked_probe
             );
             if expected == Some(ToolRuntimeErrorKind::Cancelled) {
                 cancel.cancel();
-            } else {
-                limit.cancel();
             }
         }
         let result = tokio::time::timeout(std::time::Duration::from_secs(10), execution).await?;

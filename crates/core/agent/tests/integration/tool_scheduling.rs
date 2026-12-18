@@ -6,15 +6,14 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::task::{Context, Poll, Waker};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use plakous_agent::internal::{
     AuthorizedToolInvocation, EffectAuthorization, ToolExecutionControl, ToolRuntime,
-    ToolRuntimeConfig, ToolScheduler, ToolTask, ToolTaskDrain, ToolTaskFuture, ToolTaskHandle,
-    ToolTaskJoin, ToolTaskOwner, ToolTaskOwnerStatus, ToolTaskStatus, ToolTimer, ToolTimerFuture,
+    ToolRuntimeConfig, ToolScheduler,
 };
 use plakous_model::{
     AttemptId, CallId, CancellationToken, Clock, FixedClock, RunId, Timestamp, ToolConcurrency,
@@ -22,10 +21,11 @@ use plakous_model::{
     ToolResourceKey, TurnId,
 };
 use plakous_tools::{
-    ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope,
-    FrozenToolRegistry, ProgressSink, ReadOnlyToolPolicy, RegisteredToolId, ToolContext,
-    ToolExecutor, ToolExecutorId, ToolFuture, ToolInvocation, ToolInvocationRequest, ToolOutcome,
-    ToolRegistration, ToolRegistryBuilder, ToolRuntimeError, ToolRuntimeErrorKind,
+    ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentLimits,
+    ExecutionEnvironmentScope, FrozenToolRegistry, ProgressSink, ReadOnlyToolPolicy,
+    RegisteredToolId, ToolContext, ToolExecutor, ToolExecutorId, ToolFuture, ToolInvocation,
+    ToolInvocationRequest, ToolOutcome, ToolRegistration, ToolRegistryBuilder, ToolRuntimeError,
+    ToolRuntimeErrorKind,
 };
 use serde_json::json;
 
@@ -41,6 +41,21 @@ fn test_block_on<F: Future>(future: F) -> F::Output {
         Ok(runtime) => runtime.block_on(future),
         Err(error) => panic!("test Tokio runtime failed: {error}"),
     }
+}
+
+/// Polls `future` once from this thread, outside any runtime's task. Tool
+/// tasks it starts run on a shared runtime, so they continue after the poll.
+fn poll_once<F: Future + ?Sized>(future: Pin<&mut F>) -> Poll<F::Output> {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    let runtime = RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_time()
+            .build()
+            .unwrap_or_else(|error| panic!("test Tokio runtime failed: {error}"))
+    });
+    let _entered = runtime.enter();
+    future.poll(&mut Context::from_waker(&futures::task::noop_waker()))
 }
 
 #[derive(Default)]
@@ -176,224 +191,6 @@ impl Drop for ActiveExecutorCall {
     }
 }
 
-#[derive(Clone, Debug, Default)]
-struct ThreadTaskOwner {
-    inner: Arc<ThreadTaskOwnerInner>,
-}
-
-#[derive(Debug, Default)]
-struct ThreadTaskOwnerInner {
-    tasks: Mutex<Vec<std::sync::Weak<ThreadTask>>>,
-    drain_waker: Mutex<Option<Waker>>,
-    closed: AtomicBool,
-}
-
-#[derive(Debug)]
-struct ThreadTask {
-    result: Mutex<Option<Result<ToolOutcome, ToolRuntimeError>>>,
-    join_waker: Mutex<Option<Waker>>,
-    abort_requested: AtomicBool,
-    completed: AtomicBool,
-    owner: std::sync::Weak<ThreadTaskOwnerInner>,
-}
-
-impl ThreadTask {
-    fn complete(&self, result: Result<ToolOutcome, ToolRuntimeError>) {
-        *take_lock(&self.result) = Some(result);
-        self.completed.store(true, Ordering::Release);
-        if let Some(waker) = take_lock(&self.join_waker).take() {
-            waker.wake();
-        }
-        if let Some(owner) = self.owner.upgrade()
-            && let Some(waker) = take_lock(&owner.drain_waker).take()
-        {
-            waker.wake();
-        }
-    }
-}
-
-impl ToolTask for ThreadTask {
-    fn join(&self) -> ToolTaskJoin {
-        let owner = self.owner.upgrade();
-        let task = owner.and_then(|owner| {
-            take_lock(&owner.tasks)
-                .iter()
-                .filter_map(std::sync::Weak::upgrade)
-                .find(|candidate| std::ptr::eq(Arc::as_ptr(candidate), self))
-        });
-        let Some(task) = task else {
-            return Box::pin(async {
-                Err(ToolRuntimeError::new(
-                    ToolRuntimeErrorKind::Execution,
-                    "test task handle lost ownership",
-                ))
-            });
-        };
-        Box::pin(ThreadTaskJoin { task })
-    }
-
-    fn request_abort(&self) {
-        self.abort_requested.store(true, Ordering::Release);
-    }
-
-    fn status(&self) -> ToolTaskStatus {
-        if self.completed.load(Ordering::Acquire) {
-            ToolTaskStatus::Completed
-        } else if self.abort_requested.load(Ordering::Acquire) {
-            ToolTaskStatus::AbortRequested
-        } else {
-            ToolTaskStatus::Running
-        }
-    }
-}
-
-struct ThreadTaskJoin {
-    task: Arc<ThreadTask>,
-}
-
-impl Future for ThreadTaskJoin {
-    type Output = Result<ToolOutcome, ToolRuntimeError>;
-
-    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        if let Some(result) = take_lock(&self.task.result).clone() {
-            Poll::Ready(result)
-        } else {
-            *take_lock(&self.task.join_waker) = Some(context.waker().clone());
-            take_lock(&self.task.result)
-                .clone()
-                .map_or(Poll::Pending, Poll::Ready)
-        }
-    }
-}
-
-struct ThreadTaskDrain {
-    owner: Arc<ThreadTaskOwnerInner>,
-}
-
-impl Future for ThreadTaskDrain {
-    type Output = ToolTaskOwnerStatus;
-
-    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
-        let status = thread_owner_status(&self.owner);
-        if status.is_drained() {
-            Poll::Ready(status)
-        } else {
-            *take_lock(&self.owner.drain_waker) = Some(context.waker().clone());
-            Poll::Pending
-        }
-    }
-}
-
-fn thread_owner_status(owner: &ThreadTaskOwnerInner) -> ToolTaskOwnerStatus {
-    let mut active = 0;
-    let mut abort_requested = 0;
-    take_lock(&owner.tasks).retain(|task| {
-        let Some(task) = task.upgrade() else {
-            return false;
-        };
-        match task.status() {
-            ToolTaskStatus::Running => active += 1,
-            ToolTaskStatus::AbortRequested => {
-                active += 1;
-                abort_requested += 1;
-            }
-            _ => {}
-        }
-        !task.completed.load(Ordering::Acquire)
-    });
-    ToolTaskOwnerStatus::new(active, abort_requested)
-        .with_closed(owner.closed.load(Ordering::Acquire))
-}
-
-impl ToolTaskOwner for ThreadTaskOwner {
-    fn spawn(&self, future: ToolTaskFuture) -> Result<ToolTaskHandle, ToolRuntimeError> {
-        let task = Arc::new(ThreadTask {
-            result: Mutex::new(None),
-            join_waker: Mutex::new(None),
-            abort_requested: AtomicBool::new(false),
-            completed: AtomicBool::new(false),
-            owner: Arc::downgrade(&self.inner),
-        });
-        {
-            let mut tasks = take_lock(&self.inner.tasks);
-            if self.inner.closed.load(Ordering::Acquire) {
-                return Err(ToolRuntimeError::new(
-                    ToolRuntimeErrorKind::Execution,
-                    "test task owner is closed",
-                ));
-            }
-            tasks.push(Arc::downgrade(&task));
-        }
-        let worker_task = Arc::clone(&task);
-        thread::Builder::new()
-            .name("plakous-tool-test".to_owned())
-            .spawn(move || {
-                let result = catch_unwind(AssertUnwindSafe(|| futures::executor::block_on(future)))
-                    .unwrap_or_else(|_| {
-                        Err(ToolRuntimeError::new(
-                            ToolRuntimeErrorKind::Execution,
-                            "test task panicked",
-                        ))
-                    });
-                worker_task.complete(result);
-            })
-            .map_err(|_| {
-                ToolRuntimeError::new(
-                    ToolRuntimeErrorKind::Execution,
-                    "test task owner could not start its worker",
-                )
-            })?;
-        Ok(task)
-    }
-
-    fn status(&self) -> ToolTaskOwnerStatus {
-        thread_owner_status(&self.inner)
-    }
-
-    fn request_abort_all(&self) -> usize {
-        let tasks = take_lock(&self.inner.tasks)
-            .iter()
-            .filter_map(std::sync::Weak::upgrade)
-            .filter(|task| task.status() != ToolTaskStatus::Completed)
-            .collect::<Vec<_>>();
-        for task in &tasks {
-            task.request_abort();
-        }
-        tasks.len()
-    }
-
-    fn drain(&self) -> ToolTaskDrain {
-        Box::pin(ThreadTaskDrain {
-            owner: Arc::clone(&self.inner),
-        })
-    }
-
-    fn shutdown(&self) -> ToolTaskDrain {
-        let tasks = {
-            let tasks = take_lock(&self.inner.tasks);
-            self.inner.closed.store(true, Ordering::Release);
-            tasks
-                .iter()
-                .filter_map(std::sync::Weak::upgrade)
-                .filter(|task| task.status() != ToolTaskStatus::Completed)
-                .collect::<Vec<_>>()
-        };
-        for task in tasks {
-            task.request_abort();
-        }
-        self.drain()
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct PendingTimer;
-
-impl ToolTimer for PendingTimer {
-    fn sleep_until(&self, _deadline: Instant) -> ToolTimerFuture {
-        Box::pin(std::future::pending())
-    }
-}
-
 fn definition(name: &str, concurrency: ToolConcurrency) -> TestResult<ToolDefinition> {
     Ok(ToolDefinition::new(
         ToolName::new(name)?,
@@ -459,7 +256,7 @@ fn harness(
     registry: FrozenToolRegistry,
     scheduler: ToolScheduler,
     config: ToolRuntimeConfig,
-    timer: Option<Arc<dyn ToolTimer>>,
+    cleanup: Option<Duration>,
 ) -> TestResult<Harness> {
     let run = RunId::from_str("00000000-0000-0000-0000-000000000101")?;
     let turn = TurnId::from_str("00000000-0000-0000-0000-000000000102")?;
@@ -469,19 +266,10 @@ fn harness(
         ExecutionEnvironmentScope::Run(run),
         workspace.path(),
         ".",
-        ExecutionEnvironmentConfig::default(),
+        environment_config(cleanup)?,
     )?);
     let policy = Arc::new(ReadOnlyToolPolicy);
-    let timer = timer.unwrap_or_else(|| Arc::new(PendingTimer));
-    let runtime = ToolRuntime::with_scheduler_timer_and_tasks(
-        registry,
-        environment,
-        policy,
-        scheduler,
-        config,
-        timer,
-        Arc::new(ThreadTaskOwner::default()),
-    );
+    let runtime = ToolRuntime::with_scheduler(registry, environment, policy, scheduler, config);
     Ok(Harness {
         runtime,
         run,
@@ -490,6 +278,26 @@ fn harness(
         clock: Arc::new(FixedClock::new(Timestamp::new(1_000, 0)?)),
         _workspace: workspace,
     })
+}
+
+/// The default limits, with `cleanup` as the grace period when given.
+fn environment_config(cleanup: Option<Duration>) -> TestResult<ExecutionEnvironmentConfig> {
+    let config = ExecutionEnvironmentConfig::default();
+    let Some(cleanup) = cleanup else {
+        return Ok(config);
+    };
+    let limits = config.limits();
+    Ok(ExecutionEnvironmentConfig::new(
+        ExecutionEnvironmentLimits::new(
+            limits.max_stdout_bytes(),
+            limits.max_stderr_bytes(),
+            limits.max_combined_output_bytes(),
+            limits.max_artifact_bytes(),
+            limits.execution_duration(),
+            cleanup,
+        )?
+        .with_session_duration(limits.session_duration())?,
+    ))
 }
 
 impl Harness {
@@ -535,11 +343,31 @@ fn spawn_execute(
     authorized: AuthorizedToolInvocation,
     control: ToolExecutionControl,
 ) -> ExecutionThread {
+    spawn_execute_on(runtime, authorized, control, false)
+}
+
+/// Executes on its own thread and runtime. On a paused runtime, time jumps
+/// to the next timer whenever every task waits, so a deadline elapses as
+/// soon as the tool blocks.
+fn spawn_execute_on(
+    runtime: ToolRuntime,
+    authorized: AuthorizedToolInvocation,
+    control: ToolExecutionControl,
+    paused: bool,
+) -> ExecutionThread {
     let (completion, completed) = mpsc::sync_channel(1);
     thread::spawn(move || {
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            test_block_on(runtime.execute(authorized, control))
-        }));
+        let result =
+            catch_unwind(AssertUnwindSafe(
+                || match tokio::runtime::Builder::new_current_thread()
+                    .enable_time()
+                    .start_paused(paused)
+                    .build()
+                {
+                    Ok(tokio) => tokio.block_on(runtime.execute(authorized, control)),
+                    Err(error) => panic!("test Tokio runtime failed: {error}"),
+                },
+            ));
         let _ = completion.send(result);
     });
     ExecutionThread { completed }
@@ -608,13 +436,7 @@ fn assert_constrained_reacquisition_after(
         harness.authorize(later)?,
         harness.control(later_call, CancellationToken::new())?,
     ));
-    let waker = futures::task::noop_waker();
-    assert!(
-        waiting
-            .as_mut()
-            .poll(&mut Context::from_waker(&waker))
-            .is_pending()
-    );
+    assert!(poll_once(waiting.as_mut()).is_pending());
     assert!(started_rx.try_recv().is_err());
     assert_eq!(tool.active.load(Ordering::Acquire), 1);
     assert!(!tool.overlap_detected.load(Ordering::Acquire));
@@ -654,7 +476,10 @@ fn executor_returned_failure_releases_identical_constrained_permit_and_resource(
 
 #[test]
 fn contained_executor_panic_releases_identical_constrained_permit_and_resource() -> TestResult {
-    assert_constrained_reacquisition_after(TerminalAction::Panic, "test task panicked")
+    assert_constrained_reacquisition_after(
+        TerminalAction::Panic,
+        "supervised tool task panicked before producing a terminal result",
+    )
 }
 
 #[test]
@@ -697,13 +522,7 @@ fn parallel_calls_overlap_and_serial_excludes_parallel() -> TestResult {
     let authorized = harness.authorize(serial)?;
     let control = harness.control(serial_call, CancellationToken::new())?;
     let mut waiting = Box::pin(harness.runtime.execute(authorized, control));
-    let waker = futures::task::noop_waker();
-    assert!(
-        waiting
-            .as_mut()
-            .poll(&mut Context::from_waker(&waker))
-            .is_pending()
-    );
+    assert!(poll_once(waiting.as_mut()).is_pending());
     assert!(started_rx.try_recv().is_err());
     drop(waiting);
 
@@ -767,13 +586,7 @@ fn resource_keys_exclude_overlap_but_disjoint_keys_overlap() -> TestResult {
         harness.authorize(overlapping)?,
         harness.control(overlap_call, CancellationToken::new())?,
     ));
-    let waker = futures::task::noop_waker();
-    assert!(
-        overlap
-            .as_mut()
-            .poll(&mut Context::from_waker(&waker))
-            .is_pending()
-    );
+    assert!(poll_once(overlap.as_mut()).is_pending());
     assert!(started_rx.try_recv().is_err());
     drop(overlap);
 
@@ -818,13 +631,7 @@ fn dropping_outer_execution_cancels_but_supervisor_retains_work_and_permit() -> 
         harness.authorize(first)?,
         harness.control(first_call, CancellationToken::new())?,
     ));
-    let waker = futures::task::noop_waker();
-    assert!(
-        execution
-            .as_mut()
-            .poll(&mut Context::from_waker(&waker))
-            .is_pending()
-    );
+    assert!(poll_once(execution.as_mut()).is_pending());
     assert_eq!(started_rx.recv_timeout(THREAD_EVENT_TIMEOUT)?, first_call);
     drop(execution);
     assert_eq!(finished_rx.recv_timeout(THREAD_EVENT_TIMEOUT)?, first_call);
@@ -842,102 +649,6 @@ fn dropping_outer_execution_cancels_but_supervisor_retains_work_and_permit() -> 
     Ok(())
 }
 
-#[derive(Default)]
-struct ManualTimer {
-    state: Mutex<ManualTimerState>,
-    changed: Condvar,
-}
-
-#[derive(Default)]
-struct ManualTimerState {
-    sleeps: VecDeque<Arc<ManualSleepState>>,
-    fire_new_sleeps: bool,
-}
-
-#[derive(Default)]
-struct ManualSleepState {
-    inner: Mutex<ManualSleepInner>,
-}
-
-#[derive(Default)]
-struct ManualSleepInner {
-    fired: bool,
-    waker: Option<Waker>,
-}
-
-impl ManualSleepState {
-    fn fire(&self) -> Option<Waker> {
-        let mut inner = take_lock(&self.inner);
-        inner.fired = true;
-        inner.waker.take()
-    }
-}
-
-impl ManualTimer {
-    fn wait_for_sleeps(&self, count: usize) -> TestResult {
-        let state = take_lock(&self.state);
-        let (state, timeout) = self
-            .changed
-            .wait_timeout_while(state, THREAD_EVENT_TIMEOUT, |state| {
-                state.sleeps.len() < count
-            })
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if timeout.timed_out() && state.sleeps.len() < count {
-            return Err(format!(
-                "manual timer observed {} of {count} expected sleeps within {THREAD_EVENT_TIMEOUT:?}",
-                state.sleeps.len()
-            )
-            .into());
-        }
-        Ok(())
-    }
-
-    fn fire_all(&self) {
-        // A selected-away deadline future may be queued immediately before the
-        // dispatch deadline is registered. Keep the timer fired so the later
-        // registration cannot miss this deterministic deadline edge.
-        let wakers = {
-            let mut state = take_lock(&self.state);
-            state.fire_new_sleeps = true;
-            state
-                .sleeps
-                .drain(..)
-                .filter_map(|sleep| sleep.fire())
-                .collect::<Vec<_>>()
-        };
-        for waker in wakers {
-            waker.wake();
-        }
-    }
-
-    fn reset(&self) {
-        take_lock(&self.state).fire_new_sleeps = false;
-    }
-}
-
-impl ToolTimer for ManualTimer {
-    fn sleep_until(&self, _deadline: Instant) -> ToolTimerFuture {
-        let state = Arc::new(ManualSleepState::default());
-        {
-            let mut timer = take_lock(&self.state);
-            if timer.fire_new_sleeps {
-                drop(state.fire());
-            }
-            timer.sleeps.push_back(Arc::clone(&state));
-        }
-        self.changed.notify_all();
-        Box::pin(std::future::poll_fn(move |context| {
-            let mut inner = take_lock(&state.inner);
-            if inner.fired {
-                Poll::Ready(())
-            } else {
-                inner.waker = Some(context.waker().clone());
-                Poll::Pending
-            }
-        }))
-    }
-}
-
 #[test]
 fn execution_deadline_cancels_only_the_child_tool_context() -> TestResult {
     let gate = Arc::new(Gate::default());
@@ -950,25 +661,22 @@ fn execution_deadline_cancels_only_the_child_tool_context() -> TestResult {
         finished: finished_tx,
         cancellation_aware: true,
     });
-    let timer = Arc::new(ManualTimer::default());
-    let timer_api: Arc<dyn ToolTimer> = timer.clone();
     let harness = harness(
         registry(vec![tool])?,
         ToolScheduler::with_waiter_limit(1, 4)?,
         ToolRuntimeConfig::with_waiter_limit(1, 4)?,
-        Some(timer_api),
+        None,
     )?;
     let invocation = harness.prepare("deadline", 30)?;
     let call = invocation.call_id();
     let parent = CancellationToken::new();
-    let task = spawn_execute(
+    let task = spawn_execute_on(
         harness.runtime.clone(),
         harness.authorize(invocation)?,
         harness.control(call, parent.clone())?,
+        true,
     );
     assert_eq!(started_rx.recv_timeout(THREAD_EVENT_TIMEOUT)?, call);
-    timer.wait_for_sleeps(1)?;
-    timer.fire_all();
     let Err(error) = task.wait("deadline execution")? else {
         return Err("deadline unexpectedly produced a successful outcome".into());
     };
@@ -989,13 +697,23 @@ fn cleanup_timeout_is_typed_and_releases_only_after_executor_future_ends() -> Te
         finished: finished_tx,
         cancellation_aware: false,
     });
-    let timer = Arc::new(ManualTimer::default());
-    let timer_api: Arc<dyn ToolTimer> = timer.clone();
+    // The tool ignores cancellation and its gate stays shut, so a short
+    // grace period is the only way the first dispatch ends.
+    let scheduler = ToolScheduler::with_waiter_limit(1, 4)?;
+    // A follow-up dispatch on the same one-permit scheduler proves the
+    // permit was released, and that dropping its caller leaves its work
+    // supervised for the default grace period.
+    let followup = harness(
+        registry(vec![Arc::clone(&tool)])?,
+        scheduler.clone(),
+        ToolRuntimeConfig::with_waiter_limit(1, 4)?,
+        None,
+    )?;
     let harness = harness(
         registry(vec![tool])?,
-        ToolScheduler::with_waiter_limit(1, 4)?,
+        scheduler,
         ToolRuntimeConfig::with_waiter_limit(1, 4)?,
-        Some(timer_api),
+        Some(Duration::from_millis(50)),
     )?;
     let invocation = harness.prepare("cleanup", 31)?;
     let call = invocation.call_id();
@@ -1006,34 +724,20 @@ fn cleanup_timeout_is_typed_and_releases_only_after_executor_future_ends() -> Te
         harness.control(call, cancellation.clone())?,
     );
     assert_eq!(started_rx.recv_timeout(THREAD_EVENT_TIMEOUT)?, call);
-    timer.wait_for_sleeps(1)?;
     cancellation.cancel();
-    timer.wait_for_sleeps(2)?;
-    timer.fire_all();
     let Err(error) = task.wait("cleanup execution")? else {
         return Err("cleanup unexpectedly completed before its deadline".into());
     };
     assert_eq!(error.kind(), ToolRuntimeErrorKind::CleanupTimeout);
     assert!(finished_rx.try_recv().is_err());
 
-    // The first forced deadline must not leak into the independent follow-up
-    // dispatch. That dispatch is used to prove the released permit can be
-    // acquired and that dropping its caller still leaves cleanup supervised.
-    timer.reset();
-
-    let blocked = harness.prepare("cleanup", 32)?;
+    let blocked = followup.prepare("cleanup", 32)?;
     let blocked_call = blocked.call_id();
-    let mut blocked_execution = Box::pin(harness.runtime.execute(
-        harness.authorize(blocked)?,
-        harness.control(blocked_call, CancellationToken::new())?,
+    let mut blocked_execution = Box::pin(followup.runtime.execute(
+        followup.authorize(blocked)?,
+        followup.control(blocked_call, CancellationToken::new())?,
     ));
-    let waker = futures::task::noop_waker();
-    assert!(
-        blocked_execution
-            .as_mut()
-            .poll(&mut Context::from_waker(&waker))
-            .is_pending()
-    );
+    assert!(poll_once(blocked_execution.as_mut()).is_pending());
     assert_eq!(started_rx.recv_timeout(THREAD_EVENT_TIMEOUT)?, blocked_call);
     drop(blocked_execution);
 

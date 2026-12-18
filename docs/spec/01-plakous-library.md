@@ -170,9 +170,9 @@ Agent handles remain `Send` and `Sync` on wasm: dropping the sendable sleep
 waiter aborts its local timer. Wasm session workflows scope the injected runtime
 and UTC clock without native Tokio. Clock injection changes only wall time
 unless identity sources are explicitly replaced together. Hosted task sets
-use `Runtime::spawn`; tools separately own injectable timer and task ports.
-On wasm the default tool task owner and timer run on the scoped runtime;
-registered tools and a runner backend, with a job host that routes its jobs,
+use `Runtime::spawn`. Tool tasks, tool deadlines and cleanup grace periods
+run on the same scoped runtime on every target. On wasm, registered tools
+and a runner backend, with a job host that routes its jobs,
 are admitted, but a job host without a runner backend, local daemons and
 hosted tools are refused at build.
 

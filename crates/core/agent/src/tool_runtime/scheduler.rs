@@ -1,14 +1,10 @@
-//! Atomic, fair, bounded scheduling and timers owned by the agent driver.
+//! Atomic, fair, bounded scheduling owned by the agent driver.
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) use plakous_model::local_runtime::Instant;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::task::{Context, Poll, Waker};
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) use std::time::Instant;
 
 use plakous_model::{ToolConcurrency, ToolResourceKey};
 
@@ -588,40 +584,6 @@ fn remove_unused_runtime(state: &mut SchedulerState, runtime_id: u64) {
 fn wake_all(wakers: Vec<Waker>) {
     for waker in wakers {
         waker.wake();
-    }
-}
-
-/// Owned future returned by an object-safe runtime timer.
-pub type ToolTimerFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
-
-/// Object-safe monotonic timer seam used for deadlines and cleanup grace periods.
-pub trait ToolTimer: Send + Sync + 'static {
-    /// Returns a future completing at or after `deadline`.
-    fn sleep_until(&self, deadline: Instant) -> ToolTimerFuture;
-}
-
-/// Tokio-backed monotonic timer for the supported runtime foundation.
-#[derive(Clone, Copy, Debug, Default)]
-#[cfg(not(target_arch = "wasm32"))]
-pub struct TokioToolTimer {
-    _private: (),
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl TokioToolTimer {
-    /// Creates a Tokio timer. Polling sleeps requires an active Tokio runtime.
-    #[must_use]
-    pub const fn new() -> Self {
-        Self { _private: () }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl ToolTimer for TokioToolTimer {
-    fn sleep_until(&self, deadline: Instant) -> ToolTimerFuture {
-        Box::pin(tokio::time::sleep_until(tokio::time::Instant::from_std(
-            deadline,
-        )))
     }
 }
 

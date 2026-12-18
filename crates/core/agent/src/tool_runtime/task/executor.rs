@@ -1,42 +1,78 @@
 //! Task owner over the agent's scoped executor.
 
-use std::future::poll_fn;
+use std::future::{Future, poll_fn};
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Poll, Waker};
 
+use futures_util::FutureExt as _;
 use futures_util::future::{AbortHandle, Abortable};
 use plakous_tools::{ToolOutcome, ToolRuntimeError, ToolRuntimeErrorKind};
 
-use super::{
-    ToolTask, ToolTaskDrain, ToolTaskFuture, ToolTaskHandle, ToolTaskJoin, ToolTaskOwner,
-    ToolTaskOwnerStatus, ToolTaskStatus,
-};
+use super::{ToolTaskFuture, ToolTaskOwnerStatus};
 
-/// Task owner over the agent's scoped executor, used where no Tokio task
-/// supervision exists (wasm hosts).
+/// Runs dispatched tool futures as tasks of the current executor and keeps
+/// each one until it ends, so a caller that stops waiting cannot abandon
+/// running work. Clones share one owner.
 #[derive(Clone, Default)]
 pub(crate) struct ExecutorToolTaskOwner {
-    inner: Arc<Mutex<ExecutorOwnerState>>,
+    inner: Arc<Mutex<OwnerState>>,
 }
 
 #[derive(Default)]
-struct ExecutorOwnerState {
-    active: Vec<Arc<ExecutorTask>>,
+struct OwnerState {
+    active: Vec<Arc<Task>>,
     closed: bool,
     waiters: Vec<Waker>,
 }
 
 #[derive(Default)]
-struct ExecutorTaskState {
-    result: Option<Result<ToolOutcome, ToolRuntimeError>>,
-    abort: Option<AbortHandle>,
-    abort_requested: bool,
-    waiters: Vec<Waker>,
+struct Task {
+    state: Mutex<TaskState>,
 }
 
 #[derive(Default)]
-struct ExecutorTask {
-    state: Mutex<ExecutorTaskState>,
+struct TaskState {
+    result: Option<Result<ToolOutcome, ToolRuntimeError>>,
+    abort: Option<AbortHandle>,
+    joiner: Option<Waker>,
+}
+
+/// Records a task's terminal result when its future ends, or an error when
+/// the executor drops the future first, and wakes its joiner and drainers.
+struct Completion {
+    task: Arc<Task>,
+    owner: Arc<Mutex<OwnerState>>,
+    result: Option<Result<ToolOutcome, ToolRuntimeError>>,
+}
+
+impl Completion {
+    fn finish(mut self, result: Result<ToolOutcome, ToolRuntimeError>) {
+        self.result = Some(result);
+    }
+}
+
+impl Drop for Completion {
+    fn drop(&mut self) {
+        let result = self.result.take().unwrap_or_else(|| {
+            Err(execution_error(
+                "tool task supervision ended before terminal observation",
+            ))
+        });
+        let joiner = {
+            let mut state = locked(&self.task.state);
+            state.result = Some(result);
+            state.abort = None;
+            state.joiner.take()
+        };
+        joiner.into_iter().for_each(Waker::wake);
+        let drainers = {
+            let mut owner = locked(&self.owner);
+            owner.active.retain(|task| !Arc::ptr_eq(task, &self.task));
+            std::mem::take(&mut owner.waiters)
+        };
+        drainers.into_iter().for_each(Waker::wake);
+    }
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -55,46 +91,38 @@ fn execution_error(message: &'static str) -> ToolRuntimeError {
 }
 
 impl ExecutorToolTaskOwner {
-    fn status_of(state: &ExecutorOwnerState) -> ToolTaskOwnerStatus {
-        let abort_requested = state
-            .active
-            .iter()
-            .filter(|task| locked(&task.state).abort_requested)
-            .count();
-        ToolTaskOwnerStatus::new(state.active.len(), abort_requested).with_closed(state.closed)
-    }
-
-    fn drained(&self) -> ToolTaskDrain {
-        let inner = Arc::clone(&self.inner);
-        Box::pin(poll_fn(move |context| {
-            let mut state = locked(&inner);
-            if state.active.is_empty() {
-                return Poll::Ready(Self::status_of(&state));
-            }
-            register(&mut state.waiters, context.waker());
-            Poll::Pending
-        }))
-    }
-}
-
-impl ToolTaskOwner for ExecutorToolTaskOwner {
-    fn spawn(&self, future: ToolTaskFuture) -> Result<ToolTaskHandle, ToolRuntimeError> {
-        use futures_util::FutureExt as _;
+    /// Starts `future` as a task of the current executor and returns its
+    /// terminal result. Dropping the returned future leaves the task running
+    /// under this owner.
+    ///
+    /// # Errors
+    ///
+    /// The owner is shut down.
+    pub(crate) fn spawn(
+        &self,
+        future: ToolTaskFuture,
+    ) -> Result<
+        impl Future<Output = Result<ToolOutcome, ToolRuntimeError>> + Send + 'static,
+        ToolRuntimeError,
+    > {
         let (abort, registration) = AbortHandle::new_pair();
-        let task = Arc::new(ExecutorTask::default());
+        let task = Arc::new(Task::default());
         locked(&task.state).abort = Some(abort);
         {
-            let mut state = locked(&self.inner);
-            if state.closed {
+            let mut owner = locked(&self.inner);
+            if owner.closed {
                 return Err(execution_error("tool task owner is closed"));
             }
-            state.active.push(Arc::clone(&task));
+            owner.active.push(Arc::clone(&task));
         }
-        let owner = Arc::clone(&self.inner);
-        let finished = Arc::clone(&task);
+        let completion = Completion {
+            task: Arc::clone(&task),
+            owner: Arc::clone(&self.inner),
+            result: None,
+        };
         drop(crate::executor::Executor::current().spawn(async move {
             let run = Abortable::new(future, registration);
-            let result = match std::panic::AssertUnwindSafe(run).catch_unwind().await {
+            completion.finish(match AssertUnwindSafe(run).catch_unwind().await {
                 Ok(Ok(result)) => result,
                 Ok(Err(_)) => Err(execution_error(
                     "supervised tool task was aborted before producing a terminal result",
@@ -102,103 +130,48 @@ impl ToolTaskOwner for ExecutorToolTaskOwner {
                 Err(_) => Err(execution_error(
                     "supervised tool task panicked before producing a terminal result",
                 )),
-            };
-            let joiners = {
-                let mut state = locked(&finished.state);
-                state.result = Some(result);
-                state.abort = None;
-                std::mem::take(&mut state.waiters)
-            };
-            joiners.into_iter().for_each(Waker::wake);
-            let drainers = {
-                let mut state = locked(&owner);
-                state.active.retain(|task| !Arc::ptr_eq(task, &finished));
-                std::mem::take(&mut state.waiters)
-            };
-            drainers.into_iter().for_each(Waker::wake);
+            });
         }));
-        Ok(Arc::new(ExecutorTaskHandle(task)))
-    }
-
-    fn status(&self) -> ToolTaskOwnerStatus {
-        Self::status_of(&locked(&self.inner))
-    }
-
-    fn request_abort_all(&self) -> usize {
-        let tasks = locked(&self.inner).active.clone();
-        for task in &tasks {
-            task.request_abort();
-        }
-        tasks.len()
-    }
-
-    fn drain(&self) -> ToolTaskDrain {
-        self.drained()
-    }
-
-    fn shutdown(&self) -> ToolTaskDrain {
-        let tasks = {
-            let mut state = locked(&self.inner);
-            state.closed = true;
-            state.active.clone()
-        };
-        for task in &tasks {
-            task.request_abort();
-        }
-        self.drained()
-    }
-}
-
-struct ExecutorTaskHandle(Arc<ExecutorTask>);
-
-impl ExecutorTask {
-    fn request_abort(&self) {
-        let mut state = locked(&self.state);
-        if state.result.is_some() {
-            return;
-        }
-        state.abort_requested = true;
-        if let Some(abort) = &state.abort {
-            abort.abort();
-        }
-    }
-
-    fn status(&self) -> ToolTaskStatus {
-        let state = locked(&self.state);
-        if state.result.is_some() {
-            ToolTaskStatus::Completed
-        } else if state.abort_requested {
-            ToolTaskStatus::AbortRequested
-        } else {
-            ToolTaskStatus::Running
-        }
-    }
-}
-
-impl ToolTask for ExecutorTaskHandle {
-    /// Every joiner waits for the terminal result; only the first takes the
-    /// executor value, as with the Tokio owner.
-    fn join(&self) -> ToolTaskJoin {
-        let task = Arc::clone(&self.0);
-        Box::pin(poll_fn(move |context| {
+        Ok(poll_fn(move |context| {
             let mut state = locked(&task.state);
-            if let Some(result) = state.result.as_mut() {
-                let value = result.as_mut().ok().and_then(ToolOutcome::take_value);
-                return Poll::Ready(match (result.clone(), value) {
-                    (Ok(outcome), Some(value)) => outcome.with_value(value),
-                    (result, _) => result,
-                });
+            if let Some(result) = state.result.take() {
+                return Poll::Ready(result);
             }
-            register(&mut state.waiters, context.waker());
+            state.joiner = Some(context.waker().clone());
             Poll::Pending
         }))
     }
 
-    fn request_abort(&self) {
-        self.0.request_abort();
+    /// Completes once every task started so far has ended. Admission stays
+    /// open.
+    pub(crate) fn drain(&self) -> impl Future<Output = ToolTaskOwnerStatus> + Send + 'static {
+        let owner = self.clone();
+        poll_fn(move |context| {
+            let mut state = locked(&owner.inner);
+            if state.active.is_empty() {
+                return Poll::Ready(ToolTaskOwnerStatus {
+                    active: 0,
+                    closed: state.closed,
+                });
+            }
+            register(&mut state.waiters, context.waker());
+            Poll::Pending
+        })
     }
 
-    fn status(&self) -> ToolTaskStatus {
-        self.0.status()
+    /// Closes admission for this owner and every clone, aborts the active
+    /// tasks, and completes once they have ended.
+    pub(crate) fn shutdown(&self) -> impl Future<Output = ToolTaskOwnerStatus> + Send + 'static {
+        let tasks = {
+            let mut owner = locked(&self.inner);
+            owner.closed = true;
+            owner.active.clone()
+        };
+        for task in &tasks {
+            if let Some(abort) = &locked(&task.state).abort {
+                abort.abort();
+            }
+        }
+        self.drain()
     }
 }

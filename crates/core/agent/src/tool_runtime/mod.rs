@@ -5,7 +5,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::Duration;
 
-use scheduler::Instant;
+use crate::executor::Instant;
 
 use futures_util::FutureExt;
 use futures_util::future::{Either, select};
@@ -28,15 +28,8 @@ pub use execution::{
     ToolDispatchObserver, ToolDispatchObserverFuture, ToolDispatchPermit, ToolExecutionControl,
 };
 pub use report::{ToolDispatchReport, ToolDispatchState};
-#[cfg(not(target_arch = "wasm32"))]
-pub use scheduler::TokioToolTimer;
-pub use scheduler::{ToolRuntimeConfig, ToolScheduler, ToolTimer, ToolTimerFuture};
-#[cfg(not(target_arch = "wasm32"))]
-pub use task::TokioToolTaskOwner;
-pub use task::{
-    ToolTask, ToolTaskDrain, ToolTaskFuture, ToolTaskHandle, ToolTaskJoin, ToolTaskOwner,
-    ToolTaskOwnerStatus, ToolTaskStatus,
-};
+pub use scheduler::{ToolRuntimeConfig, ToolScheduler};
+use task::{ExecutorToolTaskOwner, ToolTaskOwnerStatus};
 
 pub(crate) use self::scheduler::resource_keys_conflict;
 use self::scheduler::{RuntimeLane, SchedulerPermits, default_scheduler};
@@ -100,15 +93,12 @@ pub struct ToolRuntime {
     authority: Arc<ToolRuntimeAuthority>,
     scheduler: ToolScheduler,
     runtime_lane: RuntimeLane,
-    timer: Arc<dyn ToolTimer>,
-    tasks: Arc<dyn ToolTaskOwner>,
+    tasks: ExecutorToolTaskOwner,
 }
 
 struct RuntimeServices {
     scheduler: ToolScheduler,
     config: ToolRuntimeConfig,
-    timer: Arc<dyn ToolTimer>,
-    tasks: Arc<dyn ToolTaskOwner>,
 }
 
 impl Default for RuntimeServices {
@@ -116,40 +106,7 @@ impl Default for RuntimeServices {
         Self {
             scheduler: default_scheduler(),
             config: ToolRuntimeConfig::default(),
-            timer: default_tool_timer(),
-            tasks: default_tool_tasks(),
         }
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn default_tool_timer() -> Arc<dyn ToolTimer> {
-    Arc::new(TokioToolTimer::new())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn default_tool_tasks() -> Arc<dyn ToolTaskOwner> {
-    Arc::new(TokioToolTaskOwner::new())
-}
-
-#[cfg(target_arch = "wasm32")]
-fn default_tool_timer() -> Arc<dyn ToolTimer> {
-    Arc::new(ScopedToolTimer)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn default_tool_tasks() -> Arc<dyn ToolTaskOwner> {
-    Arc::new(task::ExecutorToolTaskOwner::default())
-}
-
-#[cfg(target_arch = "wasm32")]
-struct ScopedToolTimer;
-
-// Wasm tool deadlines sleep on the scoped host runtime.
-#[cfg(target_arch = "wasm32")]
-impl ToolTimer for ScopedToolTimer {
-    fn sleep_until(&self, deadline: Instant) -> ToolTimerFuture {
-        Box::pin(plakous_model::local_runtime::sleep_until(deadline))
     }
 }
 
@@ -301,7 +258,6 @@ impl fmt::Debug for ToolRuntime {
             .field("policy_revision", &self.policy_revision)
             .field("authority", &"<bound>")
             .field("scheduler", &self.scheduler)
-            .field("timer", &"<bound>")
             .finish_non_exhaustive()
     }
 }
@@ -363,59 +319,12 @@ impl ToolRuntime {
         scheduler: ToolScheduler,
         config: ToolRuntimeConfig,
     ) -> Self {
-        Self::with_scheduler_and_timer(
-            registry,
-            environment,
-            policy,
-            scheduler,
-            config,
-            default_tool_timer(),
-        )
-    }
-
-    /// Creates a scheduled runtime with an injected monotonic timer.
-    #[must_use]
-    pub fn with_scheduler_and_timer(
-        registry: FrozenToolRegistry,
-        environment: Arc<ExecutionEnvironment>,
-        policy: Arc<dyn ToolPolicy>,
-        scheduler: ToolScheduler,
-        config: ToolRuntimeConfig,
-        timer: Arc<dyn ToolTimer>,
-    ) -> Self {
-        Self::with_scheduler_timer_and_tasks(
-            registry,
-            environment,
-            policy,
-            scheduler,
-            config,
-            timer,
-            default_tool_tasks(),
-        )
-    }
-
-    /// Creates a scheduled runtime with injected timer and task ownership.
-    #[must_use]
-    pub fn with_scheduler_timer_and_tasks(
-        registry: FrozenToolRegistry,
-        environment: Arc<ExecutionEnvironment>,
-        policy: Arc<dyn ToolPolicy>,
-        scheduler: ToolScheduler,
-        config: ToolRuntimeConfig,
-        timer: Arc<dyn ToolTimer>,
-        tasks: Arc<dyn ToolTaskOwner>,
-    ) -> Self {
         Self::build(
             registry,
             environment,
             policy,
             ToolOutcomeLimits::default(),
-            RuntimeServices {
-                scheduler,
-                config,
-                timer,
-                tasks,
-            },
+            RuntimeServices { scheduler, config },
         )
     }
 
@@ -437,8 +346,7 @@ impl ToolRuntime {
             authority: Arc::new(ToolRuntimeAuthority::new(MAX_TRACKED_TOOL_ATTEMPTS)),
             scheduler: services.scheduler,
             runtime_lane,
-            timer: services.timer,
-            tasks: services.tasks,
+            tasks: ExecutorToolTaskOwner::default(),
         }
     }
 
@@ -517,7 +425,9 @@ impl ToolRuntime {
 
     /// Atomically closes task admission, requests abort, and joins to a stable
     /// drained boundary shared by every clone of this runtime.
-    pub fn shutdown_tasks(&self) -> ToolTaskDrain {
+    pub(crate) fn shutdown_tasks(
+        &self,
+    ) -> impl Future<Output = ToolTaskOwnerStatus> + Send + 'static {
         self.tasks.shutdown()
     }
 
@@ -1023,11 +933,7 @@ impl ToolRuntime {
             ActiveToolAttempt::adopt(authority, attempt_key, binding_digest, initial_state);
         let acquisition =
             SchedulerPermits::acquire(&self.scheduler, &self.runtime_lane, &concurrency);
-        let interrupt = wait_for_interrupt(
-            control.cancellation().clone(),
-            deadline.monotonic,
-            Arc::clone(&self.timer),
-        );
+        let interrupt = wait_for_interrupt(control.cancellation().clone(), deadline.monotonic);
         let admission = tokio::select! {
             biased;
             () = control.wait_for_start_superseded() => return superseded_dispatch(),
@@ -1101,11 +1007,7 @@ impl ToolRuntime {
                         Ok(result) => result.map_err(ToolDispatchError::from_control),
                         Err(_) => Err(dispatch_observer_error()),
                     });
-            let interrupt = wait_for_interrupt(
-                control.cancellation().clone(),
-                deadline.monotonic,
-                Arc::clone(&self.timer),
-            );
+            let interrupt = wait_for_interrupt(control.cancellation().clone(), deadline.monotonic);
             match select(Box::pin(notification), Box::pin(interrupt)).await {
                 Either::Left((Ok(permit), _)) => Some(permit),
                 Either::Left((Err(error), _)) => {
@@ -1124,11 +1026,7 @@ impl ToolRuntime {
         // Wait before checking mutable bindings. On a remote placement the
         // durable observer checked the runner before taking its final guard.
         if !durable_remote {
-            let interrupt = wait_for_interrupt(
-                control.cancellation().clone(),
-                deadline.monotonic,
-                Arc::clone(&self.timer),
-            );
+            let interrupt = wait_for_interrupt(control.cancellation().clone(), deadline.monotonic);
             match select(Box::pin(revalidate()), Box::pin(interrupt)).await {
                 Either::Left((Ok(()), _)) => {}
                 Either::Left((Err(error), _)) => return DispatchExecution::not_started(error),
@@ -1199,7 +1097,6 @@ impl ToolRuntime {
             let mut cancellation_guard =
                 DispatchCancellationGuard::new(execution_cancellation.clone());
             let outcome_limits = self.outcome_limits;
-            let timer = Arc::clone(&self.timer);
             let cleanup_duration = self.environment.config().limits().cleanup_duration();
             let task = self
                 .tasks
@@ -1210,13 +1107,12 @@ impl ToolRuntime {
                         caller_cancellation,
                         execution_cancellation.clone(),
                         deadline.monotonic,
-                        Arc::clone(&timer),
                     );
                     let result = match select(execution, Box::pin(interrupt)).await {
                 Either::Left((result, _)) => result,
                 Either::Right((reason, execution)) => {
                     execution_cancellation.cancel();
-                    let cleanup = timer.sleep_until(Instant::now() + cleanup_duration);
+                    let cleanup = crate::executor::sleep(cleanup_duration);
                     match select(execution, Box::pin(cleanup)).await {
                         // Once dispatch starts, the executor's terminal
                         // classification is authoritative even after an interrupt.
@@ -1258,7 +1154,7 @@ impl ToolRuntime {
                     result
                 }))
                 .map_err(ToolDispatchError::from_control)?;
-            let result = task.join().await;
+            let result = task.await;
             cancellation_guard.disarm();
             result.map_err(DispatchFailure::Executor)
         }
