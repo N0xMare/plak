@@ -352,6 +352,19 @@ macro_rules! model_accessors {
 #[cfg(any(feature = "openai", feature = "xai"))]
 pub(crate) use model_accessors;
 
+/// Whether Plak drives one listed model, and why not when it does not.
+#[cfg(any(feature = "openai", feature = "xai"))]
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ApiModelStatus {
+    /// A reviewed platform profile with reviewed facts.
+    Usable,
+    /// Listed, but no reviewed profile admits it.
+    NeedsReview(String),
+    /// Listed, but not a text and tool coding model.
+    NotCodingModel(String),
+}
+
 // The chosen input window is bound separately. The v2 xAI encoding omits
 // the profile frame entirely; the other two encode even an empty profile.
 #[cfg(any(feature = "openai", feature = "xai", feature = "anthropic"))]

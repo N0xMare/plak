@@ -40,17 +40,8 @@ pub struct XaiListedModel {
     pub efforts: Vec<String>,
 }
 
-/// Whether Plak drives one listed model, and why not when it does not.
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum XaiApiModelStatus {
-    /// A reviewed platform profile with reviewed facts.
-    Usable,
-    /// Listed, but no reviewed profile admits it.
-    NeedsReview(String),
-    /// Listed, but not a text and tool coding model.
-    NotCodingModel(String),
-}
+/// Whether Plak drives one listed xAI API model.
+pub type XaiApiModelStatus = catalog::ApiModelStatus;
 
 /// One listed xAI API model with the facts it would run under.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -344,7 +335,7 @@ pub fn models_probe() -> crate::auth::custody::ProbeRead {
 }
 
 fn classify(listed: &XaiListedModel, reviewed: Option<&XaiApiRow>) -> XaiApiModel {
-    use XaiApiModelStatus::{NeedsReview, NotCodingModel, Usable};
+    use catalog::ApiModelStatus::{NeedsReview, NotCodingModel, Usable};
     let id = listed.id.as_str();
     let review = |reason: &str| NeedsReview(reason.to_owned());
     let status = if catalog::has_marker(id, NOT_CODING_MARKERS) {
