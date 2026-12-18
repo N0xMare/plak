@@ -1246,6 +1246,9 @@ fn effect(
                     "a runner starts processes in its own environment",
                 ));
             }
+            // A line keeps the root it bound: once that root is replaced, a
+            // new start refuses as file operations do. Running jobs go on.
+            environment.verify_operation_backend()?;
             // The line numbers past every number its host has seen, so a
             // restarted runner never reuses one.
             sessions.seed_job_counter(next);

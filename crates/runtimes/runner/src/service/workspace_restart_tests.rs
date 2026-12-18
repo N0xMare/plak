@@ -256,14 +256,29 @@ async fn a_recreated_workspace_opens_a_new_line_and_refuses_the_old_one() {
     let first = owner("00000000-0000-0000-0000-0000000000a1", 1);
     let old = port(first);
     assert_shell(&old, "pwd", &expected, 1).await;
+    let running = old.start(shell("sleep 30"), effect(3)).await.unwrap();
 
-    // Made before the old one goes, so it cannot reuse the old inode.
-    let fresh = root.join("fresh");
-    std::fs::create_dir(&fresh).unwrap();
-    std::fs::remove_dir(&checkout).unwrap();
-    std::fs::rename(&fresh, &checkout).unwrap();
-
+    // The old root stays, so the new one cannot reuse its inode.
+    std::fs::rename(&checkout, root.join("old")).unwrap();
+    std::fs::create_dir(&checkout).unwrap();
     std::fs::write(checkout.join("marker"), "new root").unwrap();
+
+    let refused_start = old.start(shell("pwd"), effect(4)).await.unwrap_err();
+    let polled = old
+        .poll_from(
+            running,
+            JoinedProcessOutputCursor::new(0),
+            4096,
+            8,
+            Duration::ZERO,
+            OperationContext::new(CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+    assert!(!polled.status().is_terminal());
+    old.stop_jobs(plakous_tools::JobStopReason::User, Duration::ZERO)
+        .await
+        .unwrap();
 
     let second = owner("00000000-0000-0000-0000-0000000000a2", 2);
     let new = port(second);
@@ -272,6 +287,7 @@ async fn a_recreated_workspace_opens_a_new_line_and_refuses_the_old_one() {
     assert_eq!(&**read(second).await.unwrap().bytes(), b"new root");
     let refused = read(first).await.unwrap_err();
     assert_eq!(refused.kind(), ExecutionBackendErrorKind::IdentityMismatch);
+    assert_eq!(refused_start, refused);
     link.sever();
     service.shutdown().await;
 }
