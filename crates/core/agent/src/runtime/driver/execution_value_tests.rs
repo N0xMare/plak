@@ -1,8 +1,8 @@
 //! Typed-value transport through supervised read-only and claimed-effect execution.
 
 use super::*;
+use crate::runtime::TurnUsage;
 use crate::runtime::operation_record::completed_tool_outcome_component;
-use crate::runtime::{TurnLifecycle, TurnSettlement, TurnUsage};
 use crate::tool_runtime::EffectAuthorization;
 use plakous_model::{
     Digest, DigestDomain, ToolCallBlock, ToolCallState, ToolConcurrency, ToolCorrelation,
@@ -14,7 +14,6 @@ use plakous_tools::{
     ToolExecutorBindingIdentity, ToolExecutorId, ToolInvocationRequest, ToolOutcome,
     ToolRegistration, ToolRegistryBuilder, WorkspacePolicy,
 };
-use std::sync::atomic::AtomicU64;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -69,23 +68,15 @@ fn registry(effect: ToolEffect, attach: bool, images: bool) -> TestResult<Frozen
 }
 
 fn shared(turn_id: TurnId, events: EventPipeline) -> TestResult<Arc<TurnShared>> {
-    Ok(Arc::new(TurnShared {
-        storage_pause: crate::runtime::checkpoint::storage_pause::StoragePause::default(),
+    Ok(TurnShared::admitted(
         turn_id,
-        lifecycle: TurnLifecycle::Admitted(Mutex::new(
-            crate::runtime::terminal::queued_turn_machine(turn_id)?,
-        )),
-        settlement: tokio::sync::watch::channel(TurnSettlement::Pending).0,
-        cancellation: CancellationToken::new(),
-        abandonment: Mutex::default(),
-        result: tokio::sync::watch::channel(None).0,
-        terminal_failure: tokio::sync::watch::channel(None).0,
+        crate::runtime::terminal::queued_turn_machine(turn_id)?,
+        TurnUsage::default(),
         events,
-        usage: Mutex::new(TurnUsage::default()),
-        telemetry: None,
-        terminal_fault: AtomicU64::new(0),
-        published_results: AtomicU64::new(0),
-    }))
+        crate::runtime::checkpoint::storage_pause::StoragePause::default(),
+        None,
+    )
+    .0)
 }
 
 async fn execute(

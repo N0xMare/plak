@@ -5,8 +5,8 @@ use crate::runtime::cleanup::error_with_cleanup_disposition;
 use crate::runtime::continuation::runtime_component;
 use crate::runtime::control::usage_error;
 use crate::runtime::{
-    OperationId, PreparedTerminalLifecycle, TerminalProposal, TerminalTransitionPlan,
-    TurnLifecycle, TurnResult, TurnResultOutcome, TurnSettlement, TurnShared, TurnTerminalOutcome,
+    OperationId, PreparedTerminalLifecycle, TerminalProposal, TerminalTransitionPlan, TurnResult,
+    TurnResultOutcome, TurnSettlement, TurnShared, TurnTerminalOutcome,
 };
 use crate::session::{
     SessionStoreCapacity, StoreAdmission, StoreCapacityBound, StoreIntegrityReason,
@@ -276,7 +276,7 @@ impl TurnShared {
     }
 
     pub(super) fn start(&self) -> Result<bool, AgentError> {
-        let TurnLifecycle::Admitted(lifecycle) = &self.lifecycle;
+        let lifecycle = &self.lifecycle;
         let mut lifecycle = lock_mutex(lifecycle);
         if lifecycle.phase() != TurnPhase::Queued {
             return Ok(false);
@@ -362,7 +362,7 @@ impl TurnShared {
     }
 
     pub(super) fn is_terminal(&self) -> bool {
-        let TurnLifecycle::Admitted(lifecycle) = &self.lifecycle;
+        let lifecycle = &self.lifecycle;
         matches!(
             lock_mutex(lifecycle).phase(),
             TurnPhase::Completed
@@ -404,7 +404,7 @@ impl TurnShared {
     }
 
     pub(super) fn transition(&self, transition: TurnTransition) -> Result<(), AgentError> {
-        let TurnLifecycle::Admitted(lifecycle) = &self.lifecycle;
+        let lifecycle = &self.lifecycle;
         apply_turn_transition(&mut lock_mutex(lifecycle), transition).map(|_| ())
     }
 
@@ -590,7 +590,7 @@ impl TurnShared {
         result: &Result<T, AgentError>,
         cancellation_requested: bool,
     ) -> Result<PreparedTerminalLifecycle, AgentError> {
-        let TurnLifecycle::Admitted(lifecycle) = &self.lifecycle;
+        let lifecycle = &self.lifecycle;
         let mut prepared = lock_mutex(lifecycle).clone();
         terminalize_turn_machine(&mut prepared, self.turn_id, result, cancellation_requested)?;
         Ok(PreparedTerminalLifecycle {
@@ -599,7 +599,7 @@ impl TurnShared {
     }
 
     pub(super) fn commit_terminal_lifecycle(&self, prepared: PreparedTerminalLifecycle) {
-        let TurnLifecycle::Admitted(lifecycle) = &self.lifecycle;
+        let lifecycle = &self.lifecycle;
         *lock_mutex(lifecycle) = prepared.lifecycle;
     }
 }

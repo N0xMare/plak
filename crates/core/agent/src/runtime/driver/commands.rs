@@ -11,8 +11,7 @@ use crate::runtime::terminal::{
 };
 use crate::runtime::{
     CommandLedgerEntry, OperationId, PreparedPromptCommand, PromptCommand, QueuedSteering,
-    TerminalProposal, Turn, TurnLifecycle, TurnResultHandle, TurnSettlement, TurnShared,
-    TurnTelemetry, TurnTelemetryCompartments,
+    TerminalProposal, Turn, TurnResultHandle, TurnShared, TurnTelemetry,
 };
 use crate::{
     ActorCommandEffect, ActorCommandReply, ActorControl, AgentError, AgentErrorKind,
@@ -22,11 +21,8 @@ use crate::{
     TurnControl, TurnUsage,
 };
 use plakous_model::{
-    Actor, CancellationToken, ConversationItem, Digest, HistorySegment, HistorySegmentKind,
-    Provenance, TurnId,
+    Actor, ConversationItem, Digest, HistorySegment, HistorySegmentKind, Provenance, TurnId,
 };
-#[cfg(test)]
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::watch;
@@ -1027,47 +1023,25 @@ impl Driver {
                 "turn identity could not be allocated",
             )
         })?;
-        let cancellation = CancellationToken::new();
-        let (result_sender, result) = watch::channel(None);
-        let (terminal_failure, terminal_failure_events) = watch::channel(None);
-        let initial_events = self
-            .event_hub
-            .turn_events(turn_id, self.event_limits)
-            .ok()
-            .map(|events| events.with_terminal_failure(terminal_failure_events.clone()));
-        let shared = Arc::new(TurnShared {
-            storage_pause: crate::runtime::checkpoint::storage_pause::StoragePause::new(
-                self.shutdown.clone(),
-            ),
+        let machine = queued_turn_machine(turn_id).map_err(|_| {
+            ControlError::new(
+                ControlErrorKind::Internal,
+                "turn lifecycle could not be initialized",
+            )
+        })?;
+        let (shared, result) = TurnShared::admitted(
             turn_id,
-            lifecycle: TurnLifecycle::Admitted(Mutex::new(queued_turn_machine(turn_id).map_err(
-                |_| {
-                    ControlError::new(
-                        ControlErrorKind::Internal,
-                        "turn lifecycle could not be initialized",
-                    )
-                },
-            )?)),
-            settlement: watch::channel(TurnSettlement::Pending).0,
-            cancellation: cancellation.clone(),
-            abandonment: Mutex::default(),
-            result: result_sender,
-            terminal_failure,
-            events: self.events.clone(),
-            usage: Mutex::new(TurnUsage::default()),
-            telemetry: Some(TurnTelemetry {
-                emitter: Arc::clone(&self.telemetry),
-                context: self.telemetry_context.with_turn(turn_id),
-                clock: Arc::clone(&self.clock),
-                shutdown: self.shutdown.clone(),
-                started: Mutex::new(None),
-                compartments: Mutex::new(TurnTelemetryCompartments::default()),
-            }),
-            #[cfg(test)]
-            terminal_fault: AtomicU64::new(0),
-            #[cfg(test)]
-            published_results: AtomicU64::new(0),
-        });
+            machine,
+            TurnUsage::default(),
+            self.events.clone(),
+            crate::runtime::checkpoint::storage_pause::StoragePause::new(self.shutdown.clone()),
+            Some(TurnTelemetry::new(
+                Arc::clone(&self.telemetry),
+                self.telemetry_context.with_turn(turn_id),
+                Arc::clone(&self.clock),
+                self.shutdown.clone(),
+            )),
+        );
         let command = PreparedPromptCommand {
             instruction: false,
             command_id,
@@ -1075,27 +1049,21 @@ impl Driver {
             input,
             follow_up,
             admitted_at: crate::executor::now(),
-            cancellation,
+            cancellation: shared.cancellation.clone(),
             shared: Arc::clone(&shared),
         };
-        let turn = Turn {
-            turn_id,
-            result: TurnResultHandle {
-                turn_id,
-                result,
-                terminal_failure: terminal_failure_events,
-            },
-            events: self.event_hub.clone(),
-            event_limits: self.event_limits,
-            initial_events,
-            control: TurnControl {
+        let turn = Turn::new(
+            result,
+            self.event_hub.clone(),
+            self.event_limits,
+            TurnControl {
                 agent_id: self.agent_id,
                 turn_id,
                 shared,
                 controls: self.control_sender.clone(),
                 command_nonce: Arc::clone(&self.command_nonce),
             },
-        };
+        );
         Ok((command, turn))
     }
 

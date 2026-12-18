@@ -5,8 +5,7 @@ use crate::runtime::driver::Driver;
 use crate::runtime::terminal::{actor_panic_error, insert_known_turn};
 use crate::runtime::{
     Agent, AgentInner, DriverRestoredStartup, PreparedAgent, PromptCommand, RecoveredTurnHandle,
-    Turn, TurnLifecycle, TurnResultHandle, TurnSettlement, TurnShared, TurnTelemetry,
-    TurnTelemetryCompartments,
+    Turn, TurnShared, TurnTelemetry,
 };
 use crate::{EventPipeline, TurnControl};
 use futures_util::FutureExt;
@@ -48,45 +47,23 @@ impl PreparedAgent {
         let mut command_ledger = self.initial_command_ledger;
         let (restored, recovered_turn) = if let Some(restored) = self.restored {
             let command_id = restored.command_id;
-            let cancellation = CancellationToken::new();
-            let (result_sender, result_receiver) = watch::channel(None);
-            let (terminal_failure, terminal_failure_receiver) = watch::channel(None);
-            let shared = Arc::new(TurnShared {
-                storage_pause: crate::runtime::checkpoint::storage_pause::StoragePause::new(
+            let turn_id = restored.frame.root().turn_id;
+            let (shared, result) = TurnShared::admitted(
+                turn_id,
+                restored.lifecycle,
+                restored.frame.usage(),
+                event_pipeline.clone(),
+                crate::runtime::checkpoint::storage_pause::StoragePause::new(shutdown.clone()),
+                Some(TurnTelemetry::new(
+                    Arc::clone(&self.telemetry),
+                    self.telemetry_context.with_turn(turn_id),
+                    Arc::clone(&self.clock),
                     shutdown.clone(),
-                ),
-                turn_id: restored.frame.root().turn_id,
-                lifecycle: TurnLifecycle::Admitted(Mutex::new(restored.lifecycle)),
-                settlement: watch::channel(TurnSettlement::Pending).0,
-                cancellation: cancellation.clone(),
-                abandonment: Mutex::default(),
-                result: result_sender,
-                terminal_failure,
-                events: event_pipeline.clone(),
-                usage: Mutex::new(restored.frame.usage()),
-                telemetry: Some(TurnTelemetry {
-                    emitter: Arc::clone(&self.telemetry),
-                    context: self
-                        .telemetry_context
-                        .with_turn(restored.frame.root().turn_id),
-                    clock: Arc::clone(&self.clock),
-                    shutdown: shutdown.clone(),
-                    started: Mutex::new(None),
-                    compartments: Mutex::new(TurnTelemetryCompartments::default()),
-                }),
-                #[cfg(test)]
-                terminal_fault: AtomicU64::new(0),
-                #[cfg(test)]
-                published_results: AtomicU64::new(0),
-            });
-            let result = TurnResultHandle {
-                turn_id: restored.frame.root().turn_id,
-                result: result_receiver,
-                terminal_failure: terminal_failure_receiver,
-            };
+                )),
+            );
             let control = TurnControl {
                 agent_id: self.agent_id,
-                turn_id: restored.frame.root().turn_id,
+                turn_id,
                 shared: Arc::clone(&shared),
                 controls: controls.clone(),
                 command_nonce: Arc::clone(&command_nonce),
@@ -102,23 +79,19 @@ impl PreparedAgent {
                 operation_id: restored.frame.root().operation_id,
                 binding: restored.frame.root().binding,
                 admitted_at: self.executor.now(),
-                cancellation,
+                cancellation: shared.cancellation.clone(),
                 shared: Arc::clone(&shared),
             };
             insert_known_turn(&known_turns, command.turn_id, &shared);
             if let Some(entry) = command_ledger.get_mut(&command_id) {
                 entry.result = Some(result.clone());
             }
-            let turn = Turn {
-                turn_id: command.turn_id,
-                result: result.clone(),
-                events: events.clone(),
+            let turn = Turn::new(
+                result.clone(),
+                events.clone(),
                 event_limits,
-                initial_events: events.turn_events(command.turn_id, event_limits).ok().map(
-                    |events| events.with_terminal_failure(shared.terminal_failure.subscribe()),
-                ),
-                control: control.clone(),
-            };
+                control.clone(),
+            );
             let handle = RecoveredTurnHandle {
                 turn_id: command.turn_id,
                 decision: restored.frame.pending_decision(),

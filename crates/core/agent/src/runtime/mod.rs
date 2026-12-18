@@ -623,10 +623,6 @@ enum TurnTerminalOutcome {
     Failed(AgentErrorKind),
 }
 
-enum TurnLifecycle {
-    Admitted(Mutex<TurnMachine>),
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TurnSettlement {
     Pending,
@@ -665,7 +661,7 @@ pub(crate) struct LiveAbandonment {
 pub(crate) struct TurnShared {
     pub(crate) storage_pause: checkpoint::storage_pause::StoragePause,
     turn_id: TurnId,
-    lifecycle: TurnLifecycle,
+    lifecycle: Mutex<TurnMachine>,
     settlement: watch::Sender<TurnSettlement>,
     cancellation: CancellationToken,
     /// Why this turn is abandoned rather than cancelled by the operator, and
@@ -689,6 +685,86 @@ struct TurnTelemetry {
     shutdown: CancellationToken,
     started: Mutex<Option<crate::executor::Instant>>,
     compartments: Mutex<TurnTelemetryCompartments>,
+}
+
+impl TurnShared {
+    /// The shared state of one admitted turn in `machine`'s phase, and the
+    /// handle its caller reads the result through.
+    fn admitted(
+        turn_id: TurnId,
+        machine: TurnMachine,
+        usage: TurnUsage,
+        events: EventPipeline,
+        storage_pause: checkpoint::storage_pause::StoragePause,
+        telemetry: Option<TurnTelemetry>,
+    ) -> (Arc<Self>, TurnResultHandle) {
+        let (result, result_receiver) = watch::channel(None);
+        let (terminal_failure, terminal_failure_receiver) = watch::channel(None);
+        let shared = Arc::new(Self {
+            storage_pause,
+            turn_id,
+            lifecycle: Mutex::new(machine),
+            settlement: watch::channel(TurnSettlement::Pending).0,
+            cancellation: CancellationToken::new(),
+            abandonment: Mutex::default(),
+            result,
+            terminal_failure,
+            events,
+            usage: Mutex::new(usage),
+            telemetry,
+            #[cfg(test)]
+            terminal_fault: AtomicU64::new(0),
+            #[cfg(test)]
+            published_results: AtomicU64::new(0),
+        });
+        let handle = TurnResultHandle {
+            turn_id,
+            result: result_receiver,
+            terminal_failure: terminal_failure_receiver,
+        };
+        (shared, handle)
+    }
+}
+
+impl TurnTelemetry {
+    fn new(
+        emitter: Arc<TelemetryEmitter>,
+        context: TelemetryContext,
+        clock: Arc<dyn Clock>,
+        shutdown: CancellationToken,
+    ) -> Self {
+        Self {
+            emitter,
+            context,
+            clock,
+            shutdown,
+            started: Mutex::new(None),
+            compartments: Mutex::new(TurnTelemetryCompartments::default()),
+        }
+    }
+}
+
+impl Turn {
+    /// The caller's handle over the turn `control` addresses.
+    fn new(
+        result: TurnResultHandle,
+        events: EventHub,
+        event_limits: SubscriptionLimits,
+        control: TurnControl,
+    ) -> Self {
+        let initial_events = events
+            .turn_events(control.turn_id, event_limits)
+            .ok()
+            .map(|turn| turn.with_terminal_failure(control.shared.terminal_failure.subscribe()));
+        Self {
+            turn_id: control.turn_id,
+            result,
+            events,
+            event_limits,
+            initial_events,
+            control,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
