@@ -441,8 +441,9 @@ in the credential gateway's `mcp-<server>` account, pinned to the URL. A
 missing server or secret refuses the activation.
 
 The retired `code_mode` key is refused, in `LINE_TOOLS` as in a settings
-document's `line_tools`: Code Mode comes from a template's `composition`. A line whose session froze the old
-`code_js` and `code_py` no longer reopens; its work continues on a new line.
+document's `line_tools`: Code Mode comes from a template's `composition`. A
+line whose session froze the old `code_js` and `code_py` no longer reopens;
+its work continues on a new line.
 
 A settings template whose `composition` is `code-mode-js` or `code-mode-py`
 presents the model only `exec` and `wait` over one cell session; the line's

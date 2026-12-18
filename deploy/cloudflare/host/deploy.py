@@ -35,9 +35,9 @@ the optional preview environment uses the same names with `PLAK_PREVIEW_`:
     GATEWAY_KEY_FILE     file holding the gateway caller key (secret)
     ADMIN_CLIENT_ID_FILE file holding the owner's admin service-token client ID
     RUNNER_EDGE_KEY_FILE optional file holding the hosted runner edge key (secret)
-    LINE_TOOLS           optional one-line JSON: MCP servers and Code Mode per
-                         settings template (README); its bearer secrets are
-                         Worker secrets put by hand
+    LINE_TOOLS           optional one-line JSON: MCP servers and external
+                         agents per settings template (README); its bearer
+                         secrets are Worker secrets put by hand
     CODE_MODE_HEAP_MIB   optional one-line JSON: heap bounds in MiB of Code Mode
                          cells, such as {"javascript": 16, "python": 32}
     LINE_WARM_MS         optional milliseconds a settled root agent keeps its
