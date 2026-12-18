@@ -43,7 +43,6 @@ fn custody(address: &GatewayAddress) -> GatewayCustody {
 fn status(address: &GatewayAddress) -> Vec<AccountStatusRow> {
     let reply: AdminResponse = client::admin(
         address,
-        None,
         &AdminRequest::Status {
             accounts: Vec::new(),
         },
@@ -56,7 +55,7 @@ fn status(address: &GatewayAddress) -> Vec<AccountStatusRow> {
 }
 
 fn listed(address: &GatewayAddress) -> Vec<String> {
-    let reply: AdminResponse = client::admin(address, None, &AdminRequest::List {}).unwrap();
+    let reply: AdminResponse = client::admin(address, &AdminRequest::List {}).unwrap();
     let AdminResponse::Accounts { accounts } = reply else {
         panic!("not an accounts reply: {reply:?}");
     };
@@ -259,7 +258,6 @@ fn a_configured_endpoint_is_ready_and_relays_with_or_without_its_key() {
     // `key set openai-compat` stores the bearer the gateway then injects.
     let stored: AdminResponse = client::admin(
         &address,
-        None,
         &AdminRequest::KeySet {
             account: account(),
             secret: plakous::gateway::protocol::SecretText::new(zeroize::Zeroizing::new(

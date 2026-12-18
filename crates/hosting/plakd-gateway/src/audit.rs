@@ -74,7 +74,7 @@ impl Audit {
 
     pub(crate) fn record(&self, event: &AuditEvent) {
         // A failed audit line must not fail the call it records; it is
-        // counted, logged and shown by `plakd gateway status`.
+        // counted, logged and shown by `plak-gateway status`.
         if let Err(error) = self.append(event) {
             let count = self
                 .failures
@@ -153,7 +153,7 @@ pub(crate) fn parse_since(text: &str) -> Result<jiff::Timestamp, String> {
     })
 }
 
-/// Reads audit lines for `plakd gateway audit`. A line that is not JSON is
+/// Reads audit lines for `plak-gateway audit`. A line that is not JSON is
 /// skipped; `since` compares instants, not text.
 pub(crate) fn read_lines(
     dir: &Path,

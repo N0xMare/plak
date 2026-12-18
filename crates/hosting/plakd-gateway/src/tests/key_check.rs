@@ -57,7 +57,6 @@ fn key_check_reports_each_credential_and_fails_when_one_is_refused() {
     for (account, secret) in [("anthropic/good", GOOD), ("anthropic/bad", BAD)] {
         let stored: AdminResponse = client::admin(
             &address,
-            None,
             &AdminRequest::KeySet {
                 account: GatewayAccount::new(account).unwrap(),
                 secret: SecretText::new(zeroize::Zeroizing::new(secret.to_owned())).unwrap(),
@@ -71,7 +70,7 @@ fn key_check_reports_each_credential_and_fails_when_one_is_refused() {
     }
     let check = |account| {
         let mut out = Vec::new();
-        let result = admin::key_check(&address, None, account, &mut out);
+        let result = admin::key_check(&address, account, &mut out);
         let out = String::from_utf8(out).unwrap();
         assert!(!out.contains(GOOD) && !out.contains(BAD), "{out}");
         (result.map_err(|failure| failure.message().to_owned()), out)

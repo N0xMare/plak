@@ -175,7 +175,7 @@ fn finish_accounts(
     Err("gateway account worker did not stop before the shutdown deadline".to_owned())
 }
 
-/// Bounded Tokio worker pool for `plakd gateway serve` so idle servers do not
+/// Bounded Tokio worker pool for `plak-gateway serve` so idle servers do not
 /// spin up one thread per host CPU core.
 const GATEWAY_WORKER_THREADS: usize = 4;
 

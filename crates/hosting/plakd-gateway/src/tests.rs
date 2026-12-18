@@ -149,7 +149,9 @@ pub(crate) fn handle(state: &Arc<GatewayState>, peer: &Peer, request: &Request) 
                         let (version, endpoint) = Endpoint::parse(&request.path)
                             .filter(|_| request.method == "POST")
                             .ok_or(GatewayRefusal::EnvelopeInvalid {})?;
-                        gateway.call(&principal, version, endpoint, &request.body).await
+                        gateway
+                            .call(&principal, version, endpoint, &request.body)
+                            .await
                     })
             })
             .join()
@@ -960,7 +962,6 @@ fn a_globally_disabled_service_still_drains_and_exits() {
     let address = super::GatewayAddress::Unix(socket);
     let disabled: AdminResponse = super::client::admin(
         &address,
-        None,
         &AdminRequest::Disable {
             target: DisableTarget::All {},
             cut: true,
@@ -968,8 +969,7 @@ fn a_globally_disabled_service_still_drains_and_exits() {
     )
     .unwrap();
     assert!(matches!(disabled, AdminResponse::Disabled {}));
-    let drained: AdminResponse =
-        super::client::admin(&address, None, &AdminRequest::Drain {}).unwrap();
+    let drained: AdminResponse = super::client::admin(&address, &AdminRequest::Drain {}).unwrap();
     assert!(matches!(drained, AdminResponse::Draining {}));
     served.join().unwrap().unwrap();
     super::holder::HolderLock::try_acquire(&lock, super::holder::HolderMode::Exclusive)
@@ -1650,15 +1650,9 @@ fn gateway_client_bounds_responses_and_rejects_chunk_size_overflow() {
             }
         }
     });
-    let err = super::client::exchange(
-        &super::GatewayAddress::Unix(sock),
-        None,
-        "GET",
-        "/versions",
-        &[],
-    )
-    .err()
-    .expect("oversized stream must be rejected");
+    let err = super::client::exchange(&super::GatewayAddress::Unix(sock), "GET", "/versions", &[])
+        .err()
+        .expect("oversized stream must be rejected");
     assert!(err.to_string().contains("exceeds size limit"), "{err}");
     server.join().unwrap();
 }

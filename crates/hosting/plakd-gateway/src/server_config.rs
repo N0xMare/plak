@@ -315,7 +315,7 @@ pub fn audit_dir(home: &dyn SecretHome) -> PathBuf {
     ServerConfig::gateway_dir(home).join("audit")
 }
 
-/// The running service's audit-failure count, for `plakd gateway status`.
+/// The running service's audit-failure count, for `plak-gateway status`.
 pub fn audit_failures_path(home: &dyn SecretHome) -> PathBuf {
     ServerConfig::gateway_dir(home).join("audit-failures")
 }

@@ -122,14 +122,9 @@ async fn versioned_facts(
             .unwrap();
     });
     let v2 = tokio::task::spawn_blocking(move || {
-        let reply = crate::client::exchange(
-            &GatewayAddress::Unix(socket),
-            None,
-            "POST",
-            "/v2/facts",
-            &body,
-        )
-        .unwrap();
+        let reply =
+            crate::client::exchange(&GatewayAddress::Unix(socket), "POST", "/v2/facts", &body)
+                .unwrap();
         assert_eq!(reply.status, 200);
         call::decode::<FactsReply>(&reply.body).unwrap()
     })

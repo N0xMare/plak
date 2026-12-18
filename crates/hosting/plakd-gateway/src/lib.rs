@@ -1,12 +1,12 @@
-//! The plakd credential gateway: listeners, caller keys, the kill switch,
+//! The credential gateway service: listeners, caller keys, the kill switch,
 //! audit and the admin bridge. The listener relays API-key accounts and the
 //! subscription logins through the shared server core; an account worker
-//! holds the store behind the admin verbs, [`cli`] runs the service verbs
-//! and [`admin`] sends the account verbs.
+//! holds the store behind the admin verbs. The crate root and [`cli`] hold
+//! the service verbs and [`admin`] the account verbs, which `plak-gateway`
+//! sends to this home's service as its local administrator.
 //!
-//! Both `plakd gateway` and the standalone `plak-gateway` build on this
-//! crate. It links the provider and subscription crates the custody needs,
-//! and no runner, Code Mode engine, agent tree or product configuration.
+//! It links the provider and subscription crates the custody needs, and no
+//! runner, Code Mode engine, agent tree or product configuration.
 
 #![forbid(unsafe_code)]
 #![allow(
@@ -16,7 +16,7 @@
     clippy::map_unwrap_or,
     clippy::format_push_string,
     clippy::collapsible_if,
-    reason = "lint allowances the service code carried in plakd"
+    reason = "the lint set this service code trips"
 )]
 #![cfg_attr(
     test,
@@ -55,7 +55,7 @@ mod worker;
 
 pub use address::GatewayAddress;
 pub use failure::{Failure, FailureKind, Result};
-pub use link::{AdminLink, GatewayUnavailable, verify_holder};
+pub use link::{GatewayUnavailable, local_address, verify_holder};
 pub use plakd_accounts::home::AccountHome;
 pub use server_config::{ServerConfig, default_socket};
 
@@ -108,12 +108,8 @@ fn parse_listen(text: &str) -> std::result::Result<SocketAddr, String> {
     Ok(addr)
 }
 
-pub fn status_text(
-    home: &dyn SecretHome,
-    address: &GatewayAddress,
-    key: Option<&str>,
-) -> Result<String> {
-    let versions = client::versions(address, key)?;
+pub fn status_text(home: &dyn SecretHome, address: &GatewayAddress) -> Result<String> {
+    let versions = client::versions(address)?;
     let mut lines = vec![format!("instance {}", versions.instance.as_str())];
     if let Some(count) = audit::published_failures(
         &server_config::audit_failures_path(home),
@@ -177,11 +173,10 @@ fn caller_scopes(relay: &[String], admin: &[String]) -> Result<ScopeSet, String>
 /// `<verb> refused: …` failure; any other answer is the verb's to read.
 fn service_call(
     address: &GatewayAddress,
-    key: Option<&str>,
     verb: &str,
     request: &AdminRequest,
 ) -> Result<AdminResponse> {
-    match client::admin::<AdminResponse>(address, key, request)? {
+    match client::admin::<AdminResponse>(address, request)? {
         AdminResponse::Refused { refusal } => Err(format!("{verb} refused: {refusal:?}").into()),
         response => Ok(response),
     }
@@ -212,7 +207,7 @@ pub fn caller_add(
         sources,
     };
     let AdminResponse::CallerKeyIssued { caller, key } =
-        service_call(address, None, "caller add", &request)?
+        service_call(address, "caller add", &request)?
     else {
         return unexpected("caller add");
     };
@@ -227,7 +222,7 @@ pub fn caller_add(
 
 pub fn caller_list(address: &GatewayAddress, stdout: &mut dyn Write) -> Result<()> {
     let AdminResponse::Callers { callers } =
-        service_call(address, None, "caller list", &AdminRequest::CallerList {})?
+        service_call(address, "caller list", &AdminRequest::CallerList {})?
     else {
         return unexpected("caller list");
     };
@@ -250,12 +245,7 @@ pub fn caller_list(address: &GatewayAddress, stdout: &mut dyn Write) -> Result<(
 
 pub fn caller_remove(address: &GatewayAddress, id: &str) -> Result<()> {
     let caller = CallerId::new(id.to_owned()).map_err(|error| error.to_string())?;
-    match service_call(
-        address,
-        None,
-        "caller rm",
-        &AdminRequest::CallerRemove { caller },
-    )? {
+    match service_call(address, "caller rm", &AdminRequest::CallerRemove { caller })? {
         AdminResponse::CallerRemoved { .. } => Ok(()),
         _ => unexpected("caller rm"),
     }
@@ -264,7 +254,7 @@ pub fn caller_remove(address: &GatewayAddress, id: &str) -> Result<()> {
 pub fn caller_rotate(address: &GatewayAddress, id: &str, stdout: &mut dyn Write) -> Result<()> {
     let caller = CallerId::new(id.to_owned()).map_err(|error| error.to_string())?;
     let request = AdminRequest::CallerRotate { caller };
-    match service_call(address, None, "caller rotate", &request)? {
+    match service_call(address, "caller rotate", &request)? {
         AdminResponse::CallerKeyIssued { key, .. } => {
             writeln!(stdout, "{}", key.expose()).map_err(|error| Failure::new(error.to_string()))
         }
@@ -274,7 +264,6 @@ pub fn caller_rotate(address: &GatewayAddress, id: &str, stdout: &mut dyn Write)
 
 pub fn set_flag(
     address: &GatewayAddress,
-    key: Option<&str>,
     account: Option<&str>,
     caller: Option<&str>,
     cut: bool,
@@ -286,21 +275,21 @@ pub fn set_flag(
     } else {
         AdminRequest::Disable { target, cut }
     };
-    match service_call(address, key, "gateway flag", &request)? {
+    match service_call(address, "gateway flag", &request)? {
         AdminResponse::Disabled {} | AdminResponse::Enabled {} => Ok(()),
         _ => unexpected("gateway flag"),
     }
 }
 
 pub fn drain(address: &GatewayAddress) -> Result<()> {
-    match service_call(address, None, "drain", &AdminRequest::Drain {})? {
+    match service_call(address, "drain", &AdminRequest::Drain {})? {
         AdminResponse::Draining {} => Ok(()),
         _ => unexpected("drain"),
     }
 }
 
-pub fn check(address: &GatewayAddress, key: Option<&str>, stdout: &mut dyn Write) -> Result<()> {
-    let versions = client::versions(address, key)?;
+pub fn check(address: &GatewayAddress, stdout: &mut dyn Write) -> Result<()> {
+    let versions = client::versions(address)?;
     writeln!(
         stdout,
         "gateway {} protocol {}",
@@ -313,7 +302,7 @@ pub fn check(address: &GatewayAddress, key: Option<&str>, stdout: &mut dyn Write
             .join(",")
     )
     .map_err(|error| error.to_string())?;
-    for account in admin::listed_accounts(address, key)? {
+    for account in admin::listed_accounts(address)? {
         writeln!(stdout, "account {account}").map_err(|error| error.to_string())?;
     }
     Ok(())

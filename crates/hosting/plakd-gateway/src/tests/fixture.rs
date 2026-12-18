@@ -102,7 +102,7 @@ impl GatewayFixture {
 
 impl Drop for GatewayFixture {
     fn drop(&mut self) {
-        let response = crate::client::admin(&self.address(), None, &AdminRequest::Drain {});
+        let response = crate::client::admin(&self.address(), &AdminRequest::Drain {});
         if matches!(response, Ok(AdminResponse::Draining {}))
             && let Some(served) = self.served.take()
         {

@@ -1,4 +1,5 @@
-//! A blocking gateway client for the CLI. One HTTP/1.1 exchange, then close.
+//! A blocking gateway client for the operator CLI, as this home's local
+//! administrator: one HTTP/1.1 exchange, then close.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -7,7 +8,7 @@ use std::time::Duration;
 
 use plakous::gateway::protocol::call;
 use plakous::gateway::protocol::refusal::RefusalBody;
-use plakous::gateway::protocol::{Endpoint, KEY_HEADER, SUPPORTED_VERSIONS};
+use plakous::gateway::protocol::{Endpoint, SUPPORTED_VERSIONS};
 
 use super::{GatewayAddress, GatewayUnavailable};
 use crate::Result as CliResult;
@@ -22,17 +23,15 @@ pub struct Call {
 
 pub fn exchange(
     address: &GatewayAddress,
-    key: Option<&str>,
     method: &str,
     path: &str,
     body: &[u8],
 ) -> CliResult<Call> {
-    exchange_with_timeout(address, key, method, path, body, Duration::from_secs(30))
+    exchange_with_timeout(address, method, path, body, Duration::from_secs(30))
 }
 
 fn exchange_with_timeout(
     address: &GatewayAddress,
-    key: Option<&str>,
     method: &str,
     path: &str,
     body: &[u8],
@@ -44,35 +43,33 @@ fn exchange_with_timeout(
                 .map_err(|_| GatewayUnavailable::Unreachable(address).failure())?;
             let _ = stream.set_read_timeout(Some(timeout));
             let _ = stream.set_write_timeout(Some(timeout));
-            write_and_read(stream, key, method, path, body, address)
+            write_and_read(stream, method, path, body, address)
         }
         GatewayAddress::Tcp(addr) => {
             let stream = TcpStream::connect_timeout(addr, timeout.min(Duration::from_secs(10)))
                 .map_err(|_| GatewayUnavailable::Unreachable(address).failure())?;
             let _ = stream.set_read_timeout(Some(timeout));
             let _ = stream.set_write_timeout(Some(timeout));
-            write_and_read(stream, key, method, path, body, address)
+            write_and_read(stream, method, path, body, address)
         }
     }
 }
 
 pub fn admin<T: serde::de::DeserializeOwned>(
     address: &GatewayAddress,
-    key: Option<&str>,
     value: &impl serde::Serialize,
 ) -> CliResult<T> {
-    request(address, key, Endpoint::Admin, value)
+    request(address, Endpoint::Admin, value)
 }
 
 pub fn request<T: serde::de::DeserializeOwned>(
     address: &GatewayAddress,
-    key: Option<&str>,
     endpoint: Endpoint,
     request: &impl serde::Serialize,
 ) -> CliResult<T> {
     let body = call::encode(request).map_err(|error| error.to_string())?;
-    let version = supported_version(&versions(address, key)?)?;
-    let call = exchange(address, key, "POST", &endpoint.path(version), &body)?;
+    let version = supported_version(&versions(address)?)?;
+    let call = exchange(address, "POST", &endpoint.path(version), &body)?;
     Ok(decode_call(call)?)
 }
 
@@ -82,18 +79,8 @@ pub fn supported_version(reply: &plakous::gateway::protocol::VersionsReply) -> R
         .ok_or_else(|| format!("credential gateway protocol mismatch: serves {served:?}"))
 }
 
-pub fn versions(
-    address: &GatewayAddress,
-    key: Option<&str>,
-) -> CliResult<plakous::gateway::protocol::VersionsReply> {
-    let call = exchange_with_timeout(
-        address,
-        key,
-        "GET",
-        VERSIONS_PATH,
-        &[],
-        Duration::from_secs(10),
-    )?;
+pub fn versions(address: &GatewayAddress) -> CliResult<plakous::gateway::protocol::VersionsReply> {
+    let call = exchange_with_timeout(address, "GET", VERSIONS_PATH, &[], Duration::from_secs(10))?;
     Ok(decode_call(call)?)
 }
 
@@ -116,13 +103,12 @@ const MAX_RAW_RESPONSE_BYTES: usize = MAX_RESPONSE_HEAD_BYTES + call::MAX_CALL_B
 
 fn write_and_read<S: Read + Write>(
     mut stream: S,
-    key: Option<&str>,
     method: &str,
     path: &str,
     body: &[u8],
     address: &GatewayAddress,
 ) -> CliResult<Call> {
-    let head = request_head(key, method, path, body.len())?;
+    let head = request_head(method, path, body.len());
     stream
         .write_all(head.as_bytes())
         .and_then(|()| stream.write_all(body))
@@ -142,26 +128,10 @@ fn write_and_read<S: Read + Write>(
     Ok(parse_response(&raw)?)
 }
 
-pub fn request_head(
-    key: Option<&str>,
-    method: &str,
-    path: &str,
-    length: usize,
-) -> Result<zeroize::Zeroizing<String>, String> {
-    let mut head = zeroize::Zeroizing::new(format!(
-        "{method} {path} HTTP/1.1\r\nhost: plak-gateway\r\ncontent-length: {length}\r\nconnection: close\r\n",
-    ));
-    if let Some(key) = key {
-        if key.bytes().any(|byte| matches!(byte, b'\r' | b'\n' | 0)) {
-            return Err("caller key is not a header value".to_owned());
-        }
-        head.push_str(KEY_HEADER);
-        head.push_str(": ");
-        head.push_str(key);
-        head.push_str("\r\n");
-    }
-    head.push_str("\r\n");
-    Ok(head)
+fn request_head(method: &str, path: &str, length: usize) -> String {
+    format!(
+        "{method} {path} HTTP/1.1\r\nhost: plak-gateway\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n",
+    )
 }
 
 pub fn parse_response(raw: &[u8]) -> Result<Call, String> {

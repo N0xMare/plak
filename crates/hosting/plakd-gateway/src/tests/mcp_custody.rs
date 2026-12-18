@@ -85,7 +85,7 @@ async fn post(transport: &GatewayHttpTransport, url: &str) -> Result<(u16, Strin
 }
 
 fn admin(address: &GatewayAddress, request: &AdminRequest) -> AdminResponse {
-    client::admin(address, None, request).unwrap()
+    client::admin(address, request).unwrap()
 }
 
 #[test]

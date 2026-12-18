@@ -8,34 +8,17 @@ use plakd_accounts::home::SecretHome;
 use super::address::GatewayAddress;
 use super::server_config::ServerConfig;
 
-/// Where admin verbs go. This does not connect.
-pub struct AdminLink {
-    pub address: GatewayAddress,
-    key: Option<zeroize::Zeroizing<String>>,
-}
-
-impl AdminLink {
-    /// This home's own service, as its local administrator.
-    #[must_use]
-    pub const fn local_service(address: GatewayAddress) -> Self {
-        Self { address, key: None }
-    }
-
-    /// The service `home`'s `gateway.toml` describes.
-    ///
-    /// # Errors
-    /// The file does not read, or names a state root that is not the host
-    /// state home.
-    pub fn local(home: &dyn SecretHome) -> Result<Self, String> {
-        let config = ServerConfig::load(home)?;
-        ServerConfig::require_host_state_root(&config.state_root)?;
-        Ok(Self::local_service(GatewayAddress::Unix(config.socket)))
-    }
-
-    #[must_use]
-    pub fn key(&self) -> Option<&str> {
-        self.key.as_deref().map(String::as_str)
-    }
+/// Where this home's own service listens, as its `gateway.toml` describes;
+/// the operator verbs reach it as its local administrator. This does not
+/// connect.
+///
+/// # Errors
+/// The file does not read, or names a state root that is not the host
+/// state home.
+pub fn local_address(home: &dyn SecretHome) -> Result<GatewayAddress, String> {
+    let config = ServerConfig::load(home)?;
+    ServerConfig::require_host_state_root(&config.state_root)?;
+    Ok(GatewayAddress::Unix(config.socket))
 }
 
 /// Why no gateway answers.

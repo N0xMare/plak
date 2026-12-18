@@ -1,7 +1,6 @@
 //! The account verbs an operator sends a gateway's admin endpoint: status,
 //! refresh, logout, login, API keys and removal, and the credential check
-//! relayed through it. `plakd` sends them when a gateway holds its store;
-//! `plak-gateway` sends them to its own service.
+//! relayed through it. `plak-gateway` sends them to this home's own service.
 
 use std::io::{self, Write};
 use std::thread;
@@ -13,7 +12,7 @@ use plakous::gateway::protocol::admin::{
 };
 use plakous::gateway::protocol::facts::{CredentialStatus, KeySource};
 use plakous::gateway::protocol::{BoundedText, GatewayAccount, SecretText};
-use plakous::gateway::{CredentialProbeFailure, GatewayCustody, GatewayEndpoint, SensitiveBytes};
+use plakous::gateway::{CredentialProbeFailure, GatewayCustody, GatewayEndpoint};
 use plakous::subscriptions::NativeSubscriptions;
 
 use crate::address::GatewayAddress;
@@ -56,8 +55,8 @@ pub trait LoginPrompt {
 ///
 /// # Errors
 /// The gateway refused or did not answer.
-pub fn listed_accounts(address: &GatewayAddress, key: Option<&str>) -> Result<Vec<GatewayAccount>> {
-    match ask(address, key, AdminRequest::List {})? {
+pub fn listed_accounts(address: &GatewayAddress) -> Result<Vec<GatewayAccount>> {
+    match ask(address, AdminRequest::List {})? {
         AdminResponse::Accounts { accounts } => Ok(accounts),
         other => unexpected(other),
     }
@@ -70,17 +69,16 @@ pub fn listed_accounts(address: &GatewayAddress, key: Option<&str>) -> Result<Ve
 /// The gateway refused or did not answer.
 pub fn status(
     address: &GatewayAddress,
-    key: Option<&str>,
     account: Option<&str>,
     stdout: &mut dyn Write,
 ) -> Result<()> {
     let all = account.is_none();
     let accounts = match account {
         Some(account) => vec![account_of(account)?],
-        None => listed_accounts(address, key)?,
+        None => listed_accounts(address)?,
     };
     for account in accounts {
-        let detail = match status_cell(address, key, &account) {
+        let detail = match status_cell(address, &account) {
             Ok(detail) => detail,
             Err(error) if all && error.kind() != FailureKind::GatewayUnavailable => {
                 format!("error={}", error.message())
@@ -92,14 +90,9 @@ pub fn status(
     Ok(())
 }
 
-fn status_cell(
-    address: &GatewayAddress,
-    key: Option<&str>,
-    account: &GatewayAccount,
-) -> Result<String> {
+fn status_cell(address: &GatewayAddress, account: &GatewayAccount) -> Result<String> {
     let response = ask(
         address,
-        key,
         AdminRequest::Status {
             accounts: vec![account.clone()],
         },
@@ -146,15 +139,9 @@ fn status_cell(
 ///
 /// # Errors
 /// The gateway refused or did not answer.
-pub fn refresh(
-    address: &GatewayAddress,
-    key: Option<&str>,
-    account: &str,
-    stdout: &mut dyn Write,
-) -> Result<()> {
+pub fn refresh(address: &GatewayAddress, account: &str, stdout: &mut dyn Write) -> Result<()> {
     match ask(
         address,
-        key,
         AdminRequest::Refresh {
             account: account_of(account)?,
         },
@@ -175,7 +162,6 @@ pub fn refresh(
 /// The gateway refused or did not answer.
 pub fn logout(
     address: &GatewayAddress,
-    key: Option<&str>,
     account: &str,
     local_only: bool,
     stdout: &mut dyn Write,
@@ -187,7 +173,6 @@ pub fn logout(
     };
     match ask(
         address,
-        key,
         AdminRequest::Logout {
             account: account_of(account)?,
             mode,
@@ -216,7 +201,6 @@ pub fn logout(
 /// The removal was not confirmed, or the gateway refused.
 pub fn remove(
     address: &GatewayAddress,
-    key: Option<&str>,
     account: &str,
     confirmed: bool,
     stdin: &mut dyn io::BufRead,
@@ -238,7 +222,6 @@ pub fn remove(
     }
     changed(
         address,
-        key,
         AdminRequest::Remove {
             account: account_of(account)?,
         },
@@ -252,7 +235,6 @@ pub fn remove(
 /// The key could not be read, or the gateway refused.
 pub fn key_set(
     address: &GatewayAddress,
-    key: Option<&str>,
     account: &str,
     stdin: &mut dyn io::BufRead,
     stderr: &mut dyn Write,
@@ -267,7 +249,6 @@ pub fn key_set(
         .map_err(|error| Failure::new(error.to_string()))?;
     changed(
         address,
-        key,
         AdminRequest::KeySet {
             account: account_of(account)?,
             secret,
@@ -284,15 +265,9 @@ pub fn key_set(
 ///
 /// # Errors
 /// The gateway refused or did not answer.
-pub fn key_clear(
-    address: &GatewayAddress,
-    key: Option<&str>,
-    account: &str,
-    stdout: &mut dyn Write,
-) -> Result<()> {
+pub fn key_clear(address: &GatewayAddress, account: &str, stdout: &mut dyn Write) -> Result<()> {
     changed(
         address,
-        key,
         AdminRequest::KeyClear {
             account: account_of(account)?,
         },
@@ -309,20 +284,18 @@ pub fn key_clear(
 /// The gateway did not answer, or a check failed.
 pub fn key_check(
     address: &GatewayAddress,
-    key: Option<&str>,
     account: Option<&str>,
     stdout: &mut dyn Write,
 ) -> Result<()> {
     let accounts = match account {
         Some(account) => vec![account_of(account)?],
-        None => listed_accounts(address, key)?,
+        None => listed_accounts(address)?,
     };
     let endpoint = match address {
         GatewayAddress::Unix(socket) => GatewayEndpoint::Unix(socket.clone()),
         GatewayAddress::Tcp(socket) => GatewayEndpoint::Tcp(*socket),
     };
-    let caller = key.map(|key| SensitiveBytes::new(key.as_bytes().to_vec()));
-    let custody = GatewayCustody::connect(endpoint, caller, probe_headers)
+    let custody = GatewayCustody::connect(endpoint, None, probe_headers)
         .map_err(|_| Failure::new("the caller key is not a header value"))?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -406,18 +379,12 @@ fn probe_text(failure: CredentialProbeFailure) -> String {
 ///
 /// # Errors
 /// The operator declined, the provider refused or the attempt expired.
-pub fn login(
-    address: &GatewayAddress,
-    key: Option<&str>,
-    account: &str,
-    prompt: &mut dyn LoginPrompt,
-) -> Result<()> {
+pub fn login(address: &GatewayAddress, account: &str, prompt: &mut dyn LoginPrompt) -> Result<()> {
     let revision = accepted_notice(account, prompt)?;
     let mut replace_newer = false;
     loop {
         let response = ask(
             address,
-            key,
             AdminRequest::LoginStart {
                 account: account_of(account)?,
                 notice_revision: bounded(&revision)?,
@@ -439,13 +406,12 @@ pub fn login(
             replace_newer = true;
             continue;
         }
-        return finish_login(address, key, response, prompt);
+        return finish_login(address, response, prompt);
     }
 }
 
 fn finish_login(
     address: &GatewayAddress,
-    key: Option<&str>,
     response: AdminResponse,
     prompt: &mut dyn LoginPrompt,
 ) -> Result<()> {
@@ -474,7 +440,6 @@ fn finish_login(
         let pasted = SecretText::new(pasted).map_err(|error| Failure::new(error.to_string()))?;
         return finish_progress(ask(
             address,
-            key,
             AdminRequest::LoginComplete { attempt, pasted },
         )?);
     }
@@ -484,7 +449,6 @@ fn finish_login(
             thread::sleep(Duration::from_millis(1100));
             let progress = ask(
                 address,
-                key,
                 AdminRequest::LoginPoll {
                     attempt: attempt.clone(),
                 },
@@ -493,7 +457,7 @@ fn finish_login(
                 return finish_progress(progress);
             }
         }
-        let _ = ask(address, key, AdminRequest::LoginCancel { attempt });
+        let _ = ask(address, AdminRequest::LoginCancel { attempt });
         Err(Failure::auth("the login attempt expired"))
     })();
     prompt.waiting(false);
@@ -552,8 +516,8 @@ fn accepted_notice(account: &str, prompt: &mut dyn LoginPrompt) -> Result<String
     }
 }
 
-fn changed(address: &GatewayAddress, key: Option<&str>, request: AdminRequest) -> Result<()> {
-    match ask(address, key, request)? {
+fn changed(address: &GatewayAddress, request: AdminRequest) -> Result<()> {
+    match ask(address, request)? {
         AdminResponse::Changed { .. } => Ok(()),
         other => unexpected(other),
     }
@@ -563,12 +527,8 @@ fn changed(address: &GatewayAddress, key: Option<&str>, request: AdminRequest) -
 ///
 /// # Errors
 /// The gateway did not answer or answered malformed.
-pub fn ask(
-    address: &GatewayAddress,
-    key: Option<&str>,
-    request: AdminRequest,
-) -> Result<AdminResponse> {
-    crate::client::admin(address, key, &request)
+pub fn ask(address: &GatewayAddress, request: AdminRequest) -> Result<AdminResponse> {
+    crate::client::admin(address, &request)
 }
 
 /// `account` as the gateway names it.
