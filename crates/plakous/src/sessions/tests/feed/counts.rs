@@ -119,8 +119,44 @@ async fn a_terminal_read_of_a_foreign_branch_is_refused() -> TestResult {
     Ok(())
 }
 
+/// Every `HistoryAppended` record of `session` as an items read at the
+/// record's own checkpoint, oldest first.
+async fn appended_reads(
+    sessions: &AgentSessions,
+    head: SessionLocator,
+) -> TestResult<Vec<FeedItemsRequest>> {
+    let mut reads = Vec::new();
+    for record in read_all(sessions, head.session_id()).await? {
+        let Ok(checkpoint) = checkpoint_of(&record) else {
+            continue;
+        };
+        reads.extend(record.facts().iter().filter_map(|fact| match fact {
+            FeedFact::HistoryAppended {
+                first_ordinal,
+                count,
+                first_entry,
+                last_entry,
+                ..
+            } => Some(FeedItemsRequest {
+                session: head.session_id(),
+                branch: head.branch_id(),
+                checkpoint,
+                first_ordinal: *first_ordinal,
+                count: *count,
+                first_entry: Some(*first_entry),
+                last_entry: Some(*last_entry),
+            }),
+            _ => None,
+        }));
+    }
+    Ok(reads)
+}
+
+/// Reads at the attached driver's head, and at the branch's earlier
+/// checkpoints, come from the driver's committed state without opening the
+/// session, and match the reads a released session serves from the store.
 #[tokio::test]
-async fn a_feed_read_at_the_attached_head_reads_no_store_and_matches_one_that_does() -> TestResult {
+async fn feed_reads_on_an_attached_branch_open_no_store_and_match_one_that_does() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Probe::new(memory_store()?, Cut::Observe);
@@ -134,37 +170,35 @@ async fn a_feed_read_at_the_attached_head_reads_no_store_and_matches_one_that_do
             completing_runtime_binding_for(workspace, descriptor()?, b"account-alpha")?,
         ))
         .await?;
-    session.agent().prompt("one turn").await?.result().await?;
+    for turn in ["first turn", "second turn", "third turn"] {
+        session.agent().prompt(turn).await?.result().await?;
+    }
     let head = session.locator();
-    let request = read_all(&sessions, head.session_id())
-        .await?
-        .iter()
-        .filter(|record| checkpoint_of(record).ok() == Some(head.checkpoint_id()))
-        .flat_map(|record| record.facts().iter())
-        .find_map(|fact| match fact {
-            FeedFact::HistoryAppended {
-                first_ordinal,
-                count,
-                first_entry,
-                last_entry,
-                ..
-            } => Some(FeedItemsRequest {
-                session: head.session_id(),
-                branch: head.branch_id(),
-                checkpoint: head.checkpoint_id(),
-                first_ordinal: *first_ordinal,
-                count: *count,
-                first_entry: Some(*first_entry),
-                last_entry: Some(*last_entry),
-            }),
-            _ => None,
-        })
-        .ok_or("the head appended history")?;
+    let requests = appended_reads(&sessions, head).await?;
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.checkpoint == head.checkpoint_id())
+    );
+    assert!(
+        requests
+            .iter()
+            .filter(|request| request.checkpoint != head.checkpoint_id())
+            .count()
+            >= 2,
+        "earlier checkpoints appended history"
+    );
     store.reset();
-    let attached = sessions.feed_items(request).await?;
+    let mut attached = Vec::new();
+    for request in &requests {
+        attached.push(sessions.feed_items(*request).await?);
+    }
     assert_eq!(store.opens.load(Ordering::SeqCst), 0);
     session.release().await?;
-    assert_eq!(sessions.feed_items(request).await?, attached);
-    assert_eq!(store.opens.load(Ordering::SeqCst), 1);
+    for (request, attached) in requests.iter().zip(&attached) {
+        assert!(matches!(attached, FeedItemsOutcome::Items { .. }));
+        assert_eq!(&sessions.feed_items(*request).await?, attached);
+    }
+    assert_eq!(store.opens.load(Ordering::SeqCst), requests.len());
     Ok(())
 }

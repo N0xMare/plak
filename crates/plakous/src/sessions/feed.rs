@@ -647,10 +647,16 @@ impl AgentSessions {
     ) -> Result<Option<Arc<DriverState>>, AgentSessionsError> {
         // The attached driver's head is already verified and committed.
         let branch = SessionBranchKey::new(locator.session_id, locator.branch_id);
-        if let Some(state) = self.drivers.checkpoint(branch)
-            && state.id() == locator.checkpoint_id
-        {
-            return Ok(Some(state));
+        if let Some(state) = self.drivers.checkpoint(branch) {
+            if state.id() == locator.checkpoint_id {
+                return Ok(Some(state));
+            }
+            // The attached branch is the session's head. A line that never
+            // rebound holds only this branch's checkpoints, so an earlier one
+            // needs its items, not another decode of the head.
+            if state.topology().line_generation == 1 {
+                return self.state_at(locator, &state).await;
+            }
         }
         let rows = self
             .store
@@ -670,6 +676,16 @@ impl AgentSessions {
         if head == locator.checkpoint_id {
             return Ok(Some(Arc::new(state)));
         }
+        self.state_at(locator, &state).await
+    }
+
+    /// `head` viewed at the earlier checkpoint `locator` names: that
+    /// checkpoint's history with the head's ledger.
+    async fn state_at(
+        &self,
+        locator: SessionLocator,
+        head: &DriverState,
+    ) -> Result<Option<Arc<DriverState>>, AgentSessionsError> {
         // Segment boundaries need not align with the requested item range.
         // Read the complete epoch, including any segment spanning its start.
         let segments = self
@@ -691,7 +707,7 @@ impl AgentSessions {
         };
         let history = CanonicalHistory::new(segments).map_err(|_| invalid_rows())?;
         Ok(Some(Arc::new(
-            state.at_history(locator.checkpoint_id, history),
+            head.at_history(locator.checkpoint_id, history),
         )))
     }
 
