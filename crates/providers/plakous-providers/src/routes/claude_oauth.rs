@@ -284,10 +284,11 @@ fn classify_error(model: &str, status: u16, headers: &Headers, body: &[u8]) -> O
         return None;
     }
     let pairs = headers.iter().collect::<Vec<_>>();
-    // Only Fable 5.1's included window is named by this claim; it attests
-    // exhausted quota, not a transient rate limit. On another model it
-    // establishes nothing and the 429 stays a rate limit.
-    let notice = if model == FABLE_INCLUDED_MODEL
+    // The claim names the Fable family's included weekly window, which its
+    // models are taken to share; it attests exhausted quota, not a transient
+    // rate limit. On another family it establishes nothing and the 429 stays
+    // a rate limit.
+    let notice = if claude_enrollment(model).is_some_and(|row| row.family == FABLE_FAMILY)
         && single(&pairs, CLAIM) == Some(b"seven_day_overage_included")
     {
         "You've reached your Fable limit.".to_owned()
@@ -301,8 +302,8 @@ fn classify_error(model: &str, status: u16, headers: &Headers, body: &[u8]) -> O
 }
 
 const CLAIM: &str = "anthropic-ratelimit-unified-representative-claim";
-/// The one model whose included weekly window the overage claim names.
-const FABLE_INCLUDED_MODEL: &str = "claude-fable-5-1";
+/// The enrolled family whose included weekly window the overage claim names.
+const FABLE_FAMILY: &str = "claude-5-fable";
 /// Keeps provider-controlled timestamps inside the HTTP-date formatter's range.
 const MAX_RESET_SECONDS: u64 = 253_402_300_799;
 

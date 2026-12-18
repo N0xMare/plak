@@ -2013,8 +2013,9 @@ missing, ambiguous, imported or foreign provenance. No canonical conversation
 field or second persistence authority is added.
 
 Claude OAuth classifies permanent `QuotaExceeded` only from reviewed 429
-claim headers. The Fable-specific rule requires the exact enrolled model and
-one overage-included claim. The general rule requires one rejected status,
+claim headers. The Fable-specific rule requires an enrolled model of the
+Fable family, whose models are taken to share one included weekly window,
+and one overage-included claim. The general rule requires one rejected status,
 one recognized subscription-window claim and no allowed credit overage.
 Render a reset only for one future decimal Unix timestamp, in UTC. The
 Claude HTTP code owns windows, header literals and notice wording. Unknown

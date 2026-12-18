@@ -19,8 +19,9 @@ fn api_shape() -> Shape {
     Shape::new(SONNET, Some(ReasoningEffort::Low))
 }
 
+/// Every enrolled model admits low effort; some refuse disabled thinking.
 fn claude_shape(model: &'static str) -> Shape {
-    Shape::new(model, None)
+    Shape::new(model, Some(ReasoningEffort::Low))
 }
 
 fn json_error(status: &str, headers: &str, kind: &str, message: &str) -> Vec<u8> {
@@ -197,30 +198,31 @@ async fn the_fable_included_limit_needs_one_exact_claim_on_a_429() -> TestResult
         "anthropic-ratelimit-unified-representative-claim: seven_day_overage_included\r\n";
     let unknown = "anthropic-ratelimit-unified-representative-claim: unknown_limit\r\n";
     let duplicate = format!("{included}{included}");
-    for (status, headers, quota) in [
-        ("429 Too Many Requests", included, true),
-        ("429 Too Many Requests", "", false),
-        ("429 Too Many Requests", unknown, false),
-        ("429 Too Many Requests", duplicate.as_str(), false),
-        ("400 Bad Request", included, false),
-    ] {
-        let headers = format!("retry-after: 172800\r\n{headers}");
-        let reply = json_error(status, &headers, "rate_limit_error", "fixture rate limit");
-        let (outcome, sent) =
-            claude_turn("claude-fable-5-1", Custodian::ready(false)?, vec![reply]).await?;
-        let error = outcome.error().ok_or("an error status fails")?;
-        assert_eq!(
-            error.kind() == ModelErrorKind::QuotaExceeded,
-            quota,
-            "{status} {headers}"
-        );
-        assert_eq!(
-            error.message().contains("You've reached your Fable limit."),
-            quota,
-            "{}",
-            error.message()
-        );
-        assert_eq!(sent, 1);
+    for model in ["claude-fable-5-1", "claude-fable-5-2"] {
+        for (status, headers, quota) in [
+            ("429 Too Many Requests", included, true),
+            ("429 Too Many Requests", "", false),
+            ("429 Too Many Requests", unknown, false),
+            ("429 Too Many Requests", duplicate.as_str(), false),
+            ("400 Bad Request", included, false),
+        ] {
+            let headers = format!("retry-after: 172800\r\n{headers}");
+            let reply = json_error(status, &headers, "rate_limit_error", "fixture rate limit");
+            let (outcome, sent) = claude_turn(model, Custodian::ready(false)?, vec![reply]).await?;
+            let error = outcome.error().ok_or("an error status fails")?;
+            assert_eq!(
+                error.kind() == ModelErrorKind::QuotaExceeded,
+                quota,
+                "{model} {status} {headers}"
+            );
+            assert_eq!(
+                error.message().contains("You've reached your Fable limit."),
+                quota,
+                "{model} {}",
+                error.message()
+            );
+            assert_eq!(sent, 1, "{model}");
+        }
     }
     Ok(())
 }
