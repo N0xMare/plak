@@ -343,7 +343,7 @@ impl AgentSessions {
             #[cfg(all(target_arch = "wasm32", feature = "sessions-wasm-sql"))]
             wasm_line_seed,
         } = backend;
-        let store = feed::NotifyingStore::wrap(store, Arc::clone(&feed), None);
+        let store = feed::NotifyingStore::wrap(store, Arc::clone(&feed));
         let runtime = DurableSessionRuntime::current(Arc::clone(&store), durability)
             .map_err(|error| runtime_error(&error))?;
         Ok(Self {

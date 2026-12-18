@@ -121,22 +121,14 @@ impl FeedChanges {
 pub(in crate::sessions) struct NotifyingStore {
     inner: Arc<dyn RowStore>,
     notifier: Arc<FeedNotifier>,
-    /// This handle's storage-wait interrupt; other handles on the same
-    /// backend keep their own.
-    interrupt: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl NotifyingStore {
     pub(in crate::sessions) fn wrap(
         inner: Arc<dyn RowStore>,
         notifier: Arc<FeedNotifier>,
-        interrupt: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     ) -> Arc<dyn RowStore> {
-        Arc::new(Self {
-            inner,
-            notifier,
-            interrupt,
-        })
+        Arc::new(Self { inner, notifier })
     }
 
     fn notifying<'a, T: 'a>(
@@ -162,10 +154,7 @@ impl RowStore for NotifyingStore {
     }
 
     fn storage_wait_cancelled(&self) -> bool {
-        match &self.interrupt {
-            Some(interrupt) => interrupt(),
-            None => self.inner.storage_wait_cancelled(),
-        }
+        self.inner.storage_wait_cancelled()
     }
 
     fn recover_storage(&self) -> StoreFuture<'_, ()> {
