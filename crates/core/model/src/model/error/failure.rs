@@ -25,100 +25,10 @@ pub struct ModelError {
     wire_output_limit: Option<NonZeroU32>,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
-enum ModelErrorWireKind {
-    InvalidConfiguration,
-    InvalidRequest,
-    UnsupportedCapability,
-    ExpectedRequestMismatch,
-    ScriptExhausted,
-    InvalidEvent,
-    IncompleteResponse,
-    ContentFilteredIncomplete,
-    Policy,
-    OutcomeUnknown,
-    Cancelled,
-    Timeout,
-    Authentication,
-    ReauthenticationRequired,
-    Authorization,
-    RateLimited,
-    QuotaExceeded,
-    ContextLimit,
-    ProtectedHistory,
-    OutputLimit,
-    Transport,
-    Unavailable,
-    ResourceLimit,
-    Protocol,
-}
-
-impl From<ModelErrorKind> for ModelErrorWireKind {
-    fn from(kind: ModelErrorKind) -> Self {
-        match kind {
-            ModelErrorKind::InvalidConfiguration => Self::InvalidConfiguration,
-            ModelErrorKind::InvalidRequest => Self::InvalidRequest,
-            ModelErrorKind::UnsupportedCapability => Self::UnsupportedCapability,
-            ModelErrorKind::ExpectedRequestMismatch => Self::ExpectedRequestMismatch,
-            ModelErrorKind::ScriptExhausted => Self::ScriptExhausted,
-            ModelErrorKind::InvalidEvent => Self::InvalidEvent,
-            ModelErrorKind::IncompleteResponse => Self::IncompleteResponse,
-            ModelErrorKind::ContentFilteredIncomplete => Self::ContentFilteredIncomplete,
-            ModelErrorKind::Policy => Self::Policy,
-            ModelErrorKind::OutcomeUnknown => Self::OutcomeUnknown,
-            ModelErrorKind::Cancelled => Self::Cancelled,
-            ModelErrorKind::Timeout => Self::Timeout,
-            ModelErrorKind::Authentication => Self::Authentication,
-            ModelErrorKind::ReauthenticationRequired => Self::ReauthenticationRequired,
-            ModelErrorKind::Authorization => Self::Authorization,
-            ModelErrorKind::RateLimited => Self::RateLimited,
-            ModelErrorKind::QuotaExceeded => Self::QuotaExceeded,
-            ModelErrorKind::ContextLimit => Self::ContextLimit,
-            ModelErrorKind::ProtectedHistory => Self::ProtectedHistory,
-            ModelErrorKind::OutputLimit => Self::OutputLimit,
-            ModelErrorKind::Transport => Self::Transport,
-            ModelErrorKind::Unavailable => Self::Unavailable,
-            ModelErrorKind::ResourceLimit => Self::ResourceLimit,
-            ModelErrorKind::Protocol => Self::Protocol,
-        }
-    }
-}
-
-impl ModelErrorWireKind {
-    const fn public_kind(self) -> ModelErrorKind {
-        match self {
-            Self::InvalidConfiguration => ModelErrorKind::InvalidConfiguration,
-            Self::InvalidRequest => ModelErrorKind::InvalidRequest,
-            Self::UnsupportedCapability => ModelErrorKind::UnsupportedCapability,
-            Self::ExpectedRequestMismatch => ModelErrorKind::ExpectedRequestMismatch,
-            Self::ScriptExhausted => ModelErrorKind::ScriptExhausted,
-            Self::InvalidEvent => ModelErrorKind::InvalidEvent,
-            Self::IncompleteResponse => ModelErrorKind::IncompleteResponse,
-            Self::ContentFilteredIncomplete => ModelErrorKind::ContentFilteredIncomplete,
-            Self::Policy => ModelErrorKind::Policy,
-            Self::OutcomeUnknown => ModelErrorKind::OutcomeUnknown,
-            Self::Cancelled => ModelErrorKind::Cancelled,
-            Self::Timeout => ModelErrorKind::Timeout,
-            Self::Authentication => ModelErrorKind::Authentication,
-            Self::ReauthenticationRequired => ModelErrorKind::ReauthenticationRequired,
-            Self::Authorization => ModelErrorKind::Authorization,
-            Self::RateLimited => ModelErrorKind::RateLimited,
-            Self::QuotaExceeded => ModelErrorKind::QuotaExceeded,
-            Self::ContextLimit => ModelErrorKind::ContextLimit,
-            Self::ProtectedHistory => ModelErrorKind::ProtectedHistory,
-            Self::OutputLimit => ModelErrorKind::OutputLimit,
-            Self::Transport => ModelErrorKind::Transport,
-            Self::Unavailable => ModelErrorKind::Unavailable,
-            Self::ResourceLimit => ModelErrorKind::ResourceLimit,
-            Self::Protocol => ModelErrorKind::Protocol,
-        }
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ModelErrorWire {
-    kind: ModelErrorWireKind,
+    kind: ModelErrorKind,
     message: SafeDiagnostic,
     #[serde(default)]
     context: Option<Box<ModelErrorContext>>,
@@ -151,7 +61,7 @@ impl<'de> Visitor<'de> for ModelErrorWireVisitor {
 
 #[derive(Serialize)]
 struct ModelErrorWireRef<'a> {
-    kind: ModelErrorWireKind,
+    kind: ModelErrorKind,
     message: &'a SafeDiagnostic,
     #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<&'a ModelErrorContext>,
@@ -171,7 +81,7 @@ impl<'de> Deserialize<'de> for ModelError {
         D: Deserializer<'de>,
     {
         let wire = deserializer.deserialize_map(ModelErrorWireVisitor)?;
-        let kind = wire.kind.public_kind();
+        let kind = wire.kind;
         if let Some(context) = wire.context.as_deref() {
             validate_error_retry(kind, context.retryability()).map_err(serde::de::Error::custom)?;
         }
@@ -215,7 +125,7 @@ impl Serialize for ModelError {
         )
         .map_err(serde::ser::Error::custom)?;
         ModelErrorWireRef {
-            kind: self.kind.into(),
+            kind: self.kind,
             message: &self.message,
             context: self.context.as_deref(),
             context_capacity: self.context_capacity.as_deref(),
@@ -517,17 +427,32 @@ impl std::error::Error for ModelError {
     }
 }
 
+const fn validation_kind(error: &ValidationError) -> ModelErrorKind {
+    match error {
+        ValidationError::RequiredCapability { .. } | ValidationError::StrictPreference { .. } => {
+            ModelErrorKind::UnsupportedCapability
+        }
+        ValidationError::ForeignPlan
+        | ValidationError::SubstitutedRequest
+        | ValidationError::Serialization { .. }
+        | ValidationError::Digest(_) => ModelErrorKind::InvalidRequest,
+    }
+}
+
+const fn context_admission_kind(error: &ContextAdmissionError) -> ModelErrorKind {
+    match error {
+        ContextAdmissionError::WouldOverflow(_) | ContextAdmissionError::ProtectedOverflow(_) => {
+            ModelErrorKind::ContextLimit
+        }
+        ContextAdmissionError::Unavailable(_)
+        | ContextAdmissionError::Contract(_)
+        | ContextAdmissionError::Digest(_) => ModelErrorKind::InvalidRequest,
+    }
+}
+
 impl From<ValidationError> for ModelError {
     fn from(error: ValidationError) -> Self {
-        let kind = match error {
-            ValidationError::RequiredCapability { .. }
-            | ValidationError::StrictPreference { .. } => ModelErrorKind::UnsupportedCapability,
-            ValidationError::ForeignPlan
-            | ValidationError::SubstitutedRequest
-            | ValidationError::Serialization { .. }
-            | ValidationError::Digest(_) => ModelErrorKind::InvalidRequest,
-        };
-        Self::new(kind, error.to_string())
+        Self::new(validation_kind(&error), error.to_string())
     }
 }
 
@@ -540,14 +465,7 @@ impl From<ModelPreparationError> for ModelError {
             _ => None,
         };
         let kind = match &error {
-            ModelPreparationError::Validation(validation) => match validation {
-                ValidationError::RequiredCapability { .. }
-                | ValidationError::StrictPreference { .. } => ModelErrorKind::UnsupportedCapability,
-                ValidationError::ForeignPlan
-                | ValidationError::SubstitutedRequest
-                | ValidationError::Serialization { .. }
-                | ValidationError::Digest(_) => ModelErrorKind::InvalidRequest,
-            },
+            ModelPreparationError::Validation(validation) => validation_kind(validation),
             ModelPreparationError::RuntimeAuthority(
                 RuntimeModelAuthorityError::AcquisitionTimedOut,
             ) => ModelErrorKind::Unavailable,
@@ -562,20 +480,10 @@ impl From<ModelPreparationError> for ModelError {
                 PreparedCallError::RecordTooLarge | PreparedCallError::WireTooLarge { .. },
             ) => ModelErrorKind::ContextLimit,
             ModelPreparationError::PreparedCall(_) => ModelErrorKind::InvalidRequest,
-            ModelPreparationError::ContextAdmission(error) => match error {
-                ContextAdmissionError::WouldOverflow(_)
-                | ContextAdmissionError::ProtectedOverflow(_) => ModelErrorKind::ContextLimit,
-                ContextAdmissionError::Unavailable(_)
-                | ContextAdmissionError::Contract(_)
-                | ContextAdmissionError::Digest(_) => ModelErrorKind::InvalidRequest,
-            },
-            ModelPreparationError::ContextAdmissionDenied { error, .. } => match error {
-                ContextAdmissionError::WouldOverflow(_)
-                | ContextAdmissionError::ProtectedOverflow(_) => ModelErrorKind::ContextLimit,
-                ContextAdmissionError::Unavailable(_)
-                | ContextAdmissionError::Contract(_)
-                | ContextAdmissionError::Digest(_) => ModelErrorKind::InvalidRequest,
-            },
+            ModelPreparationError::ContextAdmission(error)
+            | ModelPreparationError::ContextAdmissionDenied { error, .. } => {
+                context_admission_kind(error)
+            }
             ModelPreparationError::Rejected { kind, .. } => match kind {
                 ModelPreparationErrorKind::InvalidRequest
                 | ModelPreparationErrorKind::Projection => ModelErrorKind::InvalidRequest,

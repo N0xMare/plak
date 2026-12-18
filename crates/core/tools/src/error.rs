@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 /// Model-owned bounded public diagnostic, retained under the historical tools name.
 pub use plakous_model::SafeDiagnostic as SafeErrorMessage;
 
@@ -9,7 +11,9 @@ pub use plakous_model::SafeDiagnostic as SafeErrorMessage;
 pub const MAX_SAFE_ERROR_BYTES: usize = plakous_model::MAX_SAFE_DIAGNOSTIC_BYTES;
 
 /// Stable category for a tool runtime failure.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+///
+/// Its serde names are the variant names that durable terminal results store.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[non_exhaustive]
 pub enum ToolRuntimeErrorKind {
     /// A registration or registry snapshot was invalid.
@@ -213,6 +217,38 @@ mod tests {
             assert!(!kind.proven_no_effect(), "{kind:?}");
             assert!(!ToolRuntimeError::new(kind, "failed").proven_no_effect());
         }
+    }
+
+    /// Durable terminal results store these exact names; renaming a variant
+    /// would orphan every stored tool failure.
+    #[test]
+    fn categories_encode_as_their_stored_names() {
+        for (kind, name) in [
+            (ToolRuntimeErrorKind::Registration, "Registration"),
+            (ToolRuntimeErrorKind::InvalidDefinition, "InvalidDefinition"),
+            (ToolRuntimeErrorKind::UnknownTool, "UnknownTool"),
+            (ToolRuntimeErrorKind::InvalidArguments, "InvalidArguments"),
+            (ToolRuntimeErrorKind::Policy, "Policy"),
+            (
+                ToolRuntimeErrorKind::UnsupportedCapability,
+                "UnsupportedCapability",
+            ),
+            (ToolRuntimeErrorKind::EffectSafety, "EffectSafety"),
+            (ToolRuntimeErrorKind::Cancelled, "Cancelled"),
+            (ToolRuntimeErrorKind::ExecutionTimeout, "ExecutionTimeout"),
+            (ToolRuntimeErrorKind::CleanupTimeout, "CleanupTimeout"),
+            (ToolRuntimeErrorKind::WorkspacePolicy, "WorkspacePolicy"),
+            (ToolRuntimeErrorKind::Execution, "Execution"),
+            (ToolRuntimeErrorKind::ResourceLimit, "ResourceLimit"),
+            (ToolRuntimeErrorKind::ScriptExhausted, "ScriptExhausted"),
+        ] {
+            assert_eq!(serde_json::to_value(kind).unwrap(), name);
+            assert_eq!(
+                serde_json::from_value::<ToolRuntimeErrorKind>(name.into()).unwrap(),
+                kind
+            );
+        }
+        assert!(serde_json::from_value::<ToolRuntimeErrorKind>("Timeout".into()).is_err());
     }
 
     /// The category alone cannot always tell. A backend that refused a write
