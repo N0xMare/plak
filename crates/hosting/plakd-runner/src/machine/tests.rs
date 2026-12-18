@@ -302,10 +302,26 @@ fn workspace_admission_excludes_xdg_state_in_both_directions() {
         state.parent().unwrap().to_path_buf(),
     ] {
         assert!(
-            admitted_environment(scope, &roots, &product, &state, &candidate, &candidate).is_err()
+            admitted_environment(
+                scope,
+                &roots,
+                &[product.clone(), state.clone()],
+                &candidate,
+                &candidate
+            )
+            .is_err()
         );
     }
-    assert!(admitted_environment(scope, &roots, &product, &state, &safe, &safe).is_ok());
+    assert!(
+        admitted_environment(
+            scope,
+            &roots,
+            &[product.clone(), state.clone()],
+            &safe,
+            &safe
+        )
+        .is_ok()
+    );
 }
 
 #[tokio::test]
@@ -318,7 +334,13 @@ async fn a_forked_copy_runs_its_own_git_and_jj_shims_under_the_jj_ceiling() {
     let scope = ExecutionEnvironmentScope::Run(uuid::Uuid::new_v4().try_into().unwrap());
     let roots = vec![root.clone()];
     let environment = |workspace: &Path| {
-        admitted_environment(scope, &roots, &product, &state, workspace, workspace)
+        admitted_environment(
+            scope,
+            &roots,
+            &[product.clone(), state.clone()],
+            workspace,
+            workspace,
+        )
     };
     let ordinary = root.join("launch");
     let worktree = ordinary.join(".plak/worktrees/child");

@@ -177,11 +177,10 @@ pub enum WorkspaceRefusal {
     PermissionDenied,
 }
 
-/// Runner-owned policy and five-second discovery cache. Local discovery bases
-/// are explicit and do not restrict local workspace admission.
+/// Runner-owned policy and five-second discovery cache: the machine's
+/// consent roots bound admission, discovery and listings alike.
 pub struct WorkspaceCatalog {
-    roots: Option<Vec<PathBuf>>,
-    bases: Vec<PathBuf>,
+    roots: Vec<PathBuf>,
     excluded: PathBuf,
     default: Option<String>,
     copies: bool,
@@ -214,69 +213,23 @@ impl WorkspaceCatalog {
         }
         Ok(Self {
             default: roots.first().map(|p| p.to_string_lossy().into_owned()),
-            bases: roots.clone(),
-            roots: Some(roots),
+            roots,
             excluded,
             copies,
             cache: Mutex::new(None),
         })
     }
 
-    /// Local admission remains unrestricted outside the product home. Discovery
-    /// scans only an explicit default plus admitted recent-workspace parents;
-    /// never `/`. A serving host supplies no default of its own.
-    ///
-    /// # Errors
-    /// Refuses an invalid explicit default or protected home. Invalid recents
-    /// are omitted rather than widening discovery or preventing service startup.
-    pub fn local(
-        startup: Option<&Path>,
-        recent: &[PathBuf],
-        excluded: &Path,
-    ) -> Result<Self, WorkspaceRefusal> {
-        let excluded = canonical(excluded)?;
-        let mut catalog = Self {
-            roots: None,
-            bases: Vec::new(),
-            excluded,
-            default: None,
-            copies: false,
-            cache: Mutex::new(None),
-        };
-        if let Some(startup) = startup {
-            let admitted = catalog.validate(&utf8(startup)?, true)?;
-            catalog.bases.push(PathBuf::from(&admitted));
-            catalog.default = Some(admitted);
-        }
-        let admitted = recent
-            .iter()
-            .filter(|path| utf8(path).is_ok_and(|path| catalog.validate(&path, true).is_ok()))
-            .take(20)
-            .collect::<Vec<_>>();
-        for path in admitted {
-            if let Some(parent) = path.parent().filter(|p| p.parent().is_some())
-                && let Ok(parent) = canonical(parent)
-                && !catalog.bases.contains(&parent)
-            {
-                catalog.bases.push(parent);
-            }
-        }
-        catalog
-            .bases
-            .retain(|base| base.parent().is_some() && !overlaps(base, &catalog.excluded));
-        Ok(catalog)
-    }
-
     /// Effective daemon roots, without hosts, environment or secrets.
     #[must_use]
     pub fn options(&self) -> WorkspaceOptions {
         WorkspaceOptions {
-            roots: self.roots.as_ref().map(|roots| {
-                roots
+            roots: Some(
+                self.roots
                     .iter()
                     .map(|p| p.to_string_lossy().into_owned())
-                    .collect()
-            }),
+                    .collect(),
+            ),
             default_workspace: self.default.clone(),
             copies: self.copies,
         }
@@ -333,22 +286,20 @@ impl WorkspaceCatalog {
     }
 
     fn in_roots(&self, path: &Path) -> bool {
-        self.roots
-            .as_ref()
-            .is_none_or(|roots| roots.iter().any(|root| path.starts_with(root)))
+        self.roots.iter().any(|root| path.starts_with(root))
     }
 
     fn metadata_path(&self, path: &Path) -> Option<PathBuf> {
         let candidate = self.metadata_candidate(path)?;
         let resolved = canonical(&candidate).ok()?;
-        (self.bases.iter().any(|base| resolved.starts_with(base))
+        (self.roots.iter().any(|base| resolved.starts_with(base))
             && !overlaps(&resolved, &self.excluded))
         .then_some(resolved)
     }
 
     fn metadata_candidate(&self, path: &Path) -> Option<PathBuf> {
         let admits = |target: &Path| {
-            self.bases.iter().any(|base| target.starts_with(base))
+            self.roots.iter().any(|base| target.starts_with(base))
                 && !overlaps(target, &self.excluded)
         };
         let path = lexical(path);
@@ -374,7 +325,7 @@ impl WorkspaceCatalog {
         let mut remaining = 20_000_usize;
         let mut truncated = false;
         let mut pending = self
-            .bases
+            .roots
             .iter()
             .map(|base| (base.clone(), 0))
             .collect::<Vec<_>>();
@@ -433,19 +384,15 @@ impl WorkspaceCatalog {
     /// below `prefix` when given, else below every root. It reads names and
     /// two marker entries per returned directory, runs nothing, and never
     /// follows a link, so a linked directory is neither listed nor entered.
-    /// A catalog without configured roots lists nothing.
-    ///
     /// # Errors
     /// Refuses a `prefix` that [`Self::validate`] does not admit.
     pub fn directories(
         &self,
         request: &DirectoryRequest,
     ) -> Result<DirectoryListing, WorkspaceRefusal> {
-        let Some(roots) = &self.roots else {
-            return Ok(DirectoryListing::default());
-        };
         // A root replaced by a link since startup is no longer listed.
-        let roots = roots
+        let roots = self
+            .roots
             .iter()
             .filter(|root| root.is_dir() && canonical(root).is_ok_and(|now| now == **root))
             .filter_map(|root| Some((root.as_path(), utf8(root).ok()?)))

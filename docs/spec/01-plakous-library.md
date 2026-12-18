@@ -3216,9 +3216,10 @@ Paired workspace catalog reads cover options, discovery and validation; Hello
 supplies stable machine identity. Inspection cannot read options. Same-owner
 transfer reports unpromoted starts by call key and PID. Unknown machine
 identity requires re-pairing for remote placement, not refusal of a local
-open. The serving host supplies no default workspace to
-`WorkspaceCatalog::local`, not its launch cwd. Invalid implicit recents are
-omitted; explicit admission keeps the typed refusal (chapter 07 Section 3.7).
+open. The catalog admits only under the runner's configured roots
+(chapter 07 Section 3.7); a process, probe or version-control read also
+admits the copies root, and refuses the product home and the product's
+state home alike.
 The host reuses one connection per pinned identity; aliases are labels.
 `SessionRuntimeBinding::with_runner_services` pins each node's backend and
 executor.

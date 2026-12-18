@@ -488,10 +488,11 @@ pub fn overlaps_home(root: &Path, home: &Path) -> bool {
     root.starts_with(&home) || home.starts_with(&root)
 }
 
-/// Whether a workspace probe may answer about `candidate`: an absolute path
+/// Whether the runner may serve or probe `candidate`: an absolute path
 /// without `..` that, resolved as far as it exists, lies under one of
-/// `roots` and outside `excluded` (the product home).
-pub fn admitted_probe_path(roots: &[PathBuf], excluded: &Path, candidate: &Path) -> bool {
+/// `roots` and neither inside nor around any of `protected` (the product
+/// home and the product's state home).
+pub fn admitted(roots: &[PathBuf], protected: &[PathBuf], candidate: &Path) -> bool {
     if !candidate.is_absolute()
         || candidate
             .components()
@@ -499,11 +500,11 @@ pub fn admitted_probe_path(roots: &[PathBuf], excluded: &Path, candidate: &Path)
     {
         return false;
     }
-    let candidate = resolved(candidate);
-    !candidate.starts_with(resolved(excluded))
-        && roots
-            .iter()
-            .any(|root| candidate.starts_with(resolved(root)))
+    let resolved_candidate = resolved(candidate);
+    roots
+        .iter()
+        .any(|root| resolved_candidate.starts_with(resolved(root)))
+        && !protected.iter().any(|home| overlaps_home(candidate, home))
 }
 
 /// `path` with its longest existing ancestor resolved and the rest kept.
@@ -525,23 +526,6 @@ fn resolved(path: &Path) -> PathBuf {
             _ => return path.to_path_buf(),
         }
     }
-}
-
-/// Whether `candidate` lies under one of `roots` and neither inside nor
-/// around `excluded` (the product home), after resolving symlinks.
-pub fn admitted_workspace(roots: &[PathBuf], excluded: &Path, candidate: &Path) -> bool {
-    let Ok(candidate) = candidate.canonicalize() else {
-        return false;
-    };
-    if let Ok(excluded) = excluded.canonicalize()
-        && (candidate.starts_with(&excluded) || excluded.starts_with(&candidate))
-    {
-        return false;
-    }
-    roots.iter().any(|root| {
-        root.canonicalize()
-            .is_ok_and(|root| candidate.starts_with(root))
-    })
 }
 
 #[cfg(test)]

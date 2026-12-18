@@ -160,9 +160,8 @@ and quota rules.
 
 Discover effective roots/default/copies through paired `workspace.options`.
 Discovery is read-only, bounded, sorted, deduplicated and
-explicit about truncation. Local bases are admitted recent workspace parents,
-not `/` or launch cwd; embedders may supply a default and invalid recents
-grant nothing. Git metadata and links remain inside admitted roots/bases
+explicit about truncation. It scans only the configured roots; the first
+root is the default. Git metadata and links remain inside the roots
 and outside home, without invoking Git or writing. Selection freshly
 validates an absolute canonical UTF-8 directory on the runner; protection
 checks precede existence.

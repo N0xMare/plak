@@ -90,7 +90,9 @@ pub async fn serve(machine: &Machine) -> Result<()> {
     home.prepare_build()?;
     let excluded = machine.home.clone();
     refuse_unsafe_roots(&home, &config, &excluded)?;
-    if !home::admitted_workspace(&config.roots, &excluded, first) {
+    if first.canonicalize().is_err()
+        || !home::admitted(&config.roots, std::slice::from_ref(&excluded), first)
+    {
         return Err(Failure::new(format!(
             "runner root {} cannot be served: it does not resolve to a directory under the runner's roots",
             first.display()
@@ -107,22 +109,18 @@ pub async fn serve(machine: &Machine) -> Result<()> {
         .chain(&config.copies)
         .cloned()
         .collect::<Vec<_>>();
+    let protected = vec![
+        excluded.clone(),
+        plakd_accounts::application_state_home()
+            .map_err(Failure::new)?
+            .join(plakd_accounts::APPLICATION),
+    ];
     let workspace_roots = roots.clone();
-    let outside = excluded.clone();
-    let protected_state = plakd_accounts::application_state_home()
-        .map_err(Failure::new)?
-        .join(plakd_accounts::APPLICATION);
+    let workspace_protected = protected.clone();
     let workspaces = Arc::new(move |root: &Path, cwd: &Path| {
-        admitted_environment(
-            scope,
-            &workspace_roots,
-            &outside,
-            &protected_state,
-            root,
-            cwd,
-        )
+        admitted_environment(scope, &workspace_roots, &workspace_protected, root, cwd)
     });
-    let extension = vcs_extension(&config, excluded.clone());
+    let extension = vcs_extension(&config, protected.clone());
     let workspace_catalog = plakous::runner::WorkspaceCatalog::machine(
         config.roots.clone(),
         &excluded,
@@ -130,7 +128,7 @@ pub async fn serve(machine: &Machine) -> Result<()> {
     )
     .map_err(|error| Failure::new(format!("runner workspace policy: {error:?}")))?;
     let probe_paths =
-        Arc::new(move |candidate: &Path| home::admitted_probe_path(&roots, &excluded, candidate));
+        Arc::new(move |candidate: &Path| home::admitted(&roots, &protected, candidate));
     let hosts = host_allowlist(home.clone());
     let floors = FileOwnerFloors::open(home.floors_path())
         .map_err(|error| Failure::new(error.to_string()))?;
@@ -212,17 +210,15 @@ fn host_environment(
     Ok(environment.with_product_paths(paths))
 }
 
+/// An environment for an existing `root` the runner admits.
 fn admitted_environment(
     scope: ExecutionEnvironmentScope,
     roots: &[PathBuf],
-    excluded: &Path,
-    protected_state: &Path,
+    protected: &[PathBuf],
     root: &Path,
     cwd: &Path,
 ) -> std::result::Result<ExecutionEnvironment, plakous::tools::ExecutionEnvironmentError> {
-    if !home::admitted_workspace(roots, excluded, root)
-        || home::overlaps_home(root, protected_state)
-    {
+    if root.canonicalize().is_err() || !home::admitted(roots, protected, root) {
         return Err(plakous::tools::runner::workspace_refusal());
     }
     host_environment(scope, root, cwd)
@@ -269,15 +265,15 @@ fn refuse_unsafe_roots(home: &RunnerHome, config: &RunnerToml, excluded: &Path) 
 }
 
 /// The tree's version control, answering under the roots and the copies
-/// root and never inside the product home, and taking copies carried from
+/// root and never in the protected homes, and taking copies carried from
 /// other runners under the copies root.
 fn vcs_extension(
     config: &RunnerToml,
-    excluded: PathBuf,
+    protected: Vec<PathBuf>,
 ) -> Arc<dyn plakous::tools::runner::RunnerExtension> {
     let roots: Vec<_> = config.roots.iter().chain(&config.copies).cloned().collect();
     let admits: Arc<dyn Fn(&Path) -> bool + Send + Sync> =
-        Arc::new(move |candidate: &Path| home::admitted_probe_path(&roots, &excluded, candidate));
+        Arc::new(move |candidate: &Path| home::admitted(&roots, &protected, candidate));
     let vcs = crate::remote_vcs::vcs_runner_extension(admits.clone(), config.copies.clone());
     crate::runner_reader::runner_extension(vcs, admits, plakd_accounts::user_home())
 }

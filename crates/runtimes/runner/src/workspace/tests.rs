@@ -90,52 +90,6 @@ fn checkout(parent: &Path, name: &str, head: &str) -> PathBuf {
 }
 
 #[test]
-fn inadmissible_recents_never_add_discovery_parents() {
-    let root = tempfile::tempdir().unwrap();
-    let missing_parent = directory(root.path(), "missing-parent");
-    checkout(&missing_parent, "unrelated", COMMIT);
-    let containing = directory(root.path(), "containing");
-    let home = directory(&containing, "home");
-    checkout(root.path(), "outside", COMMIT);
-    let admitted_parent = directory(root.path(), "admitted-parent");
-    let admitted = checkout(&admitted_parent, "recent", COMMIT);
-    let sibling = checkout(&admitted_parent, "sibling", COMMIT);
-    let catalog = WorkspaceCatalog::local(
-        None,
-        &[missing_parent.join("missing"), containing, admitted.clone()],
-        &home,
-    )
-    .unwrap();
-    assert_eq!(catalog.bases, [admitted_parent]);
-    let found = catalog
-        .discover()
-        .workspaces
-        .into_iter()
-        .map(|row| row.path)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        found,
-        [admitted.to_str().unwrap(), sibling.to_str().unwrap()]
-    );
-}
-
-#[test]
-fn explicit_local_defaults_preserve_typed_home_and_alias_refusals() {
-    let root = tempfile::tempdir().unwrap();
-    let home = directory(root.path(), "home");
-    assert!(matches!(
-        WorkspaceCatalog::local(Some(&home), &[], &home),
-        Err(WorkspaceRefusal::ProductHome)
-    ));
-    let workspace = directory(root.path(), "workspace");
-    let alias = root.path().join("alias");
-    std::os::unix::fs::symlink(&workspace, &alias).unwrap();
-    assert!(
-        matches!(WorkspaceCatalog::local(Some(&alias), &[], &home), Err(WorkspaceRefusal::NotCanonical { canonical }) if canonical == workspace.to_str().unwrap())
-    );
-}
-
-#[test]
 fn discovery_reports_closed_head_states_and_does_not_descend_into_checkouts() {
     let home = tempfile::tempdir().unwrap();
     let protected = directory(home.path(), "protected");
@@ -305,14 +259,11 @@ fn discovery_bounds_depth_count_and_cache_without_changing_admission() {
             .validate(root.join("aaa").to_str().unwrap(), true)
             .is_ok()
     );
-    let local =
-        WorkspaceCatalog::local(Some(&root), &[protected.join("recent")], &protected).unwrap();
-    assert_eq!(local.options().roots, None);
-    assert_eq!(
-        local.validate(protected.to_str().unwrap(), true),
-        Err(WorkspaceRefusal::ProductHome)
+    assert!(
+        catalog
+            .validate(home.path().to_str().unwrap(), true)
+            .is_err()
     );
-    assert!(local.validate(home.path().to_str().unwrap(), true).is_err());
 }
 
 #[test]
@@ -336,25 +287,6 @@ fn roots_and_default_are_daemon_facts_and_gitfiles_inside_roots_work() {
     assert_eq!(
         catalog.discover().workspaces[0].repo.as_ref().unwrap().head,
         RepositoryHead::Detached
-    );
-}
-
-#[test]
-fn a_home_started_service_has_no_implicit_workspace_and_keeps_the_home_protected() {
-    let home = tempfile::tempdir().unwrap();
-    let protected = directory(home.path(), "protected");
-    let workspace = directory(home.path(), "workspace");
-    let catalog = WorkspaceCatalog::local(None, &[], &protected).unwrap();
-    assert_eq!(catalog.options().default_workspace, None);
-    assert_eq!(catalog.options().roots, None);
-    assert_eq!(catalog.discover().workspaces, []);
-    assert_eq!(
-        catalog.validate(protected.to_str().unwrap(), true),
-        Err(WorkspaceRefusal::ProductHome)
-    );
-    assert_eq!(
-        catalog.validate(workspace.to_str().unwrap(), true),
-        Ok(workspace.to_str().unwrap().into())
     );
 }
 
@@ -644,18 +576,4 @@ fn directories_never_leave_the_roots_through_a_link_or_a_prefix() {
     std::os::unix::fs::symlink(&outside, &root).unwrap();
     let swapped = list(&catalog, None, None);
     assert!(swapped.roots.is_empty() && swapped.entries.is_empty());
-}
-
-#[test]
-fn a_catalog_without_configured_roots_lists_no_directories() {
-    let home = tempfile::tempdir().unwrap();
-    let protected = directory(home.path(), "protected");
-    let startup = directory(home.path(), "startup");
-    directory(&startup, "child");
-    let catalog = WorkspaceCatalog::local(Some(&startup), &[], &protected).unwrap();
-    assert_eq!(list(&catalog, None, None), DirectoryListing::default());
-    assert_eq!(
-        list(&catalog, None, Some(&startup)),
-        DirectoryListing::default()
-    );
 }
