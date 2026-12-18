@@ -17,11 +17,9 @@ use plakous_model::{
 use serde_json::{Value, json, value::to_raw_value};
 
 use super::{Responses, compat, replay};
-use crate::codec::{DecodeCx, DecodeError, Progress, StreamDecoder, ToolCallAssembler};
+use crate::codec::{DecodeCx, DecodeError, Progress, StreamDecoder};
 use crate::registry::{Compat, Instructions, ResponsesCompat};
 use crate::transport::SseMessage;
-#[cfg(test)]
-use crate::transport::{SseDecoder, SseLimits};
 
 const MAX_ITEMS: u32 = 1024;
 const MAX_BLOCKS: usize = 4096;
@@ -1012,49 +1010,76 @@ fn reasoning(
     Ok(())
 }
 
-/// Byte boundary for transports that have not already framed SSE. A BOM
-/// can straddle reads; EOF never dispatches a partial last event.
-#[cfg(test)]
-pub(crate) struct Framer {
-    sse: SseDecoder,
-    prefix: Vec<u8>,
-    started: bool,
+/// One finished streamed tool call.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct AssembledToolCall {
+    /// The provider's call id.
+    pub(super) id: String,
+    /// The tool name.
+    pub(super) name: String,
+    /// The raw input: JSON arguments, or a custom tool's text.
+    pub(super) input: String,
 }
 
-#[cfg(test)]
-impl Framer {
-    pub(crate) fn new(limits: SseLimits) -> Self {
-        Self {
-            sse: SseDecoder::new(limits),
-            prefix: Vec::new(),
-            started: false,
+/// Streamed tool calls keyed by their output index.
+#[derive(Clone, Debug, Default)]
+pub(super) struct ToolCallAssembler {
+    open: BTreeMap<u64, AssembledToolCall>,
+}
+
+impl ToolCallAssembler {
+    /// Opens the call at `index`.
+    ///
+    /// # Errors
+    /// Fails when a call is already open at `index`.
+    pub(super) fn start(
+        &mut self,
+        index: u64,
+        id: String,
+        name: String,
+    ) -> Result<(), DecodeError> {
+        if self.open.contains_key(&index) {
+            return Err(DecodeError::invalid_event(
+                "a tool call index was opened twice",
+            ));
         }
+        self.open.insert(
+            index,
+            AssembledToolCall {
+                id,
+                name,
+                input: String::new(),
+            },
+        );
+        Ok(())
     }
 
-    pub(crate) fn push(&mut self, mut bytes: &[u8]) -> Result<Vec<SseMessage>, DecodeError> {
-        const BOM: &[u8] = b"\xef\xbb\xbf";
-        if !self.started {
-            while let Some((&byte, rest)) = bytes.split_first() {
-                bytes = rest;
-                self.prefix.push(byte);
-                if !BOM.starts_with(&self.prefix) || self.prefix == BOM {
-                    self.started = true;
-                    if self.prefix != BOM {
-                        self.sse.push(&self.prefix).map_err(|_| invalid())?;
-                    }
-                    self.prefix.clear();
-                    break;
-                }
-            }
-        }
-        self.sse.push(bytes).map_err(|_| invalid())
+    /// Appends an input fragment to the call at `index`.
+    ///
+    /// # Errors
+    /// Fails when no call is open at `index`.
+    pub(super) fn append(&mut self, index: u64, fragment: &str) -> Result<(), DecodeError> {
+        let call = self
+            .open
+            .get_mut(&index)
+            .ok_or_else(|| DecodeError::invalid_event("a tool call delta names no open call"))?;
+        call.input.push_str(fragment);
+        Ok(())
     }
 
-    pub(crate) fn finish(self) -> Result<(), DecodeError> {
-        if self.prefix.is_empty() && self.sse.is_idle() {
-            Ok(())
-        } else {
-            Err(DecodeError::incomplete())
-        }
+    /// Whether a call is open at `index`.
+    #[must_use]
+    pub(super) fn is_open(&self, index: u64) -> bool {
+        self.open.contains_key(&index)
+    }
+
+    /// Closes the call at `index`.
+    ///
+    /// # Errors
+    /// Fails when no call is open at `index`.
+    pub(super) fn finish(&mut self, index: u64) -> Result<AssembledToolCall, DecodeError> {
+        self.open
+            .remove(&index)
+            .ok_or_else(|| DecodeError::invalid_event("a tool call end names no open call"))
     }
 }

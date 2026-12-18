@@ -16,7 +16,6 @@ fn registry_catalog_endpoints_are_their_pins() {
             "https://api.anthropic.com/v1/models?limit=1000&after_id=a",
         ),
         (OPENAI_MODELS, "https://api.openai.com/v1/models"),
-        (XAI_MODELS, "https://api.x.ai/v1/models"),
     ] {
         let pins = std::slice::from_ref(&endpoint.pin);
         assert!(pinned_url(pins, "GET", url).is_ok(), "{url}");
@@ -124,11 +123,11 @@ mod loopback {
     }
 
     #[tokio::test]
-    async fn registry_xai_listing_sends_the_bearer_and_refuses_another_page() {
-        let body = br#"{"data":[{"id":"grok-4.7"}],"has_more":true}"#;
+    async fn registry_bearer_listing_sends_the_bearer_and_refuses_another_page() {
+        let body = br#"{"data":[{"id":"gpt-6.3-astra"}],"has_more":true}"#;
         let (client, dial, server) = serve(vec![http_response("200 OK", body)]).await;
         let error = list_from(
-            &XAI_MODELS,
+            &OPENAI_MODELS,
             &client,
             &dial,
             fields("authorization", "Bearer k"),
@@ -166,8 +165,8 @@ mod loopback {
             "/v1/responses",
         ] {
             let get = Get {
-                pins: std::slice::from_ref(&XAI_MODELS.pin),
-                origin: XAI_MODELS.pin.origin,
+                pins: std::slice::from_ref(&OPENAI_MODELS.pin),
+                origin: OPENAI_MODELS.pin.origin,
                 path,
             };
             let error = get
@@ -177,8 +176,8 @@ mod loopback {
         }
         // A pinned URL without the pin's credential header is refused too.
         let get = Get {
-            pins: std::slice::from_ref(&XAI_MODELS.pin),
-            origin: XAI_MODELS.pin.origin,
+            pins: std::slice::from_ref(&OPENAI_MODELS.pin),
+            origin: OPENAI_MODELS.pin.origin,
             path: "/v1/models",
         };
         let error = get

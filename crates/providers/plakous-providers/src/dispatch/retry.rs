@@ -12,7 +12,6 @@ use plakous_model::{
     ModelRetryPhase, ModelTransportFault,
 };
 
-pub use crate::transport::retry_disabled;
 use crate::transport::{ErrorKind, Failure, Phase, TransmissionFact};
 
 /// What replaying one exact request body can cost, by an allowlist over the

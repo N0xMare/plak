@@ -13,7 +13,7 @@ use crate::codec::{
     DecodeError, Progress, ReplaySafety, RouterPreferences, Routing, canon as golden,
 };
 use crate::registry::{Instructions, ResponsesCompat};
-use crate::transport::SseLimits;
+use crate::transport::{SseDecoder, SseLimits, SseMessage};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -287,7 +287,7 @@ impl Fixture {
             account: Some(self.context.authority().account_binding()),
             output_limit: NonZeroU32::new(64),
         });
-        let mut framer = stream::Framer::new(SseLimits::default());
+        let mut framer = Framer::new(SseLimits::default());
         for bytes in source.as_bytes().chunks(7) {
             for frame in framer.push(bytes)? {
                 decoder.push(frame, out)?;
@@ -752,7 +752,7 @@ fn exec_and_wait_keep_grammar_and_custom_input_through_results() {
     });
     for event in &events[..events.len() - 1] {
         let wire = format!("data: {event}\n\n");
-        for frame in stream::Framer::new(SseLimits::default())
+        for frame in Framer::new(SseLimits::default())
             .push(wire.as_bytes())
             .unwrap()
         {
@@ -918,7 +918,7 @@ fn tolerant_framing_still_requires_a_complete_terminal_and_consistent_usage() {
     assert!(decode(&format!("{wire}data: [DONE]\n")).is_err());
     assert!(decode("data: [DONE]\n\n").is_err());
     assert!(decode(&wire.replace("\"total_tokens\":17", "\"total_tokens\":18")).is_err());
-    let mut framer = stream::Framer::new(SseLimits::default());
+    let mut framer = Framer::new(SseLimits::default());
     for b in b"\xef\xbb\xbfdata: [DONE]\n" {
         assert_eq!(framer.push(&[*b]).unwrap().len(), 0);
     }
@@ -1038,4 +1038,78 @@ fn journal_recovery_binds_the_descriptor_and_account() {
     let moved = Fixture::with_features("openai_platform", &[Capability::StructuredOutput]);
     assert_eq!(moved.descriptor.route(), fixture.descriptor.route());
     assert!(!recover(&cx(Some(account)), &moved.descriptor));
+}
+
+/// Byte boundary for transports that have not already framed SSE. A BOM
+/// can straddle reads; EOF never dispatches a partial last event.
+struct Framer {
+    sse: SseDecoder,
+    prefix: Vec<u8>,
+    started: bool,
+}
+
+impl Framer {
+    fn new(limits: SseLimits) -> Self {
+        Self {
+            sse: SseDecoder::new(limits),
+            prefix: Vec::new(),
+            started: false,
+        }
+    }
+
+    fn push(&mut self, mut bytes: &[u8]) -> Result<Vec<SseMessage>, DecodeError> {
+        const BOM: &[u8] = b"\xef\xbb\xbf";
+        if !self.started {
+            while let Some((&byte, rest)) = bytes.split_first() {
+                bytes = rest;
+                self.prefix.push(byte);
+                if !BOM.starts_with(&self.prefix) || self.prefix == BOM {
+                    self.started = true;
+                    if self.prefix != BOM {
+                        self.sse.push(&self.prefix).map_err(|_| {
+                            DecodeError::invalid_event("invalid Responses stream item")
+                        })?;
+                    }
+                    self.prefix.clear();
+                    break;
+                }
+            }
+        }
+        self.sse
+            .push(bytes)
+            .map_err(|_| DecodeError::invalid_event("invalid Responses stream item"))
+    }
+
+    fn finish(self) -> Result<(), DecodeError> {
+        if self.prefix.is_empty() && self.sse.is_idle() {
+            Ok(())
+        } else {
+            Err(DecodeError::incomplete())
+        }
+    }
+}
+
+#[test]
+fn tool_calls_assemble_interleaved_fragments_per_index() {
+    let mut calls = stream::ToolCallAssembler::default();
+    calls.start(3, "b".into(), "second".into()).unwrap();
+    calls.start(1, "a".into(), "first".into()).unwrap();
+    calls.append(1, "{\"x\":").unwrap();
+    calls.append(3, "{}").unwrap();
+    calls.append(1, "1}").unwrap();
+    assert!(calls.start(1, "again".into(), "first".into()).is_err());
+    assert!(calls.append(2, "{}").is_err());
+
+    let first = calls.finish(1).unwrap();
+    assert_eq!(
+        (first.id.as_str(), first.input.as_str()),
+        ("a", "{\"x\":1}")
+    );
+    assert!(!calls.is_open(1));
+    assert!(calls.finish(1).is_err());
+    let second = calls.finish(3).unwrap();
+    assert_eq!(
+        (second.name.as_str(), second.input.as_str()),
+        ("second", "{}")
+    );
 }

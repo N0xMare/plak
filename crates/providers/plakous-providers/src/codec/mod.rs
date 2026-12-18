@@ -16,7 +16,7 @@ use plakous_model::{
     ResolvedModelDescriptor, SafeDiagnostic, ValidatedRequestPlan,
 };
 use serde::Serialize;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 pub use crate::dispatch::retry::ReplaySafety;
 use crate::registry::{Api, Compat};
@@ -432,7 +432,7 @@ pub(crate) fn replay_safety(
     cost_only: &[&str],
     client_tool: fn(&Value) -> bool,
 ) -> ReplaySafety {
-    let Ok(members) = serde_json::from_slice::<Map<String, Value>>(body) else {
+    let Ok(members) = serde_json::from_slice::<serde_json::Map<String, Value>>(body) else {
         return ReplaySafety::ServerEffect;
     };
     let pure = members.iter().all(|(name, value)| match name.as_str() {
@@ -450,99 +450,6 @@ pub(crate) fn replay_safety(
         ReplaySafety::CostOnly
     } else {
         ReplaySafety::ServerEffect
-    }
-}
-
-/// One finished streamed tool call.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AssembledToolCall {
-    /// The provider's call id.
-    pub id: String,
-    /// The tool name.
-    pub name: String,
-    /// The raw input: JSON arguments, or a custom tool's text.
-    pub input: String,
-}
-
-impl AssembledToolCall {
-    /// The input as a JSON object; empty input is `{}`.
-    ///
-    /// # Errors
-    /// Fails when the input is not a JSON object.
-    pub fn arguments(&self) -> Result<Map<String, Value>, DecodeError> {
-        if self.input.trim().is_empty() {
-            return Ok(Map::new());
-        }
-        match serde_json::from_str(&self.input) {
-            Ok(Value::Object(object)) => Ok(object),
-            _ => Err(DecodeError::invalid_event(
-                "tool call arguments are not a JSON object",
-            )),
-        }
-    }
-}
-
-/// Streamed tool calls keyed by the grammar's index (Messages content block,
-/// Responses output index, Chat `tool_calls[].index`).
-#[derive(Clone, Debug, Default)]
-pub struct ToolCallAssembler {
-    open: BTreeMap<u64, AssembledToolCall>,
-}
-
-impl ToolCallAssembler {
-    /// Opens the call at `index`.
-    ///
-    /// # Errors
-    /// Fails when a call is already open at `index`.
-    pub fn start(&mut self, index: u64, id: String, name: String) -> Result<(), DecodeError> {
-        if self.open.contains_key(&index) {
-            return Err(DecodeError::invalid_event(
-                "a tool call index was opened twice",
-            ));
-        }
-        self.open.insert(
-            index,
-            AssembledToolCall {
-                id,
-                name,
-                input: String::new(),
-            },
-        );
-        Ok(())
-    }
-
-    /// Appends an input fragment to the call at `index`.
-    ///
-    /// # Errors
-    /// Fails when no call is open at `index`.
-    pub fn append(&mut self, index: u64, fragment: &str) -> Result<(), DecodeError> {
-        let call = self
-            .open
-            .get_mut(&index)
-            .ok_or_else(|| DecodeError::invalid_event("a tool call delta names no open call"))?;
-        call.input.push_str(fragment);
-        Ok(())
-    }
-
-    /// Whether a call is open at `index`.
-    #[must_use]
-    pub fn is_open(&self, index: u64) -> bool {
-        self.open.contains_key(&index)
-    }
-
-    /// Closes the call at `index`.
-    ///
-    /// # Errors
-    /// Fails when no call is open at `index`.
-    pub fn finish(&mut self, index: u64) -> Result<AssembledToolCall, DecodeError> {
-        self.open
-            .remove(&index)
-            .ok_or_else(|| DecodeError::invalid_event("a tool call end names no open call"))
-    }
-
-    /// Closes every open call, in index order.
-    pub fn drain(&mut self) -> Vec<AssembledToolCall> {
-        std::mem::take(&mut self.open).into_values().collect()
     }
 }
 

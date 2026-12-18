@@ -176,21 +176,6 @@ pub struct ChatScope {
 }
 
 impl ChatScope {
-    /// Drops visible reasoning deltas (an endpoint without a reasoning field).
-    #[must_use]
-    pub const fn without_visible_reasoning(mut self) -> Self {
-        self.visible_reasoning = false;
-        self
-    }
-
-    /// The identity sources for entry and call ids.
-    #[must_use]
-    pub fn with_ids(mut self, clock: Arc<dyn Clock>, ids: Arc<dyn IdGenerator>) -> Self {
-        self.clock = clock;
-        self.ids = ids;
-        self
-    }
-
     /// The response head's request id; otherwise the first chunk's id.
     #[must_use]
     pub fn with_request_id(mut self, request_id: ModelProviderRequestId) -> Self {

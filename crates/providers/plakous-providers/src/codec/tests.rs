@@ -54,37 +54,3 @@ fn error_body_keeps_only_a_printable_code_and_prefers_code_over_type() {
         ProviderErrorFacts::default()
     );
 }
-
-#[test]
-fn tool_calls_assemble_interleaved_fragments_per_index() {
-    let mut calls = ToolCallAssembler::default();
-    calls.start(3, "b".into(), "second".into()).unwrap();
-    calls.start(1, "a".into(), "first".into()).unwrap();
-    calls.append(1, "{\"x\":").unwrap();
-    calls.append(3, "{}").unwrap();
-    calls.append(1, "1}").unwrap();
-    assert!(calls.start(1, "again".into(), "first".into()).is_err());
-    assert!(calls.append(2, "{}").is_err());
-
-    let first = calls.finish(1).unwrap();
-    assert_eq!(
-        first.arguments().unwrap(),
-        json!({"x": 1}).as_object().unwrap().clone()
-    );
-    assert!(!calls.is_open(1));
-    let rest = calls.drain();
-    assert_eq!(rest.len(), 1);
-    assert_eq!(rest[0].name, "second");
-
-    let empty = AssembledToolCall {
-        id: "c".into(),
-        name: "n".into(),
-        input: " ".into(),
-    };
-    assert!(empty.arguments().unwrap().is_empty());
-    let array = AssembledToolCall {
-        input: "[1]".into(),
-        ..empty
-    };
-    assert!(array.arguments().is_err());
-}

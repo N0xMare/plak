@@ -43,7 +43,8 @@ use crate::registry::{HeaderList, RouteSpec};
 use crate::transport::{
     Bytes, CancellationToken as HttpCancellation, ErrorKind, ExchangeControl, Failure, HeaderMap,
     HeaderName, HeaderValue, Headers, Limits, Method, Origin, Request, RouteTransport,
-    SensitiveBytes, SseDecoder, SseLimits, TransmissionFact, sensitive_header_value,
+    SensitiveBytes, SseDecoder, SseLimits, TransmissionFact, retry_disabled,
+    sensitive_header_value,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -431,7 +432,7 @@ async fn attempt(
     } else if head.status.is_success() {
         let request_id = response_request_id(&head.headers);
         // Retry-disabled advice on an accepted head also covers the stream.
-        let disabled = retry::retry_disabled(&head.headers);
+        let disabled = retry_disabled(&head.headers);
         let end = stream(
             dispatch, call, head.body, request_id, &http, activity, events,
         )
@@ -775,7 +776,7 @@ async fn error_response(
     }
     let mut error = errors::status_error(dispatch.codec, classified, &bytes);
     dispatch.attach_context(&mut error, Some(status));
-    let disabled = retry::retry_disabled(&head.headers);
+    let disabled = retry_disabled(&head.headers);
     if classified == 401 && !disabled {
         return End::Unauthorized(error);
     }

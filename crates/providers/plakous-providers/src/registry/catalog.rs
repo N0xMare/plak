@@ -1,4 +1,4 @@
-//! Live `GET /v1/models` for the Anthropic, `OpenAI` and xAI API routes.
+//! Live `GET /v1/models` for the Anthropic and `OpenAI` API routes.
 //!
 //! Each listing reaches exactly one pinned URL with the credential fields that
 //! pin names, under one 20-second budget, a 4 MiB body bound per page and a
@@ -21,7 +21,7 @@ const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const MAX_MODELS: usize = 2048;
 const MAX_PAGES: usize = 8;
 const LIST_TIMEOUT: Duration = Duration::from_secs(20);
-/// The models path on all three API origins.
+/// The models path on the API origins.
 const MODELS_PATH: &str = "/v1/models";
 
 /// How a provider pages its model list.
@@ -61,8 +61,6 @@ pub const ANTHROPIC_MODELS: ModelsEndpoint = ModelsEndpoint {
 
 /// `GET https://api.openai.com/v1/models` with a bearer key.
 pub const OPENAI_MODELS: ModelsEndpoint = bearer(ModelTable::OpenAiApi, "https://api.openai.com");
-/// `GET https://api.x.ai/v1/models` with a bearer key.
-pub const XAI_MODELS: ModelsEndpoint = bearer(ModelTable::XaiApi, "https://api.x.ai");
 
 const fn bearer(table: ModelTable, origin: &'static str) -> ModelsEndpoint {
     let key = &["authorization"];
