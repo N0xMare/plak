@@ -1,17 +1,17 @@
 use base64::Engine as _;
 use js_sys::Function;
-use plakd_core::hosted::cloud::home::wire;
-use plakd_core::hosted::cloud::home::{
+use plakd_core::digest_parts;
+use plakd_core::home::wire;
+use plakd_core::home::{
     CloseNode, DirectoryProjection, DocumentRefusal, ForkSession, HistoryBatch, HistoryToolCall,
     Home, HomeTransaction, IngressIdentity, McpListingReport, NewSession, PairingChange,
     PairingProof, RunnerPin, SessionExport, SettingsUpdate, StagedImageInput, StopSession,
     SubmitMode, SubmitSession, UsageEvent,
 };
-use plakd_core::hosted::cloud::runner::workspace::WorkspaceVerdict;
-use plakd_core::hosted::cloud::sql::{Database, Error as SqlError};
-use plakd_core::hosted::cloud::tree::ForkSource;
-use plakd_core::hosted::cloud::{Acknowledgement, DueTimer, Error, Result};
-use plakd_core::hosted::sessions::digest_parts;
+use plakd_core::runner::workspace::WorkspaceVerdict;
+use plakd_core::sql::{Database, Error as SqlError};
+use plakd_core::tree::ForkSource;
+use plakd_core::{Acknowledgement, DueTimer, Error, Result};
 use plakd_wire_types::HostedSettings;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -489,7 +489,7 @@ impl HomeActivation {
     /// The storage key of the history staged for the seed
     /// `(line, head, digest)`.
     pub fn import_stage_key(line: &str, head: &str, digest: &str) -> String {
-        plakd_core::hosted::cloud::home::stage_key(line, head, digest)
+        plakd_core::home::stage_key(line, head, digest)
     }
 
     pub fn find_session_tree(&self, session: &str) -> JsResult<Option<String>> {

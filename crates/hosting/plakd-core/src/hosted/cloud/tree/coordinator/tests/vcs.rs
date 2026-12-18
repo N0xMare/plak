@@ -27,7 +27,8 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use super::*;
 use crate::hosted::cloud::line::actor::{HostError, LocalFuture};
 use crate::hosted::cloud::runner::{RunnerChannel, RunnerHost, RunnerPin, RunnerRoute, hex};
-use crate::hosted::cloud::tree::{VcsCut, VcsHost};
+use crate::hosted::cloud::tree::VcsHost;
+use crate::hosted::cloud::tree::coordinator::vcs::VcsCut;
 use crate::orchestration::protocol::{
     AgentChangesAction, ApplyAgentChangesRequest, CandidateId, NodeStatus, StopAgentRequest,
     StopMode, WorkspaceStatus,

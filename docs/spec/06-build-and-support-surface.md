@@ -418,8 +418,8 @@ exactly in Cargo.
 
 ### 7.5 Portable crates
 
-The portable wasm library selections, including `plakd-core` and its
-`wasm_portable` example, are checked standalone. Static fences portable
+The portable wasm library selections, including `plakd-core`, are
+checked standalone. Static fences portable
 closures against native-only dependencies. Missing wasm support fails
 except a recorded qualification-container skip.
 

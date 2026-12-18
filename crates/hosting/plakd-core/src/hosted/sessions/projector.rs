@@ -7,7 +7,7 @@
 
 mod intents;
 mod project;
-mod reads;
+pub(crate) mod reads;
 mod view_writes;
 mod views;
 pub use view_writes::{Successor, ViewWrites};
@@ -17,24 +17,19 @@ mod tests;
 
 pub(crate) use intents::submission_identity_prefix;
 pub use intents::{
-    AnchoredIntent, HostPauseCause, IMPORTED_NOTICE_PREFIX, OperatorNotice, ProductIntents,
-    RootContinuation, RootContinuationCause, RootContinuationDecision, RootInterrupt,
-    RootInterruptCause, RootLossIntent, RootStopAnchor, Submission, SubmissionKind,
-    WorkflowRequest,
+    AnchoredIntent, OperatorNotice, ProductIntents, RootContinuation, RootContinuationCause,
+    RootContinuationDecision, RootInterrupt, RootInterruptCause, RootLossIntent, RootStopAnchor,
+    Submission, SubmissionKind, WorkflowRequest,
 };
 #[cfg(test)]
 use project::rebuild_behind_retention;
-pub use project::{
-    NOT_RETAINED_ROW, ProjectError, ProjectedAbandonment, Projection, apply_nested, project,
-};
+pub use project::{apply_nested, project};
 pub use reads::{
-    CallRead, CallTarget, JobEnd, ProjectorReads, ReadActor, ReadCache, ReadItem, ReadPart,
-    ReadRequest, ReadValue, ResultRead, TerminalRead, load_reads, plan_reads, record_checkpoint,
+    ProjectorReads, ReadActor, ReadCache, ReadItem, ReadPart, ReadRequest, ReadValue, load_reads,
+    plan_reads, record_checkpoint,
 };
 pub use views::{
-    Anchored, CallView, Counters, Delivery, DirectoryAttention, Lane, LastRootOutcome,
-    LastRootTurn, LineageStep, OpenTurn, PauseCause, ProcessTrack, RowKey, SessionUsage,
-    SessionViewState, SessionViews, WorkflowCompletion, WorkflowSettlement,
+    Lane, LastRootOutcome, LastRootTurn, RowKey, SessionUsage, SessionViewState, SessionViews,
 };
 
 pub(crate) const ROOT_LOSS_RESUME_PREFIX: &str = "plak:resume-loss:root:";

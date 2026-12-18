@@ -1,7 +1,7 @@
 //! Home's session-scoped workspace and process reads: one bounded read of
 //! the session's paired runner over the relay (chapter 02 section 4.5).
 
-use plakd_core::hosted::cloud::runner::workspace_view::{Placement, SessionRead, read};
+use plakd_core::runner::workspace_view::{Placement, SessionRead, read};
 use plakd_wire_types::workspace_view::{SessionRoute, WorkspaceReadError, WorkspaceRefusal};
 use serde_json::json;
 use wasm_bindgen::prelude::*;

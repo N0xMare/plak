@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use js_sys::{Array, ArrayBuffer, Function, Number, Uint8Array};
 use wasm_bindgen::{JsCast as _, JsValue, closure::ScopedClosure};
 
-use plakd_core::hosted::cloud::sql::{
+use plakd_core::sql::{
     Bind, Cell, Database, Error, QueryOutcome, Row, STATEMENT_LIMIT, Sql, check_cell, prepare,
 };
 

@@ -16,6 +16,11 @@ use plakous::sessions::feed::{
 use plakous::sessions::{AgentSessions, SessionLocator};
 use proptest::prelude::*;
 
+use super::project::{NOT_RETAINED_ROW, ProjectError, ProjectedAbandonment, Projection};
+use super::reads::{CallRead, CallTarget, JobEnd, ResultRead, TerminalRead};
+use super::views::{
+    Anchored, Counters, Delivery, LineageStep, PauseCause, WorkflowCompletion, WorkflowSettlement,
+};
 use super::*;
 use crate::hosted::sessions::{
     NoticeScope, ProductCompactReason, SessionWorkflowKind, TranscriptRow,

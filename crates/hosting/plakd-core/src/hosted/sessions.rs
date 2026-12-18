@@ -18,9 +18,7 @@ pub use journal::{
     ProductCompactReason, RebindSelection, ResultMailBatch, SessionWorkflowKind, SwitchSelection,
 };
 pub use node::{RootProfile, RunnerDisplay, SessionNode};
-pub use plakd_wire_types::views::transcript::{
-    AutoContinue, NoticePlacement, NoticeScope, NoticeTone, ThinkingRow, ToolItem, TranscriptRow,
-};
+pub use plakd_wire_types::views::transcript::{NoticeScope, ThinkingRow, ToolItem, TranscriptRow};
 pub(crate) use transcript::bound_row;
 pub(crate) use transcript::image_chip;
 

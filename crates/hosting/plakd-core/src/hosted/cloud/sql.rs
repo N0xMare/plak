@@ -1,11 +1,11 @@
 //! Synchronous SQLite transactions within one hosted object.
 
 mod admission;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
 mod native;
 
 pub use admission::{Admission, SchemaStep, admit, admit_in};
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(test)]
 pub use native::{NativeDatabase, NativeTransaction};
 
 /// Longest statement any adapter sends to the engine.

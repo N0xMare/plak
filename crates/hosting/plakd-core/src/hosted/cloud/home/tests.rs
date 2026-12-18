@@ -10,6 +10,10 @@ use serde_json::json;
 use super::super::runner::workspace::WorkspaceVerdict;
 use super::super::sql::{Database, NativeDatabase, NativeTransaction};
 use super::super::{Acknowledgement, Envelope, Receipt, Settlement};
+use super::diagnostics::{RunnerDiagnostics, SessionDiagnostics};
+use super::lifecycle::{BLOB_CHUNK_BYTES, LifecycleResult};
+use super::mcp::{MAX_MCP_LISTING_BYTES, MAX_MCP_LISTINGS, MCP_FAILURE_TTL_MS, MCP_LISTING_TTL_MS};
+use super::settings::SocketRegistry;
 use super::*;
 
 const REQUEST: &str = "00000000-0000-4000-8000-000000000001";

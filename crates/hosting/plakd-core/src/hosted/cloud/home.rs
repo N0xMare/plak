@@ -20,27 +20,17 @@ use super::sql::{Database, SchemaStep, Sql, admit_in};
 use super::tree::TreeProjection;
 use super::{Error, Object, ObjectTransaction, Result, RevisionCodec, Stream};
 
-pub use diagnostics::{HomeDiagnostics, RunnerDiagnostics, SessionDiagnostics};
 pub use export::{DocumentRefusal, SessionExport, stage_key};
 pub use history::{
-    ALLOWED_RELATIONS, HistoryBatch, HistoryEntry, HistoryRole, HistoryToolCall, HistoryToolReply,
-    MAX_OUTPUT_BYTES, MAX_QUERY_BYTES, MAX_QUERY_ROWS, admit_query,
+    HistoryBatch, HistoryEntry, HistoryRole, HistoryToolCall, HistoryToolReply, MAX_QUERY_BYTES,
 };
-pub use lifecycle::{
-    AccountUsageTotals, BLOB_CHUNK_BYTES, LifecycleResult, MAX_IMAGE_BYTES, MAX_IMAGES_PER_SUBMIT,
-    StagedImageInput, StoredImage, UsageEvent, UsageRollups, valid_image_bytes,
-};
-pub use mcp::{
-    MAX_MCP_LISTING_BYTES, MAX_MCP_LISTINGS, MCP_FAILURE_TTL_MS, MCP_LISTING_TTL_MS,
-    McpListingEntry, McpListingReport,
-};
+pub use lifecycle::{MAX_IMAGES_PER_SUBMIT, StagedImageInput, StoredImage, UsageEvent};
+pub use mcp::{McpListingEntry, McpListingReport};
 pub use sessions::{
     CloseNode, ForkSession, NewSession, SessionCreation, SessionStop, StopSession, SubmitMode,
     SubmitSession,
 };
-pub use settings::{
-    PairingChange, PairingProof, RunnerPin, SettingsSnapshot, SettingsUpdate, SocketRegistry,
-};
+pub use settings::{PairingChange, PairingProof, RunnerPin, SettingsUpdate};
 
 const KEY: &str = "home";
 /// Revision 2 adds session lifecycle overrides, usage events and staged

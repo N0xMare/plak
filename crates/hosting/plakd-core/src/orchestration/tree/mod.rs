@@ -223,19 +223,17 @@ mod mailbox;
 mod operator_intents;
 pub use operator_intents::submitted_output;
 mod retirement_rows;
-pub use retirement_rows::{ChildArchiveReceipt, RetiredChild};
+pub use retirement_rows::RetiredChild;
 pub mod text;
 pub mod tool_surface;
 mod tree_store;
 mod turns;
 
-#[cfg(test)]
-pub use commands::MAX_TREE_COMMANDS;
 pub use commands::{AgentCommand, AgentCommandKind, CommandFact};
 pub use custody::{CustodyClaim, CustodyHost, HostInstance};
 use lineage::TreeLineage;
 pub use lineage::{ForkedFrom, NodeLineId, NodePlacement, NodeWorkspace, TreeEpochs};
-pub use loss_notice::{LossNoticeSummary, split_loss_notice};
+pub use loss_notice::split_loss_notice;
 pub use tree_store::{PersistedTree, Revision, TreeStoreError, TreeStoreErrorKind, fence_revision};
 
 impl ProductAgentTree {

@@ -12,12 +12,13 @@ use serde_json::{Value, json};
 
 use crate::hosted::cloud::sql::{Bind, NativeDatabase, Sql};
 use crate::hosted::cloud::tree::{
-    CommandEffect, CreateTree, CreatedLine, HistorySeed, LineFacts, MAX_LINE_FACT_RECORDS,
-    TopologyCall, TopologyTool, TreeProfile,
+    CreateTree, CreatedLine, HistorySeed, LineFacts, MAX_LINE_FACT_RECORDS, TopologyCall,
+    TopologyTool, TreeProfile,
 };
+use crate::hosted::product::CommandEffect;
 use crate::hosted::sessions::RunnerDisplay;
 use crate::hosted::sessions::projector::{
-    ReadRequest, ReadValue, Submission, SubmissionKind, TerminalRead,
+    ReadRequest, ReadValue, Submission, SubmissionKind, reads::TerminalRead,
 };
 use crate::orchestration::epoch::{OrchestrationSnapshot, RosterInput};
 use crate::orchestration::protocol::{
@@ -610,7 +611,7 @@ fn conflicting_resubmit_does_not_disable_root_line() {
 fn topology_receipt_capacity_is_released_by_the_callers_feed() {
     use super::topology::MAX_TOPOLOGY_RECEIPTS;
     use super::waits::TOPOLOGY;
-    use crate::hosted::sessions::projector::{CallRead, CallTarget};
+    use crate::hosted::sessions::projector::reads::{CallRead, CallTarget};
     use plakous::model::CallId;
 
     let dir = tempfile::tempdir().unwrap();
@@ -3831,7 +3832,7 @@ fn fork_carries_projected_transcript_into_wire_attach() {
 #[test]
 fn a_child_result_the_roots_wait_read_starts_no_wake_but_a_later_one_does() {
     use crate::hosted::cloud::line::topology::call_identity;
-    use crate::hosted::sessions::projector::{CallRead, CallTarget};
+    use crate::hosted::sessions::projector::reads::{CallRead, CallTarget};
     use crate::orchestration::protocol::{AttemptId, SubmitResultRequest};
     use plakous::model::CallId;
 
@@ -4282,7 +4283,7 @@ fn a_cells_nested_calls_show_under_their_exec_call_on_attach() {
 
     use crate::hosted::cloud::home::wire::AttachmentRead;
     use crate::hosted::cloud::tree::{NestedCallFact, NestedCallStep};
-    use crate::hosted::sessions::projector::{CallRead, CallTarget};
+    use crate::hosted::sessions::projector::reads::{CallRead, CallTarget};
 
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();

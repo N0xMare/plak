@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use js_sys::Function;
-use plakd_core::hosted::cloud::runner::RunnerRoute;
-use plakd_core::hosted::cloud::tree::{TreeCoordinator, VcsHost};
-use plakd_core::orchestration::tree::TreeStoreErrorKind;
+use plakd_core::TreeStoreErrorKind;
+use plakd_core::runner::RunnerRoute;
+use plakd_core::tree::{TreeCoordinator, VcsHost};
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::{JsError, wasm_bindgen};
 
@@ -150,7 +150,7 @@ impl TreeBinding {
     }
 
     pub fn acknowledge(&self, reply: &str, now: i64) -> Result<bool, JsError> {
-        use plakd_core::hosted::cloud::Acknowledgement;
+        use plakd_core::Acknowledgement;
         Ok(self.current()?.acknowledge(&decode(reply)?, now)? == Acknowledgement::Settled)
     }
 

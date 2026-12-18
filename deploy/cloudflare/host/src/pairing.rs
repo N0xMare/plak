@@ -2,7 +2,7 @@
 //! authenticated edge bind as this home proves the runner's endpoint key,
 //! machine and protocol version, and the runner admits the bound host.
 
-use plakd_core::hosted::cloud::runner::{CONTROL_WINDOW_MS, Expected, Link, LinkError};
+use plakd_core::runner::{CONTROL_WINDOW_MS, Expected, Link, LinkError};
 use plakous::runner::protocol::{HostFrame, RunnerFrame};
 use wasm_bindgen::prelude::*;
 

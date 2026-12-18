@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::hosted::binding::CompositionSelection;
-pub use crate::hosted::product::{CommandEffect, EffectOutcome};
+pub use crate::hosted::product::EffectOutcome;
 use crate::hosted::sessions::RunnerDisplay;
 use crate::hosted::sessions::projector::{ReadRequest, ReadValue, Submission};
 use crate::orchestration::epoch::OrchestrationSnapshot;
@@ -537,4 +537,4 @@ pub struct TreeProjection<T> {
 pub type LineDeltas = TreeProjection<Vec<Value>>;
 
 mod coordinator;
-pub use coordinator::{DirectoryUpdate, ForkSource, TreeCoordinator, VcsCut, VcsHost};
+pub use coordinator::{ForkSource, TreeCoordinator, VcsHost};

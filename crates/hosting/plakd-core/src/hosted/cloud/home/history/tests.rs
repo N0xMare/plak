@@ -7,6 +7,7 @@ use super::super::super::sql::Bind::{Text, U64};
 use super::super::super::sql::{Database, NativeDatabase};
 use super::super::super::{Result, Stream};
 use super::super::{DirectoryProjection, Home, HomeTransaction, UsageEvent};
+use super::guard::admit as admit_query;
 use super::*;
 
 fn database() -> NativeDatabase {

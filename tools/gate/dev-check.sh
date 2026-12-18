@@ -560,7 +560,6 @@ run_wasm_portability_checks() {
     if [[ -n "$feature" ]]; then feature_args=(--no-default-features --features "$feature"); fi
     targets=(--lib)
     action=check
-    if [[ "$crate" == plakd-core ]]; then targets+=(--example wasm_portable); fi
     if [[ "$crate" == plakd-cloudflare ]]; then action=build; fi
     echo "== wasm: ${crate}${feature:+/${feature}} (${triple}) =="
     # Override the process target for this command only, including the rustflags

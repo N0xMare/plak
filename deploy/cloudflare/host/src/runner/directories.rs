@@ -1,7 +1,7 @@
 //! Home's workspace picker read: one bounded directory listing from a
 //! paired runner over the relay (chapter 02 section 4.5).
 
-use plakd_core::hosted::cloud::runner::directories::{DirectoryQuery, list_directories};
+use plakd_core::runner::directories::{DirectoryQuery, list_directories};
 use serde_json::json;
 use wasm_bindgen::prelude::*;
 

@@ -2,7 +2,7 @@
 //! identity itself lives in `plakd-accounts`, which the credential gateway
 //! shares; this module joins it to the route registry.
 
-pub use plakd_accounts::{AccountName, AccountRef, Vertical};
+pub use plakd_accounts::{AccountRef, Vertical};
 
 use crate::hosted::capabilities::{self, RouteCapability};
 

@@ -32,8 +32,8 @@ mod topology;
 mod vcs;
 mod waits;
 
-pub use genesis::{DirectoryUpdate, ForkSource};
-pub use vcs::{VcsCut, VcsHost};
+pub use genesis::ForkSource;
+pub use vcs::VcsHost;
 
 type Result<T> = std::result::Result<T, TreeStoreError>;
 const BATCH_LIMIT: usize = 32;

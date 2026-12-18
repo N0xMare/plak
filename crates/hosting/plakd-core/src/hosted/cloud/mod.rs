@@ -15,7 +15,7 @@ pub use protocol::{
     Acknowledgement, Delivery, Envelope, Expectations, Object, ObjectTransaction, Receipt,
     Settlement, Stream,
 };
-pub use revision::{RevisionCodec, WritePhase};
+pub use revision::RevisionCodec;
 pub use timers::{DueTimer, LocalTimerKind, Timer};
 
 /// A failed protocol transaction.

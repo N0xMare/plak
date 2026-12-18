@@ -17,7 +17,7 @@ use super::super::sql::{Database, Error as SqlError, QueryOutcome, Sql};
 use super::super::{Error, Result};
 use super::{Home, HomeTransaction};
 
-pub use guard::{ALLOWED_RELATIONS, MAX_QUERY_BYTES, admit as admit_query};
+pub use guard::MAX_QUERY_BYTES;
 
 /// Largest stored text of one history entry, cut on a character boundary.
 pub const MAX_ENTRY_BYTES: usize = 16 * 1024;

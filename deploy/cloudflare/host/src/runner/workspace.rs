@@ -1,7 +1,7 @@
 //! Home's workspace check before a new session: one `workspace.validate`
 //! read on the paired runner over the relay (chapter 01 section 8.4).
 
-use plakd_core::hosted::cloud::runner::workspace::{WorkspaceVerdict, validate};
+use plakd_core::runner::workspace::{WorkspaceVerdict, validate};
 use wasm_bindgen::prelude::*;
 
 use super::RunnerConfig;

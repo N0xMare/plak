@@ -7,28 +7,24 @@ use std::sync::Arc;
 
 use js_sys::{Function, Promise};
 
-use plakd_core::hosted::cloud::call_detail::{self, CanonicalRead};
-use plakd_core::hosted::cloud::home::{HistoryBatch, HistoryToolReply};
-use plakd_core::hosted::cloud::home::{McpListingEntry, McpListingReport};
-use plakd_core::hosted::cloud::line::actor::{ConfigureFailure, SeedFailure, SetupTimes};
-use plakd_core::hosted::cloud::line::actor::{
-    HostError, LineActor, LineCut, LineHost, LocalFuture,
-};
-use plakd_core::hosted::cloud::line::cell_heap::{self, CellHeap};
-use plakd_core::hosted::cloud::line::codemode::{self, CellJournal};
-use plakd_core::hosted::cloud::line::history::{self, HistoryPort, HistoryRequest};
-use plakd_core::hosted::cloud::line::jobs::{self, Watched};
-use plakd_core::hosted::cloud::line::link::RunnerTools;
-use plakd_core::hosted::cloud::line::setup::{self, SetupHost, host_error, refused, transient};
-use plakd_core::hosted::cloud::line::tools::{ListingHome, Transport};
-use plakd_core::hosted::cloud::line::topology::{self, TopologyPort};
-use plakd_core::hosted::cloud::line::{
-    self, DeliveryRetry, ExportReply, LineBinding, LineExport, LineHistory,
-};
-use plakd_core::hosted::cloud::runner::RunnerRoute;
-use plakd_core::hosted::cloud::sql::{Database as _, Error as SqlError};
-use plakd_core::hosted::cloud::tree::{HistorySeed, LineDeltas};
-use plakd_core::hosted::cloud::{Delivery, Envelope, Error as ObjectError};
+use plakd_core::call_detail::{self, CanonicalRead};
+use plakd_core::home::{HistoryBatch, HistoryToolReply};
+use plakd_core::home::{McpListingEntry, McpListingReport};
+use plakd_core::line::actor::{ConfigureFailure, SeedFailure, SetupTimes};
+use plakd_core::line::actor::{HostError, LineActor, LineCut, LineHost, LocalFuture};
+use plakd_core::line::cell_heap::{self, CellHeap};
+use plakd_core::line::codemode::{self, CellJournal};
+use plakd_core::line::history::{self, HistoryPort, HistoryRequest};
+use plakd_core::line::jobs::{self, Watched};
+use plakd_core::line::link::RunnerTools;
+use plakd_core::line::setup::{self, SetupHost, host_error, refused, transient};
+use plakd_core::line::tools::{ListingHome, Transport};
+use plakd_core::line::topology::{self, TopologyPort};
+use plakd_core::line::{self, DeliveryRetry, ExportReply, LineBinding, LineExport, LineHistory};
+use plakd_core::runner::RunnerRoute;
+use plakd_core::sql::{Database as _, Error as SqlError};
+use plakd_core::tree::{HistorySeed, LineDeltas};
+use plakd_core::{Delivery, Envelope, Error as ObjectError};
 use plakd_wire_types::HostedSettings;
 use plakous::agent::AgentBuilder;
 use plakous::codemode::CellStore;
@@ -532,7 +528,7 @@ impl LineHost for Host {
     fn command_images<'a>(
         &'a self,
         command_id: &'a str,
-    ) -> LocalFuture<'a, Result<Vec<plakd_core::hosted::cloud::home::StoredImage>, HostError>> {
+    ) -> LocalFuture<'a, Result<Vec<plakd_core::home::StoredImage>, HostError>> {
         Box::pin(async move {
             let promise = self
                 .platform
@@ -553,7 +549,7 @@ impl LineHost for Host {
         self.platform.delete_command_images(command_id);
     }
 
-    fn record_usage(&self, event: &plakd_core::hosted::cloud::home::UsageEvent) {
+    fn record_usage(&self, event: &plakd_core::home::UsageEvent) {
         if let Ok(json) = serde_json::to_string(event) {
             self.platform.record_usage(&json);
         }

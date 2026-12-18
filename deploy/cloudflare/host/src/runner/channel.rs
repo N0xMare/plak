@@ -11,10 +11,8 @@ use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use js_sys::{Promise, Uint8Array};
-use plakd_core::hosted::cloud::line::actor::{HostError, LocalFuture};
-use plakd_core::hosted::cloud::runner::{
-    RunnerBusy, RunnerChannel, RunnerHost, RunnerPin, RunnerRoute,
-};
+use plakd_core::line::actor::{HostError, LocalFuture};
+use plakd_core::runner::{RunnerBusy, RunnerChannel, RunnerHost, RunnerPin, RunnerRoute};
 use plakous::runner::protocol::VersionTriple;
 use rustls::sign::CertifiedKey;
 use serde::Deserialize;
