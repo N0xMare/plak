@@ -1523,8 +1523,6 @@ fn historical_semantic_compaction_rotation_decodes_and_stays_constant_sized() ->
         provenance.summary_segment_identity(),
         small_summary.identity()
     );
-    assert!(provenance.invalidation().clears_capacity_observations());
-    assert!(provenance.invalidation().clears_continuation_anchor());
     assert_eq!(RuntimeContextState::decode(&small.encode()?)?, small);
     let configuration = provider_configuration()?;
     RuntimeCanonicalState::new(

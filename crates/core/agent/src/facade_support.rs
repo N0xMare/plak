@@ -24,12 +24,6 @@ pub fn agent_builder_with_line_origin(
     builder.with_line_origin(origin)
 }
 
-/// Whether the builder installs a host-owned process registry.
-#[must_use]
-pub fn agent_builder_has_job_host(builder: &AgentBuilder) -> bool {
-    builder.has_job_host()
-}
-
 /// Data-only construction facts for host qualification; no admission authority.
 ///
 /// # Errors
@@ -44,7 +38,7 @@ use crate::internal::{Agent, AgentBuilder, AgentError, SessionStoreCapacity, Ses
 pub use crate::internal::{
     AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentCompactionReason,
     AgentSessionEndpoint, AgentSessionEndpointError, CompactionRung, CompactionSummary,
-    DriverState, ModelRouteBinding, WeakAgentSessionEndpoint,
+    DriverState, WeakAgentSessionEndpoint,
 };
 pub use crate::runtime::feed_views::{
     FeedOperationCall, checkpoint_completed_terminal_source, checkpoint_operation_call,
@@ -144,17 +138,8 @@ pub fn checkpoint_job_config(
 pub fn checkpoint_instruction_sources(
     checkpoint: &DriverState,
 ) -> Result<Vec<crate::ResolvedContextSourceFact>, AgentError> {
-    checkpoint_harness_plan(checkpoint).map(|plan| plan.instructions().sources().to_vec())
-}
-
-/// Rehydrates construction data for host inspection, without runtime authority.
-///
-/// # Errors
-/// Returns an incompatible-session error for unreadable or unsupported plans.
-pub fn checkpoint_harness_plan(
-    checkpoint: &DriverState,
-) -> Result<crate::ResolvedHarnessPlan, AgentError> {
     stored_harness_plan(checkpoint.harness_plan_component())
+        .map(|plan| plan.instructions().sources().to_vec())
 }
 
 /// Rehydrates the plan from the binding-only projection.

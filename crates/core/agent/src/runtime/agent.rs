@@ -108,11 +108,11 @@ pub async fn shutdown_for_transfer(agent: &Agent) -> Result<(), AgentError> {
     wait_for_completion(agent.inner.completion.clone()).await
 }
 
-/// Batch plumbing for the facade; public agent authority remains single-runtime.
+/// Abandons every agent's running turn and releases their heads together.
 ///
 /// # Errors
 /// Returns a backend failure while recording the release of the captured heads.
-pub async fn abandon_and_release_many(
+pub(crate) async fn abandon_and_release_many(
     agents: &[Agent],
     job_budget: std::time::Duration,
 ) -> Result<(), AgentError> {

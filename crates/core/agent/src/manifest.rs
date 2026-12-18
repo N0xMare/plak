@@ -41,9 +41,8 @@ mod records;
 mod revalidation;
 pub(crate) use context_state::ResidencySelectionAudit;
 pub use context_state::{
-    CompactionInvalidation, CompactionProvenance, ContextEvaluationAudit,
-    RuntimeCompactionStrategy, RuntimeContextState, RuntimeContextTransition,
-    RuntimeContextTransitionKind, SemanticCompactionPublication,
+    CompactionProvenance, ContextEvaluationAudit, RuntimeCompactionStrategy, RuntimeContextState,
+    RuntimeContextTransition, RuntimeContextTransitionKind, SemanticCompactionPublication,
 };
 #[cfg(test)]
 pub(crate) use jobs::fixture_job_owner;

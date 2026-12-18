@@ -87,7 +87,7 @@ pub(crate) use terminal::history_prunable_at;
 pub(crate) use terminal::valid_terminal_enrichment;
 
 mod agent;
-pub use agent::{abandon_and_release_many, close_admission, line_owner, shutdown_for_transfer};
+pub use agent::{close_admission, line_owner, shutdown_for_transfer};
 pub(crate) mod operation_record;
 
 mod cleanup;

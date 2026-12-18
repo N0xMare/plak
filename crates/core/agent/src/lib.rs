@@ -149,21 +149,15 @@ pub mod internal {
         MAX_USER_IMAGE_BYTES, MAX_USER_IMAGES, MAX_USER_MESSAGE_BYTES, UserInput, UserPart,
     };
     pub use crate::manifest::{
-        BindingReference, CompactionInvalidation, CompactionProvenance, ContextEvaluationAudit,
-        DriverState, DurableCommandDisposition, DurableCommandRecord, DurableOperationKind,
-        DurableOperationRecord, DurableOperationState, DurableOperationTransition, ForkLineage,
-        HeadKind, JobLedger, JobRow, JobTerminal, JobTerminalStatus, LineJobTerminal,
-        ModelRouteBinding, NamedState, PendingEffectDecisionState, ProducerProvenance,
-        ReconstructiveComponent, RecoveryAction, RecoveryHandlerSignature, RecoveryObligation,
-        RecoveryObligationKind, RevalidationFact, RuntimeCanonicalState, RuntimeCompactionStrategy,
-        RuntimeComponentKind, RuntimeContextState, RuntimeContextTransition,
+        CompactionProvenance, DriverState, DurableCommandDisposition, DurableCommandRecord,
+        DurableOperationKind, DurableOperationRecord, DurableOperationState,
+        DurableOperationTransition, JobRow, JobTerminal, JobTerminalStatus, LineJobTerminal,
+        NamedState, ReconstructiveComponent, RecoveryAction, RecoveryObligation,
+        RuntimeCompactionStrategy, RuntimeComponentKind, RuntimeContextTransition,
         RuntimeContextTransitionKind, RuntimeDurability, RuntimeLifecycle, RuntimeOperationLedger,
-        RuntimeOperationRoot, RuntimeTopology, RuntimeWorkingRoot, SemanticCompactionPublication,
-        StateError, ToolBindings, WorkingRecoveryPhase,
+        RuntimeWorkingRoot, ToolBindings, WorkingRecoveryPhase,
     };
-    pub use crate::manifest::{
-        RevalidationError, RuntimeRehydration, RuntimeRehydrationError, RuntimeRevalidationWitness,
-    };
+
     pub use crate::profile::{
         CachePreferenceStrategy, CompilerModelFacts, CompilerRuntimeFacts, CompilerToolFacts,
         ContextSourceSelector, ContinuationPreferenceStrategy, FeatureSupportFact,
@@ -176,10 +170,7 @@ pub mod internal {
         VerifiedContextSourceRef, compile_explicit_profile, compiler_model_facts_from_model,
         recommended_neutral_coding_profile,
     };
-    pub use crate::rehydration::{
-        HARNESS_PLAN_COMPONENT_FORMAT_VERSION, HarnessManifestCodecError,
-        HarnessPlanComponentEnvelope, HarnessPlanComponentManifest, RUNTIME_POLICY_REVISION,
-    };
+    pub use crate::rehydration::HarnessPlanComponentManifest;
     pub use crate::runtime::{
         AbandonedTurnClaim, AbandonedTurnReport, AbandonmentCause, Agent, AgentBuilder,
         AgentConfig, AgentRequestPolicy, CheckpointRecoveryVerdict, ContextOverflowRemedy,
@@ -190,17 +181,16 @@ pub mod internal {
         OPERATION_BUDGET_WRAP_UP_NOTE, RUNTIME_EXECUTOR_STACK_BYTES, RecoveredTurnHandle,
         RequestSlots, ReresolvedModel, Turn, TurnContextCapacity, TurnRecoveryOperationId,
         TurnResult, TurnResultHandle, TurnResultOutcome, TurnSubmission, WeakAgent,
-        abandon_and_release_many, checkpoint_closes_on_reopen, checkpoint_recovery_verdict,
-        close_admission, compile_explicit_runtime_profile, line_owner, shutdown_for_transfer,
+        checkpoint_closes_on_reopen, checkpoint_recovery_verdict, close_admission,
+        compile_explicit_runtime_profile, line_owner, shutdown_for_transfer,
     };
     pub use crate::session::row_store::RowStore;
     pub use crate::session::rows::ROW_FORMAT_EPOCH as RUNTIME_FORMAT_EPOCH;
     pub use crate::session::{
-        ArchiveReceipt, ArchiveSession, BranchRevision, BranchTransitionMode, DeleteReceipt,
-        DeleteSession, DurabilityReport, LineOrigin, MAX_LINE_PROVENANCE_BYTES, Page, SessionHead,
-        SessionQuery, SessionRef, SessionRevision, SessionStoreCapacity, SessionStoreError,
-        SessionSummary, SessionWorkflowId, StoreAdmission, StoreBoundUsage, StoreCapacityBound,
-        StoreFuture, StoreIntegrityReason, StoreInvalidReason, StoreReclaimMode,
+        ArchiveReceipt, ArchiveSession, BranchRevision, DeleteReceipt, DeleteSession,
+        DurabilityReport, LineOrigin, Page, SessionHead, SessionQuery, SessionRef, SessionRevision,
+        SessionStoreCapacity, SessionStoreError, SessionSummary, SessionWorkflowId, StoreAdmission,
+        StoreBoundUsage, StoreCapacityBound, StoreFuture, StoreInvalidReason, StoreReclaimMode,
         StoreReclaimReport, StoreUsage,
     };
     /// The epoch-42 row store port and its rows.
@@ -216,13 +206,12 @@ pub mod internal {
         JobNoticeDelivery, JobPreemption, JobTool, ModelMeasurement, ProgramBasename,
         TelemetryContext, TelemetryEmitter, TelemetryObservation, TelemetryObservationKind,
         TelemetrySink, TelemetrySinkError, TelemetryStatus, TelemetryTerminalStatus,
-        TelemetryToolName, ToolMeasurement, WaitOutcome, WaitTargetKind,
+        ToolMeasurement, WaitOutcome, WaitTargetKind,
     };
     pub use crate::tool_runtime::{
         AuthorizedToolInvocation, ClaimedToolInvocation, EffectAuthorization, EffectDispatchIntent,
-        PendingEffectDecision, ToolDispatchObserver, ToolDispatchObserverFuture,
-        ToolDispatchPermit, ToolDispatchReport, ToolDispatchState, ToolExecutionControl,
-        ToolRuntime, ToolRuntimeConfig, ToolScheduler, ToolSchedulerStatus, ToolTask,
+        PendingEffectDecision, ToolDispatchObserver, ToolDispatchObserverFuture, ToolDispatchState,
+        ToolExecutionControl, ToolRuntime, ToolRuntimeConfig, ToolScheduler, ToolTask,
         ToolTaskDrain, ToolTaskFuture, ToolTaskHandle, ToolTaskJoin, ToolTaskOwner,
         ToolTaskOwnerStatus, ToolTaskStatus, ToolTimer, ToolTimerFuture,
     };
@@ -250,11 +239,19 @@ pub(crate) use crate::compaction_verdict::{
     CompactionMeasure, CompactionVerdict, MeasuredFit, OBSERVATION_HEADROOM_RESERVE_TOKENS,
 };
 pub(crate) use crate::manifest::{
-    MAX_RUNTIME_CHECKPOINT_BYTES, MAX_RUNTIME_RECORDS, SEGMENT_PRESSURE_SEGMENTS,
-    SEGMENT_REFUSAL_SEGMENTS,
+    BindingReference, ContextEvaluationAudit, ForkLineage, HeadKind, MAX_RUNTIME_CHECKPOINT_BYTES,
+    MAX_RUNTIME_RECORDS, ModelRouteBinding, PendingEffectDecisionState, ProducerProvenance,
+    RecoveryHandlerSignature, RecoveryObligationKind, RevalidationFact, RuntimeCanonicalState,
+    RuntimeRehydration, RuntimeRehydrationError, RuntimeRevalidationWitness, RuntimeTopology,
+    SEGMENT_PRESSURE_SEGMENTS, SEGMENT_REFUSAL_SEGMENTS, SemanticCompactionPublication, StateError,
 };
 
+pub(crate) use crate::rehydration::{
+    HARNESS_PLAN_COMPONENT_FORMAT_VERSION, HarnessManifestCodecError, HarnessPlanComponentEnvelope,
+    RUNTIME_POLICY_REVISION,
+};
 pub(crate) use crate::rehydration::{HarnessPlanReadiness, rehydrate_harness_plan};
+pub(crate) use crate::session::BranchTransitionMode;
 #[cfg_attr(
     not(test),
     allow(
@@ -266,19 +263,14 @@ pub(crate) use internal::{
     ActorCommandEffect, ActorCommandReply, ActorControl, AgentCompactSessionOutcome,
     AgentCompactSessionRequest, AgentCompactionReason, AgentContextStatusRequest,
     AgentSessionEndpoint, AgentSessionEndpointError, ArchiveReceipt, ArchiveSession,
-    BindingReference, BranchRevision, BranchTransitionMode, ContextEvaluationAudit, DeleteReceipt,
-    DeleteSession, DriverState, DurabilityReport, DurableCommandDisposition, DurableCommandRecord,
-    DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, EventContext, EventHub, EventHubLimits, EventPipeline, ForkLineage,
-    HARNESS_PLAN_COMPONENT_FORMAT_VERSION, HarnessManifestCodecError, HarnessPlanComponentEnvelope,
-    HeadKind, ModelRouteBinding, Page, PendingEffectDecisionState, ProducerProvenance,
-    RUNTIME_POLICY_REVISION, ReconstructiveComponent, RecoveryAction, RecoveryHandlerSignature,
-    RecoveryObligation, RecoveryObligationKind, RevalidationFact, RowStore, RuntimeCanonicalState,
+    BranchRevision, DeleteReceipt, DeleteSession, DriverState, DurabilityReport,
+    DurableCommandDisposition, DurableCommandRecord, DurableOperationKind, DurableOperationRecord,
+    DurableOperationState, DurableOperationTransition, EventContext, EventHub, EventHubLimits,
+    EventPipeline, Page, ReconstructiveComponent, RecoveryAction, RecoveryObligation, RowStore,
     RuntimeComponentKind, RuntimeDurability, RuntimeLifecycle, RuntimeOperationLedger,
-    RuntimeRehydration, RuntimeRehydrationError, RuntimeRevalidationWitness, RuntimeTopology,
-    RuntimeWorkingRoot, SemanticCompactionPublication, SessionQuery, SessionStoreCapacity,
-    SessionStoreError, SessionSummary, SessionWorkflowId, StateError, StoreAdmission,
-    StoreBoundUsage, StoreUsage, ToolBindings, WorkingRecoveryPhase, submit_actor_command,
+    RuntimeWorkingRoot, SessionQuery, SessionStoreCapacity, SessionStoreError, SessionSummary,
+    SessionWorkflowId, StoreAdmission, StoreBoundUsage, StoreUsage, ToolBindings,
+    WorkingRecoveryPhase, submit_actor_command,
 };
 
 pub use runtime::CompactionTriggerPolicy;

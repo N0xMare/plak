@@ -30,9 +30,7 @@ pub use execution::{
 pub use report::{ToolDispatchReport, ToolDispatchState};
 #[cfg(not(target_arch = "wasm32"))]
 pub use scheduler::TokioToolTimer;
-pub use scheduler::{
-    ToolRuntimeConfig, ToolScheduler, ToolSchedulerStatus, ToolTimer, ToolTimerFuture,
-};
+pub use scheduler::{ToolRuntimeConfig, ToolScheduler, ToolTimer, ToolTimerFuture};
 #[cfg(not(target_arch = "wasm32"))]
 pub use task::TokioToolTaskOwner;
 pub use task::{

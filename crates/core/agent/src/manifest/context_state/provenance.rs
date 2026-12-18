@@ -224,18 +224,6 @@ impl CompactionInvalidation {
     pub const fn target_epoch(&self) -> u64 {
         self.target_epoch
     }
-
-    /// Reports mandatory capacity-observation invalidation.
-    #[must_use]
-    pub const fn clears_capacity_observations(&self) -> bool {
-        true
-    }
-
-    /// Reports mandatory continuation-anchor invalidation.
-    #[must_use]
-    pub const fn clears_continuation_anchor(&self) -> bool {
-        true
-    }
 }
 
 impl fmt::Debug for CompactionInvalidation {

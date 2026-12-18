@@ -200,12 +200,6 @@ impl HarnessPlanComponentEnvelope {
         }
         Ok(bytes)
     }
-
-    /// Returns the contained neutral harness-plan component.
-    #[must_use]
-    pub const fn manifest(&self) -> &HarnessPlanComponentManifest {
-        &self.manifest
-    }
 }
 
 /// Exact harness-plan reconstruction result suitable for a session controller.

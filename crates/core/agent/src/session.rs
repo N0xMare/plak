@@ -4,7 +4,6 @@ mod fork;
 mod line;
 pub use fork::BranchTransitionMode;
 pub use line::LineOrigin;
-pub use line::MAX_LINE_PROVENANCE_BYTES;
 mod errors;
 pub(crate) mod row_store;
 pub(crate) mod rows;
