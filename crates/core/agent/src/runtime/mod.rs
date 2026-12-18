@@ -47,7 +47,6 @@ pub enum CredentialWait {
 
 pub use durable::DurableEffectEvidenceRecoveryOutcome;
 pub use durable::DurableEffectEvidenceRecoveryRequest;
-pub use durable::DurableRuntimeBranchOutcome;
 pub use durable::{DurableOpenVerification, DurableRuntimeOpen};
 
 pub use config::AgentConfig;
@@ -173,10 +172,6 @@ pub struct AgentBuilder {
     /// local runner, selected explicitly per node.
     runner_backend: Option<Arc<plakous_tools::internal::runner::RunnerBackend>>,
     runner_runtime: Option<tokio::runtime::Handle>,
-    /// Another runner's backend descriptor a test stands in for a branch
-    /// target's own.
-    #[cfg(test)]
-    target_backend: Option<plakous_tools::ExecutionBackendDescriptor>,
     /// Test-only stand-in for a local daemon or paired runner. Production
     /// never sets it. Transfer still requires a job host.
     retain_jobs_for_test: bool,

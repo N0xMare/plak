@@ -99,13 +99,11 @@ backend text.
 Create and open are distinct; failed open never creates, archives or rewrites
 the target. Open rebinds the caller's current instructions, tools, templates
 and context sources to the stored history while the recorded model and route
-stay compatible (Section 5.4). A changed model, route or account requires
-explicit rebind (Section 5.7).
+stay compatible (Section 5.4). A changed model, route or account needs a
+new session on that binding (Section 5.7).
 
 One machine-and-user runner binds all session tools through the execution
-descriptor and run-stable workspace facts. Every L0 fork or rebind keeps
-the runner; a different runner refuses before writing a branch as
-`InvalidInput` with `BindingChange::Runner` naming both. Product child placement is separate (chapter 03, Section 2).
+descriptor and run-stable workspace facts. Product child placement is separate (chapter 03, Section 2).
 
 ### 2.4 Handles and shutdown
 
@@ -207,7 +205,7 @@ requests (including cancel with failed settlement) return `Shutdown`.
 Quiescent publication retires settled command receipts and operation records
 outside the recent command window, the latest accepted root and the four
 newest finalized roots (Section 3.2), in the same commit that publishes the
-terminal. Every successor, including a fork or rebind, preserves or advances
+terminal. Every successor preserves or advances
 the operation and command watermarks. The window, high-water mark and command
 bound are in `crates/core/agent/src/runtime/operation_record.rs` and
 `crates/core/agent/src/runtime/driver/commands.rs`. Charge retained records
@@ -482,11 +480,11 @@ delete; only the session, open turn, attempt settlement, provider state, job
 and named-state rows are updated. A branch opens from its session row plus
 the history items of its current compaction epoch. The feed names each turn
 boundary a checkpoint. Compaction inserts a successor epoch that supersedes
-earlier items for projection (Section 10), and fork copies the source rows
-into a new session (Section 5.6).
+earlier items for projection (Section 10), and a fork seeds a new session
+with the source's exported history (Section 5.6).
 
 A branch is Quiescent between turns and Working while a turn runs. Quiescent
-alone permits ordinary prompt, fork or rebind. A branch found Working at open
+alone permits ordinary prompt or export. A branch found Working at open
 holds an interrupted turn, which Section 5.5 closes before new work.
 
 Retention is explicit. Prune removes snapshots and superseded rows below a
@@ -532,9 +530,9 @@ the process the driver is the only writer of its branch; other handles read
 immutable projections.
 
 Every branch fixes one line and its head generation. New-line genesis,
-ordinary fork and new-line rebind start at generation one. A continuing rebind
-or carry moves the line head to the next generation atomically with its job and
-pending-notice transfer (Section 5.7). A predecessor stays readable, exportable
+seeded or empty, starts at generation one. A carry moves the line head to the
+next generation atomically with its job and pending-notice transfer
+(Section 5.7). A predecessor stays readable, exportable
 and forkable; opening it for work refuses `StaleLocator` naming the current
 head.
 
@@ -636,10 +634,11 @@ harness plan and tool semantics on a compatible builder, and requires a
 compatible model, route, projection and durable prefix. An explicit harness
 plan or tool presentation that disagrees with the persisted semantics refuses
 with `IncompatibleSession` or its named `BindingChange`
-(`crates/core/agent/src/binding_change.rs`), and the caller uses explicit
-rebind (Section 5.7). Credentials, unavailable binding and storage failures
-have no binding change. Restore the completed context anchor only on a
-matching served binding; fork, rebind and compaction do not inherit it.
+(`crates/core/agent/src/binding_change.rs`), and the caller starts a new
+session on the binding it wants (Section 5.7). Credentials, unavailable
+binding and storage failures have no binding change. Restore the completed
+context anchor only on a matching served binding; a seeded session and
+compaction do not inherit it.
 OpenRouter compares wire admission projection, not catalog snapshot identity
 (Section 6.5).
 
@@ -735,41 +734,31 @@ cannot decode is a typed integrity refusal that waiting cannot change.
 
 ### 5.6 Fork
 
-Fork only from a Quiescent checkpoint, including a read-only predecessor's.
-The new session records source line, branch and checkpoint and copies the job
-counter, but no job rows or pending notices. It copies the source's history
-rows up to that checkpoint and leaves the source unchanged. A hosted fork
-crosses Lines as an export plus a seeded create. An ordinary fork keeps the
-source binding and
-configuration but gets new cache affinity. Keep aggregate continuation only
-with provider proof of the same protocol, route, account, model, source head,
-instructions, tools, retention and expiry; otherwise clear it and use
-canonical replay.
+The library has one fork: export the exact Quiescent head (Section 5.10) and
+create a new session seeded with that history, on the source's binding or
+another. The source stays unchanged and writable. The seeded session starts a
+new line at generation one with no job rows or pending notices;
+`SessionRuntimeBinding::with_job_counter` continues the source's job
+numbering. Section 5.10 decides which provider replay the seeded history
+keeps. Retry the create with the same operation id to reconcile. Branch rows
+an earlier in-place fork wrote stay readable.
 
-A recompiling fork rebinds the caller's current instructions and tools under
-Section 5.4 and then follows the same rules; a different model or route uses
-rebind. Retry the same operation id to reconcile, and settle from the source
-feed's `Branched` record, not a separate receipt read.
+### 5.7 Binding changes
 
-### 5.7 Rebind
+A change of provider, account, model or route never mutates a session in
+place and never fails over automatically: the caller forks onto the new
+binding (Section 5.6). Only the exact account/model/family/dialect may replay
+encrypted reasoning; omit unbound reasoning and refuse protected opaque
+material without a portable projection. Never retag ciphertext or turn it
+into plain text.
 
-A change of provider, account, model or route requires an explicit branch
-transition at a Quiescent snapshot, never in-place mutation or automatic
-failover. The runner cannot change (Section 2.3). Clear aggregate
-continuation, not recorded replay account bindings. Only the exact
-account/model/family/dialect may replay encrypted reasoning; omit unbound
-reasoning and refuse protected opaque material without a portable projection.
-Never retag ciphertext or turn it into plain text to rebind.
-
-A continuing rebind moves the line head (Section 5.1) and transfers every job
-and pending notice to the new generation; the predecessor becomes read-only.
-A new-line rebind records fork origin and continues job numbering, copying
-only terminal rows; running jobs stay on the source. Running durable job rows
-require a target `JobHost`; otherwise rebind refuses
-`RunningJobsWithoutJobHost` and carry refuses `UnsettledProcesses`. A source
-without a `JobHost` stops its jobs and records terminals before transfer. An
-attached source prevents the move. Chapter 03, Section 5.3 owns child
-follow-up eligibility after a rebind.
+A same-store carry (Section 5.10) moves the line head (Section 5.1) and
+transfers every job and pending notice to the new generation; the
+predecessor becomes read-only.
+Running durable job rows require a target `JobHost`; otherwise carry refuses
+`UnsettledProcesses`. A source without a `JobHost` stops its jobs and records
+terminals before transfer. An attached source prevents the move. Chapter 03,
+Section 5.3 owns child follow-up eligibility after a binding change.
 
 ### 5.8 Branch authority
 
@@ -4121,9 +4110,8 @@ keeping their ownership evidence does not move the terminal generation back.
 
 All publication paths preserve `jobs`: normal/terminal/history commits,
 compaction and re-fold, abandonment/recovery and branch seeding. A
-head-advancing rebind and a line-continuing carry hand every row and `next_id`
-to the line's next head; a fork, a new-line rebind and clear copy only
-`next_id`.
+line-continuing carry hands every row and `next_id` to the line's next head;
+a fork and clear copy only `next_id`.
 
 **Jobs belong to the agent line.** `JobOwner { line, generation, session_id,
 branch_id, fence }` names the line head that owns a process service: the
@@ -5201,7 +5189,8 @@ consent profile's pinned facts, wire media types and persisted identifiers
 are not product names and do not follow the application name.
 
 The curated facade exposes stable semantic construction inputs and validated
-outputs: agent construction and verified resume, recover, fork and rebind;
+outputs: agent construction and verified resume, recover, export and seeded
+create;
 subscription and auth route resolution; profiles and plans; tools and execution
 policy; typed commands and acknowledgements; observations; turn results; and
 semantic store configuration. It does **not** expose internal coordinators,
@@ -5224,7 +5213,7 @@ and workspace policy. Start standalone or, with `store`, bring
 with the caller's `AgentSessions` and operation ID. It delegates to ordinary
 session creation with the same admission and retry rules, without choosing
 credentials or provider policy. Use explicit requests for seeded creation,
-reopen, recovery and rebind.
+reopen and recovery.
 
 `TurnResult::text` projects the final completed response's text blocks in
 output order, without separators. It excludes refusal blocks and earlier
@@ -5251,7 +5240,7 @@ native response-head deadline without importing the provider client.
 `Ownership` and may retry once the owner closes; diagnostic text never proves
 ownership loss.
 
-Section 5.7 owns head advance, same-store carry and fork, including ownership,
+Sections 5.6 and 5.7 own fork, head advance and same-store carry, including ownership,
 quiescence, running-job refusals and job transfer. A new line retains terminal
 job rows and numbers under its new owner, not running rows.
 
@@ -5263,8 +5252,7 @@ the driver instance, and neither display grants authority (Section 8.5).
 Compile a plan for the backend the caller names before constructing the
 execution environment. Do not substitute the process's current OS.
 A plan compiled for another backend refuses as `InvalidInput` with
-`BindingChange::ExecutionEnvironment`. A fork or rebind to a different runner
-refuses as `InvalidInput` with `BindingChange::Runner` (Section 2.3).
+`BindingChange::ExecutionEnvironment`.
 The harness-plan helper compiles for the local runner. Prompt
 assembly takes the selected workspace root, cwd and backend OS; its debug
 form redacts paths. Section 8.5 owns the runner descriptor, operation
@@ -5278,9 +5266,8 @@ A new variant is not a breaking change. The feed adds no other public surface.
 The store methods and backing table are not consumer authority.
 
 The feed is the only cross-store reconciliation surface. The facade has no
-fork or rebind receipt reconciliation read or type and no opened-session parent
-locator. Fork and
-rebind outcomes name their publication records through `feed_seq`. The facade
+receipt reconciliation read or type and no opened-session parent locator. The
+facade
 also exposes no pre-open compaction abandonment inspection: an admitted
 compaction closes in the runtime (Section 5.5).
 

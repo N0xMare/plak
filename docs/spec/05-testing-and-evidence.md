@@ -657,8 +657,8 @@ failed row until the failure is triaged.
 
 Review layering, protocol reuse, fail-closed paid/credential behavior,
 offline coverage, exact necessary live evidence and supported inventory.
-Recovery is epoch/scope-bound; build ID is provenance only, changes use
-explicit fork/rebind, and working obligations fail closed. Never commit
+Recovery is epoch/scope-bound; build ID is provenance only, changes use an
+explicit fork, and working obligations fail closed. Never commit
 private data or unsanitized fixtures.
 
 Use real adapters with synthetic TLS, exact official route/headers,

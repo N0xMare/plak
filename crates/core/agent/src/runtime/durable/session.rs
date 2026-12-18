@@ -6,7 +6,6 @@ use crate::runtime::checkpoint::candidate::segments;
 use crate::runtime::checkpoint::io::{StoreCallError, StorePhase, capacity_store_call, store_call};
 use crate::runtime::continuation::{RestoredContinuationFrame, decode_restored_continuation};
 use crate::runtime::durable::bootstrap::prepare_durable_genesis;
-use crate::runtime::durable::branch::{validate_durable_builder, validate_session_operation_id};
 use crate::runtime::durable::turn_recovery::{
     checkpoint_requires_closed_recovery, reopen_closes_working_turn_at,
 };
@@ -17,7 +16,9 @@ use crate::runtime::durable::{
 use crate::runtime::{Agent, AgentBuilder};
 use crate::session::row_store::{Committed, FeedRows, NewSession};
 use crate::{AgentError, AgentErrorKind, BranchRevision, SessionStoreError};
-use plakous_model::CanonicalHistory;
+use plakous_model::{CanonicalHistory, Digest, DigestDomain};
+use plakous_tools::{AlwaysAllowPolicy, ReadOnlyToolPolicy, ToolPolicy};
+use std::any::{Any, TypeId};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -413,4 +414,72 @@ impl DurableSessionRuntime {
             ))
         }
     }
+}
+
+pub(in crate::runtime) fn validate_session_operation_id(
+    operation_id: &str,
+) -> Result<(), AgentError> {
+    if operation_id.is_empty()
+        || operation_id.len() > 128
+        || !operation_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
+    {
+        return Err(AgentError::new(
+            AgentErrorKind::InvalidInput,
+            "session operation identity is invalid",
+        ));
+    }
+    Ok(())
+}
+
+pub(in crate::runtime) fn validate_durable_builder(
+    builder: &AgentBuilder,
+) -> Result<(), AgentError> {
+    builder.config.validate()?;
+    let revision = builder.policy.revision();
+    let concrete = Any::type_id(builder.policy.as_ref());
+    let read_only = ReadOnlyToolPolicy.revision();
+    let always_allow = AlwaysAllowPolicy.revision();
+    if revision.policy_id() == read_only.policy_id()
+        && concrete != TypeId::of::<ReadOnlyToolPolicy>()
+        || revision.policy_id() == always_allow.policy_id()
+            && concrete != TypeId::of::<AlwaysAllowPolicy>()
+    {
+        return Err(AgentError::new(
+            AgentErrorKind::InvalidInput,
+            "reserved tool-policy identity requires its release-owned executable",
+        ));
+    }
+    if builder.instructions.len() > 256 {
+        return Err(AgentError::new(
+            AgentErrorKind::InvalidInput,
+            "agent instruction prefix exceeds the canonical block limit",
+        ));
+    }
+    builder.executor()?;
+    Ok(())
+}
+
+pub(in crate::runtime) fn session_operation_uuid(
+    operation_id: &str,
+    role: &[u8],
+) -> Result<uuid::Uuid, AgentError> {
+    let digest = Digest::sha256(
+        DigestDomain::ProviderOperation,
+        4,
+        &[
+            b"plakous-agent/session-operation-v1",
+            role,
+            operation_id.as_bytes(),
+        ],
+    )
+    .map_err(|_| {
+        AgentError::new(
+            AgentErrorKind::InvalidInput,
+            "session operation identity could not be derived",
+        )
+    })?;
+    let bytes = crate::derived_id::bytes(digest);
+    Ok(uuid::Uuid::from_bytes(bytes))
 }

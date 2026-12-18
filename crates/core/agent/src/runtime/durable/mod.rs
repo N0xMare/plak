@@ -1,24 +1,21 @@
 //! Durable session storage and private recovery publication state.
 
 use crate::runtime::compaction::DurableCompactionRequestRecord;
-use crate::runtime::{Agent, AgentBuilder, OperationId, RecoveredTurnHandle, StoreTimeouts};
+use crate::runtime::{Agent, OperationId, RecoveredTurnHandle, StoreTimeouts};
 use crate::{
-    AgentError, AgentErrorKind, CheckpointId, CommandId, ModelRouteBinding,
-    ReconstructiveComponent, RowStore, RuntimeDurability, RuntimeLifecycle, RuntimeOperationLedger,
-    SessionWorkflowId, ToolBindings,
+    AgentError, AgentErrorKind, CheckpointId, CommandId, ReconstructiveComponent, RowStore,
+    RuntimeDurability, RuntimeLifecycle, RuntimeOperationLedger,
 };
 use plakous_model::{
-    BranchId, CanonicalHistory, CompiledProviderConfiguration, ConversationItem, Digest,
-    EffectiveProviderConfigurationId, HistorySegment, ModelId, PreparedCallRecord, RunId,
-    SelectedProviderConfigurationId, SessionId, StableRequestPrefix, TurnId,
+    BranchId, CanonicalHistory, ConversationItem, Digest, HistorySegment, PreparedCallRecord,
+    RunId, SessionId, TurnId,
 };
 use plakous_tools::{ToolExecutorId, ToolOutcome};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
-pub(in crate::runtime) mod branch;
 pub(in crate::runtime) mod effect_recovery;
-pub(super) mod session;
+pub(in crate::runtime) mod session;
 pub(in crate::runtime) mod turn_recovery;
 pub(in crate::runtime) mod workflow_closure;
 
@@ -170,68 +167,6 @@ pub enum DurableEffectEvidenceRecoveryOutcome {
     RecoveryRequired(DurableSessionAddress),
 }
 
-/// High-level result of one exact quiescent new-branch workflow.
-#[doc(hidden)]
-pub enum DurableRuntimeBranchOutcome {
-    /// One exact target checkpoint was already present or atomically published.
-    Published(Box<DurableBranchPublication>),
-    /// The exact source is recovery-only and no target was created.
-    RecoveryRequired {
-        /// Exact unchanged recovery-only source.
-        address: DurableSessionAddress,
-    },
-    /// A head-advancing rebind was refused before publication: the
-    /// source's ledger has job rows without terminal evidence and the target
-    /// builder installs no `JobHost` to take the processes over.
-    RunningJobsWithoutJobHost {
-        /// Source job rows without terminal evidence.
-        running: usize,
-    },
-}
-
-/// Exact high-level publication facts returned above the semantic store.
-#[doc(hidden)]
-#[derive(Clone, Debug)]
-pub struct DurableBranchPublication {
-    source: DurableSessionAddress,
-    target: DurableSessionAddress,
-    binding: ModelRouteBinding,
-    feed_seq: Option<crate::feed::FeedSeq>,
-}
-
-pub(in crate::runtime) struct DurableRebindRequest {
-    target: DurableTargetSelectors,
-    builder: AgentBuilder,
-    /// The target starts a new line (a fork onto the new binding) instead of
-    /// becoming the source line's next head.
-    new_line: bool,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::runtime) enum DurableRebindToolTransition {
-    PreserveExact,
-    RecompileForTarget,
-}
-
-pub(in crate::runtime) enum DurableBranchRequest {
-    OrdinaryFork,
-    /// A fork that recompiles from a builder for the source's own binding: an
-    /// ordinary fork when nothing changed, a rebind onto that target otherwise.
-    RecompilingFork(Box<AgentBuilder>),
-    Rebind(Box<DurableRebindRequest>),
-}
-
-#[derive(Clone, Eq, PartialEq)]
-pub(in crate::runtime) struct DurableTargetSelectors {
-    protocol: plakous_model::ProtocolId,
-    route: plakous_model::RouteId,
-    model: ModelId,
-    selected_provider_configuration: SelectedProviderConfigurationId,
-    effective_provider_configuration: EffectiveProviderConfigurationId,
-    account_binding: Digest,
-    tool_transition: DurableRebindToolTransition,
-}
-
 #[allow(
     clippy::struct_field_names,
     reason = "genesis derives four distinct opaque identity types from one operation"
@@ -260,27 +195,6 @@ pub(in crate::runtime) enum EffectEvidencePreparation {
         ledger: RuntimeOperationLedger,
         lifecycle: RuntimeLifecycle,
     },
-}
-
-#[derive(Clone, Copy)]
-pub(in crate::runtime) struct DurableBranchRequestIdentity {
-    workflow_id: SessionWorkflowId,
-    target_branch: BranchId,
-    target_session: SessionId,
-}
-
-#[derive(Clone, Copy)]
-pub(in crate::runtime) struct DurableBranchMaterial {
-    checkpoint_id: CheckpointId,
-    context_entropy: [u8; 32],
-}
-
-pub(in crate::runtime) struct PreparedRebindTarget {
-    harness: ReconstructiveComponent,
-    provider_configuration: CompiledProviderConfiguration,
-    stable_prefix: StableRequestPrefix,
-    binding: ModelRouteBinding,
-    tools: ToolBindings,
 }
 
 /// One working root turn a newly opened owner may abandon.

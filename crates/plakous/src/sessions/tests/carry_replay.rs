@@ -247,7 +247,7 @@ async fn unsupported_nested_opaque_result_successfully_carries_with_stripping() 
 }
 
 #[tokio::test]
-async fn responses_account_scope_survives_import_rebind_and_fork() -> TestResult {
+async fn responses_account_scope_survives_import() -> TestResult {
     let root = TempDir::new()?;
     let workspace = Arc::new(WorkspacePolicy::host(root.path(), ".")?);
     let configured_a = responses_with_key("synthetic-account-A").await?;
@@ -294,32 +294,7 @@ async fn responses_account_scope_survives_import_rebind_and_fork() -> TestResult
         .await?;
     assert!(session.replay_validation_error().is_none());
     let source = session.release().await?;
-    let runtime_b =
-        SessionRuntimeBinding::new(builder(configured_b.clone(), Arc::clone(&workspace))?);
-    let RebindSessionOutcome::Rebound {
-        target: rebound, ..
-    } = Box::pin(sessions.rebind(RebindSessionRequest::new(
-        SessionOperationId::new("scope-rebind-B")?,
-        source,
-        runtime_b.target_binding(),
-        runtime_b,
-    )))
-    .await?
-    else {
-        return Err("rebind did not publish".into());
-    };
-    let ForkSessionOutcome::Forked { target: fork, .. } = sessions
-        .fork(ForkSessionRequest::new(
-            SessionOperationId::new("scope-fork-B")?,
-            rebound,
-        ))
-        .await?
-    else {
-        return Err("fork did not publish".into());
-    };
-    assert_eq!(source.session_id(), rebound.session_id());
-    assert_ne!(rebound.session_id(), fork.session_id());
-    for locator in [rebound, fork] {
+    for locator in [source] {
         let loaded = store.open(locator.session_id()).await?;
         assert_eq!(loaded.session.head.checkpoint, locator.checkpoint_id());
         let blocks = loaded

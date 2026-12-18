@@ -2,10 +2,9 @@ use super::{
     AgentSessions, AgentSessionsError, AgentSessionsErrorKind, Arc, BlockedWorkingWorkflow,
     BoundaryController, BufReader, ChildReply, CompactReason, CompactSessionOutcome,
     CompactSessionRequest, ContentBlock, ContextQuery, ContextStatusRequest, CrashBoundary,
-    CreateSessionOutcome, CreateSessionRequest, EvidenceKind, FINAL_TEXT, ForkSessionOutcome,
-    ForkSessionRequest, FsyncEvidenceLog, HarnessResult, LocatorState, ModelResponse,
-    OfflineReopenInspection, OfflineReopenOutcome, OpenSessionOutcome, OpenSessionRequest, Opened,
-    PROTOCOL_VERSION, Path, ProbeReport, RebindSessionOutcome, RebindSessionRequest,
+    CreateSessionOutcome, CreateSessionRequest, EvidenceKind, FINAL_TEXT, FsyncEvidenceLog,
+    HarnessResult, LocatorState, ModelResponse, OfflineReopenInspection, OfflineReopenOutcome,
+    OpenSessionOutcome, OpenSessionRequest, Opened, PROTOCOL_VERSION, Path, ProbeReport,
     RecoveryAction, RecoveryFact, RecoveryPhase, RecoveryRequiredReport, SessionBackend,
     SessionContextStatusKind, SessionLocator, SessionOperationId, SessionRecoveryAction,
     SessionRecoveryPhase, TurnResultOutcome, Write, io, pause_if, runtime_binding,
@@ -256,43 +255,6 @@ async fn assert_recovery_remains_non_dispatching(
         } if operation_id == compact_operation && still_required == *recovery
     ) {
         return Err("Working compaction escaped exact recovery authority".into());
-    }
-
-    let fork_operation = SessionOperationId::new("crash-harness:probe-fork")?;
-    let fork = sessions
-        .fork(ForkSessionRequest::new(
-            fork_operation.clone(),
-            recovery.locator(),
-        ))
-        .await?;
-    if !matches!(
-        fork,
-        ForkSessionOutcome::RecoveryRequired {
-            operation_id,
-            recovery: still_required,
-        } if operation_id == fork_operation && still_required == *recovery
-    ) {
-        return Err("Working fork escaped exact recovery authority".into());
-    }
-
-    let runtime = runtime_binding(workspace, controller.clone())?;
-    let target = runtime.target_binding();
-    let rebind_operation = SessionOperationId::new("crash-harness:probe-rebind")?;
-    let rebound = Box::pin(sessions.rebind(RebindSessionRequest::new(
-        rebind_operation.clone(),
-        recovery.locator(),
-        target,
-        runtime,
-    )))
-    .await?;
-    if !matches!(
-        rebound,
-        RebindSessionOutcome::RecoveryRequired {
-            operation_id,
-            recovery: still_required,
-        } if operation_id == rebind_operation && still_required == *recovery
-    ) {
-        return Err("Working rebind escaped exact recovery authority".into());
     }
 
     let reopened = Box::pin(sessions.open(OpenSessionRequest::new(

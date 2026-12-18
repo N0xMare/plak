@@ -1,53 +1,8 @@
 use super::{
-    Digest, EffectiveProviderConfigurationId, FeedSeq, ForkSessionOutcome, ForkSessionRequest,
-    ModelAdapterProfileId, ModelFamilyId, ModelId, ProtocolId, RebindSessionOutcome,
-    RebindSessionRequest, RebindToolTransition, RouteId, SelectedProviderConfigurationId,
-    SessionBindingReport, SessionLocator, SessionOperationId, SessionRuntimeBinding,
+    Digest, EffectiveProviderConfigurationId, ModelAdapterProfileId, ModelFamilyId, ModelId,
+    ProtocolId, RouteId, SelectedProviderConfigurationId, SessionBindingReport,
     SessionTargetBinding, Timestamp, fmt,
 };
-
-impl ForkSessionRequest {
-    /// Creates one exact source-preserving fork request.
-    #[must_use]
-    pub const fn new(operation_id: SessionOperationId, locator: SessionLocator) -> Self {
-        Self {
-            operation_id,
-            locator,
-            runtime: None,
-        }
-    }
-
-    /// Creates a fork that keeps the source's history and binding and
-    /// recompiles the rest from `runtime`, which must be freshly admitted for
-    /// the source's own target: the target plan carries the caller's current
-    /// instruction sources. An unchanged compilation publishes an exact
-    /// ordinary fork; a changed one publishes a configuration transition onto
-    /// the same target. Recover it with the same constructor. A runtime for
-    /// another target is refused; that transition is a rebind.
-    #[must_use]
-    pub const fn recompiling(
-        operation_id: SessionOperationId,
-        locator: SessionLocator,
-        runtime: SessionRuntimeBinding,
-    ) -> Self {
-        Self {
-            operation_id,
-            locator,
-            runtime: Some(runtime),
-        }
-    }
-}
-
-impl fmt::Debug for ForkSessionRequest {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("ForkSessionRequest")
-            .field("operation_id", &self.operation_id)
-            .field("locator", &self.locator)
-            .field("recompiling", &self.runtime.is_some())
-            .finish()
-    }
-}
 
 impl SessionTargetBinding {
     /// Creates one explicit target selection. No current default is consulted.
@@ -104,71 +59,6 @@ impl SessionTargetBinding {
     #[must_use]
     pub const fn account_binding(&self) -> Digest {
         self.account_binding
-    }
-}
-
-impl RebindSessionRequest {
-    /// Creates one exact confirmed target transition with fresh sealed
-    /// authority; it keeps the source's presentation and instruction sources.
-    #[must_use]
-    pub const fn new(
-        operation_id: SessionOperationId,
-        locator: SessionLocator,
-        target: SessionTargetBinding,
-        runtime: SessionRuntimeBinding,
-    ) -> Self {
-        Self {
-            operation_id,
-            locator,
-            target,
-            runtime,
-            tool_transition: RebindToolTransition::PreserveExact,
-            new_line: false,
-        }
-    }
-
-    /// Creates a rebind that recompiles for its target: the qualified target
-    /// presentation and the caller's current instruction sources.
-    #[must_use]
-    pub const fn recompiling_target(
-        operation_id: SessionOperationId,
-        locator: SessionLocator,
-        target: SessionTargetBinding,
-        runtime: SessionRuntimeBinding,
-    ) -> Self {
-        Self {
-            operation_id,
-            locator,
-            target,
-            runtime,
-            tool_transition: RebindToolTransition::RecompileForTarget,
-            new_line: false,
-        }
-    }
-
-    /// Publishes the target as the first branch of a new agent line: a fork
-    /// onto the new binding. The source keeps its line, stays writable and
-    /// keeps its processes; the target continues only their numbering.
-    /// Without this a rebind advances the source's line: the target becomes
-    /// its next head, takes its jobs, and the source becomes read-only.
-    #[must_use]
-    pub const fn starting_line(mut self) -> Self {
-        self.new_line = true;
-        self
-    }
-}
-
-impl fmt::Debug for RebindSessionRequest {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("RebindSessionRequest")
-            .field("operation_id", &self.operation_id)
-            .field("locator", &self.locator)
-            .field("target", &self.target)
-            .field("runtime", &self.runtime)
-            .field("tool_transition", &self.tool_transition)
-            .field("new_line", &self.new_line)
-            .finish()
     }
 }
 
@@ -300,31 +190,5 @@ impl fmt::Debug for SessionBindingReport {
             .field("admission_valid_until", &self.admission_valid_until)
             .field("admission_evidence", &self.admission_evidence)
             .finish()
-    }
-}
-
-impl ForkSessionOutcome {
-    /// Returns the sequence of the feed record that made this outcome
-    /// durable, so a live consumer knows how far to read before it reports
-    /// it. `None` for an outcome that published nothing.
-    #[must_use]
-    pub const fn feed_seq(&self) -> Option<FeedSeq> {
-        match self {
-            Self::Forked { feed_seq, .. } => *feed_seq,
-            _ => None,
-        }
-    }
-}
-
-impl RebindSessionOutcome {
-    /// Returns the sequence of the feed record that made this outcome
-    /// durable, so a live consumer knows how far to read before it reports
-    /// it. `None` for an outcome that published nothing.
-    #[must_use]
-    pub const fn feed_seq(&self) -> Option<FeedSeq> {
-        match self {
-            Self::Rebound { feed_seq, .. } => *feed_seq,
-            _ => None,
-        }
     }
 }

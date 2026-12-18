@@ -10,19 +10,13 @@ pub(super) use plan::{
 };
 
 use checkpoint::{fresh_checkpoint_authority, reopened_checkpoint_authority, restore_startup};
-pub(super) use checkpoint::{
-    harness_plan_component, initial_memory_checkpoint, runtime_manifest_binding_and_tools,
-};
+pub(super) use checkpoint::{initial_memory_checkpoint, runtime_manifest_binding_and_tools};
 
 pub use environment::compile_explicit_runtime_profile;
 use environment::stable_workspace_environment_digest;
 pub(crate) use environment::stored_job_config;
-pub(super) use environment::{
-    live_job_config, require_same_runner, stable_runtime_environment_component,
-    stable_workspace_environment_bytes,
-};
+pub(super) use environment::{live_job_config, stable_runtime_environment_component};
 
-pub(crate) use presentation::tool_registry_descriptor;
 pub(super) use presentation::{construction_tool_presentation, validate_reopened_projection};
 
 use crate::manifest::RuntimeContextState;
@@ -66,40 +60,24 @@ use plakous_model::{
     BranchId, CachePolicy, CanonicalHistory, Capability, CapabilityRequirement, Clock,
     CompiledProviderConfiguration, ConfiguredLanguageModel, Digest, DigestDomain, DriverInstanceId,
     EffectiveProviderConfigurationId, EventId, GenerationLimits, IdGenerator, InstructionBlock,
-    InstructionSource, LanguageModel, LocalDurabilityDisposition, ModelErrorTarget, ModelId,
-    NativeOptions, ProjectedToolPresentationV2, ReasoningEffortDisposition, ReasoningPolicy, RunId,
+    LanguageModel, LocalDurabilityDisposition, ModelErrorTarget, ModelId, NativeOptions,
+    ProjectedToolPresentationV2, ReasoningEffortDisposition, ReasoningPolicy, RunId,
     SelectedProviderConfigurationId, SessionId, StableRequestPrefix, Support, SystemClock,
     SystemIdGenerator, Timestamp, ToolCallBlock, ToolEffect, ToolExecutionDisposition,
     ToolInputContract, ToolName, WorkingProjection,
 };
 use plakous_tools::{
     ExecutionEnvironment, FrozenToolExposureDescriptor, FrozenToolProjectionDescriptorV2,
-    FrozenToolRegistry, FrozenToolRegistryDescriptor, ProjectionCandidateAdmission,
-    ReadOnlyToolPolicy, TOOL_EXPOSURE_DESCRIPTOR_CODEC_REVISION,
-    TOOL_EXPOSURE_DESCRIPTOR_V2_CODEC_REVISION, TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION,
-    TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION, ToolExecutorBindings, ToolExposure,
-    ToolExposureMap, ToolInvocationRequest, ToolOutcome, ToolPolicy, ToolPolicyRevision,
-    ToolProjectionMap, ToolProjectionReceiptV2, ToolRuntimeError, ToolRuntimeErrorKind,
-    WorkspacePolicy, validate_custom_process_presentation_v2,
+    FrozenToolRegistry, ProjectionCandidateAdmission, ReadOnlyToolPolicy,
+    TOOL_EXPOSURE_DESCRIPTOR_CODEC_REVISION, TOOL_EXPOSURE_DESCRIPTOR_V2_CODEC_REVISION,
+    TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION, TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION,
+    ToolExecutorBindings, ToolExposure, ToolExposureMap, ToolInvocationRequest, ToolOutcome,
+    ToolPolicy, ToolPolicyRevision, ToolProjectionMap, ToolProjectionReceiptV2, ToolRuntimeError,
+    ToolRuntimeErrorKind, WorkspacePolicy, validate_custom_process_presentation_v2,
 };
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
-
-pub(super) fn caller_instructions_match(
-    left: &[InstructionBlock],
-    right: &[InstructionBlock],
-) -> bool {
-    let caller_owned = |block: &&InstructionBlock| {
-        matches!(
-            block.source(),
-            InstructionSource::System | InstructionSource::Developer
-        )
-    };
-    left.iter()
-        .filter(caller_owned)
-        .eq(right.iter().filter(caller_owned))
-}
 
 impl fmt::Debug for AgentBuilder {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -179,9 +157,6 @@ impl AgentBuilder {
     pub(crate) fn with_line_origin(mut self, origin: crate::session::LineOrigin) -> Self {
         self.line_origin = origin;
         self
-    }
-    pub(crate) fn has_job_host(&self) -> bool {
-        self.job_host.is_some()
     }
 
     pub(crate) fn session_input_window(&self) -> Option<(Option<u64>, u64)> {
@@ -296,8 +271,6 @@ impl AgentBuilder {
             request_slots: None,
             runner_backend: None,
             runner_runtime: None,
-            #[cfg(test)]
-            target_backend: None,
             retain_jobs_for_test: false,
         }
     }
@@ -334,17 +307,7 @@ impl AgentBuilder {
         self
     }
 
-    /// Stands `backend` in for the backend a branch target compiles against.
-    #[cfg(test)]
-    pub(crate) fn with_target_backend(
-        mut self,
-        backend: plakous_tools::ExecutionBackendDescriptor,
-    ) -> Self {
-        self.target_backend = Some(backend);
-        self
-    }
-
-    /// Binds process foreground and hard-cap limits at construction or rebind.
+    /// Binds process foreground and hard-cap limits at construction.
     #[must_use]
     pub fn job_config(mut self, config: plakous_tools::JobConfig) -> Self {
         self.job_config = config;

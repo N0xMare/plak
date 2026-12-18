@@ -40,8 +40,7 @@ use plakous::sessions::rehearsal::{OfflineReopenInspection, OfflineReopenOutcome
 use plakous::sessions::{
     AgentSessions, AgentSessionsError, AgentSessionsErrorKind, CompactReason,
     CompactSessionOutcome, CompactSessionRequest, ContextQuery, ContextStatusRequest,
-    CreateSessionOutcome, CreateSessionRequest, ForkSessionOutcome, ForkSessionRequest,
-    OpenSessionOutcome, OpenSessionRequest, RebindSessionOutcome, RebindSessionRequest,
+    CreateSessionOutcome, CreateSessionRequest, OpenSessionOutcome, OpenSessionRequest,
     RecoveryRequiredReport, SessionBackend, SessionContextStatusKind, SessionLocator,
     SessionOperationId, SessionRecoveryAction, SessionRecoveryPhase, SessionRuntimeBinding,
 };

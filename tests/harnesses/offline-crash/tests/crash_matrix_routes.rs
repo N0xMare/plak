@@ -31,8 +31,7 @@ use plakous::model::{
 use plakous::sessions::{
     AgentSessions, AgentSessionsErrorKind, CompactReason, CompactSessionOutcome,
     CompactSessionRequest, ContextQuery, ContextStatusRequest, CreateSessionOutcome,
-    CreateSessionRequest, ForkSessionOutcome, ForkSessionRequest, OpenSessionOutcome,
-    OpenSessionRequest, RebindSessionOutcome, RebindSessionRequest, RecoveryRequiredReport,
+    CreateSessionRequest, OpenSessionOutcome, OpenSessionRequest, RecoveryRequiredReport,
     SessionBackend, SessionContextStatusKind, SessionLocator, SessionOperationId,
     SessionRecoveryAction, SessionRecoveryPhase, SessionRuntimeBinding,
 };
@@ -718,39 +717,6 @@ async fn bypass_workflows_stay_blocked(
         } if operation_id == compact_operation && still_required == *recovery
     );
 
-    let fork_operation = SessionOperationId::new("crash-matrix-routes:probe-fork")?;
-    let fork = sessions
-        .fork(ForkSessionRequest::new(
-            fork_operation.clone(),
-            recovery.locator(),
-        ))
-        .await?;
-    let fork_blocked = matches!(
-        fork,
-        ForkSessionOutcome::RecoveryRequired {
-            operation_id,
-            recovery: still_required,
-        } if operation_id == fork_operation && still_required == *recovery
-    );
-
-    let runtime = main_binding(command, CrashBoundary::None, cursor)?;
-    let target = runtime.target_binding();
-    let rebind_operation = SessionOperationId::new("crash-matrix-routes:probe-rebind")?;
-    let rebound = Box::pin(sessions.rebind(RebindSessionRequest::new(
-        rebind_operation.clone(),
-        recovery.locator(),
-        target,
-        runtime,
-    )))
-    .await?;
-    let rebind_blocked = matches!(
-        rebound,
-        RebindSessionOutcome::RecoveryRequired {
-            operation_id,
-            recovery: still_required,
-        } if operation_id == rebind_operation && still_required == *recovery
-    );
-
     let reopened = Box::pin(sessions.open(OpenSessionRequest::new(
         SessionOperationId::new("crash-matrix-routes:probe-reopen-working")?,
         recovery.locator(),
@@ -762,7 +728,7 @@ async fn bypass_workflows_stay_blocked(
         OpenSessionOutcome::RecoveryRequired { recovery: still_required, .. }
             if still_required == *recovery
     );
-    Ok(context_blocked && compact_blocked && fork_blocked && rebind_blocked && reopen_blocked)
+    Ok(context_blocked && compact_blocked && reopen_blocked)
 }
 
 fn recovery_report(

@@ -15,7 +15,6 @@ use std::time::Duration;
 #[derive(Clone, Copy)]
 pub(in crate::runtime) enum StorePhase {
     Create,
-    Fork,
     LoadBranch,
     ReadFeed,
     Commit,
@@ -30,7 +29,6 @@ impl StorePhase {
     const fn timeout_message(self) -> &'static str {
         match self {
             Self::Create => "session store create phase exceeded its configured deadline",
-            Self::Fork => "session store fork phase exceeded its configured deadline",
             Self::LoadBranch => "session store branch-load phase exceeded its configured deadline",
             Self::ReadFeed => "session store feed-read phase exceeded its configured deadline",
             Self::Commit => "session store commit phase exceeded its configured deadline",

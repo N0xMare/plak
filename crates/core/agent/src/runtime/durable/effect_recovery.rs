@@ -9,7 +9,7 @@ use crate::runtime::checkpoint::owner::{CheckpointOwner, DurableBranchFacts};
 use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::driver::execution::canonicalize_tool_execution;
 use crate::runtime::driver::{DurableEffectIntentEnvelope, DurableUndispatchedToolRequest};
-use crate::runtime::durable::branch::validate_session_operation_id;
+use crate::runtime::durable::session::validate_session_operation_id;
 use crate::runtime::durable::turn_recovery::recovery_telemetry;
 use crate::runtime::durable::{
     DurableEffectEvidenceIdentity, DurableEffectEvidenceRecoveryOutcome,

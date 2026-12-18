@@ -1,7 +1,6 @@
 use super::{
     AgentError, AgentErrorKind, ExecutionBackendDescriptor, WorkspacePolicy, append_job_config,
-    require_same_runner, stable_runtime_environment_component, stable_workspace_environment_bytes,
-    stored_job_config,
+    stable_runtime_environment_component, stable_workspace_environment_bytes, stored_job_config,
 };
 
 #[test]
@@ -53,37 +52,6 @@ fn workspace_facts_name_the_backend_os_and_runner() -> Result<(), Box<dyn std::e
     other["operating_system"] = "freebsd".into();
     other["containment"]["filesystem"] = "HostPathPolicyOnly".into();
     assert!(serde_json::from_value::<ExecutionBackendDescriptor>(other).is_err());
-    Ok(())
-}
-
-/// Every rebind of a line keeps its runner: a target on another runner is
-/// refused and names both runners.
-#[test]
-fn a_transition_onto_another_runner_is_refused_by_name() -> Result<(), Box<dyn std::error::Error>> {
-    let directory = tempfile::tempdir()?;
-    let workspace = WorkspacePolicy::host(directory.path(), ".")?;
-    let local = ExecutionBackendDescriptor::local_runner();
-    let recorded = stable_workspace_environment_bytes(&workspace, &local)?;
-    require_same_runner("rebind", &recorded, &local)?;
-
-    let mut remote: serde_json::Value = serde_json::to_value(&local)?;
-    remote["runner_id"] = "build-box".into();
-    let remote: ExecutionBackendDescriptor = serde_json::from_value(remote)?;
-    let refused = require_same_runner("rebind", &recorded, &remote)
-        .err()
-        .ok_or("a rebind onto another runner must be refused")?;
-    assert_eq!(refused.kind(), AgentErrorKind::InvalidInput);
-    assert_eq!(
-        refused.binding_change(),
-        Some(&crate::BindingChange::Runner {
-            recorded: "local".to_owned(),
-            current: "build-box".to_owned(),
-        })
-    );
-    assert_eq!(
-        refused.binding_change().map(ToString::to_string).as_deref(),
-        Some("runner (recorded `local`, this build `build-box`)")
-    );
     Ok(())
 }
 

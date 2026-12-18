@@ -81,7 +81,6 @@ pub(super) use forward_rows;
 #[derive(Clone, Copy)]
 pub(super) enum Cut {
     Observe,
-    ForkAck,
     HostedPause,
     Prepared,
     Settled,
@@ -193,12 +192,6 @@ impl RowStore for Probe {
     }
 
     fn fork(&self, request: ForkSession) -> StoreFuture<'_, Committed> {
-        Box::pin(async move {
-            let receipt = self.inner.fork(request).await?;
-            if matches!(self.cut, Cut::ForkAck) && !self.stopped.swap(true, Ordering::AcqRel) {
-                return Err(SessionStoreError::BackendUnavailable);
-            }
-            Ok(receipt)
-        })
+        Box::pin(async move { self.inner.fork(request).await })
     }
 }

@@ -380,11 +380,10 @@ pub(crate) fn agent_workflow_is_nameable_through_the_facade() {
 pub(crate) fn exact_session_workflow_is_nameable_through_the_facade() {
     use plakous::sessions::{
         AgentSessions, AgentSessionsError, AgentSessionsErrorKind, ArchiveSessionReport,
-        ArtifactPortability, CompactReason, CompactSessionOutcome, CompactSessionRequest,
-        ContextQuery, ContextStatusRequest, CreateSessionOutcome, CreateSessionRequest,
-        DeleteSessionReport, ForkSessionOutcome, ForkSessionRequest, OpenSessionOutcome,
-        OpenSessionRequest, OpenedSession, PortableSessionHistory, RebindSessionOutcome,
-        RebindSessionRequest, RecoverEffectEvidenceOutcome, RecoverEffectEvidenceRequest,
+        CompactReason, CompactSessionOutcome, CompactSessionRequest, ContextQuery,
+        ContextStatusRequest, CreateSessionOutcome, CreateSessionRequest, DeleteSessionReport,
+        OpenSessionOutcome, OpenSessionRequest, OpenedSession, PortableSessionHistory,
+        RecoverEffectEvidenceOutcome, RecoverEffectEvidenceRequest,
         RecoveryObligationReport, RecoveryRequiredReport, SessionBackend, SessionBindingReport, SessionCallDetail, SessionCallDetailOutcome,
         SessionCallDetailText, SessionContextStatus, SessionContextStatusKind,
         SessionEffectEvidence, SessionLocator, SessionOperationId, SessionRecoveryAction,
@@ -397,7 +396,6 @@ pub(crate) fn exact_session_workflow_is_nameable_through_the_facade() {
     hold(&std::any::type_name::<AgentSessionsError>());
     hold(&std::any::type_name::<AgentSessionsErrorKind>());
     hold(&std::any::type_name::<ArchiveSessionReport>());
-    hold(&std::any::type_name::<ArtifactPortability>());
     hold(&std::any::type_name::<CompactReason>());
     hold(&std::any::type_name::<CompactSessionOutcome>());
     hold(&std::any::type_name::<CompactSessionRequest>());
@@ -406,14 +404,10 @@ pub(crate) fn exact_session_workflow_is_nameable_through_the_facade() {
     hold(&std::any::type_name::<CreateSessionOutcome>());
     hold(&std::any::type_name::<CreateSessionRequest>());
     hold(&std::any::type_name::<DeleteSessionReport>());
-    hold(&std::any::type_name::<ForkSessionOutcome>());
-    hold(&std::any::type_name::<ForkSessionRequest>());
     hold(&std::any::type_name::<OpenSessionOutcome>());
     hold(&std::any::type_name::<OpenSessionRequest>());
     hold(&std::any::type_name::<OpenedSession>());
     hold(&std::any::type_name::<PortableSessionHistory>());
-    hold(&std::any::type_name::<RebindSessionOutcome>());
-    hold(&std::any::type_name::<RebindSessionRequest>());
     hold(&std::any::type_name::<RecoverEffectEvidenceOutcome>());
     hold(&std::any::type_name::<RecoverEffectEvidenceRequest>());
     hold(&std::any::type_name::<RecoveryObligationReport>());
@@ -510,20 +504,6 @@ pub(crate) fn exact_session_workflow_is_nameable_through_the_facade() {
         sessions.compact(request).await
     }
 
-    async fn fork(
-        sessions: &AgentSessions,
-        request: ForkSessionRequest,
-    ) -> Result<ForkSessionOutcome, AgentSessionsError> {
-        sessions.fork(request).await
-    }
-
-    async fn rebind(
-        sessions: &AgentSessions,
-        request: RebindSessionRequest,
-    ) -> Result<RebindSessionOutcome, AgentSessionsError> {
-        Box::pin(sessions.rebind(request)).await
-    }
-
     let _ = (
         create,
         open,
@@ -534,8 +514,6 @@ pub(crate) fn exact_session_workflow_is_nameable_through_the_facade() {
         call_detail,
         context_status,
         compact,
-        fork,
-        rebind,
         compose_memory,
         genesis,
     );
@@ -601,8 +579,7 @@ pub(crate) async fn change_feed_replaces_receipt_reconciliation_in_supported_inv
         FeedWorkflowOutcome, MAX_FEED_ITEMS, MAX_FEED_PAGE_BYTES, MAX_FEED_PAGE_RECORDS,
     };
     use plakous::sessions::{
-        AgentSessions, AgentSessionsErrorKind, CompactSessionOutcome, ForkSessionOutcome,
-        RebindSessionOutcome, SessionBackend,
+        AgentSessions, AgentSessionsErrorKind, CompactSessionOutcome, SessionBackend,
     };
 
     fn hold<T: ?Sized>(_: &T) {}
@@ -643,16 +620,12 @@ pub(crate) async fn change_feed_replaces_receipt_reconciliation_in_supported_inv
         result: &TurnResult,
         event: &AgentEvent,
         compacted: &CompactSessionOutcome,
-        forked: &ForkSessionOutcome,
-        rebound: &RebindSessionOutcome,
-    ) -> [Option<FeedSeq>; 6] {
+    ) -> [Option<FeedSeq>; 4] {
         [
             ack.feed_seq(),
             result.feed_seq(),
             event.feed_seq(),
             compacted.feed_seq(),
-            forked.feed_seq(),
-            rebound.feed_seq(),
         ]
     }
     hold(&seq_accessors);

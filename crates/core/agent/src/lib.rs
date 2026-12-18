@@ -175,8 +175,8 @@ pub mod internal {
         AbandonedTurnClaim, AbandonedTurnReport, AbandonmentCause, Agent, AgentBuilder,
         AgentConfig, AgentRequestPolicy, CheckpointRecoveryVerdict, ContextOverflowRemedy,
         CredentialWait, DEFAULT_STORE_OPERATION_TIMEOUT, DurableEffectEvidenceRecoveryOutcome,
-        DurableEffectEvidenceRecoveryRequest, DurableOpenVerification, DurableRuntimeBranchOutcome,
-        DurableRuntimeOpen, DurableSessionAddress, DurableSessionRuntime, ModelReresolutionError,
+        DurableEffectEvidenceRecoveryRequest, DurableOpenVerification, DurableRuntimeOpen,
+        DurableSessionAddress, DurableSessionRuntime, ModelReresolutionError,
         ModelReresolutionOperation, ModelReresolutionRefusal, ModelReresolver,
         OPERATION_BUDGET_WRAP_UP_NOTE, RUNTIME_EXECUTOR_STACK_BYTES, RecoveredTurnHandle,
         RequestSlots, ReresolvedModel, Turn, TurnContextCapacity, TurnRecoveryOperationId,
@@ -235,7 +235,7 @@ pub(crate) use crate::compaction_verdict::{
     CompactionMeasure, CompactionVerdict, MeasuredFit, OBSERVATION_HEADROOM_RESERVE_TOKENS,
 };
 pub(crate) use crate::manifest::{
-    BindingReference, ContextEvaluationAudit, ForkLineage, HeadKind, MAX_RUNTIME_CHECKPOINT_BYTES,
+    BindingReference, ContextEvaluationAudit, HeadKind, MAX_RUNTIME_CHECKPOINT_BYTES,
     MAX_RUNTIME_RECORDS, ModelRouteBinding, PendingEffectDecisionState, ProducerProvenance,
     RecoveryHandlerSignature, RecoveryObligationKind, RevalidationFact, RuntimeCanonicalState,
     RuntimeRehydration, RuntimeRehydrationError, RuntimeRevalidationWitness, RuntimeTopology,
@@ -247,7 +247,6 @@ pub(crate) use crate::rehydration::{
     RUNTIME_POLICY_REVISION,
 };
 pub(crate) use crate::rehydration::{HarnessPlanReadiness, rehydrate_harness_plan};
-pub(crate) use crate::session::BranchTransitionMode;
 #[cfg_attr(
     not(test),
     allow(

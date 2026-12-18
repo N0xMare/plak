@@ -138,43 +138,6 @@ pub(in crate::runtime) fn live_job_config(
     })
 }
 
-/// Refuses a branch transition onto another runner than the one the source
-/// recorded: every rebind of a line keeps its runner (spec 01 §5.7). The
-/// refusal names both runners as a [`BindingChange::Runner`].
-///
-/// [`BindingChange::Runner`]: crate::BindingChange::Runner
-pub(in crate::runtime) fn require_same_runner(
-    transition: &str,
-    recorded_environment: &[u8],
-    target: &ExecutionBackendDescriptor,
-) -> Result<(), AgentError> {
-    let current = target
-        .runner_id()
-        .map_or("", plakous_tools::RunnerId::as_str);
-    match stored_runner(recorded_environment) {
-        Some(recorded) if recorded != current => Err(AgentError::new(
-            AgentErrorKind::InvalidInput,
-            format!("{transition} changed the runner; every rebind of a line keeps its runner"),
-        )
-        .with_binding_change(crate::BindingChange::Runner {
-            recorded: recorded.to_owned(),
-            current: current.to_owned(),
-        })),
-        _ => Ok(()),
-    }
-}
-
-/// The runner recorded in run-stable workspace facts, or `None` when the
-/// bytes are not workspace facts this build writes. An empty runner is the
-/// deterministic fake's.
-fn stored_runner(bytes: &[u8]) -> Option<&str> {
-    let rest = bytes.strip_prefix(WORKSPACE_ENVIRONMENT_TAG)?;
-    let os_end = rest.iter().position(|byte| *byte == 0)?;
-    let rest = &rest[os_end + 1..];
-    let runner_end = rest.iter().position(|byte| *byte == 0)?;
-    std::str::from_utf8(&rest[..runner_end]).ok()
-}
-
 /// The run-stable workspace facts: the workspace OS and the runner the
 /// backend descriptor names, then the canonical root and cwd.
 pub(in crate::runtime) fn stable_workspace_environment_bytes(

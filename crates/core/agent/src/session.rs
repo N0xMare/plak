@@ -1,8 +1,6 @@
 //! Semantic session-store contract owned by the agent runtime.
 //!
-mod fork;
 mod line;
-pub use fork::BranchTransitionMode;
 pub use line::LineOrigin;
 mod errors;
 pub(crate) mod row_store;

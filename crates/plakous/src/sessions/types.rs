@@ -190,18 +190,10 @@ pub struct CompactSessionRequest {
     pub(super) runtime: SessionRuntimeBinding,
 }
 
-/// Quiescent copy-on-write branch request.
-pub struct ForkSessionRequest {
-    pub(super) operation_id: SessionOperationId,
-    pub(super) locator: SessionLocator,
-    pub(super) runtime: Option<SessionRuntimeBinding>,
-}
-
-/// Explicit non-secret target selectors for a future rebind.
+/// The non-secret binding selectors a [`SessionRuntimeBinding`] derives:
+/// protocol, route, model, provider configuration identities and account.
 ///
-/// This value is not revalidation authority. A rebind request must separately
-/// own a [`SessionRuntimeBinding`] whose actual provider/model/account state is
-/// freshly admitted and proven to match these selectors before publication.
+/// This value is not revalidation authority.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionTargetBinding {
     pub(super) protocol: ProtocolId,
@@ -210,26 +202,6 @@ pub struct SessionTargetBinding {
     pub(super) selected_provider_configuration: SelectedProviderConfigurationId,
     pub(super) effective_provider_configuration: EffectiveProviderConfigurationId,
     pub(super) account_binding: Digest,
-}
-
-/// Explicit source-preserving rebind request.
-pub struct RebindSessionRequest {
-    pub(super) operation_id: SessionOperationId,
-    pub(super) locator: SessionLocator,
-    pub(super) target: SessionTargetBinding,
-    pub(super) runtime: SessionRuntimeBinding,
-    pub(super) tool_transition: RebindToolTransition,
-    pub(super) new_line: bool,
-}
-
-/// Tool-authority behavior for one explicit canonical rebind.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RebindToolTransition {
-    /// Require the source and target to expose the exact same tool interface.
-    PreserveExact,
-    /// Adopt the exact qualified target request presentation while preserving
-    /// canonical executors and nonincreasing workspace, effect, and policy authority.
-    RecompileForTarget,
 }
 
 /// Redaction-safe exact historical model binding.
@@ -549,93 +521,6 @@ pub enum CompactSessionOutcome {
         source: SessionLocator,
         /// Missing authority.
         reason: SessionWorkflowUnavailable,
-    },
-}
-
-/// Portability facts for a successful copy-on-write branch.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum ArtifactPortability {
-    /// Native state was retained under an exact family proof.
-    ProvenRetained,
-    /// Unproved continuation/cache/family state was cleared.
-    ClearedUnproved,
-}
-
-/// Exact fork result or typed refusal.
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum ForkSessionOutcome {
-    /// An independent target branch was atomically published.
-    Forked {
-        /// Exact caller workflow identity.
-        operation_id: SessionOperationId,
-        /// Exact unchanged source.
-        source: SessionLocator,
-        /// New independent branch.
-        target: SessionLocator,
-        /// Provider state disposition.
-        portability: ArtifactPortability,
-        /// Sequence of the `Branched` record that published the target.
-        feed_seq: Option<FeedSeq>,
-    },
-    /// Working source cannot fork.
-    RecoveryRequired {
-        /// Exact caller workflow identity.
-        operation_id: SessionOperationId,
-        /// Persisted recovery-only authority.
-        recovery: RecoveryRequiredReport,
-    },
-}
-
-/// Explicit rebind result or typed refusal.
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum RebindSessionOutcome {
-    /// A new target-bound branch was atomically published.
-    Rebound {
-        /// Exact caller workflow identity.
-        operation_id: SessionOperationId,
-        /// Exact unchanged source.
-        source: SessionLocator,
-        /// New target branch.
-        target: SessionLocator,
-        /// Cleared/retained native state proof.
-        portability: ArtifactPortability,
-        /// Complete freshly admitted target binding.
-        binding: Box<SessionBindingReport>,
-        /// Sequence of the `Branched` record that published the target.
-        feed_seq: Option<FeedSeq>,
-    },
-    /// Working source cannot rebind.
-    RecoveryRequired {
-        /// Exact caller workflow identity.
-        operation_id: SessionOperationId,
-        /// Persisted recovery-only authority.
-        recovery: RecoveryRequiredReport,
-    },
-    /// The rebind was refused before anything was written.
-    Refused {
-        /// Exact caller workflow identity.
-        operation_id: SessionOperationId,
-        /// Why.
-        reason: RebindRefused,
-    },
-}
-
-/// Why a rebind was refused before it was attempted.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum RebindRefused {
-    /// The source's durable job ledger has rows without terminal evidence
-    /// and the target binding installs no `JobHost`, so no process service
-    /// could take the jobs over. Install a `JobHost` (for example
-    /// `plakous::tools::LocalJobHost`) on the bindings, or stop the jobs
-    /// first. A source released for transfer without a `JobHost` stopped
-    /// and recorded its jobs, so it is never refused for them.
-    RunningJobsWithoutJobHost {
-        /// Running jobs of the source.
-        running: usize,
     },
 }
 

@@ -18,7 +18,6 @@ use super::{
 };
 use crate::manifest::{RuntimeContextTransitionKind, RuntimeOperationRoot};
 use crate::runtime::feed_views::{self, CommandOperation};
-use crate::session::{BranchTransitionMode, SessionWorkflowId};
 use crate::{
     AgentError, AgentErrorKind, CommandId, DriverState, DurableCommandDisposition,
     DurableOperationKind, DurableOperationRecord, DurableOperationState, RuntimeLifecycle,
@@ -32,35 +31,6 @@ pub(crate) fn genesis_facts(operation_id: &str, genesis: &DriverState) -> Vec<Fe
         operation_id: operation_id.to_owned(),
         seeded: !genesis.canonical().history().is_empty(),
     }]
-}
-
-/// The facts of a fork or rebind, carried by the target branch's record: the
-/// workflow is admitted and settled by this one publication.
-pub(crate) fn branch_facts(
-    workflow_id: SessionWorkflowId,
-    operation_id: &str,
-    transition: BranchTransitionMode,
-    target: &DriverState,
-) -> Vec<FeedFact> {
-    let kind = match transition {
-        BranchTransitionMode::OrdinaryFork => FeedWorkflowKind::Fork,
-        BranchTransitionMode::Rebind => FeedWorkflowKind::Rebind,
-    };
-    vec![
-        FeedFact::WorkflowAdmitted {
-            workflow_id,
-            operation_id: Some(operation_id.to_owned()),
-            kind,
-        },
-        FeedFact::WorkflowSettled {
-            workflow_id,
-            operation_id: Some(operation_id.to_owned()),
-            kind,
-            outcome: FeedWorkflowOutcome::Published {
-                target: locator(target),
-            },
-        },
-    ]
 }
 
 /// The facts of one commit from `parent` to `successor`, in the order a

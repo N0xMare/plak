@@ -99,16 +99,12 @@ fn feed_surface_is_nameable() {
     let _ = |ack: &plakous::agent::CommandAck,
              result: &plakous::agent::TurnResult,
              event: &plakous::agent::AgentEvent,
-             compacted: &plakous::sessions::CompactSessionOutcome,
-             forked: &plakous::sessions::ForkSessionOutcome,
-             rebound: &plakous::sessions::RebindSessionOutcome| {
-        let _: [Option<FeedSeq>; 6] = [
+             compacted: &plakous::sessions::CompactSessionOutcome| {
+        let _: [Option<FeedSeq>; 4] = [
             ack.feed_seq(),
             result.feed_seq(),
             event.feed_seq(),
             compacted.feed_seq(),
-            forked.feed_seq(),
-            rebound.feed_seq(),
         ];
     };
 }

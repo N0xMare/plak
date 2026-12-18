@@ -4,7 +4,7 @@ use crate::runtime::compaction::fold::NativeSuccessorShape;
 use crate::runtime::compaction::{DurableCompactionIdentity, DurableCompactionRequestRecord};
 use crate::runtime::continuation::{runtime_component, runtime_manifest_error};
 use crate::runtime::durable::DurableSessionAddress;
-use crate::runtime::durable::branch::validate_session_operation_id;
+use crate::runtime::durable::session::validate_session_operation_id;
 use crate::{
     AgentError, AgentErrorKind, CheckpointId, ContextEvaluationAudit, ReconstructiveComponent,
     RuntimeComponentKind, SessionWorkflowId,

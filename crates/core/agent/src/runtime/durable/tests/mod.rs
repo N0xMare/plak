@@ -42,7 +42,6 @@ mod finalization_artifact_tests;
 #[path = "../idle_retention_tests.rs"]
 mod idle_retention;
 mod jobs;
-pub(super) mod jobs_carry_fixture;
 #[path = "../landed_round_abandonment_tests.rs"]
 pub(super) mod landed_round_abandonment;
 #[cfg(feature = "test-hooks")]

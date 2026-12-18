@@ -9,7 +9,7 @@ use crate::runtime::compaction::{
     ExactCompactionRuntime, NATIVE_COMPACTION_NAMESPACE, NATIVE_COMPACTION_TRIGGER_V1,
 };
 use crate::runtime::continuation::runtime_manifest_error;
-use crate::runtime::durable::branch::validate_durable_builder;
+use crate::runtime::durable::session::validate_durable_builder;
 use crate::{
     AgentError, AgentErrorKind, AgentSessionEndpointError, CompactionMeasure, CompactionVerdict,
     ContextEvaluationAudit, DriverState, MeasuredFit, RuntimeDurability, SessionWorkflowId,

@@ -1,6 +1,6 @@
 //! Exact row reads, runtime admission and deterministic genesis identities.
 
-use super::branch::session_operation_uuid;
+use super::session::session_operation_uuid;
 use super::{
     DurableGenesisIdentities, DurableRuntimeOpen, DurableSessionAddress, DurableSessionRuntime,
 };
@@ -103,7 +103,6 @@ impl fmt::Debug for DurableRuntimeBootstrap {
 pub(super) struct LoadedSession {
     pub(super) checkpoint: DriverState,
     pub(super) head: Head,
-    pub(super) tail: crate::feed::FeedSeq,
     pub(super) line_terminals: Vec<LineJobTerminal>,
 }
 
@@ -153,7 +152,6 @@ impl DurableSessionRuntime {
         Ok(LoadedSession {
             checkpoint,
             head: session.head,
-            tail: session.feed.tail(),
             line_terminals,
         })
     }

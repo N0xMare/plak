@@ -16,16 +16,15 @@ use std::sync::Arc;
 use plakous_agent::CommandId;
 use plakous_agent::internal::facade_support::{
     AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentCompactionReason,
-    AgentSessionEndpointError, CompactionSummary, DriverState, SessionStoreOrigin,
-    agent_builder_adapter_profile, agent_builder_target_authority, agent_checkpoint,
-    agent_store_origin,
+    AgentSessionEndpointError, CompactionSummary, DriverState, agent_builder_adapter_profile,
+    agent_builder_target_authority, agent_checkpoint, agent_store_origin,
 };
 use plakous_agent::internal::rows::{OpenedRows, RowStore, SessionState};
 use plakous_agent::internal::{
     ArchiveSession, DeleteSession, DurableEffectEvidenceRecoveryOutcome,
-    DurableEffectEvidenceRecoveryRequest, DurableRuntimeBranchOutcome, DurableRuntimeOpen,
-    DurableSessionAddress, DurableSessionRuntime, RecoveryAction, RecoveryObligation,
-    RuntimeLifecycle, WorkingRecoveryPhase,
+    DurableEffectEvidenceRecoveryRequest, DurableRuntimeOpen, DurableSessionAddress,
+    DurableSessionRuntime, RecoveryAction, RecoveryObligation, RuntimeLifecycle,
+    WorkingRecoveryPhase,
 };
 use plakous_agent::{
     Agent, AgentBuilder, AgentError, AgentErrorKind, RecoveredTurnHandle, UserInput,
@@ -91,12 +90,10 @@ pub use error::{AgentSessionsError, SessionStoreAdmission, SessionStorePressure}
 use error::{runtime_error, store_error};
 use registry::{DriverRegistry, SessionBranchKey};
 pub use types::{
-    AgentSessionsErrorKind, ArchiveSessionReport, ArtifactPortability, CompactReason,
-    CompactSessionOutcome, CompactSessionRequest, ContextQuery, ContextStatusRequest,
-    CreateSessionOutcome, CreateSessionRequest, DeleteSessionReport, ForkSessionOutcome,
-    ForkSessionRequest, OpenSessionOutcome, OpenSessionRequest, PruneHistoryOutcome,
-    PruneHistoryReport, RebindRefused, RebindSessionOutcome, RebindSessionRequest,
-    RebindToolTransition, ReclaimReport, RecoverEffectEvidenceOutcome,
+    AgentSessionsErrorKind, ArchiveSessionReport, CompactReason, CompactSessionOutcome,
+    CompactSessionRequest, ContextQuery, ContextStatusRequest, CreateSessionOutcome,
+    CreateSessionRequest, DeleteSessionReport, OpenSessionOutcome, OpenSessionRequest,
+    PruneHistoryOutcome, PruneHistoryReport, ReclaimReport, RecoverEffectEvidenceOutcome,
     RecoverEffectEvidenceRequest, RecoveryObligationReport, RecoveryRequiredReport,
     SessionBindingReport, SessionContextStatus, SessionContextStatusKind, SessionEffectEvidence,
     SessionLocator, SessionOperationId, SessionRecoveryAction, SessionRecoveryPhase,
@@ -249,7 +246,7 @@ impl SessionRuntimeBinding {
         Ok(Self::new(self.builder.job_counter_seed(next_id)?))
     }
 
-    /// Derives the complete explicit rebind target represented by this runtime.
+    /// The binding selectors this runtime derives.
     #[must_use]
     pub fn target_binding(&self) -> SessionTargetBinding {
         let (protocol, route, model, selected, effective, account) =
@@ -319,7 +316,6 @@ pub struct AgentSessions {
     wasm_line_seed: Option<String>,
 }
 
-mod branch;
 mod compaction;
 mod maintenance;
 mod open;
@@ -401,23 +397,6 @@ impl AgentSessions {
                     "runtime recovery receipt did not name a working checkpoint",
                 )
             })
-    }
-
-    async fn map_branch_runtime_error(
-        &self,
-        source: SessionLocator,
-        error: &AgentError,
-    ) -> AgentSessionsError {
-        if ((error.kind() == AgentErrorKind::Session && agent_store_origin(error).is_none())
-            || matches!(
-                agent_store_origin(error),
-                Some(SessionStoreOrigin::NotFound | SessionStoreOrigin::Pruned)
-            ))
-            && let Err(stale) = self.load_exact(source, "branch_error_check").await
-        {
-            return stale;
-        }
-        runtime_error(error).for_session(source.session_id)
     }
 }
 

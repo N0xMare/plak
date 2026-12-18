@@ -18,9 +18,8 @@ multi-agent topology.
 `plakous-agent`, and the `plakous` facade — **and L0 has no topology.** One
 `Agent` drives one branch of exactly one **agent line** and at most one active
 root turn. A line is durable single-agent lineage: its current head branch is
-the only branch that commits; a head-advancing rebind or a same-store carry
-moves the head onto a new branch of the same line, and a fork starts a new
-line. A line has no nodes, parents or children, and no Plakous L0 file counts
+the only branch that commits; a same-store carry moves the head onto a new
+branch of the same line, and a fork starts a new line. A line has no nodes, parents or children, and no Plakous L0 file counts
 topology names. Consumers may build many
 Plakous agents and compose them, but each agent stays an isolated single-agent
 runtime, and multi-agent composition does not enter L0 without a change to this
@@ -72,7 +71,7 @@ configuration into the facade. Product defaults are never resume or
 revalidation authority. The host never calls a provider directly, never keeps a
 second inference loop, and never reconstructs canonical history from displayed
 text. An account, model, or route change is a validated construction input that
-creates an explicit rebind or fork boundary, not an in-place mutation.
+creates an explicit fork boundary, not an in-place mutation.
 
 ## Packages and support classes
 

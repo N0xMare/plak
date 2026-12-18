@@ -1,32 +1,10 @@
 use super::{
     AgentBuilder, AgentError, AgentErrorKind, Arc, Digest, ExecutionEnvironment,
-    FrozenToolRegistryDescriptor, PreparedToolInvocation, ProjectedToolPresentationV2,
-    ReconstructiveComponent, StableRequestPrefix, TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION,
-    TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION, ToolCallBlock, ToolExposureMap, ToolInputContract,
-    ToolInvocationRequest, ToolName, ToolOutcome, ToolPresentation, ToolProjectionMap,
-    ToolProjectionReceiptV2, ToolRuntimeError, ToolRuntimeErrorKind, tool_descriptor_error,
-    validate_custom_process_presentation_v2,
+    PreparedToolInvocation, ProjectedToolPresentationV2, StableRequestPrefix, ToolCallBlock,
+    ToolExposureMap, ToolInputContract, ToolInvocationRequest, ToolName, ToolOutcome,
+    ToolPresentation, ToolProjectionMap, ToolProjectionReceiptV2, ToolRuntimeError,
+    ToolRuntimeErrorKind, validate_custom_process_presentation_v2,
 };
-
-pub(crate) fn tool_registry_descriptor(
-    component: &ReconstructiveComponent,
-) -> Result<FrozenToolRegistryDescriptor, AgentError> {
-    match component.codec_revision() {
-        TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION => {
-            FrozenToolRegistryDescriptor::decode_v1(component.bytes())
-        }
-        TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION => {
-            FrozenToolRegistryDescriptor::decode_v2(component.bytes())
-        }
-        _ => {
-            return Err(AgentError::new(
-                AgentErrorKind::InvalidInput,
-                "rebind source tool-registry codec is unsupported",
-            ));
-        }
-    }
-    .map_err(tool_descriptor_error)
-}
 
 impl ToolPresentation {
     /// The canonical name a call's exposed name resolves to (spec 01 §8.2).
