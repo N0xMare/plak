@@ -30,10 +30,7 @@ use crate::transport::{
     sensitive_header_value,
 };
 use crate::{
-    codec::{self, side::SideRoute},
-    dispatch::DispatchGuard,
-    registry::HeaderList,
-    seam::RouteModel,
+    codec::side::SideRoute, dispatch::DispatchGuard, registry::HeaderList, seam::RouteModel,
 };
 use plakous_model::ReasoningEffort;
 use plakous_model::{
@@ -569,28 +566,25 @@ impl CodexModelResolver {
             .with_headers(headers)
             .with_wrapped_overload(),
         );
+        #[cfg(target_arch = "wasm32")]
+        let transport = self.transport.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let transport = RouteTransport::with_client(client);
         let route = RouteModel {
-            spec,
             limits: self.config.into(),
-            codec: codec::for_api(spec.api).ok_or(Error::Validation)?,
-            guard,
-            #[cfg(target_arch = "wasm32")]
-            transport: self.transport.clone(),
-            #[cfg(not(target_arch = "wasm32"))]
-            transport: RouteTransport::with_client(client),
-            endpoint: None,
-            descriptor: evidence.descriptor.clone(),
-            model: model.into(),
-            max_output: NonZeroU32::MAX,
             auto_compact,
-            account: read.facts.account_binding.ok_or(Error::Unavailable)?,
-            account_binding: evidence.account,
-            credential_authority: evidence.authority,
-            wire_identity: BTreeMap::new(),
-            extensions: serde_json::Map::new(),
-            lineage: plakous_model::SessionLineage::Root,
-            authority_valid_for: None,
-            configuration: None,
+            ..RouteModel::new(
+                spec,
+                guard,
+                transport,
+                evidence.descriptor.clone(),
+                model.into(),
+                NonZeroU32::MAX,
+                read.facts.account_binding.ok_or(Error::Unavailable)?,
+                evidence.account,
+                evidence.authority,
+            )
+            .ok_or(Error::Validation)?
         };
         Ok((
             Arc::new(route),

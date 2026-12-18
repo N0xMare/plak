@@ -96,7 +96,6 @@ pub static SPEC: RouteSpec = RouteSpec {
     route: ROUTE,
     protocol: PROTOCOL,
     account_kind: "xai-api",
-    api: Api::Responses,
     origin: ORIGIN,
     path: RESPONSES_PATH,
     auth: AuthSpec::ApiKey {

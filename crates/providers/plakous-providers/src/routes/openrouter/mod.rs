@@ -111,7 +111,6 @@ const IMAGE_MAXIMUM: Option<u64> = Some(plakous_model::CONSERVATIVE_IMAGE_MAX_TO
 const fn row(
     route: &'static str,
     protocol: &'static str,
-    api: Api,
     path: &'static str,
     compat: Compat,
     record: RecordSpec,
@@ -120,7 +119,6 @@ const fn row(
         route,
         protocol,
         account_kind: "openrouter",
-        api,
         origin: OPENROUTER_ORIGIN,
         path,
         auth: AuthSpec::ApiKey {
@@ -152,7 +150,6 @@ const CHAT_RECORD: RecordSpec = RecordSpec {
 pub static CHAT: RouteSpec = row(
     "openrouter.chat",
     OPENROUTER_CHAT_PROTOCOL_ID,
-    Api::Chat,
     OPENROUTER_CHAT_COMPLETIONS_PATH,
     Compat::Chat(crate::codec::chat::compat::OPENROUTER),
     CHAT_RECORD,
@@ -163,7 +160,6 @@ pub static CHAT: RouteSpec = row(
 pub static CHAT_REASONING_OFF: RouteSpec = row(
     "openrouter.chat.reasoning-off",
     OPENROUTER_CHAT_PROTOCOL_ID,
-    Api::Chat,
     OPENROUTER_CHAT_COMPLETIONS_PATH,
     Compat::Chat(ChatCompat {
         disabled_reasoning_enabled_false: true,
@@ -176,7 +172,6 @@ pub static CHAT_REASONING_OFF: RouteSpec = row(
 pub static RESPONSES: RouteSpec = row(
     "openrouter.responses",
     OPENROUTER_RESPONSES_PROTOCOL_ID,
-    Api::Responses,
     OPENROUTER_RESPONSES_PATH,
     Compat::Responses(crate::codec::responses::compat::OPENROUTER),
     RecordSpec {
@@ -195,7 +190,6 @@ pub static RESPONSES: RouteSpec = row(
 pub static MESSAGES: RouteSpec = row(
     "openrouter.messages",
     OPENROUTER_MESSAGES_PROTOCOL_ID,
-    Api::Messages,
     OPENROUTER_MESSAGES_PATH,
     Compat::Messages(MessagesCompat {
         prompt_cache: true,
@@ -229,13 +223,13 @@ fn headers(cx: &RequestCx<'_>, list: &mut HeaderList) -> Result<(), LowerError> 
     list.push(spec, "accept", "text/event-stream")?;
     list.push(spec, "content-type", "application/json")?;
     list.credentials_here();
-    if spec.api == Api::Responses {
+    if spec.compat.api() == Api::Responses {
         list.push(spec, "x-openrouter-metadata", "enabled")?;
     }
     if cx.wire_identity.contains_key(key::ATTRIBUTION) {
         attribution(spec, list)?;
     }
-    if spec.api == Api::Chat {
+    if spec.compat.api() == Api::Chat {
         list.push(spec, "x-openrouter-metadata", "enabled")?;
     }
     Ok(())
@@ -667,10 +661,9 @@ pub fn configure(
     let configuration = identity::compile(api, selected, binding)?;
     let valid_for = evidence.expires_at.seconds().saturating_sub(now.seconds());
     let request = ConnectRequest {
-        route: spec.route.to_owned(),
+        spec,
         model: evidence.model.as_str().to_owned(),
         descriptor,
-        configuration,
         custodian,
         slot,
         gate: None,
@@ -686,7 +679,7 @@ pub fn configure(
         authority_valid_for: Some(valid_for),
         ..ConnectOptions::default()
     };
-    Ok(connect_ready(request, options, facts)?.model)
+    Ok(connect_ready(request, configuration, options, facts)?)
 }
 
 /// A model, retrieval or key read could not be built.

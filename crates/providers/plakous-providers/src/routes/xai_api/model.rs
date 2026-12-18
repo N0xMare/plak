@@ -15,7 +15,7 @@ use crate::auth::custody::{
     CustodyStatus, ExpectedFence, IdentityDigest, KeyHeaderForm, RefreshRequest,
 };
 use crate::codec::responses::configuration::compile_provider_configuration;
-use crate::codec::{self, side::SideRoute};
+use crate::codec::side::SideRoute;
 use crate::dispatch::Client;
 use crate::dispatch::DispatchGuard;
 use crate::seam::RouteModel;
@@ -669,26 +669,18 @@ impl XaiPlatformModel {
             .map_err(|_| Build::Configuration)?
             .row(crate::registry::models::ModelTable::XaiApi, model)
             .ok_or(Build::Configuration)?;
-        let model = RouteModel {
-            spec: &SPEC,
-            limits: crate::dispatch::DispatchLimits::default(),
-            codec: codec::for_api(SPEC.api).ok_or(Build::Transport)?,
+        let model = RouteModel::new(
+            &SPEC,
             guard,
-            transport: transport.clone(),
-            endpoint: None,
-            model: model.into(),
+            transport.clone(),
             descriptor,
-            max_output: NonZeroU32::new(row.max_tokens()).ok_or(Build::Configuration)?,
-            auto_compact: None,
+            model.into(),
+            NonZeroU32::new(row.max_tokens()).ok_or(Build::Configuration)?,
             account,
             account_binding,
             credential_authority,
-            wire_identity: BTreeMap::new(),
-            extensions: serde_json::Map::new(),
-            lineage: plakous_model::SessionLineage::Root,
-            authority_valid_for: None,
-            configuration: None,
-        };
+        )
+        .ok_or(Build::Transport)?;
         Ok(Self {
             model: Arc::new(model),
             configuration,

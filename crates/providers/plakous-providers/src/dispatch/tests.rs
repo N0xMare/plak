@@ -218,7 +218,6 @@ const fn route(hooks: RouteHooks) -> RouteSpec {
         route: "test.matrix",
         protocol: "chat",
         account_kind: "codex",
-        api: Api::Chat,
         origin: "https://example.invalid",
         path: "/v1/turn",
         auth: AuthSpec::ApiKey {
@@ -1227,7 +1226,7 @@ fn an_xai_usage_refusal_is_policy_only_on_the_xai_routes() {
     let kind = |spec: &'static RouteSpec, body: &[u8]| {
         errors::route_error(spec, "m", 403, &Headers::from_host(HeaderMap::new()), body)
             .unwrap_or_else(|| {
-                errors::status_error(crate::codec::for_api(spec.api).unwrap(), 403, body)
+                errors::status_error(crate::codec::for_api(spec.compat.api()).unwrap(), 403, body)
             })
             .kind()
     };

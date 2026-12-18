@@ -35,9 +35,9 @@ use crate::dispatch::Client;
 use crate::dispatch::DispatchGuard;
 use crate::registry::models::{self, ClaudeOAuthRow, ModelRow, ModelTable};
 use crate::registry::{
-    Api, AuthSpec, Compat, HeaderList, MessagesCompat, RecordSpec, RequestCx, RouteHooks, RouteSpec,
+    AuthSpec, Compat, HeaderList, MessagesCompat, RecordSpec, RequestCx, RouteHooks, RouteSpec,
 };
-use crate::seam::{self, ConnectOptions, OpenRequest};
+use crate::seam::{self, ConnectOptions, ConnectRequest};
 use crate::transport::{Headers, RouteTransport};
 
 /// Exact route identity, isolated from the API-key `anthropic.platform`.
@@ -116,7 +116,6 @@ pub static SPEC: RouteSpec = RouteSpec {
     route: CLAUDE_OAUTH_ROUTE_ID,
     protocol: CLAUDE_OAUTH_PROTOCOL_ID,
     account_kind: "claude",
-    api: Api::Messages,
     origin: ANTHROPIC_PLATFORM_ORIGIN,
     path: CLAUDE_OAUTH_MESSAGES_PATH,
     auth: AuthSpec::OAuth(&crate::oauth::claude::Claude),
@@ -1162,8 +1161,8 @@ impl ClaudeNativeAuthManager {
         let descriptor = descriptor(row, authority_class, now)
             .map_err(|_| ClaudeNativeAuthError::InvalidStoredCredential)?;
         let (route_model, authority) = seam::open(
-            OpenRequest {
-                route: CLAUDE_OAUTH_ROUTE_ID.to_owned(),
+            ConnectRequest {
+                spec: &SPEC,
                 model: model.to_owned(),
                 descriptor: descriptor.clone(),
                 custodian,

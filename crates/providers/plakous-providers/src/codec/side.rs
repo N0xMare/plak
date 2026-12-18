@@ -2382,7 +2382,7 @@ mod tests {
             RefreshRequest, UpstreamPin,
         };
         use crate::registry::{
-            Api, AuthSpec, CacheKey, ChatCompat, Compat, ReasoningField, RecordSpec, RouteHooks,
+            AuthSpec, CacheKey, ChatCompat, Compat, ReasoningField, RecordSpec, RouteHooks,
         };
         use crate::test_http::{http_response, response, serve};
 
@@ -2458,7 +2458,6 @@ mod tests {
                 route: "side-test",
                 protocol: "side-test",
                 account_kind: "side",
-                api: Api::Responses,
                 origin,
                 path,
                 auth: AuthSpec::ApiKey {

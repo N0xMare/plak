@@ -18,9 +18,7 @@ use crate::codec::responses::configuration::compile_provider_configuration;
 use crate::codec::{self, responses::compat, side::SideRoute};
 use crate::dispatch::Client;
 use crate::dispatch::DispatchGuard;
-use crate::registry::{
-    Api, AuthSpec, Compat, HeaderList, RecordSpec, RouteHooks, RouteSpec, pins::pin,
-};
+use crate::registry::{AuthSpec, Compat, HeaderList, RecordSpec, RouteHooks, RouteSpec, pins::pin};
 use crate::seam::RouteModel;
 use crate::transport::{Limits, Origin, RouteTransport};
 pub use config_error::*;
@@ -76,7 +74,6 @@ pub const OPENAI_API: RouteSpec = RouteSpec {
     route: OPENAI_PLATFORM_ROUTE_ID,
     protocol: OPENAI_RESPONSES_PROTOCOL_ID,
     account_kind: "openai",
-    api: Api::Responses,
     origin: OPENAI_PLATFORM_ORIGIN,
     path: "/v1/responses",
     auth: AuthSpec::ApiKey {
@@ -590,24 +587,20 @@ impl OpenAiPlatformModel {
         let side =
             SideRoute::new(spec, origin, client, transport, guard.for_call()).with_headers(headers);
         let model = RouteModel {
-            spec,
             limits: local.http.into(),
-            codec: codec::for_api(spec.api).ok_or(Build::SharedBinding)?,
-            guard,
-            transport: transport.clone(),
-            endpoint: None,
-            model: descriptor.requested_model().as_str().into(),
-            descriptor,
-            max_output: NonZeroU32::new(row.max_tokens()).ok_or(Build::Configuration)?,
-            auto_compact: None,
-            account,
-            account_binding,
-            credential_authority,
             wire_identity,
-            extensions: serde_json::Map::new(),
-            lineage: plakous_model::SessionLineage::Root,
-            authority_valid_for: None,
-            configuration: None,
+            ..RouteModel::new(
+                spec,
+                guard,
+                transport.clone(),
+                descriptor.clone(),
+                descriptor.requested_model().as_str().into(),
+                NonZeroU32::new(row.max_tokens()).ok_or(Build::Configuration)?,
+                account,
+                account_binding,
+                credential_authority,
+            )
+            .ok_or(Build::SharedBinding)?
         };
         Ok(Self {
             model: Arc::new(model),

@@ -3,10 +3,10 @@
 //! [`RouteModel`] is the one `LanguageModel` implementation every route row
 //! shares: it lowers a plan once with the route's codec, lets the route's
 //! hooks finalize the body and add headers, seals the prepared-call record
-//! and hands the sealed bytes to [`dispatch::run`]. [`connect`] builds one
-//! from a [`ConnectRequest`] naming a registry row. This is the only module
-//! that names `PreparedCallRecord`, `RuntimeModelAuthority` and
-//! `ConfiguredLanguageModel`.
+//! and hands the sealed bytes to [`dispatch::run`]. [`open`] and
+//! [`connect_ready`] build one from a [`ConnectRequest`] naming a registry
+//! row. This is the only module that names `PreparedCallRecord`,
+//! `RuntimeModelAuthority` and `ConfiguredLanguageModel`.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
@@ -62,6 +62,47 @@ pub struct RouteModel {
 }
 
 impl RouteModel {
+    /// A route model with the codec of `spec`'s grammar and no endpoint
+    /// override, extensions, wire identity, limits override, compaction
+    /// trigger or bound configuration; `None` when this build carries no
+    /// codec for that grammar.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "every member a route must supply; the rest default"
+    )]
+    pub(crate) fn new(
+        spec: &'static RouteSpec,
+        guard: DispatchGuard,
+        transport: RouteTransport,
+        descriptor: ResolvedModelDescriptor,
+        model: String,
+        max_output: NonZeroU32,
+        account: IdentityDigest,
+        account_binding: Digest,
+        credential_authority: Digest,
+    ) -> Option<Self> {
+        Some(Self {
+            spec,
+            limits: dispatch::DispatchLimits::default(),
+            codec: codec::for_api(spec.compat.api())?,
+            guard,
+            transport,
+            descriptor,
+            model,
+            max_output,
+            auto_compact: None,
+            account,
+            account_binding,
+            credential_authority,
+            wire_identity: BTreeMap::new(),
+            extensions: Map::new(),
+            endpoint: None,
+            lineage: plakous_model::SessionLineage::Root,
+            authority_valid_for: None,
+            configuration: None,
+        })
+    }
+
     /// The route row.
     #[must_use]
     pub const fn spec(&self) -> &'static RouteSpec {
@@ -389,16 +430,15 @@ impl LanguageModel for RouteModel {
     }
 }
 
-/// Everything [`connect`] needs to configure one route and model.
+/// Everything [`open`] and [`connect_ready`] need to configure one route and
+/// model.
 pub struct ConnectRequest {
-    /// The persisted route id of a [`registry::ROUTES`] row.
-    pub route: String,
+    /// The route row.
+    pub spec: &'static RouteSpec,
     /// The wire model id.
     pub model: String,
     /// The resolved model.
     pub descriptor: ResolvedModelDescriptor,
-    /// The compiled provider configuration for `descriptor`.
-    pub configuration: CompiledProviderConfiguration,
     /// Who holds the credential.
     pub custodian: Arc<dyn CredentialCustodian>,
     /// The custodied account.
@@ -419,27 +459,13 @@ pub struct ConnectRequest {
     pub extensions: Map<String, Value>,
 }
 
-/// A connected route. Side ports (retrieval, images) and the re-resolver
-/// join this value as their packages land.
-#[non_exhaustive]
-pub struct Connected {
-    /// The configured model.
-    pub model: ConfiguredLanguageModel,
-}
-
-/// Why [`connect`] refused. Nothing was sent upstream.
+/// Why a route could not be configured. Nothing was sent upstream.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ConnectError {
-    /// No registry row has this route id.
-    #[error("the route is not in this build")]
-    UnknownRoute,
     /// This build carries no codec for the row's grammar.
     #[error("the route's wire codec is not in this build")]
     NoCodec,
-    /// The row's compat flags belong to another grammar.
-    #[error("the route's compat flags do not match its grammar")]
-    CompatMismatch,
     /// The credential could not be read or is not ready.
     #[error("the route's credential is not available")]
     Credential(#[from] GuardError),
@@ -451,7 +477,7 @@ pub enum ConnectError {
     Configuration(#[from] ProviderConfigurationError),
 }
 
-/// Optional overrides for [`connect_with`].
+/// Optional overrides for [`open`] and [`connect_ready`].
 #[derive(Clone, Debug)]
 pub struct ConnectOptions {
     /// Dynamic `(origin, path)` override for routes without fixed URLs.
@@ -475,70 +501,26 @@ impl Default for ConnectOptions {
     }
 }
 
-/// Configures the route `request` names over its custodian.
-///
-/// # Errors
-/// Refuses an unknown route, a missing codec, and a credential that is not
-/// ready.
-pub async fn connect(request: ConnectRequest) -> Result<Connected, ConnectError> {
-    connect_with(request, ConnectOptions::default()).await
-}
-
-/// [`ConnectRequest`] without the configuration, for [`open`].
-pub struct OpenRequest {
-    /// The persisted route id of a [`registry::ROUTES`] row.
-    pub route: String,
-    /// The wire model id.
-    pub model: String,
-    /// The resolved model.
-    pub descriptor: ResolvedModelDescriptor,
-    /// Who holds the credential.
-    pub custodian: Arc<dyn CredentialCustodian>,
-    /// The custodied account.
-    pub slot: CustodySlot,
-    /// Meters every physical attempt, when present.
-    pub gate: Option<Arc<dyn SubscriptionRequestGate>>,
-    /// Direct or through a credential gateway.
-    pub transport: RouteTransport,
-    /// The wall clock initial authority is observed at.
-    pub clock: Arc<dyn Clock>,
-    /// The route's account binding, as the runtime's model binding digest.
-    pub account_binding: Digest,
-    /// The route's credential authority binding.
-    pub credential_authority: Digest,
-    /// The configured output maximum.
-    pub max_output: NonZeroU32,
-    /// Route-supplied top-level body members, emitted as given.
-    pub extensions: Map<String, Value>,
-}
-
 /// Opens the route `request` names over its custodian, returning the model
 /// and the authority observed at open, for a product that compiles its
 /// configuration against that authority.
 ///
 /// # Errors
-/// Refuses an unknown route, a missing codec, and a credential that is not
-/// ready.
+/// Refuses a missing codec and a credential that is not ready.
 pub async fn open(
-    request: OpenRequest,
+    request: ConnectRequest,
     options: &ConnectOptions,
 ) -> Result<(Arc<RouteModel>, RuntimeModelAuthority), ConnectError> {
-    let spec = registry::route(&request.route).ok_or(ConnectError::UnknownRoute)?;
-    if spec.compat.api() != spec.api {
-        return Err(ConnectError::CompatMismatch);
-    }
-    codec::for_api(spec.api).ok_or(ConnectError::NoCodec)?;
-    let facts = request.custodian.facts(&request.slot).await;
-    open_ready(
-        request,
-        options.clone(),
-        facts.map_err(GuardError::from)?,
-        None,
-    )
+    let facts = request
+        .custodian
+        .facts(&request.slot)
+        .await
+        .map_err(GuardError::from)?;
+    open_ready(request, options.clone(), facts, None)
 }
 
 fn open_ready(
-    request: OpenRequest,
+    request: ConnectRequest,
     options: ConnectOptions,
     facts: AccountFacts,
     configuration: Option<(
@@ -546,12 +528,6 @@ fn open_ready(
         plakous_model::EffectiveProviderConfigurationId,
     )>,
 ) -> Result<(Arc<RouteModel>, RuntimeModelAuthority), ConnectError> {
-    let spec = registry::route(&request.route).ok_or(ConnectError::UnknownRoute)?;
-    if spec.compat.api() != spec.api {
-        return Err(ConnectError::CompatMismatch);
-    }
-    let codec = codec::for_api(spec.api).ok_or(ConnectError::NoCodec)?;
-    let guard = DispatchGuard::new(request.custodian, request.slot, request.gate);
     let account = facts.account_binding.ok_or(GuardError::NotReady)?;
     let authority = authority_from(
         &request.descriptor,
@@ -562,75 +538,49 @@ fn open_ready(
         request.clock.now(),
         options.authority_valid_for,
     )?;
-    let model = Arc::new(RouteModel {
-        spec,
-        limits: dispatch::DispatchLimits::default(),
-        codec,
-        guard,
-        transport: request.transport,
-        descriptor: request.descriptor,
-        model: request.model,
-        max_output: request.max_output,
-        auto_compact: None,
-        account,
-        account_binding: request.account_binding,
-        credential_authority: request.credential_authority,
+    let model = RouteModel {
         wire_identity: facts.wire_identity,
         extensions: request.extensions,
         endpoint: options.endpoint,
         lineage: options.lineage,
         authority_valid_for: options.authority_valid_for,
         configuration,
-    });
-    Ok((model, authority))
+        ..RouteModel::new(
+            request.spec,
+            DispatchGuard::new(request.custodian, request.slot, request.gate),
+            request.transport,
+            request.descriptor,
+            request.model,
+            request.max_output,
+            account,
+            request.account_binding,
+            request.credential_authority,
+        )
+        .ok_or(ConnectError::NoCodec)?
+    };
+    Ok((Arc::new(model), authority))
 }
 
-/// [`connect_with`] over `facts` the caller already read from the request's
-/// custodian, for a constructor that cannot await.
+/// Configures the route `request` names under `configuration`, over `facts`
+/// the caller already read from the request's custodian, for a constructor
+/// that cannot await.
 ///
 /// # Errors
-/// As [`connect_with`].
+/// Refuses a missing codec, a credential that is not ready and a
+/// configuration that does not belong to the model.
 pub fn connect_ready(
     request: ConnectRequest,
+    configuration: CompiledProviderConfiguration,
     options: ConnectOptions,
     facts: AccountFacts,
-) -> Result<Connected, ConnectError> {
-    let ConnectRequest {
-        route,
-        model,
-        descriptor,
-        configuration,
-        custodian,
-        slot,
-        gate,
-        transport,
-        clock,
-        account_binding,
-        credential_authority,
-        max_output,
-        extensions,
-    } = request;
+) -> Result<ConfiguredLanguageModel, ConnectError> {
     let config_ids = (
         configuration.selected_identity(),
         configuration.effective_identity(),
     );
-    let opened = OpenRequest {
-        route,
-        model,
-        descriptor,
-        custodian,
-        slot,
-        gate,
-        transport,
-        clock,
-        account_binding,
-        credential_authority,
-        max_output,
-        extensions,
-    };
     let custom = options.custom;
-    let (model, authority) = open_ready(opened, options, facts, Some(config_ids))?;
-    let model = if custom {
+    let (model, authority) = open_ready(request, options, facts, Some(config_ids))?;
+    Ok(if custom {
         ConfiguredLanguageModel::custom(model, configuration, authority)?
     } else {
         ConfiguredLanguageModel::new(
@@ -639,25 +589,5 @@ pub fn connect_ready(
             configuration,
             authority,
         )?
-    };
-    Ok(Connected { model })
-}
-
-/// Configures the route `request` names over its custodian with optional
-/// endpoint and integration-class overrides.
-///
-/// # Errors
-/// Refuses an unknown route, a missing codec, and a credential that is not
-/// ready.
-pub async fn connect_with(
-    request: ConnectRequest,
-    options: ConnectOptions,
-) -> Result<Connected, ConnectError> {
-    let spec = registry::route(&request.route).ok_or(ConnectError::UnknownRoute)?;
-    if spec.compat.api() != spec.api {
-        return Err(ConnectError::CompatMismatch);
-    }
-    codec::for_api(spec.api).ok_or(ConnectError::NoCodec)?;
-    let facts = request.custodian.facts(&request.slot).await;
-    connect_ready(request, options, facts.map_err(GuardError::from)?)
+    })
 }

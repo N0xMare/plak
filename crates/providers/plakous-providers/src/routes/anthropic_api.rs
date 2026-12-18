@@ -32,10 +32,8 @@ use crate::codec::side::{Hosted, Query, RetrievalRequest, Retrieved, SideError, 
 use crate::dispatch::Client;
 use crate::dispatch::DispatchGuard;
 use crate::registry::models::{self, AnthropicApiRow, Lifecycle, ModelRow, ModelTable};
-use crate::registry::{
-    Api, AuthSpec, Compat, HeaderList, RecordSpec, RequestCx, RouteHooks, RouteSpec,
-};
-use crate::seam::{self, ConnectOptions, OpenRequest};
+use crate::registry::{AuthSpec, Compat, HeaderList, RecordSpec, RequestCx, RouteHooks, RouteSpec};
+use crate::seam::{self, ConnectOptions, ConnectRequest};
 use crate::transport::{Origin, RouteTransport};
 
 /// The exact Messages origin of both Anthropic routes.
@@ -98,7 +96,6 @@ pub static SPEC: RouteSpec = RouteSpec {
     route: "anthropic.platform",
     protocol: "anthropic.messages",
     account_kind: "anthropic",
-    api: Api::Messages,
     origin: ANTHROPIC_PLATFORM_ORIGIN,
     path: ANTHROPIC_MESSAGES_PATH,
     auth: AuthSpec::ApiKey {
@@ -610,8 +607,8 @@ async fn connect(
     let descriptor = model.descriptor(maximum_output.get(), context)?;
     let slot = CustodySlot::new("anthropic").map_err(AnthropicError::new)?;
     let (route_model, authority) = seam::open(
-        OpenRequest {
-            route: SPEC.route.to_owned(),
+        ConnectRequest {
+            spec: &SPEC,
             model: model.id().to_owned(),
             descriptor: descriptor.clone(),
             custodian: custodian.clone(),

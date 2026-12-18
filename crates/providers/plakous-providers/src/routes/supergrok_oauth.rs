@@ -244,7 +244,6 @@ pub static SPEC: RouteSpec = RouteSpec {
     route: ROUTE,
     protocol: PROTOCOL,
     account_kind: "grok",
-    api: Api::Responses,
     origin: ORIGIN,
     path: RESPONSES_PATH,
     auth: AuthSpec::OAuth(&crate::oauth::grok::Grok),

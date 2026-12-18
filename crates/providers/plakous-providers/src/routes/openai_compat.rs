@@ -38,9 +38,7 @@ use crate::auth::custody::{
 };
 use crate::codec::LowerError;
 use crate::codec::chat::compat::compatible;
-use crate::registry::{
-    Api, AuthSpec, Compat, HeaderList, RecordSpec, RequestCx, RouteHooks, RouteSpec,
-};
+use crate::registry::{AuthSpec, Compat, HeaderList, RecordSpec, RequestCx, RouteHooks, RouteSpec};
 use crate::seam::{ConnectOptions, ConnectRequest, connect_ready};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::transport::{Client, Limits};
@@ -57,7 +55,6 @@ const fn row(route: &'static str, strict: bool, reasoning: bool) -> RouteSpec {
         route,
         protocol: PROFILE,
         account_kind: "openai-compat",
-        api: Api::Chat,
         origin: "",
         path: "",
         auth: AuthSpec::OptionalBearer,
@@ -452,10 +449,9 @@ impl ChatClient {
         };
         let facts = key.facts_now(&slot);
         let request = ConnectRequest {
-            route: OPENAI_COMPAT[index].route.to_owned(),
+            spec: &OPENAI_COMPAT[index],
             model: model.to_owned(),
             descriptor,
-            configuration,
             custodian: Arc::new(key),
             slot,
             gate: None,
@@ -471,7 +467,7 @@ impl ChatClient {
             custom: true,
             ..ConnectOptions::default()
         };
-        Ok(connect_ready(request, options, facts)?.model)
+        Ok(connect_ready(request, configuration, options, facts)?)
     }
 }
 

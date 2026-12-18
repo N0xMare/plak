@@ -445,8 +445,6 @@ pub struct RouteSpec {
     pub protocol: &'static str,
     /// The gateway account kind, such as `codex`.
     pub account_kind: &'static str,
-    /// The codec.
-    pub api: Api,
     /// The exact origin; empty for a route whose operator supplies it at
     /// connect (the custom compatible endpoint).
     pub origin: &'static str,
@@ -456,7 +454,7 @@ pub struct RouteSpec {
     pub auth: AuthSpec,
     /// Every URL this route's credential may reach.
     pub pins: &'static [UpstreamPin],
-    /// Codec flags; their grammar equals [`Self::api`].
+    /// Codec flags; their grammar selects the codec.
     pub compat: Compat,
     /// Route-only code.
     pub hooks: RouteHooks,

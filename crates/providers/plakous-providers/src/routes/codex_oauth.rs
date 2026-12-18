@@ -71,7 +71,6 @@ pub const CODEX_OAUTH: RouteSpec = RouteSpec {
     route: OPENAI_CODEX_SUBSCRIPTION_ROUTE_ID,
     protocol: OPENAI_CODEX_RESPONSES_PROTOCOL_ID,
     account_kind: "codex",
-    api: OPENAI_API.api,
     origin: OPENAI_CHATGPT_ORIGIN,
     path: OPENAI_CODEX_RESPONSES_PATH,
     auth: AuthSpec::OAuth(&crate::oauth::codex::Codex),

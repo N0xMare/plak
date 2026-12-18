@@ -734,26 +734,22 @@ impl XaiNativeAuthManager {
                 .with_headers(side_headers()?),
         );
         let route = RouteModel {
-            spec: &SPEC,
             limits: config.into(),
-            codec: crate::codec::for_api(SPEC.api).ok_or(Error::Request)?,
-            guard,
-            transport,
-            endpoint: None,
-            descriptor: evidence.descriptor.clone(),
-            model: model.into(),
-            max_output: NonZeroU32::new(enrolled.max_tokens).ok_or(Error::Model)?,
             auto_compact: enrolled
                 .auto_compact_percent
                 .map(|percent| window * percent / 100),
-            account,
-            account_binding: evidence.account,
-            credential_authority: evidence.authority,
-            wire_identity: BTreeMap::new(),
-            extensions: serde_json::Map::new(),
-            lineage: plakous_model::SessionLineage::Root,
-            authority_valid_for: None,
-            configuration: None,
+            ..RouteModel::new(
+                &SPEC,
+                guard,
+                transport,
+                evidence.descriptor.clone(),
+                model.into(),
+                NonZeroU32::new(enrolled.max_tokens).ok_or(Error::Model)?,
+                account,
+                evidence.account,
+                evidence.authority,
+            )
+            .ok_or(Error::Request)?
         };
         let retrieval = XaiRetrieval {
             route: side.clone(),
