@@ -7,8 +7,9 @@ use super::{
     RestoredObservationClip, RoundDecision, RuntimeLifecycle, RuntimeModelAuthority,
     RuntimeOperationLedger, RuntimeWorkingRoot, SessionStoreError, ToolCallBlock,
     ToolExecutionResult, ValidatedRequestPlan, ValidationMode, WorkingProjection,
-    canonicalize_observed_tool_execution, collect_local_calls, recorded_provider_response,
+    canonicalize_observed_tool_execution, collect_local_calls,
 };
+use crate::DurableOperationRecord;
 
 /// Rebuilds the plan a continuation frame's provider response was validated
 /// under, from the prepared call that dispatched it.
@@ -347,20 +348,27 @@ pub(in crate::runtime) fn previous_response(
     plan: &ValidatedRequestPlan,
     authority: &RuntimeModelAuthority,
 ) -> Result<Option<(plakous_model::ModelResponseMetadata, Option<String>)>, AgentError> {
-    for record in ledger.operations() {
-        if matches!(
-            record.state(),
+    let mut responses = Vec::new();
+    for operation in ledger.operation_entries() {
+        if !matches!(
+            operation.state(),
             DurableOperationState::Completed(_) | DurableOperationState::Finalized(_)
         ) {
-            recorded_provider_response(record)?;
+            continue;
+        }
+        if let Some(response) = operation
+            .provider_outcome()?
+            .and_then(ProviderOutcome::response)
+        {
+            responses.push((operation.record(), response));
         }
     }
-    Ok(proven_previous_response(ledger, plan, authority))
+    Ok(proven_previous_response(&responses, plan, authority))
 }
 
-/// [`previous_response`] over a ledger whose provider records all decode.
+/// [`previous_response`] over the responses committed provider records hold.
 fn proven_previous_response(
-    ledger: &RuntimeOperationLedger,
+    responses: &[(&DurableOperationRecord, &ModelResponse)],
     plan: &ValidatedRequestPlan,
     authority: &RuntimeModelAuthority,
 ) -> Option<(plakous_model::ModelResponseMetadata, Option<String>)> {
@@ -378,19 +386,7 @@ fn proven_previous_response(
         return None;
     }
     let mut matched = None;
-    for record in ledger.operations() {
-        if !matches!(record.kind(), DurableOperationKind::Provider { .. }) {
-            continue;
-        }
-        if !matches!(
-            record.state(),
-            DurableOperationState::Completed(_) | DurableOperationState::Finalized(_)
-        ) {
-            continue;
-        }
-        let Some(response) = recorded_provider_response(record).ok().flatten() else {
-            continue;
-        };
+    for (record, response) in responses {
         if !response
             .output()
             .iter()

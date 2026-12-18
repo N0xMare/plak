@@ -324,6 +324,34 @@ async fn response_provenance_survives_tool_round_followup_and_exact_reopen() -> 
         )
         .is_none()
     );
+    // A committed outcome that does not decode stays corrupt on every read of
+    // the same ledger, never "no previous response".
+    let corrupt = RuntimeOperationLedger::new(
+        Vec::new(),
+        vec![DurableOperationRecord::new(
+            owner.operation_id(),
+            owner.kind().clone(),
+            owner.request().clone(),
+            vec![
+                DurableOperationTransition::new(checkpoints[0], DurableOperationState::Prepared),
+                DurableOperationTransition::new(checkpoints[1], DurableOperationState::Dispatched),
+                DurableOperationTransition::new(
+                    checkpoints[2],
+                    DurableOperationState::Completed(ReconstructiveComponent::new(
+                        RuntimeComponentKind::Operation,
+                        1,
+                        &br#"["not-an-outcome",{}]"#[..],
+                    )?),
+                ),
+            ],
+        )?],
+    )?;
+    for _ in 0..2 {
+        assert!(
+            crate::runtime::continuation::previous_response(&corrupt, plan, context.authority())
+                .is_err()
+        );
+    }
     // A later empty refusal (or failed provider attempt) contributes no canonical
     // assistant entry. It cannot replace the retained entry's actual request ID.
     for outcome in [

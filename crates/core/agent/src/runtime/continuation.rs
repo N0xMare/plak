@@ -26,7 +26,6 @@ use crate::runtime::driver::execution::canonicalize_observed_tool_execution;
 use crate::runtime::observation::ObservationClip;
 use crate::runtime::operation_record::{
     ProviderOutcome, RoundDecision, TurnBudgets, collect_local_calls, provider_outcome,
-    recorded_provider_response,
 };
 use crate::runtime::terminal::{
     DurableTerminalResultRecord, TerminalRecordRejection, read_terminal_result_record,

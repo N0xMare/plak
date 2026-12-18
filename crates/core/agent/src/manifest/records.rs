@@ -2,22 +2,75 @@
 //! allocation high-water mark even when the last call belongs to a closed root.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::ops::Deref;
+use std::sync::{Arc, OnceLock};
 
 use super::{
     DurableCommandRecord, DurableOperationKind, DurableOperationRecord, DurableOperationState,
     DurableOperationTransition, MAX_RUNTIME_RECORDS, StateError, TurnId,
 };
+use crate::AgentError;
+use crate::runtime::operation_record::{ProviderOutcome, provider_outcome};
 
 /// The driver's live records in command sequence and operation id order.
 #[derive(Clone, Debug)]
 pub struct RuntimeOperationLedger {
     commands: Arc<Vec<Arc<DurableCommandRecord>>>,
-    operations: Arc<Vec<Arc<DurableOperationRecord>>>,
+    operations: Arc<Vec<Arc<LedgerOperation>>>,
     next_op: u64,
     retired_local_tool_attempts: Option<(TurnId, u64)>,
     // Staged retirement evidence is checked and discarded before publication.
     retirement_source: Option<Box<LiveRetirementProof>>,
+}
+
+/// One operation record with its round provider outcome, decoded on first
+/// read. Ledgers share unchanged entries, so a driver asking every round
+/// decodes each record once; a replaced record starts a new entry.
+pub(crate) struct LedgerOperation {
+    record: DurableOperationRecord,
+    provider_outcome: OnceLock<Result<Option<ProviderOutcome>, AgentError>>,
+}
+
+impl LedgerOperation {
+    fn new(record: DurableOperationRecord) -> Self {
+        Self {
+            record,
+            provider_outcome: OnceLock::new(),
+        }
+    }
+
+    pub(crate) const fn record(&self) -> &DurableOperationRecord {
+        &self.record
+    }
+
+    /// The record's [`provider_outcome`].
+    pub(crate) fn provider_outcome(&self) -> Result<Option<&ProviderOutcome>, AgentError> {
+        self.provider_outcome
+            .get_or_init(|| provider_outcome(&self.record))
+            .as_ref()
+            .map(Option::as_ref)
+            .map_err(Clone::clone)
+    }
+}
+
+impl Deref for LedgerOperation {
+    type Target = DurableOperationRecord;
+
+    fn deref(&self) -> &DurableOperationRecord {
+        &self.record
+    }
+}
+
+impl PartialEq for LedgerOperation {
+    fn eq(&self, other: &Self) -> bool {
+        self.record == other.record
+    }
+}
+
+impl std::fmt::Debug for LedgerOperation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.record.fmt(f)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -68,7 +121,12 @@ impl RuntimeOperationLedger {
             .ok_or(StateError::InvalidLedger)?;
         Ok(Self {
             commands: Arc::new(commands.into_iter().map(Arc::new).collect()),
-            operations: Arc::new(operations.into_iter().map(Arc::new).collect()),
+            operations: Arc::new(
+                operations
+                    .into_iter()
+                    .map(|record| Arc::new(LedgerOperation::new(record)))
+                    .collect(),
+            ),
             next_op,
             retired_local_tool_attempts: None,
             retirement_source: None,
@@ -98,7 +156,12 @@ impl RuntimeOperationLedger {
     /// Returns operations in allocation order.
     #[must_use]
     pub fn operations(&self) -> Vec<&DurableOperationRecord> {
-        self.operations.iter().map(Arc::as_ref).collect()
+        self.operations.iter().map(|entry| entry.record()).collect()
+    }
+
+    /// Operations in allocation order, with their decoded provider outcomes.
+    pub(crate) fn operation_entries(&self) -> impl Iterator<Item = &LedgerOperation> {
+        self.operations.iter().map(Arc::as_ref)
     }
 
     pub(crate) fn operation(&self, id: u64) -> Option<&DurableOperationRecord> {
@@ -106,7 +169,7 @@ impl RuntimeOperationLedger {
             .operations
             .binary_search_by_key(&id, |r| r.operation_id)
             .ok()?;
-        Some(&self.operations[index])
+        Some(self.operations[index].record())
     }
 
     pub(crate) fn command_count(&self) -> usize {
@@ -158,7 +221,7 @@ impl RuntimeOperationLedger {
             .operation_id
             .checked_add(1)
             .ok_or(StateError::InvalidLedger)?;
-        Arc::make_mut(&mut next.operations).push(Arc::new(record));
+        Arc::make_mut(&mut next.operations).push(Arc::new(LedgerOperation::new(record)));
         Ok(next)
     }
 
@@ -177,7 +240,7 @@ impl RuntimeOperationLedger {
             return Err(StateError::InvalidLedger);
         }
         let mut next = self.clone();
-        Arc::make_mut(&mut next.operations)[index] = Arc::new(record);
+        Arc::make_mut(&mut next.operations)[index] = Arc::new(LedgerOperation::new(record));
         Ok(next)
     }
 

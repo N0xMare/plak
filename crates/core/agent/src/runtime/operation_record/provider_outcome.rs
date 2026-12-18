@@ -124,7 +124,7 @@ impl From<DecidedRemedy> for ContextOverflowRemedy {
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-pub(in crate::runtime) struct ProviderOutcome {
+pub(crate) struct ProviderOutcome {
     pub(in crate::runtime) result: ProviderAttemptResult,
     /// Exactly what the attempt observed: a failed attempt keeps the partial
     /// usage its stream reported; `None` is never filled in.
@@ -208,7 +208,7 @@ impl ProviderOutcome {
 ///
 /// `Completed`, and a `Finalized` that followed `Completed`, are only ever
 /// written with the record itself, so either without it is corrupt.
-pub(in crate::runtime) fn provider_outcome(
+pub(crate) fn provider_outcome(
     record: &DurableOperationRecord,
 ) -> Result<Option<ProviderOutcome>, AgentError> {
     use DurableOperationState::{Completed, Finalized, OutcomeUnknown, ProvenNotDispatched};
