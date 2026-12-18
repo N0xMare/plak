@@ -8,9 +8,8 @@
 //! before it is held in full. Every object carries `frame`, its kind.
 //! Anything too large for one line travels in parts: image bytes as
 //! [`BlobChunk`]s of at most [`BLOB_CHUNK_BYTES`], referenced by id from
-//! the intent or observation that carries them ([`take_images`],
-//! [`BlobAssembler`]), and presentation snapshots as [`SnapshotPage`]s of
-//! one revision ([`page_snapshot`], [`SnapshotAssembler`]).
+//! the intent or observation that carries them ([`take_images`]), and
+//! presentation snapshots as [`SnapshotPage`]s of one revision.
 //!
 //! # Handshake
 //!
@@ -28,14 +27,11 @@
 //! number and their [`ObservationClass`]. A reconnect is a fresh attach:
 //! there is no replay, and the attach snapshot carries every state.
 
-use std::collections::BTreeMap;
-
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::intent::{Draft, Never, SessionIntent};
 use crate::observation::{ObservationClass, SessionObservation};
-use crate::views::PresentationSnapshot;
 use crate::views::transcript::{TranscriptItem, TranscriptScope};
 
 mod accounts;
@@ -80,10 +76,6 @@ pub use tool_rows::{FramedObservation, FramedTranscriptRow};
 /// and attachment, blob and host lifecycle outcomes.
 pub const WIRE_VERSION: u32 = 14;
 
-/// The standalone diagnostic uses a reserved number outside the product's
-/// sequential protocol versions. The neutral clients decode only this dialect.
-pub const NEUTRAL_WIRE_VERSION: u32 = 1 << 31;
-
 /// The most bytes one line holds, newline included.
 pub const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
 
@@ -108,9 +100,6 @@ pub const MAX_SNAPSHOT_PAGES: u32 = 64;
 /// bound, for the encoding.
 pub const MAX_SNAPSHOT_BYTES: usize = 2 * crate::views::presentation::MAX_PRESENTATION_BYTES;
 
-/// Target page payload: smaller frames allow control traffic at the next
-/// frame boundary. An indivisible row can use the old single-row limit.
-const PAGE_BUDGET_BYTES: usize = 1024 * 1024;
 /// Maximum JSON-encoded size of one keyed transcript item on a snapshot page.
 pub const MAX_SNAPSHOT_ROW_BYTES: usize = 8 * 1024 * 1024;
 
@@ -952,76 +941,6 @@ pub fn decode_line<T: DeserializeOwned>(line: &str) -> Result<T, WireError> {
         .map_err(|error| WireError::Malformed(error.to_string()))
 }
 
-/// The host frame one line holds, its newline optional. An event whose
-/// class is not its observation's own is refused: the receiver never trusts
-/// the class as sent.
-///
-/// # Errors
-///
-/// As [`decode_line`], and [`WireError::Malformed`] for a mismatched class.
-pub fn decode_host_line(line: &str) -> Result<HostFrame, WireError> {
-    let frame: HostFrame = decode_line(line)?;
-    if let HostFrame::Event {
-        class, observation, ..
-    } = &frame
-        && *class != observation.class()
-    {
-        return Err(WireError::Malformed(
-            "an event's class is not its observation's".into(),
-        ));
-    }
-    Ok(frame)
-}
-
-/// Splits a byte stream into lines, holding at most [`MAX_LINE_BYTES`]: a
-/// longer line is reported once as [`WireError::TooLarge`] and skipped to
-/// its newline.
-#[derive(Default)]
-pub struct LineReader {
-    held: zeroize::Zeroizing<Vec<u8>>,
-    skipping: bool,
-}
-
-impl LineReader {
-    /// Takes `bytes` and returns every line they complete, in order.
-    pub fn push(&mut self, bytes: &[u8]) -> Vec<Result<String, WireError>> {
-        let mut lines = Vec::new();
-        for &byte in bytes {
-            if byte == b'\n' {
-                if self.skipping {
-                    self.skipping = false;
-                } else {
-                    let held = std::mem::take(&mut self.held);
-                    lines.push(
-                        std::str::from_utf8(&held)
-                            .map(str::to_owned)
-                            .map_err(|_| WireError::Malformed("a line is not UTF-8".into())),
-                    );
-                }
-                continue;
-            }
-            if self.skipping {
-                continue;
-            }
-            // The newline counts toward the cap.
-            if self.held.len() + 1 >= MAX_LINE_BYTES {
-                self.held = zeroize::Zeroizing::default();
-                self.skipping = true;
-                lines.push(Err(WireError::TooLarge));
-                continue;
-            }
-            self.held.push(byte);
-        }
-        lines
-    }
-}
-
-impl std::fmt::Debug for LineReader {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("LineReader(<redacted>)")
-    }
-}
-
 /// The drafts an intent carries.
 fn intent_drafts(intent: &mut SessionIntent) -> Vec<&mut Draft> {
     match intent {
@@ -1030,17 +949,6 @@ fn intent_drafts(intent: &mut SessionIntent) -> Vec<&mut Draft> {
         | SessionIntent::Steer(draft) => {
             vec![draft]
         }
-        _ => Vec::new(),
-    }
-}
-
-/// The drafts an observation carries.
-fn observation_drafts(observation: &mut SessionObservation) -> Vec<&mut Draft> {
-    match observation {
-        SessionObservation::DraftAccepted(intent) | SessionObservation::DraftRejected(intent) => {
-            intent_drafts(intent)
-        }
-        SessionObservation::DraftRestored(draft) => vec![draft],
         _ => Vec::new(),
     }
 }
@@ -1087,368 +995,6 @@ fn take_from(drafts: Vec<&mut Draft>, prefix: &str) -> TakenImages {
 /// Takes the image bytes out of `intent` into blobs named `<prefix>.<n>`.
 pub fn take_images(intent: &mut SessionIntent, prefix: &str) -> TakenImages {
     take_from(intent_drafts(intent), prefix)
-}
-
-/// [`take_images`] for an observation.
-pub fn take_observation_images(observation: &mut SessionObservation, prefix: &str) -> TakenImages {
-    take_from(observation_drafts(observation), prefix)
-}
-
-/// Collects blob chunks until the frame that references them arrives,
-/// holding at most [`MAX_PENDING_BLOBS`] blobs of [`MAX_PENDING_BLOB_BYTES`]
-/// in all. Whatever the next request or event does not name is dropped.
-#[derive(Debug, Default)]
-pub struct BlobAssembler {
-    partial: BTreeMap<String, Vec<u8>>,
-    complete: BTreeMap<String, Vec<u8>>,
-}
-
-/// Why known staged bytes cannot reach intent admission.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BlobRejectionReason {
-    /// Invalid base64, offset, or a part after completion.
-    Malformed,
-    /// One blob exceeded its size bound.
-    TooLarge,
-    /// The pending count or total byte limit was exceeded.
-    PendingLimit,
-    /// Staging was cleared without transferring this blob to an intent.
-    Discarded,
-}
-
-/// An explicit not-admitted outcome for one identified blob.
-#[derive(Debug, Eq, PartialEq)]
-pub struct BlobRejection {
-    /// The id in a decoded blob part.
-    pub id: String,
-    /// The reason this blob was rejected or discarded.
-    pub reason: BlobRejectionReason,
-}
-
-impl BlobAssembler {
-    /// Takes one chunk.
-    ///
-    /// # Errors
-    ///
-    /// Refuses a chunk out of order, a part that is not base64, a blob
-    /// over [`MAX_BLOB_BYTES`], or a part for a blob already complete.
-    pub fn push(&mut self, chunk: BlobChunk) -> Result<(), WireError> {
-        self.push_inner(chunk, None)
-    }
-
-    /// Stages a decoded part, reporting the rejected blob and any staged siblings
-    /// destroyed by the pending bound. A malformed part invalidates its own id.
-    #[must_use]
-    pub fn push_reported(&mut self, chunk: BlobChunk) -> Vec<BlobRejection> {
-        let mut rejected = Vec::new();
-        let _ = self.push_inner(chunk, Some(&mut rejected));
-        rejected
-    }
-
-    fn push_inner(
-        &mut self,
-        chunk: BlobChunk,
-        report: Option<&mut Vec<BlobRejection>>,
-    ) -> Result<(), WireError> {
-        use BlobRejectionReason as Reason;
-        use base64::Engine as _;
-        if self.complete.contains_key(&chunk.id) {
-            self.reject_part(chunk.id, Reason::Malformed, report);
-            return Err(WireError::Malformed("a blob part after its last".into()));
-        }
-        let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&chunk.data) else {
-            self.reject_part(chunk.id, Reason::Malformed, report);
-            return Err(WireError::Malformed("a blob part is not base64".into()));
-        };
-        let pending: usize = self
-            .partial
-            .values()
-            .chain(self.complete.values())
-            .map(Vec::len)
-            .sum();
-        let new_blob = !self.partial.contains_key(&chunk.id);
-        if (new_blob && self.partial.len() + self.complete.len() >= MAX_PENDING_BLOBS)
-            || pending + bytes.len() > MAX_PENDING_BLOB_BYTES
-        {
-            if let Some(report) = report {
-                self.reject_part(chunk.id, Reason::PendingLimit, Some(report));
-                report.extend(self.discard_reported());
-            } else {
-                self.discard();
-            }
-            return Err(WireError::BlobLimit);
-        }
-        let held = self.partial.entry(chunk.id.clone()).or_default();
-        if u64::try_from(held.len()).ok() != Some(chunk.offset) {
-            self.partial.remove(&chunk.id);
-            self.reject_part(chunk.id, Reason::Malformed, report);
-            return Err(WireError::Malformed("a blob part out of order".into()));
-        }
-        if held.len() + bytes.len() > MAX_BLOB_BYTES {
-            self.partial.remove(&chunk.id);
-            self.reject_part(chunk.id, Reason::TooLarge, report);
-            return Err(WireError::BlobLimit);
-        }
-        held.extend_from_slice(&bytes);
-        if chunk.last
-            && let Some(bytes) = self.partial.remove(&chunk.id)
-        {
-            self.complete.insert(chunk.id, bytes);
-        }
-        Ok(())
-    }
-
-    fn reject_part(
-        &mut self,
-        id: String,
-        reason: BlobRejectionReason,
-        report: Option<&mut Vec<BlobRejection>>,
-    ) {
-        if let Some(report) = report {
-            self.partial.remove(&id);
-            self.complete.remove(&id);
-            report.push(BlobRejection { id, reason });
-        }
-    }
-
-    /// Drops every blob held: the frame they preceded named none of them.
-    pub fn discard(&mut self) {
-        self.partial.clear();
-        self.complete.clear();
-    }
-
-    /// Drops staged blobs and reports each discarded id exactly once.
-    #[must_use]
-    pub fn discard_reported(&mut self) -> Vec<BlobRejection> {
-        std::mem::take(&mut self.partial)
-            .into_keys()
-            .chain(std::mem::take(&mut self.complete).into_keys())
-            .map(|id| BlobRejection {
-                id,
-                reason: BlobRejectionReason::Discarded,
-            })
-            .collect()
-    }
-
-    fn restore(&mut self, drafts: Vec<&mut Draft>, ids: &[String]) -> Result<(), WireError> {
-        let restored = self.take(drafts, ids);
-        // What this frame did not name is no one's.
-        self.discard();
-        restored
-    }
-
-    fn take(&mut self, drafts: Vec<&mut Draft>, ids: &[String]) -> Result<(), WireError> {
-        let images: Vec<_> = drafts
-            .into_iter()
-            .flat_map(|draft| draft.images.iter_mut())
-            .collect();
-        if images.len() != ids.len() {
-            return Err(WireError::Malformed(
-                "the frame names another number of blobs than it has images".into(),
-            ));
-        }
-        for (image, id) in images.into_iter().zip(ids) {
-            image.bytes = self
-                .complete
-                .remove(id)
-                .ok_or_else(|| WireError::Malformed(format!("blob {id} never completed")))?;
-        }
-        Ok(())
-    }
-
-    /// Puts the blobs `ids` names back into `intent`'s images.
-    ///
-    /// # Errors
-    ///
-    /// Refuses a blob that never completed, or a count that does not match
-    /// the images.
-    pub fn restore_images(
-        &mut self,
-        intent: &mut SessionIntent,
-        ids: &[String],
-    ) -> Result<(), WireError> {
-        self.restore(intent_drafts(intent), ids)
-    }
-
-    /// Transfers named blobs to an intent atomically and reports any discarded
-    /// staging. A missing id is not evidence that the host staged that blob.
-    pub fn restore_images_reported(
-        &mut self,
-        intent: &mut SessionIntent,
-        ids: &[String],
-    ) -> (Result<(), WireError>, Vec<BlobRejection>) {
-        let drafts = intent_drafts(intent);
-        let image_count = drafts.iter().map(|draft| draft.images.len()).sum::<usize>();
-        let mut seen = std::collections::BTreeSet::new();
-        let restored = if image_count != ids.len() {
-            Err(WireError::Malformed(
-                "the frame names another number of blobs than it has images".into(),
-            ))
-        } else if ids
-            .iter()
-            .any(|id| !self.complete.contains_key(id) || !seen.insert(id))
-        {
-            Err(WireError::Malformed(
-                "a named blob never completed or was named twice".into(),
-            ))
-        } else {
-            self.take(drafts, ids)
-        };
-        (restored, self.discard_reported())
-    }
-
-    /// [`Self::restore_images`] for an observation.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::restore_images`].
-    pub fn restore_observation_images(
-        &mut self,
-        observation: &mut SessionObservation,
-        ids: &[String],
-    ) -> Result<(), WireError> {
-        self.restore(observation_drafts(observation), ids)
-    }
-}
-
-/// `snapshot` as pages for `attachment`, each within the line cap.
-///
-/// # Errors
-///
-/// [`WireError::TooLarge`] when one row alone exceeds its wire bound.
-pub fn page_snapshot(
-    snapshot: PresentationSnapshot,
-    attachment: AttachmentId,
-) -> Result<Vec<SnapshotPage>, WireError> {
-    let PresentationSnapshot {
-        schema,
-        scope,
-        revision,
-        items,
-    } = snapshot;
-    let mut sizes = Vec::with_capacity(items.len());
-    let mut total = 0_usize;
-    for item in &items {
-        let size = serde_json::to_vec(item)
-            .map_err(|error| WireError::Malformed(error.to_string()))?
-            .len();
-        if size > MAX_SNAPSHOT_ROW_BYTES {
-            return Err(WireError::TooLarge);
-        }
-        total = total.saturating_add(size);
-        sizes.push(size);
-    }
-    // In next-fit packing, any adjacent pair totals more than the
-    // budget. Reserve room for that worst case, not just the mean fill.
-    let budget = PAGE_BUDGET_BYTES
-        .max(
-            total
-                .saturating_mul(2)
-                .div_ceil((MAX_SNAPSHOT_PAGES - 1) as usize),
-        )
-        .min(MAX_SNAPSHOT_ROW_BYTES);
-    let mut pages: Vec<Vec<TranscriptItem>> = vec![Vec::new()];
-    let mut used = 0;
-    for (item, size) in items.into_iter().zip(sizes) {
-        if used != 0 && used + size > budget {
-            pages.push(Vec::new());
-            used = 0;
-        }
-        used += size;
-        if let Some(page) = pages.last_mut() {
-            page.push(item);
-        }
-    }
-    let count = pages.len();
-    if count > MAX_SNAPSHOT_PAGES as usize {
-        return Err(WireError::TooLarge);
-    }
-    Ok(pages
-        .into_iter()
-        .enumerate()
-        .map(|(index, items)| SnapshotPage {
-            attachment,
-            schema,
-            scope: scope.clone(),
-            revision,
-            page: u32::try_from(index).unwrap_or(u32::MAX),
-            items,
-            last: index + 1 == count,
-        })
-        .collect())
-}
-
-/// Collects one attachment's snapshot pages into the snapshot.
-#[derive(Debug, Default)]
-pub struct SnapshotAssembler {
-    pending: Option<SnapshotPage>,
-    held_bytes: usize,
-}
-
-impl SnapshotAssembler {
-    /// Takes one page; the last one returns the validated snapshot.
-    ///
-    /// # Errors
-    ///
-    /// Refuses a page out of order, one of another revision or scope, a
-    /// snapshot over [`MAX_SNAPSHOT_PAGES`] or [`MAX_SNAPSHOT_BYTES`], or one
-    /// that does not validate; the pages so far are dropped.
-    pub fn push(&mut self, page: SnapshotPage) -> Result<Option<PresentationSnapshot>, WireError> {
-        let page_bytes = page
-            .items
-            .iter()
-            .map(|item| serde_json::to_vec(item).map_or(usize::MAX, |bytes| bytes.len()))
-            .fold(0_usize, usize::saturating_add);
-        if page.page >= MAX_SNAPSHOT_PAGES {
-            self.pending = None;
-            self.held_bytes = 0;
-            return Err(WireError::TooLarge);
-        }
-        let held_bytes = if page.page == 0 {
-            page_bytes
-        } else {
-            self.held_bytes.saturating_add(page_bytes)
-        };
-        if held_bytes > MAX_SNAPSHOT_BYTES {
-            self.pending = None;
-            self.held_bytes = 0;
-            return Err(WireError::TooLarge);
-        }
-        self.held_bytes = held_bytes;
-        let held = match self.pending.take() {
-            None if page.page == 0 => page,
-            None => return Err(WireError::Malformed("a snapshot page out of order".into())),
-            Some(mut held) => {
-                let next = held.page.checked_add(1);
-                if Some(page.page) != next
-                    || page.revision != held.revision
-                    || page.scope != held.scope
-                    || page.schema != held.schema
-                    || page.attachment != held.attachment
-                {
-                    return Err(WireError::Malformed("a snapshot page out of order".into()));
-                }
-                held.items.extend(page.items);
-                held.page = page.page;
-                held.last = page.last;
-                held
-            }
-        };
-        if !held.last {
-            self.pending = Some(held);
-            return Ok(None);
-        }
-        let snapshot = PresentationSnapshot {
-            schema: held.schema,
-            scope: held.scope,
-            revision: held.revision,
-            items: held.items,
-        };
-        snapshot
-            .validate()
-            .map_err(|error| WireError::Malformed(format!("invalid snapshot: {error:?}")))?;
-        Ok(Some(snapshot))
-    }
 }
 
 #[cfg(test)]

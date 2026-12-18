@@ -1,6 +1,7 @@
+use base64::Engine as _;
+
 use super::*;
 use crate::intent::DraftImage;
-use crate::views::transcript::{Lane, RowKey};
 
 type Client = ClientFrame;
 type Host = HostFrame;
@@ -414,7 +415,7 @@ fn the_directory_answers_and_frames_round_trip_with_pinned_bytes() {
     for (frame, pinned) in host {
         let line = encode_line(&frame).unwrap();
         assert_eq!(line.trim_end(), pinned);
-        assert_eq!(decode_host_line(&line).unwrap(), frame);
+        assert_eq!(decode_line::<Host>(&line).unwrap(), frame);
     }
 }
 
@@ -447,11 +448,11 @@ fn a_usage_event_decodes() {
         blobs: Vec::new(),
     };
     let line = encode_line(&frame).unwrap();
-    assert_eq!(decode_host_line(&line).unwrap(), frame);
+    assert_eq!(decode_line::<Host>(&line).unwrap(), frame);
 }
 
 #[test]
-fn a_line_over_the_cap_is_refused_and_skipped() {
+fn a_line_over_the_cap_is_refused() {
     let huge = Client::Request {
         id: 1,
         op: Op::Intent {
@@ -462,19 +463,13 @@ fn a_line_over_the_cap_is_refused_and_skipped() {
         },
     };
     assert_eq!(encode_line(&huge), Err(WireError::TooLarge));
-    let mut reader = LineReader::default();
-    let mut lines = reader.push(b"{\"frame\":\"bye\"}\n{\"fra");
-    lines.extend(reader.push(b"me\":\"bye\"}\n"));
-    assert_eq!(lines.len(), 2);
-    assert!(lines.iter().all(Result::is_ok));
-    let mut stream = vec![b'x'; MAX_LINE_BYTES + 10];
-    stream.extend_from_slice(b"\n{\"frame\":\"bye\"}\n");
-    let lines = reader.push(&stream);
-    assert_eq!(lines.len(), 2);
-    assert_eq!(lines[0], Err(WireError::TooLarge));
     assert_eq!(
-        decode_line::<Client>(lines[1].as_ref().unwrap()).unwrap(),
-        Client::Bye
+        decode_line::<Client>(&"x".repeat(MAX_LINE_BYTES + 1)),
+        Err(WireError::TooLarge)
+    );
+    assert_eq!(
+        decode_line::<Client>("{\"frame\":\"bye\"}\n"),
+        Ok(Client::Bye)
     );
 }
 
@@ -489,8 +484,8 @@ fn image(len: usize) -> DraftImage {
     }
 }
 
-/// Image bytes leave the frame as blob chunks and come back exact; a chunk
-/// out of order or a missing blob is refused.
+/// Image bytes leave the frame as ordered blob chunks that carry them
+/// exactly, and the frame keeps none.
 #[test]
 fn images_travel_as_blobs() {
     let draft = Draft::new(
@@ -505,232 +500,29 @@ fn images_travel_as_blobs() {
     for chunk in &taken.chunks {
         assert!(encode_line(&Client::Blob(chunk.clone())).is_ok());
     }
-    let mut assembler = BlobAssembler::default();
-    for chunk in taken.chunks.clone() {
-        assembler.push(chunk).unwrap();
-    }
-    assembler.restore_images(&mut sent, &taken.ids).unwrap();
-    assert_eq!(sent, original);
-
-    let mut assembler = BlobAssembler::default();
-    assert!(assembler.push(taken.chunks[1].clone()).is_err());
-    let mut again = original.clone();
-    let taken = take_images(&mut again, "r2");
-    assert!(
-        BlobAssembler::default()
-            .restore_images(&mut again, &taken.ids)
-            .is_err()
-    );
-}
-
-fn snapshot(rows: usize, text: usize) -> PresentationSnapshot {
-    let mut snapshot = PresentationSnapshot::empty(9);
-    snapshot.items = (0..rows)
-        .map(|index| TranscriptItem {
-            key: RowKey::new(u64::try_from(index).unwrap() + 1, Lane::Runtime, 0),
-            row: crate::views::transcript::TranscriptRow::User {
-                text: "x".repeat(text),
-                sent_at_ms: None,
-            },
-        })
-        .collect();
-    snapshot
-}
-
-/// A snapshot too large for one line travels as ordered pages of one
-/// revision and is reassembled and validated; a page out of order is
-/// refused.
-#[test]
-fn a_large_snapshot_travels_as_pages() {
-    let whole = snapshot(30, 512 * 1024);
-    whole.validate().unwrap();
-    let pages = page_snapshot(whole.clone(), 4).unwrap();
-    assert_eq!(pages.len(), 30);
-    let mut assembler = SnapshotAssembler::default();
-    let mut rebuilt = None;
-    for page in pages.clone() {
-        let line = encode_line(&Host::Snapshot(page.clone())).unwrap();
-        assert!(line.len() <= PAGE_BUDGET_BYTES);
-        rebuilt = assembler.push(page).unwrap();
-    }
-    assert_eq!(rebuilt, Some(whole));
-    let mut assembler = SnapshotAssembler::default();
-    assert!(assembler.push(pages[1].clone()).is_err());
-    let small = page_snapshot(snapshot(2, 10), 4).unwrap();
-    assert_eq!(small.len(), 1);
-    assert!(small[0].last);
-    let indivisible = page_snapshot(snapshot(1, 3 * 1024 * 1024), 4).unwrap();
-    assert_eq!(indivisible.len(), 1);
-    assert!(encode_line(&Host::Snapshot(indivisible.into_iter().next().unwrap())).is_ok());
-}
-
-#[test]
-fn underfilled_pages_still_fit_the_wire_page_count() {
-    let whole = snapshot(66, 520 * 1024);
-    let sizes = whole.items.len();
-    let pages = page_snapshot(whole, 7).unwrap();
-    assert!(pages.len() <= MAX_SNAPSHOT_PAGES as usize);
-    assert_eq!(
-        pages.iter().map(|page| page.items.len()).sum::<usize>(),
-        sizes
-    );
-    assert!(pages.last().unwrap().last);
-    for page in pages {
-        assert!(encode_line(&Host::Snapshot(page)).is_ok());
-    }
-}
-
-fn chunk(id: &str, len: usize) -> BlobChunk {
-    use base64::Engine as _;
-    BlobChunk {
-        id: id.into(),
-        offset: 0,
-        data: base64::engine::general_purpose::STANDARD.encode(vec![1_u8; len]),
-        last: true,
-    }
-}
-
-#[test]
-fn reported_blob_errors_invalidate_only_the_named_blob_until_pending_overflow() {
-    use BlobRejectionReason as Reason;
-    let rejected = |id: &str, reason| BlobRejection {
-        id: id.into(),
-        reason,
+    let SessionIntent::Prompt(draft) = &original else {
+        unreachable!()
     };
-    let mut assembler = BlobAssembler::default();
-    assert_eq!(assembler.push_reported(chunk("keep", 1)), []);
-    let mut out_of_order = chunk("early", 1);
-    out_of_order.offset = 1;
-    assert_eq!(
-        assembler.push_reported(out_of_order),
-        [rejected("early", Reason::Malformed)]
-    );
-    assert_eq!(assembler.push_reported(chunk("duplicate", 1)), []);
-    assert_eq!(
-        assembler.push_reported(chunk("duplicate", 1)),
-        [rejected("duplicate", Reason::Malformed)]
-    );
-    assembler
-        .partial
-        .insert("large".into(), vec![0; MAX_BLOB_BYTES]);
-    let mut oversize = chunk("large", 1);
-    oversize.offset = MAX_BLOB_BYTES as u64;
-    assert_eq!(
-        assembler.push_reported(oversize),
-        [rejected("large", Reason::TooLarge)]
-    );
-    assert_eq!(
-        assembler.discard_reported(),
-        [rejected("keep", Reason::Discarded)]
-    );
-
-    for n in 0..MAX_PENDING_BLOBS {
-        assert_eq!(assembler.push_reported(chunk(&n.to_string(), 1)), []);
-    }
-    let mut expected = vec![rejected("overflow", Reason::PendingLimit)];
-    expected.extend((0..MAX_PENDING_BLOBS).map(|n| rejected(&n.to_string(), Reason::Discarded)));
-    assert_eq!(assembler.push_reported(chunk("overflow", 1)), expected);
-    assert_eq!(assembler.discard_reported(), []);
-}
-
-#[test]
-fn failed_restore_reports_staged_but_not_missing_ids_and_transfers_no_bytes() {
-    use BlobRejectionReason as Reason;
-    let mut assembler = BlobAssembler::default();
-    assembler.push(chunk("one", 3)).unwrap();
-    let mut intent = SessionIntent::Prompt(Draft::new("x".into(), vec![image(0), image(0)]));
-    let original = intent.clone();
-    let (result, rejected) =
-        assembler.restore_images_reported(&mut intent, &["one".into(), "missing".into()]);
-    assert!(result.is_err());
-    assert_eq!(intent, original);
-    assert_eq!(
-        rejected,
-        [BlobRejection {
-            id: "one".into(),
-            reason: Reason::Discarded
-        }]
-    );
-}
-
-/// A connection holds a bounded number and size of blobs, and the next
-/// frame drops whatever it does not name.
-#[test]
-fn blobs_held_are_bounded_and_dropped_when_unnamed() {
-    let mut assembler = BlobAssembler::default();
-    for index in 0..MAX_PENDING_BLOBS {
-        assembler.push(chunk(&format!("b{index}"), 1)).unwrap();
-    }
-    assert_eq!(
-        assembler.push(chunk("one-more", 1)),
-        Err(WireError::BlobLimit)
-    );
-
-    let mut assembler = BlobAssembler::default();
-    assembler.push(chunk("b0", 16)).unwrap();
-    let mut big = BlobAssembler::default();
-    let mut refused = None;
-    for index in 0..MAX_PENDING_BLOBS {
-        let id = format!("big{index}");
-        for part in 0..5_u64 {
-            let mut piece = chunk(&id, BLOB_CHUNK_BYTES);
-            piece.offset = part * u64::try_from(BLOB_CHUNK_BYTES).unwrap();
-            piece.last = part == 4;
-            let rejected = big.push_reported(piece);
-            if !rejected.is_empty() {
-                refused = Some(rejected);
-                break;
-            }
+    for (id, image) in taken.ids.iter().zip(&draft.images) {
+        let mut offset = 0;
+        let mut bytes = Vec::new();
+        for chunk in taken.chunks.iter().filter(|chunk| &chunk.id == id) {
+            assert_eq!(chunk.offset, offset);
+            bytes.extend(
+                base64::engine::general_purpose::STANDARD
+                    .decode(&chunk.data)
+                    .unwrap(),
+            );
+            offset = u64::try_from(bytes.len()).unwrap();
         }
-        if refused.is_some() {
-            break;
-        }
+        assert_eq!(bytes, image.bytes);
     }
-    let refused = refused.unwrap();
-    assert_eq!(refused[0].reason, BlobRejectionReason::PendingLimit);
-    assert_eq!(refused.len(), 9);
-    assert!(
-        refused[1..]
-            .iter()
-            .all(|blob| blob.reason == BlobRejectionReason::Discarded)
-    );
-
-    // A frame that names no blob drops them: they cannot be named later.
-    let mut intent = SessionIntent::Interrupt;
-    assembler.restore_images(&mut intent, &[]).unwrap();
-    let mut prompt = SessionIntent::Prompt(Draft::new("x".into(), vec![image(1)]));
-    assert!(
-        assembler
-            .restore_images(&mut prompt, &["b0".into()])
-            .is_err()
-    );
+    let SessionIntent::Prompt(sent) = &sent else {
+        unreachable!()
+    };
+    assert!(sent.images.iter().all(|image| image.bytes.is_empty()));
 }
 
-/// A snapshot over its page bound is refused.
-#[test]
-fn a_snapshot_over_its_page_bound_is_refused() {
-    let mut assembler = SnapshotAssembler::default();
-    let mut refused = None;
-    for page in 0..=MAX_SNAPSHOT_PAGES {
-        let result = assembler.push(SnapshotPage {
-            attachment: 1,
-            schema: crate::views::presentation::PRESENTATION_SCHEMA_V3,
-            scope: TranscriptScope::Root,
-            revision: 1,
-            page,
-            items: Vec::new(),
-            last: false,
-        });
-        if let Err(error) = result {
-            refused = Some((page, error));
-            break;
-        }
-    }
-    assert_eq!(refused, Some((MAX_SNAPSHOT_PAGES, WireError::TooLarge)));
-}
-
-/// The receiver derives an event's class: a class the observation does not
-/// have is refused, and a frame refuses fields it does not know.
 #[test]
 fn a_received_frame_is_checked() {
     let event = Host::Event {
@@ -743,10 +535,6 @@ fn a_received_frame_is_checked() {
     };
     let line = encode_line(&event).unwrap();
     assert!(decode_line::<Host>(&line).is_ok());
-    assert!(matches!(
-        decode_host_line(&line),
-        Err(WireError::Malformed(_))
-    ));
     assert!(
         decode_line::<Client>(r#"{"frame":"request","id":1,"op":{"op":"ping"},"extra":1}"#)
             .is_err()

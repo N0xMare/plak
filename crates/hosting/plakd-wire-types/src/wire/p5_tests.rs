@@ -68,7 +68,7 @@ fn pin_client(value: &str) {
 }
 
 fn pin_host(value: &str) {
-    let frame: Host = decode_host_line(value).unwrap();
+    let frame: Host = decode_line(value).unwrap();
     assert_eq!(encode_line(&frame).unwrap().trim_end(), value);
 }
 
@@ -115,8 +115,10 @@ fn protocol_five_verdicts_distinguish_mailbox_durable_pending_and_runner_stop_de
         pin_host(response);
     }
     assert!(
-        decode_host_line(r#"{"frame":"response","id":1,"outcome":{"ok":{"answer":"accepted"}}}"#)
-            .is_err()
+        decode_line::<HostFrame>(
+            r#"{"frame":"response","id":1,"outcome":{"ok":{"answer":"accepted"}}}"#
+        )
+        .is_err()
     );
 }
 
