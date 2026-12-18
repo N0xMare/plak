@@ -1376,11 +1376,8 @@ fn semantic_cut_rejects_non_native_non_intent_and_multiple_prior_compactions() {
 
 #[test]
 fn semantic_cut_folds_nonleading_placeholder_notice_across_turns_and_intra_turn() {
-    let summary = format!(
-        "{} tool result bodies were replaced.",
-        crate::PLACEHOLDER_NOTICE_PREFIX
-    );
-    let paid = compaction_summary(92, &summary);
+    let summary = "Tool result placeholders: tool result bodies were replaced.";
+    let paid = compaction_summary(92, summary);
     let notice = HistorySegment::new(
         HistorySegmentKind::Compaction,
         vec![

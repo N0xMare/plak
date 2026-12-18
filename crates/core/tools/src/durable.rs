@@ -19,8 +19,6 @@ use crate::{
     ToolRuntimeError, ValidatedToolSchema,
 };
 
-mod semantic;
-
 /// The retired product JavaScript (`exec_js`/`wait_js`) composition marker
 /// executor.
 pub const PRODUCT_JAVASCRIPT_DRIVER_MARKER_EXECUTOR_ID_V1: &str =
@@ -40,8 +38,6 @@ fn is_composition_marker_executor(executor_id: &str) -> bool {
             | "plakous.python-sdk.driver-marker.v1"
     )
 }
-#[doc(hidden)]
-pub use semantic::SemanticToolRegistration;
 
 /// Pre-integration V1 registry revision used only by the retained custom-profile path.
 pub const TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION: u32 = 2;

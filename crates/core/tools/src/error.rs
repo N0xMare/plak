@@ -7,9 +7,6 @@ use serde::{Deserialize, Serialize};
 /// Model-owned bounded public diagnostic, retained under the historical tools name.
 pub use plakous_model::SafeDiagnostic as SafeErrorMessage;
 
-/// Maximum bytes retained in a public tool error message.
-pub const MAX_SAFE_ERROR_BYTES: usize = plakous_model::MAX_SAFE_DIAGNOSTIC_BYTES;
-
 /// Stable category for a tool runtime failure.
 ///
 /// Its serde names are the variant names that durable terminal results store.
@@ -278,7 +275,7 @@ mod tests {
         assert!(!displayed.contains("abcdefgh123"));
         assert!(!displayed.contains("sk-live-value"));
         assert!(!displayed.contains("bearer-value"));
-        assert!(displayed.len() <= MAX_SAFE_ERROR_BYTES);
+        assert!(displayed.len() <= plakous_model::MAX_SAFE_DIAGNOSTIC_BYTES);
         assert!(!format!("{error:?}").contains("abcdefgh123"));
 
         for diagnostic in [
@@ -302,7 +299,7 @@ mod tests {
         let model_message: &plakous_model::SafeDiagnostic = &message;
 
         assert!(!model_message.as_str().contains(SECRET_SENTINEL));
-        assert!(model_message.as_str().len() <= MAX_SAFE_ERROR_BYTES);
-        assert_eq!(MAX_SAFE_ERROR_BYTES, 2_048);
+        assert!(model_message.as_str().len() <= plakous_model::MAX_SAFE_DIAGNOSTIC_BYTES);
+        assert_eq!(plakous_model::MAX_SAFE_DIAGNOSTIC_BYTES, 2_048);
     }
 }

@@ -199,15 +199,6 @@ impl ToolCallerLineage {
             Self::ProviderProgrammatic { kind, .. } => Some(kind),
         }
     }
-
-    /// Returns the hosted execution identity for provider-programmatic lineage.
-    #[must_use]
-    pub fn provider_programmatic_execution_id(&self) -> Option<&str> {
-        match self {
-            Self::Direct | Self::LocalProgrammatic { .. } => None,
-            Self::ProviderProgrammatic { execution_id, .. } => Some(execution_id),
-        }
-    }
 }
 
 validated_struct! {

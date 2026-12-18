@@ -155,14 +155,6 @@ impl JoinedSessionsPort {
         self.sessions().has_seen_job_terminal(number)
     }
 
-    /// Whether a terminal has been reported even if its process has not joined.
-    #[must_use]
-    pub fn job_was_reported(&self, number: u32) -> bool {
-        self.sessions()
-            .reported_session_for_number(number)
-            .is_some()
-    }
-
     /// See [`JoinedProcessSessions::session_for_number`].
     #[must_use]
     pub fn session_for_number(&self, number: u32) -> Option<JoinedProcessSessionId> {

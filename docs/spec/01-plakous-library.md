@@ -5607,8 +5607,7 @@ proven non-start retains it, says the credential is unchanged and projects
 Eligible Transport in Authentication phase. Missing or after-send evidence,
 unknown outcome and quarantine remain authentication failures, not retries.
 
-Dispatch diagnostics and `ModelRetry::human_cause` render closed loss/phase
-facts; retry detail and Responses terminals keep the redacted transport
+Dispatch diagnostics render closed loss/phase facts; retry detail and Responses terminals keep the redacted transport
 tuple. Each terminal failure after dispatch carries a physical
 request count, latest classified phase or named refusal, unsent proof and
 decline reason when known. Every route records status/phase/refusal even
@@ -5885,7 +5884,6 @@ the budget, becomes:
   wait is not RequestIncomplete; error prose cannot make it so. Neither
   allowance permits a second paid compaction or bypasses exact-route
   revalidation, hosted-effect refusal or the long-generation replay cap.
-  The unreachable notice names the next outage try.
 - **Timing.** Each generation starts a fresh route/caller dispatch budget
   before validation, connect, write and head. Cancellable waits and the
   body are bounded by a genuine caller hard deadline, not a previous

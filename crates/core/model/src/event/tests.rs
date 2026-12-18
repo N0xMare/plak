@@ -1,35 +1,4 @@
 use super::*;
-#[test]
-fn unreachable_retry_names_the_network_wait_without_changing_incomplete_text() {
-    let retry = ModelRetry::new(
-        5,
-        12,
-        std::time::Duration::from_secs(16),
-        ModelRetryCause::Connect,
-        false,
-        "transport detail",
-    )
-    .with_loss(ModelRetryLoss {
-        transport_phase: Some(ModelRetryPhase::Connect),
-        ..ModelRetryLoss::default()
-    });
-    assert_eq!(
-        retry.human_cause(),
-        "provider unreachable (could not connect to the provider (nothing was sent)); waiting for network, try 5 in 16s"
-    );
-    let incomplete = retry.with_loss(ModelRetryLoss {
-        transport_phase: Some(ModelRetryPhase::RequestWrite),
-        ..ModelRetryLoss::default()
-    });
-    assert!(!incomplete.human_cause().contains("waiting for network"));
-    let declined = incomplete.with_loss(ModelRetryLoss {
-        transport_phase: Some(ModelRetryPhase::Connect),
-        declined_reason: Some(ModelRetryDeclineReason::Budget),
-        ..ModelRetryLoss::default()
-    });
-    assert!(!declined.human_cause().contains("waiting for network"));
-}
-
 use crate::{
     DataClassification, DigestDomain, IdentityError, MAX_MODEL_PROVIDER_REQUEST_ID_BYTES,
     ProtocolId, RefusalBlock, ReplayKindId, ReplayScope, TextBlock,

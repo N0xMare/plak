@@ -173,13 +173,6 @@ impl MenuEntry {
         self
     }
 
-    /// Sets the model-visible argument defaults.
-    #[must_use]
-    pub fn with_defaults(mut self, defaults: Value) -> Self {
-        self.defaults = defaults;
-        self
-    }
-
     /// Sets the output envelope this entry raises into.
     #[must_use]
     pub fn with_output(mut self, output: MenuOutput) -> Self {
@@ -561,35 +554,6 @@ fn resolve_declared(
         .map(|(id, entry)| entry.presentation(PresentationProvider::Pack(id)))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(resolve_namespace(&presentations)?)
-}
-
-/// The ordered model-visible names an ordered pack list presents, without a
-/// registry.
-///
-/// Same ordering rule as [`compile_over`]: `(ordinal, exposed name)`.
-///
-/// # Errors
-///
-/// Rejects an unresolvable name clash and an invalid menu name.
-pub fn menu_names(packs: &[Arc<dyn ToolPack>]) -> Result<Vec<ToolName>, ToolRuntimeError> {
-    let mut declared = Vec::new();
-    for pack in packs {
-        for entry in pack.menu()? {
-            declared.push((pack.id(), entry));
-        }
-    }
-    let names = resolve_declared(&declared)?;
-    let mut entries = declared
-        .iter()
-        .map(|(_, entry)| entry.ordinal())
-        .zip(names)
-        .collect::<Vec<_>>();
-    entries.sort_by(|(left_ordinal, left), (right_ordinal, right)| {
-        left_ordinal
-            .cmp(right_ordinal)
-            .then_with(|| left.cmp(right))
-    });
-    Ok(entries.into_iter().map(|(_, name)| name).collect())
 }
 
 /// An entry appended after the core menu is callable inside a composition

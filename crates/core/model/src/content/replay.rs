@@ -459,13 +459,6 @@ impl SummarizedTurns {
     }
 }
 
-/// Stable summary prefix for offline placeholder and image-residency notices.
-///
-/// Offline passes insert this notice immediately after the first rewritten
-/// segment rather than at index zero so earlier prompt prefix cache and native
-/// reasoning survive. This prefix is presentation only.
-pub const PLACEHOLDER_NOTICE_PREFIX: &str = "Tool result placeholders:";
-
 /// Marker that opens every tool-result body an offline pass replaced, so a
 /// pass is idempotent and a reader can tell a placeholder from an original.
 pub const REPLACED_TOOL_RESULT_MARKER: &str = "[plak: tool result replaced]";

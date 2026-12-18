@@ -129,22 +129,6 @@ impl NamespaceClash {
     pub const fn reason(&self) -> NamespaceClashReason {
         self.reason
     }
-
-    /// One capability presented twice under `name`: the second registration
-    /// was not an explicit claim of the first.
-    #[must_use]
-    pub const fn same_slot(
-        name: ToolName,
-        first: PresentationProvider,
-        second: PresentationProvider,
-    ) -> Self {
-        Self {
-            name,
-            first,
-            second,
-            reason: NamespaceClashReason::SameSlot,
-        }
-    }
 }
 
 impl fmt::Display for NamespaceClash {

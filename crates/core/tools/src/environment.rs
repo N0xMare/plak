@@ -59,8 +59,6 @@ pub use backend::*;
 pub enum ExecutionEnvironmentErrorKind {
     /// An identity or authority identifier was invalid.
     InvalidIdentity,
-    /// A semantic revision was invalid.
-    InvalidRevision,
     /// An environment-variable name was invalid.
     InvalidEnvironmentVariable,
     /// An output, deadline, or list limit was invalid.

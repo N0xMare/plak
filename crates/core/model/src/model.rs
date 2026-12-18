@@ -189,9 +189,6 @@ pub type ModelStream = Pin<Box<dyn Stream<Item = Result<ModelEvent, ModelError>>
 pub type StartModelCall =
     Pin<Box<dyn Future<Output = Result<ModelStream, ModelError>> + Send + 'static>>;
 
-/// An owned future for a narrow optional model operation.
-pub type ModelOperation<T> = Pin<Box<dyn Future<Output = Result<T, ModelError>> + Send + 'static>>;
-
 /// Opaque non-cloneable lifetime capability for one admitted model root.
 ///
 /// The runtime retains this value from root admission through terminal

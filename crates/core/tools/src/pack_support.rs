@@ -13,15 +13,6 @@ use crate::{
     ToolContext, ToolInvocation, ToolRuntimeError, ToolRuntimeErrorKind,
 };
 
-/// The `workspace_generation=` prefix a stamped workspace puts on a result.
-#[must_use]
-pub fn generation_stamp_prefix(context: &ToolContext) -> String {
-    match context.workspace().generation_stamp() {
-        Some(generation) => format!("workspace_generation={generation} "),
-        None => String::new(),
-    }
-}
-
 /// One invalid-arguments error for a projection-lowered call.
 #[must_use]
 pub fn projection_arguments(error: impl std::error::Error + 'static) -> ToolRuntimeError {

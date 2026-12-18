@@ -206,14 +206,6 @@ pub struct ModelNetworkFailure {
     pub timed_out: bool,
 }
 
-impl ModelNetworkFailure {
-    /// Whether no request bytes were submitted to the connection.
-    #[must_use]
-    pub const fn nothing_sent(self) -> bool {
-        matches!(self.sent, ModelNetworkTransmission::NotSent)
-    }
-}
-
 impl fmt::Display for ModelNetworkFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self.phase {
@@ -480,51 +472,6 @@ impl ModelRetry {
     #[must_use]
     pub const fn cause(&self) -> ModelRetryCause {
         self.cause
-    }
-
-    /// Operator-facing cause, preserving the closed physical network phase.
-    #[must_use]
-    pub fn human_cause(&self) -> String {
-        let Some(phase) = self.loss.transport_phase else {
-            return self.cause.to_string();
-        };
-        let (sent, timed_out) = match self.cause {
-            ModelRetryCause::Connect => (
-                if phase == ModelRetryPhase::RequestWrite {
-                    ModelNetworkTransmission::Incomplete
-                } else {
-                    ModelNetworkTransmission::NotSent
-                },
-                false,
-            ),
-            ModelRetryCause::TransportAfterSend { fault }
-            | ModelRetryCause::StreamInterrupted { fault } => (
-                ModelNetworkTransmission::MayHaveSent,
-                fault == ModelTransportFault::Timeout,
-            ),
-            _ => return self.cause.to_string(),
-        };
-        let network = ModelNetworkFailure {
-            phase,
-            sent,
-            timed_out,
-        }
-        .to_string();
-        if self.cause == ModelRetryCause::Connect
-            && matches!(
-                phase,
-                ModelRetryPhase::Resolution | ModelRetryPhase::Connect | ModelRetryPhase::Tls
-            )
-            && self.loss.declined_reason.is_none()
-        {
-            format!(
-                "provider unreachable ({network}); waiting for network, try {} in {}s",
-                self.next_physical(),
-                self.delay().as_secs()
-            )
-        } else {
-            network
-        }
     }
 
     /// Whether events the failed physical request streamed are discarded.
