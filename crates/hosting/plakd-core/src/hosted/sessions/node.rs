@@ -9,8 +9,6 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::orchestration::protocol::TemplateName;
-
 /// The agent node a session is: its tree and its agent in that tree. Written
 /// once, when the record is created, and never rewritten.
 #[derive(Clone, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
@@ -60,51 +58,6 @@ fn is_node_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
-}
-
-/// The profile of a session's root while its tree has no rows (a virtual
-/// tree of one): the root template and the working set it spawns from. A tree
-/// with rows records its profile in its own epochs instead.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct RootProfile {
-    /// The root template, when the root runs one.
-    pub root_template: Option<String>,
-    /// The templates the root may spawn, in order.
-    pub working_set: Vec<String>,
-}
-
-impl RootProfile {
-    /// The stored encoding.
-    ///
-    /// # Errors
-    /// Returns a message for a profile that does not validate.
-    pub fn encode(&self) -> Result<String, String> {
-        self.validate()?;
-        serde_json::to_string(self).map_err(|_| "root profile is not serializable".to_owned())
-    }
-
-    /// Decodes [`Self::encode`]'s JSON.
-    ///
-    /// # Errors
-    /// Returns a message for anything this build did not write.
-    pub fn decode(text: &str) -> Result<Self, String> {
-        let profile: Self =
-            serde_json::from_str(text).map_err(|_| "root profile is corrupt".to_owned())?;
-        profile.validate()?;
-        Ok(profile)
-    }
-
-    pub(crate) fn validate(&self) -> Result<(), String> {
-        let mut seen = std::collections::BTreeSet::new();
-        for name in self.root_template.iter().chain(&self.working_set) {
-            TemplateName::parse(name).map_err(|_| "root profile names an invalid template")?;
-        }
-        if !self.working_set.iter().all(|name| seen.insert(name)) {
-            return Err("root profile lists a template twice".to_owned());
-        }
-        Ok(())
-    }
 }
 
 /// A display copy of the runner a session's root runs on and its workspace

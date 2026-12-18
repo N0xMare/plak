@@ -21,29 +21,6 @@ fn a_node_admits_only_portable_ids() {
 }
 
 #[test]
-fn a_root_profile_round_trips_and_refuses_what_this_build_did_not_write() {
-    let profile = RootProfile {
-        root_template: Some("lead".to_owned()),
-        working_set: vec!["worker".to_owned(), "reviewer".to_owned()],
-    };
-    let encoded = profile.encode().unwrap();
-    assert_eq!(
-        encoded,
-        r#"{"root_template":"lead","working_set":["worker","reviewer"]}"#
-    );
-    assert_eq!(RootProfile::decode(&encoded), Ok(profile));
-    for corrupt in [
-        r#"{"root_template":null}"#,
-        r#"{"root_template":null,"working_set":[],"extra":1}"#,
-        r#"{"root_template":"Lead","working_set":[]}"#,
-        r#"{"root_template":null,"working_set":["worker","worker"]}"#,
-        "not json",
-    ] {
-        assert!(RootProfile::decode(corrupt).is_err(), "{corrupt}");
-    }
-}
-
-#[test]
 fn a_runner_display_round_trips_and_refuses_malformed_copies() {
     let display = RunnerDisplay {
         name: "buildbox".to_owned(),

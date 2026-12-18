@@ -3,13 +3,10 @@
 //! deduplicates on or by a product-local identity, and never moved forward by
 //! a runtime outcome.
 
-mod locator_serde;
-
-use plakous::sessions::SessionLocator;
 use serde::{Deserialize, Serialize};
 
 use super::views::{Lane, RowKey};
-use crate::hosted::sessions::{ProductCompactReason, SessionWorkflowKind, TranscriptRow};
+use crate::hosted::sessions::TranscriptRow;
 
 /// Which command a submission carries.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -99,45 +96,6 @@ impl Submission {
             &self.canonical_command,
             &self.submitted_at_ms.to_string(),
         ])
-    }
-}
-
-/// One workflow request, written before submission and joined to its facts by
-/// its operation id, never by the derived workflow identity.
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct WorkflowRequest {
-    /// The workflow operation id.
-    pub operation_id: String,
-    /// What was asked for.
-    pub kind: SessionWorkflowKind,
-    /// The source checkpoint it was asked against.
-    #[serde(with = "locator_serde")]
-    pub source_locator: SessionLocator,
-}
-
-impl WorkflowRequest {
-    /// The permanent content binding retained after a request is withdrawn.
-    #[must_use]
-    pub fn binding_digest(&self, session_id: &str) -> String {
-        let (reason, selection) = crate::hosted::sessions::encode_workflow_kind(&self.kind);
-        crate::hosted::sessions::digest_parts(&[
-            session_id,
-            &self.source_locator.to_string(),
-            "",
-            self.kind.as_str(),
-            reason.unwrap_or(""),
-            selection.as_deref().unwrap_or(""),
-        ])
-    }
-
-    /// The compaction reason, for a compact request.
-    #[must_use]
-    pub const fn compact_reason(&self) -> Option<ProductCompactReason> {
-        match self.kind {
-            SessionWorkflowKind::Compact(reason) => Some(reason),
-            _ => None,
-        }
     }
 }
 
@@ -440,10 +398,6 @@ pub struct ProductIntents {
     pub submissions: Vec<Submission>,
     /// The applied cursor at the first durable write of each submission.
     pub submission_anchors: std::collections::BTreeMap<String, u64>,
-    /// Workflow requests.
-    pub workflow_requests: Vec<WorkflowRequest>,
-    /// The applied cursor at the first durable write of each workflow request.
-    pub workflow_anchors: std::collections::BTreeMap<String, u64>,
     /// Operator notices (lane 1).
     pub notices: Vec<OperatorNotice>,
     /// Child-wake suppression intents.
@@ -496,30 +450,11 @@ impl ProductIntents {
         })
     }
 
-    /// Whether retention consumed a historical workflow request, including
-    /// its clear reservation, without authorizing a withdrawal notice.
-    #[must_use]
-    pub fn workflow_consumed(&self, operation_id: &str, retained_from: Option<u64>) -> bool {
-        retained_from.is_some_and(|floor| {
-            self.workflow_anchors
-                .get(operation_id)
-                .is_some_and(|anchor| *anchor < floor)
-        })
-    }
-
     /// The submission a command id names.
     #[must_use]
     pub fn submission(&self, command_id: &str) -> Option<&Submission> {
         self.submissions
             .iter()
             .find(|submission| submission.command_id == command_id)
-    }
-
-    /// The workflow request an operation id names.
-    #[must_use]
-    pub fn workflow_request(&self, operation_id: &str) -> Option<&WorkflowRequest> {
-        self.workflow_requests
-            .iter()
-            .find(|request| request.operation_id == operation_id)
     }
 }

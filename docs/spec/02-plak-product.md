@@ -419,8 +419,8 @@ withdraws every other unconsumed batch of the session with its mail unread
 
 The creation intent owns id, workspace, title, lineage and construction.
 Branch facts and their requests create successors. The record's node is
-written once. Freeze the root profile at genesis for rowless trees and use
-persisted epochs when rows exist. Freeze root tools once, at first runtime
+written once. The root profile is frozen in the tree's genesis epoch.
+Freeze root tools once, at first runtime
 create for the exact template tuple, and copy them to successors without
 rewriting. The runner identity copy is display only. Lifecycle flags and
 labels are revision-fenced and excluded from runtime saves. The immutable
@@ -429,9 +429,8 @@ wins even if its head is absent; without views, use the construction
 locator to find genesis.
 
 Read `first_prompt` from the first user row; never store it separately.
-Write queue revisions, submissions, workflow requests, notices and
-attention receipts as intents. A workflow binds exact source, selection or
-reason and operation id. The runtime owns admitted unsettled work; only its
+Write queue revisions, submissions, notices and attention receipts as
+intents. The runtime owns admitted unsettled work; only its
 settlement completes it. A discarded binding remains permanent. The last
 root view records the command, outcome, exact plain prompt when known and
 whether later history committed; successors inherit it. Count root
@@ -455,19 +454,16 @@ edit creates a new drainable revision. Only an unresolved submission locks
 an item. Decisions use the join; writes use raw state. Permanently bind a
 submission id to kind, exact bytes, time, revision and target.
 
-**Successors.** A rebind or fork commits its immutable intent first. The
-source cursor transaction joins the branch fact and publishes binding,
-notices and successor intents together. Seed exact target views at the
-branch unless retention or a refused seed needs a rebuild; never overwrite
-an existing cursor, inherit source clear joins or take later source work.
-Derive the successor's create operation deterministically from the workflow
+**Successors.** The source cursor transaction joins a rebind or fork's
+branch fact and publishes binding, notices and successor intents together.
+Seed exact target views at the branch unless retention or a refused seed
+needs a rebuild; never overwrite an existing cursor or take later source
+work. Derive the successor's create operation deterministically from the workflow
 id (`new_session_create_operation_id` in
 `crates/hosting/plakd-core/src/hosted/sessions.rs`) and use the branch commit
 time. Replay never rewinds a projected target. A refused page publishes
 nothing. A deleted target with a retained identity settles without
-resurrection. A clear reserves an empty successor and stable identities
-before create, copying no conversation or notices; withdrawal requires
-proof that no runtime exists.
+resurrection.
 
 **Row provenance.** Each persisted field has exactly one source: (a) a feed
 record including its commit stamp, (b) a bounded checkpoint read, (c) an
@@ -559,7 +555,7 @@ the hosted presentation code.
 
 **Exactly-once submission.**
 
-1. Persist exact command bytes or the workflow request before submit; the
+1. Persist exact command bytes before submit; the
    acknowledgement watermark is not its outcome.
 2. After a reset, project to tail under the new lease before sending. A
    present fact settles first. Otherwise an immutable anchor below the
@@ -567,18 +563,14 @@ the hosted presentation code.
    or successor deletion. A newer unresolved command retries only its exact
    bytes and identity and uses its recorded result, never another
    execution. A steer cannot change target. A host wake is withdrawn with
-   its item and unread batch and never resubmitted. A workflow is withdrawn
-   with one named retry notice and never resubmitted.
+   its item and unread batch and never resubmitted.
 3. After tail projection, an accepted Duplicate with no acceptance and a
    nonzero retained floor consumes regardless of the acknowledgement
    watermark; with a full feed it is an integrity refusal. Reclaimed also
    consumes. These atomically remove the item with one result-lost notice
    and no new runtime row or counter.
 4. A recorded refusal settles from the feed. A definite unrecorded command
-   refusal removes the submission, not the item. A definite synchronous
-   no-commit workflow refusal requires a tail pass proving no fact, then
-   removes only that request and marks its permanent binding discarded
-   under CAS; even an identical replay then refuses. OutcomeUnknown stays
+   refusal removes the submission, not the item. OutcomeUnknown stays
    pending. Paid compaction is not resent after admission; only the runtime
    closes it.
 
@@ -981,8 +973,7 @@ frozen epoch and refuses another account. The hosted host refuses every
 back to another account or route.
 
 The product session record keeps `account_choices`, the non-root account
-per kind, and a rebind workflow request can carry the choices a profile's
-fill gives its successor; omitted keeps the source's. The hosted creation
+per kind. The hosted creation
 path writes none: its choices live in the frozen epoch. The last-root-turn
 view records the newest root turn on the followed lineage, which is what a
 continue on another account would read. The protocol 14 vocabulary for

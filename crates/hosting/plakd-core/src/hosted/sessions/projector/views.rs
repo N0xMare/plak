@@ -382,16 +382,6 @@ impl SessionViewState {
                     .or_insert(Delivery::Consumed);
             }
         }
-        for request in &intents.workflow_requests {
-            if intents.workflow_consumed(&request.operation_id, self.retained_from) {
-                self.workflows
-                    .entry(request.operation_id.clone())
-                    .or_insert(WorkflowCompletion {
-                        admitted_at: None,
-                        settled: Some(WorkflowSettlement::Consumed),
-                    });
-            }
-        }
     }
 
     /// Updates a binding only from its own branch's projected head.

@@ -3,8 +3,8 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::hosted::cloud::sql::{self, Database as _, NativeDatabase, NativeTransaction};
 use crate::hosted::cloud::revision::WritePhase;
+use crate::hosted::cloud::sql::{self, Database as _, NativeDatabase, NativeTransaction};
 use crate::hosted::cloud::{DueTimer, LocalTimerKind, Timer, apply_latest};
 
 type TestTransaction<'a, 'db> = ObjectTransaction<'a, NativeTransaction<'db>>;

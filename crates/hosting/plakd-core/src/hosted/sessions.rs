@@ -6,18 +6,10 @@
 
 use plakous::model::sha256_hex;
 
-use crate::hosted::binding::{
-    CompositionSelection as ProductCompositionSelection, TargetSelection as ProductTargetSelection,
-};
-
-mod journal;
 mod node;
 pub mod projector;
 mod transcript;
-pub use journal::{
-    ProductCompactReason, RebindSelection, ResultMailBatch, SessionWorkflowKind, SwitchSelection,
-};
-pub use node::{RootProfile, RunnerDisplay, SessionNode};
+pub use node::{RunnerDisplay, SessionNode};
 pub use plakd_wire_types::views::transcript::{NoticeScope, ThinkingRow, ToolItem, TranscriptRow};
 pub(crate) use transcript::bound_row;
 pub(crate) use transcript::image_chip;
@@ -247,17 +239,6 @@ pub fn digest_parts(parts: &[&str]) -> String {
         preimage.extend_from_slice(part.as_bytes());
     }
     sha256_hex(&[&preimage])
-}
-
-/// The `(reason, selection)` pair a workflow kind is journalled as.
-#[must_use]
-pub fn encode_workflow_kind(kind: &SessionWorkflowKind) -> (Option<&str>, Option<String>) {
-    match kind {
-        SessionWorkflowKind::Compact(reason) => (Some(reason.as_str()), None),
-        SessionWorkflowKind::New | SessionWorkflowKind::Fork => (None, None),
-        SessionWorkflowKind::Rebind(v) => (None, serde_json::to_string(v).ok()),
-        SessionWorkflowKind::Switch(v) => (None, v.encode().ok()),
-    }
 }
 
 #[cfg(test)]

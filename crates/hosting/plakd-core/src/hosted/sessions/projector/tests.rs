@@ -18,13 +18,9 @@ use proptest::prelude::*;
 
 use super::project::{NOT_RETAINED_ROW, ProjectError, ProjectedAbandonment, Projection};
 use super::reads::{CallRead, CallTarget, JobEnd, ResultRead, TerminalRead};
-use super::views::{
-    Anchored, Counters, Delivery, LineageStep, PauseCause, WorkflowCompletion, WorkflowSettlement,
-};
+use super::views::{Anchored, Counters, Delivery, LineageStep, PauseCause};
 use super::*;
-use crate::hosted::sessions::{
-    NoticeScope, ProductCompactReason, SessionWorkflowKind, TranscriptRow,
-};
+use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 
 #[cfg(test)]
 mod perf_commit;
@@ -334,7 +330,6 @@ enum Step {
     },
     Compact {
         compacted: bool,
-        scheduled: bool,
     },
     Rejected,
     Release,
@@ -457,21 +452,11 @@ fn apply_step(feed: &mut Feed, step: &Step) {
             steer,
             end,
         ),
-        Step::Compact {
-            compacted,
-            scheduled,
-        } => {
+        Step::Compact { compacted } => {
             let n = feed.fresh();
             let workflow_id =
                 SessionWorkflowRootId::new([u8::try_from(n % 250).unwrap() + 1; 32]).unwrap();
             let operation_id = format!("plak:compact:{n}");
-            if scheduled {
-                feed.intents.workflow_requests.push(WorkflowRequest {
-                    operation_id: operation_id.clone(),
-                    kind: SessionWorkflowKind::Compact(ProductCompactReason::Scheduled),
-                    source_locator: SessionLocator::new(feed.session, feed.branch, feed.head),
-                });
-            }
             let kind = FeedWorkflowKind::Compact {
                 reason: FeedCompactReason::Endpoint,
             };
@@ -837,8 +822,7 @@ fn step() -> impl Strategy<Value = Step> {
                 },
             }
         ),
-        2 => (any::<bool>(), any::<bool>())
-            .prop_map(|(compacted, scheduled)| Step::Compact { compacted, scheduled }),
+        2 => any::<bool>().prop_map(|compacted| Step::Compact { compacted }),
         1 => Just(Step::Rejected),
         1 => Just(Step::Release),
         1 => any::<bool>().prop_map(|terminal| Step::Process { terminal }),
@@ -1038,7 +1022,6 @@ proptest! {
         after in prop::collection::vec(step(), 0..4),
         rebind in any::<bool>(),
         source_moves in any::<bool>(),
-        source_clear_join in any::<bool>(),
         fork_of_fork in any::<bool>(),
     ) {
         let mut feed = feed_of(&before);
@@ -1071,23 +1054,11 @@ proptest! {
         for step in &after {
             apply_step(&mut feed, step);
         }
-        let mut source_prefix = project(
+        let source_prefix = project(
             source_initial.clone(), &feed.intents,
             &feed.records.iter().filter(|record| record.header().seq.get() < branched_at).cloned().collect::<Vec<_>>(),
             &feed.reads,
         ).unwrap().views;
-        if source_clear_join {
-            let clear = "plak:new:source-joined".to_owned();
-            feed.intents.workflow_requests.push(WorkflowRequest {
-                operation_id: clear.clone(), source_locator: source,
-                kind: SessionWorkflowKind::New,
-            });
-            source_prefix.state.workflows.insert(clear, WorkflowCompletion {
-                admitted_at: Some(1), settled: Some(WorkflowSettlement::Published {
-                    target: FeedLocator { session_id: id(9001), branch_id: id(9002), checkpoint_id: id(9003) },
-                }),
-            });
-        }
         let source_run = project(source_prefix.clone(), &feed.intents, &feed.records, &feed.reads).unwrap();
         prop_assert_eq!(source_run.writes.successors.len(), 1);
         let successor = &source_run.writes.successors[0];
@@ -1775,14 +1746,11 @@ fn a_recovery_required_terminal_pauses_until_the_next_user_prompt() {
     assert_eq!(views.pause_cause(&feed.intents), None);
 }
 
-/// A compact row carries the settled figures and counts once; a scheduled
-/// pass that did not compact pauses by its request, a manual one does not.
+/// A compact row carries the settled figures and counts once; a pass that
+/// did not compact does not pause the session.
 #[test]
-fn compact_rows_carry_the_settled_figures_and_a_scheduled_miss_pauses() {
-    let feed = feed_of(&[Step::Compact {
-        compacted: true,
-        scheduled: false,
-    }]);
+fn compact_rows_carry_the_settled_figures_and_a_miss_does_not_pause() {
+    let feed = feed_of(&[Step::Compact { compacted: true }]);
     let views = project_all(&feed).views;
     let compact = rows(&views)
         .into_iter()
@@ -1793,18 +1761,8 @@ fn compact_rows_carry_the_settled_figures_and_a_scheduled_miss_pauses() {
     assert_eq!(compact.subject.as_deref(), Some("199.7k → 12.4k"));
     assert!(compact.started_at_ms < compact.finished_at_ms);
     assert_eq!(views.state.counters.compactions, 1);
-    for scheduled in [true, false] {
-        let feed = feed_of(&[Step::Compact {
-            compacted: false,
-            scheduled,
-        }]);
-        let pause = project_all(&feed).views.pause_cause(&feed.intents);
-        assert_eq!(
-            matches!(pause, Some(PauseCause::CompactionNotApplied { .. })),
-            scheduled
-        );
-        assert!(scheduled || pause.is_none());
-    }
+    let feed = feed_of(&[Step::Compact { compacted: false }]);
+    assert_eq!(project_all(&feed).views.pause_cause(&feed.intents), None);
 }
 
 #[test]
@@ -2126,10 +2084,10 @@ fn pruned_items_derive_one_not_retained_marker() {
     );
 }
 
-/// Retention consumes an old submission or workflow request only when its
-/// retained facts are gone: an existing delivery or completion is kept.
+/// Retention consumes an old submission only when its retained facts are
+/// gone: an existing delivery is kept.
 #[test]
-fn old_anchors_preserve_retained_command_and_workflow_facts() {
+fn old_anchors_preserve_retained_command_facts() {
     let submission = Submission {
         command_id: "old-command".into(),
         kind: SubmissionKind::RootStart,
@@ -2139,63 +2097,34 @@ fn old_anchors_preserve_retained_command_and_workflow_facts() {
         canonical_command: "prompt".into(),
         submitted_at_ms: 1,
     };
-    let request = WorkflowRequest {
-        operation_id: "old-workflow".into(),
-        kind: SessionWorkflowKind::Compact(ProductCompactReason::Scheduled),
-        source_locator: SessionLocator::new(id(1), id(2), id(3)),
-    };
     let mut intents = ProductIntents::default();
     intents
         .submission_anchors
         .insert(submission.command_id.clone(), 1);
     intents.submissions.push(submission.clone());
-    intents
-        .workflow_anchors
-        .insert(request.operation_id.clone(), 1);
-    intents.workflow_requests.push(request.clone());
     let deliveries = [
         Delivery::Accepted,
         Delivery::Rejected {
             error: "busy".into(),
         },
     ];
-    for (delivery, settled) in deliveries
-        .into_iter()
-        .zip([None, Some(WorkflowSettlement::NoEligibleRange)])
-    {
+    for delivery in deliveries {
         let mut views = SessionViews::empty();
         views.state.retained_from = Some(10);
-        let completion = WorkflowCompletion {
-            admitted_at: Some(10),
-            settled,
-        };
         views
             .state
             .deliveries
             .insert(submission.command_id.clone(), delivery.clone());
-        views
-            .state
-            .workflows
-            .insert(request.operation_id.clone(), completion.clone());
 
         views.consume_before_retention(&intents);
         views.consume_before_retention(&intents);
         assert_eq!(views.state.deliveries[&submission.command_id], delivery);
-        assert_eq!(views.state.workflows[&request.operation_id], completion);
 
         views.state.deliveries.clear();
-        views.state.workflows.clear();
         views.consume_before_retention(&intents);
         assert_eq!(
             views.state.deliveries[&submission.command_id],
             Delivery::Consumed
-        );
-        assert_eq!(
-            views.state.workflows[&request.operation_id],
-            WorkflowCompletion {
-                admitted_at: None,
-                settled: Some(WorkflowSettlement::Consumed),
-            }
         );
     }
 }
@@ -2207,10 +2136,7 @@ fn old_anchors_preserve_retained_command_and_workflow_facts() {
 fn retained_window_rows_cannot_precede_or_evict_the_seeded_canonical_tail() {
     let feed = feed_of(&[
         prompt(1, End::Interrupted),
-        Step::Compact {
-            compacted: true,
-            scheduled: false,
-        },
+        Step::Compact { compacted: true },
         Step::Process { terminal: true },
     ]);
     let live = project_all(&feed).views;

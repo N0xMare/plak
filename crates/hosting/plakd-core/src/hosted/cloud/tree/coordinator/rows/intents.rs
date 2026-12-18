@@ -2,12 +2,10 @@ use super::{
     Bind, ProductIntents, Result, Row, Shape, Sql, Text, TreeStoreError, bind_identity, cells,
     decode, encode, integer, optional, sql_i64, unsigned,
 };
+use crate::hosted::sessions::TranscriptRow;
 use crate::hosted::sessions::projector::{
     AnchoredIntent, OperatorNotice, RootContinuation, RootInterrupt, Submission, SubmissionKind,
-    WorkflowRequest, submission_identity_prefix,
-};
-use crate::hosted::sessions::{
-    ProductCompactReason, SessionWorkflowKind, SwitchSelection, TranscriptRow,
+    submission_identity_prefix,
 };
 
 const SUBMISSIONS: &str = concat!(
@@ -221,37 +219,6 @@ pub(in super::super) fn intents(tx: &impl Sql, id: &str) -> Result<ProductIntent
             .submission_anchors
             .insert(submission.command_id.clone(), anchor);
         intents.submissions.push(submission);
-    }
-    for row in cells::scan(
-        tx,
-        concat!(
-            "SELECT operation_id,source_locator,kind,compact_reason,selection,",
-            sql_i64!("anchor"),
-            " FROM workflow_requests WHERE session_id=?1 ORDER BY rowid"
-        ),
-        session,
-    )? {
-        let kind = match row.text(2)? {
-            "compact" => SessionWorkflowKind::Compact(
-                ProductCompactReason::parse(row.text(3)?).ok_or(Shape)?,
-            ),
-            "new" => SessionWorkflowKind::New,
-            "fork" => SessionWorkflowKind::Fork,
-            "rebind" => SessionWorkflowKind::Rebind(decode(&cells::text(tx, &row, 4)?)?),
-            "switch" => SessionWorkflowKind::Switch(Box::new(
-                SwitchSelection::decode(&cells::text(tx, &row, 4)?).map_err(|_| Shape)?,
-            )),
-            _ => return Err(Shape.into()),
-        };
-        let operation_id = row.text(0)?.to_owned();
-        intents
-            .workflow_anchors
-            .insert(operation_id.clone(), unsigned(&row, 5)?);
-        intents.workflow_requests.push(WorkflowRequest {
-            operation_id,
-            source_locator: row.text(1)?.parse().map_err(|_| Shape)?,
-            kind,
-        });
     }
     for row in cells::scan(
         tx,

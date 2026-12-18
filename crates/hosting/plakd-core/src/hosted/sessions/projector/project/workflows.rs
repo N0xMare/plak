@@ -1,8 +1,8 @@
 use super::{
     Anchored, FeedBranchTransition, FeedChange, FeedFact, FeedLocator, FeedWorkflowKind,
-    FeedWorkflowOutcome, LineageStep, NoticeScope, PauseCause, ProductCompactReason, ProjectError,
-    RowKey, Successor, TranscriptProjector, TranscriptRow, WorkflowCompletion, WorkflowSettlement,
-    compact_pass_label, compact_terminal_subject, project, tool_row, workflow_hex,
+    FeedWorkflowOutcome, LineageStep, NoticeScope, PauseCause, ProjectError, RowKey, Successor,
+    TranscriptProjector, TranscriptRow, WorkflowCompletion, WorkflowSettlement, compact_pass_label,
+    compact_terminal_subject, project, tool_row, workflow_hex,
 };
 
 impl TranscriptProjector<'_> {
@@ -45,11 +45,6 @@ impl TranscriptProjector<'_> {
             // The source's turns stay on the source's ledger.
             inherited.state.usage = super::super::SessionUsage::default();
             inherited.state.last_turn = None;
-            for request in &self.intents.workflow_requests {
-                if request.kind == crate::hosted::sessions::SessionWorkflowKind::New {
-                    inherited.state.workflows.remove(&request.operation_id);
-                }
-            }
             inherited.state.lineage.push(LineageStep {
                 branch_id: header.branch_id,
                 from_seq: header.seq.get(),
@@ -199,26 +194,6 @@ impl TranscriptProjector<'_> {
                 NoticeScope::Compaction,
                 crate::hosted::projection_text::COMPACT_FAILED_DETAIL,
             )),
-        }
-        let pass_pauses = operation_id
-            .and_then(|id| self.intents.workflow_request(id))
-            .and_then(super::intents::WorkflowRequest::compact_reason)
-            .is_some_and(|reason| {
-                matches!(
-                    reason,
-                    ProductCompactReason::Scheduled | ProductCompactReason::CapacityRecovery
-                )
-            });
-        if pass_pauses
-            && !matches!(outcome, FeedWorkflowOutcome::Compacted { .. })
-            && let Some(operation_id) = operation_id
-        {
-            self.views.state.pause = Some(Anchored {
-                anchor: self.seq(),
-                value: Some(PauseCause::CompactionNotApplied {
-                    operation_id: operation_id.to_owned(),
-                }),
-            });
         }
     }
 }

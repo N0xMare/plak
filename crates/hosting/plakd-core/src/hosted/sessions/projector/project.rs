@@ -13,6 +13,7 @@ use plakous::sessions::feed::{
     FeedTurnOutcome, FeedWorkflowKind, FeedWorkflowOutcome,
 };
 
+use super::compaction_call_id;
 use super::intents::ProductIntents;
 use super::reads::{
     CallRead, CallTarget, ProjectorReads, ReadActor, ReadItem, ReadPart, ReadRequest, ReadValue,
@@ -22,15 +23,13 @@ use super::views::{
     Anchored, CallView, Delivery, Lane, LineageStep, OpenTurn, PauseCause, ProcessTrack, RowKey,
     SessionViews, WorkflowCompletion, WorkflowSettlement,
 };
-use super::{compaction_call_id, intents};
 use crate::hosted::projection_text::{
     abandoned_turn_operator_detail, abandoned_turn_operator_line, compact_terminal_subject,
     completed_tool_state, compose_counts_subject, host_owns_subject, projected_tool_subject,
 };
 use crate::hosted::projection_tool_rows::{projected_tool_row as tool_row, settle_tool_row};
 use crate::hosted::sessions::{
-    MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_LINES, NoticeScope, ProductCompactReason, ToolItem,
-    TranscriptRow, bound_row,
+    MAX_TRANSCRIPT_BYTES, MAX_TRANSCRIPT_LINES, NoticeScope, ToolItem, TranscriptRow, bound_row,
 };
 
 mod commands;

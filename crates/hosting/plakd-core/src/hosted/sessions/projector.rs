@@ -19,7 +19,7 @@ pub(crate) use intents::submission_identity_prefix;
 pub use intents::{
     AnchoredIntent, OperatorNotice, ProductIntents, RootContinuation, RootContinuationCause,
     RootContinuationDecision, RootInterrupt, RootInterruptCause, RootLossIntent, RootStopAnchor,
-    Submission, SubmissionKind, WorkflowRequest,
+    Submission, SubmissionKind,
 };
 #[cfg(test)]
 use project::rebuild_behind_retention;
