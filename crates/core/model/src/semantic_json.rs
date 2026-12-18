@@ -51,7 +51,7 @@ pub enum SemanticJsonError {
     /// A number loses lexical meaning when admitted as binary64.
     #[error("semantic JSON number is outside the portable numeric contract")]
     Numeric,
-    /// A schema uses meaning outside `PortableToolSchemaV1`.
+    /// A schema uses meaning outside its portable schema revision.
     #[error("portable tool schema is invalid: {0}")]
     InvalidSchema(&'static str),
     /// A value does not satisfy a portable schema.
@@ -72,6 +72,24 @@ pub struct SemanticJsonV1 {
 }
 
 impl SemanticJsonV1 {
+    /// Maximum raw bytes [`Self::parse`] accepts.
+    #[must_use]
+    pub const fn maximum_bytes() -> usize {
+        MAX_BYTES
+    }
+
+    /// Maximum nesting depth of one semantic value.
+    #[must_use]
+    pub const fn maximum_depth() -> usize {
+        MAX_DEPTH
+    }
+
+    /// Maximum node count of one semantic value.
+    #[must_use]
+    pub const fn maximum_nodes() -> usize {
+        MAX_NODES
+    }
+
     /// Maximum UTF-8 bytes in one decoded canonical JSON string.
     #[must_use]
     pub const fn maximum_string_bytes() -> usize {
@@ -235,15 +253,7 @@ impl PortableToolSchemaV1 {
     /// Returns a content-free error when the document is outside the exact V1 contract.
     pub fn new(document: Value) -> Result<Self, SemanticJsonError> {
         let document = SemanticJsonV1::from_value(document)?;
-        if document.canonical_bytes().len() > MAX_SCHEMA_BYTES {
-            return Err(SemanticJsonError::InvalidSchema(
-                "schema byte budget exceeded",
-            ));
-        }
-        let mut string_bytes = 0;
-        validate_schema_strings(document.value(), &mut string_bytes)?;
-        let mut budget = SchemaBudget::default();
-        validate_schema_node(document.value(), true, 0, &mut budget)?;
+        validate_portable_schema(&document, PortableSchemaRevision::V1)?;
         let digest = Digest::sha256(
             DigestDomain::ToolDefinition,
             PORTABLE_TOOL_SCHEMA_REVISION,
@@ -288,6 +298,43 @@ impl PortableToolSchemaV1 {
     }
 }
 
+/// The keyword contract of one portable tool-schema revision.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(crate) enum PortableSchemaRevision {
+    /// Every property is required and no bound keyword is admitted.
+    V1,
+    /// `required` may be a duplicate-free subset, and the six bound keywords
+    /// are admitted on the types they apply to.
+    V2,
+}
+
+const BOUND_KEYWORDS: [&str; 6] = [
+    "minimum",
+    "maximum",
+    "minLength",
+    "maxLength",
+    "minItems",
+    "maxItems",
+];
+
+/// Validates a schema document against one revision's shape and fixed bounds.
+pub(crate) fn validate_portable_schema(
+    document: &SemanticJsonV1,
+    revision: PortableSchemaRevision,
+) -> Result<(), SemanticJsonError> {
+    if document.canonical_bytes().len() > MAX_SCHEMA_BYTES {
+        return Err(invalid_schema("schema byte budget exceeded"));
+    }
+    validate_schema_strings(document.value(), &mut 0)?;
+    validate_schema_node(
+        document.value(),
+        true,
+        0,
+        &mut SchemaBudget::default(),
+        revision,
+    )
+}
+
 #[derive(Default)]
 struct SchemaBudget {
     nodes: usize,
@@ -299,20 +346,19 @@ fn validate_schema_node(
     root: bool,
     depth: usize,
     budget: &mut SchemaBudget,
+    revision: PortableSchemaRevision,
 ) -> Result<(), SemanticJsonError> {
     if depth > MAX_SCHEMA_DEPTH {
-        return Err(SemanticJsonError::InvalidSchema("schema depth exceeds V1"));
+        return Err(invalid_schema("schema depth exceeds its bound"));
     }
     budget.nodes = budget.nodes.saturating_add(1);
     if budget.nodes > MAX_SCHEMA_NODES {
-        return Err(SemanticJsonError::InvalidSchema(
-            "schema node count exceeds V1",
-        ));
+        return Err(invalid_schema("schema node count exceeds its bound"));
     }
-    let object = schema.as_object().ok_or(SemanticJsonError::InvalidSchema(
-        "schema nodes must be objects",
-    ))?;
-    let allowed = [
+    let object = schema
+        .as_object()
+        .ok_or(invalid_schema("schema nodes must be objects"))?;
+    let core = [
         "$schema",
         "title",
         "description",
@@ -323,147 +369,177 @@ fn validate_schema_node(
         "items",
         "enum",
     ];
-    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return Err(SemanticJsonError::InvalidSchema("unsupported keyword"));
+    if object.keys().any(|key| {
+        !core.contains(&key.as_str())
+            && (revision == PortableSchemaRevision::V1 || !BOUND_KEYWORDS.contains(&key.as_str()))
+    }) {
+        return Err(invalid_schema("unsupported keyword"));
     }
     if !root && object.contains_key("$schema") {
-        return Err(SemanticJsonError::InvalidSchema("$schema is root-only"));
+        return Err(invalid_schema("$schema is root-only"));
     }
     if root && object.get("$schema").and_then(Value::as_str) != Some(SCHEMA_URI) {
-        return Err(SemanticJsonError::InvalidSchema(
-            "the exact root dialect URI is required",
-        ));
+        return Err(invalid_schema("the exact root dialect URI is required"));
     }
     for field in ["title", "description"] {
-        if let Some(text) = object.get(field).and_then(Value::as_str) {
-            let _ = text;
-        } else if object.contains_key(field) {
-            return Err(SemanticJsonError::InvalidSchema(
-                "title and description must be strings",
-            ));
+        if object.contains_key(field) && object.get(field).and_then(Value::as_str).is_none() {
+            return Err(invalid_schema("title and description must be strings"));
         }
     }
     let kind = object
         .get("type")
         .and_then(Value::as_str)
-        .ok_or(SemanticJsonError::InvalidSchema("type is required"))?;
+        .ok_or(invalid_schema("type is required"))?;
     if root && kind != "object" {
-        return Err(SemanticJsonError::InvalidSchema(
-            "schema root must be object",
-        ));
+        return Err(invalid_schema("schema root must be object"));
     }
-    if !matches!(
-        kind,
-        "object" | "array" | "string" | "number" | "integer" | "boolean"
-    ) {
-        return Err(SemanticJsonError::InvalidSchema("unsupported type"));
+    let applicable: &[&str] = match kind {
+        "object" => &["properties", "required", "additionalProperties"],
+        "array" => &["items", "minItems", "maxItems"],
+        "string" => &["enum", "minLength", "maxLength"],
+        "number" | "integer" => &["enum", "minimum", "maximum"],
+        "boolean" => &["enum"],
+        _ => return Err(invalid_schema("unsupported type")),
+    };
+    if object.keys().any(|key| {
+        !matches!(key.as_str(), "$schema" | "title" | "description" | "type")
+            && !applicable.contains(&key.as_str())
+    }) {
+        return Err(invalid_schema("keyword does not apply to type"));
     }
     match kind {
-        "object" => {
-            let properties = object.get("properties").and_then(Value::as_object).ok_or(
-                SemanticJsonError::InvalidSchema("object properties are required"),
-            )?;
-            if properties.len() > MAX_PROPERTIES_PER_OBJECT {
-                return Err(SemanticJsonError::InvalidSchema(
-                    "too many object properties",
-                ));
-            }
-            budget.properties = budget.properties.saturating_add(properties.len());
-            if budget.properties > MAX_PROPERTIES_TOTAL {
-                return Err(SemanticJsonError::InvalidSchema(
-                    "too many total properties",
-                ));
-            }
-            if object.get("additionalProperties") != Some(&Value::Bool(false)) {
-                return Err(SemanticJsonError::InvalidSchema("objects must be closed"));
-            }
-            let required = object.get("required").and_then(Value::as_array).ok_or(
-                SemanticJsonError::InvalidSchema("required must be an array"),
-            )?;
-            if required.len() != properties.len() {
-                return Err(SemanticJsonError::InvalidSchema(
-                    "every property must be required exactly once",
-                ));
-            }
-            let mut names = HashSet::new();
-            for name in required {
-                let name = name.as_str().ok_or(SemanticJsonError::InvalidSchema(
-                    "required names must be strings",
-                ))?;
-                if !properties.contains_key(name) || !names.insert(name) {
-                    return Err(SemanticJsonError::InvalidSchema(
-                        "required contains an unknown or duplicate property",
-                    ));
-                }
-            }
-            for (name, child) in properties {
-                let _ = name;
-                validate_schema_node(child, false, depth + 1, budget)?;
-            }
-            reject_keywords(object, &["items", "enum"])?;
-        }
+        "object" => validate_object_schema(object, depth, budget, revision)?,
         "array" => {
-            reject_keywords(
-                object,
-                &["properties", "required", "additionalProperties", "enum"],
-            )?;
-            validate_schema_node(
-                object
-                    .get("items")
-                    .ok_or(SemanticJsonError::InvalidSchema("array items are required"))?,
-                false,
-                depth + 1,
-                budget,
-            )?;
+            validate_length_bounds(object, "minItems", "maxItems")?;
+            let items = object
+                .get("items")
+                .ok_or(invalid_schema("array items are required"))?;
+            validate_schema_node(items, false, depth + 1, budget, revision)?;
         }
-        _ => reject_keywords(
-            object,
-            &["properties", "required", "additionalProperties", "items"],
-        )?,
+        "string" => validate_length_bounds(object, "minLength", "maxLength")?,
+        "number" | "integer" => validate_numeric_bounds(object, kind)?,
+        _ => {}
     }
-    if let Some(values) = object.get("enum") {
-        if matches!(kind, "object" | "array") {
-            return Err(SemanticJsonError::InvalidSchema("enum must be scalar"));
-        }
-        let values = values
-            .as_array()
-            .ok_or(SemanticJsonError::InvalidSchema("enum must be an array"))?;
-        if values.is_empty() || values.len() > MAX_ENUM_ENTRIES {
-            return Err(SemanticJsonError::InvalidSchema("enum size is outside V1"));
-        }
-        let mut seen = HashSet::new();
-        for value in values {
-            if !instance_type_matches(kind, value)
-                || matches!(value, Value::Array(_) | Value::Object(_))
-            {
-                return Err(SemanticJsonError::InvalidSchema(
-                    "enum values must match the scalar type",
-                ));
-            }
-            let encoded = canonicalize(value)?;
-            if !seen.insert(encoded) {
-                return Err(SemanticJsonError::InvalidSchema(
-                    "enum contains a duplicate",
-                ));
-            }
-        }
-    }
-    Ok(())
+    validate_enum(object, kind)
 }
 
-fn reject_keywords(
+fn validate_object_schema(
     object: &Map<String, Value>,
-    forbidden: &[&str],
+    depth: usize,
+    budget: &mut SchemaBudget,
+    revision: PortableSchemaRevision,
 ) -> Result<(), SemanticJsonError> {
-    if forbidden.iter().any(|key| object.contains_key(*key)) {
-        return Err(SemanticJsonError::InvalidSchema(
-            "keyword does not apply to type",
+    let properties = object
+        .get("properties")
+        .and_then(Value::as_object)
+        .ok_or(invalid_schema("object properties are required"))?;
+    if properties.len() > MAX_PROPERTIES_PER_OBJECT {
+        return Err(invalid_schema("too many object properties"));
+    }
+    budget.properties = budget.properties.saturating_add(properties.len());
+    if budget.properties > MAX_PROPERTIES_TOTAL {
+        return Err(invalid_schema("too many total properties"));
+    }
+    if object.get("additionalProperties") != Some(&Value::Bool(false)) {
+        return Err(invalid_schema("objects must be closed"));
+    }
+    let required = object
+        .get("required")
+        .and_then(Value::as_array)
+        .ok_or(invalid_schema("required must be an array"))?;
+    let mut names = HashSet::with_capacity(required.len());
+    for name in required {
+        let name = name
+            .as_str()
+            .ok_or(invalid_schema("required names must be strings"))?;
+        if !properties.contains_key(name) || !names.insert(name) {
+            return Err(invalid_schema(
+                "required contains an unknown or duplicate property",
+            ));
+        }
+    }
+    if revision == PortableSchemaRevision::V1 && names.len() != properties.len() {
+        return Err(invalid_schema(
+            "every property must be required exactly once",
         ));
     }
+    for child in properties.values() {
+        validate_schema_node(child, false, depth + 1, budget, revision)?;
+    }
     Ok(())
 }
 
-fn validate_instance(schema: &Value, value: &Value) -> Result<(), SemanticJsonError> {
+fn validate_length_bounds(
+    object: &Map<String, Value>,
+    minimum: &str,
+    maximum: &str,
+) -> Result<(), SemanticJsonError> {
+    let parse = |field| {
+        object
+            .get(field)
+            .map(|value| {
+                length_bound(value).ok_or(invalid_schema("length bounds must be unsigned integers"))
+            })
+            .transpose()
+    };
+    let lower = parse(minimum)?;
+    let upper = parse(maximum)?;
+    if lower.zip(upper).is_some_and(|(lower, upper)| lower > upper) {
+        return Err(invalid_schema("minimum bound exceeds maximum"));
+    }
+    Ok(())
+}
+
+fn validate_numeric_bounds(
+    object: &Map<String, Value>,
+    kind: &str,
+) -> Result<(), SemanticJsonError> {
+    let parse = |field| {
+        object
+            .get(field)
+            .map(|value| {
+                if !instance_type_matches(kind, value) {
+                    return Err(invalid_schema("numeric bound does not match its type"));
+                }
+                value
+                    .as_f64()
+                    .filter(|value| value.is_finite())
+                    .ok_or(invalid_schema("numeric bound is unsafe"))
+            })
+            .transpose()
+    };
+    let lower = parse("minimum")?;
+    let upper = parse("maximum")?;
+    if lower.zip(upper).is_some_and(|(lower, upper)| lower > upper) {
+        return Err(invalid_schema("minimum bound exceeds maximum"));
+    }
+    Ok(())
+}
+
+fn validate_enum(object: &Map<String, Value>, kind: &str) -> Result<(), SemanticJsonError> {
+    let Some(values) = object.get("enum") else {
+        return Ok(());
+    };
+    let values = values
+        .as_array()
+        .ok_or(invalid_schema("enum must be an array"))?;
+    if values.is_empty() || values.len() > MAX_ENUM_ENTRIES {
+        return Err(invalid_schema("enum size is outside its bounds"));
+    }
+    let mut seen = HashSet::with_capacity(values.len());
+    for value in values {
+        if !instance_type_matches(kind, value) {
+            return Err(invalid_schema("enum values must match the scalar type"));
+        }
+        if !seen.insert(canonicalize(value)?) {
+            return Err(invalid_schema("enum contains a duplicate"));
+        }
+    }
+    Ok(())
+}
+
+/// Validates an admitted value against an admitted schema node of either revision.
+pub(crate) fn validate_instance(schema: &Value, value: &Value) -> Result<(), SemanticJsonError> {
     let object = schema
         .as_object()
         .ok_or(SemanticJsonError::SchemaMismatch)?;
@@ -474,10 +550,10 @@ fn validate_instance(schema: &Value, value: &Value) -> Result<(), SemanticJsonEr
     if !instance_type_matches(kind, value) {
         return Err(SemanticJsonError::SchemaMismatch);
     }
+    // Both documents carry canonical numbers, so value equality is
+    // canonical equality.
     if let Some(values) = object.get("enum").and_then(Value::as_array)
-        && !values
-            .iter()
-            .any(|candidate| canonicalize(candidate).ok() == canonicalize(value).ok())
+        && !values.contains(value)
     {
         return Err(SemanticJsonError::SchemaMismatch);
     }
@@ -511,6 +587,7 @@ fn validate_instance(schema: &Value, value: &Value) -> Result<(), SemanticJsonEr
             }
         }
         ("array", Value::Array(values)) => {
+            validate_instance_length(object, values.len(), "minItems", "maxItems")?;
             for child in values {
                 validate_instance(
                     object
@@ -520,9 +597,54 @@ fn validate_instance(schema: &Value, value: &Value) -> Result<(), SemanticJsonEr
                 )?;
             }
         }
+        ("string", Value::String(text)) => {
+            validate_instance_length(object, text.chars().count(), "minLength", "maxLength")?;
+        }
+        ("number" | "integer", Value::Number(number)) => {
+            let number = number.as_f64().ok_or(SemanticJsonError::SchemaMismatch)?;
+            if object
+                .get("minimum")
+                .and_then(Value::as_f64)
+                .is_some_and(|minimum| number < minimum)
+                || object
+                    .get("maximum")
+                    .and_then(Value::as_f64)
+                    .is_some_and(|maximum| number > maximum)
+            {
+                return Err(SemanticJsonError::SchemaMismatch);
+            }
+        }
         _ => {}
     }
     Ok(())
+}
+
+fn validate_instance_length(
+    schema: &Map<String, Value>,
+    length: usize,
+    minimum: &str,
+    maximum: &str,
+) -> Result<(), SemanticJsonError> {
+    if schema
+        .get(minimum)
+        .and_then(length_bound)
+        .is_some_and(|minimum| length < minimum)
+        || schema
+            .get(maximum)
+            .and_then(length_bound)
+            .is_some_and(|maximum| length > maximum)
+    {
+        return Err(SemanticJsonError::SchemaMismatch);
+    }
+    Ok(())
+}
+
+fn length_bound(value: &Value) -> Option<usize> {
+    value.as_f64().and_then(|value| {
+        (value.is_finite() && value >= 0.0 && value.fract() == 0.0 && value <= MAX_SAFE_INTEGER_F64)
+            .then(|| value.to_string().parse().ok())
+            .flatten()
+    })
 }
 
 fn instance_type_matches(kind: &str, value: &Value) -> bool {
@@ -531,9 +653,9 @@ fn instance_type_matches(kind: &str, value: &Value) -> bool {
         "array" => value.is_array(),
         "string" => value.is_string(),
         "number" => value.as_f64().is_some_and(f64::is_finite),
-        "integer" => value
-            .as_f64()
-            .is_some_and(|v| v.fract() == 0.0 && v.abs() <= 9_007_199_254_740_991.0),
+        "integer" => value.as_f64().is_some_and(|number| {
+            number.is_finite() && number.fract() == 0.0 && number.abs() <= MAX_SAFE_INTEGER_F64
+        }),
         "boolean" => value.is_boolean(),
         _ => false,
     }
@@ -543,13 +665,11 @@ fn validate_schema_strings(value: &Value, total: &mut usize) -> Result<(), Seman
     match value {
         Value::String(text) => {
             if text.len() > MAX_SCHEMA_STRING_BYTES {
-                return Err(SemanticJsonError::InvalidSchema("schema string exceeds V1"));
+                return Err(invalid_schema("schema string exceeds its bound"));
             }
             *total = total.saturating_add(text.len());
             if *total > MAX_MODEL_VISIBLE_STRING_BYTES {
-                return Err(SemanticJsonError::InvalidSchema(
-                    "schema string budget exceeded",
-                ));
+                return Err(invalid_schema("schema string budget exceeded"));
             }
         }
         Value::Array(values) => {
@@ -566,6 +686,10 @@ fn validate_schema_strings(value: &Value, total: &mut usize) -> Result<(), Seman
         _ => {}
     }
     Ok(())
+}
+
+const fn invalid_schema(message: &'static str) -> SemanticJsonError {
+    SemanticJsonError::InvalidSchema(message)
 }
 
 fn validate_value_bounds(

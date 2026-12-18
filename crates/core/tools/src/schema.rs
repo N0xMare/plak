@@ -9,12 +9,7 @@ use serde_json::Value;
 
 use crate::{ToolRuntimeError, ToolRuntimeErrorKind};
 
-const SEMANTIC_JSON_V1_MAX_BYTES: usize = 1_048_576;
-const SEMANTIC_JSON_V1_MAX_DEPTH: usize = 32;
-const SEMANTIC_JSON_V1_MAX_NODES: usize = 32_768;
-const SEMANTIC_JSON_V1_MAX_STRING_BYTES: usize = 262_144;
-
-/// Registration limits layered below the model-owned fixed V1 schema bounds.
+/// Registration limits layered below the model-owned fixed schema bounds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SchemaLimits {
     /// Maximum canonical schema bytes accepted by this registry.
@@ -43,10 +38,10 @@ pub struct ArgumentLimits {
 impl Default for ArgumentLimits {
     fn default() -> Self {
         Self {
-            max_bytes: SEMANTIC_JSON_V1_MAX_BYTES,
-            max_depth: SEMANTIC_JSON_V1_MAX_DEPTH,
-            max_nodes: SEMANTIC_JSON_V1_MAX_NODES,
-            max_string_bytes: SEMANTIC_JSON_V1_MAX_STRING_BYTES,
+            max_bytes: SemanticJsonV1::maximum_bytes(),
+            max_depth: SemanticJsonV1::maximum_depth(),
+            max_nodes: SemanticJsonV1::maximum_nodes(),
+            max_string_bytes: SemanticJsonV1::maximum_string_bytes(),
         }
     }
 }
@@ -226,10 +221,10 @@ pub(crate) fn validate_argument_limits(limits: ArgumentLimits) -> Result<(), Too
     {
         return Err(invalid("tool input limits must be nonzero"));
     }
-    if limits.max_bytes > SEMANTIC_JSON_V1_MAX_BYTES
-        || limits.max_depth > SEMANTIC_JSON_V1_MAX_DEPTH
-        || limits.max_nodes > SEMANTIC_JSON_V1_MAX_NODES
-        || limits.max_string_bytes > SEMANTIC_JSON_V1_MAX_STRING_BYTES
+    if limits.max_bytes > SemanticJsonV1::maximum_bytes()
+        || limits.max_depth > SemanticJsonV1::maximum_depth()
+        || limits.max_nodes > SemanticJsonV1::maximum_nodes()
+        || limits.max_string_bytes > SemanticJsonV1::maximum_string_bytes()
     {
         return Err(invalid(
             "tool input limits exceed SemanticJsonV1 fixed limits",
@@ -284,12 +279,8 @@ fn coerced(
     limits: ArgumentLimits,
 ) -> Result<SemanticJsonV1, ToolRuntimeError> {
     let document = schema.document().value();
-    let mut value = semantic.value().as_ref().clone();
-    if !coerce(document, &mut value) {
-        return Err(rejection(document, semantic.value()));
-    }
-    let coerced = SemanticJsonV1::from_value(value)
-        .map_err(|_| arguments("tool input is not valid structured semantic JSON"))?;
+    let coerced =
+        coerce_semantic(schema, semantic).ok_or_else(|| rejection(document, semantic.value()))?;
     // Wrapping adds one level and one node; the limits bind the coerced value.
     validate_structured_limits(coerced.value(), limits)?;
     schema
@@ -305,15 +296,22 @@ pub(crate) fn try_coerce_instance(
     schema: &PortableToolSchemaV2,
     raw: &str,
 ) -> Option<SemanticJsonV1> {
-    let semantic = SemanticJsonV1::parse(raw).ok()?;
-    let document = schema.document().value();
-    let mut value = semantic.value().as_ref().clone();
-    if !coerce(document, &mut value) {
-        return None;
-    }
-    let coerced = SemanticJsonV1::from_value(value).ok()?;
+    let coerced = coerce_semantic(schema, &SemanticJsonV1::parse(raw).ok()?)?;
     schema.validate(&coerced).ok()?;
     Some(coerced)
+}
+
+/// Applies [`coerce`] to `semantic`, returning `None` when nothing changed or
+/// the rewritten value is not semantic JSON.
+fn coerce_semantic(
+    schema: &PortableToolSchemaV2,
+    semantic: &SemanticJsonV1,
+) -> Option<SemanticJsonV1> {
+    let mut value = semantic.value().as_ref().clone();
+    if !coerce(schema.document().value(), &mut value) {
+        return None;
+    }
+    SemanticJsonV1::from_value(value).ok()
 }
 
 fn rejection(schema: &Value, input: &Value) -> ToolRuntimeError {

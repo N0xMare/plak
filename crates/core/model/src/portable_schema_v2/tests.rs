@@ -1,5 +1,7 @@
 use super::*;
-use serde_json::json;
+use serde_json::{Map, json};
+
+const DRAFT_2020_12_URI: &str = "https://json-schema.org/draft/2020-12/schema";
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -165,12 +167,12 @@ fn portable_v2_enforces_only_the_approved_scalar_and_collection_bounds() -> Test
 
 #[test]
 fn portable_v2_retains_fixed_width_depth_enum_and_string_bounds() {
-    let properties = (0..=PORTABLE_SCHEMA_MAX_PROPERTIES_PER_OBJECT)
+    let properties = (0..=64)
         .map(|index| (format!("p{index}"), json!({"type":"boolean"})))
         .collect();
     assert!(PortableToolSchemaV2::new(v2_root(properties, vec![])).is_err());
 
-    let values = (0..=PORTABLE_SCHEMA_MAX_ENUM_ENTRIES)
+    let values = (0..=128)
         .map(|index| json!(format!("v{index}")))
         .collect::<Vec<_>>();
     assert!(
@@ -182,7 +184,7 @@ fn portable_v2_retains_fixed_width_depth_enum_and_string_bounds() {
     );
 
     let mut child = json!({"type":"boolean"});
-    for _ in 0..=PORTABLE_SCHEMA_MAX_DEPTH {
+    for _ in 0..=8 {
         child = json!({"type":"array","items":child});
     }
     assert!(
@@ -195,7 +197,7 @@ fn portable_v2_retains_fixed_width_depth_enum_and_string_bounds() {
                 "x".into(),
                 json!({
                     "type":"string",
-                    "description":"x".repeat(PORTABLE_SCHEMA_MAX_STRING_BYTES + 1)
+                    "description":"x".repeat(4_096 + 1)
                 })
             )]),
             vec![],
