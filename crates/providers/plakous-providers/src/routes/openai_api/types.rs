@@ -7,9 +7,7 @@ use super::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::{OpenAiPlatformModel, SelectedProviderConfiguration};
-use crate::codec::responses::ResponsesStreamLimits;
 use serde::{Deserialize, Deserializer, Serialize};
-use std::time::Duration;
 use url::Url;
 
 /// The only harness profile admitted by this manifest revision.
@@ -27,82 +25,13 @@ const OPENAI_PLATFORM_MODEL_MANIFEST_REVIEWED_AT_UNIX_SECONDS: u64 = 1_794_873_6
 /// the calendar.
 pub const OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS: u64 =
     OPENAI_PLATFORM_MODEL_MANIFEST_REVIEWED_AT_UNIX_SECONDS + 90 * 86_400;
-const DEFAULT_OPENAI_OPERATION_TIMEOUT: Duration = Duration::from_secs(120);
-const DEFAULT_OPENAI_EVENT_CHANNEL_CAPACITY: usize = 64;
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct StandardOpenAiHttpConfig {
-    operation_timeout: Duration,
-    event_channel_capacity: usize,
-    responses_limits: ResponsesStreamLimits,
-}
-
-impl From<StandardOpenAiHttpConfig> for crate::dispatch::DispatchLimits {
-    fn from(config: StandardOpenAiHttpConfig) -> Self {
-        Self {
-            head_timeout: config.operation_timeout,
-            channel_capacity: config.event_channel_capacity,
-            sse: config.responses_limits.sse_limits(),
-            max_bytes: config.responses_limits.max_total_bytes(),
-            max_events: config.responses_limits.max_events(),
-            ..Self::default()
-        }
-    }
-}
-
-impl Default for StandardOpenAiHttpConfig {
-    fn default() -> Self {
-        Self {
-            operation_timeout: DEFAULT_OPENAI_OPERATION_TIMEOUT,
-            event_channel_capacity: DEFAULT_OPENAI_EVENT_CHANNEL_CAPACITY,
-            responses_limits: ResponsesStreamLimits::default(),
-        }
-    }
-}
-
-impl StandardOpenAiHttpConfig {
-    /// Creates explicit nonzero operation, delivery, and family decoder bounds.
-    pub fn new(
-        operation_timeout: Duration,
-        event_channel_capacity: usize,
-        responses_limits: ResponsesStreamLimits,
-    ) -> Result<Self, StandardOpenAiHttpBuildError> {
-        if operation_timeout.is_zero() || event_channel_capacity == 0 {
-            return Err(StandardOpenAiHttpBuildError::InvalidPolicy);
-        }
-        Ok(Self {
-            operation_timeout,
-            event_channel_capacity,
-            responses_limits,
-        })
-    }
-
-    /// Returns the dispatch timeout: it bounds preflight, retry waits and each
-    /// exchange up to its response head, never a streaming body.
-    #[must_use]
-    pub const fn operation_timeout(self) -> Duration {
-        self.operation_timeout
-    }
-
-    /// Returns the bounded live family-event channel capacity.
-    #[must_use]
-    pub const fn event_channel_capacity(self) -> usize {
-        self.event_channel_capacity
-    }
-
-    /// Returns the shared family stream bounds.
-    #[must_use]
-    pub const fn responses_limits(self) -> ResponsesStreamLimits {
-        self.responses_limits
-    }
-}
+/// The dispatch bounds of an `OpenAI` API or Codex route.
+pub type StandardOpenAiHttpConfig = crate::codec::responses::ResponsesHttpConfig;
 
 /// Failure to construct a strict shared-host `OpenAI` model.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 #[non_exhaustive]
 pub enum StandardOpenAiHttpBuildError {
-    /// A duration or channel bound was zero.
-    #[error("OpenAI shared-host policy bounds must be nonzero")]
-    InvalidPolicy,
     /// The selected target is not an admitted Codex subscription target.
     #[error("OpenAI shared-host execution requires an admitted Codex target")]
     UnsupportedRoute,

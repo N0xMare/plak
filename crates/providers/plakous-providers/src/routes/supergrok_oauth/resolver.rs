@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::time::Duration;
 
 use plakous_model::{
     Capability, CapabilityConstraints, CapabilitySet, CapacityCertificate, CapacityRule,
@@ -27,7 +26,7 @@ use super::{
 };
 use crate::auth::custody::AccountFacts;
 use crate::codec::responses::{
-    ResponsesProviderConfigurationError as ConfigError, ResponsesStreamLimits,
+    ResponsesProviderConfigurationError as ConfigError,
     configuration::compile_provider_configuration,
 };
 use crate::codec::side::{SideRoute, lowest_effort};
@@ -47,71 +46,7 @@ const MEASUREMENT_ID: &str = "xai-grok-responses-upper-bound";
 const MEASUREMENT_REVISION: &str = "release-2026-08-10-r3";
 
 /// Dispatch bounds of a `SuperGrok` route.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct StandardXaiHttpConfig {
-    operation_timeout: Duration,
-    event_channel_capacity: usize,
-    responses_limits: ResponsesStreamLimits,
-}
-
-impl Default for StandardXaiHttpConfig {
-    fn default() -> Self {
-        Self {
-            operation_timeout: Duration::from_secs(120),
-            event_channel_capacity: 64,
-            responses_limits: ResponsesStreamLimits::default(),
-        }
-    }
-}
-
-impl StandardXaiHttpConfig {
-    /// Explicit nonzero bounds.
-    ///
-    /// # Errors
-    /// Refuses a zero timeout or capacity.
-    pub fn new(
-        operation_timeout: Duration,
-        event_channel_capacity: usize,
-        responses_limits: ResponsesStreamLimits,
-    ) -> Result<Self, Error> {
-        if operation_timeout.is_zero() || event_channel_capacity == 0 {
-            return Err(Error::Request);
-        }
-        Ok(Self {
-            operation_timeout,
-            event_channel_capacity,
-            responses_limits,
-        })
-    }
-    /// The bound up to each response head.
-    #[must_use]
-    pub const fn operation_timeout(self) -> Duration {
-        self.operation_timeout
-    }
-    /// The live event channel capacity.
-    #[must_use]
-    pub const fn event_channel_capacity(self) -> usize {
-        self.event_channel_capacity
-    }
-    /// The stream bounds.
-    #[must_use]
-    pub const fn responses_limits(self) -> ResponsesStreamLimits {
-        self.responses_limits
-    }
-}
-
-impl From<StandardXaiHttpConfig> for crate::dispatch::DispatchLimits {
-    fn from(config: StandardXaiHttpConfig) -> Self {
-        Self {
-            head_timeout: config.operation_timeout,
-            channel_capacity: config.event_channel_capacity,
-            sse: config.responses_limits.sse_limits(),
-            max_bytes: config.responses_limits.max_total_bytes(),
-            max_events: config.responses_limits.max_events(),
-            ..Self::default()
-        }
-    }
-}
+pub type StandardXaiHttpConfig = crate::codec::responses::ResponsesHttpConfig;
 
 /// A catalog document one login read, which a host may share with its other
 /// lines of the same login. Adopted again only under the same subject,

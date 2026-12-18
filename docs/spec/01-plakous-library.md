@@ -5935,11 +5935,9 @@ Code owns the operation timeouts, which cannot exceed that caller deadline.
 Native Responses uses `NATIVE_INFERENCE_OPERATION_TIMEOUT` in
 `crates/plakous/src/subscriptions/responses_budget.rs`.
 Other routes use the dispatch default (`DispatchLimits` in
-`crates/providers/plakous-providers/src/dispatch/mod.rs`); the OpenAI API
-and SuperGrok configurations override it (`StandardOpenAiHttpConfig` in
-`crates/providers/plakous-providers/src/routes/openai_api/types.rs` and
-`StandardXaiHttpConfig` in
-`crates/providers/plakous-providers/src/routes/supergrok_oauth/resolver.rs`).
+`crates/providers/plakous-providers/src/dispatch/mod.rs`); the OpenAI API,
+Codex and SuperGrok configurations override it (`ResponsesHttpConfig` in
+`crates/providers/plakous-providers/src/codec/responses/limits.rs`).
 The driver supplies its model-operation start bound, not a paid-compaction
 body cutoff.
 Transport idle refreshes on every received frame, including comments. Body timeouts

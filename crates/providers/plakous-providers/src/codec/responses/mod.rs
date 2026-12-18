@@ -18,7 +18,7 @@ use crate::registry::{Api, Compat};
 
 pub mod compat;
 mod limits;
-pub use limits::{ResponsesStreamLimitError, ResponsesStreamLimits};
+pub use limits::{ResponsesHttpConfig, ResponsesStreamLimitError, ResponsesStreamLimits};
 #[cfg(any(feature = "openai", feature = "xai", feature = "openrouter"))]
 pub(crate) mod configuration;
 #[cfg(any(feature = "openai", feature = "xai", feature = "openrouter"))]
