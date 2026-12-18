@@ -25,12 +25,18 @@ pub use plakous_model::local_runtime::scope;
 /// host Fetch future is `!Send`, so it runs on the scoped local runtime and
 /// only its owned result crosses back, keeping callers' futures `Send`.
 /// Dropping the caller aborts the work. `None` is work that never finished.
-#[cfg(all(not(target_arch = "wasm32"), feature = "mcp"))]
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(feature = "mcp", feature = "external-agents")
+))]
 pub(crate) async fn detached<T>(work: impl Future<Output = T>) -> Option<T> {
     Some(work.await)
 }
 
-#[cfg(all(target_arch = "wasm32", any(feature = "mcp", feature = "web-fetch")))]
+#[cfg(all(
+    target_arch = "wasm32",
+    any(feature = "external-agents", feature = "mcp", feature = "web-fetch")
+))]
 pub(crate) fn detached<T: Send + 'static>(
     work: impl Future<Output = T> + 'static,
 ) -> impl Future<Output = Option<T>> + Send {

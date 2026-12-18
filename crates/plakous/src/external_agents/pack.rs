@@ -24,8 +24,9 @@ use serde_json::{Value, json};
 use super::{
     ExternalAgentError, ExternalAgentProvider, ExternalAgentState, ExternalMessage,
     ExternalThreadId, ExternalThreadSummary, ListRequest, ReadRequest, SendMessageRequest,
-    SpawnRequest, detached,
+    SpawnRequest,
 };
+use crate::runtime::detached;
 
 /// Most bytes of one tool output.
 pub const MAX_TOOL_OUTPUT_BYTES: usize = OUTPUT_BOUND as usize;
