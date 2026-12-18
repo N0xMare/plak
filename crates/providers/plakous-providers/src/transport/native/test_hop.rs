@@ -85,8 +85,6 @@ pub(in crate::transport) fn relaying_faults(client: &Client) -> HopFaults {
 #[allow(clippy::unused_async, reason = "the gateway hook awaits its selection")]
 pub(in crate::transport) async fn select(
     faults: &HopFaults,
-    _host: &str,
-    _path: &str,
     control: &ExchangeControl,
     limits: &Limits,
 ) -> Result<Selection, Failure> {

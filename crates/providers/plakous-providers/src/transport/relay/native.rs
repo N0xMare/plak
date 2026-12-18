@@ -11,8 +11,8 @@ use crate::transport::{
 };
 
 use super::{
-    Answer, Carrier, HopBody, HopResponse, RelayAttempt, RelayClient, RelayExchange, answer,
-    hop_failure, hop_limits, lost,
+    Answer, Carrier, HopBody, HopResponse, RelayAttempt, RelayClient, answer, hop_failure,
+    hop_limits, lost,
 };
 
 /// Where a credential gateway listens.
@@ -129,38 +129,32 @@ impl crate::transport::native::hooks::Relay for RelayClient {
         limits: &'a Limits,
         request: Request,
         control: ExchangeControl,
-        faults: test_hop::HopFaults,
+        faults: HopFaults,
     ) -> crate::transport::native::hooks::HookFuture<'a, Result<Response, Failure>> {
         Box::pin(self.relay(limits, request, control, faults))
     }
 }
 
-impl RelayExchange for test_hop::HopFaults {
-    type Response = Response;
+/// The gateway-hop faults a unit test plans for the relayed exchange; none
+/// in any other build.
+pub(super) use test_hop::HopFaults;
 
-    fn status(response: &Response) -> crate::transport::StatusCode {
-        response.status()
-    }
-
-    async fn send(&self, attempt: RelayAttempt<'_>) -> Result<Answer<Response>, Failure> {
-        let fault = test_hop::select(
-            self,
-            attempt.upstream_host,
-            attempt.upstream_path,
-            attempt.control,
-            attempt.hop.limits(),
-        )
-        .await?;
-        exchange_hop(
-            attempt.hop,
-            attempt.request,
-            attempt.limits,
-            attempt.control,
-            fault,
-            attempt.resume,
-        )
-        .await
-    }
+/// Sends one relay request on the hop, under `faults`, and reads the
+/// gateway's answer.
+pub(super) async fn send_attempt(
+    attempt: RelayAttempt<'_>,
+    faults: &HopFaults,
+) -> Result<Answer<Response>, Failure> {
+    let fault = test_hop::select(faults, attempt.control, attempt.hop.limits()).await?;
+    exchange_hop(
+        attempt.hop,
+        attempt.request,
+        attempt.limits,
+        attempt.control,
+        fault,
+        attempt.resume,
+    )
+    .await
 }
 
 impl InMemoryGateway {

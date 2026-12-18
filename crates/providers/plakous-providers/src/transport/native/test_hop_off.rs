@@ -41,8 +41,6 @@ pub(in crate::transport) const fn relaying_faults(_client: &Client) -> HopFaults
 )]
 pub(in crate::transport) async fn select(
     _faults: &HopFaults,
-    _host: &str,
-    _path_and_query: &str,
     _control: &ExchangeControl,
     _limits: &Limits,
 ) -> Result<Selection, Failure> {

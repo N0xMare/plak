@@ -464,16 +464,16 @@ impl RelayClient {
             };
             unsent(kind, "relay_request")
         })?;
-        self.relay(limits, request, control, BoundExchange).await
+        self.relay(limits, request, control).await
     }
 
-    async fn relay<E: RelayExchange>(
+    async fn relay(
         &self,
         limits: &Limits,
         request: Request,
         control: ExchangeControl,
-        exchange: E,
-    ) -> Result<E::Response, Failure> {
+        #[cfg(not(target_arch = "wasm32"))] faults: native::HopFaults,
+    ) -> Result<Relayed, Failure> {
         let (origin, method, path_and_query, headers, body) = request.into_parts();
         let prepared = Prepared::new(&headers)?;
         let scheme = if origin.is_plain_http() {
@@ -563,16 +563,15 @@ impl RelayClient {
                 limits,
                 control: &control,
                 resume,
-                #[cfg(not(target_arch = "wasm32"))]
-                upstream_host: origin.host(),
-                #[cfg(not(target_arch = "wasm32"))]
-                upstream_path: path_and_query.as_str(),
             };
-            let answer = exchange.send(exchange_attempt).await?;
+            #[cfg(target_arch = "wasm32")]
+            let answer = send_attempt(exchange_attempt).await?;
+            #[cfg(not(target_arch = "wasm32"))]
+            let answer = native::send_attempt(exchange_attempt, &faults).await?;
             // The fence the account's kept facts name may be stale: drop
             // them before anything asks again.
             if match &answer {
-                Answer::Relayed(response) => E::status(response) == StatusCode::UNAUTHORIZED,
+                Answer::Relayed(response) => response.status() == StatusCode::UNAUTHORIZED,
                 Answer::Refused(refusal) => !matches!(refusal, GatewayRefusal::Busy { .. }),
             } {
                 self.facts.invalidate(prepared.account.as_str());
@@ -628,56 +627,37 @@ impl RelayClient {
     }
 }
 
+/// One relay request on the gateway hop.
 struct RelayAttempt<'a> {
     hop: &'a Carrier,
     request: Request,
     limits: &'a Limits,
     control: &'a ExchangeControl,
     resume: Option<resume::Live>,
-    #[cfg(not(target_arch = "wasm32"))]
-    upstream_host: &'a str,
-    #[cfg(not(target_arch = "wasm32"))]
-    upstream_path: &'a str,
 }
 
-trait RelayExchange {
-    type Response;
-
-    /// The upstream status of a relayed response.
-    fn status(response: &Self::Response) -> StatusCode;
-
-    fn send(
-        &self,
-        attempt: RelayAttempt<'_>,
-    ) -> impl Future<Output = Result<Answer<Self::Response>, Failure>> + Send;
-}
-
+/// A relayed response as this target reads it.
 #[cfg(target_arch = "wasm32")]
-struct BoundExchange;
+type Relayed = RelayResponse;
+#[cfg(not(target_arch = "wasm32"))]
+type Relayed = crate::transport::Response;
 
+/// Sends one relay request and reads the gateway's answer.
 #[cfg(target_arch = "wasm32")]
-impl RelayExchange for BoundExchange {
-    type Response = RelayResponse;
-
-    fn status(response: &Self::Response) -> StatusCode {
-        response.status()
-    }
-
-    async fn send(&self, attempt: RelayAttempt<'_>) -> Result<Answer<Self::Response>, Failure> {
-        let response = attempt
-            .hop
-            .execute(attempt.request, attempt.control.clone())
-            .await
-            .map_err(hop_failure);
-        answer(
-            response,
-            attempt.limits,
-            attempt.control,
-            false,
-            attempt.resume,
-        )
+async fn send_attempt(attempt: RelayAttempt<'_>) -> Result<Answer<RelayResponse>, Failure> {
+    let response = attempt
+        .hop
+        .execute(attempt.request, attempt.control.clone())
         .await
-    }
+        .map_err(hop_failure);
+    answer(
+        response,
+        attempt.limits,
+        attempt.control,
+        false,
+        attempt.resume,
+    )
+    .await
 }
 
 /// The relay form of one prepared request's headers and its custody.
