@@ -78,7 +78,7 @@ range, and refuse the rest when the line is built.
 | `model` | string | The exact model id. See [Providers and accounts](providers-and-accounts.md#hosted-routes). |
 | `effort` | string or `null` | `none`, `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. The `anthropic` and `xai-api` routes require one the model publishes. |
 | `processing_tier` | string or `null` | Subscription routes only: `null` for Standard, `priority` or `ultrafast`. Must be `null` on API routes and OpenRouter. |
-| `composition` | composition | `direct`, `plakous-default`, `code-mode-js` or `code-mode-py`. `plakous-default` gives a model enrolled for Code Mode `code-mode-js` and every other model `direct`. The retired names still load: `native-ptc` and `js-ptc` as `code-mode-js`, `py-ptc` and `py-sdk` as `code-mode-py`. |
+| `composition` | composition | `direct`, `plakous-default`, `code-mode-js` or `code-mode-py`. `plakous-default` gives a model enrolled for Code Mode `code-mode-js` and every other model `direct`. The retired `native-ptc`, `js-ptc`, `py-ptc` and `py-sdk` are refused. |
 | `protocol` | `auto`, `chat`, `responses`, `messages` | Must be `auto` except on OpenRouter, whose hosted lines use Chat. |
 | `description` | string | The card a spawning model reads. |
 | `max_tier` | `read_only`, `mutate` | The template's capability ceiling. |
@@ -220,8 +220,8 @@ server the document lacks, or that sets an `Authorization` header instead of
   background; saving settings forgets every listing. A server that cannot be
   listed is left out of that line and reported degraded; it never holds up
   the line or the other servers.
-- `code_mode` is retired: it still parses and does nothing. Choose Code Mode
-  with the template's `composition`. A session that had `code_js` and
+- `code_mode` is retired and refused. Choose Code Mode with the template's
+  `composition`. A session that had `code_js` and
   `code_py` no longer reopens; `plak fork` continues its work in a new
   session.
 - `external_agents` gives a root line `external_agent_spawn`, `_wait`,

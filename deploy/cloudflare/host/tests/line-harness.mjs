@@ -228,8 +228,7 @@ const SETTINGS = {
         grok: template("grok", "grok-4.6", "low"),
         // A model literal on the home's `openai_compat` endpoint, with no effort.
         compat: template("openai-compat", "local-model"),
-        // `LINE_TOOLS` gives this template the lebop MCP server and the
-        // retired `code_mode` switch, which offers nothing.
+        // `LINE_TOOLS` gives this template the lebop MCP server.
         codemode: template("openrouter", "vendor/model-v1"),
         // JavaScript and Python PTC across activations, with room for the
         // cells' results; `LINE_TOOLS` gives them the lebop MCP server.
@@ -1084,9 +1083,8 @@ export const delivery_backoff = {
 // `code-mode-js` line runs a djs (TypeScript) cell and a `code-mode-py` line a
 // micro-monty (Python) cell that call the same tool. While each cell waits
 // on its held call it exists only as suspended bytes in the object's
-// SQLite; the cell resumes from them and completes. The `codemode`
-// template still carries the retired `code_mode` switch, which offers its
-// new line nothing.
+// SQLite; the cell resumes from them and completes. The `direct`
+// `codemode` template offers its new line no cell.
 export const codemode_mcp = {
     async test(_ctrl, env) {
         initSync({ module: wasm });
@@ -1132,7 +1130,7 @@ export const codemode_mcp = {
         check(found.includes('{"hits":["direct-a","direct-b"]}'), "direct mcp result", found);
         const offered = (await counts()).tools.at(-1).names;
         check(offered.includes("mcp__lebop__search") && !offered.some(name => /^code_(js|py)$/u.test(name)),
-            "the retired code_mode switch offers a new line no cell", offered);
+            "a direct line is offered no cell", offered);
 
         // A cell waits on its nested call as stored bytes, then resumes.
         const cell = async (line, command, tool, engine, input, expected) => {

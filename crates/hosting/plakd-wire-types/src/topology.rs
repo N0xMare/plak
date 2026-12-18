@@ -246,15 +246,11 @@ impl WorkingSet {
 /// Spawn capability ceiling. Checkout is `workspace` on the spawn, not a
 /// side effect of tier: `read_only` refuses Plak file writes and `mutate`
 /// allows them. Both allow process tools, so a tier is not a sandbox.
-///
-/// The retired `execute` tier, which behaved as `read_only`, still reads as
-/// `read_only` from rows and settings written before it was removed.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Tier {
     /// Process tools allowed; Plak file writes refused.
-    #[serde(alias = "execute")]
     ReadOnly,
     /// Process tools and Plak file writes allowed.
     Mutate,

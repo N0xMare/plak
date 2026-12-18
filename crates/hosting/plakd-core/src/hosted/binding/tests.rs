@@ -41,16 +41,21 @@ fn config_labels_round_trip_through_the_binding_vocabulary() {
         CompositionSelection::parse("follow-catalog").is_err(),
         "the retired follow-catalog spelling is refused everywhere"
     );
+    // Tree `sessions` rows and version-15 exports hold these; settings,
+    // which spell the wire type, refuse them.
     for (token, expected) in [
         ("native-ptc", CompositionSelection::CodeModeJs),
-        ("js_ptc", CompositionSelection::CodeModeJs),
+        ("js-ptc", CompositionSelection::CodeModeJs),
         ("py-ptc", CompositionSelection::CodeModePy),
         ("py-sdk", CompositionSelection::CodeModePy),
     ] {
         assert_eq!(CompositionSelection::parse_config(token), Ok(expected));
-        let read: CompositionSelection = serde_json::from_str(&format!("\"{token}\"")).unwrap();
-        assert_eq!(read, expected, "{token} loads from settings");
+        let quoted = format!("\"{token}\"");
+        let read: CompositionSelection = serde_json::from_str(&quoted).unwrap();
+        assert_eq!(read, expected, "{token} loads from a stored record");
+        assert!(serde_json::from_str::<plakd_wire_types::CompositionSelection>(&quoted).is_err());
     }
+    assert!(CompositionSelection::parse_config("js_ptc").is_err());
     for protocol in PROTOCOLS {
         assert_eq!(ProtocolSelection::parse(protocol.as_str()), Ok(protocol));
         let wire = plakd_wire_types::ProtocolSelection::from(protocol);

@@ -4,11 +4,6 @@
 use serde::{Deserialize, Serialize};
 
 /// How the model may compose the product's tools.
-///
-/// Settings written before the two Code Mode runtimes still load: the retired
-/// `native-ptc` and `js-ptc` tokens read as [`Self::CodeModeJs`], `py-ptc` and
-/// `py-sdk` as [`Self::CodeModePy`], in either kebab or snake case. Writes use
-/// the current token only.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "kebab-case")]
@@ -21,15 +16,8 @@ pub enum CompositionSelection {
     #[serde(rename = "plakous-default")]
     FollowCatalog,
     /// JavaScript Code Mode on djs: `exec` and `wait` only.
-    #[serde(
-        alias = "native-ptc",
-        alias = "native_ptc",
-        alias = "js-ptc",
-        alias = "js_ptc"
-    )]
     CodeModeJs,
     /// Python Code Mode on micro-monty: `exec` and `wait` only.
-    #[serde(alias = "py-ptc", alias = "py_ptc", alias = "py-sdk", alias = "py_sdk")]
     CodeModePy,
 }
 
@@ -53,23 +41,12 @@ impl CompositionSelection {
         }
     }
 
-    /// Parses a label: a current one, or a retired one it replaced.
+    /// Parses a canonical label.
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
             .find(|candidate| candidate.as_str() == value)
-            .or_else(|| Self::legacy(value))
-    }
-
-    /// The selection a retired label now reads as.
-    #[must_use]
-    pub fn legacy(value: &str) -> Option<Self> {
-        match value {
-            "native-ptc" | "native_ptc" | "js-ptc" | "js_ptc" => Some(Self::CodeModeJs),
-            "py-ptc" | "py_ptc" | "py-sdk" | "py_sdk" => Some(Self::CodeModePy),
-            _ => None,
-        }
     }
 }
 
@@ -118,39 +95,40 @@ impl ProtocolSelection {
 mod tests {
     use super::CompositionSelection;
 
-    /// Prod settings templates spell the retired tokens; they load as the
-    /// runtime that replaced them and write back as the current token.
+    /// Settings spell only the current tokens; the retired PTC and SDK
+    /// tokens are refused by name in either case.
     #[test]
-    fn retired_composition_tokens_load_as_their_code_mode_runtime() {
-        for (token, expected) in [
-            ("native_ptc", CompositionSelection::CodeModeJs),
-            ("native-ptc", CompositionSelection::CodeModeJs),
-            ("js_ptc", CompositionSelection::CodeModeJs),
-            ("js-ptc", CompositionSelection::CodeModeJs),
-            ("py_ptc", CompositionSelection::CodeModePy),
-            ("py-ptc", CompositionSelection::CodeModePy),
-            ("py-sdk", CompositionSelection::CodeModePy),
-            ("code-mode-js", CompositionSelection::CodeModeJs),
-            ("code-mode-py", CompositionSelection::CodeModePy),
-            ("direct", CompositionSelection::Direct),
-            ("plakous-default", CompositionSelection::FollowCatalog),
+    fn composition_reads_only_current_tokens() -> serde_json::Result<()> {
+        for expected in CompositionSelection::ALL {
+            let quoted = format!("\"{}\"", expected.as_str());
+            let read: CompositionSelection = serde_json::from_str(&quoted)?;
+            assert_eq!(read, expected);
+            assert_eq!(
+                CompositionSelection::parse(expected.as_str()),
+                Some(expected)
+            );
+            assert_eq!(serde_json::to_string(&read)?, quoted);
+        }
+        for refused in [
+            "native-ptc",
+            "native_ptc",
+            "js-ptc",
+            "js_ptc",
+            "py-ptc",
+            "py_ptc",
+            "py-sdk",
+            "py_sdk",
+            "follow-catalog",
+            "code_mode_js",
         ] {
-            let quoted = format!("\"{token}\"");
-            let read: CompositionSelection =
-                serde_json::from_str(&quoted).unwrap_or_else(|error| panic!("{token}: {error}"));
-            assert_eq!(read, expected, "{token}");
-            assert_eq!(
-                CompositionSelection::parse(token),
-                Some(expected),
-                "{token}"
+            let read = serde_json::from_str::<CompositionSelection>(&format!("\"{refused}\""));
+            let error = read.err().map_or_default(|error| error.to_string());
+            assert!(
+                error.contains(&format!("unknown variant `{refused}`")),
+                "{refused}: {error}"
             );
-            assert_eq!(
-                serde_json::to_string(&read).ok(),
-                Some(format!("\"{}\"", expected.as_str()))
-            );
+            assert_eq!(CompositionSelection::parse(refused), None, "{refused}");
         }
-        for refused in ["\"follow-catalog\"", "\"code_mode_js\"", "\"ptc\""] {
-            assert!(serde_json::from_str::<CompositionSelection>(refused).is_err());
-        }
+        Ok(())
     }
 }

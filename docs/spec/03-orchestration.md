@@ -144,7 +144,7 @@ cancellation and recovery services; an undeclared service grants none.
 Spawn requires a template and a nonempty prompt; omissions are diagnosed
 before execution. Tier is `read_only` or `mutate`, defaulting to the template
 ceiling; clip a higher request to the ceiling rather than refuse, and report
-the effective tier. `execute` reads as `read_only`. `read_only`
+the effective tier. `read_only`
 omits workspace writers in Direct and nested menus and fence hidden
 invocations. Instructions follow the filtered catalog, which still passes the
 exact provider's admission check. Plans keep their canonical mutating

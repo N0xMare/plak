@@ -49,11 +49,11 @@ workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:f
 # redelivery only, for a text turn and a turn with a tool call.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:delivery_backoff"
-# MCP over a service binding and Code Mode cells suspended to SQLite; the
-# retired `code_mode` switch offers a new line nothing.
+# MCP over a service binding and Code Mode cells suspended to SQLite; a
+# direct line is offered no cell.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:codemode_mcp"
-# `js-ptc` and `py-ptc` cells across a line reset and a released activation.
+# `code-mode-js` and `code-mode-py` cells across a line reset and a released activation.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:codemode_cells"
 # Each route's optional tools, `fetch_url` over Fetch, and refused tools.
@@ -62,11 +62,11 @@ workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:o
 # A root line's Amp tools through the gateway's custodied `amp` token.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:external_agents"
-# A `native-ptc` Codex root's and a `js-ptc` root's cells spawn an Amp thread
+# A Codex Code Mode root's and a `code-mode-js` root's cells spawn an Amp thread
 # and wait on it; a reset while the spawn is out sends it no second time.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:codemode_amp"
-# A `js-ptc` cell searches the web and fetches a page, and gets both results.
+# A `code-mode-js` cell searches the web and fetches a page, and gets both results.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/line.capnp" "config:host:codemode_retrieval"
 # A gateway outage at configure, open and mid-turn on root and Codex lines.
@@ -93,7 +93,7 @@ workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:le
 # A gateway outage longer than the refusal bound holds root prompts visibly.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:outage"
-# A `js-ptc` root's cell spawns a child, lists the tree and waits for it: its
+# A `code-mode-js` root's cell spawns a child, lists the tree and waits for it: its
 # nested calls show as rows under the cell live and on a fresh attach, and the
 # cell takes the child's result without a second root turn.
 rm -rf "$line/durable" && mkdir "$line/durable"
@@ -165,7 +165,7 @@ workerd test --verbose -d "disk=$runner/durable" "$runner/delete.capnp" "config:
 # A job left running holds a fork with its own refusal until its end is delivered.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/delete.capnp" "config:host:fork"
-# A `js-ptc` and a `py-ptc` cell's two nested `bash` calls run once each
+# A `code-mode-js` and a `code-mode-py` cell's two nested `bash` calls run once each
 # across a reset after the first is sent.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:codemode_runner"
@@ -180,7 +180,7 @@ workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:
 # command, resets while the command is out, and finishes through `wait`.
 rm -rf "$runner/durable" && mkdir "$runner/durable"
 workerd test --verbose -d "disk=$runner/durable" "$runner/runner.capnp" "config:host:codemode_runner_codex"
-# A `js-ptc` cell's `image_gen` gives the cell its text and writes once,
+# A `code-mode-js` cell's `image_gen` gives the cell its text and writes once,
 # also across a reset while the write is out; the cell's own image reaches
 # the model.
 rm -rf "$runner/durable" && mkdir "$runner/durable"

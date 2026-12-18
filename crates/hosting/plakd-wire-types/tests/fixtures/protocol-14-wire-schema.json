@@ -1399,7 +1399,7 @@
       ]
     },
     "CompositionSelection": {
-      "description": "How the model may compose the product's tools.\n\nSettings written before the two Code Mode runtimes still load: the retired\n`native-ptc` and `js-ptc` tokens read as [`Self::CodeModeJs`], `py-ptc` and\n`py-sdk` as [`Self::CodeModePy`], in either kebab or snake case. Writes use\nthe current token only.",
+      "description": "How the model may compose the product's tools.",
       "oneOf": [
         {
           "const": "direct",
@@ -12968,7 +12968,7 @@
       "type": "object"
     },
     "Tier": {
-      "description": "Spawn capability ceiling. Checkout is `workspace` on the spawn, not a\nside effect of tier: `read_only` refuses Plak file writes and `mutate`\nallows them. Both allow process tools, so a tier is not a sandbox.\n\nThe retired `execute` tier, which behaved as `read_only`, still reads as\n`read_only` from rows and settings written before it was removed.",
+      "description": "Spawn capability ceiling. Checkout is `workspace` on the spawn, not a\nside effect of tier: `read_only` refuses Plak file writes and `mutate`\nallows them. Both allow process tools, so a tier is not a sandbox.",
       "oneOf": [
         {
           "const": "read_only",

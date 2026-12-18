@@ -107,11 +107,11 @@ fn every_topology_request_kind_round_trips() {
 }
 
 /// An object schema and its JSON text both admit; an empty string is the
-/// freeform child; `execute` reads back as `read_only`.
+/// freeform child.
 #[test]
-fn spawn_accepts_schema_objects_and_reads_retired_execute_as_read_only() {
+fn spawn_accepts_schema_objects() {
     let object: SpawnAgentRequest = serde_json::from_value(
-        json!({"template": "review", "prompt": "p", "output_schema": {"type": "object"}, "tier": "execute"}),
+        json!({"template": "review", "prompt": "p", "output_schema": {"type": "object"}, "tier": "read_only"}),
     )
     .unwrap();
     assert_eq!(

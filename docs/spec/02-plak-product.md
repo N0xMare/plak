@@ -1389,9 +1389,8 @@ actors and is not a second runtime.
   (section 6.5) gives a line in-process Code Mode cells that run inside the
   object's Wasm under heap, fuel, output and running-time bounds, yield
   between fuel slices so a stop reaches them, and call every other tool the
-  line has. A template's `code_mode` key decodes and enables nothing, and
-  no line is offered `code_js` or `code_py` cells. A cell waiting on nested
-  calls exists only as suspended bytes in the line's storage and is
+  line has. No line is offered `code_js` or `code_py` cells. A cell waiting
+  on nested calls exists only as suspended bytes in the line's storage and is
   restored when the calls answer. The cell session's rows outlive an
   activation: a later `wait` restores a cell an evicted activation left,
   and the next admission removes any other row. Nested calls are admitted
@@ -1779,9 +1778,11 @@ The composition selector is closed: `direct`, `plakous-default`,
 `code-mode-js` and `code-mode-py`. Every template names one; a profile's
 `root_composition` overrides the root's, and its omission keeps the root
 template's (chapter 07 section 3).
-The aliases `native-ptc` and `js-ptc` read as `code-mode-js`, and `py-ptc`
-and `py-sdk` as `code-mode-py`
-(`crates/hosting/plakd-wire-types/src/selection.rs`).
+Settings refuse every other token, including the retired PTC and SDK names
+(`crates/hosting/plakd-wire-types/src/selection.rs`). A Tree's `sessions`
+row, and a version-15 export written before the Code Mode names, may hold a
+retired token; their reads take it as the Code Mode runtime that replaced it
+(`crates/hosting/plakd-core/src/hosted/binding.rs`).
 Direct exposes the tools as functions. Code Mode exposes exactly `exec` and
 `wait`, with no direct call to nested names, on either runtime: JavaScript
 cells on djs or Python cells on micro-monty. How `exec` takes its source is

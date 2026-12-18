@@ -64,7 +64,7 @@ deployment's `LINE_TOOLS` (chapter 02 §4.8) for that home.
 | `openai_compat.max_output_tokens` | integer | `4096` | 1..=4294967295 | Reserve and request at most this many completion tokens. |
 | `openai_compat.reasoning_field` | bool | `false` | true or false | Read visible reasoning fields without requesting a reasoning effort. |
 | `openai_compat.strict_tool_schemas` | bool | `false` | true or false | Emit the optional strict field for tool functions. |
-| `<profile>.root_composition` | enum or null | `null` | direct\|plakous-default\|code-mode-js\|code-mode-py | Root-only composition override; a session request that names its own root template does not apply it. Children keep their own template composition. native-ptc and js-ptc load as code-mode-js, py-ptc and py-sdk as code-mode-py. |
+| `<profile>.root_composition` | enum or null | `null` | direct\|plakous-default\|code-mode-js\|code-mode-py | Root-only composition override; a session request that names its own root template does not apply it. Children keep their own template composition. |
 | `<profile>.root` | string or null | `null` | names a `templates` entry | Template a new session binds at genesis; a session that names neither this nor its own template refuses. |
 | `<profile>.working_set` | array of string | `(required)` | 0..=5 names, no duplicates, each a template with a non-blank description | Templates the root may spawn this epoch; every other node spawns from its own template's spawns list. |
 | `subagents` | bool | `(required)` | true or false | Selects the delegation variant of the line prompt profile. |

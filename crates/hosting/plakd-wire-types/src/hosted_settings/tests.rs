@@ -278,7 +278,7 @@ fn new_sections_default_when_absent_and_round_trip_when_set()
     configured["orchestration"] = serde_json::json!({"max_depth": 3, "workspace_budget_mib": 512});
     // The deployment's `LINE_TOOLS` document, verbatim.
     configured["line_tools"] = serde_json::json!({
-        "templates": {"lead": {"code_mode": true, "external_agents": true, "mcp": ["lebop"],
+        "templates": {"lead": {"external_agents": true, "mcp": ["lebop"],
             "exposure": {"web": "eager", "mcp:lebop": "deferred"}}},
         "mcp": {"lebop": {"url": "https://lebop.example/mcp", "binding": "LEBOP",
             "bearer_secret": "LEBOP_TOKEN", "headers": {"X-Lebop-Workspace": "ws-1"},
@@ -308,13 +308,7 @@ fn new_sections_default_when_absent_and_round_trip_when_set()
     );
     let encoded = serde_json::to_value(&settings)?;
     assert_eq!(encoded["api"], configured["api"]);
-    // The retired `code_mode` switch decodes and is never written back.
-    let mut written = configured["line_tools"].clone();
-    written["templates"]["lead"]
-        .as_object_mut()
-        .ok_or("template")?
-        .remove("code_mode");
-    assert_eq!(encoded["line_tools"], written);
+    assert_eq!(encoded["line_tools"], configured["line_tools"]);
     assert_eq!(encoded["orchestration"]["max_children"], 8);
     assert_eq!(serde_json::from_value::<HostedSettings>(encoded)?, settings);
 
@@ -331,7 +325,7 @@ fn new_sections_default_when_absent_and_round_trip_when_set()
         ),
         (
             "line_tools",
-            serde_json::json!({"templates": {"lead": {"code_js": true}}}),
+            serde_json::json!({"templates": {"lead": {"code_mode": true}}}),
         ),
         (
             "line_tools",

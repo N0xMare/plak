@@ -16,12 +16,18 @@ fn process_task_ids_are_numbers_with_an_optional_p() {
 #[test]
 fn spawn_request_parses_template_and_tier_and_refuses_removed_fields() {
     let parsed = serde_json::from_str::<SpawnAgentRequest>(
-        r#"{"template":"smol","description":"r","prompt":"t","output_schema":"{}","tier":"execute"}"#,
+        r#"{"template":"smol","description":"r","prompt":"t","output_schema":"{}","tier":"read_only"}"#,
     )
     .unwrap();
     assert_eq!(parsed.template.as_str(), "smol");
     assert_eq!(parsed.tier, Some(Tier::ReadOnly));
     assert_eq!(parsed.validate(), Ok(()));
+    let retired = r#"{"template":"smol","prompt":"t","tier":"execute"}"#;
+    let error = serde_json::from_str::<SpawnAgentRequest>(retired).unwrap_err();
+    assert!(
+        error.to_string().contains("unknown variant `execute`"),
+        "{error}"
+    );
     for removed in [
         "class",
         "workspace_mode",

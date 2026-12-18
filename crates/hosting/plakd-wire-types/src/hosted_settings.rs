@@ -244,7 +244,7 @@ pub const PACK_NAMESPACES: [&str; 4] = ["sessions", "web", "image", "amp"];
 
 /// The line tools one template enables.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(from = "TemplateToolsDocument")]
+#[serde(deny_unknown_fields)]
 pub struct HostedTemplateTools {
     /// Overrides `root_external_agents` for this template's root lines.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -257,33 +257,6 @@ pub struct HostedTemplateTools {
     /// other namespace is deferred.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub exposure: BTreeMap<String, HostedToolExposure>,
-}
-
-/// [`HostedTemplateTools`] as a document spells it. The retired `code_mode`
-/// switch still decodes, so stored settings revisions and deployment
-/// documents that carry it stay readable; it enables nothing and is never
-/// written.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TemplateToolsDocument {
-    #[serde(default, rename = "code_mode")]
-    _code_mode: bool,
-    #[serde(default)]
-    external_agents: Option<bool>,
-    #[serde(default)]
-    mcp: Vec<String>,
-    #[serde(default)]
-    exposure: BTreeMap<String, HostedToolExposure>,
-}
-
-impl From<TemplateToolsDocument> for HostedTemplateTools {
-    fn from(document: TemplateToolsDocument) -> Self {
-        Self {
-            external_agents: document.external_agents,
-            mcp: document.mcp,
-            exposure: document.exposure,
-        }
-    }
 }
 
 /// One Streamable HTTP MCP server.

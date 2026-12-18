@@ -24,8 +24,7 @@ const config :Workerd.Config = (
                 (name = "GATEWAY_KEY", text = "offline-line-gateway"),
                 # Idle lines release at once; a stage sets a warm window per object.
                 (name = "LINE_WARM_MS", text = "0"),
-                # The retired `code_mode` switch, as deployments still spell it: it parses and offers nothing.
-                (name = "LINE_TOOLS", text = "{\"templates\":{\"codemode\":{\"code_mode\":true},\"tools_openai\":{\"exposure\":{\"web\":\"eager\",\"image\":\"eager\"}},\"cells_image\":{\"exposure\":{\"image\":\"eager\"}}}}"),
+                (name = "LINE_TOOLS", text = "{\"templates\":{\"tools_openai\":{\"exposure\":{\"web\":\"eager\",\"image\":\"eager\"}},\"cells_image\":{\"exposure\":{\"image\":\"eager\"}}}}"),
                 (name = "HOME_ID", text = "00000000-0000-4000-8000-0000000000aa"),
                 (name = "RELAY_URL", text = "wss://relay.test/v1/test/c2860307d791f8c906d07dff32e4db814e37106010fd655ae217a4dbba8c3063/00000000-0000-4000-8000-0000000000aa"),
                 (name = "RUNNER_EDGE_KEY", text = "@HOST_KEY@"),

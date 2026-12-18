@@ -51,9 +51,8 @@ the same runner as the root.
 | `read_only` | Process tools allowed; Plak file writes refused. |
 | `mutate` | File writes allowed. |
 
-A template or row that still says the retired `execute` reads as
-`read_only`. Tiers are not a sandbox: a shell can still do anything the
-runner's user can.
+Settings that still say the retired `execute` are refused. Tiers are not a
+sandbox: a shell can still do anything the runner's user can.
 
 ## Workspaces and machines
 

@@ -13,7 +13,7 @@ use plakd_wire_types as wire;
 use serde::{Deserialize, Serialize};
 
 // Keep conversions exhaustive in both directions. The wire types own the
-// serialized labels and aliases; the product parsers add refusal diagnostics.
+// serialized labels; the product parsers add refusal diagnostics.
 macro_rules! selection_wire {
     ($selection:ident, $($variant:ident),+) => {
         impl $selection {
@@ -195,11 +195,10 @@ impl TargetSelection {
 }
 
 /// Plak-owned choice of how the model may compose canonical product tools.
+/// It decodes as [`Self::parse`] reads, so the records and exports that
+/// hold a retired token stay readable.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(
-    from = "wire::CompositionSelection",
-    into = "wire::CompositionSelection"
-)]
+#[serde(try_from = "String", into = "wire::CompositionSelection")]
 pub enum CompositionSelection {
     /// Present canonical tools directly, without an evaluator wrapper.
     Direct,
@@ -228,17 +227,26 @@ impl CompositionSelection {
         self.wire().as_str()
     }
 
-    /// Closed CLI and explicit operator tokens; a retired PTC token reads as
-    /// the Code Mode runtime that replaced it.
+    /// A persisted token: a current one, or a retired one a stored format
+    /// still holds, read as the Code Mode runtime that replaced it. A Tree's
+    /// `sessions` row spells `js-ptc` and `py-ptc`, since its CHECK predates
+    /// the Code Mode names, and a version-15 session export written before
+    /// them spells `native-ptc`, `js-ptc`, `py-ptc` or `py-sdk`. Settings
+    /// spell the wire type, which refuses them all.
     ///
     /// # Errors
     /// Refuses unknown tokens rather than choosing a default.
     pub fn parse(value: &str) -> Result<Self, String> {
-        wire::CompositionSelection::parse(value)
-            .map(Self::from)
-            .ok_or_else(|| {
-                "composition must be direct|plakous-default|code-mode-js|code-mode-py".to_owned()
-            })
+        match value {
+            "native-ptc" | "js-ptc" => Ok(Self::CodeModeJs),
+            "py-ptc" | "py-sdk" => Ok(Self::CodeModePy),
+            _ => wire::CompositionSelection::parse(value)
+                .map(Self::from)
+                .ok_or_else(|| {
+                    "composition must be direct|plakous-default|code-mode-js|code-mode-py"
+                        .to_owned()
+                }),
+        }
     }
 
     /// Config and session persistence spell the same token set.
@@ -247,6 +255,14 @@ impl CompositionSelection {
     /// Returns the same unknown-token refusal as [`Self::parse`].
     pub fn parse_config(value: &str) -> Result<Self, String> {
         Self::parse(value)
+    }
+}
+
+impl TryFrom<String> for CompositionSelection {
+    type Error = String;
+
+    fn try_from(value: String) -> Result<Self, String> {
+        Self::parse(&value)
     }
 }
 
