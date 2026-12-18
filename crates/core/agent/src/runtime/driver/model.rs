@@ -1136,41 +1136,20 @@ fn tool_free_prefix(source: &StableRequestPrefix) -> Result<StableRequestPrefix,
     if source.tool_choice() == &ToolChoice::None {
         return Ok(source.clone());
     }
-    let mut prefix = StableRequestPrefix::new(
-        source.selected_provider_configuration_id(),
-        source.effective_provider_configuration_id(),
-        source.processing_tier().clone(),
-        source.instructions().to_vec(),
-        source.tools().to_vec(),
-        source.hosted_tools().to_vec(),
-        source.output().clone(),
-        source.reasoning(),
-        ToolChoice::None,
-        source.cache(),
-        source.limits().clone(),
-        source.native().clone(),
-        source.resolved_harness_plan_identity(),
-    )
-    .and_then(|prefix| {
-        prefix.with_context_admission_requirement(source.context_admission_requirement())
-    })
-    .map_err(|_| {
-        AgentError::new(
-            AgentErrorKind::Internal,
-            "operation-budget wrap-up request prefix is invalid",
+    source
+        .with_request_controls(
+            source.selected_provider_configuration_id(),
+            source.effective_provider_configuration_id(),
+            ToolChoice::None,
+            source.limits().clone(),
+            source.native().clone(),
         )
-    })?;
-    if let Some(projection) = source.tool_projection() {
-        prefix = prefix
-            .with_tool_projection(projection.clone())
-            .map_err(|_| {
-                AgentError::new(
-                    AgentErrorKind::Internal,
-                    "operation-budget wrap-up tool projection is invalid",
-                )
-            })?;
-    }
-    Ok(prefix)
+        .map_err(|_| {
+            AgentError::new(
+                AgentErrorKind::Internal,
+                "operation-budget wrap-up request prefix is invalid",
+            )
+        })
 }
 
 /// Maps a cache-miss diagnosis to telemetry. Other events are not observations.

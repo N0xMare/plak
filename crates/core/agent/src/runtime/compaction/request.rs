@@ -200,43 +200,22 @@ pub(super) fn harness_compaction_prefix_for_policy(
     legacy: bool,
 ) -> Result<StableRequestPrefix, AgentError> {
     let limits = compaction_generation_limits(source.limits(), source.reasoning(), legacy)?;
-    // same system/prefix as the live turn (cache affinity).
-    // The compaction instruction is only the trailing user item.
-    let mut prefix = StableRequestPrefix::new(
-        selected,
-        effective,
-        source.processing_tier().clone(),
-        source.instructions().to_vec(),
-        source.tools().to_vec(),
-        source.hosted_tools().to_vec(),
-        source.output().clone(),
-        source.reasoning(),
-        ToolChoice::None,
-        source.cache(),
-        limits,
-        source.native().clone(),
-        source.resolved_harness_plan_identity(),
-    )
-    .and_then(|prefix| {
-        prefix.with_context_admission_requirement(source.context_admission_requirement())
-    })
-    .map_err(|_| {
-        AgentError::new(
-            AgentErrorKind::Internal,
-            "harness compaction request prefix is invalid",
+    // Same system prefix and tools as the live turn, for cache affinity. The
+    // compaction instruction is only the trailing user item.
+    source
+        .with_request_controls(
+            selected,
+            effective,
+            ToolChoice::None,
+            limits,
+            source.native().clone(),
         )
-    })?;
-    if let Some(projection) = source.tool_projection() {
-        prefix = prefix
-            .with_tool_projection(projection.clone())
-            .map_err(|_| {
-                AgentError::new(
-                    AgentErrorKind::Internal,
-                    "harness compaction tool projection is invalid",
-                )
-            })?;
-    }
-    Ok(prefix)
+        .map_err(|_| {
+            AgentError::new(
+                AgentErrorKind::Internal,
+                "harness compaction request prefix is invalid",
+            )
+        })
 }
 
 pub(in crate::runtime) fn native_compaction_dispatch_prefix(
@@ -253,41 +232,20 @@ pub(in crate::runtime) fn native_compaction_dispatch_prefix(
         namespace,
         serde_json::Value::String(NATIVE_COMPACTION_TRIGGER_V1.to_owned()),
     );
-    let mut prefix = StableRequestPrefix::new(
-        source.selected_provider_configuration_id(),
-        source.effective_provider_configuration_id(),
-        source.processing_tier().clone(),
-        source.instructions().to_vec(),
-        source.tools().to_vec(),
-        source.hosted_tools().to_vec(),
-        source.output().clone(),
-        source.reasoning(),
-        source.tool_choice().clone(),
-        source.cache(),
-        source.limits().clone(),
-        NativeOptions::new(entries),
-        source.resolved_harness_plan_identity(),
-    )
-    .and_then(|prefix| {
-        prefix.with_context_admission_requirement(source.context_admission_requirement())
-    })
-    .map_err(|_| {
-        AgentError::new(
-            AgentErrorKind::Internal,
-            "native compaction request prefix is invalid",
+    source
+        .with_request_controls(
+            source.selected_provider_configuration_id(),
+            source.effective_provider_configuration_id(),
+            source.tool_choice().clone(),
+            source.limits().clone(),
+            NativeOptions::new(entries),
         )
-    })?;
-    if let Some(projection) = source.tool_projection() {
-        prefix = prefix
-            .with_tool_projection(projection.clone())
-            .map_err(|_| {
-                AgentError::new(
-                    AgentErrorKind::Internal,
-                    "native compaction tool projection is invalid",
-                )
-            })?;
-    }
-    Ok(prefix)
+        .map_err(|_| {
+            AgentError::new(
+                AgentErrorKind::Internal,
+                "native compaction request prefix is invalid",
+            )
+        })
 }
 
 pub(in crate::runtime) fn harness_compaction_input(

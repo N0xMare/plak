@@ -467,6 +467,42 @@ impl StableRequestPrefix {
         )
     }
 
+    /// Reseals this prefix for a request that keeps its instructions, tools
+    /// and projection but binds other provider configuration ids, tool
+    /// selection, limits or native options, such as a compaction or wrap-up
+    /// request derived from a turn's prefix.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the new values fail the checks of
+    /// [`Self::new`] or the projection does not bind `effective`.
+    pub fn with_request_controls(
+        &self,
+        selected_provider_configuration: SelectedProviderConfigurationId,
+        effective_provider_configuration: EffectiveProviderConfigurationId,
+        tool_choice: ToolChoice,
+        limits: GenerationLimits,
+        native: NativeOptions,
+    ) -> Result<Self, RequestError> {
+        Self::seal(
+            selected_provider_configuration,
+            effective_provider_configuration,
+            self.processing_tier().clone(),
+            self.instructions().to_vec(),
+            self.tools().to_vec(),
+            self.hosted_tools().to_vec(),
+            self.tool_projection().cloned(),
+            self.output().clone(),
+            self.reasoning(),
+            tool_choice,
+            self.cache(),
+            limits,
+            self.context_admission_requirement(),
+            native,
+            self.resolved_harness_plan_identity(),
+        )
+    }
+
     /// Returns stable advanced namespaced options.
     #[must_use]
     pub fn native(&self) -> &NativeOptions {
