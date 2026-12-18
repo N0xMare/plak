@@ -92,28 +92,10 @@ fn provider_hosted_effect_risk_requires_recovery_even_for_transport_kind()
 }
 
 #[test]
-fn paid_recovery_dominates_model_and_cancellation_projection()
--> Result<(), Box<dyn std::error::Error>> {
-    let target = plakous_model::ModelErrorTarget::new(
-        plakous_model::ProtocolId::new("example.responses")?,
-        plakous_model::RouteId::new("example.platform")?,
-        plakous_model::ModelId::new("test-model")?,
-    )?;
-    let recovery = plakous_model::ModelPaidRecovery::new(
-        b"typed-recovery-locator".to_vec(),
-        plakous_model::ModelPaidTerminalFacts::new(
-            1,
-            plakous_model::ModelPaidProviderAcceptance::PossiblyAccepted,
-            false,
-            true,
-            true,
-        )?,
-    )?;
-    let model = ModelError::paid_recovery_required(
+fn outcome_unknown_dominates_model_and_cancellation_projection() {
+    let model = ModelError::new(
+        ModelErrorKind::OutcomeUnknown,
         "paid result requires reconciliation",
-        &target,
-        plakous_model::ModelErrorPhase::Cleanup,
-        recovery,
     );
 
     for projected in [
@@ -123,15 +105,11 @@ fn paid_recovery_dominates_model_and_cancellation_projection()
         assert_eq!(projected.kind(), AgentErrorKind::OutcomeUnknown);
         assert_eq!(projected.model_kind(), Some(ModelErrorKind::OutcomeUnknown));
         assert_eq!(projected.model_error(), Some(&model));
-        assert_eq!(
-            projected
-                .model_error()
-                .and_then(ModelError::paid_recovery)
-                .map(plakous_model::ModelPaidRecovery::canonical_recovery_bytes),
-            Some(b"typed-recovery-locator".as_slice())
-        );
     }
-    Ok(())
+    assert_eq!(
+        AgentError::from_cancelled_model(ModelError::cancelled()).kind(),
+        AgentErrorKind::Cancelled
+    );
 }
 
 #[test]

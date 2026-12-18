@@ -1,9 +1,9 @@
 use super::{
     AttemptId, ContextAdmissionError, ContextCapacityFailure, Deserialize, Deserializer, Digest,
     MapAccess, ModelDispatchRejection, ModelErrorContext, ModelErrorContextError, ModelErrorKind,
-    ModelErrorPhase, ModelErrorTarget, ModelPaidRecovery, ModelPreparationError,
-    ModelPreparationErrorKind, ModelRetryability, NonZeroU32, PreparedCallError,
-    RedactedModelErrorSource, SafeDiagnostic, Serialize, Serializer, ValidationError, Visitor, fmt,
+    ModelErrorPhase, ModelErrorTarget, ModelPreparationError, ModelPreparationErrorKind,
+    ModelRetryability, NonZeroU32, PreparedCallError, RedactedModelErrorSource, SafeDiagnostic,
+    Serialize, Serializer, ValidationError, Visitor, fmt,
 };
 use crate::RuntimeModelAuthorityError;
 
@@ -15,7 +15,6 @@ pub struct ModelError {
     context: Option<Box<ModelErrorContext>>,
     context_capacity: Option<Box<ContextCapacityFailure>>,
     source: Option<Box<RedactedModelErrorSource>>,
-    paid_recovery: Option<Box<ModelPaidRecovery>>,
     // Boxed so the output-limit wire maximum can live on this error without
     // pushing `Result<_, ModelError>` over clippy's large-err threshold.
     dispatch_rejection: Option<Box<ModelDispatchRejection>>,
@@ -52,7 +51,6 @@ enum ModelErrorWireKind {
     Unavailable,
     ResourceLimit,
     Protocol,
-    PaidRecoveryRequiredV1,
 }
 
 impl From<ModelErrorKind> for ModelErrorWireKind {
@@ -98,7 +96,7 @@ impl ModelErrorWireKind {
             Self::IncompleteResponse => ModelErrorKind::IncompleteResponse,
             Self::ContentFilteredIncomplete => ModelErrorKind::ContentFilteredIncomplete,
             Self::Policy => ModelErrorKind::Policy,
-            Self::OutcomeUnknown | Self::PaidRecoveryRequiredV1 => ModelErrorKind::OutcomeUnknown,
+            Self::OutcomeUnknown => ModelErrorKind::OutcomeUnknown,
             Self::Cancelled => ModelErrorKind::Cancelled,
             Self::Timeout => ModelErrorKind::Timeout,
             Self::Authentication => ModelErrorKind::Authentication,
@@ -115,10 +113,6 @@ impl ModelErrorWireKind {
             Self::Protocol => ModelErrorKind::Protocol,
         }
     }
-
-    const fn requires_paid_recovery(self) -> bool {
-        matches!(self, Self::PaidRecoveryRequiredV1)
-    }
 }
 
 #[derive(Deserialize)]
@@ -134,8 +128,6 @@ struct ModelErrorWire {
     dispatch_rejection: Option<ModelDispatchRejection>,
     #[serde(default)]
     source: Option<Box<RedactedModelErrorSource>>,
-    #[serde(default)]
-    paid_recovery: PaidRecoveryPresence,
     #[serde(default)]
     wire_output_limit: Option<NonZeroU32>,
 }
@@ -170,21 +162,7 @@ struct ModelErrorWireRef<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     source: Option<&'a RedactedModelErrorSource>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    paid_recovery: Option<&'a ModelPaidRecovery>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     wire_output_limit: Option<NonZeroU32>,
-}
-
-#[derive(Default)]
-struct PaidRecoveryPresence(Option<Box<ModelPaidRecovery>>);
-
-impl<'de> Deserialize<'de> for PaidRecoveryPresence {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        Box::<ModelPaidRecovery>::deserialize(deserializer).map(|recovery| Self(Some(recovery)))
-    }
 }
 
 impl<'de> Deserialize<'de> for ModelError {
@@ -194,11 +172,6 @@ impl<'de> Deserialize<'de> for ModelError {
     {
         let wire = deserializer.deserialize_map(ModelErrorWireVisitor)?;
         let kind = wire.kind.public_kind();
-        if wire.kind.requires_paid_recovery() != wire.paid_recovery.0.is_some() {
-            return Err(serde::de::Error::custom(
-                "paid recovery requires the versioned paid-recovery wire kind",
-            ));
-        }
         if let Some(context) = wire.context.as_deref() {
             validate_error_retry(kind, context.retryability()).map_err(serde::de::Error::custom)?;
         }
@@ -207,17 +180,10 @@ impl<'de> Deserialize<'de> for ModelError {
                 "context capacity evidence requires a context-limit error",
             ));
         }
-        validate_paid_recovery_semantics(
-            kind,
-            wire.context.as_deref(),
-            wire.paid_recovery.0.as_deref(),
-        )
-        .map_err(serde::de::Error::custom)?;
         validate_dispatch_rejection_semantics(
             kind,
             wire.context.as_deref(),
             wire.dispatch_rejection,
-            wire.paid_recovery.0.as_deref(),
         )
         .map_err(serde::de::Error::custom)?;
         if wire.wire_output_limit.is_some() && kind != ModelErrorKind::OutputLimit {
@@ -232,7 +198,6 @@ impl<'de> Deserialize<'de> for ModelError {
             context_capacity: wire.context_capacity,
             dispatch_rejection: wire.dispatch_rejection.map(Box::new),
             source: wire.source,
-            paid_recovery: wire.paid_recovery.0,
             wire_output_limit: wire.wire_output_limit,
         })
     }
@@ -247,21 +212,15 @@ impl Serialize for ModelError {
             self.kind,
             self.context.as_deref(),
             self.dispatch_rejection.as_deref().copied(),
-            self.paid_recovery.as_deref(),
         )
         .map_err(serde::ser::Error::custom)?;
         ModelErrorWireRef {
-            kind: if self.paid_recovery.is_some() {
-                ModelErrorWireKind::PaidRecoveryRequiredV1
-            } else {
-                self.kind.into()
-            },
+            kind: self.kind.into(),
             message: &self.message,
             context: self.context.as_deref(),
             context_capacity: self.context_capacity.as_deref(),
             dispatch_rejection: self.dispatch_rejection.as_deref().copied(),
             source: self.source.as_deref(),
-            paid_recovery: self.paid_recovery.as_deref(),
             wire_output_limit: self.wire_output_limit,
         }
         .serialize(serializer)
@@ -282,7 +241,6 @@ impl ModelError {
             context_capacity: None,
             dispatch_rejection: None,
             source: None,
-            paid_recovery: None,
             wire_output_limit: None,
         }
     }
@@ -303,37 +261,6 @@ impl ModelError {
         Ok(error)
     }
 
-    /// Creates an outcome-unknown, permanently non-retryable error for an exact
-    /// validated target and provider-neutral paid recovery attachment.
-    #[must_use]
-    pub fn paid_recovery_required(
-        message: impl Into<String>,
-        target: &ModelErrorTarget,
-        phase: ModelErrorPhase,
-        paid_recovery: ModelPaidRecovery,
-    ) -> Self {
-        let context = ModelErrorContext {
-            protocol: target.protocol.clone(),
-            route: target.route.clone(),
-            model: target.model.clone(),
-            phase,
-            retryability: ModelRetryability::Permanent,
-            http_status: None,
-            provider_code: None,
-            provider_request_id: None,
-        };
-        Self {
-            kind: ModelErrorKind::OutcomeUnknown,
-            message: SafeDiagnostic::new(message.into()),
-            context: Some(Box::new(context)),
-            context_capacity: None,
-            dispatch_rejection: None,
-            source: None,
-            paid_recovery: Some(Box::new(paid_recovery)),
-            wire_output_limit: None,
-        }
-    }
-
     /// Attaches immutable operation context exactly once.
     ///
     /// # Errors
@@ -352,34 +279,8 @@ impl ModelError {
             self.kind,
             Some(&context),
             self.dispatch_rejection.as_deref().copied(),
-            self.paid_recovery.as_deref(),
         )?;
         self.context = Some(Box::new(context));
-        Ok(())
-    }
-
-    /// Attaches bounded provider-neutral paid recovery evidence exactly once.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when evidence is already attached or this error is not
-    /// an attributed [`ModelErrorKind::OutcomeUnknown`] with
-    /// [`ModelRetryability::Permanent`].
-    pub fn attach_paid_recovery(
-        &mut self,
-        paid_recovery: ModelPaidRecovery,
-    ) -> Result<(), ModelErrorContextError> {
-        if self.paid_recovery.is_some() {
-            return Err(ModelErrorContextError::PaidRecoveryAlreadySet);
-        }
-        validate_paid_recovery_semantics(self.kind, self.context.as_deref(), Some(&paid_recovery))?;
-        validate_dispatch_rejection_semantics(
-            self.kind,
-            self.context.as_deref(),
-            self.dispatch_rejection.as_deref().copied(),
-            Some(&paid_recovery),
-        )?;
-        self.paid_recovery = Some(Box::new(paid_recovery));
         Ok(())
     }
 
@@ -387,18 +288,13 @@ impl ModelError {
     ///
     /// # Errors
     ///
-    /// Rejects outcome-unknown, post-dispatch, terminal, or paid-recovery
+    /// Rejects outcome-unknown, post-dispatch or terminal
     /// combinations because those facts cannot prove zero physical dispatch.
     pub fn with_dispatch_rejection(
         mut self,
         rejection: ModelDispatchRejection,
     ) -> Result<Self, ModelErrorContextError> {
-        validate_dispatch_rejection_semantics(
-            self.kind,
-            self.context.as_deref(),
-            Some(rejection),
-            self.paid_recovery.as_deref(),
-        )?;
+        validate_dispatch_rejection_semantics(self.kind, self.context.as_deref(), Some(rejection))?;
         self.dispatch_rejection = Some(Box::new(rejection));
         Ok(self)
     }
@@ -415,7 +311,6 @@ impl ModelError {
                 self.kind,
                 Some(&context),
                 self.dispatch_rejection.as_deref().copied(),
-                self.paid_recovery.as_deref(),
             )
             .is_ok()
             {
@@ -537,12 +432,6 @@ impl ModelError {
         self.context.as_deref()
     }
 
-    /// Returns paid-recovery evidence when explicit recovery is required.
-    #[must_use]
-    pub fn paid_recovery(&self) -> Option<&ModelPaidRecovery> {
-        self.paid_recovery.as_deref()
-    }
-
     /// Returns the retained bounded lower-level source, when available.
     #[must_use]
     pub fn source_diagnostic(&self) -> Option<&RedactedModelErrorSource> {
@@ -550,29 +439,10 @@ impl ModelError {
     }
 }
 
-fn validate_paid_recovery_semantics(
-    kind: ModelErrorKind,
-    context: Option<&ModelErrorContext>,
-    paid_recovery: Option<&ModelPaidRecovery>,
-) -> Result<(), ModelErrorContextError> {
-    if paid_recovery.is_none() {
-        return Ok(());
-    }
-    if kind != ModelErrorKind::OutcomeUnknown {
-        return Err(ModelErrorContextError::PaidRecoveryRequiresOutcomeUnknown);
-    }
-    let context = context.ok_or(ModelErrorContextError::PaidRecoveryRequiresContext)?;
-    if context.retryability() != ModelRetryability::Permanent {
-        return Err(ModelErrorContextError::PaidRecoveryRequiresPermanentRetry);
-    }
-    Ok(())
-}
-
 fn validate_dispatch_rejection_semantics(
     kind: ModelErrorKind,
     context: Option<&ModelErrorContext>,
     dispatch_rejection: Option<ModelDispatchRejection>,
-    paid_recovery: Option<&ModelPaidRecovery>,
 ) -> Result<(), ModelErrorContextError> {
     if dispatch_rejection.is_none() {
         return Ok(());
@@ -590,7 +460,7 @@ fn validate_dispatch_rejection_semantics(
                 | ModelErrorPhase::Cleanup
         )
     });
-    if kind == ModelErrorKind::OutcomeUnknown || paid_recovery.is_some() || post_dispatch_phase {
+    if kind == ModelErrorKind::OutcomeUnknown || post_dispatch_phase {
         Err(ModelErrorContextError::ContradictoryDispatchRejection)
     } else {
         Ok(())

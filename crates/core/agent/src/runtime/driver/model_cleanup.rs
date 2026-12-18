@@ -23,19 +23,12 @@ async fn drain_cancelled_model_start(
     }
 }
 
-fn recovery_authoritative(error: &AgentError) -> bool {
-    error.kind() == AgentErrorKind::OutcomeUnknown
-        || error
-            .model_error()
-            .is_some_and(|model| model.paid_recovery().is_some())
-}
-
 pub(super) fn resolve_model_operation(
     result: Result<ModelResponse, AgentError>,
     usage_result: Result<(), AgentError>,
 ) -> Result<ModelResponse, AgentError> {
     match result {
-        Err(error) if recovery_authoritative(&error) => Err(error),
+        Err(error) if error.kind() == AgentErrorKind::OutcomeUnknown => Err(error),
         Ok(response) => {
             usage_result?;
             Ok(response)

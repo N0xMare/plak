@@ -12,12 +12,10 @@ use crate::{AttemptId, ModelEvent, ModelOperationRoot, RouteId, Timestamp, Valid
 mod error;
 
 pub use error::{
-    ContextCapacityFailure, MAX_MODEL_PAID_RECOVERY_BYTES, MAX_MODEL_PROVIDER_CODE_BYTES,
-    MAX_MODEL_PROVIDER_REQUEST_ID_BYTES, MAX_SERVED_BY_BYTES, ModelDispatchRejection,
-    ModelDispatchRejectionClass, ModelDispatchRejectionPhase, ModelError, ModelErrorContext,
-    ModelErrorContextError, ModelErrorKind, ModelErrorPhase, ModelErrorTarget, ModelHttpStatus,
-    ModelPaidProviderAcceptance, ModelPaidRecovery, ModelPaidRecoveryBytes,
-    ModelPaidRecoveryRequirement, ModelPaidTerminalFacts, ModelProviderCode,
+    ContextCapacityFailure, MAX_MODEL_PROVIDER_CODE_BYTES, MAX_MODEL_PROVIDER_REQUEST_ID_BYTES,
+    MAX_SERVED_BY_BYTES, ModelDispatchRejection, ModelDispatchRejectionClass,
+    ModelDispatchRejectionPhase, ModelError, ModelErrorContext, ModelErrorContextError,
+    ModelErrorKind, ModelErrorPhase, ModelErrorTarget, ModelHttpStatus, ModelProviderCode,
     ModelProviderRequestId, ModelRetryDelay, ModelRetryRisk, ModelRetryability,
     RedactedModelErrorSource, ServedBy, provider_rejection_is_context_overflow,
 };
@@ -176,11 +174,9 @@ impl ModelCallContext {
 ///
 /// Dropping the sole stream destroys its only in-band result channel, so a
 /// provider cannot emit a later [`ModelError`] to that caller from `Drop` or
-/// unwind. Drop is never terminal paid-dispatch proof. Durable paid recovery
-/// therefore belongs to the dispatch recovery guard and persistent authority
-/// registry; a fresh owner resolves or enumerates that registry after stream
-/// loss or process restart. This alias intentionally does not add an
-/// independent completion handle.
+/// unwind. Drop is never terminal dispatch proof: a caller that loses the
+/// stream after dispatch treats the outcome as unknown. This alias
+/// intentionally does not add an independent completion handle.
 pub type ModelStream = Pin<Box<dyn Stream<Item = Result<ModelEvent, ModelError>> + Send + 'static>>;
 
 /// An owned future that starts a model stream.

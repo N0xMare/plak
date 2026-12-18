@@ -277,12 +277,11 @@ impl AgentError {
     }
 
     pub(crate) fn from_cancelled_model(error: ModelError) -> Self {
-        let kind =
-            if error.kind() == ModelErrorKind::OutcomeUnknown || error.paid_recovery().is_some() {
-                AgentErrorKind::OutcomeUnknown
-            } else {
-                AgentErrorKind::Cancelled
-            };
+        let kind = if error.kind() == ModelErrorKind::OutcomeUnknown {
+            AgentErrorKind::OutcomeUnknown
+        } else {
+            AgentErrorKind::Cancelled
+        };
         Self {
             kind,
             tool_kind: None,
