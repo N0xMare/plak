@@ -224,8 +224,18 @@ impl Driver {
             })
             .collect::<Vec<_>>();
         // The settled prefix is the completed slots; the live loop resumes
-        // after it and never dispatches a completed call again.
-        let prefix = operations.len();
+        // after it and never dispatches a completed call again. A completed
+        // slot after an unsettled one would run twice, so it is corrupt.
+        let completed =
+            |slot: &ContinuationToolSlot| matches!(slot, ContinuationToolSlot::Completed { .. });
+        let prefix = frame
+            .slots
+            .iter()
+            .take_while(|slot| completed(slot))
+            .count();
+        if frame.slots[prefix..].iter().any(completed) {
+            return Err(AgentError::from_store(SessionStoreError::corrupt()));
+        }
         let observation_budget_before_batch = self.observation_budget;
         let execution = Box::pin(
             self.continue_tool_batch(
