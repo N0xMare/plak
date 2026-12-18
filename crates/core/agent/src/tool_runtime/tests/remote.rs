@@ -70,10 +70,35 @@ impl DurableToolDispatchObserver for Observer {
     }
 }
 
-// Paused time: the deadline case elapses once nothing else can run.
-#[tokio::test(start_paused = true)]
+/// Production runs remote claims on a multi-thread runtime: outage, policy
+/// refusal, a started call and cancellation during the probe.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remote_claims_check_live_only_at_dispatch_and_interrupt_a_blocked_probe()
 -> Result<(), Box<dyn std::error::Error>> {
+    Box::pin(remote_claim_cases(&[
+        (1, Some(ToolRuntimeErrorKind::Execution)),
+        (3, Some(ToolRuntimeErrorKind::Policy)),
+        (0, None),
+        (2, Some(ToolRuntimeErrorKind::Cancelled)),
+    ]))
+    .await
+}
+
+/// Paused time: a caller deadline elapses during the probe once nothing
+/// else can run.
+#[tokio::test(start_paused = true)]
+async fn a_remote_claim_deadline_elapses_during_the_probe() -> Result<(), Box<dyn std::error::Error>>
+{
+    Box::pin(remote_claim_cases(&[(
+        2,
+        Some(ToolRuntimeErrorKind::ExecutionTimeout),
+    )]))
+    .await
+}
+
+async fn remote_claim_cases(
+    cases: &[(usize, Option<ToolRuntimeErrorKind>)],
+) -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let run = RunId::try_from(uuid::Uuid::from_u128(661))?;
     let config = ExecutionEnvironmentConfig::default();
@@ -117,16 +142,7 @@ async fn remote_claims_check_live_only_at_dispatch_and_interrupt_a_blocked_probe
     );
     let turn = TurnId::try_from(uuid::Uuid::from_u128(662))?;
     let attempt = AttemptId::try_from(uuid::Uuid::from_u128(663))?;
-    for (index, (mode, expected)) in [
-        (1, Some(ToolRuntimeErrorKind::Execution)),
-        (3, Some(ToolRuntimeErrorKind::Policy)),
-        (0, None),
-        (2, Some(ToolRuntimeErrorKind::Cancelled)),
-        (2, Some(ToolRuntimeErrorKind::ExecutionTimeout)),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (index, &(mode, expected)) in cases.iter().enumerate() {
         let call = CallId::try_from(uuid::Uuid::from_u128(670 + index as u128))?;
         let invocation = runtime.prepare(ToolInvocationRequest::new(
             run,
