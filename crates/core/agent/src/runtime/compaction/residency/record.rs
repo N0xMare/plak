@@ -30,7 +30,7 @@ pub(in crate::runtime) struct ResidencyRequest {
 
 impl ResidencyRequest {
     pub(in crate::runtime) fn decode(bytes: &[u8], workflow: SessionWorkflowId) -> Option<Self> {
-        let request: Self = serde_json::from_slice(bytes).ok()?;
+        let request: Self = crate::manifest::decode_exact(bytes)?;
         let selected = &request.plan.selection;
         let keys: Vec<_> = selected
             .iter()
@@ -43,9 +43,8 @@ impl ResidencyRequest {
             && valid_plan_shape(&request.plan)
             && request.plan.incoming.unknown_bytes <= request.plan.incoming.count
             && (request.admission || request.plan.incoming == ImageTotals::ZERO)
-            && keys.windows(2).all(|pair| pair[0] < pair[1])
-            && serde_json::to_vec(&request).ok()?.as_slice() == bytes)
-            .then_some(request)
+            && keys.windows(2).all(|pair| pair[0] < pair[1]))
+        .then_some(request)
     }
 
     pub(in crate::runtime) fn selection_audit(
@@ -146,15 +145,14 @@ pub(in crate::runtime) struct ResidencyEvidence {
 
 impl ResidencyEvidence {
     pub(in crate::runtime) fn decode(bytes: &[u8], workflow: SessionWorkflowId) -> Option<Self> {
-        let evidence: Self = serde_json::from_slice(bytes).ok()?;
+        let evidence: Self = crate::manifest::decode_exact(bytes)?;
         (evidence.version == 3
             && evidence.workflow_id == workflow
             && evidence.replaced_images > 0
             && evidence.before.count.checked_sub(evidence.replaced_images)
                 == Some(evidence.after.count)
             && evidence.after.encoded_bytes <= evidence.before.encoded_bytes
-            && evidence.after.unknown_bytes <= evidence.before.unknown_bytes
-            && serde_json::to_vec(&evidence).ok()?.as_slice() == bytes)
+            && evidence.after.unknown_bytes <= evidence.before.unknown_bytes)
             .then_some(evidence)
     }
 }

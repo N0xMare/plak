@@ -841,17 +841,9 @@ pub(super) fn encode_pending_terminal_record(
 
 pub(super) fn decode_pending_terminal_record(bytes: &[u8]) -> Option<PendingTerminalResultRecord> {
     let (tag, record): (String, PendingTerminalResultRecord) =
-        serde_json::from_slice(bytes).ok()?;
-    if tag != "plakous-terminal-result-pending"
-        || record.version != TERMINAL_RESULT_RECORD_VERSION
-        || encode_pending_terminal_record(record.clone())
-            .ok()?
-            .as_slice()
-            != bytes
-    {
-        return None;
-    }
-    Some(record)
+        crate::manifest::decode_exact(bytes)?;
+    (tag == "plakous-terminal-result-pending" && record.version == TERMINAL_RESULT_RECORD_VERSION)
+        .then_some(record)
 }
 
 pub(super) fn encode_terminal_result_record(

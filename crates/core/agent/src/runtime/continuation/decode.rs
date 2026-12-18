@@ -42,14 +42,9 @@ pub(in crate::runtime) fn decode_await_effect_decision_continuation(
     if pending.dispatch_capability_minted() || pending.request() != decision_record.request() {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     }
-    let continuation: RuntimeContinuation = serde_json::from_slice(pending.request().bytes())
-        .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
-    if serde_json::to_vec(&continuation)
-        .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?
-        != pending.request().bytes()
-    {
-        return Err(AgentError::from_store(SessionStoreError::corrupt()));
-    }
+    let continuation: RuntimeContinuation =
+        crate::manifest::decode_exact(pending.request().bytes())
+            .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
     let RuntimeContinuation::AwaitEffectDecisionV1(frame) = continuation else {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     };
@@ -260,14 +255,8 @@ pub(in crate::runtime) fn decode_hosted_continuation(
     if component != record.request() {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     }
-    let continuation: RuntimeContinuation = serde_json::from_slice(component.bytes())
-        .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
-    if serde_json::to_vec(&continuation)
-        .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?
-        != component.bytes()
-    {
-        return Err(AgentError::from_store(SessionStoreError::corrupt()));
-    }
+    let continuation: RuntimeContinuation = crate::manifest::decode_exact(component.bytes())
+        .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
     let operation = OperationId(record.operation_id());
     match (hosted[0].action(), record.kind(), continuation) {
         (

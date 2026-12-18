@@ -133,6 +133,17 @@ pub(crate) fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, S
     serde_json::from_slice(bytes).map_err(|_| StateError::Malformed)
 }
 
+/// Decodes `bytes` only when re-encoding the value reproduces them exactly,
+/// so a stored record never reads as a value this build would write
+/// differently.
+pub(crate) fn decode_exact<T>(bytes: &[u8]) -> Option<T>
+where
+    T: serde::de::DeserializeOwned + serde::Serialize,
+{
+    let value: T = serde_json::from_slice(bytes).ok()?;
+    (serde_json::to_vec(&value).ok()? == bytes).then_some(value)
+}
+
 checked_record! {
     /// Non-authoritative producing-build provenance.
     #[derive(Clone, Eq, PartialEq)]

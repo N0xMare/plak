@@ -154,7 +154,7 @@ impl ProviderOutcome {
         evidence: &ReconstructiveComponent,
     ) -> Result<Option<Self>, AgentError> {
         let corrupt = || AgentError::from_store(SessionStoreError::corrupt());
-        let (tag, value) = serde_json::from_slice::<(String, serde_json::Value)>(evidence.bytes())
+        let (tag, _) = serde_json::from_slice::<(String, serde::de::IgnoredAny)>(evidence.bytes())
             .map_err(|_| corrupt())?;
         if tag != PROVIDER_OUTCOME_TAG {
             return if CLOSURE_TAGS.contains(&tag.as_str()) {
@@ -163,11 +163,9 @@ impl ProviderOutcome {
                 Err(corrupt())
             };
         }
-        let outcome: Self = serde_json::from_value(value).map_err(|_| corrupt())?;
-        if serde_json::to_vec(&(PROVIDER_OUTCOME_TAG, &outcome)).map_err(|_| corrupt())?
-            != evidence.bytes()
-            || !outcome.coherent()
-        {
+        let (_, outcome): (String, Self) =
+            crate::manifest::decode_exact(evidence.bytes()).ok_or_else(corrupt)?;
+        if !outcome.coherent() {
             return Err(corrupt());
         }
         Ok(Some(outcome))

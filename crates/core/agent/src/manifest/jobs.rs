@@ -107,10 +107,8 @@ impl LineJobTerminal {
 
     /// Decodes canonical evidence bytes.
     pub fn decode(bytes: &[u8]) -> Result<Self, StateError> {
-        let terminal: Self = super::parse(bytes)?;
-        if terminal.encode()? != bytes {
-            return Err(StateError::Malformed);
-        }
+        let terminal: Self = super::decode_exact(bytes).ok_or(StateError::Malformed)?;
+        terminal.validate()?;
         Ok(terminal)
     }
 
