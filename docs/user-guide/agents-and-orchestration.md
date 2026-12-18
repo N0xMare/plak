@@ -123,9 +123,10 @@ accepts that turn, so a withdrawn or refused turn leaves it for the next one.
 
 When a forked child's attempt ends, the tree seals its copy into a candidate
 and its result mail names it (`"candidate": "cand-..."`). A child that changed
-nothing seals to no candidate. `apply_agent_changes` with `action: "adopt"`
-lands the child's latest unadopted candidate on the caller's own checkout as
-uncommitted changes and lists the changed files. If the candidate conflicts with the checkout, the call
+nothing seals to no candidate, and then there is nothing to adopt: work from an
+earlier attempt is never landed in its place. `apply_agent_changes` with
+`action: "adopt"` lands the candidate of the child's latest sealed attempt on
+the caller's own checkout as uncommitted changes and lists the changed files. If the candidate conflicts with the checkout, the call
 returns `outcome: "refused"` with `merge_conflict` and the conflicting paths,
 and changes nothing: the checkout and the child's copy stay as they were.
 `action: "discard"` removes a child's copy (`ws-<agent>`) and drops its

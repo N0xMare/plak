@@ -1692,6 +1692,62 @@ fn a_retask_after_a_conflict_lands_the_childs_resolution() {
     });
 }
 
+/// A child that undoes its work in a later attempt seals nothing, and its
+/// earlier candidate, which its copy no longer holds, is not adopted; work
+/// it seals again lands.
+#[test]
+fn an_empty_seal_leaves_nothing_to_adopt() {
+    local(async {
+        let (fixture, tree) = Fixture::new();
+        let host = fixture.host(&tree, 100);
+        let (child, _) = idle_child(&fixture, &tree, &host, "one", Some("child\n")).await;
+        let first = candidate(&tree, &child);
+
+        fixture.call(&tree, "undo", followup(&child, Some(false)));
+        settle_stages(&tree, &host).await;
+        fixture.call(&tree, "undo", followup(&child, Some(false)));
+        run_followup(&fixture, &tree, &host, &child, (3, 2), |copy| {
+            std::fs::write(copy.join("SEED.txt"), "seed\n").unwrap();
+            std::fs::remove_file(copy.join("CHILD.txt")).unwrap();
+        })
+        .await;
+        assert!(rows(&tree, |rows| rows
+            .attempt(&child)
+            .unwrap()
+            .candidate_id
+            .is_none()));
+        assert!(rows(&tree, |rows| rows.candidates().contains_key(&first)));
+
+        let refused = fixture.call(&tree, "adopt-1", adopt(&child));
+        assert_eq!(refused["code"], "adopt_not_applicable", "{refused}");
+        assert!(
+            refused["message"]
+                .as_str()
+                .unwrap()
+                .contains("left no work to adopt"),
+            "{refused}"
+        );
+        settle_stages(&tree, &host).await;
+        assert_eq!(seed(&fixture), "seed\n");
+        assert!(!fixture.repo.join("CHILD.txt").exists());
+
+        fixture.call(&tree, "redo", followup(&child, Some(false)));
+        settle_stages(&tree, &host).await;
+        fixture.call(&tree, "redo", followup(&child, Some(false)));
+        run_followup(&fixture, &tree, &host, &child, (5, 3), |copy| {
+            std::fs::write(copy.join("SEED.txt"), "again\n").unwrap();
+        })
+        .await;
+        fixture.call(&tree, "adopt-2", adopt(&child));
+        settle_stages(&tree, &host).await;
+        let landed = fixture.call(&tree, "adopt-2", adopt(&child));
+        assert_eq!(landed["result"]["outcome"], "adopted", "{landed}");
+        assert_eq!(landed["result"]["candidate_id"], "cand-c1-a3", "{landed}");
+        assert_eq!(seed(&fixture), "again\n");
+        assert!(!fixture.repo.join("CHILD.txt").exists());
+    });
+}
+
 /// A conflict a text merge cannot hold, here a binary file both sides
 /// changed, changes nothing in the copy; the followup still starts,
 /// naming the conflicting paths.

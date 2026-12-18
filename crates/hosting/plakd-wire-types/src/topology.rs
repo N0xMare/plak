@@ -1253,7 +1253,8 @@ pub struct AttemptScopedRequest {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum AgentChangesAction {
-    /// Land the child's latest unadopted candidate in the caller's checkout.
+    /// Land the candidate of the child's latest sealed attempt in the
+    /// caller's checkout.
     Adopt,
     /// Drop the child's fork and every unadopted candidate sealed from it.
     Discard,

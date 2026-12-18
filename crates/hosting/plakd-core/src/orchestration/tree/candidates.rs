@@ -241,24 +241,31 @@ impl ProductAgentTree {
         settled
     }
 
-    /// The latest unadopted work candidate `agent_id` sealed.
+    /// The unadopted work candidate of `agent_id`'s latest sealed attempt.
+    /// A seal that left none, because the copy matched its base or the seal
+    /// failed, leaves nothing to adopt: an older candidate may hold work the
+    /// child has since undone.
     fn latest_unadopted(&self, agent_id: &str) -> Option<&CandidateRecord> {
-        self.candidates
+        let sealed = self
+            .attempts
             .values()
-            .filter(|candidate| {
-                candidate.kind == CandidateKind::Work
-                    && candidate.producing_agent_id == agent_id
-                    && candidate.adopted_by.is_none()
+            .filter(|attempt| {
+                attempt.agent_id == agent_id
+                    && (attempt.candidate_id.is_some()
+                        || self
+                            .operations
+                            .contains_key(&sealed_id(&attempt.attempt_id)))
             })
-            .max_by_key(|candidate| {
-                self.attempts
-                    .get(&candidate.producing_attempt_id)
-                    .map(|attempt| attempt.started_at)
+            .max_by_key(|attempt| attempt.started_at)?;
+        self.candidates
+            .get(sealed.candidate_id.as_ref()?)
+            .filter(|candidate| {
+                candidate.kind == CandidateKind::Work && candidate.adopted_by.is_none()
             })
     }
 
-    /// Admits `apply_agent_changes(adopt)`: the latest unadopted candidate
-    /// `agent_id` sealed lands in the caller's checkout. Its copy goes
+    /// Admits `apply_agent_changes(adopt)`: the candidate of `agent_id`'s
+    /// latest sealed attempt lands in the caller's checkout. Its copy goes
     /// `adopting` and its adopt stage, with a probe that the caller's
     /// checkout exists, is returned for dispatch.
     pub(crate) fn hosted_begin_adopt(
@@ -281,15 +288,24 @@ impl ProductAgentTree {
                     Code::AdoptNotApplicable,
                     "the agent shares your checkout; its changes are already there",
                 )
-            } else if self.attempt_sealed(agent_id) {
+            } else if !self.attempt_sealed(agent_id) {
+                TopologyError::new(
+                    Code::NotSealed,
+                    "the agent's fork is not sealed yet; wait for it to finish",
+                )
+            } else if self
+                .attempt(agent_id)
+                .is_some_and(|attempt| attempt.candidate_id.is_some())
+            {
                 TopologyError::new(
                     Code::AdoptNotApplicable,
                     "the agent's sealed work was already adopted",
                 )
             } else {
                 TopologyError::new(
-                    Code::NotSealed,
-                    "the agent's fork is not sealed yet; wait for it to finish",
+                    Code::AdoptNotApplicable,
+                    "the agent's latest attempt left no work to adopt: its copy matched its \
+                     base or could not be sealed; no older work is applied",
                 )
             });
         };

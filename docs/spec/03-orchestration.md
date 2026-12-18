@@ -440,9 +440,11 @@ before seal. See section 5.2 for settlement.
 
 ### 4.7 `apply_agent_changes`
 
-`action=adopt` lands the named forked child's latest unadopted candidate. See
-section 7 for authority and conflicts. Running jobs do not prevent landing.
-Return exact
+`action=adopt` lands the candidate of the named forked child's latest sealed
+attempt, unless it was adopted. A seal that left no candidate (sections 6.4
+and 6.5) leaves nothing to adopt; an earlier candidate is never landed in its
+place. See section 7 for authority and conflicts. Running jobs do not prevent
+landing. Return exact
 before/after identity and total change count; the bounded path display keeps
 rename pairs on both backends and is lossy only in presentation, not path
 bytes.
