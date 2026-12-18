@@ -9,7 +9,9 @@ use plakous_model::*;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::codec::{DecodeError, Progress, ReplaySafety, canon as golden};
+use crate::codec::{
+    DecodeError, Progress, ReplaySafety, RouterPreferences, Routing, canon as golden,
+};
 use crate::registry::{Instructions, ResponsesCompat};
 use crate::transport::SseLimits;
 
@@ -30,7 +32,7 @@ struct Fixture {
     descriptor: ResolvedModelDescriptor,
     flags: ResponsesCompat,
     context: ModelPreparationContext,
-    extensions: serde_json::Map<String, Value>,
+    routing: Option<Routing>,
 }
 
 fn digest(domain: DigestDomain, version: u32) -> Digest {
@@ -124,15 +126,20 @@ impl Fixture {
             [7; 32],
         )
         .unwrap();
-        let mut extensions = serde_json::Map::new();
-        if flags == compat::OPENROUTER {
-            extensions.insert("provider".into(), json!({"allow_fallbacks":false,"data_collection":"deny","require_parameters":true,"zdr":true}));
-        }
+        let routing = (flags == compat::OPENROUTER).then_some(Routing {
+            provider: RouterPreferences {
+                allow_fallbacks: false,
+                require_parameters: true,
+                data_collection: Some("deny"),
+                zdr: Some(true),
+            },
+            disabled_plugins: &[],
+        });
         Self {
             descriptor,
             flags,
             context: ModelPreparationContext::new(authority, now).with_cache_affinity(affinity),
-            extensions,
+            routing,
         }
     }
 
@@ -262,7 +269,7 @@ impl Fixture {
                 model: self.descriptor.requested_model().as_str(),
                 max_output: NonZeroU32::new(256).unwrap(),
                 wire_identity: &BTreeMap::new(),
-                extensions: &self.extensions,
+                routing: self.routing.as_ref(),
             },
         )
     }
@@ -776,16 +783,10 @@ fn exec_and_wait_keep_grammar_and_custom_input_through_results() {
 }
 
 #[test]
-fn hosted_search_survives_replay_but_prevents_automatic_retry() {
-    let mut f = Fixture::new("openai_platform");
-    f.extensions
-        .insert("tools".into(), json!([{"type":"web_search"}]));
+fn hosted_search_survives_replay() {
+    let f = Fixture::new("openai_platform");
     let history = Plan::Text.history().unwrap();
     let codec = f.codec(f.request(Plan::Text, history.clone()));
-    assert_eq!(
-        f.lower(&codec).unwrap().replay_safety,
-        ReplaySafety::ServerEffect
-    );
     let search = json!({"type":"web_search_call","status":"completed","id":"ws_one","action":{"type":"search","query":"fixture"}});
     let done = json!({"type":"response.output_item.done","output_index":0,"item":search});
     let event = json!({"type":"response.completed","response":{"status":"completed","id":"resp_search","output":[search]}});
@@ -801,12 +802,6 @@ fn hosted_search_survives_replay_but_prevents_automatic_retry() {
         Plan::next_history(history, response.output(), 0).unwrap(),
     ));
     assert_eq!(next["input"][1], search);
-    f.extensions.clear();
-    f.extensions.insert("plugins".into(), json!([{"id":"web"}]));
-    assert_eq!(
-        f.lower(&codec).unwrap().replay_safety,
-        ReplaySafety::ServerEffect
-    );
 }
 
 #[test]
@@ -1016,7 +1011,7 @@ fn journal_recovery_binds_the_descriptor_and_account() {
                 model: fixture.descriptor.requested_model().as_str(),
                 max_output: NonZeroU32::new(256).unwrap(),
                 wire_identity: &BTreeMap::new(),
-                extensions: &fixture.extensions,
+                routing: fixture.routing.as_ref(),
             },
         )
         .unwrap()

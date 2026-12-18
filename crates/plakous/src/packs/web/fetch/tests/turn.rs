@@ -387,7 +387,7 @@ fn assert_model_content(
                 model: descriptor.requested_model().as_str(),
                 max_output: 8192.try_into()?,
                 wire_identity: &BTreeMap::new(),
-                extensions: &serde_json::Map::new(),
+                routing: None,
             },
         )?
         .lowered;

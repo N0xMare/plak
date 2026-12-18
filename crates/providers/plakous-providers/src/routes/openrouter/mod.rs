@@ -2,7 +2,7 @@
 //! Messages) over one key on the exact `https://openrouter.ai` origin. The
 //! rows share authenticated discovery ([`crate::registry::openrouter`]), the
 //! gateway router's `provider` restrictions and the disabled
-//! `context-compression` plugin as body extensions, Plak's attribution
+//! `context-compression` plugin as body members, Plak's attribution
 //! headers, and hosted web search as an isolated Chat side request.
 
 mod identity;
@@ -22,10 +22,9 @@ use plakous_model::{
     ProviderProfileRevisionId, ProviderRouteSelection, ResolvedModelDescriptor,
     RuntimeModelAuthority, SelectedProviderConfiguration, Support, Timestamp, ToolChoice,
 };
-use serde_json::{Map, Value, json};
 
-use crate::codec::LowerError;
 pub use crate::codec::side::{RetrievalRequest, Retrieved, SideError, SideErrorKind};
+use crate::codec::{LowerError, RouterPreferences, Routing};
 use crate::dispatch::Client;
 use crate::registry::catalog::CatalogError;
 use crate::registry::openrouter::{
@@ -535,25 +534,23 @@ fn within(contract: &ContextContract, discovered: u64) -> bool {
     }
 }
 
-/// The gateway router restrictions and the disabled plugin, as top-level
-/// body members.
-fn extensions(identity: &OpenRouterRouteIdentity, api: Api) -> Map<String, Value> {
-    let mut provider = json!({"allow_fallbacks": false, "require_parameters": true});
-    if let Some(retention) = identity.retention_policy() {
-        if let Some(collection) = retention.data_collection() {
-            provider["data_collection"] = json!(collection);
-        }
-        if let Some(zdr) = retention.zdr() {
-            provider["zdr"] = json!(zdr);
-        }
+/// The gateway router restrictions and, except on Responses, the disabled
+/// `context-compression` plugin.
+fn routing(identity: &OpenRouterRouteIdentity, api: Api) -> Routing {
+    let retention = identity.retention_policy();
+    Routing {
+        provider: RouterPreferences {
+            allow_fallbacks: false,
+            require_parameters: true,
+            data_collection: retention.and_then(OpenRouterRetentionPolicy::data_collection),
+            zdr: retention.and_then(OpenRouterRetentionPolicy::zdr),
+        },
+        disabled_plugins: if api == Api::Responses {
+            &[]
+        } else {
+            &["context-compression"]
+        },
     }
-    let mut members = Map::new();
-    members.insert("provider".to_owned(), provider);
-    if api != Api::Responses {
-        let plugins = json!([{"id": "context-compression", "enabled": false}]);
-        members.insert("plugins".to_owned(), plugins);
-    }
-    members
 }
 
 /// Configures `api` for the discovered model under the caller's Custom
@@ -672,7 +669,7 @@ pub fn configure(
         account_binding: identity.account_binding(),
         credential_authority: identity.credential_authority_binding(),
         max_output: output,
-        extensions: extensions(identity, api),
+        routing: Some(routing(identity, api)),
     };
     let options = ConnectOptions {
         custom: true,

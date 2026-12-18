@@ -1173,7 +1173,7 @@ impl ClaudeNativeAuthManager {
                 account_binding,
                 credential_authority,
                 max_output,
-                extensions: serde_json::Map::new(),
+                routing: None,
             },
             &ConnectOptions {
                 lineage,

@@ -29,11 +29,14 @@ use plakous_model::{
     ToolResultBlock, ToolResultKind, ToolResultPart, TurnId, Utf8TextContractV1,
     ValidatedRequestPlan, ValidationMode,
 };
-use serde_json::{Map, Value, json};
+use serde_json::json;
 
 use super::stream::MessagesDecoder;
 use super::{Binding, Dialect, prepare};
-use crate::codec::{DecodeCx, LowerCx, ReplaySafety, StreamDecoder, WireCodec as _, canon};
+use crate::codec::{
+    DecodeCx, LowerCx, ReplaySafety, RouterPreferences, Routing, StreamDecoder, WireCodec as _,
+    canon,
+};
 use crate::registry::{Compat, MessagesCompat};
 use crate::transport::{SseDecoder, SseLimits};
 
@@ -330,15 +333,16 @@ impl Route {
         }
     }
 
-    fn extensions(self) -> Map<String, Value> {
-        if self != Self::OpenRouter {
-            return Map::new();
-        }
-        let value = json!({
-            "provider": {"allow_fallbacks": false, "require_parameters": true, "data_collection": "deny", "zdr": true},
-            "plugins": [{"id": "context-compression", "enabled": false}],
-        });
-        value.as_object().unwrap().clone()
+    fn routing(self) -> Option<Routing> {
+        (self == Self::OpenRouter).then_some(Routing {
+            provider: RouterPreferences {
+                allow_fallbacks: false,
+                require_parameters: true,
+                data_collection: Some("deny"),
+                zdr: Some(true),
+            },
+            disabled_plugins: &["context-compression"],
+        })
     }
 }
 
@@ -626,7 +630,7 @@ struct Fixture {
     compat: Compat,
     context: ModelPreparationContext,
     wire_identity: BTreeMap<String, String>,
-    extensions: Map<String, Value>,
+    routing: Option<Routing>,
 }
 
 impl Fixture {
@@ -696,7 +700,7 @@ impl Fixture {
             descriptor,
             compat: Compat::Messages(route.compat()),
             wire_identity,
-            extensions: route.extensions(),
+            routing: route.routing(),
         }
     }
 
@@ -824,7 +828,7 @@ impl Fixture {
             })
             .unwrap(),
             wire_identity: &self.wire_identity,
-            extensions: &self.extensions,
+            routing: self.routing.as_ref(),
         }
     }
 }
@@ -1047,26 +1051,13 @@ fn strict_replay_refuses_a_foreign_signature_until_the_turn_is_completed() {
 }
 
 #[test]
-fn an_enabled_route_plugin_makes_the_body_a_server_effect() {
-    let mut fixture = Fixture::new(Route::OpenRouter);
+fn gateway_routing_keeps_the_body_cost_only() {
+    let fixture = Fixture::new(Route::OpenRouter);
     let history = first_history(Plan::Text);
     let plan = fixture.plan(Plan::Text, history, 0);
     assert_eq!(
         prepare(&plan, &fixture.cx()).unwrap().0.replay_safety,
         ReplaySafety::CostOnly
-    );
-    fixture.extensions["plugins"] = json!([{"id": "web", "enabled": true}]);
-    assert_eq!(
-        prepare(&plan, &fixture.cx()).unwrap().0.replay_safety,
-        ReplaySafety::ServerEffect
-    );
-    fixture
-        .extensions
-        .insert("transforms".to_owned(), json!([]));
-    let error = prepare(&plan, &fixture.cx()).map(|_| ()).unwrap_err();
-    assert_eq!(
-        error.kind(),
-        ModelPreparationErrorKind::InvalidConfiguration
     );
 }
 

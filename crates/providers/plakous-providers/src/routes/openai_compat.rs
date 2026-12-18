@@ -460,7 +460,7 @@ impl ChatClient {
             account_binding: route_identity,
             credential_authority,
             max_output: max_output_tokens,
-            extensions: serde_json::Map::new(),
+            routing: None,
         };
         let options = ConnectOptions {
             endpoint: Some((self.endpoint.origin_url(), self.endpoint.path.clone())),

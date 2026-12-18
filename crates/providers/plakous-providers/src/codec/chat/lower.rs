@@ -19,8 +19,8 @@ use super::compat::{
     chat_flags,
 };
 use crate::codec::{
-    LowerCx, LowerError, Lowered, ProviderErrorFacts, ReplaySafety, body_replay_safety, to_body,
-    typed_client_tool,
+    DisabledPlugin, LowerCx, LowerError, Lowered, ProviderErrorFacts, ReplaySafety,
+    RouterPreferences, Routing, replay_safety, to_body,
 };
 use crate::registry::{CacheKey, ChatCompat};
 
@@ -29,9 +29,6 @@ const MAX_TOOL_ARGUMENT_BYTES: usize = 16 * 1024 * 1024;
 /// Largest inert record of a call whose tool this request no longer offers.
 const MAX_INERT_RECORD_BYTES: usize = 1024 * 1024;
 
-/// Members the codec writes itself; a route extension may not name them.
-const CODEC_MEMBERS: &str = "max_completion_tokens max_tokens messages model reasoning \
-    session_id stop stream stream_options tool_choice tools";
 /// Top-level members whose replay can only cost duplicate inference.
 const COST_ONLY_MEMBERS: &[&str] = &[
     "max_completion_tokens",
@@ -50,11 +47,6 @@ const COST_ONLY_MEMBERS: &[&str] = &[
     "tools",
     "top_p",
 ];
-
-/// Whether `name` is one of the space-separated `list`.
-fn listed(list: &str, name: &str) -> bool {
-    list.split_whitespace().any(|known| known == name)
-}
 
 fn unsupported(message: &str) -> LowerError {
     LowerError::unsupported(message)
@@ -126,15 +118,6 @@ pub(super) fn lower(plan: &ValidatedRequestPlan, cx: &LowerCx<'_>) -> Result<Low
             .cache_affinity()
             .map(plakous_model::ModelCacheAffinity::identity),
     };
-    let mut rest = BTreeMap::new();
-    for (name, value) in cx.extensions {
-        if listed(CODEC_MEMBERS, name) {
-            return Err(invalid("a route extension names a member the codec writes"));
-        }
-        if !matches!(name.as_str(), "provider" | "plugins") {
-            rest.insert(name.as_str(), value);
-        }
-    }
     let body = to_body(&Body {
         model: cx.model,
         messages,
@@ -143,16 +126,9 @@ pub(super) fn lower(plan: &ValidatedRequestPlan, cx: &LowerCx<'_>) -> Result<Low
         max_tokens,
         max_completion_tokens,
         stop: request.limits().stop_sequences(),
-        provider: cx
-            .extensions
-            .get("provider")
-            .map(|v| Ordered(v, PROVIDER_ORDER)),
+        provider: cx.routing.map(|routing| &routing.provider),
         reasoning,
-        plugins: cx
-            .extensions
-            .get("plugins")
-            .map(|v| Ordered(v, PLUGIN_ORDER)),
-        rest,
+        plugins: cx.routing.and_then(Routing::plugins),
         session_id: affinity.map(|affinity| affinity.to_string()),
         stream: true,
         stream_options: StreamOptions {
@@ -173,7 +149,9 @@ pub(super) fn lower(plan: &ValidatedRequestPlan, cx: &LowerCx<'_>) -> Result<Low
 /// Classifies the exact body by allowlist: anything but the members above,
 /// `function` and `custom` tools and disabled plugins is a server effect.
 pub(super) fn classify(body: &[u8]) -> ReplaySafety {
-    body_replay_safety(body, COST_ONLY_MEMBERS, typed_client_tool)
+    replay_safety(body, COST_ONLY_MEMBERS, |tool| {
+        matches!(tool["type"].as_str(), Some("function" | "custom"))
+    })
 }
 
 /// Reads a non-success body, including context overflow in relayed text.
@@ -206,50 +184,15 @@ struct Body<'a> {
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     stop: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
-    provider: Option<Ordered<'a>>,
+    provider: Option<&'a RouterPreferences>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning: Option<ReasoningWire>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    plugins: Option<Ordered<'a>>,
-    #[serde(flatten)]
-    rest: BTreeMap<&'a str, &'a Value>,
+    plugins: Option<Vec<DisabledPlugin>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     session_id: Option<String>,
     stream: bool,
     stream_options: StreamOptions,
-}
-
-/// The wire order of router preference and plugin members (maps sort keys).
-const PROVIDER_ORDER: &str = "only order allow_fallbacks require_parameters data_collection zdr";
-const PLUGIN_ORDER: &str = "id enabled";
-
-/// A route extension with `order`'s keys first, then the rest sorted.
-struct Ordered<'a>(&'a Value, &'static str);
-
-impl Serialize for Ordered<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap as _;
-        match self.0 {
-            Value::Object(members) => {
-                let mut map = serializer.serialize_map(Some(members.len()))?;
-                for key in self.1.split_whitespace() {
-                    if let Some(value) = members.get(key) {
-                        map.serialize_entry(key, value)?;
-                    }
-                }
-                for (key, value) in members {
-                    if !listed(self.1, key) {
-                        map.serialize_entry(key, value)?;
-                    }
-                }
-                map.end()
-            }
-            Value::Array(items) => {
-                serializer.collect_seq(items.iter().map(|item| Ordered(item, self.1)))
-            }
-            other => other.serialize(serializer),
-        }
-    }
 }
 
 #[derive(Serialize)]

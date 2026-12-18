@@ -15,7 +15,7 @@ use plakous_model::{
 use serde_json::{Map, Value, json};
 
 use super::replay;
-use crate::codec::{LowerCx, LowerError, Lowered, replay_safety, to_body, typed_client_tool};
+use crate::codec::{LowerCx, LowerError, Lowered, ReplaySafety, to_body};
 use crate::registry::{CacheKey, Instructions, ResponsesCompat, StrictField};
 
 type Body = Map<String, Value>;
@@ -137,32 +137,16 @@ pub(super) fn request(
         input.push(json!({"type":"compaction_trigger"}));
     }
     body.insert("input".into(), Value::Array(input));
-    for (key, value) in cx.extensions {
-        if body.contains_key(key)
-            || matches!(
-                key.as_str(),
-                "previous_response_id"
-                    | "store"
-                    | "prompt_cache_key"
-                    | "session_id"
-                    | "max_output_tokens"
-            )
-        {
-            return Err(LowerError::invalid(
-                "route extension conflicts with Responses request",
-            ));
+    if let Some(routing) = cx.routing {
+        body.insert("provider".into(), json!(routing.provider));
+        if let Some(plugins) = routing.plugins() {
+            body.insert("plugins".into(), json!(plugins));
         }
-        body.insert(key.clone(), value.clone());
     }
     Ok(Lowered {
         body: to_body(&body)?,
-        // The codec's own members only cost inference; a route extension is
-        // classified by the Responses allowlist.
-        replay_safety: replay_safety(
-            cx.extensions,
-            &["provider", "metadata", "temperature", "top_p"],
-            typed_client_tool,
-        ),
+        // The codec's own members and gateway routing only cost inference.
+        replay_safety: ReplaySafety::CostOnly,
         output_limit,
         cache_use,
         image_count: history.images,

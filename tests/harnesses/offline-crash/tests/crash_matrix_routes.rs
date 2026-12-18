@@ -1486,7 +1486,7 @@ fn lower_on(wire: Wire, items: &[ConversationItem]) -> TestResult<Vec<u8>> {
         context: &ModelPreparationContext::new(authority, now),
         max_output: 8192.try_into()?,
         wire_identity: &BTreeMap::new(),
-        extensions: &serde_json::Map::new(),
+        routing: None,
     };
     Ok(codec::for_api(compat.api())
         .ok_or("missing wire codec")?

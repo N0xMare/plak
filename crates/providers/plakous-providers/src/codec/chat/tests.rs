@@ -17,12 +17,12 @@ use plakous_model::{
     ToolName, ToolOutputContract, ToolResultBlock, ToolResultKind, ToolResultPart, TurnId,
     Utf8TextContractV1, ValidationMode,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::compat::{OPENROUTER, compatible};
 use super::*;
-use crate::codec::{DecodeCx, LowerCx, Lowered, ReplaySafety};
+use crate::codec::{DecodeCx, LowerCx, Lowered, ReplaySafety, RouterPreferences, Routing};
 use crate::registry::{ChatCompat, Compat, ReasoningField};
 use crate::transport::{SseDecoder, SseLimits};
 
@@ -50,7 +50,7 @@ struct Route {
     golden: &'static str,
     model: &'static str,
     compat: Compat,
-    extensions: Map<String, Value>,
+    routing: Option<Routing>,
     descriptor: ResolvedModelDescriptor,
     context: ModelPreparationContext,
 }
@@ -113,7 +113,7 @@ impl Route {
             golden,
             model,
             compat: Compat::Chat(flags),
-            extensions: Map::new(),
+            routing: None,
             descriptor,
             context,
         })
@@ -121,15 +121,15 @@ impl Route {
 
     fn openrouter() -> TestResult<Self> {
         let mut route = Self::new("openrouter_chat", OPENROUTER_MODEL, OPENROUTER)?;
-        // Built in sorted key order: the codec restores the wire order.
-        route.extensions.insert(
-            "provider".to_owned(),
-            json!({"zdr": true, "data_collection": "deny", "require_parameters": true, "allow_fallbacks": false}),
-        );
-        route.extensions.insert(
-            "plugins".to_owned(),
-            json!([{"enabled": false, "id": "context-compression"}]),
-        );
+        route.routing = Some(Routing {
+            provider: RouterPreferences {
+                allow_fallbacks: false,
+                require_parameters: true,
+                data_collection: Some("deny"),
+                zdr: Some(true),
+            },
+            disabled_plugins: &["context-compression"],
+        });
         Ok(route)
     }
 
@@ -145,7 +145,7 @@ impl Route {
             model: self.model,
             max_output: NonZeroU32::new(64).unwrap(),
             wire_identity: empty_identity(),
-            extensions: &self.extensions,
+            routing: self.routing.as_ref(),
         }
     }
 
@@ -871,7 +871,7 @@ fn in_band_errors_keep_their_typed_status() -> TestResult {
 }
 
 #[test]
-fn replay_safety_and_extensions_are_allowlisted() -> TestResult {
+fn replay_safety_is_allowlisted() -> TestResult {
     assert_eq!(
         lower::classify(br#"{"model":"m","messages":[],"plugins":[{"id":"web","enabled":true}]}"#),
         ReplaySafety::ServerEffect
@@ -886,15 +886,7 @@ fn replay_safety_and_extensions_are_allowlisted() -> TestResult {
     );
 
     let mut route = Route::compatible()?;
-    route.extensions.insert("messages".to_owned(), json!([]));
     let plan = seed(&route, Vec::new())?;
-    assert!(lowered(&plan, &route.lower_cx()).is_err());
-
-    // An unclassified extension is sent but makes the body a server effect.
-    let mut route = Route::compatible()?;
-    route
-        .extensions
-        .insert("web_search_options".to_owned(), json!({}));
     route.compat = Compat::Chat(ChatCompat {
         output_limit_field: "max_completion_tokens",
         ..compatible(false, true)
@@ -903,7 +895,7 @@ fn replay_safety_and_extensions_are_allowlisted() -> TestResult {
     let body: Value = serde_json::from_slice(&lowered.body)?;
     assert_eq!(body["max_completion_tokens"], 64);
     assert!(body.get("max_tokens").is_none());
-    assert_eq!(lowered.replay_safety, ReplaySafety::ServerEffect);
+    assert_eq!(lowered.replay_safety, ReplaySafety::CostOnly);
     Ok(())
 }
 

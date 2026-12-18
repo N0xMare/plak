@@ -132,9 +132,54 @@ pub struct LowerCx<'a> {
     pub max_output: NonZeroU32,
     /// Non-secret account identity values under provider-owned keys.
     pub wire_identity: &'a BTreeMap<String, String>,
-    /// Route-supplied top-level body members, such as `OpenRouter`'s
-    /// `provider` preferences and `plugins`, emitted as given.
-    pub extensions: &'a Map<String, Value>,
+    /// The gateway routing members the route adds to every body.
+    pub routing: Option<&'a Routing>,
+}
+
+/// Gateway routing members a route adds to every request body: `OpenRouter`'s
+/// `provider` preferences and the plugins it turns off. They only steer
+/// routing, so replaying them costs nothing beyond inference.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Routing {
+    /// The `provider` member.
+    pub provider: RouterPreferences,
+    /// Plugin ids written as `plugins: [{"id": ..., "enabled": false}]`;
+    /// empty writes no `plugins` member.
+    pub disabled_plugins: &'static [&'static str],
+}
+
+impl Routing {
+    /// The `plugins` member, when the route turns any plugin off.
+    pub(crate) fn plugins(&self) -> Option<Vec<DisabledPlugin>> {
+        (!self.disabled_plugins.is_empty()).then(|| {
+            self.disabled_plugins
+                .iter()
+                .map(|&id| DisabledPlugin { id, enabled: false })
+                .collect()
+        })
+    }
+}
+
+/// `OpenRouter` routing preferences, written in their wire order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct RouterPreferences {
+    /// Whether the gateway may fall back to another provider.
+    pub allow_fallbacks: bool,
+    /// Whether every provider must accept every request parameter.
+    pub require_parameters: bool,
+    /// The provider data-collection policy, such as `deny`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_collection: Option<&'static str>,
+    /// Whether only zero-data-retention providers may serve.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub zdr: Option<bool>,
+}
+
+/// One entry of the `plugins` member.
+#[derive(Serialize)]
+pub(crate) struct DisabledPlugin {
+    id: &'static str,
+    enabled: bool,
 }
 
 /// One lowered request, sealed: dispatch never rebuilds it between physical
@@ -377,15 +422,19 @@ pub fn to_body(value: &impl Serialize) -> Result<Vec<u8>, LowerError> {
     })
 }
 
-/// What replaying top-level `members` can cost, by a grammar's allowlist:
-/// every member is in `cost_only`, every tool passes `client_tool` and every
-/// plugin is disabled. Anything else, including a member or tool type nobody
-/// classified, is a server effect.
+/// What replaying the exact `body` can cost, by a grammar's allowlist: it is
+/// an object, every member is in `cost_only`, every tool passes `client_tool`
+/// and every plugin is disabled. Anything else, including a member or tool
+/// type nobody classified, is a server effect.
+#[cfg(any(feature = "messages", feature = "chat-completions"))]
 pub(crate) fn replay_safety(
-    members: &Map<String, Value>,
+    body: &[u8],
     cost_only: &[&str],
     client_tool: fn(&Value) -> bool,
 ) -> ReplaySafety {
+    let Ok(members) = serde_json::from_slice::<Map<String, Value>>(body) else {
+        return ReplaySafety::ServerEffect;
+    };
     let pure = members.iter().all(|(name, value)| match name.as_str() {
         "tools" => value
             .as_array()
@@ -402,24 +451,6 @@ pub(crate) fn replay_safety(
     } else {
         ReplaySafety::ServerEffect
     }
-}
-
-/// [`replay_safety`] of an exact JSON body; a body that is not an object is a
-/// server effect.
-pub(crate) fn body_replay_safety(
-    body: &[u8],
-    cost_only: &[&str],
-    client_tool: fn(&Value) -> bool,
-) -> ReplaySafety {
-    serde_json::from_slice::<Map<String, Value>>(body)
-        .map_or(ReplaySafety::ServerEffect, |members| {
-            replay_safety(&members, cost_only, client_tool)
-        })
-}
-
-/// A Chat or Responses client tool: a `function` or `custom` type.
-pub(crate) fn typed_client_tool(tool: &Value) -> bool {
-    matches!(tool["type"].as_str(), Some("function" | "custom"))
 }
 
 /// One finished streamed tool call.

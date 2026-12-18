@@ -102,7 +102,7 @@ pub fn bind(
             model,
             max_output: 128.try_into()?,
             wire_identity: &BTreeMap::new(),
-            extensions: &serde_json::Map::new(),
+            routing: None,
         },
     )?;
     let (lowered, factory) = (prepared.lowered, prepared.decoder);

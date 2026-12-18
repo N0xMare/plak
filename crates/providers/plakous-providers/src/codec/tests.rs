@@ -4,17 +4,14 @@ use super::*;
 
 #[test]
 fn replay_safety_treats_unclassified_tool_types_as_server_effects() {
-    let classify = |members: Value| {
-        let Value::Object(members) = members else {
-            panic!("members are an object");
-        };
-        replay_safety(&members, &["model"], typed_client_tool)
-    };
+    let client_tool = |tool: &Value| tool["type"] == "function";
+    let classify =
+        |body: Value| replay_safety(body.to_string().as_bytes(), &["model"], client_tool);
     assert_eq!(classify(json!({})), ReplaySafety::CostOnly);
     assert_eq!(
         classify(json!({
             "model": "m",
-            "tools": [{"type": "custom"}, {"type": "function"}],
+            "tools": [{"type": "function"}, {"type": "function"}],
             "plugins": [{"id": "web", "enabled": false}],
         })),
         ReplaySafety::CostOnly
@@ -26,6 +23,7 @@ fn replay_safety_treats_unclassified_tool_types_as_server_effects() {
         json!({"tools": {"type": "function"}}),
         json!({"plugins": [{"id": "web"}]}),
         json!({"temperature": 0}),
+        json!([]),
     ] {
         assert_eq!(
             classify(members.clone()),

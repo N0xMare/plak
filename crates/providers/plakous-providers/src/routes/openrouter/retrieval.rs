@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::{
     CHAT, OpenRouterBuildError, OpenRouterChatModelEvidence, OpenRouterCredentialPurpose,
-    OpenRouterRoute, ReasoningFacts, attribution, extensions,
+    OpenRouterRoute, ReasoningFacts, attribution, routing,
 };
 use crate::codec::side::{Hosted, Query, RetrievalRequest, SideRoute};
 use crate::codec::side::{RetrievalLimits, Retrieved, SideError, SideErrorKind};
@@ -63,12 +63,12 @@ impl OpenRouterRetrieval {
         };
         push().map_err(|_| OpenRouterBuildError::Configuration)?;
         let side = SideRoute::new(&CHAT, origin, client, transport, guard).with_headers(headers);
-        let mut provider = extensions(route.identity(), Api::Chat);
+        let provider = routing(route.identity(), Api::Chat).provider;
         Ok(Self {
             side,
             model: evidence.model().as_str().to_owned(),
             reasoning: lowest_reasoning(evidence.reasoning()),
-            provider: provider.remove("provider").unwrap_or_default(),
+            provider: serde_json::to_value(provider).unwrap_or_default(),
             expires_at: evidence.expires_at(),
             clock: Arc::clone(&route.clock),
         })

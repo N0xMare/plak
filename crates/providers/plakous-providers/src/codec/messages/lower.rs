@@ -19,16 +19,19 @@ use plakous_model::{
     ToolExecutionDisposition, ToolExecutionOwner, ToolInputContract, ToolResultBlock,
     ToolResultKind, ToolResultPart, ToolResultUpdateBlock, ValidatedRequestPlan,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::value::RawValue;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::compat::{ACCOUNT_UUID_IDENTITY, DEVICE_ID_IDENTITY, Dialect};
 use super::{
     Binding, BoundPayload, NATIVE_REPLAY_KIND, NativeReplay, REDACTED_REPLAY_KIND,
     REPLAY_SCHEMA_REVISION, SIGNATURE_REPLAY_KIND, excluded_block, protected_tool_block,
 };
-use crate::codec::{LowerCx, LowerError, Lowered, body_replay_safety, to_body};
+use crate::codec::{
+    DisabledPlugin, LowerCx, LowerError, Lowered, RouterPreferences, Routing, replay_safety,
+    to_body,
+};
 use crate::registry::Compat;
 
 /// Anthropic's smallest manual thinking budget.
@@ -250,7 +253,6 @@ pub(crate) fn prepare(
         }
         manual_thinking_loop(&messages)?;
     }
-    let (provider, plugins) = extensions(cx.extensions)?;
     let affinity = cx.context.cache_affinity();
     let session_id = match (dialect, affinity) {
         (Dialect::OpenRouter, Some(affinity)) => Some(affinity.identity().to_string()),
@@ -281,14 +283,14 @@ pub(crate) fn prepare(
             .transpose()
             .map_err(|_| invalid("invalid context management"))?,
         output_config,
-        provider,
+        provider: cx.routing.map(|routing| &routing.provider),
         metadata: compat
             .metadata_user_id
             .then(|| user_id(cx))
             .transpose()?
             .map(|user_id| json!({ "user_id": user_id })),
         stop_sequences: request.limits().stop_sequences(),
-        plugins,
+        plugins: cx.routing.and_then(Routing::plugins),
         session_id,
         diagnostics: compat.diagnostics.then(|| {
             let previous = cx
@@ -308,7 +310,7 @@ pub(crate) fn prepare(
         .chain(projections)
         .collect();
     let lowered = Lowered {
-        replay_safety: body_replay_safety(&body, COST_ONLY_FIELDS, client_tool),
+        replay_safety: replay_safety(&body, COST_ONLY_FIELDS, client_tool),
         body,
         output_limit: NonZeroU32::new(max_tokens),
         cache_use,
@@ -338,13 +340,13 @@ struct Body<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     output_config: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    provider: Option<Router>,
+    provider: Option<&'a RouterPreferences>,
     #[serde(skip_serializing_if = "Option::is_none")]
     metadata: Option<Value>,
     #[serde(skip_serializing_if = "<[String]>::is_empty")]
     stop_sequences: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
-    plugins: Option<Vec<Plugin>>,
+    plugins: Option<Vec<DisabledPlugin>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -395,26 +397,6 @@ enum Thinking {
         #[serde(skip_serializing_if = "Option::is_none")]
         display: Option<&'static str>,
     },
-}
-
-/// `OpenRouter` routing preferences, written in their wire order.
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Router {
-    allow_fallbacks: bool,
-    require_parameters: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    data_collection: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    zdr: Option<bool>,
-}
-
-/// One `OpenRouter` plugin declaration.
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Plugin {
-    id: String,
-    enabled: bool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Serialize)]
@@ -575,36 +557,6 @@ fn tool_definitions(plan: &ValidatedRequestPlan) -> Result<Vec<Tool>, LowerError
             })
         })
         .collect()
-}
-
-/// The route's top-level members. A JSON map loses wire order, so the two
-/// members a Messages route may add are parsed and written in theirs.
-fn extensions(
-    extensions: &Map<String, Value>,
-) -> Result<(Option<Router>, Option<Vec<Plugin>>), LowerError> {
-    if extensions
-        .keys()
-        .any(|key| !matches!(key.as_str(), "provider" | "plugins"))
-    {
-        return Err(configuration(
-            "a route extension is not a Messages body member",
-        ));
-    }
-    Ok((
-        member(extensions, "provider")?,
-        member(extensions, "plugins")?,
-    ))
-}
-
-fn member<T: serde::de::DeserializeOwned>(
-    extensions: &Map<String, Value>,
-    key: &str,
-) -> Result<Option<T>, LowerError> {
-    extensions
-        .get(key)
-        .map(|value| serde_json::from_value(value.clone()))
-        .transpose()
-        .map_err(|_| configuration("a Messages route extension is malformed"))
 }
 
 /// Claude Code's `metadata.user_id`: the account, device and logical

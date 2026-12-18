@@ -619,7 +619,7 @@ async fn connect(
             account_binding,
             credential_authority: credential_binding,
             max_output: maximum_output,
-            extensions: serde_json::Map::new(),
+            routing: None,
         },
         &ConnectOptions::default(),
     )

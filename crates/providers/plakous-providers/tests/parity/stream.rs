@@ -188,7 +188,7 @@ async fn responses_golden(route: Route, relative: &str, reported: &str) -> TestR
             model: route.model(),
             max_output: 64.try_into()?,
             wire_identity: &BTreeMap::new(),
-            extensions: &serde_json::Map::new(),
+            routing: None,
         },
     )?;
     let (lowered, factory) = (prepared.lowered, prepared.decoder);
@@ -280,7 +280,7 @@ async fn chat_stream_parity() -> TestResult {
         model: route.model(),
         max_output: 64.try_into()?,
         wire_identity: &BTreeMap::new(),
-        extensions: &serde_json::Map::new(),
+        routing: None,
     };
     let history = Plan::Tools.history()?;
     let plan = descriptor.validate_request(

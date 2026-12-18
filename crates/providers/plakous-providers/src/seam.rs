@@ -22,7 +22,6 @@ use plakous_model::{
     RuntimeModelAuthorityOperation, RuntimeModelAuthorityWaitOperation,
     StandardIntegrationAuthority, Timestamp, ValidatedRequestPlan,
 };
-use serde_json::{Map, Value};
 
 use crate::auth::custody::{
     AccountFacts, CredentialCustodian, CustodyError, CustodySlot, CustodyStatus, IdentityDigest,
@@ -49,7 +48,7 @@ pub struct RouteModel {
     pub(crate) account_binding: Digest,
     pub(crate) credential_authority: Digest,
     pub(crate) wire_identity: BTreeMap<String, String>,
-    pub(crate) extensions: Map<String, Value>,
+    pub(crate) routing: Option<codec::Routing>,
     pub(crate) endpoint: Option<(String, String)>,
     pub(crate) lineage: plakous_model::SessionLineage,
     pub(crate) authority_valid_for: Option<u64>,
@@ -63,7 +62,7 @@ pub struct RouteModel {
 
 impl RouteModel {
     /// A route model with the codec of `spec`'s grammar and no endpoint
-    /// override, extensions, wire identity, limits override, compaction
+    /// override, gateway routing, wire identity, limits override, compaction
     /// trigger or bound configuration; `None` when this build carries no
     /// codec for that grammar.
     #[allow(
@@ -95,7 +94,7 @@ impl RouteModel {
             account_binding,
             credential_authority,
             wire_identity: BTreeMap::new(),
-            extensions: Map::new(),
+            routing: None,
             endpoint: None,
             lineage: plakous_model::SessionLineage::Root,
             authority_valid_for: None,
@@ -353,7 +352,7 @@ impl LanguageModel for RouteModel {
                 model: &self.model,
                 max_output: self.max_output,
                 wire_identity: &self.wire_identity,
-                extensions: &self.extensions,
+                routing: self.routing.as_ref(),
             },
         )?;
         if let Some(finalize) = self.spec.hooks.finalize_body {
@@ -455,8 +454,8 @@ pub struct ConnectRequest {
     pub credential_authority: Digest,
     /// The configured output maximum.
     pub max_output: NonZeroU32,
-    /// Route-supplied top-level body members, emitted as given.
-    pub extensions: Map<String, Value>,
+    /// The gateway routing members the route adds to every body.
+    pub routing: Option<codec::Routing>,
 }
 
 /// Why a route could not be configured. Nothing was sent upstream.
@@ -540,7 +539,7 @@ fn open_ready(
     )?;
     let model = RouteModel {
         wire_identity: facts.wire_identity,
-        extensions: request.extensions,
+        routing: request.routing,
         endpoint: options.endpoint,
         lineage: options.lineage,
         authority_valid_for: options.authority_valid_for,
