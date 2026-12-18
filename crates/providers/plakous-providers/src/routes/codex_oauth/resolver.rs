@@ -570,8 +570,7 @@ impl CodexModelResolver {
                 &self.transport,
                 guard.for_call(),
             )
-            .with_headers(headers)
-            .with_wrapped_overload(),
+            .with_headers(headers),
         );
         #[cfg(target_arch = "wasm32")]
         let transport = self.transport.clone();

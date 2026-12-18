@@ -1019,9 +1019,11 @@ or canonical codecs. Unknown variants are safely retained or typed refusals,
 never capability evidence.
 
 A route is one static `RouteSpec` row in `plakous_providers::registry`: its
-codec, exact origin and path, authentication, upstream pins, plain compat
-flags for its codec and at most three hooks (headers, a one-time body
-finalizer and an error classifier), with the route-only code in
+exact origin and path, authentication, upstream pins, plain compat flags
+that select its codec, and its `RouteHooks`: a headers hook, an optional
+one-time body finalizer, error classifier and input-token counter, a
+wrapped-overload flag that inference and side requests both honor, and an
+untyped-stream flag. The route-only code lives in
 `plakous_providers::routes`. `plakous_providers::seam::RouteModel` is the one
 `LanguageModel` implementation every row shares, and
 `plakous_providers::dispatch` runs its one attempt loop. A route MUST NOT

@@ -613,7 +613,6 @@ pub struct SideRoute {
     guard: DispatchGuard,
     timeout: Duration,
     jitter: Option<Jitter>,
-    wrapped_overload: bool,
     finalize: Option<BodyHook>,
 }
 
@@ -676,7 +675,6 @@ impl SideRoute {
             guard,
             timeout: RETRIEVAL_TIMEOUT,
             jitter: None,
-            wrapped_overload: false,
             finalize: None,
         }
     }
@@ -701,13 +699,6 @@ impl SideRoute {
     pub const fn with_limits(mut self, timeout: Duration, jitter: Option<Jitter>) -> Self {
         self.timeout = timeout;
         self.jitter = jitter;
-        self
-    }
-
-    /// Retries the Codex 401 that wraps an upstream 503 overload as that 503.
-    #[must_use]
-    pub const fn with_wrapped_overload(mut self) -> Self {
-        self.wrapped_overload = true;
         self
     }
 
@@ -1037,7 +1028,7 @@ impl SideRoute {
         {
             return rejected(error.message()).with_status(status).into();
         }
-        if self.wrapped_overload
+        if self.spec.hooks.wrapped_overload
             && status == 401
             && crate::dispatch::errors::wraps_upstream_overload(body)
         {
@@ -2434,7 +2425,7 @@ mod tests {
             }
         }
 
-        fn spec(origin: &Origin, path: &'static str) -> &'static RouteSpec {
+        fn spec(origin: &Origin, path: &'static str, hooks: RouteHooks) -> &'static RouteSpec {
             let origin = format!("https://{}", origin.binding_authority()).leak();
             let pins = vec![UpstreamPin {
                 origin,
@@ -2465,7 +2456,7 @@ mod tests {
                 },
                 pins: pins.leak(),
                 compat: Compat::Chat(compat),
-                hooks: RouteHooks::NONE,
+                hooks,
                 record: RecordSpec {
                     family: "side",
                     lowering_revision: "1",
@@ -2480,12 +2471,16 @@ mod tests {
             }))
         }
 
-        async fn route(path: &'static str, replies: Vec<Vec<u8>>) -> (SideRoute, ServedRequests) {
+        async fn route(
+            path: &'static str,
+            replies: Vec<Vec<u8>>,
+            hooks: RouteHooks,
+        ) -> (SideRoute, ServedRequests) {
             let (client, origin, server) = serve(replies).await;
             let custodian = Arc::new(Custodian(Mutex::new(1)));
             let guard = DispatchGuard::new(custodian, CustodySlot::new("side").unwrap(), None);
             let route = SideRoute::new(
-                spec(&origin, path),
+                spec(&origin, path, hooks),
                 origin,
                 client,
                 &RouteTransport::direct(),
@@ -2520,7 +2515,7 @@ mod tests {
                 http_response("401 Unauthorized", br#"{"error":{"message":"expired"}}"#),
                 stream(answer),
             ];
-            let (route, server) = route("/v1/responses", replies).await;
+            let (route, server) = route("/v1/responses", replies, RouteHooks::NONE).await;
             let request = retrieval(Hosted::OpenAi(None), web(&[], &[]));
             let retrieved = route
                 .retrieve(&request, &CancellationToken::new())
@@ -2563,8 +2558,11 @@ mod tests {
                 ),
                 stream(answer),
             ];
-            let (route, server) = route("/v1/responses", replies).await;
-            let route = route.with_wrapped_overload();
+            let hooks = RouteHooks {
+                wrapped_overload: true,
+                ..RouteHooks::NONE
+            };
+            let (route, server) = route("/v1/responses", replies, hooks).await;
             let request = retrieval(Hosted::OpenAi(None), web(&[], &[]));
             let retrieved = route
                 .retrieve(&request, &CancellationToken::new())
@@ -2589,7 +2587,7 @@ mod tests {
                 ),
                 http_response("200 OK", br#"{"data":[{"b64_json":"AQI="}]}"#),
             ];
-            let (route, _server) = route("/v1/images/generations", replies).await;
+            let (route, _server) = route("/v1/images/generations", replies, RouteHooks::NONE).await;
             let request = ImageRequest {
                 model: "img".to_owned(),
                 flavor: ImageFlavor::OpenAi,
@@ -2609,7 +2607,7 @@ mod tests {
 
         #[tokio::test]
         async fn an_off_pin_path_is_refused_unsent() {
-            let (route, _server) = route("/v1/responses", vec![]).await;
+            let (route, _server) = route("/v1/responses", vec![], RouteHooks::NONE).await;
             let request = retrieval(Hosted::CodexSearch("r".to_owned()), web(&[], &[]));
             let error = route
                 .retrieve(&request, &CancellationToken::new())
