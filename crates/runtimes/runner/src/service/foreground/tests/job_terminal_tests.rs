@@ -69,7 +69,10 @@ fn all_terminals(service: &RunnerService, owner: &LineOwner) -> Vec<TerminalJob>
             panic!("terminal page")
         };
         assert_eq!(&actual, owner);
-        assert!(jobs.iter().all(|job| job.terminal));
+        assert!(jobs.iter().all(|job| !matches!(
+            job.status,
+            crate::protocol::JobStatus::Running {} | crate::protocol::JobStatus::OutcomeUnknown {}
+        )));
         collected.extend(jobs);
         let Some(next) = next else {
             break;

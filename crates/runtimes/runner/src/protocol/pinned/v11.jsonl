@@ -31,7 +31,7 @@
 {"kind":"expired","request_id":"request"}
 {"kind":"lines","lines":[{"adopted":true,"foreground":false,"host_id":"host","jobs":{"jobs":[]},"line":"line","owner":{"branch":"branch","fence":3,"generation":2,"line":"line"}}],"request_id":"request"}
 {"floors":[{"line":"line","owner":{"branch":"branch","fence":3,"generation":2,"line":"line"}},{"line":"unknown","owner":null}],"kind":"owner_floors","request_id":"request"}
-{"jobs":[],"kind":"job_terminals","next":null,"owner":{"branch":"branch","fence":3,"generation":2,"line":"line"},"request_id":"request"}
+{"jobs":[{"attribution":"attribution","command":"command","elapsed_ms":14,"number":12,"output":"output","owner_generation":2,"session":"session","started_at_ms":13,"status":{"code":0,"status":"exited"}}],"kind":"job_terminals","next":12,"owner":{"branch":"branch","fence":3,"generation":2,"line":"line"},"request_id":"request"}
 {"kind":"pong","nonce":11}
 {"kind":"owner_lease_renewed","nonce":10,"renewed":true}
 {"kind":"refused","refusal":{"refusal":"unbound"},"request_id":"request"}

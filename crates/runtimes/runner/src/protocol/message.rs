@@ -460,8 +460,6 @@ pub struct TerminalJob {
     pub elapsed_ms: u64,
     /// Current outcome.
     pub status: JobStatus,
-    /// This runner saw the job end; never a claim that an unknown child died.
-    pub terminal: bool,
     /// Bounded retained output tail.
     pub output: String,
     /// Original allocation generation.

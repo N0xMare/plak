@@ -319,8 +319,18 @@ fn runner_frames() -> Vec<RunnerFrame> {
         RunnerFrame::JobTerminals {
             request_id: "request".into(),
             owner: owner(),
-            jobs: vec![],
-            next: None,
+            jobs: vec![crate::protocol::TerminalJob {
+                session: "session".to_owned().try_into().unwrap(),
+                number: 12,
+                command: "command".into(),
+                started_at_ms: 13,
+                attribution: "attribution".into(),
+                elapsed_ms: 14,
+                status: crate::protocol::JobStatus::Exited { code: Some(0) },
+                output: "output".into(),
+                owner_generation: 2,
+            }],
+            next: Some(12),
         },
         RunnerFrame::Pong { nonce: 11 },
         RunnerFrame::OwnerLeaseRenewed {

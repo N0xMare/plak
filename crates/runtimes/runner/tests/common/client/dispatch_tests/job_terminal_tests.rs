@@ -19,7 +19,6 @@ fn job(number: u32) -> TerminalJob {
         attribution: "agent".into(),
         elapsed_ms: 1,
         status: JobStatus::Exited { code: Some(0) },
-        terminal: true,
         output: format!("output-{number}"),
         owner_generation: 1,
     }
@@ -88,7 +87,7 @@ async fn job_terminals_join_all_pages_without_claiming_or_acknowledging_effects(
 
 #[tokio::test]
 async fn job_terminals_refuse_owner_drift_partial_pages_and_nonoriginal_outcomes() {
-    for fault in ["owner", "partial", "terminal", "unknown", "interrupted"] {
+    for fault in ["owner", "partial", "unknown", "interrupted"] {
         let root = tempfile::tempdir().unwrap();
         let journal = journal(root.path());
         let (client, mut frames) = connected(&journal);
@@ -101,9 +100,6 @@ async fn job_terminals_refuse_owner_drift_partial_pages_and_nonoriginal_outcomes
         let mut row = job(1);
         if fault == "owner" {
             reply_owner.fence += 1;
-        }
-        if fault == "terminal" {
-            row.terminal = false;
         }
         if fault == "unknown" {
             row.status = JobStatus::OutcomeUnknown {};

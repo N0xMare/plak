@@ -88,7 +88,6 @@ fn validate_page(after: u32, jobs: &[TerminalJob], next: Option<u32>) -> Result<
     let mut previous = after;
     for job in jobs {
         if job.number <= previous
-            || !job.terminal
             || matches!(
                 job.status,
                 JobStatus::Running {} | JobStatus::OutcomeUnknown {}

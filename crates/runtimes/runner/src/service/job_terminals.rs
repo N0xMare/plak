@@ -117,7 +117,6 @@ fn job(view: plakous_tools::JobView) -> Option<TerminalJob> {
         attribution: view.owner,
         elapsed_ms: u64::try_from(view.elapsed.as_millis()).unwrap_or(u64::MAX),
         status,
-        terminal: true,
         output: view.output,
         owner_generation: view.owner_generation,
     })

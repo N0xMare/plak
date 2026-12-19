@@ -481,7 +481,7 @@ export class FakeRunner extends DurableObject {
             started_at_ms: process.startedAt, attribution: "driver",
             elapsed_ms: Math.max(0, Math.min(Date.now(), process.endsAt) - process.startedAt),
             status: process.stopped ? { status: "stopped", reason: process.stopped } : { status: "exited", code: 0 },
-            terminal: true, output, owner_generation: process.generation };
+            output, owner_generation: process.generation };
     }
 
     #snapshot(owner) {
