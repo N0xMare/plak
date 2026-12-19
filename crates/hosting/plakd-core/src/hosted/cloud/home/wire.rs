@@ -16,6 +16,7 @@ use super::{
     SubmitSession,
 };
 
+pub(super) use directory::DirectoryWatch;
 pub use directory::{DirectoryRead, GatewayAccount, list, options, watch};
 pub(in crate::hosted::cloud) use viewport::{AgentCursor, Viewport};
 pub use viewport::{
@@ -30,7 +31,7 @@ type Frame = wire::HostFrame;
 
 /// Non-byte metadata for an attached image paired with a staged blob id.
 #[derive(Serialize)]
-struct ImageMeta {
+pub(super) struct ImageMeta {
     name: String,
     media_type: String,
 }
@@ -38,17 +39,15 @@ struct ImageMeta {
 /// Transport action after decoding a protocol-14 frame.
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum Action {
+pub(super) enum Action {
     /// Reply immediately (for example Pong or an unsupported request).
     Reply {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         discard_blobs: Vec<String>,
     },
-    /// End the socket after the reply, if any.
-    Close { text: String, code: u16 },
-    /// Successful first-frame admission.
-    Welcome { text: String },
+    /// A request Home routes itself; the binding passes the frame on.
+    Routed,
     /// One uploaded binary chunk belonging to a forthcoming intent.
     Blob {
         blob_id: String,
@@ -61,14 +60,8 @@ enum Action {
         node: NodeAddress,
         retained: Option<v14::RetainedRevision>,
     },
-    /// Release a single attachment.
-    Detach { attachment: AttachmentId },
     /// Read the directory.
     List(DirectoryRead),
-    /// Subscribe to directory changes.
-    Watch { include_archived: bool },
-    /// Cancel a directory subscription.
-    Unwatch { attachment: AttachmentId },
     /// Create or recover a creation receipt.
     Create(NewSession),
     /// Submit or recover a submission receipt.
@@ -139,8 +132,6 @@ enum Action {
     Stop { session: String },
     /// Release a named session, without interrupting it.
     Release { session: String },
-    /// Release the currently attached session.
-    Quit { attachment: AttachmentId },
     /// Read older transcript rows.
     Older {
         attachment: AttachmentId,
@@ -170,12 +161,46 @@ enum Action {
         attachment: AttachmentId,
         agent: String,
     },
+    /// Read paired runners, profiles and optional workspace validation.
+    Options { workspace: Option<WorkspaceProbe> },
+}
+
+/// A request Home routes itself, by [`super::socket::HomeSockets`].
+pub(super) enum Request {
+    /// End the socket after sending `text`.
+    Close { text: String, code: u16 },
+    /// Subscribe to directory changes.
+    Watch { include_archived: bool },
+    /// Cancel a directory subscription.
+    Unwatch { attachment: AttachmentId },
+    /// Release a single attachment.
+    Detach { attachment: AttachmentId },
+    /// Release the currently attached session.
+    Quit { attachment: AttachmentId },
     /// Stop showing the open child transcript.
     CloseAgent { attachment: AttachmentId },
     /// Request current delivery counters.
     Status { attachment: AttachmentId },
-    /// Read paired runners, profiles and optional workspace validation.
-    Options { workspace: Option<WorkspaceProbe> },
+}
+
+/// Who routes a decoded request.
+pub(super) enum Step {
+    /// Home, in Rust.
+    Here(Request),
+    /// The binding, from the action it is given.
+    Binding(Action),
+}
+
+impl From<Action> for Step {
+    fn from(action: Action) -> Self {
+        Self::Binding(action)
+    }
+}
+
+impl From<Request> for Step {
+    fn from(request: Request) -> Self {
+        Self::Here(request)
+    }
 }
 
 /// Preserve the full u64 request identity across the JS boundary.
@@ -186,8 +211,13 @@ pub struct Dispatch {
     action: Action,
 }
 
-/// Consume the first protocol frame.
-pub fn hello(home: &Home, line: &str, binary: &str) -> Result<Dispatch, WireError> {
+/// Admits the first protocol frame: the `welcome` frame, or the `refused`
+/// frame to send before closing.
+pub(super) fn hello(
+    home: &Home,
+    line: &str,
+    binary: &str,
+) -> Result<Result<String, String>, WireError> {
     let welcome = wire::Welcome {
         extension: None,
         proto: v14::WIRE_VERSION,
@@ -204,16 +234,10 @@ pub fn hello(home: &Home, line: &str, binary: &str) -> Result<Dispatch, WireErro
         },
         _ => Err(expected_hello()),
     };
-    let action = match admitted {
-        Ok(welcome) => Action::Welcome {
-            text: text(&Frame::Welcome(welcome))?,
-        },
-        Err(reason) => Action::Close {
-            text: text(&Frame::Refused(reason))?,
-            code: 1008,
-        },
-    };
-    Ok(Dispatch { id: None, action })
+    Ok(match admitted {
+        Ok(welcome) => Ok(text(&Frame::Welcome(welcome))?),
+        Err(reason) => Err(text(&Frame::Refused(reason))?),
+    })
 }
 
 fn expected_hello() -> wire::HandshakeRefusal {
@@ -224,27 +248,39 @@ fn expected_hello() -> wire::HandshakeRefusal {
 
 /// Decode one admitted WebSocket text message exactly as a v14 frame.
 pub fn dispatch(line: &str) -> Result<Dispatch, WireError> {
+    let (id, step) = request(line)?;
+    Ok(Dispatch {
+        id: id.map(|id| id.to_string()),
+        action: match step {
+            Step::Here(_) => Action::Routed,
+            Step::Binding(action) => action,
+        },
+    })
+}
+
+/// Decode one admitted WebSocket text message exactly as a v14 frame.
+pub(super) fn request(line: &str) -> Result<(Option<RequestId>, Step), WireError> {
     use v14::{ClientFrame, ClientFrameV14, Op, OpV14};
     let (id, op) = match wire::decode_line::<ClientFrame>(line)? {
         ClientFrame::Draft(ClientFrameV14::Request { id, op }) => (id, *op),
         ClientFrame::Shared(frame) => {
-            let action = match frame.into_inner() {
-                wire::ClientFrame::Bye => Action::Close {
+            let step = match frame.into_inner() {
+                wire::ClientFrame::Bye => Step::Here(Request::Close {
                     text: text(&Frame::Bye)?,
                     code: 1000,
-                },
-                wire::ClientFrame::Blob(blob) => Action::Blob {
+                }),
+                wire::ClientFrame::Blob(blob) => Step::Binding(Action::Blob {
                     blob_id: blob.id,
                     offset: blob.offset,
                     data: blob.data,
                     last: blob.last,
-                },
+                }),
                 _ => return Err(WireError::Malformed("expected request".into())),
             };
-            return Ok(Dispatch { id: None, action });
+            return Ok((None, step));
         }
     };
-    let action = match op {
+    let step = match op {
         Op::Draft(OpV14::Attach { node, retained }) => {
             if crate::hosted::sessions::SessionNode::parse(&node.tree_id, &node.agent_id).is_err() {
                 Action::Reply {
@@ -267,23 +303,22 @@ pub fn dispatch(line: &str) -> Result<Dispatch, WireError> {
             row,
             offset,
         },
-        Op::Draft(OpV14::AttachmentStatus { attachment }) => Action::Status { attachment },
-        Op::Shared(op) => operation(id, op.into_inner())?,
+        Op::Draft(OpV14::AttachmentStatus { attachment }) => {
+            return Ok((Some(id), Request::Status { attachment }.into()));
+        }
+        Op::Shared(op) => return Ok((Some(id), operation(id, op.into_inner())?)),
     };
-    Ok(Dispatch {
-        id: Some(id.to_string()),
-        action,
-    })
+    Ok((Some(id), step.into()))
 }
 
-fn operation(id: RequestId, op: wire::Op) -> Result<Action, WireError> {
+fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
     use wire::Op;
     Ok(match op {
         Op::Ping => Action::Reply {
             text: ok(id, Answer::Pong)?,
             discard_blobs: Vec::new(),
         },
-        Op::Detach { attachment } => Action::Detach { attachment },
+        Op::Detach { attachment } => return Ok(Request::Detach { attachment }.into()),
         Op::ListSessions {
             runner,
             workspace,
@@ -293,8 +328,10 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Action, WireError> {
             workspace,
             include_archived,
         }),
-        Op::WatchSessions { include_archived } => Action::Watch { include_archived },
-        Op::UnwatchSessions { attachment } => Action::Unwatch { attachment },
+        Op::WatchSessions { include_archived } => {
+            return Ok(Request::Watch { include_archived }.into());
+        }
+        Op::UnwatchSessions { attachment } => return Ok(Request::Unwatch { attachment }.into()),
         Op::NewSession {
             profile: Some(_),
             template: Some(_),
@@ -431,7 +468,7 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Action, WireError> {
                 attachment,
                 edit: QueueEdit::Recover,
             },
-            SessionIntent::Quit => Action::Quit { attachment },
+            SessionIntent::Quit => return Ok(Request::Quit { attachment }.into()),
             SessionIntent::ResyncTranscript { scope } => Action::Resync {
                 attachment,
                 agent: match scope {
@@ -453,7 +490,9 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Action, WireError> {
                 attachment,
                 agent: agent_id,
             },
-            SessionIntent::CloseAgentTranscript => Action::CloseAgent { attachment },
+            SessionIntent::CloseAgentTranscript => {
+                return Ok(Request::CloseAgent { attachment }.into());
+            }
             _ => Action::Reply {
                 text: refused(
                     id,
@@ -465,7 +504,8 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Action, WireError> {
             },
         },
         _ => unsupported(id)?,
-    })
+    }
+    .into())
 }
 
 /// A process is `<line>:p<number>` and an agent an exact agent id; anything
@@ -595,10 +635,6 @@ fn unsupported(id: RequestId) -> Result<Action, WireError> {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Reply {
-    Watching {
-        attachment: AttachmentId,
-    },
-    Detached,
     Released,
     Resident,
     Accepted,
@@ -622,7 +658,6 @@ enum Reply {
         reason: wire::InvalidTitleKind,
     },
     NotAttached,
-    OneInFlight,
     RefusedForRole {
         row: String,
     },
@@ -664,8 +699,6 @@ pub fn reply(id: RequestId, reply: &str) -> Result<String, WireError> {
     use super::super::tree::ControlReply;
     let reply: Reply = wire::decode_line(reply)?;
     match reply {
-        Reply::Watching { attachment } => ok(id, Answer::Watching { attachment }),
-        Reply::Detached => ok(id, Answer::Detached),
         Reply::Released => ok(id, Answer::Released),
         Reply::Resident => ok(
             id,
@@ -724,7 +757,6 @@ pub fn reply(id: RequestId, reply: &str) -> Result<String, WireError> {
                 },
             },
         ),
-        Reply::OneInFlight => refused(id, RequestRefusal::OneInFlight),
         Reply::RefusedForRole { row } => refused(id, RequestRefusal::RefusedForRole { row }),
         Reply::UnknownNode => refused(id, RequestRefusal::UnknownNode),
         Reply::UnknownSession => refused(id, RequestRefusal::UnknownSession),
@@ -915,7 +947,7 @@ fn tree_refusal(
     }
 }
 
-fn reply_refused(id: RequestId) -> Result<String, WireError> {
+pub(super) fn reply_refused(id: RequestId) -> Result<String, WireError> {
     unavailable(id, "hosted session operation refused")
 }
 
@@ -934,7 +966,7 @@ fn text(frame: &impl Serialize) -> Result<String, WireError> {
     Ok(line)
 }
 
-fn ok(id: RequestId, answer: Answer) -> Result<String, WireError> {
+pub(super) fn ok(id: RequestId, answer: Answer) -> Result<String, WireError> {
     // These unchanged answers serialize identically under the protocol 14 DTO.
     text(&Frame::Response {
         id,
@@ -942,7 +974,7 @@ fn ok(id: RequestId, answer: Answer) -> Result<String, WireError> {
     })
 }
 
-fn refused(id: RequestId, reason: RequestRefusal) -> Result<String, WireError> {
+pub(super) fn refused(id: RequestId, reason: RequestRefusal) -> Result<String, WireError> {
     text(&Frame::Response {
         id,
         outcome: wire::Outcome::Refused(reason),
@@ -1150,7 +1182,7 @@ mod tests {
         );
         assert_eq!(
             route(json!({"kind":"close_agent_transcript"})),
-            json!({"id":"9","kind":"close_agent","attachment":2})
+            json!({"id":"9","kind":"routed"})
         );
         assert_eq!(
             route(json!({"kind":"resync_transcript","body":{"scope":{"agent":"a1"}}}))["agent"],

@@ -1,6 +1,9 @@
+use std::rc::Rc;
+
 use base64::Engine as _;
-use js_sys::Function;
+use js_sys::{Array, Function};
 use plakd_core::digest_parts;
+use plakd_core::home::socket::{Connection, HomeHost, HomeSockets};
 use plakd_core::home::wire;
 use plakd_core::home::{
     CloseNode, DirectoryProjection, DocumentRefusal, ForkSession, HistoryBatch, HistoryToolCall,
@@ -16,6 +19,7 @@ use plakd_wire_types::HostedSettings;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
+use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::{JsError, wasm_bindgen};
 
 use crate::database::{DoDatabase, DoTransaction};
@@ -146,8 +150,8 @@ fn checked<T: DeserializeOwned>(
 /// Bind the Rust activation to one DO context. No operation repeats admission.
 #[wasm_bindgen]
 pub struct HomeActivation {
-    database: DoDatabase,
-    home: std::result::Result<Home, (u64, u64)>,
+    database: Rc<DoDatabase>,
+    home: std::result::Result<Rc<Home>, (u64, u64)>,
 }
 
 #[wasm_bindgen]
@@ -156,13 +160,27 @@ impl HomeActivation {
     pub fn new(host: Function, candidate_id: &str, now: i64) -> JsResult<Self> {
         let database = DoDatabase::new(host)?;
         let home = match Home::open(&database, candidate_id, now) {
-            Ok(home) => Ok(home),
+            Ok(home) => Ok(Rc::new(home)),
             Err(Error::Sql(SqlError::NewerRevision { stored, readable })) => {
                 Err((stored, readable))
             }
             Err(error) => return Err(error.into()),
         };
-        Ok(Self { database, home })
+        Ok(Self {
+            database: Rc::new(database),
+            home,
+        })
+    }
+
+    /// The admitted Home's connections over `platform`; `binary` is the
+    /// build's binary id.
+    pub fn sockets(&self, platform: HomePlatform, binary: String) -> JsResult<HomeWire> {
+        let home = self.admitted()?.clone();
+        let host = SocketHost {
+            database: self.database.clone(),
+            platform,
+        };
+        Ok(HomeWire(HomeSockets::new(home, host, binary)))
     }
 
     pub fn admission(&self) -> JsResult<String> {
@@ -282,13 +300,14 @@ impl HomeActivation {
         encode(&self.run(|home| home.directory())?)
     }
 
-    pub fn wire_input(&self, line: &str, hello: bool, binary: &str) -> JsResult<String> {
-        let home = self.admitted()?;
-        encode(&if hello {
-            wire::hello(home, line, binary)?
-        } else {
-            wire::dispatch(line)?
-        })
+    /// The request id and the binding's action for one message; `hello`
+    /// and the requests Home routes itself are `routed`.
+    pub fn wire_input(&self, line: &str, hello: bool) -> JsResult<String> {
+        self.admitted()?;
+        if hello {
+            return encode(&json!({"id": null, "kind": "routed"}));
+        }
+        encode(&wire::dispatch(line)?)
     }
 
     pub fn wire_reply(id: u64, reply: &str) -> JsResult<String> {
@@ -516,7 +535,7 @@ impl HomeActivation {
     pub fn history_tool(&self, call: &str) -> JsResult<String> {
         let call: HistoryToolCall = serde_json::from_str(call)?;
         let home = self.admitted()?;
-        encode(&home.history_tool(&self.database, &call)?)
+        encode(&home.history_tool(self.database.as_ref(), &call)?)
     }
 
     /// The MCP listing a line offered under `key`, judged at `now`, as JSON
@@ -554,10 +573,6 @@ impl HomeActivation {
 
     pub fn read_command_images(&self, command_id: &str) -> JsResult<String> {
         encode(&self.run(|home| home.read_command_images(command_id))?)
-    }
-
-    pub fn wire_status(id: u64, attachment: u64, baselines_sent: u64) -> JsResult<String> {
-        encode(&wire::status(id, attachment, baselines_sent)?)
     }
 
     pub fn owns_tree(&self, id: &str) -> JsResult<bool> {
@@ -739,8 +754,103 @@ impl SessionImport {
     }
 }
 
+#[wasm_bindgen]
+extern "C" {
+    /// The Home class's socket callbacks.
+    pub type HomePlatform;
+    /// The connection saved on `socket`, as JSON text, or none.
+    #[wasm_bindgen(method)]
+    fn attachment(this: &HomePlatform, socket: &JsValue) -> Option<String>;
+    #[wasm_bindgen(method)]
+    fn save(this: &HomePlatform, socket: &JsValue, connection: &str);
+    /// The bytes `socket` buffers, or none when it is not open.
+    #[wasm_bindgen(method)]
+    fn buffered(this: &HomePlatform, socket: &JsValue) -> Option<f64>;
+    #[wasm_bindgen(method)]
+    fn send(this: &HomePlatform, socket: &JsValue, frames: Array);
+    #[wasm_bindgen(method)]
+    fn close(this: &HomePlatform, socket: &JsValue, code: u16, reason: &str);
+}
+
+struct SocketHost {
+    database: Rc<DoDatabase>,
+    platform: HomePlatform,
+}
+
+impl HomeHost for SocketHost {
+    type Database = DoDatabase;
+    type Socket = JsValue;
+
+    fn database(&self) -> &DoDatabase {
+        &self.database
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "JavaScript wall time is an integer below 2^53"
+    )]
+    fn now_ms(&self) -> i64 {
+        js_sys::Date::now() as i64
+    }
+
+    fn attachment(&self, socket: &JsValue) -> Option<Connection> {
+        serde_json::from_str(&self.platform.attachment(socket)?).ok()
+    }
+
+    fn save(&self, socket: &JsValue, connection: &Connection) {
+        if let Ok(text) = serde_json::to_string(connection) {
+            self.platform.save(socket, &text);
+        }
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a socket buffer is a non-negative integer below 2^53"
+    )]
+    fn buffered(&self, socket: &JsValue) -> Option<u64> {
+        self.platform.buffered(socket).map(|bytes| bytes as u64)
+    }
+
+    fn send(&self, socket: &JsValue, frames: &[String]) {
+        let array = Array::new_with_length(u32::try_from(frames.len()).unwrap_or(u32::MAX));
+        for (at, frame) in (0..).zip(frames) {
+            array.set(at, JsValue::from_str(frame));
+        }
+        self.platform.send(socket, array);
+    }
+
+    fn close(&self, socket: &JsValue, code: u16, reason: &str) {
+        self.platform.close(socket, code, reason);
+    }
+}
+
+/// The Home's protocol 14 connections.
+#[wasm_bindgen]
+pub struct HomeWire(HomeSockets<SocketHost>);
+
+#[wasm_bindgen]
+impl HomeWire {
+    /// Routes one admitted message from `socket`; `hello` before the
+    /// connection is welcomed. Answers false for a request the binding
+    /// still routes itself.
+    pub fn route(&self, socket: &JsValue, line: &str, hello: bool) -> JsResult<bool> {
+        Ok(self.0.route(socket, line, hello)?)
+    }
+
+    /// Refuses and closes a connection whose `hello` is late.
+    pub fn hello_timeout(&self, socket: &JsValue) -> JsResult<()> {
+        Ok(self.0.hello_timeout(socket)?)
+    }
+
+    /// Forgets admissions after a committed settings write.
+    pub fn settings_changed(&self) {
+        self.0.settings_changed();
+    }
+}
+
 impl HomeActivation {
-    fn admitted(&self) -> Result<&Home> {
+    fn admitted(&self) -> Result<&Rc<Home>> {
         self.home
             .as_ref()
             .map_err(|_| Error::Protocol("home is not admitted"))

@@ -7,6 +7,8 @@ mod lifecycle;
 mod mcp;
 mod sessions;
 mod settings;
+/// The hosted Home's protocol 14 connections.
+pub mod socket;
 /// Portable v14 session dispatch for the hosted browser transport.
 pub mod wire;
 

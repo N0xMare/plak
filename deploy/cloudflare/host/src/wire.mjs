@@ -198,6 +198,16 @@ export class WireSockets {
         this.Binding = Binding;
         this.arm = arm;
         this.#blobs = new UploadBlobs(ctx.storage.sql);
+        this.sockets = activation.sockets({
+            attachment: socket => {
+                const state = socket.deserializeAttachment();
+                return state == null ? undefined : encode(state);
+            },
+            save: (socket, connection) => socket.serializeAttachment(JSON.parse(connection)),
+            buffered: socket => socket.readyState === WebSocket.OPEN ? socket.bufferedAmount ?? 0 : undefined,
+            send: (socket, frames) => { for (const frame of frames) socket.send(frame); },
+            close: (socket, code, reason) => socket.close(code, reason),
+        }, binaryId);
         // Protocol Ping requests retain their v14 request id. This separate
         // transport keepalive can be handled without waking the object.
         ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
@@ -274,13 +284,12 @@ export class WireSockets {
             if (socket.readyState !== WebSocket.OPEN) continue;
             const state = socket.deserializeAttachment();
             if (!state || state.exp * 1000 <= now) revoked(socket);
-            else if (state.helloBy <= now) this.#helloTimeout(socket, state);
+            else if (state.helloBy <= now) this.#helloTimeout(socket);
         }
     }
 
-    #helloTimeout(socket, state) {
-        const { text, code } = decode(this.activation.wire_input("", true, binaryId));
-        if (this.#send(socket, state, [text])) socket.close(code, "");
+    #helloTimeout(socket) {
+        this.sockets.hello_timeout(socket);
     }
 
     async retry() {
@@ -310,7 +319,7 @@ export class WireSockets {
         }
         let action;
         if (state.generation) {
-            try { action = decode(this.activation.wire_input(message, false, binaryId)); }
+            try { action = decode(this.activation.wire_input(message, false)); }
             catch { socket.close(1008, "bad wire frame"); return; }
         }
         const id = action?.id;
@@ -392,7 +401,7 @@ export class WireSockets {
                 return;
             }
             if (state.helloBy <= Date.now()) {
-                this.#helloTimeout(socket, state);
+                this.#helloTimeout(socket);
                 return;
             }
             const queued = work.messages.shift();
@@ -459,6 +468,7 @@ export class WireSockets {
     /** Called after a committed settings write. */
     settingsChanged() {
         this.#admitted.clear();
+        this.sockets.settings_changed();
     }
 
     #send(socket, state, frames) {
@@ -711,7 +721,7 @@ export class WireSockets {
         const hello = state.generation === null;
         let op;
         try {
-            op = queued.action ?? decode(this.activation.wire_input(queued.message, hello, binaryId));
+            op = queued.action ?? decode(this.activation.wire_input(queued.message, hello));
             if (!queued.duplicate && op.id !== null && !remember(state, op.id)) return;
         } catch {
             socket.close(1008, "bad wire frame");
@@ -729,14 +739,17 @@ export class WireSockets {
         // Fence the id before any await or durable command. A connection that
         // lost its reply can reread or recover a domain receipt on reconnect.
         socket.serializeAttachment(state);
+        // Home routes these itself and saves the connection it changed.
+        const routed = op.kind === "routed" && !queued.duplicate;
         try {
             if (queued.duplicate) this.#reply(socket, state, op.id, "duplicate_pending");
+            else if (routed) await this.sockets.route(socket, queued.message, hello);
             else await this.#dispatch(socket, state, op);
         } catch (error) {
             if (op.id === null) throw error;
-            if (!op.answered) this.#reply(socket, state, op.id, "refused");
+            if (!routed && !op.answered) this.#reply(socket, state, op.id, "refused");
         } finally {
-            socket.serializeAttachment(state);
+            if (!routed) socket.serializeAttachment(state);
         }
     }
 
@@ -749,15 +762,6 @@ export class WireSockets {
         const send = (...frames) => this.#send(socket, state, frames);
         const attached = state.node;
         switch (op.kind) {
-            case "close":
-                if (send(op.text)) socket.close(op.code, "");
-                return;
-            case "welcome":
-                if (send(op.text)) {
-                    state.generation = this.generation;
-                    delete state.helloBy;
-                }
-                return;
             case "blob": {
                 const rejected = this.#blobs.push(state.conn, op, Date.now());
                 if (rejected.length) {
@@ -871,16 +875,6 @@ export class WireSockets {
                 ));
                 return;
             }
-            case "watch":
-                if (state.watch) { reply("one_in_flight"); return; }
-                state.watch = { attachment: state.next++, seq: 0, include_archived: op.include_archived };
-                if (reply("watching", { attachment: state.watch.attachment })) this.#publishWatch(socket, state, null);
-                return;
-            case "unwatch":
-                if (state.watch?.attachment !== op.attachment) { reply("not_attached"); return; }
-                state.watch = null;
-                reply("detached");
-                return;
             case "attach": {
                 if (!this.activation.owns_tree(op.node.tree_id)) { reply("unknown_node"); return; }
                 const node = { ...op.node, attachment: state.next++, cursor: null, seq: 0, turn: null,
@@ -937,8 +931,6 @@ export class WireSockets {
             return;
         }
         switch (op.kind) {
-            case "detach": state.node = null; reply("detached"); break;
-            case "quit": reply("accepted"); this.#detach(socket, state); break;
             case "submit":
                 await this.#submit(socket, state, attached, op, reply, send);
                 break;
@@ -1145,10 +1137,6 @@ export class WireSockets {
                 }
                 break;
             }
-            case "close_agent":
-                attached.agent = null;
-                reply("accepted");
-                break;
             case "older":
             case "row": {
                 const view = await this.#read(state, attached, { id: op.id, history: op });
@@ -1156,10 +1144,6 @@ export class WireSockets {
                 else reply("unknown_node");
                 break;
             }
-            case "status":
-                send(...JSON.parse(this.Binding.wire_status(BigInt(op.id), BigInt(attached.attachment),
-                    BigInt(attached.baselines))));
-                break;
             default: throw new Error("unrecognized wire action");
         }
     }

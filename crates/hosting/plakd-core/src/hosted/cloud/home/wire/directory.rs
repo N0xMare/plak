@@ -36,10 +36,10 @@ pub struct DirectoryRead {
 /// Directory publication cursor and, for a delta, the changed Tree.
 #[derive(Deserialize)]
 pub struct DirectoryWatch {
-    attachment: AttachmentId,
-    seq: u64,
-    include_archived: bool,
-    changed: Option<String>,
+    pub(in crate::hosted::cloud::home) attachment: AttachmentId,
+    pub(in crate::hosted::cloud::home) seq: u64,
+    pub(in crate::hosted::cloud::home) include_archived: bool,
+    pub(in crate::hosted::cloud::home) changed: Option<String>,
 }
 
 #[derive(Deserialize)]
