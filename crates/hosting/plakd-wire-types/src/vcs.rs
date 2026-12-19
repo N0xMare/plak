@@ -336,9 +336,6 @@ impl OwnedMint {
 /// across a runner link.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OwnedAdopt {
-    /// Always false: a protocol-10 runner built before conflict hand-off was
-    /// retired refuses an adopt without it.
-    accept_conflicts: bool,
     resolver_paths: Vec<String>,
     target_path: PathBuf,
     child_path: PathBuf,
@@ -356,7 +353,6 @@ impl OwnedAdopt {
     #[must_use]
     pub fn of(request: &AdoptRequest<'_>) -> Self {
         Self {
-            accept_conflicts: false,
             resolver_paths: request.resolver_paths.to_vec(),
             target_path: request.target_path.to_owned(),
             child_path: request.child_path.to_owned(),

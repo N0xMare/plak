@@ -64,7 +64,7 @@ const VCS_PINS: &[(&str, &str)] = &[
     ),
     (
         "call/adopt",
-        r#"{"op":"adopt","request":{"accept_conflicts":false,"resolver_paths":[],"target_path":"/w","child_path":"/w/.plak/worktrees/a2","base_commit":"b1","base_change_id":"z1","candidate":{"history_left_base":true,"commit":"c3","content":"t3","change_id":"z3"},"expected_target":"c0:t0","namespace":"ns","candidate_id":"cand-a2-1","source_agent_id":"a2"}}"#,
+        r#"{"op":"adopt","request":{"resolver_paths":[],"target_path":"/w","child_path":"/w/.plak/worktrees/a2","base_commit":"b1","base_change_id":"z1","candidate":{"history_left_base":true,"commit":"c3","content":"t3","change_id":"z3"},"expected_target":"c0:t0","namespace":"ns","candidate_id":"cand-a2-1","source_agent_id":"a2"}}"#,
     ),
     (
         "call/mint_hook",
@@ -140,11 +140,11 @@ const VCS_PINS: &[(&str, &str)] = &[
     ),
     (
         "owned_adopt",
-        r#"{"accept_conflicts":false,"resolver_paths":[],"target_path":"/w","child_path":"/w/.plak/worktrees/a2","base_commit":"b1","base_change_id":"z1","candidate":{"history_left_base":true,"commit":"c3","content":"t3","change_id":"z3"},"expected_target":"c0:t0","namespace":"ns","candidate_id":"cand-a2-1","source_agent_id":"a2"}"#,
+        r#"{"resolver_paths":[],"target_path":"/w","child_path":"/w/.plak/worktrees/a2","base_commit":"b1","base_change_id":"z1","candidate":{"history_left_base":true,"commit":"c3","content":"t3","change_id":"z3"},"expected_target":"c0:t0","namespace":"ns","candidate_id":"cand-a2-1","source_agent_id":"a2"}"#,
     ),
     (
         "owned_adopt/resolver_paths",
-        r#"{"accept_conflicts":false,"resolver_paths":["src/lib.rs"],"target_path":"/w","child_path":"/w/.plak/worktrees/a2","base_commit":"b1","base_change_id":"z1","candidate":{"history_left_base":true,"commit":"c3","content":"t3","change_id":"z3"},"expected_target":"c0:t0","namespace":"ns","candidate_id":"cand-a2-1","source_agent_id":"a2"}"#,
+        r#"{"resolver_paths":["src/lib.rs"],"target_path":"/w","child_path":"/w/.plak/worktrees/a2","base_commit":"b1","base_change_id":"z1","candidate":{"history_left_base":true,"commit":"c3","content":"t3","change_id":"z3"},"expected_target":"c0:t0","namespace":"ns","candidate_id":"cand-a2-1","source_agent_id":"a2"}"#,
     ),
     (
         "adopt_landing",
@@ -694,9 +694,10 @@ fn every_pinned_call_round_trips() {
         effects += usize::from(call.is_effect());
     }
     assert_eq!(effects, 15, "the effect calls");
-    // A host built before conflict hand-off and revert were retired still
-    // sends these fields, and its runner still answers a conflict with a
-    // candidate.
+    // An adopt intent a Tree stored before conflict hand-off, revert and the
+    // conflict flag were retired keeps these fields: its operation row resends
+    // the call verbatim, so a runner still decodes it, and still answers a
+    // conflict with a candidate.
     let earlier = concat!(
         r#"{"op":"adopt","request":{"resolution_refusal":null,"#,
         r#""revert":{"before":"r0","after":"r1","restore_bases":[["a2","b1"]]},"#,
