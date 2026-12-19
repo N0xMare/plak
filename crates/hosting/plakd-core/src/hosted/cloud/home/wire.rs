@@ -18,13 +18,13 @@ use super::{
 
 pub(super) use directory::DirectoryWatch;
 pub use directory::{DirectoryRead, GatewayAccount, list, options, watch};
+pub(crate) use viewport::draft_accepted;
 pub(in crate::hosted::cloud) use viewport::{AgentCursor, HistoryRead, Viewport};
 pub use viewport::{
-    AgentRead, AgentView, AttachmentRead, AttachmentView, call_detail, draft_accepted, live,
-    live_text, prompt_correlation_reset, queue_edit, queue_snapshot, request_wait,
-    topology_snapshot,
+    AgentRead, AgentView, AttachmentRead, AttachmentView, call_detail, live, live_text,
+    prompt_correlation_reset, queue_edit, queue_snapshot, request_wait, topology_snapshot,
 };
-pub use wire::WorkspaceProbe;
+use wire::WorkspaceProbe;
 
 type Answer = wire::Answer;
 type Frame = wire::HostFrame;
@@ -243,7 +243,8 @@ fn expected_hello() -> wire::HandshakeRefusal {
     }
 }
 
-/// Decode one admitted WebSocket text message exactly as a v14 frame.
+/// The request id of one admitted message and, for a request the binding
+/// still routes, its action; the requests Home routes are `routed`.
 pub fn dispatch(line: &str) -> Result<Dispatch, WireError> {
     let (id, step) = request(line)?;
     Ok(Dispatch {
@@ -755,7 +756,7 @@ pub fn detached(attachment: AttachmentId) -> Result<String, WireError> {
 
 /// The transport delivers synchronously or closes the connection; a pending
 /// reliable-frame backlog is never exposed as attachment state.
-pub fn status(
+pub(crate) fn status(
     id: RequestId,
     attachment: AttachmentId,
     baselines_sent: u64,

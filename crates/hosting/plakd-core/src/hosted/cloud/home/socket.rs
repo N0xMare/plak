@@ -1,6 +1,7 @@
 //! The hosted Home's protocol 14 connections: each admitted request is
 //! routed here and answered with the frames `wire` encodes. The host
-//! supplies the platform's sockets, clock and storage through [`HomeHost`].
+//! supplies the platform's sockets, clock and storage, and its calls to
+//! the Tree and Line objects, through [`HomeHost`].
 
 mod uploads;
 
@@ -36,7 +37,8 @@ const MAX_OUTPUT_RATE: u64 = 4 * MAX_OUTPUT;
 /// Admitted identities kept between settings changes.
 const MAX_ADMITTED: usize = 64;
 
-/// What a host platform supplies to the Home's connections.
+/// What a host platform supplies to the Home's connections: sockets,
+/// storage and the clock, and calls to the Tree and Line objects.
 pub trait HomeHost {
     /// The object's SQL database.
     type Database: Database;

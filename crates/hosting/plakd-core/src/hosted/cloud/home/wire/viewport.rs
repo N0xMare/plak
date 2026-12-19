@@ -834,7 +834,7 @@ pub fn topology_snapshot(
 }
 
 /// Correlate the product's durable admission with the originating composer.
-pub fn draft_accepted(
+pub(crate) fn draft_accepted(
     attachment: AttachmentId,
     seq: u64,
     client_id: ClientDraftId,

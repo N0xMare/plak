@@ -63,8 +63,8 @@ pub mod home {
 
     pub mod wire {
         pub use crate::hosted::cloud::home::wire::{
-            GatewayAccount, WorkspaceProbe, detached, dispatch, list, live, live_text, options,
-            queue_edit, queue_snapshot, reply, request_wait, topology_snapshot, watch,
+            GatewayAccount, detached, dispatch, live, live_text, queue_edit, queue_snapshot, reply,
+            request_wait, topology_snapshot, watch,
         };
     }
 
