@@ -1,15 +1,12 @@
 //! Immutable operation evidence, lifecycle folding and tool bindings.
 
-use crate::runtime::continuation::runtime_component;
-use crate::runtime::terminal::DurableAgentError;
 use crate::runtime::{
     DurableActorCommandEffect, OperationId, ToolExecutionResult, TurnRecoveryOperationId,
 };
 use crate::{
     AgentError, AgentErrorKind, DriverState, DurableCommandDisposition, DurableCommandRecord,
-    DurableOperationKind, DurableOperationRecord, DurableOperationState, ReconstructiveComponent,
-    RecoveryAction, RecoveryHandlerSignature, RecoveryObligation, RecoveryObligationKind,
-    RuntimeComponentKind, RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot,
+    DurableOperationKind, RecoveryAction, RecoveryHandlerSignature, RecoveryObligation,
+    RecoveryObligationKind, RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot,
     WorkingRecoveryPhase,
 };
 use plakous_model::{
@@ -28,54 +25,30 @@ pub(in crate::runtime) mod typed;
 pub(super) use headroom::{
     BATCH_HEADROOM_REFUSAL, TOOL_REQUEST_RECORD_RESERVATION, has_operation_headroom,
 };
-pub(crate) use reader::{OperationClass, OperationFold};
+pub(crate) use reader::OperationClass;
+#[cfg(test)]
+pub(in crate::runtime) use rows::call_rows_at;
 pub(crate) use rows::operation_rows;
 #[cfg(test)]
-pub(crate) use typed::placeholder_request_fixture;
+pub(in crate::runtime) use rows::{attempt_rows_of, close_bodies_of, command_row, progress_row_of};
+use typed::LedgerOperation;
 mod retirement;
 
-pub(in crate::runtime) fn relay_locator_component(
-    locator: &plakous_model::ModelJournalLocator,
-    budgets: TurnBudgets,
-    over_budget: bool,
-) -> Result<ReconstructiveComponent, AgentError> {
-    if locator.deadline_unix_ms == 0
-        || locator.reference.is_empty()
-        || locator.reference.len() > plakous_model::MAX_JOURNAL_REFERENCE_BYTES
-        || locator.decoder.is_empty()
-        || locator.decoder.len() > plakous_model::MAX_JOURNAL_DECODER_BYTES
-    {
-        return Err(AgentError::new(
-            AgentErrorKind::Internal,
-            "invalid response journal locator",
-        ));
-    }
-    let bytes = serde_json::to_vec(&(locator, budgets, over_budget)).map_err(|_| {
-        AgentError::new(AgentErrorKind::Internal, "invalid response journal locator")
-    })?;
-    runtime_component(RuntimeComponentKind::Operation, bytes)
-}
-
+/// The relay transmission a round's newest dispatch recorded, when located.
 pub(in crate::runtime) fn recorded_relay_locator(
-    record: &DurableOperationRecord,
-) -> Result<Option<(plakous_model::ModelJournalLocator, TurnBudgets, bool)>, AgentError> {
-    let Some(component) = record
-        .dispatches()
-        .last()
-        .and_then(|dispatch| dispatch.transmission)
-    else {
-        return Ok(None);
-    };
-    let typed::Relay::Located {
-        locator,
-        budgets,
-        over_budget,
-    } = typed::relay(Some(component))?
-    else {
-        return Ok(None);
-    };
-    Ok(Some((*locator, budgets, over_budget)))
+    record: &LedgerOperation,
+) -> Option<(ModelJournalLocator, TurnBudgets, bool)> {
+    let attempt = record.operation().as_attempt()?;
+    match attempt.transmissions().last()?.0 {
+        typed::Relay::Located {
+            locator,
+            budgets,
+            over_budget,
+        } => Some((ModelJournalLocator::clone(locator), *budgets, *over_budget)),
+        typed::Relay::Direct | typed::Relay::Unlocated => None,
+    }
 }
+use plakous_model::ModelJournalLocator;
 pub(crate) use provider_outcome::ResponseProvenance;
 #[cfg(test)]
 pub(in crate::runtime) use provider_outcome::test_support;
@@ -101,47 +74,27 @@ impl From<OperationId> for TurnRecoveryOperationId {
     }
 }
 
-#[cfg(test)]
-pub(super) fn operation_binding_component(
-    binding: Digest,
-) -> Result<ReconstructiveComponent, AgentError> {
-    runtime_component(
-        RuntimeComponentKind::Operation,
-        [
-            b"plakous-agent/operation-binding-v1".as_slice(),
-            binding.bytes(),
-        ]
-        .concat(),
-    )
-}
-
-pub(super) fn operation_result_component<T: serde::Serialize>(
-    result: &Result<T, AgentError>,
-) -> Result<ReconstructiveComponent, AgentError> {
-    let bytes = match result {
-        Ok(value) => serde_json::to_vec(&("completed", value)).map_err(|_| {
-            AgentError::new(
-                AgentErrorKind::Internal,
-                "operation outcome could not be canonicalized",
-            )
-        })?,
-        Err(error) => {
-            return typed::settled_workflow_component(&Err(DurableAgentError::from_error(error)?));
-        }
-    };
-    runtime_component(RuntimeComponentKind::Operation, bytes)
-}
-
-/// The terminal state of a round's provider operation carrying `outcome`.
-pub(super) fn provider_terminal_state(
+/// The phase a round's provider attempt ends in, carrying `outcome`.
+pub(super) fn provider_terminal_phase(
     attempt: Result<&ModelResponse, &AgentError>,
     outcome: &ProviderOutcome,
     dispatched: bool,
     expected_provider_dispatch: Option<(Digest, AttemptId)>,
-) -> Result<DurableOperationState, AgentError> {
-    let evidence = typed::AttemptEvidence::Round(Box::new(outcome.clone())).to_component()?;
-    Ok(if !dispatched {
-        DurableOperationState::ProvenNotDispatched(evidence)
+) -> typed::Phase {
+    let evidence = typed::AttemptEvidence::Round(Box::new(outcome.clone()));
+    let settled = |not_dispatched| {
+        typed::Phase::Attempt(typed::AttemptPhase::Settled {
+            not_dispatched,
+            evidence: evidence.clone(),
+        })
+    };
+    let unresolved = || {
+        typed::Phase::Attempt(typed::AttemptPhase::Unresolved(
+            typed::AttemptUnobserved::Reported(evidence.clone()),
+        ))
+    };
+    if !dispatched {
+        settled(true)
     } else if let Some((prepared_call, attempt_id)) = expected_provider_dispatch
         && attempt.is_err_and(|error| {
             error
@@ -150,7 +103,7 @@ pub(super) fn provider_terminal_state(
                 .is_some_and(|proof| proof.matches(prepared_call, attempt_id))
         })
     {
-        DurableOperationState::ProvenNotDispatched(evidence)
+        settled(true)
     } else if expected_provider_dispatch.is_some()
         && attempt.is_err_and(|error| {
             error
@@ -162,38 +115,100 @@ pub(super) fn provider_terminal_state(
         // A rejection claim bound to another call/attempt is not evidence for
         // this durable operation and cannot be downgraded to an ordinary
         // terminal provider failure.
-        DurableOperationState::OutcomeUnknown(evidence)
+        unresolved()
     } else if attempt.is_err_and(|error| error.kind() == AgentErrorKind::OutcomeUnknown) {
-        DurableOperationState::OutcomeUnknown(evidence)
+        unresolved()
     } else {
-        DurableOperationState::Completed(evidence)
+        settled(false)
+    }
+}
+
+/// The phase that folds a settled operation into the commit `checkpoint_id`
+/// publishes over `conversation_identity`: a command closes with its report,
+/// a pending terminal made final with `abandonment` when it was cancelled;
+/// every other operation keeps its settlement.
+pub(in crate::runtime) fn fold_phase(
+    record: &LedgerOperation,
+    checkpoint_id: crate::CheckpointId,
+    conversation_identity: Digest,
+    abandonment: Option<crate::runtime::AbandonedTurnReport>,
+) -> Result<typed::Phase, AgentError> {
+    let lost = || {
+        AgentError::new(
+            AgentErrorKind::Internal,
+            "finalized operation lost its proven terminal evidence",
+        )
+    };
+    if record.class() != OperationClass::Settled {
+        return Err(lost());
+    }
+    match record.operation() {
+        typed::Operation::Command(command) => {
+            let report = command.report().ok_or_else(lost)?;
+            Ok(typed::Phase::Command(typed::CommandPhase::Closed(
+                super::terminal::finalized_operation_evidence_with(
+                    report,
+                    checkpoint_id,
+                    conversation_identity,
+                    abandonment,
+                )?,
+            )))
+        }
+        _ => kept_fold(record),
+    }
+}
+
+/// The phase that folds a settled operation keeping its settlement as it
+/// is: a command closes with its report unchanged.
+pub(in crate::runtime) fn kept_fold(record: &LedgerOperation) -> Result<typed::Phase, AgentError> {
+    let lost = || {
+        AgentError::new(
+            AgentErrorKind::Internal,
+            "finalized operation lost its proven terminal evidence",
+        )
+    };
+    if record.class() != OperationClass::Settled {
+        return Err(lost());
+    }
+    Ok(match record.operation() {
+        typed::Operation::Command(command) => typed::Phase::Command(typed::CommandPhase::Closed(
+            command.report().ok_or_else(lost)?.clone(),
+        )),
+        typed::Operation::Call(_) => {
+            typed::Phase::Call(typed::CallPhase::Folded(typed::Fold::Kept))
+        }
+        typed::Operation::Attempt(_) => {
+            typed::Phase::Attempt(typed::AttemptPhase::Folded(typed::AttemptFold::Kept))
+        }
+        typed::Operation::Workflow(workflow) => typed::Phase::Workflow(
+            typed::WorkflowPhase::Closed(match workflow.settlement().ok_or_else(lost)?.1 {
+                None => typed::CompactionClose::Kept,
+                Some(error) => typed::CompactionClose::Failed(error.clone()),
+            }),
+        ),
     })
 }
 
-#[cfg(test)]
-pub(super) fn completed_tool_outcome_component(
-    result: &Result<ToolExecutionResult, AgentError>,
-    result_entry_id: EntryId,
-) -> Result<ReconstructiveComponent, AgentError> {
-    typed::CallReport::effect(result_entry_id, result)?.to_component()
-}
-
-pub(super) fn tool_operation_terminal_state(
+/// The phase a tool effect ends in, carrying the executor's `result`.
+pub(super) fn tool_operation_terminal_phase(
     result: &Result<ToolExecutionResult, AgentError>,
     dispatched: bool,
     result_entry_id: EntryId,
-) -> Result<DurableOperationState, AgentError> {
-    let evidence = typed::CallReport::effect(result_entry_id, result)?.to_component()?;
-    Ok(if !dispatched {
-        DurableOperationState::ProvenNotDispatched(evidence)
-    } else if result
-        .as_ref()
-        .is_err_and(|error| error.kind() == AgentErrorKind::OutcomeUnknown)
-    {
-        DurableOperationState::OutcomeUnknown(evidence)
-    } else {
-        DurableOperationState::Completed(evidence)
-    })
+) -> Result<typed::Phase, AgentError> {
+    Ok(typed::Phase::Call(
+        if dispatched
+            && result
+                .as_ref()
+                .is_err_and(|error| error.kind() == AgentErrorKind::OutcomeUnknown)
+        {
+            typed::CallPhase::Unresolved(typed::CallUnobserved::reported(result_entry_id, result)?)
+        } else {
+            typed::CallPhase::settled(
+                typed::CallReport::effect(result_entry_id, result)?,
+                !dispatched,
+            )
+        },
+    ))
 }
 
 pub(super) fn working_lifecycle(
@@ -210,12 +225,12 @@ pub(super) fn compaction_success_lifecycle(
         ledger
             .operations()
             .into_iter()
-            .find_map(|record| match (record.kind(), record.state()) {
+            .find_map(|record| match (record.kind(), record.class()) {
                 (
                     DurableOperationKind::Command {
                         turn_id: Some(turn_id),
                     },
-                    DurableOperationState::Prepared | DurableOperationState::Dispatched,
+                    OperationClass::Prepared | OperationClass::Dispatched,
                 ) => Some(*turn_id),
                 _ => None,
             });
@@ -247,136 +262,20 @@ fn coalesce_working_roots(
     }
 }
 
-/// The operation families the lifecycle tells apart.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Family {
-    Command,
-    Provider,
-    Compaction,
-    Effect,
-    Process,
-    Decision,
-}
-
-impl Family {
-    const fn obligation_kind(self) -> RecoveryObligationKind {
-        match self {
-            Self::Command => RecoveryObligationKind::Command,
-            Self::Provider => RecoveryObligationKind::ProviderAttempt,
-            Self::Compaction => RecoveryObligationKind::Compaction,
-            Self::Effect => RecoveryObligationKind::Effect,
-            Self::Process => RecoveryObligationKind::ProcessSession,
-            Self::Decision => RecoveryObligationKind::EffectDecision,
-        }
-    }
-}
-
-/// All the working lifecycle reads of one operation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct LifecycleView {
-    op: u64,
-    root: Option<ModelOperationRoot>,
-    class: OperationClass,
-    family: Family,
-    /// The turn a command operation's kind names.
-    command_turn: Option<TurnId>,
-}
-
-impl LifecycleView {
-    fn of_record(record: &DurableOperationRecord) -> Result<Self, AgentError> {
-        let family = match record.kind() {
-            DurableOperationKind::Command { .. } => Family::Command,
-            DurableOperationKind::Provider { .. } => Family::Provider,
-            DurableOperationKind::Compaction { .. } => Family::Compaction,
-            DurableOperationKind::Effect { .. } => Family::Effect,
-            DurableOperationKind::ProcessSession { .. } => Family::Process,
-            DurableOperationKind::EffectDecision { .. } => Family::Decision,
-            DurableOperationKind::Commit { .. } => {
-                return Err(AgentError::new(
-                    AgentErrorKind::Internal,
-                    "operation kind retained an impossible durable state",
-                ));
-            }
-        };
-        Ok(Self {
-            op: record.operation_id(),
-            root: record.root(),
-            class: record.class(),
-            family,
-            command_turn: match record.kind() {
-                DurableOperationKind::Command { turn_id } => *turn_id,
-                _ => None,
-            },
-        })
-    }
-
-    /// The same view read from the typed operation.
-    #[cfg(any(test, feature = "test-hooks"))]
-    fn of_operation(operation: &typed::Operation) -> Option<Self> {
-        let (root, family, command_turn) = match operation {
-            typed::Operation::Command(command) => (
-                command.turn.map(ModelOperationRoot::Turn),
-                Family::Command,
-                command.turn,
-            ),
-            typed::Operation::Attempt(attempt) => (Some(attempt.root), Family::Provider, None),
-            typed::Operation::Workflow(workflow) => (
-                Some(ModelOperationRoot::SessionWorkflow(workflow.workflow)),
-                Family::Compaction,
-                None,
-            ),
-            typed::Operation::Call(call) => {
-                let family = match call.phases.first()? {
-                    typed::CallPhase::Prepared { intent, .. } => match intent {
-                        typed::CallIntent::Effect { .. } => Family::Effect,
-                        typed::CallIntent::Decision { .. } => Family::Decision,
-                        typed::CallIntent::Process { .. } => Family::Process,
-                    },
-                    _ => return None,
-                };
-                (Some(ModelOperationRoot::Turn(call.turn)), family, None)
-            }
-        };
-        Some(Self {
-            op: operation.op(),
-            root,
-            class: operation.class(),
-            family,
-            command_turn,
-        })
-    }
-}
-
 pub(crate) fn working_lifecycle_for_root(
     default_root: ModelOperationRoot,
     ledger: &RuntimeOperationLedger,
 ) -> Result<RuntimeLifecycle, AgentError> {
-    let views = ledger
-        .operations()
-        .into_iter()
-        .map(LifecycleView::of_record)
-        .collect::<Result<Vec<_>, _>>()?;
-    #[cfg(any(test, feature = "test-hooks"))]
-    for (record, view) in ledger.operations().into_iter().zip(&views) {
-        o2::check(record, view);
-    }
-    lifecycle_from_views(default_root, ledger, &views)
-}
-
-fn lifecycle_from_views(
-    default_root: ModelOperationRoot,
-    ledger: &RuntimeOperationLedger,
-    views: &[LifecycleView],
-) -> Result<RuntimeLifecycle, AgentError> {
+    let operations = ledger.operations();
     let mut active_root = None;
-    for view in views
+    for record in operations
         .iter()
-        .filter(|view| view.class != OperationClass::Folded)
+        .filter(|record| record.class() != OperationClass::Folded)
     {
-        if view.family == Family::Command && view.class == OperationClass::Prepared {
+        if record.is_command() && record.class() == OperationClass::Prepared {
             continue;
         }
-        let Some(record_root) = view.root else {
+        let Some(record_root) = record.root() else {
             continue;
         };
         active_root = Some(match active_root {
@@ -397,21 +296,23 @@ fn lifecycle_from_views(
         .or_else(|| {
             // Match the driver's queue: follow-ups first, FIFO within each
             // class. Once admitted, the store cannot swap an unfinished root.
-            views
+            operations
                 .iter()
-                .filter_map(|view| {
-                    let turn = view.command_turn?;
-                    if view.class != OperationClass::Prepared {
+                .filter_map(|record| {
+                    let DurableOperationKind::Command {
+                        turn_id: Some(turn),
+                    } = *record.kind()
+                    else {
+                        return None;
+                    };
+                    if record.class() != OperationClass::Prepared {
                         return None;
                     }
-                    let command = ledger.operation_command(ledger.operation(view.op)?)?;
+                    let command = ledger.operation_command(record)?;
                     if command.turn_id() != Some(turn) || !is_accepted_root(command) {
                         return None;
                     }
-                    let envelope = command.envelope()?;
-                    let follow_up =
-                        super::feed_views::command_frame(&mut envelope.canonical_input.as_slice())?
-                            == b"follow-up";
+                    let follow_up = command.kind() == super::DurableCommandKind::FollowUp;
                     Some((follow_up, ModelOperationRoot::Turn(turn)))
                 })
                 .min_by_key(|(follow_up, _)| !follow_up)
@@ -420,46 +321,32 @@ fn lifecycle_from_views(
         .unwrap_or(default_root);
     let mut obligations = Vec::new();
     let mut phase = WorkingRecoveryPhase::Finalization;
-    for view in views {
+    for record in &operations {
         use OperationClass as C;
-        let (kind, action) = match (view.family, view.class) {
+        use RecoveryObligationKind as K;
+        let (kind, action) = match (record.kind().obligation_kind(), record.class()) {
             (_, C::Folded) => continue,
-            (Family::Provider, C::Prepared | C::Dispatched | C::Unresolved) => (
-                RecoveryObligationKind::ProviderAttempt,
-                RecoveryAction::ProviderEvidenceRequired,
-            ),
-            (Family::Compaction, C::Prepared | C::Dispatched | C::Unresolved) => (
-                RecoveryObligationKind::Compaction,
-                RecoveryAction::ProviderEvidenceRequired,
-            ),
-            (Family::Effect, C::Prepared | C::Claimed | C::Dispatched | C::Unresolved) => (
-                RecoveryObligationKind::Effect,
-                RecoveryAction::EffectEvidenceRequired,
-            ),
-            (Family::Process, C::Prepared | C::Dispatched) => (
-                RecoveryObligationKind::ProcessSession,
-                RecoveryAction::EffectEvidenceRequired,
-            ),
-            (Family::Command, C::Prepared) => (
-                RecoveryObligationKind::Command,
-                RecoveryAction::ProvenNotDispatched,
-            ),
-            (Family::Command, C::Dispatched) => (
-                RecoveryObligationKind::Command,
-                RecoveryAction::FinalizationRequired,
-            ),
-            (Family::Decision, C::DecisionRequired) => (
-                RecoveryObligationKind::EffectDecision,
-                RecoveryAction::RestoreEffectDecision,
-            ),
-            (Family::Decision, C::Prepared) => (
-                RecoveryObligationKind::EffectDecision,
-                RecoveryAction::ProvenNotDispatched,
-            ),
-            (family, C::Settled) => (
-                family.obligation_kind(),
-                RecoveryAction::FinalizationRequired,
-            ),
+            (K::ProviderAttempt, C::Prepared | C::Dispatched | C::Unresolved) => {
+                (K::ProviderAttempt, RecoveryAction::ProviderEvidenceRequired)
+            }
+            (K::Compaction, C::Prepared | C::Dispatched | C::Unresolved) => {
+                (K::Compaction, RecoveryAction::ProviderEvidenceRequired)
+            }
+            (K::Effect, C::Prepared | C::Claimed | C::Dispatched | C::Unresolved) => {
+                (K::Effect, RecoveryAction::EffectEvidenceRequired)
+            }
+            (K::ProcessSession, C::Prepared | C::Dispatched) => {
+                (K::ProcessSession, RecoveryAction::EffectEvidenceRequired)
+            }
+            (K::Command, C::Prepared) => (K::Command, RecoveryAction::ProvenNotDispatched),
+            (K::Command, C::Dispatched) => (K::Command, RecoveryAction::FinalizationRequired),
+            (K::EffectDecision, C::DecisionRequired) => {
+                (K::EffectDecision, RecoveryAction::RestoreEffectDecision)
+            }
+            (K::EffectDecision, C::Prepared) => {
+                (K::EffectDecision, RecoveryAction::ProvenNotDispatched)
+            }
+            (kind, C::Settled) => (kind, RecoveryAction::FinalizationRequired),
             (_, C::Unresolved) => {
                 return Err(AgentError::new(
                     AgentErrorKind::Internal,
@@ -501,7 +388,7 @@ fn lifecycle_from_views(
             | RecoveryAction::FinalizationRequired => phase,
         };
         let signature = RecoveryHandlerSignature::new(kind, action);
-        obligations.push(RecoveryObligation::new(view.op, signature));
+        obligations.push(RecoveryObligation::new(record.operation_id(), signature));
     }
     if obligations.is_empty() {
         Ok(RuntimeLifecycle::Quiescent)
@@ -521,15 +408,6 @@ fn lifecycle_from_views(
             obligations,
         })
     }
-}
-
-fn command_operation_turn_id(record: &DurableOperationRecord) -> Option<TurnId> {
-    if !matches!(record.kind(), DurableOperationKind::Command { .. }) {
-        return None;
-    }
-    serde_json::from_slice::<(String, u64, TurnId, Digest, String, bool)>(record.request().bytes())
-        .ok()
-        .map(|decoded| decoded.2)
 }
 
 /// Records a quiescent ledger holds before a checkpoint drops finalized
@@ -637,7 +515,7 @@ pub(super) fn retain_quiescent_ledger_with_anchor(
         .map(|record| record.operation_id());
     let latest_harness = crate::runtime::compaction::instruction::latest_harness_fold(ledger)
         .map(|(compaction, provider, _)| [compaction.operation_id(), provider.operation_id()]);
-    let base = |record: &DurableOperationRecord| {
+    let base = |record: &LedgerOperation| {
         !record.is_folded()
             || Some(record.operation_id()) == last_operation
             || record.operation_id() >= last_turn_start
@@ -667,34 +545,39 @@ pub(super) fn retain_quiescent_ledger_with_anchor(
         })
 }
 
-fn command_kind_turn_id(record: &DurableOperationRecord) -> Option<TurnId> {
+fn command_kind_turn_id(record: &LedgerOperation) -> Option<TurnId> {
     match record.kind() {
         DurableOperationKind::Command { turn_id } => *turn_id,
         _ => None,
     }
 }
 
-fn completed_provider_response(record: &DurableOperationRecord) -> bool {
+fn completed_provider_response(record: &LedgerOperation) -> bool {
     matches!(
-        record.state(),
-        DurableOperationState::Completed(_) | DurableOperationState::Finalized(_)
-    ) && recorded_provider_response(record)
-        // A corrupt record is retained for recovery to refuse, never pruned.
-        .map_or(true, |response| {
-            response.is_some_and(|response| !response.output().is_empty())
-        })
+        record.phase_kinds().last(),
+        Some(
+            typed::PhaseKind::Settled {
+                not_dispatched: false
+            } | typed::PhaseKind::Folded
+        )
+    ) && record
+        .operation()
+        .as_attempt()
+        .and_then(typed::AttemptOp::outcome)
+        .and_then(ProviderOutcome::response)
+        .is_some_and(|response| !response.output().is_empty())
 }
 
 /// Whether a command admitted a root turn.
 pub(in crate::runtime) fn is_accepted_root(command: &DurableCommandRecord) -> bool {
     command.disposition() == DurableCommandDisposition::Accepted
-        && matches!(command.effect(), Some(DurableActorCommandEffect::Root))
+        && matches!(command.effect(), DurableActorCommandEffect::Root)
 }
 
 /// Whether an operation is the accepted steer queued for `turn_id`.
 pub(in crate::runtime) fn pending_steering(
     checkpoint: &DriverState,
-    record: &DurableOperationRecord,
+    record: &LedgerOperation,
     turn_id: TurnId,
 ) -> bool {
     record.turn() == Some(turn_id)
@@ -706,7 +589,7 @@ pub(in crate::runtime) fn pending_steering(
                     && command.disposition() == DurableCommandDisposition::Accepted
                     && matches!(
                         command.effect(),
-                        Some(DurableActorCommandEffect::SteerQueued { .. })
+                        DurableActorCommandEffect::SteerQueued { .. }
                     )
             })
 }
@@ -714,7 +597,7 @@ pub(in crate::runtime) fn pending_steering(
 /// Whether a prepared command operation is a root queued behind `active_turn`.
 pub(in crate::runtime) fn queued_root(
     checkpoint: &DriverState,
-    record: &DurableOperationRecord,
+    record: &LedgerOperation,
     active_turn: TurnId,
 ) -> bool {
     let DurableOperationKind::Command {
@@ -744,8 +627,8 @@ pub(super) fn effect_operation_intent_digest(
                 "effect claim referenced an unknown operation",
             )
         })?;
-    match typed::effect_request(record.request().bytes()) {
-        Ok(typed::CallRequest::Mutating(envelope)) => Ok(envelope.intent_digest),
+    match record.operation().as_call().map(|call| &call.request) {
+        Some(typed::CallRequest::Mutating(envelope)) => Ok(envelope.intent_digest),
         _ => Err(AgentError::new(
             AgentErrorKind::Session,
             "durable effect intent could not be reconstructed",
@@ -877,100 +760,6 @@ pub(super) fn collect_local_calls<'a>(
 }
 
 #[cfg(test)]
+mod row_pins;
+#[cfg(test)]
 mod tests;
-
-/// Record round-trip check: every record decodes into a typed operation that gives the
-/// lifecycle the same view and encodes back to the identical record.
-#[cfg(any(test, feature = "test-hooks"))]
-pub(crate) mod o2 {
-    use super::{DurableOperationRecord, LifecycleView, typed};
-    use std::collections::BTreeMap;
-    use std::sync::{Mutex, PoisonError};
-
-    /// Records already checked, by operation. Records are insert-only, so an
-    /// equal record needs no second check; checking each reopen again makes
-    /// long sessions quadratic. The memo is cleared once it holds `LIMIT`
-    /// records, which only costs checks again.
-    static CHECKED: Mutex<(usize, BTreeMap<u64, Vec<DurableOperationRecord>>)> =
-        Mutex::new((0, BTreeMap::new()));
-    const LIMIT: usize = 16_384;
-
-    #[cfg(test)]
-    thread_local! {
-        static HAND_BUILT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    }
-
-    /// While the returned guard lives, this thread's lifecycle reads accept
-    /// records the typed model refuses. Only hand-built fixtures whose bytes
-    /// no writer emits take it.
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn admit_hand_built_records() -> HandBuilt {
-        HAND_BUILT.set(true);
-        HandBuilt(())
-    }
-
-    #[cfg(test)]
-    pub(crate) struct HandBuilt(());
-
-    #[cfg(test)]
-    impl Drop for HandBuilt {
-        fn drop(&mut self) {
-            HAND_BUILT.set(false);
-        }
-    }
-
-    fn refusal_admitted() -> bool {
-        #[cfg(test)]
-        return HAND_BUILT.get();
-        #[cfg(not(test))]
-        false
-    }
-
-    pub(super) fn check(record: &DurableOperationRecord, view: &LifecycleView) {
-        {
-            let checked = CHECKED.lock().unwrap_or_else(PoisonError::into_inner);
-            if checked
-                .1
-                .get(&record.operation_id())
-                .is_some_and(|seen| seen.contains(record))
-            {
-                return;
-            }
-        }
-        let operation = match typed::Operation::from_record(record) {
-            Ok(operation) => operation,
-            Err(error) => {
-                assert!(
-                    refusal_admitted(),
-                    "the typed model refuses operation {}: {}",
-                    record.operation_id(),
-                    error.message()
-                );
-                return;
-            }
-        };
-        assert_eq!(
-            LifecycleView::of_operation(&operation).as_ref(),
-            Some(view),
-            "typed operation {} disagrees with its record",
-            record.operation_id()
-        );
-        assert_eq!(
-            operation.to_record(record).ok().as_ref(),
-            Some(record),
-            "typed operation {} does not encode back to its record",
-            record.operation_id()
-        );
-        let mut checked = CHECKED.lock().unwrap_or_else(PoisonError::into_inner);
-        if checked.0 >= LIMIT {
-            *checked = (0, BTreeMap::new());
-        }
-        checked.0 += 1;
-        checked
-            .1
-            .entry(record.operation_id())
-            .or_default()
-            .push(record.clone());
-    }
-}

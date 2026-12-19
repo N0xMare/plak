@@ -3,8 +3,8 @@
 use crate::runtime::compaction::DurableCompactionRequestRecord;
 use crate::runtime::{Agent, OperationId, RecoveredTurnHandle, StoreTimeouts};
 use crate::{
-    AgentError, AgentErrorKind, CheckpointId, CommandId, ReconstructiveComponent, RowStore,
-    RuntimeDurability, RuntimeLifecycle, RuntimeOperationLedger,
+    AgentError, AgentErrorKind, CheckpointId, CommandId, RowStore, RuntimeDurability,
+    RuntimeLifecycle, RuntimeOperationLedger,
 };
 use plakous_model::{
     BranchId, CanonicalHistory, ConversationItem, Digest, HistorySegment, PreparedCallRecord,
@@ -259,7 +259,10 @@ pub(in crate::runtime) enum AbandonedRoot {
 }
 
 pub(in crate::runtime) struct LocalTerminalRecoveryFold {
-    synthesized: Option<(OperationId, ReconstructiveComponent)>,
+    synthesized: Option<(
+        OperationId,
+        Box<crate::runtime::terminal::PendingTerminalResultRecord>,
+    )>,
     turn_id: TurnId,
     pub(in crate::runtime) command_id: CommandId,
     operations: Vec<OperationId>,

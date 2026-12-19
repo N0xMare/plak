@@ -1,12 +1,12 @@
 //! Finalizing-commit retirement below the newest live round provider.
 
 use super::{
-    AgentError, AgentErrorKind, COMMAND_RETENTION_WINDOW, DurableOperationKind,
-    DurableOperationRecord, DurableOperationState, ModelOperationRoot, RuntimeOperationLedger,
-    TurnId, is_accepted_root, recorded_provider_response,
+    AgentError, AgentErrorKind, COMMAND_RETENTION_WINDOW, DurableOperationKind, LedgerOperation,
+    ModelOperationRoot, RuntimeOperationLedger, TurnId, is_accepted_root,
+    recorded_provider_response,
 };
 use crate::manifest::RetentionAnchor;
-use crate::runtime::operation_record::OperationFold;
+use crate::runtime::operation_record::typed::AttemptFold;
 use std::collections::{BTreeMap, BTreeSet};
 mod dependencies;
 mod selection;
@@ -144,7 +144,7 @@ fn removed_attempts(
             retained.operation(record.operation_id()).is_none()
                 && record.turn() == Some(turn)
                 && matches!(record.kind(), DurableOperationKind::Effect { .. })
-                && record.dispatches().next().is_some()
+                && !record.dispatches().is_empty()
         })
         .try_fold(0_u64, |sum, _| sum.checked_add(1).ok_or_else(corrupt))
 }
@@ -264,12 +264,12 @@ fn frontier(
             pins.insert(record.operation_id());
         }
     }
-    provider_pins(ledger, turn, &mut pins)?;
+    provider_pins(ledger, turn, &mut pins);
     close_dependencies(ledger, &mut pins, turn)?;
     Ok(Some((p, pins)))
 }
 
-fn workflow(record: &DurableOperationRecord) -> Option<crate::SessionWorkflowId> {
+fn workflow(record: &LedgerOperation) -> Option<crate::SessionWorkflowId> {
     match record.kind() {
         DurableOperationKind::Compaction { workflow_id }
         | DurableOperationKind::Provider {
@@ -280,11 +280,7 @@ fn workflow(record: &DurableOperationRecord) -> Option<crate::SessionWorkflowId>
     }
 }
 
-fn provider_pins(
-    ledger: &RuntimeOperationLedger,
-    turn: TurnId,
-    pins: &mut BTreeSet<u64>,
-) -> Result<(), AgentError> {
+fn provider_pins(ledger: &RuntimeOperationLedger, turn: TurnId, pins: &mut BTreeSet<u64>) {
     let records = ledger.operations();
     let root = records
         .iter()
@@ -305,11 +301,9 @@ fn provider_pins(
         else {
             continue;
         };
-        if matches!(
-            record.state(),
-            DurableOperationState::Completed(_) | DurableOperationState::Finalized(_)
-        ) && recorded_provider_response(record)?
-            .is_some_and(|response| !response.output().is_empty())
+        if (record.completed() || record.is_folded())
+            && recorded_provider_response(record)
+                .is_some_and(|response| !response.output().is_empty())
         {
             response = Some(record.operation_id());
         }
@@ -318,12 +312,12 @@ fn provider_pins(
         }
         finalized = Some(record.operation_id());
         if let ModelOperationRoot::SessionWorkflow(workflow) = provider_root {
-            let fold = record.fold()?;
-            if fold == Some(OperationFold::CompactionApplied) {
+            let fold = record.fold();
+            if fold == Some(AttemptFold::CompactionApplied) {
                 success = Some(*workflow);
             } else if record.operation_id() > root
-                && fold == Some(OperationFold::CompactionFailed)
-                && record.dispatches().next().is_some()
+                && fold == Some(AttemptFold::CompactionFailed)
+                && !record.dispatches().is_empty()
                 && !record.proven_not_dispatched()
             {
                 workflows.insert(*workflow);
@@ -346,5 +340,4 @@ fn provider_pins(
             pins.insert(record.operation_id());
         }
     }
-    Ok(())
 }

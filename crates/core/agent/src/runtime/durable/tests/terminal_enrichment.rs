@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::terminal::{DurableTerminalResultRecord, encode_terminal_result_record};
+use crate::runtime::terminal::DurableTerminalResultRecord;
 use plakous_model::RefusalBlock;
 
 async fn completed_with_block(
@@ -282,12 +282,14 @@ async fn a_terminal_result_reads_the_recorded_remedy_not_the_conversation() -> T
         .ledger()
         .operations()
         .into_iter()
-        .find_map(|record| match record.state() {
-            DurableOperationState::Finalized(evidence) => {
-                decode_terminal_result_record(evidence.bytes())
-            }
-            _ => None,
-        })
+        .find_map(
+            |record| match record.operation().as_command()?.phases.last() {
+                Some(CommandPhase::Closed(CommandReport::Terminal(terminal))) => {
+                    Some(DurableTerminalResultRecord::clone(terminal))
+                }
+                _ => None,
+            },
+        )
         .ok_or("terminal")?;
     terminal.remedy = Some(crate::runtime::operation_record::DecidedRemedy::ClearOrFork);
     let recovered = crate::runtime::terminal::terminal_turn_result(
@@ -308,37 +310,35 @@ fn recovery_required_terminal_enrichment_is_add_only_and_once() -> TestResult {
     let turn_id = TurnId::try_from(uuid::Uuid::from_u128(88_101))?;
     let checkpoint_id = CheckpointId::try_from(uuid::Uuid::from_u128(88_102))?;
     let next_checkpoint = CheckpointId::try_from(uuid::Uuid::from_u128(88_103))?;
-    let evidence = runtime_component(
-        RuntimeComponentKind::Operation,
-        encode_pending_terminal_record(PendingTerminalResultRecord {
-            remedy: None,
-            version: TERMINAL_RESULT_RECORD_VERSION,
-            command_id: "enrichment".to_owned(),
-            turn_id,
-            operation_id: OperationId(91),
-            outcome: DurableTerminalOutcome::RecoveryRequired(DurableAgentError::from_error(
-                &AgentError::new(AgentErrorKind::OutcomeUnknown, "uncertain"),
-            )?),
-            usage: TurnUsage::default(),
-        })?,
-    )?;
-    let finalized = finalized_operation_evidence(
-        &evidence,
+    let pending = CommandReport::PendingTerminal(Box::new(PendingTerminalResultRecord {
+        remedy: None,
+        version: TERMINAL_RESULT_RECORD_VERSION,
+        command_id: "enrichment".to_owned(),
+        turn_id,
+        operation_id: OperationId(91),
+        outcome: DurableTerminalOutcome::RecoveryRequired(DurableAgentError::from_error(
+            &AgentError::new(AgentErrorKind::OutcomeUnknown, "uncertain"),
+        )?),
+        usage: TurnUsage::default(),
+    }));
+    let CommandReport::Terminal(original) = finalized_operation_evidence(
+        &pending,
         checkpoint_id,
         Digest::sha256(DigestDomain::CanonicalHistory, 1, &[b"enrichment"])?,
-    )?;
-    let original = decode_terminal_result_record(finalized.bytes()).ok_or("terminal")?;
-    let record = DurableOperationRecord::new(
-        91,
-        DurableOperationKind::Command {
-            turn_id: Some(turn_id),
-        },
-        evidence,
-        vec![DurableOperationTransition::new(
-            checkpoint_id,
-            DurableOperationState::Finalized(finalized),
-        )],
-    )?;
+    )?
+    else {
+        return Err("terminal".into());
+    };
+    let original = DurableTerminalResultRecord::clone(&original);
+    let closed = |terminal: &DurableTerminalResultRecord| {
+        Phase::Command(CommandPhase::Closed(CommandReport::Terminal(Box::new(
+            terminal.clone(),
+        ))))
+    };
+    let kind = DurableOperationKind::Command {
+        turn_id: Some(turn_id),
+    };
+    let record = Operation::new(91, &kind, Request::Command, vec![closed(&original)])?;
     let mut enriched = original.clone();
     enriched.abandonment = Some(AbandonedTurnReport::new(
         vec![92],
@@ -347,39 +347,22 @@ fn recovery_required_terminal_enrichment_is_add_only_and_once() -> TestResult {
         AbandonedTurnClaim::ModelRequest,
         AbandonmentCause::Interrupted,
     ));
-    let transition =
-        |terminal: &DurableTerminalResultRecord| -> TestResult<DurableOperationTransition> {
-            Ok(DurableOperationTransition::new(
-                next_checkpoint,
-                DurableOperationState::Finalized(runtime_component(
-                    RuntimeComponentKind::Operation,
-                    encode_terminal_result_record(terminal)?,
-                )?),
-            ))
-        };
-    let updated = record.append_transition(transition(&enriched)?)?;
+    let updated = record.append([closed(&enriched)])?;
     assert_enrichment_guards(&original, &enriched)?;
-    assert_eq!(updated.transitions()[0], record.transitions()[0]);
-    assert!(
-        updated
-            .append_transition(DurableOperationTransition::new(
-                CheckpointId::try_from(uuid::Uuid::from_u128(88_104))?,
-                updated.state().clone()
-            ))
-            .is_err()
-    );
-    assert!(record.append_transition(transition(&original)?).is_err());
+    assert!(LedgerOperation::new(updated.clone()).extends(&LedgerOperation::new(record.clone())));
+    assert!(updated.append([closed(&enriched)]).is_err());
+    assert!(record.append([closed(&original)]).is_err());
     let mut changed = enriched.clone();
     changed.usage.record_model_operation(None)?;
-    assert!(record.append_transition(transition(&changed)?).is_err());
+    assert!(record.append([closed(&changed)]).is_err());
     changed = enriched.clone();
     changed.checkpoint_id = next_checkpoint;
-    assert!(record.append_transition(transition(&changed)?).is_err());
+    assert!(record.append([closed(&changed)]).is_err());
     changed = enriched.clone();
     changed.outcome = DurableTerminalOutcome::Cancelled(DurableAgentError::from_error(
         &AgentError::new(AgentErrorKind::Session, "cancelled"),
     )?);
-    assert!(record.append_transition(transition(&changed)?).is_err());
+    assert!(record.append([closed(&changed)]).is_err());
     for kind in [
         DurableOperationKind::Command { turn_id: None },
         DurableOperationKind::Command {
@@ -387,11 +370,11 @@ fn recovery_required_terminal_enrichment_is_add_only_and_once() -> TestResult {
         },
     ] {
         assert!(
-            DurableOperationRecord::new(
+            Operation::new(
                 91,
-                kind,
-                record.request().clone(),
-                updated.transitions().to_vec()
+                &kind,
+                Request::Command,
+                vec![closed(&original), closed(&enriched)]
             )
             .is_err()
         );
@@ -406,10 +389,10 @@ fn assert_enrichment_guards(
     let accepts = |before: &DurableTerminalResultRecord,
                    after: &DurableTerminalResultRecord|
      -> TestResult<bool> {
-        Ok(crate::runtime::valid_terminal_enrichment(
+        Ok(crate::runtime::terminal::valid_terminal_enrichment(
             original.turn_id,
-            &encode_terminal_result_record(before)?,
-            &encode_terminal_result_record(after)?,
+            before,
+            after,
         ))
     };
     assert!(accepts(original, enriched)?);

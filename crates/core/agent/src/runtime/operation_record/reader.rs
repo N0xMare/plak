@@ -1,17 +1,9 @@
-//! The reader API every consumer outside the row codec uses.
-//!
-//! These answers are what a typed operation will hold directly; today they
-//! are derived from the transition history and its checkpoint stamps.
+//! The reader API every consumer outside the row codec uses: answers each
+//! typed operation holds directly.
 
-use super::{command_operation_turn_id, typed};
-use crate::runtime::compaction::record::compaction_checkpoint_id;
-use crate::{
-    AgentError, DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    ReconstructiveComponent, SessionStoreError,
-};
-use plakous_model::{
-    Digest, ModelDispatchRetry, ModelOperationRoot, PreparedCallRecord, PreparedRoundRecord, TurnId,
-};
+use super::typed::{AttemptFold, LedgerOperation, PhaseKind, Relay};
+use crate::{AgentError, SessionStoreError};
+use plakous_model::{Digest, ModelDispatchRetry, PreparedCallRecord, PreparedRoundRecord};
 
 /// Where an operation stands.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -28,122 +20,107 @@ pub(crate) enum OperationClass {
     Folded,
 }
 
-/// How a provider attempt's fold closed it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum OperationFold {
-    Round,
-    CompactionApplied,
-    CompactionFailed,
-    CompactionAbandoned,
-}
-
 /// One crossing of the dispatch fence, in order.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Dispatch<'a> {
-    /// The relay transmission; `None` for a direct dispatch.
-    pub(crate) transmission: Option<&'a ReconstructiveComponent>,
-    pub(crate) retry: Option<ModelDispatchRetry>,
+#[derive(Clone, Copy)]
+pub(in crate::runtime) struct Dispatch<'a> {
+    /// The relay transmission an attempt recorded; `None` for any other
+    /// operation's dispatch.
+    pub(in crate::runtime) relay: Option<&'a Relay>,
+    pub(in crate::runtime) retry: Option<ModelDispatchRetry>,
 }
 
 fn corrupt() -> AgentError {
     AgentError::from_store(SessionStoreError::corrupt())
 }
 
-impl DurableOperationRecord {
-    pub(crate) fn class(&self) -> OperationClass {
-        match self.state() {
-            DurableOperationState::Prepared => OperationClass::Prepared,
-            DurableOperationState::DecisionRequired(_) => OperationClass::DecisionRequired,
-            DurableOperationState::Claimed(_) => OperationClass::Claimed,
-            DurableOperationState::Dispatched => OperationClass::Dispatched,
-            DurableOperationState::OutcomeUnknown(_) => OperationClass::Unresolved,
-            DurableOperationState::Completed(_) | DurableOperationState::ProvenNotDispatched(_) => {
-                OperationClass::Settled
-            }
-            DurableOperationState::Finalized(_) => OperationClass::Folded,
+impl LedgerOperation {
+    /// The continuation an effect decision was prepared with.
+    pub(in crate::runtime) fn decision_continuation(
+        &self,
+    ) -> Option<&crate::runtime::continuation::RuntimeContinuation> {
+        match &self.operation().as_call()?.request {
+            super::typed::CallRequest::Decision(continuation) => Some(continuation),
+            _ => None,
         }
     }
 
-    /// The logical root, including the turn a root command's request names.
-    pub(crate) fn root(&self) -> Option<ModelOperationRoot> {
-        self.kind()
-            .operation_root()
-            .or_else(|| command_operation_turn_id(self).map(ModelOperationRoot::Turn))
+    /// Whether a provider attempt settled as a relay journal consumed
+    /// without claiming its request.
+    pub(crate) fn relay_unclaimed(&self) -> bool {
+        matches!(
+            self.class(),
+            OperationClass::Settled | OperationClass::Folded
+        ) && self
+            .operation()
+            .as_attempt()
+            .and_then(super::typed::AttemptOp::evidence)
+            .is_some_and(|evidence| {
+                matches!(evidence, super::typed::AttemptEvidence::RelayUnclaimed)
+            })
     }
 
-    pub(crate) fn turn(&self) -> Option<TurnId> {
-        self.root().and_then(ModelOperationRoot::turn_id)
-    }
-
-    pub(crate) fn is_folded(&self) -> bool {
-        self.class() == OperationClass::Folded
+    /// Whether its newest phase is a settlement it reached by dispatching.
+    pub(crate) fn completed(&self) -> bool {
+        self.operation().last_kind()
+            == Some(PhaseKind::Settled {
+                not_dispatched: false,
+            })
     }
 
     /// Whether its settlement proved that it never dispatched.
     pub(crate) fn proven_not_dispatched(&self) -> bool {
-        self.transitions().iter().any(|transition| {
-            matches!(
-                transition.state(),
-                DurableOperationState::ProvenNotDispatched(_)
-            )
+        self.phase_kinds().contains(&PhaseKind::Settled {
+            not_dispatched: true,
         })
     }
 
-    pub(crate) fn dispatches(&self) -> impl Iterator<Item = Dispatch<'_>> {
-        self.transitions()
-            .iter()
-            .filter(|transition| matches!(transition.state(), DurableOperationState::Dispatched))
-            .map(|transition| Dispatch {
-                transmission: transition.relay_transmission(),
-                retry: transition.relay_retry(),
+    pub(in crate::runtime) fn dispatches(&self) -> Vec<Dispatch<'_>> {
+        if let Some(attempt) = self.operation().as_attempt() {
+            return attempt
+                .transmissions()
+                .map(|(relay, retry)| Dispatch {
+                    relay: Some(relay),
+                    retry,
+                })
+                .collect();
+        }
+        self.phase_kinds()
+            .into_iter()
+            .filter(|kind| *kind == PhaseKind::Dispatched)
+            .map(|_| Dispatch {
+                relay: None,
+                retry: None,
             })
+            .collect()
     }
 
     /// The fold of a provider attempt; `None` until it is folded and for
-    /// every other kind.
-    pub(crate) fn fold(&self) -> Result<Option<OperationFold>, AgentError> {
-        let DurableOperationKind::Provider { root, .. } = self.kind() else {
-            return Ok(None);
-        };
-        let Some(last) = self.transitions().last().filter(|_| self.is_folded()) else {
-            return Ok(None);
-        };
-        let ModelOperationRoot::SessionWorkflow(workflow) = root else {
-            return Ok(Some(OperationFold::Round));
-        };
-        let checkpoint = last.checkpoint_id();
-        Ok(Some(
-            if checkpoint == compaction_checkpoint_id(*workflow, b"success")? {
-                OperationFold::CompactionApplied
-            } else if checkpoint == compaction_checkpoint_id(*workflow, b"failed")? {
-                OperationFold::CompactionFailed
-            } else {
-                OperationFold::CompactionAbandoned
-            },
-        ))
+    /// every other kind. Only a compaction attempt folds as applied or
+    /// failed.
+    pub(in crate::runtime) fn fold(&self) -> Option<AttemptFold> {
+        self.operation().as_attempt()?.fold()
     }
 
-    /// The digest of the newest mutating-effect claim.
+    /// The digest of the mutating-effect claim.
     pub(crate) fn claim_digest(&self) -> Option<Digest> {
-        self.transitions()
-            .iter()
-            .rev()
-            .find_map(|transition| typed::claim_digest(transition.state()))
+        self.operation()
+            .as_call()
+            .and_then(super::typed::CallOp::claim_digest)
     }
 
     /// A provider attempt's full prepared call, when the ledger kept it.
     pub(crate) fn prepared(&self) -> Option<PreparedCallRecord> {
-        matches!(self.kind(), DurableOperationKind::Provider { .. })
-            .then(|| typed::attempt_request(self.request().bytes()).ok())
-            .flatten()
-            .and_then(typed::AttemptRequest::into_prepared)
+        self.operation()
+            .as_attempt()
+            .and_then(super::typed::AttemptOp::prepared)
+            .cloned()
     }
 
     /// A provider attempt's round projection, kept for every attempt.
     pub(crate) fn projection(&self) -> Result<PreparedRoundRecord, AgentError> {
-        if !matches!(self.kind(), DurableOperationKind::Provider { .. }) {
-            return Err(corrupt());
-        }
-        typed::attempt_request(self.request().bytes()).map(|request| request.projection())
+        self.operation()
+            .as_attempt()
+            .map(super::typed::AttemptOp::projection)
+            .ok_or_else(corrupt)
     }
 }

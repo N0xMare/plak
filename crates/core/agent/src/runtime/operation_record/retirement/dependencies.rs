@@ -1,7 +1,7 @@
 //! Exact reference closure of the retained live-turn frontier.
 
 use super::{
-    AgentError, BTreeSet, DurableOperationKind, DurableOperationRecord, ModelOperationRoot,
+    AgentError, BTreeSet, DurableOperationKind, LedgerOperation, ModelOperationRoot,
     RuntimeOperationLedger, TurnId, corrupt, workflow,
 };
 use crate::runtime::continuation::{ContinuationToolSlot, RuntimeContinuation};
@@ -43,7 +43,7 @@ pub(super) fn close_dependencies(
 }
 
 pub(super) fn record_dependencies(
-    record: &DurableOperationRecord,
+    record: &LedgerOperation,
     turn: TurnId,
 ) -> Result<BTreeSet<u64>, AgentError> {
     let mut pins = BTreeSet::new();
@@ -51,7 +51,7 @@ pub(super) fn record_dependencies(
     // live root's steering participates in frame and recovery reconstruction.
     if matches!(record.kind(), DurableOperationKind::Provider {
         root: ModelOperationRoot::Turn(root), .. } if *root == turn)
-        && let Some(outcome) = provider_outcome(record)?
+        && let Some(outcome) = provider_outcome(record)
     {
         pins.extend(outcome.steering.iter().map(|operation| operation.0));
     }
@@ -59,7 +59,7 @@ pub(super) fn record_dependencies(
         return Ok(pins);
     }
     let RuntimeContinuation::AwaitEffectDecisionV1(frame) =
-        super::super::typed::runtime_continuation(record.request().bytes()).ok_or_else(corrupt)?;
+        record.decision_continuation().ok_or_else(corrupt)?;
     pins.extend([
         frame.root.operation_id.0,
         frame.provider_operation.0,

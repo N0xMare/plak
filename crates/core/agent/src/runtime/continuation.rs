@@ -17,18 +17,15 @@ pub(super) use rehydrate::terminal_record_for_command;
 use crate::runtime::config::{AgentConfig, RUNTIME_COMPONENT_CODEC_REVISION};
 use crate::runtime::control::{actor_command_effect, control_error_from_durable};
 use crate::runtime::operation_record::{RoundDecision, TurnBudgets, provider_outcome};
-use crate::runtime::terminal::{
-    DurableTerminalResultRecord, TerminalRecordRejection, read_terminal_result_record,
-};
+use crate::runtime::terminal::{DurableTerminalResultRecord, TerminalRecordRejection};
 use crate::runtime::{CommandLedgerEntry, OperationId, ToolPresentation};
 use crate::tool_runtime::ToolRuntime;
 use crate::{
     ActorCommandEffect, AgentError, AgentErrorKind, BindingReference, CommandAck, CommandId,
     DriverState, DurableCommandDisposition, DurableCommandRecord, DurableOperationKind,
-    DurableOperationState, EffectDecisionRef, ProfileError, ReconstructiveComponent,
-    RecoveryAction, RuntimeComponentKind, RuntimeLifecycle, RuntimeOperationLedger,
-    RuntimeRevalidationWitness, RuntimeWorkingRoot, SessionStoreError, TurnUsage,
-    WorkingRecoveryPhase,
+    EffectDecisionRef, ProfileError, ReconstructiveComponent, RecoveryAction, RuntimeComponentKind,
+    RuntimeLifecycle, RuntimeOperationLedger, RuntimeRevalidationWitness, RuntimeWorkingRoot,
+    SessionStoreError, TurnUsage, WorkingRecoveryPhase,
 };
 use plakous_model::{
     Actor, AttemptId, CompiledProviderConfiguration, ConversationItem, Digest, DigestDomain,
@@ -54,20 +51,6 @@ pub(super) fn runtime_component(
 ) -> Result<ReconstructiveComponent, AgentError> {
     ReconstructiveComponent::new(kind, RUNTIME_COMPONENT_CODEC_REVISION, bytes)
         .map_err(runtime_manifest_error)
-}
-
-pub(super) fn command_receipt_components(
-    bytes: Vec<u8>,
-) -> Result<(ReconstructiveComponent, ReconstructiveComponent), AgentError> {
-    let bytes: Arc<[u8]> = bytes.into();
-    let component = |kind| {
-        ReconstructiveComponent::new(kind, RUNTIME_COMPONENT_CODEC_REVISION, Arc::clone(&bytes))
-            .map_err(runtime_manifest_error)
-    };
-    Ok((
-        component(RuntimeComponentKind::Command)?,
-        component(RuntimeComponentKind::Operation)?,
-    ))
 }
 
 pub(super) fn runtime_component_revision(
@@ -181,7 +164,7 @@ impl DurableAgentConfig {
     }
 }
 
-/// The only serialized program counter accepted by the v14 driver.
+/// The only serialized program counter the driver restores.
 ///
 /// This is semantic data at the clean pre-dispatch decision barrier, not a
 /// serialized Rust future or task stack.  Keeping the variant closed makes a
@@ -214,8 +197,6 @@ pub(in crate::runtime) struct AwaitEffectDecisionV1 {
     pub(in crate::runtime) decision: EffectDecisionRef,
     pub(in crate::runtime) decision_prompt: String,
     pub(in crate::runtime) decision_expires_at: Timestamp,
-    pub(in crate::runtime) dispatch_capability_minted: bool,
-    pub(in crate::runtime) hosted_continuation_operation: Option<OperationId>,
     pub(in crate::runtime) observation_budget:
         crate::runtime::observation::budget::ObservationBudget,
     pub(in crate::runtime) model_admission_reference: ContinuationBindingReference,

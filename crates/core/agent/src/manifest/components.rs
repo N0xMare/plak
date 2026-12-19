@@ -5,10 +5,10 @@ use serde::{Deserialize, Deserializer, Serializer};
 
 use super::{
     Arc, BindingReference, Digest, DigestDomain, MAX_PROVENANCE_BYTES, MAX_RUNTIME_COMPONENT_BYTES,
-    MAX_RUNTIME_OPERATION_COMPONENT_BYTES, ModelAdapterProfileId, ModelFamilyId, ModelId,
-    ModelRouteBinding, ProducerProvenance, ProtocolId, ReconstructiveComponent, RevalidationFact,
-    RouteId, RuntimeComponentKind, StateError, Timestamp, ToolBindings, binding_group_integrity,
-    bounded_text, component_integrity, expect_component, fmt, portable_id, validate_digest,
+    ModelAdapterProfileId, ModelFamilyId, ModelId, ModelRouteBinding, ProducerProvenance,
+    ProtocolId, ReconstructiveComponent, RevalidationFact, RouteId, RuntimeComponentKind,
+    StateError, Timestamp, ToolBindings, binding_group_integrity, bounded_text,
+    component_integrity, expect_component, fmt, portable_id, validate_digest,
 };
 
 // Opaque payloads use padded base64 rather than JSON integer arrays.
@@ -71,15 +71,6 @@ impl fmt::Debug for ProducerProvenance {
     }
 }
 
-impl RuntimeComponentKind {
-    pub(super) const fn max_bytes(self) -> usize {
-        match self {
-            Self::Operation => MAX_RUNTIME_OPERATION_COMPONENT_BYTES,
-            _ => MAX_RUNTIME_COMPONENT_BYTES,
-        }
-    }
-}
-
 impl ReconstructiveComponent {
     /// Captures mandatory reconstruction bytes and their integrity identity.
     pub fn new(
@@ -91,7 +82,7 @@ impl ReconstructiveComponent {
             return Err(StateError::ZeroRevision);
         }
         let bytes = bytes.into();
-        if bytes.is_empty() || bytes.len() > kind.max_bytes() {
+        if bytes.is_empty() || bytes.len() > MAX_RUNTIME_COMPONENT_BYTES {
             return Err(StateError::ComponentSize);
         }
         let integrity = component_integrity(kind, codec_revision, &bytes)?;

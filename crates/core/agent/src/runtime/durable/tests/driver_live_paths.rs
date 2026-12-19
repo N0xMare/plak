@@ -54,7 +54,7 @@ async fn top_level_no_effect_executor_error_completes_with_durable_completed_eff
             .any(|(checkpoint, _)| {
                 checkpoint.ledger().operations().iter().any(|record| {
                     matches!(record.kind(), DurableOperationKind::Effect { .. })
-                        && matches!(record.state(), DurableOperationState::Completed(_))
+                        && record.completed()
                 })
             })
     );

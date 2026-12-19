@@ -1,11 +1,13 @@
 use super::*;
-use crate::runtime::continuation::runtime_component;
-use crate::runtime::operation_record::typed;
+use crate::runtime::ledger_fixtures;
+use crate::runtime::operation_record::typed::{
+    self, AttemptEvidence, AttemptFold, AttemptPhase, CallPhase, CallReport, CommandPhase,
+    CommandReport, Fold, NotApplied, Operation, Phase, Request,
+};
 use crate::runtime::operation_record::{
     ProviderAttemptResult, ProviderOutcome, RoundDecision, TurnBudgets,
 };
 use crate::runtime::terminal::DurableAgentError;
-use crate::{DurableOperationTransition, RuntimeComponentKind};
 use plakous_model::{
     AttemptId, CallId, CheckpointId, Digest, DigestDomain, FinishDetails, FinishReason,
     ModelResponse, Usage,
@@ -28,21 +30,7 @@ pub(in crate::runtime) fn retirement_fixture(
 ) -> TestResult<(RuntimeOperationLedger, TurnId)> {
     let turn = TurnId::try_from(uuid::Uuid::from_u128(0x99))?;
     let command = super::super::tests::root_command(1, turn)?.with_op(1)?;
-    let root = DurableOperationRecord::new(
-        1,
-        DurableOperationKind::Command {
-            turn_id: Some(turn),
-        },
-        runtime_component(
-            RuntimeComponentKind::Operation,
-            command.command_component().bytes().to_vec(),
-        )?,
-        vec![
-            DurableOperationTransition::new(checkpoint(1)?, DurableOperationState::Prepared),
-            DurableOperationTransition::new(checkpoint(2)?, DurableOperationState::Dispatched),
-        ],
-    )?;
-    let mut records = vec![root];
+    let mut records = vec![ledger_fixtures::dispatched_command(1, turn)?];
     for id in 2..=leaves + 1 {
         records.push(leaf(id, turn, true)?);
     }
@@ -50,43 +38,77 @@ pub(in crate::runtime) fn retirement_fixture(
     Ok((RuntimeOperationLedger::new(vec![command], records)?, turn))
 }
 
-fn leaf(id: u64, turn: TurnId, finalized: bool) -> TestResult<DurableOperationRecord> {
-    let evidence = runtime_component(
-        RuntimeComponentKind::Operation,
-        b"raw tool outcome".to_vec(),
-    )?;
-    let mut transitions = vec![
-        DurableOperationTransition::new(checkpoint(1)?, DurableOperationState::Prepared),
-        DurableOperationTransition::new(checkpoint(2)?, DurableOperationState::Dispatched),
-        DurableOperationTransition::new(
-            checkpoint(3)?,
-            DurableOperationState::Completed(evidence.clone()),
-        ),
-    ];
-    if finalized {
-        transitions.push(DurableOperationTransition::new(
-            checkpoint(4)?,
-            DurableOperationState::Finalized(evidence.clone()),
-        ));
-    }
-    Ok(DurableOperationRecord::new(
+fn leaf(id: u64, turn: TurnId, finalized: bool) -> TestResult<LedgerOperation> {
+    ledger_fixtures::read_effect(
         id,
-        DurableOperationKind::Effect {
-            turn_id: turn,
-            attempt_id: AttemptId::try_from(uuid::Uuid::from_u128(0x100))?,
-            call_id: CallId::try_from(uuid::Uuid::from_u128(u128::from(id) + 0x10000))?,
-            source_index: 0,
-        },
-        evidence,
-        transitions,
-    )?)
+        turn,
+        AttemptId::try_from(uuid::Uuid::from_u128(0x100))?,
+        CallId::try_from(uuid::Uuid::from_u128(u128::from(id) + 0x10000))?,
+        true,
+        finalized,
+    )
+}
+
+/// A command operation closed with `report` in the commit that decided it.
+fn closed_command(
+    id: u64,
+    turn: Option<TurnId>,
+    report: CommandReport,
+) -> TestResult<LedgerOperation> {
+    Ok(LedgerOperation::new(Operation::new(
+        id,
+        &DurableOperationKind::Command { turn_id: turn },
+        Request::Command,
+        vec![Phase::Command(CommandPhase::Closed(report))],
+    )?))
+}
+
+/// A process session of `turn` whose join settled, folded when `folded`.
+fn process(id: u64, turn: TurnId, folded: bool) -> TestResult<LedgerOperation> {
+    let mut identity = [0; crate::manifest::PROCESS_SESSION_ID_BYTES];
+    identity[..8].copy_from_slice(&id.to_be_bytes());
+    let prepared = ledger_fixtures::prepared_process(
+        id,
+        turn,
+        crate::manifest::ProcessSessionId::new(identity)?,
+        crate::manifest::ProcessSessionOwnerGeneration::new(1)?,
+    )?;
+    let mut phases = vec![
+        Phase::Dispatched,
+        Phase::Call(CallPhase::settled(
+            CallReport::ProcessJoined {
+                turn,
+                session: identity,
+                generation: 1,
+            },
+            false,
+        )),
+    ];
+    if folded {
+        phases.push(Phase::Call(CallPhase::Folded(Fold::Kept)));
+    }
+    Ok(LedgerOperation::new(prepared.operation().append(phases)?))
+}
+
+/// A folded round of `turn` that recorded `outcome`.
+fn round_with(id: u64, turn: TurnId, outcome: ProviderOutcome) -> TestResult<LedgerOperation> {
+    let attempt = AttemptId::try_from(uuid::Uuid::from_u128(u128::from(id) + 0x20000))?;
+    let prepared = ledger_fixtures::prepared_attempt(id, ModelOperationRoot::Turn(turn), attempt)?;
+    Ok(LedgerOperation::new(prepared.operation().append([
+        Phase::Dispatched,
+        Phase::Attempt(AttemptPhase::Settled {
+            not_dispatched: false,
+            evidence: AttemptEvidence::Round(Box::new(outcome)),
+        }),
+        Phase::Attempt(AttemptPhase::Folded(AttemptFold::Kept)),
+    ])?))
 }
 
 pub(in crate::runtime) fn retirement_round(
     id: u64,
     turn: TurnId,
     decision: RoundDecision,
-) -> TestResult<DurableOperationRecord> {
+) -> TestResult<LedgerOperation> {
     let plan = Digest::sha256(DigestDomain::RequestPlan, 1, &[b"retirement fixture"])?;
     let result = if matches!(
         decision,
@@ -105,34 +127,17 @@ pub(in crate::runtime) fn retirement_round(
             plan,
         ))
     };
-    let outcome = ProviderOutcome {
-        result,
-        usage: Some(Usage::new(5, 1, 0, 0, 0)),
-        decision,
-        budgets: TurnBudgets::default(),
-        steering: Vec::new(),
-    }
-    .component()?;
-    Ok(DurableOperationRecord::new(
+    round_with(
         id,
-        DurableOperationKind::Provider {
-            root: ModelOperationRoot::Turn(turn),
-            attempt_id: AttemptId::try_from(uuid::Uuid::from_u128(u128::from(id) + 0x20000))?,
+        turn,
+        ProviderOutcome {
+            result,
+            usage: Some(Usage::new(5, 1, 0, 0, 0)),
+            decision,
+            budgets: TurnBudgets::default(),
+            steering: Vec::new(),
         },
-        runtime_component(RuntimeComponentKind::Operation, b"fixture request".to_vec())?,
-        vec![
-            DurableOperationTransition::new(checkpoint(1)?, DurableOperationState::Prepared),
-            DurableOperationTransition::new(checkpoint(2)?, DurableOperationState::Dispatched),
-            DurableOperationTransition::new(
-                checkpoint(3)?,
-                DurableOperationState::Completed(outcome.clone()),
-            ),
-            DurableOperationTransition::new(
-                checkpoint(4)?,
-                DurableOperationState::Finalized(outcome),
-            ),
-        ],
-    )?)
+    )
 }
 
 #[test]
@@ -244,25 +249,16 @@ fn staged_finalizations_contribute_once_and_proof_is_not_persisted() -> TestResu
     records[1] = leaf(2, turn, false)?;
     let prior =
         RuntimeOperationLedger::new(ledger.commands().into_iter().cloned().collect(), records)?;
-    let staged = prior.transition_operation(
-        2,
-        DurableOperationTransition::new(
-            checkpoint(5)?,
-            DurableOperationState::Finalized(runtime_component(
-                RuntimeComponentKind::Operation,
-                b"promoted outcome".to_vec(),
-            )?),
-        ),
-    )?;
+    let staged = prior.advance(2, [Phase::Call(CallPhase::Folded(Fold::Kept))])?;
     let retained = retire_at(&staged, turn, &BTreeSet::new(), 16)?;
     assert!(retained.operation(2).is_none());
-    assert!(matches!(
+    assert_eq!(
         retained
             .retirement_source()
             .and_then(|source| source.operation(2))
-            .map(DurableOperationRecord::state),
-        Some(DurableOperationState::Finalized(_))
-    ));
+            .map(LedgerOperation::is_folded),
+        Some(true)
+    );
     assert_eq!(
         retained.retired_attempts(turn),
         u64::try_from(staged.operation_count() - retained.operation_count())?
@@ -365,18 +361,7 @@ fn retirement_keeps_n_spanning_process_sessions_even_above_the_target() -> TestR
             if !matches!(record.kind(), DurableOperationKind::Effect { .. }) {
                 return Ok(record.clone());
             }
-            let mut identity = [0; crate::manifest::PROCESS_SESSION_ID_BYTES];
-            identity[..8].copy_from_slice(&record.operation_id().to_be_bytes());
-            Ok(DurableOperationRecord::new(
-                record.operation_id(),
-                DurableOperationKind::ProcessSession {
-                    turn_id: turn,
-                    session_id: crate::manifest::ProcessSessionId::new(identity)?,
-                    owner_generation: crate::manifest::ProcessSessionOwnerGeneration::new(1)?,
-                },
-                record.request().clone(),
-                record.transitions().to_vec(),
-            )?)
+            process(record.operation_id(), turn, true)
         })
         .collect::<TestResult<Vec<_>>>()?;
     let source =
@@ -395,41 +380,44 @@ fn retirement_keeps_n_spanning_process_sessions_even_above_the_target() -> TestR
     Ok(())
 }
 
-#[test]
-fn retirement_does_not_hide_an_obsolete_malformed_continuation() -> TestResult {
+/// A pinned decision whose continuation names an operation the ledger no
+/// longer holds is refused, not silently retired around.
+#[tokio::test]
+async fn retirement_does_not_hide_an_obsolete_malformed_continuation() -> TestResult {
     let (ledger, turn) = retirement_fixture(100, RoundDecision::Continue)?;
+    let mut continuation = crate::runtime::durable::tests::decision_turn_records()
+        .await?
+        .iter()
+        .find_map(|record| record.decision_continuation().cloned())
+        .ok_or("a decision continuation")?;
+    let crate::runtime::continuation::RuntimeContinuation::AwaitEffectDecisionV1(frame) =
+        &mut continuation;
+    frame.provider_operation = crate::runtime::OperationId(9_999);
+    let decision = LedgerOperation::new(Operation::new(
+        2,
+        &DurableOperationKind::EffectDecision {
+            turn_id: turn,
+            attempt_id: AttemptId::try_from(uuid::Uuid::from_u128(0x111))?,
+            call_id: CallId::try_from(uuid::Uuid::from_u128(0x112))?,
+        },
+        Request::Call(typed::CallRequest::Decision(Box::new(continuation))),
+        vec![
+            Phase::Call(CallPhase::Prepared),
+            Phase::Call(CallPhase::settled(CallReport::NotStarted, true)),
+            Phase::Call(CallPhase::Folded(Fold::Kept)),
+        ],
+    )?);
     let records = ledger
         .operations()
         .into_iter()
         .map(|record| {
-            if record.operation_id() != 2 {
-                return Ok(record.clone());
+            if record.operation_id() == 2 {
+                decision.clone()
+            } else {
+                record.clone()
             }
-            Ok(DurableOperationRecord::new(
-                2,
-                DurableOperationKind::EffectDecision {
-                    turn_id: turn,
-                    attempt_id: AttemptId::try_from(uuid::Uuid::from_u128(0x111))?,
-                    call_id: CallId::try_from(uuid::Uuid::from_u128(0x112))?,
-                },
-                record.request().clone(),
-                vec![
-                    DurableOperationTransition::new(
-                        checkpoint(1)?,
-                        DurableOperationState::Prepared,
-                    ),
-                    DurableOperationTransition::new(
-                        checkpoint(2)?,
-                        DurableOperationState::ProvenNotDispatched(record.request().clone()),
-                    ),
-                    DurableOperationTransition::new(
-                        checkpoint(3)?,
-                        DurableOperationState::Finalized(record.request().clone()),
-                    ),
-                ],
-            )?)
         })
-        .collect::<TestResult<Vec<_>>>()?;
+        .collect::<Vec<_>>();
     let ledger =
         RuntimeOperationLedger::new(ledger.commands().into_iter().cloned().collect(), records)?;
     assert!(retire_at(&ledger, turn, &BTreeSet::new(), 16).is_err());
@@ -463,46 +451,21 @@ fn retirement_pins_prior_response_failure_fence_and_every_live_round() -> TestRe
         decision: RoundDecision::Continue,
         budgets: TurnBudgets::default(),
         steering: Vec::new(),
-    }
-    .component()?;
+    };
     let records = ledger
         .operations()
         .into_iter()
         .map(|record| match record.operation_id() {
-            2 => {
-                let provider = retirement_round(2, foreign, RoundDecision::Continue)?;
-                Ok(DurableOperationRecord::new(
-                    2,
-                    provider.kind().clone(),
-                    provider.request().clone(),
-                    vec![
-                        DurableOperationTransition::new(
-                            checkpoint(1)?,
-                            DurableOperationState::Prepared,
-                        ),
-                        DurableOperationTransition::new(
-                            checkpoint(2)?,
-                            DurableOperationState::Dispatched,
-                        ),
-                        DurableOperationTransition::new(
-                            checkpoint(3)?,
-                            DurableOperationState::Completed(evidence.clone()),
-                        ),
-                        DurableOperationTransition::new(
-                            checkpoint(4)?,
-                            DurableOperationState::Finalized(evidence.clone()),
-                        ),
-                    ],
-                )?)
-            }
+            2 => round_with(2, foreign, evidence.clone()),
             3 => retirement_round(3, turn, RoundDecision::Continue),
             4 => retirement_round(4, foreign, RoundDecision::RetryOutputLimit),
-            102 => Ok(DurableOperationRecord::new(
-                102,
-                record.kind().clone(),
-                record.request().clone(),
-                record.transitions()[..2].to_vec(),
-            )?),
+            102 => {
+                let Operation::Attempt(mut attempt) = record.operation().clone() else {
+                    return Err("round 102".into());
+                };
+                attempt.phases.truncate(2);
+                Ok(LedgerOperation::new(Operation::Attempt(attempt)))
+            }
             _ => Ok(record.clone()),
         })
         .collect::<TestResult<Vec<_>>>()?;
@@ -528,53 +491,19 @@ fn retirement_pins_three_failed_pairs_latest_success_and_distinct_harness_pair()
         .collect::<Vec<_>>();
     for (id, successful) in [(2, true), (6, true), (8, false), (10, false), (12, false)] {
         for record in retirement_fold_pair(id, successful)? {
-            let workflow = match record.kind() {
-                DurableOperationKind::Compaction { workflow_id }
-                | DurableOperationKind::Provider {
-                    root: ModelOperationRoot::SessionWorkflow(workflow_id),
-                    ..
-                } => *workflow_id,
-                _ => return Err("fold pair kind".into()),
-            };
-            let typed::CompactionRequest::Paid(mut request) =
-                typed::compaction_request(record.request().bytes(), workflow)?
-            else {
-                return Err("paid request".into());
-            };
-            if id == 6 {
+            let mut operation = record.operation().clone();
+            if id == 6
+                && let Operation::Workflow(workflow) = &mut operation
+            {
+                let typed::CompactionRequest::Paid(request) = &mut workflow.request else {
+                    return Err("paid request".into());
+                };
                 request.version = 3;
             }
-            let failure = runtime_component(
-                RuntimeComponentKind::Operation,
-                b"failed paid fold".to_vec(),
-            )?;
-            let transitions = record
-                .transitions()
-                .iter()
-                .map(|transition| {
-                    DurableOperationTransition::new(
-                        transition.checkpoint_id(),
-                        match transition.state() {
-                            DurableOperationState::Completed(_) if !successful => {
-                                DurableOperationState::Completed(failure.clone())
-                            }
-                            DurableOperationState::Finalized(_) if !successful => {
-                                DurableOperationState::Finalized(failure.clone())
-                            }
-                            state => state.clone(),
-                        },
-                    )
-                })
-                .collect();
-            records.push(DurableOperationRecord::new(
-                record.operation_id(),
-                record.kind().clone(),
-                typed::CompactionRequest::Paid(request).to_component()?,
-                transitions,
-            )?);
+            records.push(LedgerOperation::new(operation));
         }
     }
-    records.sort_by_key(DurableOperationRecord::operation_id);
+    records.sort_by_key(LedgerOperation::operation_id);
     let source =
         RuntimeOperationLedger::new(ledger.commands().into_iter().cloned().collect(), records)?;
     let retained = retire_at(&source, turn, &BTreeSet::new(), 16)?;
@@ -591,8 +520,6 @@ fn retirement_pins_three_failed_pairs_latest_success_and_distinct_harness_pair()
 
 #[test]
 fn retirement_keeps_receipt_controls_and_owned_roots_outside_the_window() -> TestResult {
-    // Hand-built records carry bytes no writer emits.
-    let _hand_built = crate::runtime::operation_record::o2::admit_hand_built_records();
     let (ledger, turn) = retirement_fixture(100, RoundDecision::Continue)?;
     let owned = TurnId::try_from(uuid::Uuid::from_u128(0x900))?;
     let receipt = super::super::tests::root_command(2, owned)?.with_op(2)?;
@@ -635,19 +562,15 @@ fn retirement_keeps_receipt_controls_and_owned_roots_outside_the_window() -> Tes
                 ),
                 _ => return Ok(record.clone()),
             };
-            let component = runtime_component(
-                RuntimeComponentKind::Operation,
-                command.command_component().bytes().to_vec(),
-            )?;
-            Ok(DurableOperationRecord::new(
-                record.operation_id(),
-                kind,
-                component.clone(),
-                vec![DurableOperationTransition::new(
-                    checkpoint(90)?,
-                    DurableOperationState::Finalized(component),
-                )],
-            )?)
+            let DurableOperationKind::Command { turn_id } = kind else {
+                return Err("command kind".into());
+            };
+            let report = if is_accepted_root(command) {
+                CommandReport::NotApplied(NotApplied::ClosedByTerminal)
+            } else {
+                CommandReport::SteeringApplied
+            };
+            closed_command(record.operation_id(), turn_id, report)
         })
         .collect::<TestResult<Vec<_>>>()?;
     let source = RuntimeOperationLedger::new(commands, records)?;
@@ -702,30 +625,18 @@ fn assert_owned_publication_refusal(
 }
 
 fn steering_receipt(sequence: u64, turn_id: TurnId) -> TestResult<crate::DurableCommandRecord> {
-    use crate::runtime::control::{command_binding, command_canonical_bytes};
     let command = crate::TurnCommand::Steer {
         command_id: crate::CommandId::new(format!("steering:{sequence}"))?,
         turn_id,
         input: format!("note:{sequence}").into(),
     };
-    let envelope = crate::runtime::DurableCommandEnvelope {
-        version: 1,
-        canonical_input: command_canonical_bytes(&command),
-        effect: crate::runtime::DurableActorCommandEffect::SteerQueued { position: 1 },
-        rejection: None,
-    };
-    Ok(crate::DurableCommandRecord::new(
-        command.command_id().as_str(),
+    crate::runtime::control::command_receipt(
+        &command,
         sequence,
         Some(turn_id),
-        command_binding(&command)?,
-        runtime_component(
-            RuntimeComponentKind::Command,
-            serde_json::to_vec(&envelope)?,
-        )?,
-        crate::DurableCommandDisposition::Accepted,
+        crate::runtime::DurableActorCommandEffect::SteerQueued { position: 1 },
         None,
-    )?)
+    )
 }
 
 #[test]
@@ -741,53 +652,15 @@ fn retirement_keeps_steering_references_and_their_receipts_beyond_the_window() -
         .into_iter()
         .map(|record| {
             if record.operation_id() == 2 {
-                let request = runtime_component(
-                    RuntimeComponentKind::Operation,
-                    control.command_component().bytes().to_vec(),
-                )?;
-                return Ok(DurableOperationRecord::new(
-                    2,
-                    DurableOperationKind::Command {
-                        turn_id: Some(turn),
-                    },
-                    request.clone(),
-                    vec![DurableOperationTransition::new(
-                        checkpoint(90)?,
-                        DurableOperationState::Finalized(request),
-                    )],
-                )?);
+                return closed_command(2, Some(turn), CommandReport::SteeringApplied);
             }
             if record.operation_id() != 102 {
                 return Ok(record.clone());
             }
-            let mut outcome = crate::runtime::operation_record::provider_outcome(record)?
+            let mut outcome = crate::runtime::operation_record::provider_outcome(record)
                 .ok_or("round outcome")?;
             outcome.steering.push(crate::runtime::OperationId(2));
-            let evidence = outcome.component()?;
-            let transitions = record
-                .transitions()
-                .iter()
-                .map(|transition| {
-                    DurableOperationTransition::new(
-                        transition.checkpoint_id(),
-                        match transition.state() {
-                            DurableOperationState::Completed(_) => {
-                                DurableOperationState::Completed(evidence.clone())
-                            }
-                            DurableOperationState::Finalized(_) => {
-                                DurableOperationState::Finalized(evidence.clone())
-                            }
-                            state => state.clone(),
-                        },
-                    )
-                })
-                .collect();
-            Ok(DurableOperationRecord::new(
-                102,
-                record.kind().clone(),
-                record.request().clone(),
-                transitions,
-            )?)
+            round_with(102, turn, outcome)
         })
         .collect::<TestResult<Vec<_>>>()?;
     let source = RuntimeOperationLedger::new(commands, records)?;
@@ -802,32 +675,88 @@ fn retirement_keeps_steering_references_and_their_receipts_beyond_the_window() -
 #[test]
 fn a_nested_process_join_is_not_a_retirement_boundary() -> TestResult {
     let (ledger, turn) = retirement_fixture(100, RoundDecision::Continue)?;
-    let process = DurableOperationRecord::new(
-        103,
-        DurableOperationKind::ProcessSession {
-            turn_id: turn,
-            session_id: crate::manifest::ProcessSessionId::new(
-                [1; crate::manifest::PROCESS_SESSION_ID_BYTES],
-            )?,
-            owner_generation: crate::manifest::ProcessSessionOwnerGeneration::new(1)?,
-        },
-        runtime_component(RuntimeComponentKind::Operation, b"process".to_vec())?,
-        leaf(103, turn, false)?.transitions().to_vec(),
-    )?;
+    let process = process(103, turn, false)?;
     let prior = ledger.append_operation(process)?;
-    let joined = prior.transition_operation(
-        103,
-        DurableOperationTransition::new(
-            checkpoint(5)?,
-            DurableOperationState::Finalized(runtime_component(
-                RuntimeComponentKind::Operation,
-                b"joined".to_vec(),
-            )?),
-        ),
-    )?;
+    let joined = prior.advance(103, [Phase::Call(CallPhase::Folded(Fold::Kept))])?;
     assert!(!has_retirement_boundary(&prior, &joined));
     let next = joined.append_operation(leaf(104, turn, true)?)?;
     assert!(has_retirement_boundary(&joined, &next));
     assert!(!has_retirement_boundary(&next, &next));
+    Ok(())
+}
+
+/// N15: a live retirement marks the open root's dropped calls `Retired`;
+/// reopen skips them and reads the retired-attempt counter the commit
+/// wrote, without counting the markers again.
+#[test]
+fn an_open_roots_retired_calls_are_skipped_on_reopen_and_not_counted_again() -> TestResult {
+    use super::super::tests::{apply_operation_rows, session_rows};
+    use super::super::{operation_rows, working_lifecycle};
+    use crate::DriverState;
+    use crate::feed::FeedSeq;
+    use crate::session::rows::{CallPhase as CallRowPhase, RowDelta};
+    use crate::state_fixture::fixture_with_history_and_ledger;
+
+    let (live, turn) = retirement_fixture(100, RoundDecision::Continue)?;
+    let retired = retire_at(&live, turn, &BTreeSet::new(), 16)?.without_retirement_source();
+    let dropped = live
+        .operations()
+        .into_iter()
+        .map(LedgerOperation::operation_id)
+        .filter(|op| retired.operation(*op).is_none())
+        .collect::<Vec<_>>();
+    assert!(!dropped.is_empty() && retired.retired_attempts(turn) > 0);
+    let history = plakous_model::CanonicalHistory::default();
+    let state = |number: u128, ledger: &RuntimeOperationLedger| {
+        fixture_with_history_and_ledger(
+            history.clone(),
+            number,
+            true,
+            Some(ledger.clone()),
+            Some(working_lifecycle(turn, ledger)?),
+        )
+    };
+    let empty = fixture_with_history_and_ledger(
+        history.clone(),
+        0,
+        false,
+        Some(RuntimeOperationLedger::new(vec![], vec![])?),
+        None,
+    )?;
+    let first = state(1, &live)?;
+    let mut rows = session_rows(&first, FeedSeq::new(2))?;
+    apply_operation_rows(&mut rows, operation_rows(&empty, &first)?, FeedSeq::new(2))?;
+    let opened = DriverState::from_rows(&rows)?;
+    assert_eq!(opened.ledger().operations(), live.operations());
+
+    let second = state(2, &retired)?;
+    let deltas = operation_rows(&opened, &second)?;
+    let markers = deltas
+        .iter()
+        .filter_map(|delta| match delta {
+            RowDelta::Call(row) if row.phase == CallRowPhase::Retired => Some(row.op),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        markers, dropped,
+        "every dropped call is marked, nothing else"
+    );
+    rows.session = session_rows(&second, FeedSeq::new(3))?.session;
+    apply_operation_rows(&mut rows, deltas, FeedSeq::new(3))?;
+    for _ in 0..2 {
+        let reopened = DriverState::from_rows(&rows)?;
+        for op in &dropped {
+            assert!(
+                reopened.ledger().operation(*op).is_none(),
+                "retired @{op} read as live"
+            );
+        }
+        assert_eq!(reopened.ledger().operations(), retired.operations());
+        assert_eq!(
+            reopened.ledger().retired_attempts(turn),
+            retired.retired_attempts(turn)
+        );
+    }
     Ok(())
 }

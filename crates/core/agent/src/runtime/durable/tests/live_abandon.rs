@@ -66,20 +66,20 @@ pub(super) fn history_text(result: &TurnResult) -> String {
         .join("\n")
 }
 
-pub(super) fn terminal_records(
-    result: &TurnResult,
-) -> Vec<crate::runtime::terminal::DurableTerminalResultRecord> {
+pub(super) fn terminal_records(result: &TurnResult) -> Vec<DurableTerminalResultRecord> {
     result
         .checkpoint()
         .ledger()
         .operations()
         .into_iter()
-        .filter_map(|record| {
-            let DurableOperationState::Finalized(evidence) = record.state() else {
-                return None;
-            };
-            read_terminal_result_record(evidence.bytes()).ok()
-        })
+        .filter_map(
+            |record| match record.operation().as_command().and_then(CommandOp::report) {
+                Some(CommandReport::Terminal(evidence)) if record.is_folded() => {
+                    Some(DurableTerminalResultRecord::clone(evidence))
+                }
+                _ => None,
+            },
+        )
         .collect()
 }
 

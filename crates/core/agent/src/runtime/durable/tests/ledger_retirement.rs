@@ -276,11 +276,12 @@ async fn grouped_tool_preparation_and_mutation_settlement_keep_source_order() ->
             })
             .collect::<Result<Vec<_>, _>>()?;
         assert_eq!(texts, ["6000", "6001", "6002"]);
-        let operations = result.checkpoint().ledger().operations();
+        // The closed turn's calls, from the phase rows that outlive its close.
+        let operations = store.stored_calls(result.checkpoint().id())?;
         let prepared = operations
             .iter()
             .filter(|record| matches!(record.kind(), DurableOperationKind::Effect { .. }))
-            .map(|record| record.transitions()[0].checkpoint_id())
+            .map(|record| store.call_prepared_at(record.operation_id()))
             .collect::<Vec<_>>();
         assert_eq!(prepared.len(), CALLS);
         assert_eq!(prepared[0], prepared[1]);
@@ -348,10 +349,8 @@ impl ToolPolicy for HoldSecondPolicy {
 async fn check_steered_mutation_group(before_flush: bool) -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let sessions = DurableSessionRuntime::current(
-        Arc::new(TestCreateStore::default()),
-        RuntimeDurability::Required,
-    )?;
+    let store = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let descriptor = durable_test_descriptor("test.route")?;
     let authority = artifact_authority(&descriptor, 1)?;
     let model = batch_model(&descriptor, &authority, [3])?;
@@ -416,26 +415,19 @@ async fn check_steered_mutation_group(before_flush: bool) -> TestResult {
         probe.started.load(Ordering::Acquire),
         usize::from(!before_flush)
     );
-    let operations = result.checkpoint().ledger().operations();
+    // The closed turn's calls, from the phase rows that outlive its close.
+    let operations = store.stored_calls(result.checkpoint().id())?;
     let effects = operations
         .iter()
         .filter(|record| matches!(record.kind(), DurableOperationKind::Effect { .. }))
         .collect::<Vec<_>>();
     assert_eq!(effects.len(), 3);
     if before_flush {
-        assert!(
-            effects[0]
-                .transitions()
-                .iter()
-                .all(|step| !matches!(step.state(), DurableOperationState::Claimed(_)))
-        );
+        assert!(!effects[0].phase_kinds().contains(&PhaseKind::Claimed));
     } else {
-        assert!(
-            effects[0]
-                .transitions()
-                .iter()
-                .any(|step| { matches!(step.state(), DurableOperationState::Completed(_)) })
-        );
+        assert!(effects[0].phase_kinds().contains(&PhaseKind::Settled {
+            not_dispatched: false
+        }));
         assert!(lock_mutex(&sink.observations).iter().any(|observation| {
             observation
                 .context()
@@ -450,11 +442,7 @@ async fn check_steered_mutation_group(before_flush: bool) -> TestResult {
         }));
     }
     for effect in &effects[usize::from(!before_flush)..] {
-        assert!(
-            effect.transitions().iter().any(|step| {
-                matches!(step.state(), DurableOperationState::ProvenNotDispatched(_))
-            })
-        );
+        assert!(effect.proven_not_dispatched());
     }
     agent.shutdown().await?;
     Ok(())
@@ -520,18 +508,12 @@ async fn unknown_group_member_remains_uncertain_while_its_siblings_settle() -> T
         .filter(|record| matches!(record.kind(), DurableOperationKind::Effect { .. }))
         .collect::<Vec<_>>();
     assert_eq!(effects.len(), 3);
-    assert!(matches!(
-        effects[0].state(),
-        DurableOperationState::OutcomeUnknown(_)
-    ));
+    assert_eq!(effects[0].class(), OperationClass::Unresolved);
     for effect in &effects[1..] {
-        assert!(matches!(
-            effect.state(),
-            DurableOperationState::Completed(_)
-        ));
+        assert!(effect.completed());
         assert_eq!(
-            effects[0].transitions()[0].checkpoint_id(),
-            effect.transitions()[0].checkpoint_id()
+            store.call_prepared_at(effects[0].operation_id()),
+            store.call_prepared_at(effect.operation_id())
         );
     }
     let address =
@@ -846,7 +828,7 @@ fn assert_refused_retirement(
         .ok_or("retirement was not refused")?;
     let ledger = candidate.ledger();
     let (root, count) = ledger.retired_counter().ok_or("candidate counter")?;
-    let retained = ledger.operations().into_iter().filter(|record| matches!(record.kind(), DurableOperationKind::Effect { turn_id, .. } if *turn_id == root) && record.transitions().iter().any(|transition| matches!(transition.state(), DurableOperationState::Dispatched))).count();
+    let retained = ledger.operations().into_iter().filter(|record| matches!(record.kind(), DurableOperationKind::Effect { turn_id, .. } if *turn_id == root) && record.phase_kinds().contains(&PhaseKind::Dispatched)).count();
     assert_eq!(
         u64::try_from(probe.0.load(Ordering::Acquire))?,
         count + u64::try_from(retained)?
@@ -1020,7 +1002,7 @@ async fn interrupted_batch_after_retirement_closes_exact_slots_and_usage() -> Te
         ContextAdmissionRequirement::AnyBounded,
     )?;
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:interrupted-retired-batch",
@@ -1041,21 +1023,25 @@ async fn interrupted_batch_after_retirement_closes_exact_slots_and_usage() -> Te
         loop {
             if probe.0.load(Ordering::Acquire) == 8 && agent.checkpoint().ledger().operations().iter().any(|record| {
                 matches!(record.kind(), DurableOperationKind::Effect { call_id, .. } if *call_id == CallId::try_from(uuid::Uuid::from_u128(0x6006)).expect("call"))
-                    && matches!(record.state(), DurableOperationState::Completed(_))
+                    && record.completed()
             }) { break; }
             tokio::task::yield_now().await;
         }
     }).await?;
     turn.control().cancel().await?;
     let result = turn.result().await?;
-    assert_interrupted_retired_batch(&result, &agent.checkpoint())?;
+    assert_interrupted_retired_batch(&result, &agent.checkpoint(), &store)?;
     assert_eq!(probe.0.load(Ordering::Acquire), 8);
     assert_eq!(model.captured_plans().len(), 7);
     agent.shutdown().await?;
     Ok(())
 }
 
-fn assert_interrupted_retired_batch(result: &TurnResult, checkpoint: &DriverState) -> TestResult {
+fn assert_interrupted_retired_batch(
+    result: &TurnResult,
+    checkpoint: &DriverState,
+    store: &TestCreateStore,
+) -> TestResult {
     assert!(
         matches!(result.outcome(), TurnResultOutcome::Cancelled(error) if error.kind() == AgentErrorKind::Cancelled)
     );
@@ -1063,15 +1049,151 @@ fn assert_interrupted_retired_batch(result: &TurnResult, checkpoint: &DriverStat
     assert_eq!(result.usage().local_tool_attempts(), 8);
     let ledger = checkpoint.ledger();
     assert!(ledger.retired_attempts(result.turn_id()) > 0);
+    // The closed turn's calls, from the phase rows that outlive its close.
+    let calls = store.stored_calls(checkpoint.id())?;
     for (index, kind) in [(0, ToolResultKind::Success), (1, ToolResultKind::Failure)] {
         let call = CallId::try_from(uuid::Uuid::from_u128(0x6006 + u128::from(index)))?;
         let results = result.conversation().items().iter().flat_map(ConversationItem::blocks).filter(|block| matches!(block, ContentBlock::ToolResult(result) if result.call_id() == call && result.kind() == kind)).count();
         assert_eq!(results, 1);
-        let effect = ledger.operations().into_iter().find(|record| matches!(record.kind(), DurableOperationKind::Effect { call_id, source_index, .. } if *call_id == call && *source_index == index)).ok_or("exact source slot")?;
-        assert!(matches!(
-            effect.state(),
-            DurableOperationState::Finalized(_)
-        ));
+        let effect = calls.iter().find(|record| matches!(record.kind(), DurableOperationKind::Effect { call_id, source_index, .. } if *call_id == call && *source_index == index)).ok_or("exact source slot")?;
+        assert!(matches!(effect.class(), OperationClass::Folded));
+    }
+    Ok(())
+}
+
+/// A closed turn's calls leave the live ledger, so the next turn's tool
+/// admission charges only live operations: under a headroom of 8, each of
+/// two turns runs its one mutating call. What the next turn's admission and
+/// retention read, the ledger's operations and commands, is the same live
+/// and after a reopen at every turn boundary.
+#[tokio::test]
+async fn the_next_turn_admits_against_the_same_ledger_live_and_after_reopen() -> TestResult {
+    if std::env::var_os("PLAK_TEST_HEADROOM_CHILD").is_none() {
+        let name = concat!(
+            module_path!(),
+            "::the_next_turn_admits_against_the_same_ledger_live_and_after_reopen"
+        )
+        .strip_prefix("plakous_agent::")
+        .ok_or("test name")?;
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args(["--exact", name, "--nocapture"])
+            .env("PLAK_TEST_HEADROOM_CHILD", "1")
+            .env("PLAK_TEST_LEDGER_HEADROOM_LIMIT", "8")
+            .output()?;
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Ok(());
+    }
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let descriptor = durable_test_descriptor("test.route")?;
+    for reopen_between_turns in [false, true] {
+        let mode = if reopen_between_turns {
+            "reopened"
+        } else {
+            "live"
+        };
+        // One mutating call in each turn's first round.
+        let model = Arc::new(
+            ArtifactModel::new(
+                descriptor.clone(),
+                artifact_authority(&descriptor, 1)?,
+                0,
+                93_810,
+                false,
+            )
+            .with_scripted_tool_calls([0, 2].map(|round| (round, "probe", "{}".to_owned()))),
+        );
+        let store = Arc::new(TestCreateStore::default());
+        let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
+        let builder = || {
+            session_update_builder(
+                Arc::clone(&workspace),
+                Arc::clone(&model),
+                mutating_tool_registry_with_outcomes(1)?,
+            )
+        };
+        let mut agent = sessions
+            .create("create:next-turn-admission", builder()?)
+            .await?;
+        for turn in 1..=2 {
+            let result = agent.prompt("run").await?.result().await?;
+            assert!(
+                matches!(result.outcome(), TurnResultOutcome::Completed(_)),
+                "{mode} turn {turn}: {:?}",
+                result.outcome()
+            );
+            let live = agent.checkpoint();
+            let effects = store
+                .stored_calls(live.id())?
+                .into_iter()
+                .filter(|record| matches!(record.kind(), DurableOperationKind::Effect { .. }))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                effects.len(),
+                turn,
+                "{mode} turn {turn} did not run its call"
+            );
+            assert!(
+                effects.iter().all(|record| {
+                    record.phase_kinds().contains(&PhaseKind::Settled {
+                        not_dispatched: false,
+                    })
+                }),
+                "{mode} turn {turn}: a call was refused before it ran"
+            );
+            assert!(
+                live.ledger()
+                    .operations()
+                    .into_iter()
+                    .all(|record| record.operation().as_call().is_none()),
+                "{mode} turn {turn}: a closed call stayed live"
+            );
+            if reopen_between_turns || turn == 2 {
+                agent.shutdown().await?;
+                let topology = live.topology();
+                let DurableRuntimeOpen::Opened(reopened) = sessions
+                    .open(
+                        "open:next-turn-admission",
+                        DurableSessionAddress::new(
+                            topology.session_id,
+                            topology.branch_id,
+                            live.id(),
+                        ),
+                        builder()?,
+                    )
+                    .await?
+                else {
+                    return Err(format!("{mode} turn {turn} did not reopen").into());
+                };
+                let reread = reopened.checkpoint();
+                assert!(
+                    reread.ledger().operations() == live.ledger().operations(),
+                    "{mode} turn {turn}: reopened operations differ"
+                );
+                assert!(
+                    reread.ledger().commands() == live.ledger().commands(),
+                    "{mode} turn {turn}: reopened commands differ"
+                );
+                assert_eq!(
+                    (
+                        reread.ledger().operation_count(),
+                        crate::runtime::operation_record::ledger_needs_retention(reread.ledger()),
+                    ),
+                    (
+                        live.ledger().operation_count(),
+                        crate::runtime::operation_record::ledger_needs_retention(live.ledger()),
+                    ),
+                    "{mode} turn {turn}"
+                );
+                agent = reopened;
+            }
+        }
+        agent.shutdown().await?;
     }
     Ok(())
 }

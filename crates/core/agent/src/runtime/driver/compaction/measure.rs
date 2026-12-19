@@ -289,7 +289,7 @@ impl Driver {
         if let Some(affinity) = successor_affinity {
             context = context.with_cache_affinity(affinity);
         } else {
-            context = self.with_previous_response_metadata(&plan, context)?;
+            context = self.with_previous_response_metadata(&plan, context);
             let (provider_state, affinity) = self.active_model_preparation_state();
             context = context.with_cache_affinity(affinity);
             if let Some(state) = provider_state {

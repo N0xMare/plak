@@ -139,14 +139,21 @@ mod tests {
 
     #[test]
     fn the_durable_cancel_record_carries_the_report_and_a_plain_cancel_stays_null() {
+        use crate::runtime::operation_record::typed::CommandReport;
         use crate::runtime::terminal::{
-            DurableAgentError, DurableTerminalOutcome, PendingTerminalResultRecord,
-            TERMINAL_RESULT_RECORD_VERSION, decode_terminal_result_record,
-            encode_pending_terminal_record, finalized_operation_evidence,
+            DurableAgentError, DurableTerminalOutcome, DurableTerminalResultRecord,
+            PendingTerminalResultRecord, TERMINAL_RESULT_RECORD_VERSION,
+            encode_terminal_result_record, finalized_operation_evidence,
             finalized_operation_evidence_with,
         };
-        use crate::{CheckpointId, RuntimeComponentKind, TurnUsage};
+        use crate::{CheckpointId, TurnUsage};
         use plakous_model::{Digest, DigestDomain};
+        let terminal = |report: CommandReport| -> DurableTerminalResultRecord {
+            let CommandReport::Terminal(record) = report else {
+                panic!("a finalized pending terminal is a terminal record");
+            };
+            *record
+        };
 
         let turn_id = TurnId::try_from(uuid::Uuid::from_u128(8)).expect("turn");
         let checkpoint_id = CheckpointId::try_from(uuid::Uuid::from_u128(9)).expect("checkpoint");
@@ -167,17 +174,14 @@ mod tests {
             ),
             usage: TurnUsage::default(),
         };
-        let evidence = crate::runtime::continuation::runtime_component(
-            RuntimeComponentKind::Operation,
-            encode_pending_terminal_record(cancelled).expect("pending"),
-        )
-        .expect("component");
-        let plain =
-            finalized_operation_evidence(&evidence, checkpoint_id, conversation).expect("plain");
-        let plain_record = decode_terminal_result_record(plain.bytes()).expect("plain record");
+        let evidence = CommandReport::PendingTerminal(Box::new(cancelled));
+        let plain_record = terminal(
+            finalized_operation_evidence(&evidence, checkpoint_id, conversation).expect("plain"),
+        );
         assert!(plain_record.abandonment.is_none());
+        let plain = encode_terminal_result_record(&plain_record).expect("plain bytes");
         assert!(
-            String::from_utf8_lossy(plain.bytes()).contains("\"abandonment\":null"),
+            String::from_utf8_lossy(&plain).contains("\"abandonment\":null"),
             "a plain cancel must keep the null field"
         );
         let report = AbandonedTurnReport::new(
@@ -187,14 +191,15 @@ mod tests {
             AbandonedTurnClaim::NothingStarted,
             AbandonmentCause::ProcessLost,
         );
-        let with = finalized_operation_evidence_with(
-            &evidence,
-            checkpoint_id,
-            conversation,
-            Some(report.clone()),
-        )
-        .expect("with");
-        let with_record = decode_terminal_result_record(with.bytes()).expect("with record");
+        let with_record = terminal(
+            finalized_operation_evidence_with(
+                &evidence,
+                checkpoint_id,
+                conversation,
+                Some(report.clone()),
+            )
+            .expect("with"),
+        );
         assert_eq!(with_record.abandonment.as_ref(), Some(&report));
         let failed = PendingTerminalResultRecord {
             remedy: None,
@@ -208,19 +213,16 @@ mod tests {
             ),
             usage: TurnUsage::default(),
         };
-        let failed_evidence = crate::runtime::continuation::runtime_component(
-            RuntimeComponentKind::Operation,
-            encode_pending_terminal_record(failed).expect("pending"),
-        )
-        .expect("component");
-        let ignored = finalized_operation_evidence_with(
-            &failed_evidence,
-            checkpoint_id,
-            conversation,
-            Some(report),
-        )
-        .expect("failed");
-        let ignored_record = decode_terminal_result_record(ignored.bytes()).expect("failed record");
+        let failed_evidence = CommandReport::PendingTerminal(Box::new(failed));
+        let ignored_record = terminal(
+            finalized_operation_evidence_with(
+                &failed_evidence,
+                checkpoint_id,
+                conversation,
+                Some(report),
+            )
+            .expect("failed"),
+        );
         assert!(
             ignored_record.abandonment.is_none(),
             "a non-cancel terminal must not take the report"

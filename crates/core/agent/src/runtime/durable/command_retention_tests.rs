@@ -1,7 +1,7 @@
 //! Reopened command-ledger retention through the durable session workflow.
 
 use super::*;
-use crate::runtime::control::{command_binding, command_canonical_bytes, durable_rejection};
+use crate::runtime::control::command_receipt;
 
 #[tokio::test]
 async fn a_live_duplicate_reloads_its_authority_without_caching_the_checkpoint() -> TestResult {
@@ -92,26 +92,15 @@ async fn full_settled_ledger_reclaims_capacity_after_durable_reopen() -> TestRes
             command_id: CommandId::new(format!("seeded-rejection:{index}"))?,
             input: String::new().into(),
         };
-        let envelope = DurableCommandEnvelope {
-            version: 1,
-            canonical_input: command_canonical_bytes(&command),
-            effect: DurableActorCommandEffect::Rejected,
-            rejection: Some(durable_rejection(&ControlError::new(
-                ControlErrorKind::InvalidInput,
-                "empty prompt",
-            ))),
-        };
-        commands.push(DurableCommandRecord::new(
-            command.command_id().as_str(),
+        commands.push(command_receipt(
+            &command,
             next_sequence + index as u64,
             None,
-            command_binding(&command)?,
-            runtime_component(
-                RuntimeComponentKind::Command,
-                serde_json::to_vec(&envelope)?,
-            )?,
-            DurableCommandDisposition::Rejected,
-            Some("InvalidInput".into()),
+            DurableActorCommandEffect::Rejected,
+            Some(&ControlError::new(
+                ControlErrorKind::InvalidInput,
+                "empty prompt",
+            )),
         )?);
     }
     let ledger = RuntimeOperationLedger::new(
@@ -223,200 +212,120 @@ fn ledger_full_is_a_definite_session_refusal() {
     assert_eq!(error.kind(), AgentErrorKind::Session);
 }
 
-/// An earlier build accepted an idle shutdown and stored it in its receipt
-/// row with its operation still prepared. This build submits no shutdown, but
-/// reopen still reads the receipt: it keeps it, drops the unsettled control,
-/// opens quiescent and never carries the shutdown out. A command reusing the
-/// receipt's identity conflicts with it.
+/// N4: reopen keeps the receipt of a control whose operation is unsettled
+/// outside any open root and drops the operation, so an idle control cannot
+/// resurrect as a recovery obligation; the session goes on quiescent.
+///
+/// No writer of this build stores that shape: a cancel of a finished turn is
+/// refused before any write, as the first half shows. The second half stores
+/// the shape directly and reopens it through the store.
 #[tokio::test]
-async fn a_retained_idle_shutdown_reopens_quiescent() -> TestResult {
+async fn an_unsettled_control_outside_an_open_root_is_dropped_on_reopen() -> TestResult {
+    use crate::runtime::operation_record::command_row;
+    use crate::runtime::operation_record::typed::{CommandOp, CommandPhase};
+
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
     let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
-            "create:retained-shutdown",
-            durable_artifact_test_builder(workspace.clone(), artifact_test_model(0, 96_002)?),
+            "create:idle-control",
+            durable_artifact_test_builder(Arc::clone(&workspace), artifact_test_model(0, 96_500)?),
         )
         .await?;
-    let root_turn = agent
-        .start(CommandId::new("retained-shutdown-root")?, "root prompt")
-        .await?
-        .into_turn()
-        .ok_or("root turn")?
-        .result()
-        .await?
-        .turn_id();
+    let turn = agent.prompt("finished").await?;
+    let turn_id = turn.id();
+    let control = turn.control();
+    let result = turn.result().await?;
+    assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
+    let commits = lock_mutex(&store.state).changes.len();
+    let refused = control
+        .request_cancel()
+        .await
+        .expect_err("a finished turn was cancelled");
+    assert_eq!(refused.kind(), ControlErrorKind::Stale);
+    let head = agent.checkpoint();
+    assert!(
+        head.ledger()
+            .operations()
+            .into_iter()
+            .all(LedgerOperation::is_folded),
+        "the refused cancel left an operation"
+    );
     agent.shutdown().await?;
-    let prior = agent.checkpoint();
-    assert_eq!(prior.lifecycle(), &RuntimeLifecycle::Quiescent);
+    assert!(lock_mutex(&store.state).changes.len() <= commits + 1);
 
-    // The canonical input an earlier build framed for its shutdown command.
-    let mut canonical = 8_u64.to_be_bytes().to_vec();
-    canonical.extend_from_slice(b"shutdown");
-    let binding = Digest::sha256(DigestDomain::Blob, 1, &[&canonical])?;
-    let (component, request) = crate::runtime::continuation::command_receipt_components(
-        serde_json::to_vec(&DurableCommandEnvelope {
-            version: 1,
-            canonical_input: canonical,
-            effect: DurableActorCommandEffect::Shutdown,
-            rejection: None,
-        })?,
-    )?;
-    let shutdown_id = CommandId::new("retained-shutdown")?;
-    let op = prior.ledger().next_op();
-    let sequence = prior
-        .ledger()
-        .commands()
-        .into_iter()
-        .map(DurableCommandRecord::sequence)
-        .max()
-        .unwrap_or(0)
-        + 1;
-    let receipt = DurableCommandRecord::new(
-        shutdown_id.as_str(),
-        sequence,
-        None,
-        binding,
-        component,
-        DurableCommandDisposition::Accepted,
+    // Store a cancel accepted for the finished turn with its operation only
+    // prepared, as a process lost between its two commits would leave it.
+    let command = TurnCommand::Cancel {
+        command_id: CommandId::new("idle-cancel")?,
+        turn_id,
+    };
+    let op = head.ledger().next_op();
+    let receipt = command_receipt(
+        &command,
+        head.ledger()
+            .commands()
+            .last()
+            .map_or(0, |receipt| receipt.sequence())
+            + 1,
+        Some(turn_id),
+        DurableActorCommandEffect::CancelAlreadyTerminal,
         None,
     )?
     .with_op(op)?;
-    let checkpoint_id = CheckpointId::try_from(uuid::Uuid::from_u128(0x96101))?;
-    let control = DurableOperationRecord::new(
-        op,
-        DurableOperationKind::Command { turn_id: None },
-        request,
-        vec![DurableOperationTransition::new(
-            checkpoint_id,
-            DurableOperationState::Prepared,
-        )],
+    let row = command_row(
+        &receipt,
+        Some(CommandOp {
+            op,
+            turn: Some(turn_id),
+            phases: vec![CommandPhase::Prepared],
+        }),
     )?;
-    let mut commands = prior
-        .ledger()
-        .commands()
-        .into_iter()
-        .cloned()
-        .collect::<Vec<_>>();
-    commands.push(receipt.clone());
-    let mut operations = prior
-        .ledger()
-        .operations()
-        .into_iter()
-        .cloned()
-        .collect::<Vec<_>>();
-    operations.push(control);
-    let ledger = RuntimeOperationLedger::new(commands, operations)?;
-    // That build worked the control on the run's own turn until completion.
-    let lifecycle = working_lifecycle_for_root(
-        crate::manifest::RuntimeOperationRoot::Turn(TurnId::try_from(uuid::Uuid::from_u128(
-            0x96102,
-        ))?),
-        &ledger,
-    )?;
-    let topology = prior.topology();
-    let loaded = store.open(topology.session_id).await?;
-    let checkpoint = DriverState::new(
-        prior.provenance().clone(),
-        RuntimeTopology {
-            session_id: topology.session_id,
-            branch_id: topology.branch_id,
-            checkpoint_id,
-            parent_checkpoint_id: Some(topology.checkpoint_id),
-            branch_revision: topology.branch_revision + 1,
-            fork: topology.fork,
-            line: topology.line,
-            line_generation: topology.line_generation,
-        },
-        lifecycle,
-        prior.harness_plan_component().clone(),
-        prior.provider_configuration().clone(),
-        RuntimeCanonicalState::new(
-            prior.canonical().stable_prefix().clone(),
-            prior.canonical().history().clone(),
-            WorkingProjection::default(),
-            prior.canonical().context().retained_for_exact_resume(),
-        )?,
-        prior.binding().clone(),
-        prior.tools().clone(),
-        ledger,
-        prior.provider_state().cloned(),
-        prior.jobs().clone(),
-        prior.named_state().clone(),
-        prior.durability(),
-    )?;
-    let mut rows = crate::runtime::operation_record::operation_rows(&prior, &checkpoint)?;
-    rows.push(crate::session::rows::RowDelta::Context(
-        checkpoint.context_bytes()?,
-    ));
-    store
-        .commit(crate::session::row_store::Commit {
-            session: topology.session_id,
-            expected: loaded.session.head,
-            id: checkpoint_id,
-            head_kind: crate::feed::FeedHeadKind::Working,
-            next_op: checkpoint.ledger().next_op(),
-            rows,
-            facts: Vec::new(),
-        })
-        .await?;
-
+    {
+        let mut state = lock_mutex(&store.state);
+        let live = state.live.as_mut().ok_or("live rows")?;
+        assert!(live.open_root.is_none());
+        live.commands.push(row);
+        live.session.next_op = op + 1;
+    }
     let DurableRuntimeOpen::Opened(reopened) = sessions
         .open(
-            "open:retained-shutdown",
-            DurableSessionAddress::new(topology.session_id, topology.branch_id, checkpoint_id),
-            durable_artifact_test_builder(workspace, artifact_test_model(0, 96_003)?),
+            "open:idle-control",
+            DurableSessionAddress::new(agent.session_id(), agent.branch_id(), head.id()),
+            durable_artifact_test_builder(workspace, artifact_test_model(0, 96_510)?),
         )
         .await?
     else {
-        return Err("a retained idle shutdown did not reopen quiescent".into());
+        return Err("the head with an idle control did not reopen".into());
     };
-    let reopened_state = reopened.checkpoint();
-    assert_eq!(reopened_state.lifecycle(), &RuntimeLifecycle::Quiescent);
-    assert!(reopened_state.ledger().commands().contains(&&receipt));
+    let reopened_head = reopened.checkpoint();
+    assert_eq!(reopened_head.lifecycle(), &RuntimeLifecycle::Quiescent);
+    let kept = reopened_head
+        .ledger()
+        .commands()
+        .into_iter()
+        .find(|kept| kept.command_id() == "idle-cancel")
+        .ok_or("reopen dropped the receipt")?;
     assert!(
-        reopened_state
-            .ledger()
-            .operations()
-            .into_iter()
-            .all(|record| record.operation_id() != op),
-        "the unsettled control was kept"
+        reopened_head.ledger().command_operation(kept).is_none()
+            && reopened_head.ledger().operation(op).is_none(),
+        "reopen restored the idle control's operation"
     );
-    let (indexes, _, _) = crate::runtime::continuation::rehydrate_runtime_indexes(
-        &reopened_state,
-        &BTreeMap::new(),
-        true,
-    )?;
-    assert!(matches!(
-        indexes.get(&shutdown_id).map(|entry| entry.effect),
-        Some(crate::ActorCommandEffect::Shutdown)
-    ));
-    assert!(matches!(
-        crate::runtime::feed_views::command_view(&receipt)?.kind,
-        crate::feed::FeedCommandKind::Shutdown
-    ));
-
-    let conflict = reopened
-        .command(TurnCommand::Cancel {
-            command_id: shutdown_id,
-            turn_id: root_turn,
-        })
-        .await?;
+    // A retry finds the kept receipt with its operation reclaimed, not the
+    // `Stale` refusal an unknown cancel gets, and nothing runs it again.
+    let retry = reopened.command(command).await?;
     assert_eq!(
-        conflict
+        retry
             .acknowledgement()
             .rejection()
-            .map(ControlError::kind),
-        Some(ControlErrorKind::IdentityConflict)
+            .ok_or("the retry was admitted again")?
+            .kind(),
+        ControlErrorKind::Reclaimed
     );
-    // The runtime the receipt names is gone; this one keeps admitting.
-    let next = reopened
-        .start(CommandId::new("after-retained-shutdown")?, "next prompt")
-        .await?;
-    assert!(next.acknowledgement().is_accepted());
-    next.into_turn().ok_or("next turn")?.result().await?;
+    let next = reopened.prompt("after reopen").await?.result().await?;
+    assert!(matches!(next.outcome(), TurnResultOutcome::Completed(_)));
     reopened.shutdown().await?;
     Ok(())
 }

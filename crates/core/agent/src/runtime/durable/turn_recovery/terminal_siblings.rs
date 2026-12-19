@@ -1,17 +1,16 @@
 //! Exact sibling settlement under an already-recorded root terminal.
 
 use super::{
-    AgentError, CheckpointId, DriverState, DurableOperationKind, DurableOperationRecord,
-    DurableOperationState, OperationId, ReconstructiveComponent, RecoveryAction,
-    RecoveryObligation, RecoveryObligationKind, RuntimeLifecycle, RuntimeOperationLedger,
-    SessionStoreError, abandoned_effect_evidence, abandoned_operation_evidence,
-    abandoned_process_evidence, close_as_unobserved,
+    AgentError, DriverState, DurableOperationKind, OperationId, RecoveryAction, RecoveryObligation,
+    RecoveryObligationKind, RuntimeLifecycle, RuntimeOperationLedger, SessionStoreError,
+    close_as_unobserved,
 };
+use crate::runtime::LedgerOperation;
+use crate::runtime::operation_record::OperationClass;
 
-pub(super) fn uncertain_evidence(
-    record: &DurableOperationRecord,
-    obligation: &RecoveryObligation,
-) -> Result<Option<ReconstructiveComponent>, AgentError> {
+/// Whether a sibling under a recorded root terminal is uncertain work its
+/// obligation lets the terminal close as unobserved.
+pub(super) fn is_uncertain(record: &LedgerOperation, obligation: &RecoveryObligation) -> bool {
     let expected = match record.kind() {
         DurableOperationKind::Provider { .. } => (
             RecoveryObligationKind::ProviderAttempt,
@@ -25,33 +24,19 @@ pub(super) fn uncertain_evidence(
             RecoveryObligationKind::ProcessSession,
             RecoveryAction::EffectEvidenceRequired,
         ),
-        _ => return Ok(None),
+        _ => return false,
     };
-    if (obligation.kind(), obligation.action()) != expected
-        || !matches!(
-            record.state(),
-            DurableOperationState::Dispatched
-                | DurableOperationState::Claimed(_)
-                | DurableOperationState::OutcomeUnknown(_)
+    (obligation.kind(), obligation.action()) == expected
+        && matches!(
+            record.class(),
+            OperationClass::Dispatched | OperationClass::Claimed | OperationClass::Unresolved
         )
-    {
-        return Ok(None);
-    }
-    if let DurableOperationState::OutcomeUnknown(evidence) = record.state() {
-        return Ok(Some(evidence.clone()));
-    }
-    Ok(Some(match record.kind() {
-        DurableOperationKind::Effect { .. } => abandoned_effect_evidence()?,
-        DurableOperationKind::ProcessSession { .. } => abandoned_process_evidence()?,
-        _ => abandoned_operation_evidence()?,
-    }))
 }
 
 pub(super) fn settle_uncertain(
     source: &DriverState,
     ledger: &RuntimeOperationLedger,
     operation: OperationId,
-    checkpoint_id: CheckpointId,
 ) -> Result<Option<RuntimeOperationLedger>, AgentError> {
     let RuntimeLifecycle::Working { obligations, .. } = source.lifecycle() else {
         return Ok(None);
@@ -63,7 +48,8 @@ pub(super) fn settle_uncertain(
     let record = ledger
         .operation(operation.0)
         .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-    uncertain_evidence(record, obligation)?
-        .map(|evidence| close_as_unobserved(ledger, operation, &evidence, checkpoint_id))
-        .transpose()
+    if !is_uncertain(record, obligation) {
+        return Ok(None);
+    }
+    close_as_unobserved(ledger, operation, true).map(Some)
 }

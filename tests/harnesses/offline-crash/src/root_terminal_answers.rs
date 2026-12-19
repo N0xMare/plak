@@ -1,9 +1,7 @@
 //! Read-only completed root evidence, independent of scripted answer markers.
 
 use plakous::sessions::SessionLocator;
-use plakous_agent::internal::{
-    DurableCommandDisposition, DurableOperationKind, DurableOperationState,
-};
+use plakous_agent::internal::{DurableCommandDisposition, DurableOperationKind};
 use plakous_model::ModelResponse;
 use serde_json::Value;
 use std::path::Path;
@@ -38,28 +36,25 @@ pub fn inspect_root_lifecycles(
         let Some(operation) = operations.iter().find(|operation| {
             matches!(operation.kind(), DurableOperationKind::Command { turn_id: Some(id) } if *id == turn)
         }) else { continue };
-        let state = match operation.state() {
-            DurableOperationState::Dispatched => {
+        let state = match operation.newest_phase_name() {
+            "dispatched" => {
                 let provider = operations.iter().filter(|operation| {
                     matches!(operation.kind(), DurableOperationKind::Provider { root: plakous_model::ModelOperationRoot::Turn(id), .. } if *id == turn)
                 }).max_by_key(|operation| operation.operation_id());
-                let terminal = match provider.map(|provider| provider.state()) {
-                    Some(
-                        DurableOperationState::Completed(evidence)
-                        | DurableOperationState::ProvenNotDispatched(evidence)
-                        | DurableOperationState::OutcomeUnknown(evidence),
-                    ) => recorded_terminal_decision(evidence.bytes())?,
-                    _ => false,
-                };
+                let terminal =
+                    match provider.and_then(|provider| provider.newest_evidence_decision()) {
+                        Some(decision) => recorded_terminal_decision(decision)?,
+                        None => false,
+                    };
                 if terminal {
                     "saved_terminal"
                 } else {
                     "running"
                 }
             }
-            DurableOperationState::Prepared => "running",
-            DurableOperationState::Completed(_) => "completed",
-            DurableOperationState::Finalized(_) => "finalized",
+            "prepared" => "running",
+            "settled" => "completed",
+            "folded" => "finalized",
             _ => "unsupported",
         };
         roots.push(serde_json::json!({"command": command.command_id(), "turn": turn.to_string(), "sequence": command.sequence(), "state": state}));
@@ -67,27 +62,17 @@ pub fn inspect_root_lifecycles(
     Ok((head_turn, roots))
 }
 
+/// Whether an attempt's evidence records a decision that ends the turn. Only
+/// a round's outcome record carries a decision.
 fn recorded_terminal_decision(
-    bytes: &[u8],
+    decision: Option<&str>,
 ) -> Result<bool, plakous_agent::internal::SessionStoreError> {
-    let corrupt = plakous_agent::internal::SessionStoreError::corrupt;
-    let (tag, value): (String, Value) = serde_json::from_slice(bytes).map_err(|_| corrupt())?;
-    if tag != "provider-outcome-v2" {
-        return Err(corrupt());
-    }
-    let decision = &value["decision"];
-    match decision.as_str() {
-        Some("Terminal") => Ok(true),
+    match decision {
+        Some("Terminal" | "FailTurn") => Ok(true),
         Some(
             "Continue" | "ToolBatch" | "RetryOutputLimit" | "RetryContentFilter" | "OverflowFold",
         ) => Ok(false),
-        None if decision
-            .as_object()
-            .is_some_and(|object| object.len() == 1 && object.contains_key("FailTurn")) =>
-        {
-            Ok(true)
-        }
-        _ => Err(corrupt()),
+        _ => Err(plakous_agent::internal::SessionStoreError::corrupt()),
     }
 }
 
@@ -104,26 +89,18 @@ pub fn inspect_completed_root_answers(
     let ledger = state.ledger();
     let mut answers = Vec::new();
     for operation in ledger.operations() {
-        let (
-            DurableOperationKind::Command {
-                turn_id: Some(turn),
-            },
-            DurableOperationState::Finalized(evidence),
-        ) = (operation.kind(), operation.state())
+        let DurableOperationKind::Command {
+            turn_id: Some(turn),
+        } = operation.kind()
         else {
             continue;
         };
-        let Some(terminal) = finalized_terminal_document(evidence.bytes()) else {
+        let Some((command, operation_id, terminal_turn, response)) = operation.completed_terminal()
+        else {
             continue;
         };
-        let Some(completed) = terminal["outcome"].get("Completed") else {
-            continue;
-        };
-        let command = terminal["command_id"]
-            .as_str()
-            .ok_or("terminal command id")?;
-        if terminal["operation_id"] != operation.operation_id()
-            || terminal["turn_id"] != serde_json::to_value(turn)?
+        if operation_id != operation.operation_id()
+            || terminal_turn != *turn
             || !ledger.commands().into_iter().any(|record| {
                 record.command_id() == command
                     && record.turn_id() == Some(*turn)
@@ -132,8 +109,7 @@ pub fn inspect_completed_root_answers(
         {
             return Err("completed terminal lost its exact root command binding".into());
         }
-        let response: ModelResponse = serde_json::from_value(completed.clone())?;
-        answers.push((command.to_owned(), joined_assistant_text(&response)));
+        answers.push((command.to_owned(), joined_assistant_text(response)));
     }
     Ok(answers)
 }
@@ -168,23 +144,14 @@ fn joined_text_blocks<'a>(texts: impl IntoIterator<Item = &'a str>) -> String {
     out
 }
 
-fn finalized_terminal_document(bytes: &[u8]) -> Option<Value> {
-    let (tag, terminal): (String, Value) = serde_json::from_slice(bytes).ok()?;
-    (tag == "plakous-terminal-result").then_some(terminal)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::finalized_terminal_document;
-    use serde_json::json;
 
     #[test]
     fn saved_provider_decision_distinguishes_terminal_from_running_rounds()
     -> Result<(), Box<dyn std::error::Error>> {
-        for decision in [json!("Terminal"), json!({"FailTurn": {}})] {
-            let bytes =
-                serde_json::to_vec(&("provider-outcome-v2", json!({"decision": decision})))?;
-            assert!(super::recorded_terminal_decision(&bytes)?);
+        for decision in ["Terminal", "FailTurn"] {
+            assert!(super::recorded_terminal_decision(Some(decision))?);
         }
         for decision in [
             "Continue",
@@ -193,18 +160,11 @@ mod tests {
             "RetryContentFilter",
             "OverflowFold",
         ] {
-            let bytes =
-                serde_json::to_vec(&("provider-outcome-v2", json!({"decision": decision})))?;
-            assert!(!super::recorded_terminal_decision(&bytes)?);
+            assert!(!super::recorded_terminal_decision(Some(decision))?);
         }
-        assert!(super::recorded_terminal_decision(b"corrupt").is_err());
-        assert!(
-            super::recorded_terminal_decision(&serde_json::to_vec(&(
-                "provider-outcome-v2",
-                json!({"decision": "unknown"})
-            ))?)
-            .is_err()
-        );
+        // Evidence that is not a round's outcome record names no decision.
+        assert!(super::recorded_terminal_decision(None).is_err());
+        assert!(super::recorded_terminal_decision(Some("unknown")).is_err());
         Ok(())
     }
 
@@ -235,21 +195,6 @@ mod tests {
             super::joined_text_blocks(["first", "", "second", ""]),
             "first\n\nsecond"
         );
-        Ok(())
-    }
-
-    #[test]
-    fn completed_root_reader_uses_the_finalized_terminal_codec_envelope()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let terminal = json!({"command_id":"original","outcome":{"Completed":{}}});
-        let finalized = serde_json::to_vec(&("plakous-terminal-result", &terminal))?;
-        let pending = serde_json::to_vec(&("plakous-terminal-result-pending", &terminal))?;
-        assert_eq!(
-            finalized_terminal_document(&finalized),
-            Some(terminal.clone())
-        );
-        assert!(finalized_terminal_document(&pending).is_none());
-        assert!(finalized_terminal_document(&serde_json::to_vec(&terminal)?).is_none());
         Ok(())
     }
 }

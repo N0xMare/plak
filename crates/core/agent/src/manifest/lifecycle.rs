@@ -23,8 +23,6 @@ pub enum RecoveryObligationKind {
     Effect,
     /// Direct-host process lifetime whose original owner cannot be restored.
     ProcessSession,
-    /// Checkpoint commit.
-    Commit,
     /// High-level durable compaction workflow.
     Compaction,
 }
@@ -182,236 +180,6 @@ impl RuntimeLifecycle {
     }
 }
 
-pub(super) fn validate_operation_transitions(
-    kind: &DurableOperationKind,
-    transitions: &[DurableOperationTransition],
-) -> Result<(), StateError> {
-    // One transition straight to Finalized is the shape of an operation that
-    // was decided and published in the same commit: an atomically finalized
-    // command, and the offline compaction rung, which replaces tool-result
-    // bodies without any provider dispatch. Recording Prepared first would
-    // name a checkpoint this branch never publishes, and publishing one to
-    // carry it would leave a Compaction obligation demanding provider
-    // evidence for an operation that never dispatched.
-    let atomically_finalized = (transitions.len() == 1
-        || matches!(kind, DurableOperationKind::Command { turn_id: Some(_) }))
-        && matches!(
-            kind,
-            DurableOperationKind::Command { .. } | DurableOperationKind::Compaction { .. }
-        )
-        && matches!(transitions[0].state, DurableOperationState::Finalized(_));
-    if !atomically_finalized && !matches!(transitions[0].state, DurableOperationState::Prepared) {
-        return Err(StateError::InvalidLedger);
-    }
-    let mut checkpoints = BTreeSet::new();
-    let mut dispatched = false;
-    for (index, transition) in transitions.iter().enumerate() {
-        let atomic_recovery_finalization = index > 0
-            && transitions[index - 1].checkpoint_id == transition.checkpoint_id
-            && match (&transitions[index - 1].state, &transition.state) {
-                (
-                    DurableOperationState::Completed(terminal)
-                    | DurableOperationState::ProvenNotDispatched(terminal),
-                    DurableOperationState::Finalized(finalized),
-                ) => matches!(kind, DurableOperationKind::Command { .. }) || terminal == finalized,
-                // An abandoned model request records that its outcome was never
-                // observed and that it is closed, in that order, in the one
-                // checkpoint the reopen commits. The evidence is the same on
-                // both, because there is only one thing to say about it.
-                (
-                    DurableOperationState::OutcomeUnknown(unknown),
-                    DurableOperationState::Finalized(finalized),
-                ) => unknown == finalized,
-                // A control or a recovered effect claim can supply dispatch
-                // and completion together. A live executor still needs its
-                // separately committed dispatch before it starts.
-                (DurableOperationState::Dispatched, DurableOperationState::Completed(_)) => {
-                    matches!(
-                        kind,
-                        DurableOperationKind::Command { .. } | DurableOperationKind::Effect { .. }
-                    )
-                }
-                _ => false,
-            };
-        if !checkpoints.insert(transition.checkpoint_id) && !atomic_recovery_finalization {
-            return Err(StateError::InvalidLedger);
-        }
-        match &transition.state {
-            DurableOperationState::DecisionRequired(pending) => {
-                if !matches!(kind, DurableOperationKind::EffectDecision { .. })
-                    || pending.dispatch_capability_minted()
-                {
-                    return Err(StateError::InvalidLedger);
-                }
-            }
-            DurableOperationState::Claimed(component) => {
-                if !matches!(kind, DurableOperationKind::Effect { .. }) {
-                    return Err(StateError::InvalidLedger);
-                }
-                expect_component(component, RuntimeComponentKind::Operation)?;
-            }
-            DurableOperationState::Completed(component)
-            | DurableOperationState::ProvenNotDispatched(component)
-            | DurableOperationState::OutcomeUnknown(component)
-            | DurableOperationState::Finalized(component) => {
-                expect_component(component, RuntimeComponentKind::Operation)?;
-            }
-            DurableOperationState::Dispatched => {
-                if dispatched != transition.relay_retry().is_some()
-                    || (dispatched && transition.relay_transmission().is_none())
-                {
-                    return Err(StateError::InvalidLedger);
-                }
-                if let Some(locator) = transition.relay_transmission() {
-                    if !matches!(
-                        kind,
-                        DurableOperationKind::Provider {
-                            root: ModelOperationRoot::Turn(_),
-                            ..
-                        }
-                    ) {
-                        return Err(StateError::InvalidLedger);
-                    }
-                    expect_component(locator, RuntimeComponentKind::Operation)?;
-                }
-                dispatched = true;
-            }
-            DurableOperationState::Prepared => {}
-        }
-        if (transition.relay_retry().is_some() || transition.relay_transmission().is_some())
-            && !matches!(transition.state, DurableOperationState::Dispatched)
-        {
-            return Err(StateError::InvalidLedger);
-        }
-    }
-    for pair in transitions.windows(2) {
-        if pair[1].relay_retry().is_some()
-            && matches!(pair[0].state, DurableOperationState::Dispatched)
-        {
-            if let Some(locator) = pair[1].relay_transmission()
-                && locator.bytes() != b"null"
-                && pair[0].relay_transmission() == Some(locator)
-            {
-                return Err(StateError::InvalidLedger);
-            }
-            continue;
-        }
-        let valid = matches!(
-            (pair[0].state.class(), pair[1].state.class()),
-            (
-                OperationStateClass::Prepared,
-                OperationStateClass::DecisionRequired
-                    | OperationStateClass::Claimed
-                    | OperationStateClass::Dispatched
-                    | OperationStateClass::ProvenNotDispatched
-                    | OperationStateClass::OutcomeUnknown
-            ) | (
-                OperationStateClass::DecisionRequired | OperationStateClass::OutcomeUnknown,
-                OperationStateClass::Completed | OperationStateClass::ProvenNotDispatched
-            ) | (
-                OperationStateClass::Claimed,
-                OperationStateClass::Dispatched
-                    | OperationStateClass::ProvenNotDispatched
-                    | OperationStateClass::OutcomeUnknown
-            ) | (
-                OperationStateClass::Dispatched,
-                OperationStateClass::Completed
-                    | OperationStateClass::ProvenNotDispatched
-                    | OperationStateClass::OutcomeUnknown
-            ) | (
-                // `OutcomeUnknown` is here because a newly opened owner — after
-                // a lost process, or recycling a session a live owner fenced —
-                // may abandon what a turn left unfinished. Nothing can
-                // establish those outcomes afterwards, because recovery
-                // classification is read-only and no route implements it, so
-                // the alternative is a session no one can ever continue.
-                // Finalizing from it records exactly that: the outcome was
-                // never observed, the evidence says so, and nothing is
-                // replayed.
-                //
-                // `abandoned_turn_recovery_fold` is the only thing that builds
-                // it, for exactly the kinds it accepts: a provider attempt
-                // (which may have been billed), a tool effect or a joined
-                // process session (which may have changed the workspace, so
-                // the evidence and the turn's note send the operator to look),
-                // and a compaction with its provider attempt (not applied; it
-                // may have been billed).
-                //
-                // `ProvenNotDispatched` is the opposite case and needs no such
-                // licence: it is exact evidence that nothing happened, so
-                // finalizing from it closes the operation without claiming
-                // anything about a workspace.
-                OperationStateClass::Completed
-                    | OperationStateClass::ProvenNotDispatched
-                    | OperationStateClass::OutcomeUnknown,
-                OperationStateClass::Finalized
-            )
-        ) || (matches!(kind, DurableOperationKind::Command { .. })
-            && matches!(
-                (pair[0].state.class(), pair[1].state.class()),
-                (
-                    // `Dispatched` is here for the turn's own command, closed
-                    // as cancelled when its model request is abandoned. Its
-                    // record is a terminal result like any other; what it says
-                    // is that the turn stopped without an answer.
-                    OperationStateClass::Prepared | OperationStateClass::Dispatched,
-                    OperationStateClass::Finalized
-                )
-            ));
-        let enrichment = match (kind, &pair[0].state, &pair[1].state) {
-            (
-                DurableOperationKind::Command {
-                    turn_id: Some(turn_id),
-                },
-                DurableOperationState::Finalized(before),
-                DurableOperationState::Finalized(after),
-            ) => crate::runtime::valid_terminal_enrichment(*turn_id, before.bytes(), after.bytes()),
-            _ => false,
-        };
-        if !valid && !enrichment {
-            return Err(StateError::InvalidLedger);
-        }
-    }
-    if matches!(kind, DurableOperationKind::ProcessSession { .. }) {
-        let classes = transitions
-            .iter()
-            .map(|transition| transition.state.class())
-            .collect::<Vec<_>>();
-        // `OutcomeUnknown` is reached only by a newly opened owner abandoning
-        // the process: teardown was never proven, so the outcome is recorded
-        // as unobserved and closed together, in the one checkpoint that owner
-        // commits. No shape stops at the unobserved state.
-        let valid = matches!(
-            classes.as_slice(),
-            [OperationStateClass::Prepared]
-                | [
-                    OperationStateClass::Prepared,
-                    OperationStateClass::Dispatched | OperationStateClass::ProvenNotDispatched
-                ]
-                | [
-                    OperationStateClass::Prepared,
-                    OperationStateClass::Dispatched,
-                    OperationStateClass::Completed
-                ]
-                | [
-                    OperationStateClass::Prepared,
-                    OperationStateClass::Dispatched,
-                    OperationStateClass::Completed | OperationStateClass::OutcomeUnknown,
-                    OperationStateClass::Finalized
-                ]
-                | [
-                    OperationStateClass::Prepared,
-                    OperationStateClass::ProvenNotDispatched | OperationStateClass::OutcomeUnknown,
-                    OperationStateClass::Finalized
-                ]
-        );
-        if !valid {
-            return Err(StateError::InvalidLedger);
-        }
-    }
-    Ok(())
-}
-
 /// At the tool-group boundary, a Dispatched turn may host one compaction
 /// `SessionWorkflow` (and its provider attempt) on the live head.
 const fn compaction_workflow_may_join_turn(
@@ -465,18 +233,13 @@ pub(super) fn validate_lifecycle(
                 let record = ledger
                     .operation(obligation.operation_id)
                     .ok_or(StateError::InvalidLifecycle)?;
-                let root_mismatch = record.kind.operation_root().is_some_and(|record_root| {
+                let root_mismatch = record.kind().operation_root().is_some_and(|record_root| {
                     record_root != root.operation_root()
-                        && !compaction_workflow_may_join_turn(root.operation_root(), &record.kind)
+                        && !compaction_workflow_may_join_turn(root.operation_root(), record.kind())
                 });
-                let queued_predispatch_command = matches!(
-                    (&record.kind, record.state()),
-                    (
-                        DurableOperationKind::Command { .. },
-                        DurableOperationState::Prepared
-                    )
-                );
-                if record.kind.obligation_kind() != obligation.kind()
+                let queued_predispatch_command =
+                    record.is_command() && record.class() == OperationClass::Prepared;
+                if record.kind().obligation_kind() != obligation.kind()
                     || (root_mismatch && !queued_predispatch_command)
                     || !recovery_phase_matches(*recovery_phase, *obligation)
                     || !recovery_action_matches(record, *obligation)
@@ -539,58 +302,35 @@ fn recovery_phase_matches(phase: WorkingRecoveryPhase, obligation: RecoveryOblig
     )
 }
 
-fn recovery_action_matches(
-    record: &DurableOperationRecord,
-    obligation: RecoveryObligation,
-) -> bool {
+fn recovery_action_matches(record: &LedgerOperation, obligation: RecoveryObligation) -> bool {
+    use OperationClass as C;
+    let class = record.class();
+    let kind = record.kind();
     match obligation.action() {
         RecoveryAction::RestoreEffectDecision => {
-            matches!(record.kind, DurableOperationKind::EffectDecision { .. })
-                && matches!(
-                    record.state(),
-                    DurableOperationState::DecisionRequired(pending)
-                        if !pending.dispatch_capability_minted()
-                            && pending.request() == record.request()
-                )
+            matches!(kind, DurableOperationKind::EffectDecision { .. })
+                && class == C::DecisionRequired
         }
         RecoveryAction::ProviderEvidenceRequired => {
             matches!(
-                record.kind,
+                kind,
                 DurableOperationKind::Provider { .. } | DurableOperationKind::Compaction { .. }
-            ) && matches!(
-                record.state(),
-                DurableOperationState::Prepared
-                    | DurableOperationState::Dispatched
-                    | DurableOperationState::OutcomeUnknown(_)
-            )
+            ) && matches!(class, C::Prepared | C::Dispatched | C::Unresolved)
         }
         RecoveryAction::EffectEvidenceRequired => {
             matches!(
-                record.kind,
+                kind,
                 DurableOperationKind::Effect { .. } | DurableOperationKind::ProcessSession { .. }
             ) && matches!(
-                record.state(),
-                DurableOperationState::Prepared
-                    | DurableOperationState::Claimed(_)
-                    | DurableOperationState::Dispatched
-                    | DurableOperationState::OutcomeUnknown(_)
+                class,
+                C::Prepared | C::Claimed | C::Dispatched | C::Unresolved
             )
         }
         RecoveryAction::ProvenNotDispatched => {
-            !matches!(record.kind, DurableOperationKind::ProcessSession { .. })
-                && matches!(record.state(), DurableOperationState::Prepared)
+            !matches!(kind, DurableOperationKind::ProcessSession { .. }) && class == C::Prepared
         }
         RecoveryAction::FinalizationRequired => {
-            matches!(
-                record.state(),
-                DurableOperationState::Completed(_) | DurableOperationState::ProvenNotDispatched(_)
-            ) || matches!(
-                (&record.kind, record.state()),
-                (
-                    DurableOperationKind::Command { .. },
-                    DurableOperationState::Dispatched
-                )
-            )
+            class == C::Settled || (record.is_command() && class == C::Dispatched)
         }
     }
 }

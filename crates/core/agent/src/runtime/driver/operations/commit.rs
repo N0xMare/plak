@@ -1,9 +1,8 @@
 use super::{
     AgentError, AgentErrorKind, Arc, ArtifactTransition, BTreeSet, CommitPlan, Driver, DriverState,
-    DurableOperationState, DurableOperationTransition, TurnId, runtime_manifest_error,
-    settled_turn_operations, working_lifecycle,
+    TurnId, runtime_manifest_error, settled_turn_operations, working_lifecycle,
 };
-use crate::runtime::operation_record::OperationClass;
+use crate::runtime::operation_record::{OperationClass, fold_phase};
 
 impl Driver {
     /// A plan for the next atomic successor of the current authority.
@@ -59,12 +58,9 @@ impl Driver {
                 history = history.append(segment).map_err(|_| rejected())?;
             }
             let mut ledger = manifest.ledger().clone();
-            for (operation_id, state) in transitions {
+            for (operation_id, phase) in transitions {
                 ledger = ledger
-                    .transition_operation(
-                        operation_id.0,
-                        DurableOperationTransition::new(checkpoint_id, state),
-                    )
+                    .advance(operation_id.0, [phase])
                     .map_err(runtime_manifest_error)?;
             }
             (
@@ -101,33 +97,20 @@ impl Driver {
         };
         let finalizing = !required.is_empty();
         for operation_id in required {
-            let evidence = ledger
-                .operation(operation_id.0)
-                .and_then(|record| match record.state() {
-                    DurableOperationState::Completed(evidence)
-                    | DurableOperationState::ProvenNotDispatched(evidence) => Some(evidence),
-                    _ => None,
-                })
-                .ok_or_else(|| {
-                    AgentError::new(
-                        AgentErrorKind::Internal,
-                        "finalized operation lost its proven terminal evidence",
-                    )
-                })?;
-            let evidence = crate::runtime::terminal::finalized_operation_evidence_with(
-                evidence,
+            let record = ledger.operation(operation_id.0).ok_or_else(|| {
+                AgentError::new(
+                    AgentErrorKind::Internal,
+                    "finalized operation lost its proven terminal evidence",
+                )
+            })?;
+            let fold = fold_phase(
+                record,
                 checkpoint_id,
                 history.identity(),
                 abandonment.clone(),
             )?;
             ledger = ledger
-                .transition_operation(
-                    operation_id.0,
-                    DurableOperationTransition::new(
-                        checkpoint_id,
-                        DurableOperationState::Finalized(evidence),
-                    ),
-                )
+                .advance(operation_id.0, [fold])
                 .map_err(runtime_manifest_error)?;
         }
         // Make the closed debt reclaimable before a continuation's append can
@@ -142,9 +125,9 @@ impl Driver {
             ledger =
                 crate::runtime::operation_record::retire_live_ledger(&ledger, turn_id, &owned)?;
         }
-        for record in appended {
+        for operation in appended {
             ledger = ledger
-                .append_operation(record)
+                .append_new(operation)
                 .map_err(runtime_manifest_error)?;
         }
         let lifecycle = working_lifecycle(turn_id, &ledger)?;

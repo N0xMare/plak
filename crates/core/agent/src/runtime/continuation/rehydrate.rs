@@ -1,7 +1,7 @@
 use super::{
     ActorCommandEffect, AgentError, AgentErrorKind, Arc, BTreeMap, CommandAck, CommandId,
     CommandLedgerEntry, CompiledProviderConfiguration, Digest, DigestDomain, DriverState,
-    DurableCommandDisposition, DurableCommandRecord, DurableOperationKind, DurableOperationState,
+    DurableCommandDisposition, DurableCommandRecord, DurableOperationKind,
     DurableTerminalResultRecord, FrozenToolExposureDescriptor, FrozenToolProjectionDescriptorV2,
     FrozenToolRegistry, FrozenToolRegistryDescriptor, LanguageModel, RuntimeLifecycle,
     RuntimeOperationLedger, RuntimeRevalidationWitness, RuntimeWorkingRoot,
@@ -9,8 +9,8 @@ use super::{
     TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION, TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION,
     TerminalRecordRejection, Timestamp, ToolBindingError, ToolExecutorBindings, ToolPresentation,
     ToolRuntime, WorkspacePolicy, actor_command_effect, control_error_from_durable,
-    read_terminal_result_record,
 };
+use crate::runtime::operation_record::typed::{CommandPhase, CommandReport};
 
 pub(in crate::runtime) fn runtime_revalidation_witness(
     model: &dyn LanguageModel,
@@ -73,58 +73,51 @@ pub(in crate::runtime) fn rehydrate_runtime_indexes(
                 "durable command identity could not be reconstructed",
             )
         })?;
-        let envelope = record.envelope().ok_or_else(|| {
-            AgentError::new(
-                AgentErrorKind::Session,
-                "durable command receipt bytes could not be reconstructed",
-            )
-        })?;
-        let reconstructed = Digest::sha256(DigestDomain::Blob, 1, &[&envelope.canonical_input])
-            .map_err(|_| {
+        let reconstructed =
+            Digest::sha256(DigestDomain::Blob, 1, &[record.input()]).map_err(|_| {
                 AgentError::new(
                     AgentErrorKind::Session,
                     "durable command binding could not be reconstructed",
                 )
             })?;
-        if envelope.version != 1 || reconstructed != record.binding() {
+        if reconstructed != record.binding() {
             return Err(AgentError::new(
                 AgentErrorKind::Session,
                 "durable command binding is inconsistent",
             ));
         }
-        let effect = actor_command_effect(&envelope.effect)?;
-        let (acknowledgement, effect) =
-            match (record.disposition(), effect, envelope.rejection.as_ref()) {
-                (DurableCommandDisposition::Accepted, ActorCommandEffect::Rejected, None) => {
-                    return Err(AgentError::new(
-                        AgentErrorKind::Session,
-                        "accepted durable command carries a rejection effect",
-                    ));
-                }
-                (DurableCommandDisposition::Accepted, effect, None) => (
-                    CommandAck::accepted(command_id.clone(), record.sequence(), record.turn_id()),
-                    effect,
+        let effect = actor_command_effect(record.effect())?;
+        let (acknowledgement, effect) = match (record.disposition(), effect, record.rejection()) {
+            (DurableCommandDisposition::Accepted, ActorCommandEffect::Rejected, None) => {
+                return Err(AgentError::new(
+                    AgentErrorKind::Session,
+                    "accepted durable command carries a rejection effect",
+                ));
+            }
+            (DurableCommandDisposition::Accepted, effect, None) => (
+                CommandAck::accepted(command_id.clone(), record.sequence(), record.turn_id()),
+                effect,
+            ),
+            (
+                DurableCommandDisposition::Rejected,
+                ActorCommandEffect::Rejected,
+                Some(rejection),
+            ) => (
+                CommandAck::rejected(
+                    command_id.clone(),
+                    record.sequence(),
+                    record.turn_id(),
+                    control_error_from_durable(rejection),
                 ),
-                (
-                    DurableCommandDisposition::Rejected,
-                    ActorCommandEffect::Rejected,
-                    Some(rejection),
-                ) => (
-                    CommandAck::rejected(
-                        command_id.clone(),
-                        record.sequence(),
-                        record.turn_id(),
-                        control_error_from_durable(rejection),
-                    ),
-                    ActorCommandEffect::Rejected,
-                ),
-                _ => {
-                    return Err(AgentError::new(
-                        AgentErrorKind::Session,
-                        "durable command disposition disagrees with its exact receipt",
-                    ));
-                }
-            };
+                ActorCommandEffect::Rejected,
+            ),
+            _ => {
+                return Err(AgentError::new(
+                    AgentErrorKind::Session,
+                    "durable command disposition disagrees with its exact receipt",
+                ));
+            }
+        };
         // Queued follow-up roots have receipts but no terminal yet; the reopen's
         // abandonment publisher closes them before ordinary admission resumes.
         let queued_followup = active_turn.is_some_and(|turn_id| {
@@ -173,7 +166,6 @@ pub(in crate::runtime) fn terminal_record_for_command(
     // Reported as `None` alone, the 2026-09-18 resume blocker read as a
     // missing record when the record was intact and one optional field had
     // changed shape.
-    let mut rejection = None;
     let terminal = ledger
         .command_operation(command)
         .into_iter()
@@ -185,43 +177,22 @@ pub(in crate::runtime) fn terminal_record_for_command(
                 } if *operation_turn == turn_id
             )
         })
-        .find_map(|operation| match operation.state() {
-            DurableOperationState::Finalized(evidence) => {
-                match read_terminal_result_record(evidence.bytes()) {
-                    Ok(terminal) if terminal.operation_id.0 == operation.operation_id() => {
-                        Some(terminal)
-                    }
-                    Ok(_) => None,
-                    Err(error) => {
-                        // A round-trip failure is the diagnosable one, so it
-                        // outranks an "absent" from some other operation.
-                        if rejection.is_none()
-                            || matches!(error, TerminalRecordRejection::RoundTrip(_))
-                        {
-                            rejection = Some(error);
-                        }
-                        None
-                    }
+        .find_map(
+            |operation| match operation.operation().as_command()?.phases.last()? {
+                CommandPhase::Closed(CommandReport::Terminal(terminal))
+                    if terminal.operation_id.0 == operation.operation_id() =>
+                {
+                    Some(DurableTerminalResultRecord::clone(terminal))
                 }
-            }
-            _ => None,
-        })
+                _ => None,
+            },
+        )
         .ok_or_else(|| {
-            // A record this build re-encodes differently was written by an
-            // incompatible build; an absent one is a damaged session.
-            let kind = if matches!(rejection, Some(TerminalRecordRejection::RoundTrip(_))) {
-                AgentErrorKind::IncompatibleSession
-            } else {
-                AgentErrorKind::Session
-            };
             AgentError::new(
-                kind,
+                AgentErrorKind::Session,
                 format!(
                     "accepted root command has {}",
-                    rejection.map_or_else(
-                        || TerminalRecordRejection::Absent.detail(),
-                        |rejection| rejection.detail(),
-                    )
+                    TerminalRecordRejection::Absent.detail()
                 ),
             )
         })?;

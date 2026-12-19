@@ -214,16 +214,18 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
             .into_iter()
             .find(|record| matches!(record.kind(), DurableOperationKind::Provider { .. }))
             .ok_or("provider")?;
-        assert!(matches!(
-            provider.state(),
-            DurableOperationState::Dispatched
-        ));
+        assert_eq!(provider.class(), OperationClass::Dispatched);
         assert_eq!(
             provider
-                .transitions()
+                .dispatches()
                 .last()
-                .and_then(DurableOperationTransition::relay_transmission)
-                .is_some(),
+                .and_then(|dispatch| dispatch.relay)
+                .is_some_and(|relay| {
+                    !matches!(
+                        relay,
+                        crate::runtime::operation_record::typed::Relay::Direct
+                    )
+                }),
             !matches!(cut, Cut::Oversized),
         );
         assert_eq!(
@@ -273,14 +275,13 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
                     .as_ref()
                     .ok_or("published P")?,
             )?;
-            assert!(matches!(
+            assert!(
                 checkpoint
                     .ledger()
                     .operation(provider.operation_id())
                     .ok_or("provider")?
-                    .state(),
-                DurableOperationState::Completed(_)
-            ));
+                    .completed()
+            );
             store.resume_commits();
             open = Box::pin(sessions.open(
                 "open:relay:published",
@@ -353,24 +354,21 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
             .ledger()
             .operation(provider.operation_id())
             .ok_or("closed provider")?;
-        let landed = record
-            .transitions()
-            .iter()
-            .rev()
-            .nth(1)
-            .map(DurableOperationTransition::state);
+        let landed = record.phase_kinds().into_iter().rev().nth(1);
         match cut {
-            Cut::BeforeSend => assert!(matches!(
+            Cut::BeforeSend => assert_eq!(
                 landed,
-                Some(DurableOperationState::ProvenNotDispatched(_))
-            )),
+                Some(PhaseKind::Settled {
+                    not_dispatched: true
+                })
+            ),
             Cut::AfterEnd
             | Cut::AfterPublication
             | Cut::Replacement
             | Cut::ToolBatch
             | Cut::Continue => {
                 let outcome =
-                    crate::runtime::operation_record::provider_outcome(record)?.ok_or("outcome")?;
+                    crate::runtime::operation_record::provider_outcome(record).ok_or("outcome")?;
                 let response = lock_mutex(&model.response);
                 assert_eq!(outcome.response(), response.as_ref());
                 assert_eq!(
@@ -400,7 +398,7 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
             }
             Cut::Failure | Cut::Overflow | Cut::Retry => {
                 use crate::runtime::operation_record::RoundDecision;
-                let outcome = crate::runtime::operation_record::provider_outcome(record)?
+                let outcome = crate::runtime::operation_record::provider_outcome(record)
                     .ok_or("failure outcome")?;
                 assert!(matches!(
                     (cut, outcome.decision),
@@ -409,10 +407,9 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
                         | (Cut::Retry, RoundDecision::RetryOutputLimit)
                 ));
             }
-            Cut::Interrupted | Cut::Expired | Cut::Shutdown | Cut::Oversized => assert!(matches!(
-                landed,
-                Some(DurableOperationState::OutcomeUnknown(_))
-            )),
+            Cut::Interrupted | Cut::Expired | Cut::Shutdown | Cut::Oversized => {
+                assert_eq!(landed, Some(PhaseKind::Unresolved));
+            }
         }
         reopened.shutdown().await?;
     }

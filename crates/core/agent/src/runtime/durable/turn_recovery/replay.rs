@@ -3,12 +3,10 @@
 //! round provider; none classifies a response, reads a finish reason or tool
 //! call blocks, or reads history to decide what a round asked for.
 
-use super::{
-    AgentError, DurableOperationKind, DurableOperationRecord, DurableOperationState, OperationId,
-    RuntimeOperationLedger, TurnId, controls,
-};
+use super::{DurableOperationKind, OperationId, RuntimeOperationLedger, TurnId, controls};
+use crate::runtime::LedgerOperation;
 use crate::runtime::operation_record::OperationClass;
-use crate::runtime::operation_record::typed::relay_unclaimed;
+use crate::runtime::operation_record::typed::PhaseKind;
 use crate::runtime::operation_record::{ProviderOutcome, RoundDecision, provider_outcome};
 use plakous_model::ModelOperationRoot;
 
@@ -17,7 +15,7 @@ use plakous_model::ModelOperationRoot;
 pub(super) fn newest_round(
     ledger: &RuntimeOperationLedger,
     turn_id: TurnId,
-) -> Option<&DurableOperationRecord> {
+) -> Option<&LedgerOperation> {
     ledger
         .operations()
         .into_iter()
@@ -30,41 +28,26 @@ pub(super) fn newest_round(
 }
 
 /// P's recorded outcome in any terminal attempt state.
-///
-/// # Errors
-///
-/// A record whose outcome does not decode is typed integrity.
 pub(super) fn newest_decision(
     ledger: &RuntimeOperationLedger,
     turn_id: TurnId,
-) -> Result<Option<(&DurableOperationRecord, ProviderOutcome)>, AgentError> {
-    let Some(record) = newest_round(ledger, turn_id) else {
-        return Ok(None);
-    };
+) -> Option<(&LedgerOperation, ProviderOutcome)> {
+    let record = newest_round(ledger, turn_id)?;
     if !matches!(
-        record.state(),
-        DurableOperationState::Completed(_)
-            | DurableOperationState::ProvenNotDispatched(_)
-            | DurableOperationState::OutcomeUnknown(_)
-            | DurableOperationState::Finalized(_)
+        record.class(),
+        OperationClass::Settled | OperationClass::Unresolved | OperationClass::Folded
     ) {
-        return Ok(None);
+        return None;
     }
-    Ok(provider_outcome(record)?.map(|outcome| (record, outcome)))
+    provider_outcome(record).map(|outcome| (record, outcome))
 }
 
 /// P is `Completed` with a `ToolBatch` decision: the round asked the harness
 /// for tools, and their exchange was never promoted.
-pub(super) fn completed_tool_batch(
-    ledger: &RuntimeOperationLedger,
-    turn_id: TurnId,
-) -> Result<bool, AgentError> {
-    Ok(
-        newest_decision(ledger, turn_id)?.is_some_and(|(record, outcome)| {
-            matches!(record.state(), DurableOperationState::Completed(_))
-                && outcome.decision == RoundDecision::ToolBatch
-        }),
-    )
+pub(super) fn completed_tool_batch(ledger: &RuntimeOperationLedger, turn_id: TurnId) -> bool {
+    newest_decision(ledger, turn_id).is_some_and(|(record, outcome)| {
+        record.completed() && outcome.decision == RoundDecision::ToolBatch
+    })
 }
 
 /// The round boundary a dispatched root rests on when P is `Finalized` with
@@ -81,31 +64,25 @@ pub(in crate::runtime) enum RoundBoundary {
 /// finalized with `ToolBatch` or `Continue`, and every other same-turn record
 /// finalized, an accepted control, or (after a tool batch) a live process
 /// session.
-///
-/// # Errors
-///
-/// A record whose outcome does not decode is typed integrity.
 pub(in crate::runtime) fn closing_round_boundary(
     ledger: &RuntimeOperationLedger,
     turn_id: TurnId,
     root: OperationId,
-) -> Result<Option<RoundBoundary>, AgentError> {
+) -> Option<RoundBoundary> {
     let records = ledger.operations();
     if !records.iter().any(|record| {
         record.operation_id() == root.0 && record.class() == OperationClass::Dispatched
     }) {
-        return Ok(None);
+        return None;
     }
-    let Some((provider, outcome)) = newest_decision(ledger, turn_id)? else {
-        return Ok(None);
-    };
+    let (provider, outcome) = newest_decision(ledger, turn_id)?;
     if !provider.is_folded() {
-        return Ok(None);
+        return None;
     }
     let boundary = match outcome.decision {
         RoundDecision::ToolBatch => RoundBoundary::Tool,
         RoundDecision::Continue => RoundBoundary::Model,
-        _ => return Ok(None),
+        _ => return None,
     };
     let closed = records.iter().all(|record| {
         record.operation_id() == root.0
@@ -115,29 +92,23 @@ pub(in crate::runtime) fn closing_round_boundary(
                 && record.turn() == Some(turn_id)
                 && matches!(record.kind(), DurableOperationKind::ProcessSession { .. })
                 && matches!(
-                    record.state(),
-                    DurableOperationState::Prepared | DurableOperationState::Dispatched
+                    record.class(),
+                    OperationClass::Prepared | OperationClass::Dispatched
                 ))
     });
-    Ok(closed.then_some(boundary))
+    closed.then_some(boundary)
 }
 
 /// A retained earlier round, for a note that says so: a same-turn provider
 /// `Finalized` with `ToolBatch` or `Continue`.
-///
-/// # Errors
-///
-/// A record whose outcome does not decode is typed integrity.
-pub(super) fn retained_round(record: &DurableOperationRecord) -> Result<bool, AgentError> {
-    if !record.is_folded() {
-        return Ok(false);
-    }
-    Ok(provider_outcome(record)?.is_some_and(|outcome| {
-        matches!(
-            outcome.decision,
-            RoundDecision::ToolBatch | RoundDecision::Continue
-        )
-    }))
+pub(super) fn retained_round(record: &LedgerOperation) -> bool {
+    record.is_folded()
+        && provider_outcome(record).is_some_and(|outcome| {
+            matches!(
+                outcome.decision,
+                RoundDecision::ToolBatch | RoundDecision::Continue
+            )
+        })
 }
 
 /// A decision whose consequence was a later dispatch that never happened.
@@ -157,32 +128,29 @@ pub(in crate::runtime) enum UnsentDecision {
 /// The decided-but-unsent rows of the closure table: root R dispatched, P
 /// finalized with a retry decision or settled with an overflow-fold
 /// decision, and nothing after P except same-turn accepted controls.
-///
-/// # Errors
-///
-/// A record whose outcome does not decode is typed integrity.
 pub(in crate::runtime) fn unsent_decision(
     ledger: &RuntimeOperationLedger,
     turn_id: TurnId,
     root: OperationId,
-) -> Result<Option<UnsentDecision>, AgentError> {
+) -> Option<UnsentDecision> {
     let records = ledger.operations();
     if !records.iter().any(|record| {
         record.operation_id() == root.0 && record.class() == OperationClass::Dispatched
     }) {
-        return Ok(None);
+        return None;
     }
-    let Some(provider) = newest_round(ledger, turn_id) else {
-        return Ok(None);
-    };
-    let relay = crate::runtime::operation_record::recorded_relay_locator(provider)?.is_some();
+    let provider = newest_round(ledger, turn_id)?;
+    let relay = crate::runtime::operation_record::recorded_relay_locator(provider).is_some();
     let finalized = provider.is_folded();
-    let completed = matches!(provider.state(), DurableOperationState::Completed(_));
-    let decision = provider_outcome(provider)?.map(|outcome| outcome.decision);
+    let completed = provider.completed();
+    let decision = provider_outcome(provider).map(|outcome| outcome.decision);
     let unsent = match decision {
         None if relay
-            && matches!(provider.state(), DurableOperationState::ProvenNotDispatched(evidence)
-            if relay_unclaimed(provider, evidence)) =>
+            && provider.operation().last_kind()
+                == Some(PhaseKind::Settled {
+                    not_dispatched: true,
+                })
+            && provider.relay_unclaimed() =>
         {
             UnsentDecision::Unclaimed
         }
@@ -195,7 +163,7 @@ pub(in crate::runtime) fn unsent_decision(
         // The fold decision leaves P Completed until the fold or the turn's
         // terminal commit finalizes it.
         Some(RoundDecision::OverflowFold) => UnsentDecision::Fold,
-        _ => return Ok(None),
+        _ => return None,
     };
     let closed = records.iter().all(|record| {
         record.operation_id() == root.0
@@ -203,5 +171,5 @@ pub(in crate::runtime) fn unsent_decision(
             || (record.operation_id() < provider.operation_id() && record.is_folded())
             || record.operation_id() == provider.operation_id()
     });
-    Ok(closed.then_some(unsent))
+    closed.then_some(unsent)
 }

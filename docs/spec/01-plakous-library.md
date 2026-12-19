@@ -326,8 +326,7 @@ completion, and local tools and refusals win.
 
 A round that finishes with a provider pause (`provider_continuation`) fails
 the turn with an incomplete-response model error: this build does not resume
-provider pauses. An open turn whose stored row still holds a pause frame from
-an earlier build makes the whole session open fail as corrupt.
+provider pauses, and no stored turn holds a pause to resume.
 
 When the round budget is exhausted, append a visible budget-spent instruction
 and emit its observation, then run exactly one ordinary-bounded wrap-up round
@@ -559,9 +558,15 @@ The runtime schema is independent of SQLite and portable export versions
 (chapter 00); its format epoch and schema revision are `ROW_FORMAT_EPOCH` and
 `ROW_SCHEMA_REVISION` (`crates/core/agent/src/session/rows.rs`). Product
 session and tree state live in the host's object stores, not canonical
-runtime authority (chapter 02, Section 2.2). An epoch-41 store is refused as
-`UnsupportedSchema`; its settled sessions move through session export
-(chapter 02, Section 2.5.1).
+runtime authority (chapter 02, Section 2.2). An epoch-42 or older store is
+refused as `UnsupportedSchema`; its settled sessions move through session
+export (chapter 02, Section 2.5.1).
+
+The operation ledger is stored as typed phases: each phase an operation
+reaches is one row whose body is that phase's typed value, and the ledger is
+the fold of those rows. A body carries no per-body digest; open reads a body
+only when it re-encodes to the exact stored bytes and refuses any other body
+as corrupt. A mutating effect's claim carries its digest as a field.
 
 Native runtime uses one connection behind a mutex, never async-worker
 SQLite. `SessionBackend::memory` runs the same row engine on a private
@@ -604,8 +609,9 @@ the next open.
 Prune and delete remove rows in bounded batches; restart resumes pending
 reclamation. Feed retention and incremental vacuum run under the same writer
 fence. Open creates the schema in an empty file and otherwise checks its
-application id and schema revision; any other identity, including epoch 41,
-is `UnsupportedSchema` and moves only through export. Wrong identity, a
+application id and schema revision; any other identity, including epoch 42,
+is `UnsupportedSchema` and moves only through export. Open refuses before it
+writes anything to the file. Wrong identity, a
 malformed file or a damaged expected schema is never permission to replace
 state. Failures log redacted SQLite or static categories, never paths, SQL,
 credentials or backend text.
@@ -614,10 +620,15 @@ credentials or backend text.
 
 Before dispatch the driver commits a started row for each model round and each
 mutating tool invocation (local, MCP or image), binding call id, canonical
-tool, validated arguments and approval. Completion commits the result.
-Executors supply no recovery metadata or idempotency keys. A mutating
-invocation with a started row and no result is interrupted: it may have acted,
-and nothing replays it automatically.
+tool, validated arguments and approval. The dispatched phase of a mutating
+invocation is committed on its own, before its executor runs; no commit
+records it together with that invocation's settlement. The one exception is
+operator effect evidence for an interrupted invocation that was prepared or
+claimed but never recorded as dispatched: that commit records the dispatch
+and the operator's settlement together, and executes nothing. Completion
+commits the result. Executors supply no recovery metadata or idempotency keys.
+A mutating invocation with a started row and no result is interrupted: it may
+have acted, and nothing replays it automatically.
 
 An ordinary model round relayed through the credential gateway also records
 its `RelayTransmission` locator (Section 7.5) in its started row, never caller
@@ -4612,17 +4623,15 @@ the Lark grammars. The pragma parser is adapted from upstream Codex
 ### 9.2 Retired local composition
 
 The native agent has no programmatic-composition driver: every tool call is a
-Direct call. No epoch-42 store holds a composition operation, an interpreter
+Direct call. No epoch-43 store holds a composition operation, an interpreter
 observation or a composition marker, because composition was retired before
 the epoch-42 cut and older stores are refused in place (chapter 00), so the
 agent decodes none of them. The stored encodings keep only names that change
-at the next format cut:
+at a later format cut:
 
 - `ToolPresentationMode::{LocalComposition, LocalCompositionOnly}` and
   `ToolCallerLineage::LocalProgrammatic` in the model crate;
 - `FeedOperationKind::CodeCell` and `FeedCallerLineage::LocalProgrammatic`;
-- the unused `tool_calls` kind codes 2 to 4 and the always-null `parent_op`
-  column, which a store read refuses as corrupt when set;
 - the `interpreter` member of the context column, always `null`, and the
   always-absent `parent_call_id` of tool caller lineage.
 

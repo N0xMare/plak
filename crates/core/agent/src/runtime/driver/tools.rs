@@ -17,9 +17,9 @@ use crate::runtime::observation::{
     bounded_rejection_detail, normalized_tool_failure, rejected_tool_call_observation,
     tool_result_observation_with_subject,
 };
-use crate::runtime::operation_record::typed::{CallReport, CallRequest};
+use crate::runtime::operation_record::typed::{CallPhase, CallRequest, CallUnobserved, Phase};
 use crate::runtime::operation_record::{
-    canonical_tool_operation_binding, tool_operation_binding, tool_operation_terminal_state,
+    canonical_tool_operation_binding, tool_operation_binding, tool_operation_terminal_phase,
 };
 use crate::runtime::terminal::cancelled_error;
 use crate::runtime::{
@@ -27,9 +27,8 @@ use crate::runtime::{
 };
 use crate::tool_runtime::{AuthorizedToolInvocation, EffectDispatchIntent, PendingEffectDecision};
 use crate::{
-    AgentError, AgentErrorKind, AgentEventKind, DurableOperationKind, DurableOperationState,
-    EventContext, SessionStoreError, ToolAuditIdentity, ToolCallAttemptIdentity,
-    ToolCallerLineageView,
+    AgentError, AgentErrorKind, AgentEventKind, DurableOperationKind, EventContext,
+    SessionStoreError, ToolAuditIdentity, ToolCallAttemptIdentity, ToolCallerLineageView,
 };
 use futures_util::StreamExt;
 
@@ -379,7 +378,7 @@ impl Driver {
                     binding,
                     call: Box::new(pending.call.clone()),
                 }
-                .to_component();
+                .bounded();
                 Ok((
                     DurableOperationKind::Effect {
                         turn_id: batch.command.turn_id,
@@ -491,7 +490,7 @@ impl Driver {
                     call: call.clone(),
                     intent: effect_intent_bytes(&intent)?,
                 }))
-                .to_component();
+                .bounded();
                 let operation_id = self
                     .prepare_operation(command.turn_id, kind, request, None)
                     .await?;
@@ -582,7 +581,7 @@ impl Driver {
                     call: pending.call.clone(),
                     intent: effect_intent_bytes(&pending.intent)?,
                 }))
-                .to_component();
+                .bounded();
                 Ok((
                     DurableOperationKind::Effect {
                         turn_id: command.turn_id,
@@ -614,7 +613,7 @@ impl Driver {
             let entry = batch.result_entry_ids[pending.index];
             let claimed = self.mint_claimed_effect(*pending.authorized, *pending.intent, claim)?;
             progress.operations.push(operation_id);
-            dispatch.push((operation_id, DurableOperationState::Dispatched));
+            dispatch.push((operation_id, Phase::Dispatched));
             executions.push(self.indexed_tool_future(
                 command,
                 attempt_id,
@@ -801,7 +800,7 @@ impl Driver {
                             binding: canonical_tool_operation_binding(index, &invocation)?,
                             call: Box::new(call.clone()),
                         }
-                        .to_component();
+                        .bounded();
                         let operation_id = self
                             .prepare_operation(command.turn_id, kind, request, None)
                             .await?;
@@ -833,7 +832,7 @@ impl Driver {
                                 call: call.clone(),
                                 intent: effect_intent_bytes(&intent)?,
                             }))
-                            .to_component();
+                            .bounded();
                         let operation_id = self
                             .prepare_operation(command.turn_id, kind, request, None)
                             .await?;
@@ -901,7 +900,7 @@ impl Driver {
             result_entry: result_entry_id,
             execution: Box::new(execution.clone()),
         }
-        .to_component();
+        .bounded();
         let operation_id = self
             .prepare_operation(
                 turn_id,
@@ -918,7 +917,7 @@ impl Driver {
         self.transition_operation(
             turn_id,
             operation_id,
-            tool_operation_terminal_state(&Ok(execution.clone()), false, result_entry_id)?,
+            tool_operation_terminal_phase(&Ok(execution.clone()), false, result_entry_id)?,
         )
         .await?;
         Ok(operation_id)
@@ -1140,7 +1139,7 @@ impl Driver {
         if *self.tool_preempt.borrow() == plakous_tools::ToolPreempt::Steer {
             for call in calls {
                 let execution = self.superseded_tool_execution(&call.call)?;
-                let terminal = tool_operation_terminal_state(
+                let terminal = tool_operation_terminal_phase(
                     &Ok(execution.clone()),
                     false,
                     call.result_entry_id,
@@ -1162,7 +1161,7 @@ impl Driver {
             command.turn_id,
             calls
                 .iter()
-                .map(|call| (call.operation_id, DurableOperationState::Dispatched))
+                .map(|call| (call.operation_id, Phase::Dispatched))
                 .collect(),
         )
         .await?;
@@ -1339,15 +1338,14 @@ impl Driver {
             .iter()
             .map(|execution| {
                 if execution.uncertainty.is_some() {
-                    let evidence =
-                        CallReport::effect(execution.result_entry_id, &execution.result)?
-                            .to_component()?;
+                    let reported =
+                        CallUnobserved::reported(execution.result_entry_id, &execution.result)?;
                     return Ok((
                         execution.operation_id,
-                        DurableOperationState::OutcomeUnknown(evidence),
+                        Phase::Call(CallPhase::Unresolved(reported)),
                     ));
                 }
-                tool_operation_terminal_state(
+                tool_operation_terminal_phase(
                     &execution.result,
                     execution.dispatched,
                     execution.result_entry_id,

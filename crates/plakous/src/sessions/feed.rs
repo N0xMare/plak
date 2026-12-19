@@ -775,7 +775,7 @@ impl AgentSessions {
                 if op == 0 || op >= source.ledger().next_op() {
                     return Err(not_held("the feed checkpoint does not hold this call"));
                 }
-                let RowsAt::Call(phases) = self
+                let RowsAt::Call { phases, .. } = self
                     .store
                     .rows_at(RowsRead {
                         session: request.session,
@@ -856,7 +856,7 @@ impl AgentSessions {
         let Some(op) = found.flatten() else {
             return Ok(FeedCallOutcome::NotRetained);
         };
-        let RowsAt::Call(phases) = self
+        let RowsAt::Call { phases, .. } = self
             .store
             .rows_at(RowsRead {
                 session: locator.session_id,

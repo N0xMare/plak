@@ -2,30 +2,26 @@
 //! (spec 01 section 13), and how each folded debt closes.
 
 use super::{
-    abandoned_compaction_evidence, abandoned_effect_evidence, abandoned_operation_evidence,
-    abandoned_process_evidence, abandoned_turn_segment, abandoned_turn_segment_with_note,
-    close_as_unobserved, controls, finalize_not_started, model_round_boundary, replay,
-    root_is_only_turn_operation, terminal_turn_usage, unsent_decision,
+    abandoned_turn_segment, abandoned_turn_segment_with_note, close_as_unobserved, controls,
+    finalize_not_started, model_round_boundary, replay, root_is_only_turn_operation,
+    terminal_turn_usage, unsent_decision,
 };
+use crate::runtime::LedgerOperation;
 use crate::runtime::continuation::{decode_restored_continuation, runtime_manifest_error};
 use crate::runtime::durable::{AbandonedRoot, AbandonedTurnRecoveryFold};
-use crate::runtime::operation_record::OperationClass;
-use crate::runtime::operation_record::pending_steering;
 use crate::runtime::operation_record::typed::{
-    CallReport, CommandReport, NotApplied, relay_unclaimed,
+    CallPhase, CallReport, CommandPhase, CommandReport, Fold, NotApplied, Phase, PhaseKind,
 };
+use crate::runtime::operation_record::{OperationClass, kept_fold, pending_steering};
 use crate::runtime::terminal::{
     DurableAgentError, DurableTerminalOutcome, PendingTerminalResultRecord,
     TERMINAL_RESULT_RECORD_VERSION, finalized_operation_evidence,
 };
 use crate::runtime::{AbandonedTurnClaim, AbandonmentCause, OperationId};
 use crate::{
-    AgentError, AgentErrorKind, CheckpointId, DriverState, DurableOperationKind,
-    DurableOperationRecord, DurableOperationState, DurableOperationTransition, RecoveryAction,
+    AgentError, AgentErrorKind, CheckpointId, DriverState, DurableOperationKind, RecoveryAction,
     RecoveryObligation, RecoveryObligationKind, RuntimeOperationLedger, SessionStoreError,
 };
-#[cfg(test)]
-use crate::{RuntimeComponentKind, runtime::continuation::runtime_component};
 use plakous_model::{Digest, HistorySegment, TurnId};
 
 /// Where one turn-owned obligation lands in an abandonment fold.
@@ -62,62 +58,66 @@ pub(super) struct TurnFoldFacts<'a> {
 pub(super) fn turn_row(
     facts: &TurnFoldFacts<'_>,
     obligation: &RecoveryObligation,
-    record: &DurableOperationRecord,
+    record: &LedgerOperation,
     root_open: bool,
 ) -> Option<TurnRow> {
-    use DurableOperationState as State;
     use RecoveryAction as Action;
     use RecoveryObligationKind as Kind;
 
     // The manifest already checked the kind and action against this record.
     // A missing effect result never grants permission to run the tool again.
     let id = record.operation_id();
-    match (obligation.kind(), obligation.action(), record.state()) {
-        (Kind::Command, Action::ProvenNotDispatched, _)
+    let completed = record.completed();
+    let not_dispatched = record.operation().last_kind()
+        == Some(PhaseKind::Settled {
+            not_dispatched: true,
+        });
+    match (obligation.kind(), obligation.action()) {
+        (Kind::Command, Action::ProvenNotDispatched)
             if root_open
                 && root_is_only_turn_operation(facts.ledger, facts.turn_id, OperationId(id)) =>
         {
             Some(TurnRow::Root)
         }
-        (Kind::Command, Action::FinalizationRequired, State::Dispatched) if root_open => {
+        (Kind::Command, Action::FinalizationRequired)
+            if root_open && record.class() == OperationClass::Dispatched =>
+        {
             Some(TurnRow::Root)
         }
-        (Kind::Effect, Action::FinalizationRequired, State::Completed(_))
-            if facts.root_dispatched && asking_round_completed(facts, record) =>
+        (Kind::Effect, Action::FinalizationRequired)
+            if completed && facts.root_dispatched && asking_round_completed(facts, record) =>
         {
             Some(TurnRow::CompletedUnadded)
         }
-        (Kind::Effect, Action::EffectEvidenceRequired, State::ProvenNotDispatched(_)) => {
+        (Kind::Effect, Action::EffectEvidenceRequired) if not_dispatched => {
             Some(TurnRow::EffectUnrun)
         }
-        (Kind::Effect, Action::EffectEvidenceRequired, _) => Some(TurnRow::EffectUncertain),
-        (Kind::ProviderAttempt, Action::ProviderEvidenceRequired, _) => {
+        (Kind::Effect, Action::EffectEvidenceRequired) => Some(TurnRow::EffectUncertain),
+        (Kind::ProviderAttempt, Action::ProviderEvidenceRequired) => {
             Some(TurnRow::ProviderUncertain)
         }
-        (Kind::ProcessSession, Action::EffectEvidenceRequired, _) => {
-            Some(TurnRow::ProcessUncertain)
+        (Kind::ProcessSession, Action::EffectEvidenceRequired) => Some(TurnRow::ProcessUncertain),
+        (Kind::ProviderAttempt | Kind::ProcessSession, Action::FinalizationRequired)
+            if completed =>
+        {
+            Some(TurnRow::Settled)
         }
-        (
-            Kind::ProviderAttempt | Kind::ProcessSession,
-            Action::FinalizationRequired,
-            State::Completed(_),
-        ) => Some(TurnRow::Settled),
-        (
-            Kind::ProviderAttempt,
-            Action::FinalizationRequired,
-            State::ProvenNotDispatched(evidence),
-        ) if relay_unclaimed(record, evidence) => Some(TurnRow::Settled),
-        (Kind::EffectDecision, action, state) if facts.closed_decision == Some(id) => {
-            decision_row(action, state)
+        (Kind::ProviderAttempt, Action::FinalizationRequired)
+            if not_dispatched && record.relay_unclaimed() =>
+        {
+            Some(TurnRow::Settled)
+        }
+        (Kind::EffectDecision, action) if facts.closed_decision == Some(id) => {
+            decision_row(action, record.class())
         }
         _ => None,
     }
 }
 
-fn decision_row(action: RecoveryAction, state: &DurableOperationState) -> Option<TurnRow> {
-    match (action, state) {
-        (RecoveryAction::RestoreEffectDecision, DurableOperationState::DecisionRequired(_))
-        | (RecoveryAction::ProvenNotDispatched, DurableOperationState::Prepared) => {
+fn decision_row(action: RecoveryAction, class: OperationClass) -> Option<TurnRow> {
+    match (action, class) {
+        (RecoveryAction::RestoreEffectDecision, OperationClass::DecisionRequired)
+        | (RecoveryAction::ProvenNotDispatched, OperationClass::Prepared) => {
             Some(TurnRow::EffectUnrun)
         }
         _ => None,
@@ -125,7 +125,7 @@ fn decision_row(action: RecoveryAction, state: &DurableOperationState) -> Option
 }
 
 /// Whether the turn's provider round that asked for this effect completed.
-fn asking_round_completed(facts: &TurnFoldFacts<'_>, effect: &DurableOperationRecord) -> bool {
+fn asking_round_completed(facts: &TurnFoldFacts<'_>, effect: &LedgerOperation) -> bool {
     let DurableOperationKind::Effect { attempt_id, .. } = effect.kind() else {
         return false;
     };
@@ -134,7 +134,7 @@ fn asking_round_completed(facts: &TurnFoldFacts<'_>, effect: &DurableOperationRe
             DurableOperationKind::Provider { attempt_id: provider_attempt, .. }
             if provider_attempt == attempt_id)
             && provider.turn() == Some(facts.turn_id)
-            && matches!(provider.state(), DurableOperationState::Completed(_))
+            && provider.completed()
     })
 }
 
@@ -169,10 +169,11 @@ pub(super) fn abandonment_segment(facts: &ClosureFacts<'_>) -> Result<HistorySeg
         );
     }
     if claim == AbandonedTurnClaim::CompactionNotApplied
-        && source.ledger().operations().into_iter().any(|record| {
-            record.turn() == Some(turn_id)
-                && replay::retained_round(record).is_ok_and(|retained| retained)
-        })
+        && source
+            .ledger()
+            .operations()
+            .into_iter()
+            .any(|record| record.turn() == Some(turn_id) && replay::retained_round(record))
     {
         return abandoned_turn_segment_with_note(
             turn_id,
@@ -245,20 +246,15 @@ pub(super) fn abandonment_segment(facts: &ClosureFacts<'_>) -> Result<HistorySeg
 pub(super) fn close_uncertain_operations(
     mut ledger: RuntimeOperationLedger,
     fold: &AbandonedTurnRecoveryFold,
-    checkpoint_id: CheckpointId,
 ) -> Result<RuntimeOperationLedger, AgentError> {
-    let unknown = [
-        (&fold.provider_operations, abandoned_operation_evidence()?),
-        (&fold.effect_operations, abandoned_effect_evidence()?),
-        (&fold.process_operations, abandoned_process_evidence()?),
-        (
-            &fold.compaction_operations,
-            abandoned_compaction_evidence()?,
-        ),
-    ];
-    for (operations, evidence) in unknown {
+    for operations in [
+        &fold.provider_operations,
+        &fold.effect_operations,
+        &fold.process_operations,
+        &fold.compaction_operations,
+    ] {
         for operation in operations {
-            ledger = close_as_unobserved(&ledger, *operation, &evidence, checkpoint_id)?;
+            ledger = close_as_unobserved(&ledger, *operation, false)?;
         }
     }
     Ok(ledger)
@@ -283,11 +279,11 @@ pub(super) fn finalize_retained_operations(
             .operation(operation.0)
             .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
         if controls::same_turn_control(&ledger, record, fold.turn_id) {
-            ledger = controls::settle_control(&ledger, record, checkpoint_id)?;
+            ledger = controls::settle_control(&ledger, record)?;
             continue;
         }
         if record.class() == OperationClass::DecisionRequired {
-            ledger = close_unmade_decision(&ledger, source, operation.0, checkpoint_id)?;
+            ledger = close_unmade_decision(&ledger, source, operation.0)?;
             continue;
         }
         if record.class() == OperationClass::Prepared {
@@ -298,34 +294,23 @@ pub(super) fn finalize_retained_operations(
             && pending_steering(source, record, fold.turn_id)
         {
             ledger = ledger
-                .transition_operation(
+                .advance(
                     operation.0,
-                    DurableOperationTransition::new(
-                        checkpoint_id,
-                        DurableOperationState::Completed(
-                            CommandReport::NotApplied(NotApplied::SteerUnapplied)
-                                .to_component(None)?,
-                        ),
-                    ),
+                    [Phase::Command(CommandPhase::Settled {
+                        not_dispatched: false,
+                        report: CommandReport::NotApplied(NotApplied::SteerUnapplied),
+                    })],
                 )
                 .map_err(runtime_manifest_error)?;
         }
-        let evidence = ledger
+        let fold = ledger
             .operation(operation.0)
-            .and_then(|record| match record.state() {
-                DurableOperationState::Completed(evidence)
-                | DurableOperationState::ProvenNotDispatched(evidence) => Some(evidence.clone()),
-                _ => None,
-            })
+            .filter(|record| record.class() == OperationClass::Settled)
+            .map(kept_fold)
+            .transpose()?
             .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
         ledger = ledger
-            .transition_operation(
-                operation.0,
-                DurableOperationTransition::new(
-                    checkpoint_id,
-                    DurableOperationState::Finalized(evidence),
-                ),
-            )
+            .advance(operation.0, [fold])
             .map_err(runtime_manifest_error)?;
     }
     Ok(ledger)
@@ -338,7 +323,6 @@ fn close_unmade_decision(
     ledger: &RuntimeOperationLedger,
     source: &DriverState,
     operation: u64,
-    checkpoint_id: CheckpointId,
 ) -> Result<RuntimeOperationLedger, AgentError> {
     let Ok(frame) = decode_restored_continuation(source) else {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
@@ -346,23 +330,16 @@ fn close_unmade_decision(
     if frame.decision_operation.0 != operation {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     }
-    let evidence = CallReport::Decision {
+    let report = CallReport::Decision {
         binding: frame.decision.binding_digest(),
         resolution: crate::EffectDecisionResolution::Shutdown,
-    }
-    .to_component()?;
+    };
     ledger
-        .transition_operation_many(
+        .advance(
             operation,
             [
-                DurableOperationTransition::new(
-                    checkpoint_id,
-                    DurableOperationState::ProvenNotDispatched(evidence.clone()),
-                ),
-                DurableOperationTransition::new(
-                    checkpoint_id,
-                    DurableOperationState::Finalized(evidence),
-                ),
+                Phase::Call(CallPhase::settled(report, true)),
+                Phase::Call(CallPhase::Folded(Fold::Kept)),
             ],
         )
         .map_err(runtime_manifest_error)
@@ -410,16 +387,12 @@ fn cancel_dispatched_root(
         operation_id: fold.root_operation,
         outcome: DurableTerminalOutcome::Cancelled(cancelled),
         usage: terminal_turn_usage(facts.source.ledger(), fold.turn_id)?,
-    }))
-    .to_component(None)?;
+    }));
     let finalized = finalized_operation_evidence(&pending, checkpoint_id, history_identity)?;
     ledger
-        .transition_operation(
+        .advance(
             fold.root_operation.0,
-            DurableOperationTransition::new(
-                checkpoint_id,
-                DurableOperationState::Finalized(finalized),
-            ),
+            [Phase::Command(CommandPhase::Closed(finalized))],
         )
         .map_err(runtime_manifest_error)
 }
@@ -498,25 +471,19 @@ mod decision_row_tests {
     /// owing finalization) has no row, so a closing open restores or refuses
     /// rather than calling the effect it authorized unrun.
     #[test]
-    fn only_an_unmade_decision_folds_as_an_unrun_effect() -> Result<(), AgentError> {
-        let evidence = runtime_component(RuntimeComponentKind::Operation, b"decided".to_vec())?;
+    fn only_an_unmade_decision_folds_as_an_unrun_effect() {
         assert_eq!(
             decision_row(
                 RecoveryAction::ProvenNotDispatched,
-                &DurableOperationState::Prepared
+                OperationClass::Prepared
             ),
             Some(TurnRow::EffectUnrun)
         );
-        for state in [
-            DurableOperationState::Completed(evidence.clone()),
-            DurableOperationState::ProvenNotDispatched(evidence.clone()),
-            DurableOperationState::Finalized(evidence),
-        ] {
+        for class in [OperationClass::Settled, OperationClass::Folded] {
             assert_eq!(
-                decision_row(RecoveryAction::FinalizationRequired, &state),
+                decision_row(RecoveryAction::FinalizationRequired, class),
                 None
             );
         }
-        Ok(())
     }
 }

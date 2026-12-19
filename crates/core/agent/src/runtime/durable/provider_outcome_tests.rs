@@ -8,13 +8,16 @@ use crate::runtime::operation_record::{
 use plakous_model::{ResponseStarted, UsageUpdate};
 use plakous_test_support::{ExpectedRequest, ModelScenario, ScenarioStart, ScenarioStep};
 
-/// The outcome records of `turn_id`'s round providers, oldest first.
-fn round_outcomes(checkpoint: &DriverState, turn_id: TurnId) -> TestResult<Vec<ProviderOutcome>> {
-    let mut records = checkpoint
+/// `turn_id`'s round providers in `checkpoint`.
+fn turn_rounds(
+    checkpoint: &DriverState,
+    turn_id: TurnId,
+) -> impl Iterator<Item = &LedgerOperation> {
+    checkpoint
         .ledger()
         .operations()
         .into_iter()
-        .filter(|record| {
+        .filter(move |record| {
             matches!(
                 record.kind(),
                 DurableOperationKind::Provider {
@@ -23,14 +26,38 @@ fn round_outcomes(checkpoint: &DriverState, turn_id: TurnId) -> TestResult<Vec<P
                 } if *turn == turn_id
             )
         })
-        .collect::<Vec<_>>();
-    records.sort_by_key(|record| record.operation_id());
+}
+
+fn outcomes<'a>(
+    records: impl IntoIterator<Item = &'a LedgerOperation>,
+) -> TestResult<Vec<ProviderOutcome>> {
     records
         .into_iter()
         .map(|record| -> TestResult<ProviderOutcome> {
-            Ok(provider_outcome(record)?.ok_or("round provider without an outcome record")?)
+            Ok(provider_outcome(record).ok_or("round provider without an outcome record")?)
         })
         .collect()
+}
+
+/// The outcome records of `turn_id`'s round providers, oldest first.
+fn round_outcomes(checkpoint: &DriverState, turn_id: TurnId) -> TestResult<Vec<ProviderOutcome>> {
+    outcomes(turn_rounds(checkpoint, turn_id))
+}
+
+/// The outcome records of every round `turn_id` committed, oldest first,
+/// each as the newest commit holding it recorded it. A closed turn's
+/// checkpoint holds only the rounds its close retained.
+fn committed_round_outcomes(
+    store: &TestCreateStore,
+    turn_id: TurnId,
+) -> TestResult<Vec<ProviderOutcome>> {
+    let mut rounds = BTreeMap::new();
+    for (checkpoint, _) in lock_mutex(&store.accepted_commits).iter() {
+        for record in turn_rounds(checkpoint, turn_id) {
+            rounds.insert(record.operation_id(), record.clone());
+        }
+    }
+    outcomes(rounds.values())
 }
 
 fn failed_attempt(usage: Usage, error: ModelError) -> TestResult<ModelScenario> {
@@ -100,11 +127,19 @@ pub(super) async fn scripted_turn_with(
     telemetry: Option<Arc<TelemetryEmitter>>,
 ) -> TestResult<(TurnResult, Vec<ProviderOutcome>)> {
     let directory = tempfile::tempdir()?;
-    let (agent, model) = scripted_agent(create, directory.path(), scenarios, telemetry).await?;
+    let store = Arc::new(TestCreateStore::recording_snapshots());
+    let (agent, model) = scripted_agent(
+        create,
+        directory.path(),
+        scenarios,
+        telemetry,
+        store.clone(),
+    )
+    .await?;
     let turn = agent.prompt("scripted").await?;
     let turn_id = turn.id();
     let result = turn.result().await?;
-    let outcomes = round_outcomes(result.checkpoint(), turn_id)?;
+    let outcomes = committed_round_outcomes(&store, turn_id)?;
     assert_eq!(model.remaining_scenarios(), 0);
     agent.shutdown().await?;
     Ok((result, outcomes))
@@ -115,6 +150,7 @@ async fn scripted_agent(
     directory: &std::path::Path,
     scenarios: Vec<ModelScenario>,
     telemetry: Option<Arc<TelemetryEmitter>>,
+    store: Arc<TestCreateStore>,
 ) -> TestResult<(Agent, Arc<plakous_test_support::ScriptedModel>)> {
     let workspace = Arc::new(WorkspacePolicy::host(directory, ".")?);
     let descriptor = durable_test_descriptor("test.route")?;
@@ -151,10 +187,7 @@ async fn scripted_agent(
         Some(telemetry) => builder.telemetry(telemetry),
         None => builder,
     };
-    let sessions = DurableSessionRuntime::current(
-        Arc::new(TestCreateStore::default()),
-        RuntimeDurability::Required,
-    )?;
+    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
     Ok((sessions.create(create, builder).await?, model))
 }
 
@@ -203,6 +236,7 @@ async fn driver_model_failure_hook_skips_cancel_and_shutdown() -> TestResult {
             directory.path(),
             vec![ModelScenario::new(ExpectedRequest::Any, start, Vec::new())],
             Some(Arc::new(TelemetryEmitter::enabled(sink.clone()))),
+            Arc::new(TestCreateStore::default()),
         )
         .await?;
         let turn = agent.prompt("trigger model attempt").await?;
@@ -383,10 +417,8 @@ async fn completed_rounds_record_tool_batch_continue_and_terminal_at_stream_end(
         .with_assistant_continuations([1])
         .with_report_usage(),
     );
-    let sessions = DurableSessionRuntime::current(
-        Arc::new(TestCreateStore::default()),
-        RuntimeDurability::Required,
-    )?;
+    let store = Arc::new(TestCreateStore::recording_snapshots());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:provider-outcome-rounds",
@@ -397,7 +429,7 @@ async fn completed_rounds_record_tool_batch_continue_and_terminal_at_stream_end(
     let turn_id = turn.id();
     let result = turn.result().await?;
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
-    let outcomes = round_outcomes(result.checkpoint(), turn_id)?;
+    let outcomes = committed_round_outcomes(&store, turn_id)?;
     assert_eq!(
         outcomes
             .iter()
@@ -440,10 +472,8 @@ async fn a_restored_frame_resumes_with_the_budgets_its_decision_recorded() -> Te
         )
         .with_scripted_tool_calls([(0, "probe", "{}".to_owned())]),
     );
-    let sessions = DurableSessionRuntime::current(
-        Arc::new(TestCreateStore::default()),
-        RuntimeDurability::Required,
-    )?;
+    let store = Arc::new(TestCreateStore::recording_snapshots());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let (parked, address, turn_id) = park_at_a_decision(
         &sessions,
         "provider-outcome-frame",
@@ -469,7 +499,7 @@ async fn a_restored_frame_resumes_with_the_budgets_its_decision_recorded() -> Te
     };
     let result = allow_the_restored_decision(&turn).await?;
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
-    let outcomes = round_outcomes(result.checkpoint(), turn_id)?;
+    let outcomes = committed_round_outcomes(&store, turn_id)?;
     assert_eq!(
         outcomes
             .iter()
@@ -486,7 +516,11 @@ async fn a_restored_frame_resumes_with_the_budgets_its_decision_recorded() -> Te
 async fn an_overflow_refusal_records_the_fold_decision_before_the_fold() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let (agent, _model) = provider_overflow_agent(workspace, 0xA2_3000, &[2])?;
+    let (builder, _model) = provider_overflow_builder(workspace, 0xA2_3000, &[2])?;
+    let store = Arc::new(TestCreateStore::recording_snapshots());
+    let agent = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Disabled)?
+        .create("create:provider-outcome-overflow", builder)
+        .await?;
     for prompt in ["older replaceable intent", "second older intent"] {
         let result = agent.prompt(prompt).await?.result().await?;
         assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
@@ -497,7 +531,7 @@ async fn an_overflow_refusal_records_the_fold_decision_before_the_fold() -> Test
     let turn_id = turn.id();
     let result = turn.result().await?;
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
-    let outcomes = round_outcomes(result.checkpoint(), turn_id)?;
+    let outcomes = committed_round_outcomes(&store, turn_id)?;
     assert_eq!(
         outcomes
             .iter()
@@ -546,13 +580,15 @@ fn terminal_outcomes_reject_pending_steering() -> TestResult {
         budgets: TurnBudgets::default(),
         steering: vec![OperationId(1)],
     };
-    let bytes = serde_json::to_vec(&("provider-outcome-v2", &outcome))?;
-    let evidence = runtime_component(RuntimeComponentKind::Operation, bytes)?;
-    assert!(ProviderOutcome::decode(&evidence).is_err());
+    let root = ModelOperationRoot::Turn(TurnId::try_from(uuid::Uuid::from_u128(1))?);
+    let evidence = |outcome: &ProviderOutcome| {
+        crate::runtime::operation_record::typed::AttemptEvidence::Round(Box::new(outcome.clone()))
+    };
+    assert!(!evidence(&outcome).belongs_to(root));
     let continuing = ProviderOutcome {
         decision: RoundDecision::Continue,
         ..outcome
     };
-    assert!(ProviderOutcome::decode(&continuing.component()?)?.is_some());
+    assert!(evidence(&continuing).belongs_to(root));
     Ok(())
 }

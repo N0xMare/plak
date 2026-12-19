@@ -2,9 +2,9 @@
 
 use super::{
     COMMITTED_PRESSURE_FOLD_CAP, CompactionDetail, FAILED_PAID_FOLD_CAP, MANUAL_COMPACTION_REMEDY,
-    PAID_FOLD_BACKOFF_ROUNDS, TurnCompactionOutcome, compaction_endpoint_refusal,
-    compaction_refusal_reason, failed_paid_fold, has_zero_headroom,
-    paid_fold_failed_since_last_round,
+    PAID_FOLD_BACKOFF_ROUNDS, PaidFoldHistory, TurnCompactionOutcome, compaction_endpoint_refusal,
+    compaction_refusal_reason, has_zero_headroom, paid_fold_failed_since_last_round,
+    paid_fold_history,
 };
 use crate::input::UserInput;
 use crate::runtime::compaction::request::{
@@ -16,18 +16,16 @@ use crate::runtime::compaction::{CompactOrigin, DurableCompactionIdentity, Fence
 use crate::runtime::driver::Driver;
 use crate::runtime::durable::DurableSessionAddress;
 use crate::runtime::observation::compaction_session_event_outcome;
-use crate::runtime::operation_record::OperationFold;
 use crate::runtime::{ArtifactTransition, OperationId, PromptCommand};
 use crate::{
     AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentCompactionReason, AgentError,
     AgentErrorKind, AgentEventKind, CompactionEventOutcome, CompactionEventReason,
-    CompactionMeasure, CompactionMeasurement, CompactionVerdict, DurableOperationKind,
-    EventContext, MAX_RUNTIME_RECORDS, MeasuredFit, SEGMENT_PRESSURE_SEGMENTS,
-    SEGMENT_REFUSAL_SEGMENTS, TelemetryObservationKind,
+    CompactionMeasure, CompactionMeasurement, CompactionVerdict, EventContext, MAX_RUNTIME_RECORDS,
+    MeasuredFit, SEGMENT_PRESSURE_SEGMENTS, SEGMENT_REFUSAL_SEGMENTS, TelemetryObservationKind,
 };
 use plakous_model::{
     ContextHistoryPlan, ContextStatus, ConversationItem, ModelError, ModelErrorKind,
-    ModelErrorPhase, ModelOperationRoot, TurnId,
+    ModelErrorPhase, TurnId,
 };
 use std::time::Duration;
 
@@ -72,40 +70,14 @@ impl Driver {
         // paid finalization fences, not placeholder commits or provider success:
         // a completed summary can still fail the shrink proof and be billed.
         let checkpoint = self.authority.checkpoint();
-        let operations = checkpoint.ledger().operations();
-        let Some(start) = operations.iter().position(|record| {
-            matches!(record.kind(), DurableOperationKind::Command { turn_id: Some(root) } if *root == turn_id)
-        }) else {
+        let Some(PaidFoldHistory {
+            failures,
+            consecutive_failures,
+            rounds,
+        }) = paid_fold_history(checkpoint.ledger(), turn_id)
+        else {
             return;
         };
-        let mut failures = 0;
-        let mut consecutive_failures = 0;
-        let mut rounds = 0;
-        for record in &operations[start..] {
-            if !record.is_folded() {
-                continue;
-            }
-            match record.kind() {
-                DurableOperationKind::Provider {
-                    root: ModelOperationRoot::SessionWorkflow(_),
-                    ..
-                } => {
-                    if record.fold().ok().flatten() == Some(OperationFold::CompactionApplied) {
-                        consecutive_failures = 0;
-                        rounds = 0;
-                    } else if failed_paid_fold(record) {
-                        failures += 1;
-                        consecutive_failures += 1;
-                        rounds = 0;
-                    }
-                }
-                DurableOperationKind::Provider {
-                    root: ModelOperationRoot::Turn(root),
-                    ..
-                } if *root == turn_id => rounds += 1,
-                _ => {}
-            }
-        }
         if failures >= FAILED_PAID_FOLD_CAP {
             return;
         }

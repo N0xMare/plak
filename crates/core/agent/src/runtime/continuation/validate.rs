@@ -1,9 +1,9 @@
 use super::{
     Actor, AgentError, CompiledProviderConfiguration, Digest, DriverState, DurableOperationKind,
-    DurableOperationState, ModelRequest, OperationId, Provenance, RuntimeModelAuthority,
-    RuntimeOperationLedger, SessionStoreError, ValidatedRequestPlan, ValidationMode,
+    ModelRequest, OperationId, Provenance, RuntimeModelAuthority, RuntimeOperationLedger,
+    SessionStoreError, ValidatedRequestPlan, ValidationMode,
 };
-use crate::DurableOperationRecord;
+use crate::runtime::LedgerOperation;
 use crate::runtime::operation_record::ResponseProvenance;
 
 /// Rebuilds the plan a continuation frame's provider response was validated
@@ -65,41 +65,31 @@ pub(in crate::runtime) fn previous_response_metadata(
     plan: &ValidatedRequestPlan,
     authority: &RuntimeModelAuthority,
 ) -> Option<plakous_model::ModelResponseMetadata> {
-    previous_response(ledger, plan, authority)
-        .ok()
-        .flatten()
-        .map(|(metadata, _)| metadata)
+    previous_response(ledger, plan, authority).map(|(metadata, _)| metadata)
 }
 
 /// The runtime-proven provider response whose output is the newest assistant
 /// item of `plan`: its metadata and its provider response id.
-///
-/// # Errors
-///
-/// A provider record whose outcome does not decode is typed integrity.
 pub(in crate::runtime) fn previous_response(
     ledger: &RuntimeOperationLedger,
     plan: &ValidatedRequestPlan,
     authority: &RuntimeModelAuthority,
-) -> Result<Option<(plakous_model::ModelResponseMetadata, Option<String>)>, AgentError> {
+) -> Option<(plakous_model::ModelResponseMetadata, Option<String>)> {
     let mut responses = Vec::new();
-    for operation in ledger.operation_entries() {
-        if !matches!(
-            operation.state(),
-            DurableOperationState::Completed(_) | DurableOperationState::Finalized(_)
-        ) {
+    for operation in ledger.operations() {
+        if !(operation.completed() || operation.is_folded()) {
             continue;
         }
-        if let Some(response) = operation.response_provenance()? {
-            responses.push((operation.record(), response));
+        if let Some(response) = operation.response_provenance() {
+            responses.push((operation, response));
         }
     }
-    Ok(proven_previous_response(&responses, plan, authority))
+    proven_previous_response(&responses, plan, authority)
 }
 
 /// [`previous_response`] over the responses committed provider records hold.
 fn proven_previous_response(
-    responses: &[(&DurableOperationRecord, &ResponseProvenance)],
+    responses: &[(&LedgerOperation, &ResponseProvenance)],
     plan: &ValidatedRequestPlan,
     authority: &RuntimeModelAuthority,
 ) -> Option<(plakous_model::ModelResponseMetadata, Option<String>)> {

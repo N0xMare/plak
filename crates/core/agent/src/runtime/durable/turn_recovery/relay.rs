@@ -1,5 +1,5 @@
 use crate::runtime::operation_record::OperationClass;
-use crate::runtime::operation_record::typed::AttemptEvidence;
+use crate::runtime::operation_record::typed::{AttemptEvidence, AttemptPhase, Phase, Relay};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,10 +22,7 @@ use crate::runtime::round_classification::{
 };
 use crate::runtime::terminal::DurableAgentError;
 use crate::runtime::{AbandonedTurnClaim, DurableActorCommandEffect, OperationId};
-use crate::{
-    AgentError, DurableOperationKind, DurableOperationState, DurableOperationTransition,
-    SessionStoreError,
-};
+use crate::{AgentError, DurableOperationKind, SessionStoreError};
 
 pub(in crate::runtime) async fn recover_relay_round(
     owner: &mut CheckpointOwner,
@@ -52,7 +49,7 @@ pub(in crate::runtime) async fn recover_relay_round(
     else {
         return Ok(false);
     };
-    let Some((locator, mut budgets, over_budget)) = recorded_relay_locator(record)? else {
+    let Some((locator, mut budgets, over_budget)) = recorded_relay_locator(record) else {
         return Ok(false);
     };
     let now = clock.now();
@@ -76,14 +73,11 @@ pub(in crate::runtime) async fn recover_relay_round(
         if !super::controls::same_turn_control(ledger, command, fold.turn_id) {
             continue;
         }
-        let Some(envelope) = ledger
-            .operation_command(command)
-            .and_then(crate::DurableCommandRecord::envelope)
-        else {
+        let Some(receipt) = ledger.operation_command(command) else {
             continue;
         };
-        match envelope.effect {
-            DurableActorCommandEffect::CancelRequested | DurableActorCommandEffect::Shutdown => {
+        match receipt.effect() {
+            DurableActorCommandEffect::CancelRequested => {
                 return Ok(false);
             }
             DurableActorCommandEffect::SteerQueued { .. } if !command.is_folded() => {
@@ -145,17 +139,18 @@ pub(in crate::runtime) async fn recover_relay_round(
     let state = match recovered {
         ModelJournalRecovery::Unknown => return Ok(false),
         ModelJournalRecovery::Unclaimed => {
-            if record.dispatches().any(|dispatch| {
-                dispatch.transmission.is_none()
+            if record.dispatches().iter().any(|dispatch| {
+                matches!(dispatch.relay, None | Some(Relay::Direct))
                     || dispatch.retry.is_some_and(|retry| {
                         retry != plakous_model::ModelDispatchRetry::ProvenUnsent
                     })
             }) {
                 return Ok(false);
             }
-            DurableOperationState::ProvenNotDispatched(
-                AttemptEvidence::RelayUnclaimed.to_component()?,
-            )
+            AttemptPhase::Settled {
+                not_dispatched: true,
+                evidence: AttemptEvidence::RelayUnclaimed,
+            }
         }
         ModelJournalRecovery::Response(response, usage) => {
             let usage = response.usage().or(usage);
@@ -228,16 +223,16 @@ pub(in crate::runtime) async fn recover_relay_round(
                     (decision, ProviderAttemptResult::Failure(failure))
                 }
             };
-            DurableOperationState::Completed(
-                AttemptEvidence::Round(Box::new(ProviderOutcome {
+            AttemptPhase::Settled {
+                not_dispatched: false,
+                evidence: AttemptEvidence::Round(Box::new(ProviderOutcome {
                     result,
                     usage,
                     decision,
                     budgets,
                     steering,
-                }))
-                .to_component()?,
-            )
+                })),
+            }
         }
         ModelJournalRecovery::Failure(mut error, usage) => {
             if let Some(limit) = projection.output_limit() {
@@ -258,24 +253,21 @@ pub(in crate::runtime) async fn recover_relay_round(
                 RoundDecision::OverflowFold => budgets.overflow_recovery_taken = true,
                 _ => {}
             }
-            DurableOperationState::Completed(
-                AttemptEvidence::Round(Box::new(ProviderOutcome {
+            AttemptPhase::Settled {
+                not_dispatched: false,
+                evidence: AttemptEvidence::Round(Box::new(ProviderOutcome {
                     result: ProviderAttemptResult::Failure(failure),
                     usage,
                     decision,
                     budgets,
                     steering,
-                }))
-                .to_component()?,
-            )
+                })),
+            }
         }
     };
     let checkpoint_id = owner.recovery_id()?;
     let ledger = ledger
-        .transition_operation(
-            record.operation_id(),
-            DurableOperationTransition::new(checkpoint_id, state),
-        )
+        .advance(record.operation_id(), [Phase::Attempt(state)])
         .map_err(runtime_manifest_error)?;
     let lifecycle = working_lifecycle(fold.turn_id, &ledger)?;
     owner

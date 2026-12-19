@@ -722,19 +722,11 @@ async fn final_authority_drift_drops_prepared_capability_without_start() -> Test
         .into_iter()
         .find(|record| matches!(record.kind(), DurableOperationKind::Provider { .. }))
         .ok_or("authority drift omitted its prepared provider operation")?;
-    assert!(
-        provider
-            .transitions()
-            .iter()
-            .any(|transition| matches!(transition.state(), DurableOperationState::Prepared))
-    );
-    assert!(
-        !provider
-            .transitions()
-            .iter()
-            .any(|transition| matches!(transition.state(), DurableOperationState::Dispatched))
-    );
-    let persisted: PreparedCallRecord = serde_json::from_slice(provider.request().bytes())?;
+    assert!(provider.phase_kinds().contains(&PhaseKind::Prepared));
+    assert!(!provider.phase_kinds().contains(&PhaseKind::Dispatched));
+    let persisted = provider
+        .prepared()
+        .ok_or("the prepared provider operation lost its prepared call")?;
     assert_eq!(model.prepared_records(), vec![persisted]);
     agent.shutdown().await?;
     Ok(())

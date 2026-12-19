@@ -2,19 +2,17 @@
 
 use crate::runtime::compaction::fold::NativeSuccessorShape;
 use crate::runtime::compaction::{DurableCompactionIdentity, DurableCompactionRequestRecord};
-use crate::runtime::continuation::{runtime_component, runtime_manifest_error};
+use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::durable::DurableSessionAddress;
 use crate::runtime::durable::session::validate_session_operation_id;
-use crate::{
-    AgentError, AgentErrorKind, CheckpointId, ContextEvaluationAudit, ReconstructiveComponent,
-    RuntimeComponentKind, SessionWorkflowId,
-};
+use crate::{AgentError, AgentErrorKind, CheckpointId, ContextEvaluationAudit, SessionWorkflowId};
 use plakous_model::{AttemptId, Digest, DigestDomain};
 
-/// Encodes exact operation evidence with a bounded encoded buffer.
-pub(in crate::runtime) fn compaction_operation_component(
+/// Checks that a compaction operation's value encodes within the operation
+/// byte bound, encoding into a bounded buffer.
+pub(in crate::runtime) fn compaction_operation_bound(
     value: &impl serde::Serialize,
-) -> Result<ReconstructiveComponent, AgentError> {
+) -> Result<(), AgentError> {
     struct BoundedJson {
         bytes: Vec<u8>,
         exceeded: bool,
@@ -59,7 +57,7 @@ pub(in crate::runtime) fn compaction_operation_component(
             },
         ));
     }
-    runtime_component(RuntimeComponentKind::Operation, encoded.bytes)
+    Ok(())
 }
 
 impl DurableCompactionRequestRecord {
@@ -186,15 +184,7 @@ impl DurableCompactionRequestRecord {
 
 #[cfg(test)]
 mod encoding_tests {
-    use super::compaction_operation_component;
-
-    #[test]
-    fn bounded_operation_encoding_preserves_exact_json() -> Result<(), Box<dyn std::error::Error>> {
-        let value = serde_json::json!({"text": "quotes: \"; escaped: \0; Unicode: λ"});
-        let component = compaction_operation_component(&value)?;
-        assert_eq!(component.bytes(), serde_json::to_vec(&value)?);
-        Ok(())
-    }
+    use super::compaction_operation_bound;
 
     #[test]
     fn operation_encoding_failure_does_not_disclose_serializer_details()
@@ -205,7 +195,7 @@ mod encoding_tests {
                 Err(serde::ser::Error::custom("private serializer detail"))
             }
         }
-        let error = compaction_operation_component(&Failing)
+        let error = compaction_operation_bound(&Failing)
             .err()
             .ok_or("serializer must fail")?;
         assert_eq!(

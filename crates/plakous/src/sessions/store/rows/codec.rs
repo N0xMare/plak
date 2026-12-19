@@ -84,7 +84,8 @@ pub(super) fn exactly_one(changed: usize) -> Result<()> {
     if changed == 1 { Ok(()) } else { Err(corrupt()) }
 }
 
-// A record can hold several 64 MiB operation components in base64.
+// The largest stored body. The runtime holds operation requests to 64 MiB
+// and command receipts to 4 MiB; phase evidence has no bound below this one.
 const MAX_RECORD_BYTES: usize = 256 * 1024 * 1024;
 
 /// Part zero lives on the owning row. Only journal bindings have more
@@ -381,16 +382,17 @@ pub(super) fn segment_kind(kind: HistorySegmentKind) -> Result<i64> {
 
 pub(super) const fn call_kind_code(kind: CallKind) -> i64 {
     match kind {
-        // Codes 2 to 4 named the retired composition kinds and stay unused.
         CallKind::Effect => 1,
-        CallKind::ProcessSession => 5,
+        CallKind::Decision => 2,
+        CallKind::ProcessSession => 3,
     }
 }
 
 pub(super) fn call_kind(code: i64) -> Result<CallKind> {
     Ok(match code {
         1 => CallKind::Effect,
-        5 => CallKind::ProcessSession,
+        2 => CallKind::Decision,
+        3 => CallKind::ProcessSession,
         _ => return Err(corrupt()),
     })
 }
@@ -400,7 +402,6 @@ pub(super) const fn call_outcome_code(outcome: CallOutcome) -> i64 {
         CallOutcome::Completed => 1,
         CallOutcome::Failed => 2,
         CallOutcome::NotRun => 3,
-        CallOutcome::OutcomeUnknown => 4,
     }
 }
 
@@ -409,7 +410,6 @@ pub(super) fn call_outcome(code: i64) -> Result<CallOutcome> {
         1 => CallOutcome::Completed,
         2 => CallOutcome::Failed,
         3 => CallOutcome::NotRun,
-        4 => CallOutcome::OutcomeUnknown,
         _ => return Err(corrupt()),
     })
 }
@@ -436,8 +436,6 @@ pub(super) const fn attempt_outcome_code(outcome: AttemptOutcome) -> i64 {
         AttemptOutcome::Completed => 1,
         AttemptOutcome::Failed => 2,
         AttemptOutcome::NotDispatched => 3,
-        AttemptOutcome::OutcomeUnknown => 4,
-        AttemptOutcome::CompactionNotApplied => 5,
     }
 }
 
@@ -446,8 +444,6 @@ pub(super) fn attempt_outcome(code: i64) -> Result<AttemptOutcome> {
         1 => AttemptOutcome::Completed,
         2 => AttemptOutcome::Failed,
         3 => AttemptOutcome::NotDispatched,
-        4 => AttemptOutcome::OutcomeUnknown,
-        5 => AttemptOutcome::CompactionNotApplied,
         _ => return Err(corrupt()),
     })
 }

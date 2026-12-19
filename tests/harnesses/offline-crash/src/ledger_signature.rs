@@ -3,9 +3,7 @@ use futures_util::FutureExt;
 use plakous::sessions::SessionLocator;
 use plakous::sessions::test_support::{MemoryStoreLimits, SqliteRowStore};
 use plakous_agent::internal::rows::{OpenedRows, RowStore};
-use plakous_agent::internal::{
-    DriverState, DurableOperationKind as Kind, DurableOperationState as State, SessionStoreError,
-};
+use plakous_agent::internal::{DriverState, DurableOperationKind as Kind, SessionStoreError};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use std::path::Path;
@@ -13,6 +11,7 @@ use std::sync::Arc;
 
 #[path = "root_terminal_answers.rs"]
 mod root_terminal_answers;
+
 pub use root_terminal_answers::{inspect_completed_root_answers, inspect_root_lifecycles};
 
 // Opening a row store takes the writer lock and advances its generation. Read
@@ -218,7 +217,7 @@ pub fn inspect_retirement_twin(
         let Some(command) = record.get("Command") else {
             continue;
         };
-        let count = command["retired"]
+        let count = command["retired_attempts"]
             .as_u64()
             .ok_or_else(SessionStoreError::corrupt)?;
         if count != 0 {
@@ -283,25 +282,14 @@ fn ledger_facts(
                 Kind::EffectDecision { .. } => "effect_decision",
                 Kind::Effect { .. } => "effect",
                 Kind::ProcessSession { .. } => "process_session",
-                Kind::Commit { .. } => "commit",
                 Kind::Compaction { .. } => "compaction",
             };
-            let state = match op.state() {
-                State::Prepared => "prepared",
-                State::DecisionRequired(_) => "decision_required",
-                State::Claimed(_) => "claimed",
-                State::Dispatched => "dispatched",
-                State::Completed(_) => "completed",
-                State::ProvenNotDispatched(_) => "proven_not_dispatched",
-                State::OutcomeUnknown(_) => "outcome_unknown",
-                State::Finalized(_) => "finalized",
-            };
-            let answer_marker = match op.state() {
-                State::Completed(evidence) | State::Finalized(evidence) => {
-                    root_answer_marker(op.kind(), evidence.bytes(), answer)
-                }
-                _ => false,
-            };
+            let state = op.newest_phase_name();
+            let answer_marker = matches!(state, "settled" | "folded")
+                && op.settled_response().is_some_and(|response| {
+                    serde_json::to_vec(response)
+                        .is_ok_and(|bytes| root_answer_marker(op.kind(), &bytes, answer))
+                });
             LedgerFact {
                 operation: op.operation_id(),
                 kind,
@@ -342,13 +330,14 @@ pub fn inspect_provider_owners(
             let Kind::Provider { root, .. } = op.kind() else {
                 return None;
             };
-            let text_marker = match op.state() {
-                State::Completed(evidence) | State::Finalized(evidence) => evidence
-                    .bytes()
-                    .windows(answer.len())
-                    .any(|window| window == answer.as_bytes()),
-                _ => false,
-            };
+            let text_marker = matches!(op.newest_phase_name(), "settled" | "folded")
+                && op.settled_response().is_some_and(|response| {
+                    serde_json::to_vec(response).is_ok_and(|bytes| {
+                        bytes
+                            .windows(answer.len())
+                            .any(|window| window == answer.as_bytes())
+                    })
+                });
             Some(ProviderOwnerFact {
                 kind: "provider",
                 operation: op.operation_id(),
@@ -373,19 +362,11 @@ pub fn inspect_provider_decisions(
         if !matches!(op.kind(), Kind::Provider { .. }) {
             continue;
         }
-        let (State::Completed(evidence) | State::Finalized(evidence)) = op.state() else {
+        if !matches!(op.newest_phase_name(), "settled" | "folded") {
             continue;
-        };
-        let (tag, value): (String, serde_json::Value) =
-            serde_json::from_slice(evidence.bytes()).map_err(|_| SessionStoreError::corrupt())?;
-        if tag == "provider-outcome-v2" {
-            decisions.push(
-                value
-                    .get("decision")
-                    .and_then(serde_json::Value::as_str)
-                    .ok_or_else(SessionStoreError::corrupt)?
-                    .to_owned(),
-            );
+        }
+        if let Some(decision) = op.settled_round_decision() {
+            decisions.push(decision.to_owned());
         }
     }
     Ok(decisions)
@@ -405,24 +386,12 @@ pub fn inspect_provider_responses(
         if !matches!(op.kind(), Kind::Provider { .. }) {
             continue;
         }
-        let (State::Completed(evidence) | State::Finalized(evidence)) = op.state() else {
+        if !matches!(op.newest_phase_name(), "settled" | "folded") {
             continue;
-        };
-        let (tag, mut value): (String, serde_json::Value) =
-            serde_json::from_slice(evidence.bytes()).map_err(|_| SessionStoreError::corrupt())?;
-        // A round attempt's provider-outcome-v2 record carries its response
-        // under `result`; a compaction attempt keeps its own evidence.
-        let response = match tag.as_str() {
-            "provider-outcome-v2" => value
-                .get_mut("result")
-                .and_then(|result| result.get_mut("Response"))
-                .map(serde_json::Value::take),
-            "completed" => Some(value),
-            _ => None,
-        };
-        if let Some(response) = response {
-            responses
-                .push(serde_json::from_value(response).map_err(|_| SessionStoreError::corrupt())?);
+        }
+        // A round's response, or a compaction attempt's summary.
+        if let Some(response) = op.settled_response() {
+            responses.push(response.clone());
         }
     }
     Ok(responses)

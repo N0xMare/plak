@@ -253,6 +253,16 @@ pub(super) fn provider_overflow_agent(
     entry_base: u128,
     overflow_calls: &[usize],
 ) -> TestResult<(Agent, Arc<ArtifactModel>)> {
+    let (builder, model) = provider_overflow_builder(workspace, entry_base, overflow_calls)?;
+    Ok((builder.build()?, model))
+}
+
+/// The builder of [`provider_overflow_agent`].
+pub(super) fn provider_overflow_builder(
+    workspace: Arc<WorkspacePolicy>,
+    entry_base: u128,
+    overflow_calls: &[usize],
+) -> TestResult<(AgentBuilder, Arc<ArtifactModel>)> {
     let descriptor = durable_test_descriptor("test.route")?;
     let model = Arc::new(
         ArtifactModel::new(
@@ -275,7 +285,7 @@ pub(super) fn provider_overflow_agent(
         LocalDurabilityDisposition::Ephemeral,
         ContextAdmissionRequirement::AnyBounded,
     )?;
-    let agent = AgentBuilder::new(configured, registry, workspace)
+    let builder = AgentBuilder::new(configured, registry, workspace)
         .request_policy(AgentRequestPolicy::new(
             GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
             ReasoningPolicy::Disabled,
@@ -295,9 +305,8 @@ pub(super) fn provider_overflow_agent(
                     source.segments().len()
                 )
             })
-        }))
-        .build()?;
-    Ok((agent, model))
+        }));
+    Ok((builder, model))
 }
 
 fn steering_notes(checkpoint: &DriverState) -> Vec<String> {

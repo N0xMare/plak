@@ -2,18 +2,21 @@ use super::{
     AbandonedRoot, AbandonedTurnClaim, AbandonedTurnRecoveryFold, AbandonmentCause, Actor,
     AgentError, AgentErrorKind, CheckpointId, CommandId, ContentBlock, ConversationItem, Digest,
     DriverState, DurableAgentError, DurableCommandRecord, DurableOperationKind,
-    DurableOperationRecord, DurableOperationState, DurableOperationTransition,
     DurableTerminalOutcome, HistorySegment, HistorySegmentKind, ModelOperationRoot, OperationId,
-    PendingTerminalResultRecord, Provenance, ReconstructiveComponent, RecoveryAction,
-    RecoveryObligationKind, RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot,
-    SessionStoreError, TERMINAL_RESULT_RECORD_VERSION, TextBlock, TurnFoldFacts, TurnId, TurnRow,
-    TurnUsage, abandoned_turn_entry_id, abandonment_rows, controls, finalized_operation_evidence,
-    in_turn_compaction, is_accepted_root, last_root_turn, provider_outcome, replay,
-    runtime_manifest_error, terminal_record_for_command,
+    PendingTerminalResultRecord, Provenance, RecoveryAction, RecoveryObligationKind,
+    RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot, SessionStoreError,
+    TERMINAL_RESULT_RECORD_VERSION, TextBlock, TurnFoldFacts, TurnId, TurnRow, TurnUsage,
+    abandoned_turn_entry_id, abandonment_rows, controls, finalized_operation_evidence,
+    in_turn_compaction, is_accepted_root, last_root_turn, replay, runtime_manifest_error,
+    terminal_record_for_command,
 };
+use crate::runtime::LedgerOperation;
 use crate::runtime::continuation::decode_restored_continuation;
 use crate::runtime::operation_record::OperationClass;
-use crate::runtime::operation_record::typed;
+use crate::runtime::operation_record::typed::{
+    self, AttemptFold, AttemptPhase, AttemptUnobserved, CallPhase, CallUnobserved, CommandPhase,
+    CompactionClose, Fold, Operation, Phase, PhaseKind, WorkflowPhase, WorkflowUnobserved,
+};
 
 /// Reads the one plan that abandons a working root turn.
 ///
@@ -64,7 +67,6 @@ pub(super) fn abandonment_fold(
         // to be terminal as recovery-required.
         RuntimeWorkingRoot::SessionWorkflow(_) => last_root_turn(ledger)?,
     };
-    require_readable_provider_records(ledger, turn_id)?;
     let root_command = root_turn_command(ledger, turn_id)?;
     let root_dispatched = ledger
         .command_operation(root_command)
@@ -104,16 +106,13 @@ pub(super) fn abandonment_fold(
             .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
         if controls::same_turn_control(ledger, record, turn_id)
             && obligation.kind() == RecoveryObligationKind::Command
-            && matches!(
-                (obligation.action(), record.state()),
-                (
-                    RecoveryAction::ProvenNotDispatched,
-                    DurableOperationState::Prepared
-                ) | (
-                    RecoveryAction::FinalizationRequired,
-                    DurableOperationState::Dispatched | DurableOperationState::Completed(_)
-                )
-            )
+            && match obligation.action() {
+                RecoveryAction::ProvenNotDispatched => record.class() == OperationClass::Prepared,
+                RecoveryAction::FinalizationRequired => {
+                    record.class() == OperationClass::Dispatched || record.completed()
+                }
+                _ => false,
+            }
         {
             settled_operations.push(OperationId(record.operation_id()));
             continue;
@@ -130,14 +129,11 @@ pub(super) fn abandonment_fold(
             _ => None,
         };
         if let Some(workflow) = workflow {
-            if !matches!(
-                (obligation.action(), record.state()),
-                (RecoveryAction::ProviderEvidenceRequired, _)
-                    | (
-                        RecoveryAction::FinalizationRequired,
-                        DurableOperationState::Completed(_)
-                    )
-            ) || compaction_workflow
+            if !match obligation.action() {
+                RecoveryAction::ProviderEvidenceRequired => true,
+                RecoveryAction::FinalizationRequired => record.completed(),
+                _ => false,
+            } || compaction_workflow
                 .replace(workflow)
                 .is_some_and(|seen| seen != workflow)
             {
@@ -190,25 +186,25 @@ pub(super) fn abandonment_fold(
     // landed round that did not ask the harness for a tool — text only, or a
     // provider-hosted call the provider already ran — keeps its own recovery
     // rule.
-    let asked_for_a_tool = replay::completed_tool_batch(ledger, turn_id)?;
+    let asked_for_a_tool = replay::completed_tool_batch(ledger, turn_id);
     let root_without_work = root_operation.is_some_and(|operation| {
         root_is_only_turn_operation(ledger, turn_id, operation)
             && ledger.operations().into_iter().any(|record| {
                 record.operation_id() == operation.0
                     && matches!(
-                        record.state(),
-                        DurableOperationState::Prepared | DurableOperationState::Dispatched
+                        record.class(),
+                        OperationClass::Prepared | OperationClass::Dispatched
                     )
                     && root_turn_command(ledger, turn_id)
                         .is_ok_and(|command| command.op() == Some(record.operation_id()))
             })
     });
     let tool_round_completed = match root_operation {
-        Some(operation) => replay::closing_round_boundary(ledger, turn_id, operation)?.is_some(),
+        Some(operation) => replay::closing_round_boundary(ledger, turn_id, operation).is_some(),
         None => false,
     };
     let decision_unsent = match root_operation {
-        Some(operation) => replay::unsent_decision(ledger, turn_id, operation)?.is_some(),
+        Some(operation) => replay::unsent_decision(ledger, turn_id, operation).is_some(),
         _ => false,
     };
     let root_dispatched_without_result = asked_for_a_tool
@@ -313,22 +309,6 @@ pub(super) fn root_turn_command(
         .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))
 }
 
-/// The turn the last accepted root command admitted.
-/// Epoch 25 has no legacy provider records: every round provider record of
-/// the turn carries provider-outcome-v2 or tagged closure evidence. Anything
-/// else is corrupt and refuses recovery, never reads as "no outcome".
-pub(super) fn require_readable_provider_records(
-    ledger: &RuntimeOperationLedger,
-    turn_id: TurnId,
-) -> Result<(), AgentError> {
-    for record in ledger.operations() {
-        if record.turn() == Some(turn_id) {
-            provider_outcome(record)?;
-        }
-    }
-    Ok(())
-}
-
 /// The strongest claim the cut supports, which is the one worth printing.
 ///
 /// A running tool outranks an unobserved request, because it is the one that
@@ -394,64 +374,21 @@ pub(super) fn abandoned_turn_segment_with_note(
         .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))
 }
 
-/// One stable entry identity per abandoned turn, so a retried publication
-/// reproduces the same history rather than a second note.
-/// The evidence a finalized provider operation carries after abandonment.
-///
-/// Deliberately not a recovery result: nothing was classified. It records that
-/// the outcome was never observed and that the attempt is never to be replayed,
-/// which is exactly what is true.
-/// The evidence a finalized tool effect carries after abandonment.
-///
-/// Deliberately stronger than the provider attempt's. A model request that was
-/// lost may have cost money; a tool that was lost may have *done* something —
-/// written a file, moved a branch, started a process — and there is no way to
-/// find out afterwards. The record says the command may have run to completion
-/// and that its result was never observed, because both halves are true and the
-/// second does not cancel the first.
-pub(super) fn abandoned_effect_evidence() -> Result<ReconstructiveComponent, AgentError> {
-    abandonment_evidence(typed::ABANDONED_EFFECT)
-}
-
-/// The evidence a joined process session carries after abandonment. Its
-/// teardown was never proven, so the process may still be running; this build
-/// stores no process identity it could signal.
-pub(super) fn abandoned_process_evidence() -> Result<ReconstructiveComponent, AgentError> {
-    abandonment_evidence(typed::ABANDONED_PROCESS)
-}
-
-/// The evidence a compaction and its provider attempt carry after
-/// abandonment. A compaction's effect exists only through its own commit, so
-/// one whose response was never applied changed nothing; only its billing is
-/// unknown.
-pub(super) fn abandoned_compaction_evidence() -> Result<ReconstructiveComponent, AgentError> {
-    abandonment_evidence(typed::ABANDONED_COMPACTION)
-}
-
-/// The closure an abandoned operation of the family `prose` names records,
-/// both as its unobserved outcome and as its fold.
-fn abandonment_evidence(
-    prose: (&'static str, &'static str),
-) -> Result<ReconstructiveComponent, AgentError> {
-    typed::abandonment(prose)
-}
-
-pub(super) fn abandoned_operation_evidence() -> Result<ReconstructiveComponent, AgentError> {
-    abandonment_evidence(typed::ABANDONED_PROVIDER)
-}
-
+/// Settles an operation that never started as not dispatched and folds it,
+/// in one checkpoint.
 pub(super) fn finalize_not_started(
     ledger: &RuntimeOperationLedger,
-    record: &DurableOperationRecord,
+    record: &LedgerOperation,
     checkpoint_id: CheckpointId,
     history_identity: Digest,
 ) -> Result<RuntimeOperationLedger, AgentError> {
-    let (evidence, finalized) = if let DurableOperationKind::Command {
+    let phases = if let DurableOperationKind::Command {
         turn_id: Some(turn_id),
     } = record.kind()
     {
         let command = root_turn_command(ledger, *turn_id)?;
-        let evidence = typed::CommandReport::PendingTerminal(Box::new(PendingTerminalResultRecord {
+        let evidence = typed::CommandReport::PendingTerminal(Box::new(
+            PendingTerminalResultRecord {
                 remedy: None,
                 version: TERMINAL_RESULT_RECORD_VERSION,
                 command_id: command.command_id().to_owned(),
@@ -472,62 +409,94 @@ pub(super) fn finalize_not_started(
                     ),
                 )?),
                 usage: TurnUsage::default(),
-            }))
-            .to_component(None)?;
+            },
+        ));
         let finalized = finalized_operation_evidence(&evidence, checkpoint_id, history_identity)?;
-        (evidence, finalized)
+        vec![
+            Phase::Command(CommandPhase::Settled {
+                not_dispatched: true,
+                report: evidence,
+            }),
+            Phase::Command(CommandPhase::Closed(finalized)),
+        ]
     } else {
-        let evidence = typed::CallReport::NotStarted.to_component()?;
-        (evidence.clone(), evidence)
+        vec![
+            Phase::Call(CallPhase::settled(typed::CallReport::NotStarted, true)),
+            Phase::Call(CallPhase::Folded(Fold::Kept)),
+        ]
     };
     ledger
-        .transition_operation_many(
-            record.operation_id(),
-            [
-                DurableOperationTransition::new(
-                    checkpoint_id,
-                    DurableOperationState::ProvenNotDispatched(evidence),
-                ),
-                DurableOperationTransition::new(
-                    checkpoint_id,
-                    DurableOperationState::Finalized(finalized),
-                ),
-            ],
-        )
+        .advance(record.operation_id(), phases)
         .map_err(runtime_manifest_error)
 }
 
-/// Records that an operation's outcome was never observed and closes it, in
-/// that order and in one checkpoint, so a later reader sees both facts.
+/// Records that an operation's outcome was never observed and closes it as
+/// abandoned, in that order and in one checkpoint, so a later reader sees
+/// both facts and the operation is never replayed. Its family says what the
+/// abandonment means: a lost tool may have changed something, a lost model
+/// request may have cost money, and a lost compaction changed nothing.
+///
+/// With `keep_report`, an outcome its executor or provider already reported
+/// as unknown keeps that report through the fold; a turn's abandonment hides
+/// it, so an abandoned round bills nothing.
 pub(super) fn close_as_unobserved(
     ledger: &RuntimeOperationLedger,
     operation: OperationId,
-    evidence: &ReconstructiveComponent,
-    checkpoint_id: CheckpointId,
+    keep_report: bool,
 ) -> Result<RuntimeOperationLedger, AgentError> {
-    if let Some(ledger) =
-        in_turn_compaction::finalize_completed_fold(ledger, operation, checkpoint_id)?
-    {
+    if let Some(ledger) = in_turn_compaction::finalize_completed_fold(ledger, operation)? {
         return Ok(ledger);
     }
-    let already_unknown = matches!(
-        ledger
-            .operation(operation.0)
-            .map(DurableOperationRecord::state),
-        Some(DurableOperationState::OutcomeUnknown(_))
-    );
-    let unknown = (!already_unknown).then(|| {
-        DurableOperationTransition::new(
-            checkpoint_id,
-            DurableOperationState::OutcomeUnknown(evidence.clone()),
-        )
-    });
-    let finalized = DurableOperationTransition::new(
-        checkpoint_id,
-        DurableOperationState::Finalized(evidence.clone()),
-    );
+    let record = ledger
+        .operation(operation.0)
+        .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
+    let already_unknown = record.operation().last_kind() == Some(PhaseKind::Unresolved);
+    let (unknown, closed) = match record.operation() {
+        Operation::Call(call) => (
+            Phase::Call(CallPhase::Unresolved(CallUnobserved::Abandoned)),
+            Phase::Call(CallPhase::Folded(
+                if keep_report
+                    && matches!(
+                        call.phases.last(),
+                        Some(CallPhase::Unresolved(CallUnobserved::Reported { .. }))
+                    )
+                {
+                    Fold::Kept
+                } else {
+                    Fold::Abandoned
+                },
+            )),
+        ),
+        Operation::Attempt(attempt) => (
+            Phase::Attempt(AttemptPhase::Unresolved(AttemptUnobserved::Abandoned)),
+            Phase::Attempt(AttemptPhase::Folded(
+                if keep_report
+                    && matches!(
+                        attempt.phases.last(),
+                        Some(AttemptPhase::Unresolved(AttemptUnobserved::Reported(_)))
+                    )
+                {
+                    AttemptFold::Kept
+                } else {
+                    AttemptFold::Abandoned
+                },
+            )),
+        ),
+        Operation::Workflow(_) => (
+            Phase::Workflow(WorkflowPhase::Unresolved(WorkflowUnobserved::Abandoned)),
+            Phase::Workflow(WorkflowPhase::Closed(CompactionClose::Abandoned)),
+        ),
+        Operation::Command(_) => {
+            return Err(AgentError::from_store(SessionStoreError::corrupt()));
+        }
+    };
+    let phases = if already_unknown {
+        vec![closed]
+    } else {
+        vec![unknown, closed]
+    };
     ledger
-        .transition_operation_many(operation.0, unknown.into_iter().chain([finalized]))
+        .advance(operation.0, phases)
         .map_err(runtime_manifest_error)
 }
 

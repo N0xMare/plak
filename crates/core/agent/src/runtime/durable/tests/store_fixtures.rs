@@ -5,7 +5,7 @@ use crate::session::row_store::{
     RowTarget, RowsAt, RowsRead,
 };
 use crate::session::rows::{
-    AttemptPhase, CallPhase, Head, JobWrite, NamedStateWrite, OpenRoot, OpenedRows,
+    AttemptPhase, CallPhase, CallPhaseRow, Head, JobWrite, NamedStateWrite, OpenRoot, OpenedRows,
     ProviderStateWrite, RootRow, RowDelta, SegmentRow, SessionRow, SessionState,
 };
 use crate::session::{SessionRevision, StoreFuture};
@@ -121,9 +121,10 @@ fn apply(
             }
             RowDelta::Call(call) => {
                 let calls = &mut root_mut(rows, call.root)?.calls;
+                // One row per phase, in phase order.
                 if calls
                     .iter()
-                    .any(|row| row.op == call.op && row.phase.number() == call.phase.number())
+                    .any(|row| row.op == call.op && row.phase.number() >= call.phase.number())
                     || !matches!(call.phase, CallPhase::Prepared(_))
                         && !calls.iter().any(|row| {
                             row.op == call.op && matches!(row.phase, CallPhase::Prepared(_))
@@ -131,7 +132,9 @@ fn apply(
                 {
                     return Err(SessionStoreError::Conflict);
                 }
-                calls.push(call.clone());
+                let mut row = call.clone();
+                row.seq = seq;
+                calls.push(row);
                 calls.sort_by_key(|row| (row.op, row.phase.number()));
             }
             RowDelta::Attempt(attempt) => {
@@ -144,16 +147,28 @@ fn apply(
                 {
                     return Err(SessionStoreError::Conflict);
                 }
-                if let Some(row) = attempts.iter_mut().find(|row| {
-                    row.attempt == attempt.attempt && row.phase.number() == attempt.phase.number()
+                // Phases arrive in order, except that every relay retry adds
+                // a bound row of its own commit.
+                let number = attempt.phase.number();
+                if attempts.iter().any(|row| {
+                    row.attempt == attempt.attempt
+                        && (row.phase.number() > number
+                            || row.phase.number() == number
+                                && (attempt.phase != AttemptPhase::Bound || row.seq == seq))
                 }) {
-                    if attempt.phase != AttemptPhase::Bound {
-                        return Err(SessionStoreError::Conflict);
-                    }
-                    row.clone_from(attempt);
-                } else {
-                    attempts.push(attempt.clone());
-                    attempts.sort_by_key(|row| (row.attempt, row.phase.number()));
+                    return Err(SessionStoreError::Conflict);
+                }
+                let mut row = attempt.clone();
+                row.seq = seq;
+                attempts.push(row);
+                attempts.sort_by_key(|row| (row.attempt, row.seq, row.phase.number()));
+            }
+            RowDelta::ForgetOperation(op) => {
+                let key = crate::session::rows::CommandRow::progress_key(*op);
+                let before = rows.commands.len();
+                rows.commands.retain(|row| row.command != key);
+                if rows.commands.len() + 1 != before {
+                    return Err(SessionStoreError::Conflict);
                 }
             }
             RowDelta::ForgetCommand(command) => {
@@ -352,6 +367,55 @@ impl TestCreateStore {
 
     fn unsupported<T>() -> StoreFuture<'static, T> {
         Box::pin(async { Err(SessionStoreError::BackendUnavailable) })
+    }
+
+    /// The commit that wrote call `op`'s prepared row.
+    #[cfg(feature = "test-hooks")]
+    pub(super) fn call_prepared_at(&self, op: u64) -> Option<FeedSeq> {
+        lock_mutex(&self.state)
+            .changes
+            .iter()
+            .find(|(_, _, rows)| {
+                rows.iter().any(|row| {
+                    matches!(row, RowDelta::Call(call)
+                        if call.op == op && matches!(call.phase, CallPhase::Prepared(_)))
+                })
+            })
+            .map(|(seq, ..)| *seq)
+    }
+
+    /// Every call whose phase rows the store committed up to `checkpoint`,
+    /// read from those rows as a reopen of its root reads it. A close drops
+    /// its root's calls from the ledger; their rows keep how each ended.
+    pub(super) fn stored_calls(
+        &self,
+        checkpoint: CheckpointId,
+    ) -> TestResult<Vec<LedgerOperation>> {
+        let state = lock_mutex(&self.state);
+        let at = state
+            .commits
+            .get(&checkpoint)
+            .ok_or("unknown checkpoint")?
+            .seq;
+        let mut calls = BTreeMap::<u64, Vec<CallPhaseRow>>::new();
+        for (seq, _, deltas) in state.changes.iter().take_while(|(seq, ..)| *seq <= at) {
+            for delta in deltas {
+                if let RowDelta::Call(row) = delta {
+                    calls.entry(row.op).or_default().push(CallPhaseRow {
+                        seq: *seq,
+                        ..row.clone()
+                    });
+                }
+            }
+        }
+        calls
+            .values()
+            .filter(|rows| {
+                rows.last()
+                    .is_some_and(|row| row.phase != CallPhase::Retired)
+            })
+            .map(|rows| Ok(RuntimeOperationLedger::call_from_rows(rows)?))
+            .collect()
     }
 
     pub(super) fn rewind(&self, id: CheckpointId) -> TestResult {
@@ -578,7 +642,7 @@ impl RowStore for TestCreateStore {
                 && let Some(checkpoint) = &checkpoint
                 && checkpoint.ledger().operations().iter().any(|record| {
                     matches!(record.kind(), DurableOperationKind::Provider { .. })
-                        && matches!(record.state(), DurableOperationState::Completed(_))
+                        && record.completed()
                 })
                 && self
                     .full_after_completed_round
@@ -611,7 +675,7 @@ impl RowStore for TestCreateStore {
                 && let Some(checkpoint) = &checkpoint
                 && checkpoint.ledger().operations().iter().any(|record| {
                     matches!(record.kind(), DurableOperationKind::Provider { .. })
-                        && matches!(record.state(), DurableOperationState::Prepared)
+                        && record.class() == OperationClass::Prepared
                 })
             {
                 self.fail_provider_preparation
@@ -726,7 +790,7 @@ impl RowStore for TestCreateStore {
                 .ok_or(SessionStoreError::NotFound)?
                 .seq;
             let mut calls = Vec::new();
-            let mut attempts = BTreeMap::new();
+            let mut attempts = Vec::new();
             for (seq, _, deltas) in &state.changes {
                 if *seq > at {
                     break;
@@ -734,10 +798,14 @@ impl RowStore for TestCreateStore {
                 for delta in deltas {
                     match (read.target, delta) {
                         (RowTarget::Call(op), RowDelta::Call(row)) if row.op == op => {
-                            calls.push(row.clone());
+                            let mut row = row.clone();
+                            row.seq = *seq;
+                            calls.push(row);
                         }
                         (RowTarget::Attempt(id), RowDelta::Attempt(row)) if row.attempt == id => {
-                            attempts.insert(row.phase.number(), row.clone());
+                            let mut row = row.clone();
+                            row.seq = *seq;
+                            attempts.push(row);
                         }
                         (
                             RowTarget::Terminal(id),
@@ -759,8 +827,11 @@ impl RowStore for TestCreateStore {
             }
             Ok(match read.target {
                 RowTarget::Terminal(_) => RowsAt::Terminal(None),
-                RowTarget::Call(_) => RowsAt::Call(calls),
-                RowTarget::Attempt(_) => RowsAt::Attempt(attempts.into_values().collect()),
+                RowTarget::Call(_) => {
+                    calls.sort_by_key(|row| row.phase.number());
+                    RowsAt::Call { phases: calls, at }
+                }
+                RowTarget::Attempt(_) => RowsAt::Attempt(attempts),
             })
         })
     }

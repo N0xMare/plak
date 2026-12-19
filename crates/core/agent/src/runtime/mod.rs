@@ -83,11 +83,13 @@ pub(crate) use terminal::checkpoint_recovers_an_abandoned_turn;
 #[cfg(test)]
 pub(crate) use terminal::checkpoint_retained_history;
 pub(crate) use terminal::history_prunable_at;
-pub(crate) use terminal::valid_terminal_enrichment;
 
 mod agent;
 pub use agent::{close_admission, line_owner, shutdown_for_transfer};
 pub(crate) mod operation_record;
+pub use operation_record::typed::LedgerOperation;
+#[cfg(test)]
+pub(crate) use operation_record::typed::fixtures as ledger_fixtures;
 
 mod cleanup;
 
@@ -426,7 +428,7 @@ pub struct AbandonedTurnReport {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[non_exhaustive]
 pub enum AbandonedTurnClaim {
-    /// A tool, process or Code Cell was running. It may have changed the
+    /// A tool or process was running. It may have changed the
     /// workspace, and its result was never observed.
     RunningTool,
     /// A model request whose outcome nobody observed. It may have been billed.
@@ -529,7 +531,7 @@ impl AbandonedTurnReport {
         &self.operations
     }
 
-    /// Of those, the tools, processes and Code Cells that may have run.
+    /// Of those, the tools and processes that may have run.
     ///
     /// These are the ones that may have *done* something. A lost model request
     /// may have cost money; a lost tool may have written a file or started a
@@ -812,61 +814,40 @@ struct LiveTerminalFacts {
     feed_seq: Option<crate::feed::FeedSeq>,
 }
 
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
-enum DurableActorCommandEffect {
+/// What a command receipt says the command did.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub(crate) enum DurableActorCommandEffect {
     Root,
     CancelRequested,
     CancelAlreadyRequested,
     CancelAlreadyTerminal,
     EffectDecisionAllowed,
     EffectDecisionDenied,
-    SteerQueued {
-        position: u32,
-    },
-    /// A shutdown an earlier build accepted. This build submits none, but a
-    /// retained receipt still decodes.
-    Shutdown,
+    SteerQueued { position: u32 },
     Rejected,
 }
 
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
-struct DurableControlRejection {
+/// The class of a command, named by its canonical input's first frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub(crate) enum DurableCommandKind {
+    Start,
+    StartInstruction,
+    FollowUp,
+    Steer,
+    ResolveDecision,
+    Cancel,
+}
+
+/// Why a command receipt records a rejection.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
+pub(crate) struct DurableControlRejection {
     kind: crate::ControlErrorKind,
     message: String,
 }
 
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
-struct DurableCommandEnvelope {
-    version: u32,
-    #[serde(with = "command_bytes")]
-    canonical_input: Vec<u8>,
-    effect: DurableActorCommandEffect,
-    rejection: Option<DurableControlRejection>,
-}
-
-impl crate::DurableCommandRecord {
-    /// The receipt's envelope, or `None` when its bytes are not one.
-    fn envelope(&self) -> Option<DurableCommandEnvelope> {
-        serde_json::from_slice(self.command_component().bytes()).ok()
-    }
-
-    fn effect(&self) -> Option<DurableActorCommandEffect> {
-        self.envelope().map(|envelope| envelope.effect)
-    }
-}
-
-mod command_bytes {
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub(super) fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&STANDARD.encode(bytes))
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(decoder: D) -> Result<Vec<u8>, D::Error> {
-        STANDARD
-            .decode(<&str>::deserialize(decoder)?)
-            .map_err(serde::de::Error::custom)
+impl DurableControlRejection {
+    pub(crate) const fn kind(&self) -> crate::ControlErrorKind {
+        self.kind
     }
 }
 

@@ -93,12 +93,6 @@ impl RecoveryObligationReport {
     pub const fn action(self) -> SessionRecoveryAction {
         self.action
     }
-
-    /// Returns the exact durable request identity to which evidence must bind.
-    #[must_use]
-    pub const fn request_identity(self) -> Digest {
-        self.request_identity
-    }
 }
 
 impl RecoveryRequiredReport {

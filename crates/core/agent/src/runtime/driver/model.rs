@@ -10,14 +10,14 @@ use crate::runtime::driver::model_cleanup::{
 use crate::runtime::driver::{Driver, ModelOperationResult, ModelStartAdmission, RoundRequest};
 use crate::runtime::observation::budget::observation_bytes_for_sent_status;
 use crate::runtime::observation::model_event_stamps_ttft;
-use crate::runtime::operation_record::typed::{AttemptRequest, Relay};
+use crate::runtime::operation_record::OperationClass;
+use crate::runtime::operation_record::typed::{AttemptPhase, AttemptRequest, Phase, Relay};
 use crate::runtime::request_slots::RequestSlot;
 use crate::runtime::terminal::{agent_terminal_status, cancelled_error};
 use crate::runtime::{OperationId, PromptCommand};
 use crate::{
     AgentError, AgentErrorKind, AgentEventKind, AgentSessionEndpointError, DurableOperationKind,
-    DurableOperationState, EventContext, TelemetryContext, TelemetryObservationKind,
-    TelemetryTerminalStatus,
+    EventContext, TelemetryContext, TelemetryObservationKind, TelemetryTerminalStatus,
 };
 use futures_util::StreamExt;
 use plakous_model::{
@@ -56,7 +56,7 @@ impl Driver {
         &self,
         plan: &ValidatedRequestPlan,
         context: ModelPreparationContext,
-    ) -> Result<ModelPreparationContext, AgentError> {
+    ) -> ModelPreparationContext {
         let context = self
             .with_completed_history_prefix(plan, context)
             .with_request_anchor(self.request_anchor.clone());
@@ -65,13 +65,13 @@ impl Driver {
             manifest.canonical().history(),
         ));
         let Some((metadata, response_id)) =
-            previous_response(manifest.ledger(), plan, context.authority())?
+            previous_response(manifest.ledger(), plan, context.authority())
         else {
-            return Ok(context);
+            return context;
         };
-        Ok(context
+        context
             .with_previous_response_metadata(metadata)
-            .with_previous_response_id(response_id))
+            .with_previous_response_id(response_id)
     }
 
     pub(super) fn active_model_preparation_state(
@@ -476,8 +476,7 @@ impl Driver {
         };
         let prepared_record = prepared.record().clone();
         let root = ModelOperationRoot::Turn(command.turn_id);
-        let request =
-            AttemptRequest::Prepared(Box::new(prepared_record.clone())).to_component(root);
+        let request = AttemptRequest::Prepared(Box::new(prepared_record.clone())).bounded(root);
         let prepared_operation = self
             .prepare_operation(
                 command.turn_id,
@@ -595,12 +594,8 @@ impl Driver {
             if let Some(fence) = fence {
                 context = context.with_dispatch_fence(fence);
             } else {
-                self.transition_operation(
-                    command.turn_id,
-                    prepared_operation,
-                    DurableOperationState::Dispatched,
-                )
-                .await?;
+                self.transition_operation(command.turn_id, prepared_operation, Phase::Dispatched)
+                    .await?;
             }
             self.start_authority().admit().await?;
             if command.cancellation.is_cancelled() || self.shutdown.is_cancelled() {
@@ -864,19 +859,18 @@ impl Driver {
         if command.cancellation.is_cancelled() || self.shutdown.is_cancelled() || ack.is_closed() {
             return Err(cancelled_error());
         }
+        // An inadmissible locator records the dispatch without one.
         let locator = locator.and_then(|locator| {
-            Relay::Located {
-                locator: Box::new(locator),
-                budgets: self.turn_budgets,
-                over_budget: self.turn_budgets.over_round_cap(command.max_model_rounds),
-            }
-            .to_component()
+            Relay::located(
+                &locator,
+                self.turn_budgets,
+                self.turn_budgets.over_round_cap(command.max_model_rounds),
+            )
             .ok()
-            .flatten()
         });
-        let previous = self.operation_state(operation)?;
+        let previous = self.operation_class(operation)?;
         let retry = match previous {
-            DurableOperationState::Dispatched => {
+            OperationClass::Dispatched => {
                 let Some(retry) = retry else {
                     return Err(cancelled_error());
                 };
@@ -894,24 +888,23 @@ impl Driver {
                 .is_some_and(|record| {
                     !record
                         .dispatches()
-                        .any(|dispatch| dispatch.transmission.is_some())
+                        .iter()
+                        .any(|dispatch| !matches!(dispatch.relay, None | Some(Relay::Direct)))
                 })
         {
             let _ = ack.send(());
             return Ok(());
         }
-        let locator = match (locator, retry) {
-            (None, Some(_)) => Relay::Unlocated.to_component()?,
-            (locator, _) => locator,
+        let relay = match (locator, retry) {
+            (None, Some(_)) => Relay::Unlocated,
+            (locator, _) => locator.unwrap_or(Relay::Direct),
         };
-        self.transition_operation_with_relay(
-            command.turn_id,
-            operation,
-            DurableOperationState::Dispatched,
-            locator,
-            retry,
-        )
-        .await?;
+        let phase = match retry {
+            Some(retry) => AttemptPhase::RelayRetry { retry, relay },
+            None => AttemptPhase::Dispatched(relay),
+        };
+        self.transition_operation(command.turn_id, operation, Phase::Attempt(phase))
+            .await?;
         if command.cancellation.is_cancelled() || self.shutdown.is_cancelled() {
             return Err(cancelled_error());
         }
@@ -1007,7 +1000,7 @@ impl Driver {
         .map_err(|error| self.project_model_error(error, ModelErrorPhase::Preparation))?;
         let mut preparation_context = ModelPreparationContext::new(authority, prepared_at)
             .with_cache_affinity(cache_affinity);
-        preparation_context = self.with_previous_response_metadata(plan, preparation_context)?;
+        preparation_context = self.with_previous_response_metadata(plan, preparation_context);
         if let Some(state) = provider_state {
             preparation_context = preparation_context.with_provider_state(state);
         }

@@ -15,11 +15,11 @@ use crate::feed::{
     FeedOperationState, FeedWorkflowKind, FeedWorkflowOutcome,
 };
 use crate::manifest::RuntimeOperationRoot;
+use crate::runtime::ledger_fixtures;
+use crate::runtime::{DurableActorCommandEffect, DurableCommandKind};
 use crate::state_fixture::{fixture_with_history_and_ledger, history_segment};
 use crate::{
-    CheckpointId, CommandId, ControlErrorKind, DriverState, DurableCommandDisposition,
-    DurableCommandRecord, DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, ReconstructiveComponent, RuntimeComponentKind, RuntimeLifecycle,
+    CheckpointId, CommandId, ControlErrorKind, DriverState, DurableCommandRecord, RuntimeLifecycle,
     RuntimeOperationLedger, SessionWorkflowId,
 };
 
@@ -40,29 +40,26 @@ fn checkpoint_id(number: u128) -> TestResult<CheckpointId> {
     id(20_000 + number)
 }
 
+/// How many of each operation's newest phases the successor commits itself.
+const SETTLED_HERE: usize = 2;
+
 fn pair(
     parent_history: CanonicalHistory,
     successor_history: CanonicalHistory,
     successor_ledger: RuntimeOperationLedger,
+    committed: &[(u64, usize)],
 ) -> TestResult<(DriverState, Arc<DriverState>)> {
-    // The parent holds every transition the successor did not commit itself.
-    let committed = checkpoint_id(SUCCESSOR)?;
+    // The parent holds every phase the successor did not commit itself.
     let mut earlier = Vec::new();
     for record in successor_ledger.operations() {
-        let before = record
-            .transitions()
+        let here = committed
             .iter()
-            .filter(|transition| transition.checkpoint_id() != committed)
-            .cloned()
-            .collect::<Vec<_>>();
-        if !before.is_empty() {
-            earlier.push(DurableOperationRecord::new(
-                record.operation_id(),
-                record.kind().clone(),
-                record.request().clone(),
-                before,
-            )?);
-        }
+            .find(|(operation, _)| *operation == record.operation_id())
+            .map_or(0, |(_, count)| *count);
+        earlier.extend(ledger_fixtures::truncated(
+            record,
+            record.phase_count().saturating_sub(here),
+        ));
     }
     let earlier = RuntimeOperationLedger::new(Vec::new(), earlier)?;
     let lifecycle = match earlier
@@ -99,113 +96,43 @@ fn history(segments: &[usize]) -> TestResult<CanonicalHistory> {
     )?)
 }
 
-fn component(
-    kind: RuntimeComponentKind,
-    bytes: impl Into<Vec<u8>>,
-) -> TestResult<ReconstructiveComponent> {
-    Ok(ReconstructiveComponent::new(kind, 1, bytes.into())?)
-}
-
 fn frame(bytes: &mut Vec<u8>, value: &[u8]) {
     bytes.extend_from_slice(&u64::try_from(value.len()).unwrap_or(u64::MAX).to_be_bytes());
     bytes.extend_from_slice(value);
 }
 
-/// A command record in the runtime's exact envelope encoding.
+/// A command record whose canonical input starts with `tag`.
 fn command(
     command_id: &str,
     sequence: u64,
     tag: &[u8],
     accepted: bool,
 ) -> TestResult<DurableCommandRecord> {
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let kind = match tag {
+        b"start" => DurableCommandKind::Start,
+        b"steer" => DurableCommandKind::Steer,
+        _ => return Err("unsupported fixture command tag".into()),
+    };
     let mut canonical = Vec::new();
     frame(&mut canonical, tag);
     frame(&mut canonical, b"text");
-    let envelope = serde_json::json!({
-        "version": 1,
-        "canonical_input": STANDARD.encode(canonical),
-        "effect": if accepted { "Root" } else { "Rejected" },
-        "rejection": (!accepted).then(|| serde_json::json!({"kind": "Stale", "message": "stale"})),
-    });
     Ok(DurableCommandRecord::new(
         command_id,
         sequence,
         accepted.then(|| id(7_100)).transpose()?,
         Digest::sha256(DigestDomain::Blob, 1, &[command_id.as_bytes()])?,
-        component(
-            RuntimeComponentKind::Command,
-            serde_json::to_vec(&envelope)?,
-        )?,
-        if accepted {
-            DurableCommandDisposition::Accepted
-        } else {
-            DurableCommandDisposition::Rejected
-        },
-        (!accepted).then(|| "Stale".to_owned()),
-    )?)
-}
-
-/// An offline compaction request in the runtime's exact record encoding.
-fn offline_request(
-    workflow_id: SessionWorkflowId,
-    operation_id: &str,
-) -> TestResult<ReconstructiveComponent> {
-    let digest = serde_json::to_value(Digest::sha256(DigestDomain::Blob, 1, &[b"digest"])?)?;
-    Ok(
-        crate::runtime::operation_record::placeholder_request_fixture(serde_json::json!({
-            "version": 1,
-            "workflow_id": workflow_id,
-            "turn_fence": false,
-            "operation_id": operation_id,
-            "source_session": id::<plakous_model::SessionId>(1)?,
-            "source_branch": id::<plakous_model::BranchId>(2)?,
-            "source_checkpoint": checkpoint_id(PARENT)?,
-            "source_history": digest,
-            "source_projection": digest,
-            "source_harness_plan": digest,
-            "selected_start": 0,
-            "selected_end": 1,
-            "replaced_results": 1,
-            "replaced_bytes": 10,
-            "before_measurement": digest,
-            "before_status": digest,
-            "before_input_tokens": 900,
-            "target_affinity_entropy": ([0_u8; 32]),
-        }))?,
-    )
-}
-
-/// Prepared and dispatched before the parent; completed and finalized by the
-/// successor's commit.
-fn settled_here(
-    operation_id: u64,
-    kind: DurableOperationKind,
-    request: ReconstructiveComponent,
-) -> TestResult<DurableOperationRecord> {
-    let evidence = component(RuntimeComponentKind::Operation, b"outcome".to_vec())?;
-    Ok(DurableOperationRecord::new(
-        operation_id,
         kind,
-        request,
-        vec![
-            DurableOperationTransition::new(
-                id(30_000 + u128::from(operation_id))?,
-                DurableOperationState::Prepared,
-            ),
-            DurableOperationTransition::new(
-                id(31_000 + u128::from(operation_id))?,
-                DurableOperationState::Dispatched,
-            ),
-            DurableOperationTransition::new(
-                checkpoint_id(SUCCESSOR)?,
-                DurableOperationState::Completed(evidence.clone()),
-            ),
-            DurableOperationTransition::new(
-                checkpoint_id(SUCCESSOR)?,
-                DurableOperationState::Finalized(evidence),
-            ),
-        ],
+        canonical,
+        if accepted {
+            DurableActorCommandEffect::Root
+        } else {
+            DurableActorCommandEffect::Rejected
+        },
+        (!accepted)
+            .then(|| {
+                serde_json::from_value(serde_json::json!({"kind": "Stale", "message": "stale"}))
+            })
+            .transpose()?,
     )?)
 }
 
@@ -235,7 +162,7 @@ fn appended_segments_are_one_fact_each_at_their_ordinals() -> TestResult {
         successor = successor.append(history_segment(index)?)?;
     }
     let empty = RuntimeOperationLedger::new(Vec::new(), Vec::new())?;
-    let (parent, successor) = pair(parent, successor, empty)?;
+    let (parent, successor) = pair(parent, successor, empty, &[])?;
     let expected = [2_u64, 3]
         .into_iter()
         .map(|index| {
@@ -272,7 +199,7 @@ fn a_replaced_segment_is_appended_but_a_moved_one_is_not() -> TestResult {
     let successor =
         CanonicalHistory::new(vec![history_segment(0)?, replacement, history_segment(2)?])?;
     let empty = RuntimeOperationLedger::new(Vec::new(), Vec::new())?;
-    let (parent, successor) = pair(parent, successor, empty)?;
+    let (parent, successor) = pair(parent, successor, empty, &[])?;
     let facts = commit_facts(&parent, &successor)?;
     assert!(
         matches!(
@@ -291,8 +218,6 @@ fn a_replaced_segment_is_appended_but_a_moved_one_is_not() -> TestResult {
 
 #[test]
 fn commands_operations_and_workflows_report_only_this_commits_delta() -> TestResult {
-    // Hand-built records carry bytes no writer emits.
-    let _hand_built = crate::runtime::operation_record::o2::admit_hand_built_records();
     let call = ToolCallBlock::new(
         id::<CallId>(8_001)?,
         ToolName::new("read_file")?,
@@ -301,8 +226,6 @@ fn commands_operations_and_workflows_report_only_this_commits_delta() -> TestRes
         ToolCorrelation::default(),
         r#"{"path":"src/lib.rs"}"#,
     )?;
-    let effect_request =
-        serde_json::to_vec(&(Digest::sha256(DigestDomain::Blob, 1, &[b"binding"])?, &call))?;
     let turn_id = id(7_100)?;
     let workflow_id = SessionWorkflowId::new([0x33; 32])?;
     let ledger = RuntimeOperationLedger::new(
@@ -311,39 +234,27 @@ fn commands_operations_and_workflows_report_only_this_commits_delta() -> TestRes
             command("steer-1", 2, b"steer", false)?,
         ],
         vec![
-            settled_here(
+            ledger_fixtures::settled_attempt(
                 1,
-                DurableOperationKind::Provider {
-                    root: RuntimeOperationRoot::Turn(turn_id),
-                    attempt_id: id(8_000)?,
-                },
-                component(RuntimeComponentKind::Operation, b"provider".to_vec())?,
+                RuntimeOperationRoot::Turn(turn_id),
+                id(8_000)?,
+                true,
             )?,
-            settled_here(
-                2,
-                DurableOperationKind::Effect {
-                    turn_id,
-                    attempt_id: id(8_000)?,
-                    call_id: call.call_id(),
-                    source_index: 0,
-                },
-                component(RuntimeComponentKind::Operation, effect_request)?,
-            )?,
-            DurableOperationRecord::new(
+            ledger_fixtures::read_effect_of(2, turn_id, id(8_000)?, call.clone(), true, true)?,
+            ledger_fixtures::published_placeholders(
                 3,
-                DurableOperationKind::Compaction { workflow_id },
-                offline_request(workflow_id, "compact:one")?,
-                vec![DurableOperationTransition::new(
-                    checkpoint_id(SUCCESSOR)?,
-                    DurableOperationState::Finalized(component(
-                        RuntimeComponentKind::Operation,
-                        b"nothing".to_vec(),
-                    )?),
-                )],
+                workflow_id,
+                "compact:one",
+                checkpoint_id(PARENT)?,
             )?,
         ],
     )?;
-    let (parent, successor) = pair(history(&[0])?, history(&[0])?, ledger)?;
+    let (parent, successor) = pair(
+        history(&[0])?,
+        history(&[0])?,
+        ledger,
+        &[(1, SETTLED_HERE), (2, SETTLED_HERE), (3, 1)],
+    )?;
     let facts = commit_facts(&parent, &successor)?;
     let compact = FeedWorkflowKind::Compact {
         reason: FeedCompactReason::Endpoint,
@@ -405,7 +316,7 @@ fn commands_operations_and_workflows_report_only_this_commits_delta() -> TestRes
 #[test]
 fn an_unchanged_successor_has_no_facts() -> TestResult {
     let empty = RuntimeOperationLedger::new(Vec::new(), Vec::new())?;
-    let (parent, successor) = pair(history(&[0, 1])?, history(&[0, 1])?, empty)?;
+    let (parent, successor) = pair(history(&[0, 1])?, history(&[0, 1])?, empty, &[])?;
     assert_eq!(commit_facts(&parent, &successor)?, []);
     Ok(())
 }
@@ -436,7 +347,7 @@ fn an_in_place_rewrite_of_thousands_of_segments_is_one_bounded_fact() -> TestRes
     rewritten.push(text_segment(90_000, "notice")?);
     let successor = CanonicalHistory::new(rewritten)?;
     let empty = RuntimeOperationLedger::new(Vec::new(), Vec::new())?;
-    let (parent, successor) = pair(parent, successor, empty)?;
+    let (parent, successor) = pair(parent, successor, empty, &[])?;
     let facts = commit_facts(&parent, &successor)?;
     assert!(
         matches!(
@@ -490,23 +401,19 @@ fn a_provider_programmatic_call_names_its_hosted_program() -> TestResult {
         )?,
         r#"{"path":"src/main.rs"}"#,
     )?;
-    let request =
-        serde_json::to_vec(&(Digest::sha256(DigestDomain::Blob, 1, &[b"binding"])?, &call))?;
     let turn_id = id(7_100)?;
     let ledger = RuntimeOperationLedger::new(
         Vec::new(),
-        vec![settled_here(
+        vec![ledger_fixtures::read_effect_of(
             4,
-            DurableOperationKind::Effect {
-                turn_id,
-                attempt_id: id(8_000)?,
-                call_id: call.call_id(),
-                source_index: 0,
-            },
-            component(RuntimeComponentKind::Operation, request)?,
+            turn_id,
+            id(8_000)?,
+            call,
+            true,
+            true,
         )?],
     )?;
-    let (parent, successor) = pair(history(&[0])?, history(&[0])?, ledger)?;
+    let (parent, successor) = pair(history(&[0])?, history(&[0])?, ledger, &[(4, SETTLED_HERE)])?;
     let facts = commit_facts(&parent, &successor)?;
     assert!(
         facts.iter().any(|fact| matches!(

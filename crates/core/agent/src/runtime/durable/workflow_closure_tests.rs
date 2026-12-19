@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::feed::{FeedFact, FeedWorkflowOutcome};
+use crate::runtime::operation_record::typed;
 
 struct Row {
     label: &'static str,
@@ -11,6 +12,8 @@ struct Row {
     outcome: CompactionFixtureOutcome,
     target: fn(&DurableCompactionIdentity) -> CheckpointId,
     settled: fn(&FeedWorkflowOutcome) -> bool,
+    /// How the closure folds the summary attempt.
+    fold: AttemptFold,
 }
 
 fn rows() -> Vec<Row> {
@@ -26,6 +29,7 @@ fn rows() -> Vec<Row> {
                         summary_unsent: true,
                     }
             },
+            fold: AttemptFold::Kept,
         },
         Row {
             label: "dispatched",
@@ -38,6 +42,7 @@ fn rows() -> Vec<Row> {
                         summary_unsent: false,
                     }
             },
+            fold: AttemptFold::Kept,
         },
         Row {
             label: "completed",
@@ -45,6 +50,7 @@ fn rows() -> Vec<Row> {
             outcome: CompactionFixtureOutcome::Summary,
             target: |identity| identity.success_checkpoint,
             settled: |outcome| matches!(outcome, FeedWorkflowOutcome::Compacted { .. }),
+            fold: AttemptFold::CompactionApplied,
         },
         Row {
             label: "failure-evidence",
@@ -55,6 +61,7 @@ fn rows() -> Vec<Row> {
             )),
             target: |identity| identity.failure_checkpoint,
             settled: |outcome| matches!(outcome, FeedWorkflowOutcome::Failed { .. }),
+            fold: AttemptFold::CompactionFailed,
         },
     ]
 }
@@ -172,6 +179,22 @@ async fn open_closes_each_workflow_row_in_one_commit_without_redispatch() -> Tes
             }
             other => return Err(format!("{label}: one settlement, got {other:?}").into()),
         }
+        // An abandoned summary keeps what it recorded; only the workflow's
+        // close says it was abandoned.
+        let root = Some(ModelOperationRoot::SessionWorkflow(identity.workflow_id));
+        let head = reopened.checkpoint();
+        let folds = head
+            .ledger()
+            .operations()
+            .into_iter()
+            .filter(|record| record.root() == root)
+            .filter_map(|record| record.operation().as_attempt())
+            .map(|attempt| match attempt.phases.last() {
+                Some(typed::AttemptPhase::Folded(fold)) => Some(*fold),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(folds, [Some(row.fold)], "{label}");
         assert_eq!(model.starts.load(Ordering::Acquire), starts, "{label}");
         assert_eq!(open_model.starts.load(Ordering::Acquire), 0, "{label}");
         let closed = store.open(source.session_id).await?;
@@ -186,8 +209,6 @@ async fn open_closes_each_workflow_row_in_one_commit_without_redispatch() -> Tes
 /// refuses it as typed integrity rather than restoring it.
 #[tokio::test]
 async fn a_workflow_head_no_row_admits_is_refused() -> TestResult {
-    // Hand-built records carry bytes no writer emits.
-    let _hand_built = crate::runtime::operation_record::o2::admit_hand_built_records();
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());
@@ -224,14 +245,27 @@ async fn a_workflow_head_no_row_admits_is_refused() -> TestResult {
     );
     // A summary proven unsent beside an open compaction record is a shape no
     // live workflow writes.
-    let evidence = runtime_component(RuntimeComponentKind::Operation, b"{}".to_vec())?;
     let mut records = Vec::new();
     for record in cut.ledger().operations() {
         records.push(if matches!(record.kind(), DurableOperationKind::Provider {attempt_id,..} if *attempt_id == identity.attempt_id) {
-            record.append_transitions([DurableOperationTransition::new(
-                identity.abandonment_evidence_checkpoint,
-                DurableOperationState::ProvenNotDispatched(evidence.clone()),
-            )])?
+            let summary = ModelResponse::new(
+                vec![ConversationItem::new(
+                    EntryId::try_from(uuid::Uuid::from_u128(93_901))?,
+                    Actor::Assistant,
+                    vec![ContentBlock::Text(TextBlock::new("summary", None)?)],
+                    Provenance::ModelOutput,
+                )?],
+                FinishDetails::new(FinishReason::Stop, None),
+                None,
+                None,
+                record.projection()?.plan(),
+            );
+            LedgerOperation::new(record.operation().append([Phase::Attempt(
+                typed::AttemptPhase::Settled {
+                    not_dispatched: true,
+                    evidence: typed::AttemptEvidence::Summary(Box::new(summary)),
+                },
+            )])?)
         } else {
             record.clone()
         });

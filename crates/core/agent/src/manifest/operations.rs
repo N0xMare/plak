@@ -1,49 +1,58 @@
 use super::{
-    CheckpointId, Digest, DurableCommandDisposition, DurableCommandRecord, DurableOperationKind,
-    DurableOperationRecord, DurableOperationState, DurableOperationTransition,
-    MAX_DURABLE_OPERATION_TRANSITIONS, NonZeroU64, OperationStateClass, PROCESS_SESSION_ID_BYTES,
-    PendingEffectDecisionState, ProcessSessionId, ProcessSessionOwnerGeneration,
-    ReconstructiveComponent, RecoveryObligationKind, RuntimeComponentKind, RuntimeOperationRoot,
-    RuntimeWorkingRoot, StateError, TurnId, expect_component, fmt, portable_id,
-    validate_operation_transitions,
+    Arc, Digest, DurableActorCommandEffect, DurableCommandDisposition, DurableCommandKind,
+    DurableCommandRecord, DurableControlRejection, DurableOperationKind,
+    MAX_RUNTIME_COMPONENT_BYTES, NonZeroU64, PROCESS_SESSION_ID_BYTES, ProcessSessionId,
+    ProcessSessionOwnerGeneration, RecoveryObligationKind, RuntimeOperationRoot,
+    RuntimeWorkingRoot, StateError, TurnId, fmt, portable_id,
 };
 
 impl DurableCommandRecord {
-    /// Creates one exact command/idempotency record.
-    pub fn new(
+    /// Creates one exact command/idempotency record. A rejected command, and
+    /// only one, records the rejection effect and its rejection.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one argument per stored receipt field"
+    )]
+    pub(crate) fn new(
         command_id: impl Into<String>,
         sequence: u64,
         turn_id: Option<TurnId>,
         binding: Digest,
-        command: ReconstructiveComponent,
-        disposition: DurableCommandDisposition,
-        rejection_code: Option<String>,
+        kind: DurableCommandKind,
+        input: impl Into<Arc<[u8]>>,
+        effect: DurableActorCommandEffect,
+        rejection: Option<DurableControlRejection>,
     ) -> Result<Self, StateError> {
-        if sequence == 0 {
+        if sequence == 0
+            || rejection.is_some() != matches!(effect, DurableActorCommandEffect::Rejected)
+        {
             return Err(StateError::InvalidLedger);
         }
-        expect_component(&command, RuntimeComponentKind::Command)?;
-        let rejection_code = rejection_code
-            .map(|code| portable_id(code, "command rejection code"))
-            .transpose()?;
-        if matches!(disposition, DurableCommandDisposition::Accepted) != rejection_code.is_none() {
-            return Err(StateError::InvalidLedger);
+        let input = input.into();
+        if input.is_empty() || input.len() > MAX_RUNTIME_COMPONENT_BYTES {
+            return Err(StateError::ComponentSize);
         }
-        Ok(Self {
+        let record = Self {
             command_id: portable_id(command_id.into(), "command identity")?,
             sequence,
             turn_id,
             binding,
-            command,
-            disposition,
-            rejection_code,
+            kind,
+            input,
+            effect,
+            rejection,
             op: None,
-        })
+        };
+        // The whole stored receipt keeps the bound its envelope had.
+        if super::json(&record)?.len() > MAX_RUNTIME_COMPONENT_BYTES {
+            return Err(StateError::ComponentSize);
+        }
+        Ok(record)
     }
 
     /// Links an accepted command to the operation it admitted.
     pub(crate) fn with_op(mut self, op: u64) -> Result<Self, StateError> {
-        if op == 0 || self.disposition != DurableCommandDisposition::Accepted {
+        if op == 0 || self.rejection.is_some() {
             return Err(StateError::InvalidLedger);
         }
         self.op = Some(op);
@@ -83,17 +92,31 @@ impl DurableCommandRecord {
     /// Returns the durable command disposition.
     #[must_use]
     pub const fn disposition(&self) -> DurableCommandDisposition {
-        self.disposition
+        if self.rejection.is_some() {
+            DurableCommandDisposition::Rejected
+        } else {
+            DurableCommandDisposition::Accepted
+        }
     }
 
-    /// Returns the stable rejection code, when rejected.
-    #[must_use]
-    pub fn rejection_code(&self) -> Option<&str> {
-        self.rejection_code.as_deref()
+    /// The command's class.
+    pub(crate) const fn kind(&self) -> DurableCommandKind {
+        self.kind
     }
 
-    pub(crate) const fn command_component(&self) -> &ReconstructiveComponent {
-        &self.command
+    /// The exact canonical command bytes the binding digests.
+    pub(crate) fn input(&self) -> &[u8] {
+        &self.input
+    }
+
+    /// What the command did.
+    pub(crate) const fn effect(&self) -> &DurableActorCommandEffect {
+        &self.effect
+    }
+
+    /// Why the command was rejected, when it was.
+    pub(crate) const fn rejection(&self) -> Option<&DurableControlRejection> {
+        self.rejection.as_ref()
     }
 }
 
@@ -169,7 +192,7 @@ impl DurableOperationKind {
     pub(crate) fn operation_root(&self) -> Option<RuntimeOperationRoot> {
         match self {
             Self::Command { turn_id } => turn_id.map(RuntimeOperationRoot::Turn),
-            Self::Provider { root, .. } | Self::Commit { root } => Some(*root),
+            Self::Provider { root, .. } => Some(*root),
             Self::EffectDecision { turn_id, .. }
             | Self::Effect { turn_id, .. }
             | Self::ProcessSession { turn_id, .. } => Some(RuntimeOperationRoot::Turn(*turn_id)),
@@ -192,209 +215,7 @@ impl DurableOperationKind {
             Self::EffectDecision { .. } => RecoveryObligationKind::EffectDecision,
             Self::Effect { .. } => RecoveryObligationKind::Effect,
             Self::ProcessSession { .. } => RecoveryObligationKind::ProcessSession,
-            Self::Commit { .. } => RecoveryObligationKind::Commit,
             Self::Compaction { .. } => RecoveryObligationKind::Compaction,
         }
-    }
-}
-
-impl DurableOperationState {
-    pub(super) fn class(&self) -> OperationStateClass {
-        match self {
-            Self::Prepared => OperationStateClass::Prepared,
-            Self::DecisionRequired(_) => OperationStateClass::DecisionRequired,
-            Self::Claimed(_) => OperationStateClass::Claimed,
-            Self::Dispatched => OperationStateClass::Dispatched,
-            Self::Completed(_) => OperationStateClass::Completed,
-            Self::ProvenNotDispatched(_) => OperationStateClass::ProvenNotDispatched,
-            Self::OutcomeUnknown(_) => OperationStateClass::OutcomeUnknown,
-            Self::Finalized(_) => OperationStateClass::Finalized,
-        }
-    }
-}
-
-impl PendingEffectDecisionState {
-    /// Captures one exact request while proving that no dispatch capability exists.
-    pub fn new(request: ReconstructiveComponent) -> Result<Self, StateError> {
-        if request.kind() != RuntimeComponentKind::Operation {
-            return Err(StateError::InvalidLedger);
-        }
-        Ok(Self {
-            request,
-            dispatch_capability_minted: false,
-        })
-    }
-
-    /// Returns the complete bounded authorization request.
-    #[must_use]
-    pub const fn request(&self) -> &ReconstructiveComponent {
-        &self.request
-    }
-
-    /// Reports the durable negative dispatch-capability fence.
-    #[must_use]
-    pub const fn dispatch_capability_minted(&self) -> bool {
-        self.dispatch_capability_minted
-    }
-}
-
-impl DurableOperationTransition {
-    /// Creates an exact operation transition.
-    #[must_use]
-    pub const fn new(checkpoint_id: CheckpointId, state: DurableOperationState) -> Self {
-        Self {
-            checkpoint_id,
-            state,
-            relay_transmission: None,
-            relay_retry: None,
-        }
-    }
-
-    pub(crate) const fn relay_dispatch(
-        checkpoint_id: CheckpointId,
-        relay_transmission: ReconstructiveComponent,
-    ) -> Self {
-        Self {
-            checkpoint_id,
-            state: DurableOperationState::Dispatched,
-            relay_transmission: Some(relay_transmission),
-            relay_retry: None,
-        }
-    }
-
-    pub(crate) const fn with_relay_retry(
-        mut self,
-        retry: plakous_model::ModelDispatchRetry,
-    ) -> Self {
-        self.relay_retry = Some(retry);
-        self
-    }
-
-    pub(crate) const fn relay_retry(&self) -> Option<plakous_model::ModelDispatchRetry> {
-        self.relay_retry
-    }
-
-    pub(crate) const fn relay_transmission(&self) -> Option<&ReconstructiveComponent> {
-        self.relay_transmission.as_ref()
-    }
-
-    /// Returns the committed state.
-    #[must_use]
-    pub const fn state(&self) -> &DurableOperationState {
-        &self.state
-    }
-
-    pub(crate) const fn checkpoint_id(&self) -> CheckpointId {
-        self.checkpoint_id
-    }
-}
-
-impl DurableOperationRecord {
-    /// Creates and validates one closed operation history.
-    pub fn new(
-        operation_id: u64,
-        kind: DurableOperationKind,
-        request: ReconstructiveComponent,
-        transitions: Vec<DurableOperationTransition>,
-    ) -> Result<Self, StateError> {
-        let limit = if transitions
-            .iter()
-            .any(|transition| transition.relay_retry().is_some())
-        {
-            MAX_DURABLE_OPERATION_TRANSITIONS
-        } else {
-            super::MAX_ORDINARY_OPERATION_TRANSITIONS
-        };
-        if operation_id == 0 || transitions.is_empty() || transitions.len() > limit {
-            return Err(StateError::InvalidLedger);
-        }
-        expect_component(&request, RuntimeComponentKind::Operation)?;
-        validate_operation_transitions(&kind, &transitions)?;
-        if transitions.iter().any(|transition| {
-            matches!(
-                &transition.state,
-                DurableOperationState::DecisionRequired(pending)
-                    if pending.request() != &request
-            )
-        }) {
-            return Err(StateError::InvalidLedger);
-        }
-        Ok(Self {
-            operation_id,
-            kind,
-            request,
-            transitions,
-        })
-    }
-
-    /// Returns a new record with several transitions appended, validated once.
-    pub fn append_transitions(
-        &self,
-        appended: impl IntoIterator<Item = DurableOperationTransition>,
-    ) -> Result<Self, StateError> {
-        let mut transitions = self.transitions.clone();
-        transitions.extend(appended);
-        Self::new(
-            self.operation_id,
-            self.kind.clone(),
-            self.request.clone(),
-            transitions,
-        )
-    }
-
-    /// Returns a new record with one validated transition appended.
-    pub fn append_transition(
-        &self,
-        transition: DurableOperationTransition,
-    ) -> Result<Self, StateError> {
-        let mut transitions = self.transitions.clone();
-        transitions.push(transition);
-        Self::new(
-            self.operation_id,
-            self.kind.clone(),
-            self.request.clone(),
-            transitions,
-        )
-    }
-
-    /// Returns the exact operation identity.
-    #[must_use]
-    pub const fn operation_id(&self) -> u64 {
-        self.operation_id
-    }
-
-    /// Returns the operation kind.
-    #[must_use]
-    pub const fn kind(&self) -> &DurableOperationKind {
-        &self.kind
-    }
-
-    /// Returns its current state.
-    #[must_use]
-    #[allow(
-        clippy::expect_used,
-        clippy::missing_panics_doc,
-        reason = "construction proves the private transition vector is nonempty"
-    )]
-    pub fn state(&self) -> &DurableOperationState {
-        &self
-            .transitions
-            .last()
-            .expect("validated operation transitions are nonempty")
-            .state
-    }
-
-    /// Returns the exact canonical request identity without exposing request bytes.
-    #[must_use]
-    pub const fn request_identity(&self) -> Digest {
-        self.request.integrity()
-    }
-
-    pub(crate) const fn request(&self) -> &ReconstructiveComponent {
-        &self.request
-    }
-
-    pub(crate) fn transitions(&self) -> &[DurableOperationTransition] {
-        &self.transitions
     }
 }

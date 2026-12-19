@@ -266,10 +266,8 @@ async fn live_approval_after_steer_is_superseded() -> TestResult {
         )
         .with_tool_first(),
     );
-    let sessions = DurableSessionRuntime::current(
-        Arc::new(TestCreateStore::default()),
-        RuntimeDurability::Required,
-    )?;
+    let store = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:steered-approval",
@@ -304,19 +302,13 @@ async fn live_approval_after_steer_is_superseded() -> TestResult {
     assert!(result.conversation().items().iter().flat_map(ConversationItem::blocks).any(|block|
         matches!(block, ContentBlock::ToolResult(tool) if tool.parts().iter().any(|part|
             matches!(part, ToolResultPart::Text(text) if text.text() == "not run: superseded by your message")))));
-    let effects = result
-        .checkpoint()
-        .ledger()
-        .operations()
+    // The closed turn's calls, from the phase rows that outlive its close.
+    let effects = store
+        .stored_calls(result.checkpoint().id())?
         .into_iter()
         .filter(|op| matches!(op.kind(), DurableOperationKind::Effect { .. }))
         .collect::<Vec<_>>();
     assert_eq!(effects.len(), 1);
-    assert!(
-        !effects[0]
-            .transitions()
-            .iter()
-            .any(|t| matches!(t.state(), DurableOperationState::Dispatched))
-    );
+    assert!(!effects[0].phase_kinds().contains(&PhaseKind::Dispatched));
     Ok(())
 }

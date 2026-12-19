@@ -42,8 +42,7 @@ pub use crate::internal::{
 };
 pub use crate::runtime::feed_views::{
     FeedOperationCall, checkpoint_completed_terminal_source, checkpoint_operation_call,
-    checkpoint_retained_turn_terminal, checkpoint_turn_terminal, row_completed_effect,
-    row_operation_call, row_turn_terminal,
+    row_completed_effect, row_operation_call, row_turn_terminal,
 };
 use plakous_model::{
     Digest, EffectiveProviderConfigurationId, ModelId, ProtocolId, RouteId,

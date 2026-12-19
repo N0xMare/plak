@@ -509,6 +509,17 @@ fn apply<C: Sql>(c: &C, session: &SessionRow, seq: u64, delta: &RowDelta) -> Res
         }
         RowDelta::Call(row) => insert_call(c, session.session, seq, row)?,
         RowDelta::Attempt(row) => insert_attempt(c, session.session, seq, row)?,
+        RowDelta::ForgetOperation(op) => {
+            // Retention dropped an operation whose progress row a closed
+            // root or a session workflow kept.
+            let key = plakous_agent::internal::rows::CommandRow::progress_key(*op);
+            Body::Command(&key).clear(c, &id)?;
+            exactly_one(exec(
+                c,
+                "DELETE FROM commands WHERE session_id = ?1 AND command_id = ?2",
+                bind![id, key],
+            )?)?;
+        }
         RowDelta::ForgetCommand(command) => {
             Body::Command(command.as_str()).clear(c, &id)?;
             exactly_one(exec(
@@ -666,10 +677,11 @@ fn insert_call<C: Sql>(c: &C, session: SessionId, seq: u64, row: &CallPhaseRow) 
     let op = int(row.op)?;
     let phase = i64::from(row.phase.number());
     require_open_root(c, session, &root)?;
+    // One row per phase, in phase order.
     let exists = one(
         c,
         "SELECT EXISTS(SELECT 1 FROM tool_calls WHERE session_id = ?1 AND op_id = ?2
-            AND phase = ?3)",
+            AND phase >= ?3)",
         bind![id, op, phase],
         |r| r.get::<_, bool>(0),
     )?;
@@ -705,21 +717,23 @@ fn insert_call<C: Sql>(c: &C, session: SessionId, seq: u64, row: &CallPhaseRow) 
     exactly_one(exec(
         c,
         "INSERT INTO tool_calls (session_id, op_id, phase, root_id, seq, attempt_id, call_id,
-            source_index, kind, mutating, parent_op, outcome, body, body_len)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            source_index, kind, mutating, outcome, body, body_len)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         bind![
             id,
             op,
             phase,
             root,
             int(seq)?,
-            intent.map(|intent| intent.attempt.to_string()),
-            intent.map(|intent| intent.call.to_string()),
+            intent
+                .and_then(|intent| intent.attempt)
+                .map(|attempt| attempt.to_string()),
+            intent
+                .and_then(|intent| intent.call)
+                .map(|call| call.to_string()),
             intent.and_then(|intent| intent.source_index).map(i64::from),
             intent.map(|_| call_kind_code(kind)),
             intent.map(|intent| intent.mutating),
-            // The retired composition parent; no call has one.
-            Option::<i64>::None,
             outcome,
             body,
             len
@@ -763,13 +777,13 @@ fn insert_attempt<C: Sql>(
         }
         _ => (None, None),
     };
-    // A locator may precede dispatch. Settlement closes both fences;
-    // a later locator never overwrites an earlier checkpoint's binding.
+    // Phases arrive in order, one row each, except that every relay retry
+    // adds a bound row of its own commit.
     let seq = int(seq)?;
     let conflict = one(
         c,
         "SELECT EXISTS(SELECT 1 FROM attempts WHERE session_id = ?1
-        AND attempt_id = ?2 AND (phase = 4 OR (phase = ?3 AND (phase != 3 OR seq = ?4))))",
+        AND attempt_id = ?2 AND (phase > ?3 OR (phase = ?3 AND (phase != 3 OR seq = ?4))))",
         bind![id, attempt, phase, seq],
         |r| r.get::<_, bool>(0),
     )?;

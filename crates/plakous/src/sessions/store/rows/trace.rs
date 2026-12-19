@@ -86,7 +86,9 @@ pub(super) fn call(kind: CallKind, phase: CallPhase) {
         CallPhase::Settled(CallOutcome::Completed) => "change:effect:completed",
         CallPhase::Settled(CallOutcome::Failed) => "change:effect:failed",
         CallPhase::Settled(CallOutcome::NotRun) => "change:effect:not_run",
-        CallPhase::Settled(CallOutcome::OutcomeUnknown) => "change:effect:outcome_unknown",
+        CallPhase::Unresolved => "change:effect:outcome_unknown",
+        CallPhase::Folded => "change:effect:folded",
+        CallPhase::Retired => "change:effect:retired",
     };
     CLASSES.with_borrow_mut(|classes| classes.insert(class));
 }

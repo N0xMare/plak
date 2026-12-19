@@ -1,7 +1,7 @@
 use super::{
     AgentError, AgentEventKind, Arc, BTreeSet, CanonicalHistory, CheckpointId, Driver, DriverState,
-    DurabilityCommitTelemetry, DurableOperationState, EventContext, HistorySegmentKind,
-    ProviderState, RuntimeContextState, RuntimeLifecycle, RuntimeOperationLedger, SuccessorFacts,
+    DurabilityCommitTelemetry, EventContext, HistorySegmentKind, ProviderState,
+    RuntimeContextState, RuntimeLifecycle, RuntimeOperationLedger, SuccessorFacts,
     ledger_needs_retention, retain_quiescent_ledger, runtime_manifest_error,
 };
 
@@ -125,9 +125,9 @@ impl Driver {
             .pending_named_state
             .as_ref()
             .filter(|(operation, _)| {
-                ledger.operation(operation.0).is_some_and(|record| {
-                    matches!(record.state(), DurableOperationState::Completed(_))
-                })
+                ledger
+                    .operation(operation.0)
+                    .is_some_and(crate::runtime::LedgerOperation::completed)
             })
             .map_or_else(|| prior.named_state().clone(), |(_, state)| state.clone());
         let storage_pause = self.active_root.as_ref().map_or_else(

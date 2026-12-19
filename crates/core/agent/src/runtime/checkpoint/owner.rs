@@ -64,6 +64,10 @@ struct CheckpointAuthority {
     abandoned: bool,
     released: bool,
     pending_line_terminals: Vec<crate::manifest::LineJobTerminal>,
+    // Whether this owner publishes an operator's recovered effect evidence,
+    // the one commit that may land a mutating effect's dispatch with its
+    // settlement (`Operation::commits_together`).
+    operator_evidence: bool,
 }
 impl CheckpointAuthority {
     fn conversation(&self) -> ConversationView {
@@ -304,11 +308,13 @@ impl CheckpointOwner {
             .map_err(|e| AgentError::from_identity(&e))
     }
 
-    pub(in crate::runtime) fn for_recovery(
+    pub(in crate::runtime) fn for_operator_evidence(
         checkpoint: Arc<DriverState>,
         branch: DurableBranchFacts,
     ) -> Self {
-        Self::new(checkpoint, Some(branch))
+        let owner = Self::new(checkpoint, Some(branch));
+        lock_mutex(&owner.state).operator_evidence = true;
+        owner
     }
     fn new(checkpoint: Arc<DriverState>, durable: Option<DurableBranchFacts>) -> Self {
         Self {
@@ -322,6 +328,7 @@ impl CheckpointOwner {
                 abandoned: false,
                 released: false,
                 pending_line_terminals: Vec::new(),
+                operator_evidence: false,
             })),
             publication: Arc::default(),
         }
@@ -479,12 +486,13 @@ async fn publish_rows(
     telemetry: Option<&DurabilityCommitTelemetry>,
     recorded: Vec<crate::feed::FeedFact>,
 ) -> Result<Arc<DriverState>, AgentError> {
-    let (prior, durable, terminals) = {
+    let (prior, durable, terminals, operator_evidence) = {
         let current = lock_mutex(state);
         (
             current.checkpoint(),
             current.durable.clone(),
             current.pending_line_terminals.clone(),
+            current.operator_evidence,
         )
     };
     facts.jobs = facts
@@ -497,7 +505,7 @@ async fn publish_rows(
         revision: BranchRevision::from_store(topology.branch_revision),
         checkpoint: prior.id(),
     };
-    let (next, mut request) = successor_candidate(&prior, facts, expected)?;
+    let (next, mut request) = successor_candidate(&prior, facts, expected, operator_evidence)?;
     request.facts.extend(recorded);
     if !terminals.is_empty() {
         request

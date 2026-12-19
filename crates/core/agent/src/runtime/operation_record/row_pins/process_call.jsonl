@@ -1,0 +1,4 @@
+{"intent":{"Process":{"session":"kpKSkpKSkpKSkpKSkpKSkg==","owner_generation":3}},"request":{"Process":"Zml4dHVyZS1wcm9jZXNzLWJpbmRpbmc="}}
+"Dispatched"
+{"Settled":{"not_dispatched":false,"report":{"ProcessJoined":{"turn":"00000000-0000-0000-0000-000000000921","session":"kpKSkpKSkpKSkpKSkpKSkg==","generation":3}}}}
+{"Folded":"Kept"}

@@ -5,6 +5,7 @@ mod provider_attempt_tests;
 
 use super::*;
 use crate::RuntimeCanonicalState;
+use crate::runtime::LedgerOperation;
 use plakous_model::CanonicalHistory;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -18,14 +19,14 @@ async fn a_landed_round_can_only_finish_its_admitted_root() -> TestResult {
     );
     assert!(recovery_verdict(None, &head, DecisionBarrier::Restore).refuses());
     let mut other = head.open_root().ok_or("open turn")?.clone();
-    other.root.command = CommandId::new("other:turn")?;
+    other.command = CommandId::new("other:turn")?;
     assert!(recovery_verdict(Some(&other), &head, DecisionBarrier::Restore).refuses());
     Ok(())
 }
 
 pub(in crate::runtime::durable) fn checkpoint_with_review_state(
     source: &DriverState,
-    records: Vec<DurableOperationRecord>,
+    records: Vec<LedgerOperation>,
     history: CanonicalHistory,
     reverse_obligations: bool,
 ) -> TestResult<DriverState> {
@@ -41,7 +42,7 @@ pub(in crate::runtime::durable) fn checkpoint_with_review_state(
 pub(super) fn checkpoint_with_review_commands(
     source: &DriverState,
     commands: Vec<DurableCommandRecord>,
-    records: Vec<DurableOperationRecord>,
+    records: Vec<LedgerOperation>,
     history: CanonicalHistory,
     reverse_obligations: bool,
 ) -> TestResult<DriverState> {
@@ -67,7 +68,7 @@ fn checkpoint_with_review_ledger(
     } = &mut lifecycle
     {
         *working_root = *root;
-        prior.open_root().cloned()
+        prior.live_root().cloned()
     } else {
         None
     };

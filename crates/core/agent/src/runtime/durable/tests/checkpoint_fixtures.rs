@@ -96,7 +96,7 @@ pub(super) async fn seeded_compaction_source_with_prompts(
 pub(super) fn checkpoint_with_compaction_records(
     checkpoint: &DriverState,
     identity: DurableCompactionIdentity,
-    operations: Vec<DurableOperationRecord>,
+    operations: Vec<LedgerOperation>,
 ) -> TestResult<DriverState> {
     checkpoint_with_compaction_state(
         checkpoint,
@@ -109,7 +109,7 @@ pub(super) fn checkpoint_with_compaction_records(
 pub(super) fn checkpoint_with_compaction_state(
     checkpoint: &DriverState,
     identity: DurableCompactionIdentity,
-    operations: Vec<DurableOperationRecord>,
+    operations: Vec<LedgerOperation>,
     canonical: RuntimeCanonicalState,
 ) -> TestResult<DriverState> {
     let prior = checkpoint;
@@ -141,13 +141,13 @@ pub(super) fn checkpoint_with_compaction_state(
         prior.durability(),
     )?
     .with_history_epoch(prior.history_epoch())
-    .with_open_root(prior.open_root().cloned()))
+    .with_open_root(prior.live_root().cloned()))
 }
 
-pub(super) fn checkpoint_with_code_cell_records(
+pub(super) fn checkpoint_with_records(
     checkpoint: &DriverState,
     turn_id: TurnId,
-    operations: Vec<DurableOperationRecord>,
+    operations: Vec<LedgerOperation>,
 ) -> TestResult<DriverState> {
     let prior = checkpoint;
     let ledger = RuntimeOperationLedger::new(
@@ -171,5 +171,5 @@ pub(super) fn checkpoint_with_code_cell_records(
         prior.durability(),
     )?
     .with_history_epoch(prior.history_epoch())
-    .with_open_root(prior.open_root().cloned()))
+    .with_open_root(prior.live_root().cloned()))
 }

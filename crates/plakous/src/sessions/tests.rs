@@ -66,7 +66,9 @@ use plakous_tools::{
 mod capacity;
 mod debt;
 mod feed;
+mod large_decision;
 mod long_turn_retention;
+mod operation_retention;
 mod retention;
 
 #[test]
@@ -448,6 +450,8 @@ fn runtime_binding_with_turn_scoped_model(
 struct DecisionModel {
     scripted: Arc<plakous_test_support::ScriptedModel>,
     calls: AtomicUsize,
+    /// The call that asks for the `probe` tool; every other call answers.
+    tool_call: usize,
 }
 
 fn decision_fixture_error() -> ModelError {
@@ -528,7 +532,7 @@ impl LanguageModel for DecisionModel {
                         u128::try_from(call).map_err(|_| decision_fixture_error())?,
                     )))
                     .map_err(|_| decision_fixture_error())?;
-                    let (block, finish) = if call == 0 {
+                    let (block, finish) = if call == self.tool_call {
                         (
                             ContentBlock::ToolCall(
                                 plakous_model::ToolCallBlock::new(
@@ -2125,6 +2129,7 @@ async fn facade_open_restores_a_working_decision_and_cleans_driver_registration(
                 .with_context_observation(crate::test_model::context_observation()?),
         ),
         calls: AtomicUsize::new(0),
+        tool_call: 0,
     });
     let memory = memory_store()?;
     let store = Probe::new(memory, Cut::DecisionRequired);

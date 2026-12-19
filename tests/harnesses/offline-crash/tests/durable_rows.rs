@@ -16,7 +16,7 @@ use plakous::sessions::{
     OpenSessionRequest, OpenedSession, PruneHistoryOutcome, SessionBackend, SessionLocator,
     SessionOperationId, SessionRuntimeBinding,
 };
-use plakous_agent::internal::rows::{RowStore, RowTarget, RowsAt, RowsRead};
+use plakous_agent::internal::rows::{CallPhase, RowStore, RowTarget, RowsAt, RowsRead};
 use plakous_offline_crash_harness::{
     BoundaryController, protocol::CrashBoundary, script::SCRIPT_VERSION,
     scripted_runtime_binding_with_cursor,
@@ -128,7 +128,7 @@ async fn large_prompt_tool_and_final_answer_complete_and_reopen() -> TestResult 
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let store = SqliteRowStore::open(&path, MemoryStoreLimits::default())?;
-    let RowsAt::Call(phases) = store
+    let RowsAt::Call { phases, .. } = store
         .rows_at(RowsRead {
             session: head.session_id(),
             at: head.checkpoint_id(),
@@ -140,9 +140,10 @@ async fn large_prompt_tool_and_final_answer_complete_and_reopen() -> TestResult 
     };
     assert!(
         phases
-            .last()
+            .iter()
+            .find(|row| matches!(row.phase, CallPhase::Settled(_)))
             .and_then(|row| row.body.as_ref())
-            .is_some_and(|bytes| bytes.len() > 1024 * 1024)
+            .is_some_and(|bytes| bytes.len() > TOOL_BYTES)
     );
     let (_, original) =
         plakous_agent::internal::facade_support::row_completed_effect(&phases, call.parse()?)?

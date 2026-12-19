@@ -31,8 +31,7 @@ async fn the_owner_never_prunes_while_a_paid_fold_awaits_its_receipt() -> TestRe
     let head = agent.checkpoint();
     assert!(matches!(head.lifecycle(), RuntimeLifecycle::Working { .. }));
     assert!(head.ledger().operations().into_iter().any(|record| {
-        matches!(record.kind(), DurableOperationKind::Compaction { .. })
-            && !matches!(record.state(), DurableOperationState::Finalized(_))
+        matches!(record.kind(), DurableOperationKind::Compaction { .. }) && !record.is_folded()
     }));
     assert!(!crate::runtime::history_prunable_at(&head));
     let prunes = lock_mutex(&store.prune_log).len();
@@ -112,6 +111,65 @@ async fn mid_turn_prunes_keep_exactly_the_four_latest_terminal_checkpoints() -> 
         result.outcome()
     );
     assert_eq!(result.model_rounds(), TOOL_ROUNDS + 1);
+    // The live ledger is what a reopen rebuilds: the closed turn keeps only
+    // the rounds its close retained, and none of its calls.
+    let live = agent.checkpoint();
+    let reopened = DriverState::from_rows(&lock_mutex(&store.state).live.clone().ok_or("rows")?)?;
+    let closed_turn = |state: &DriverState| -> (Vec<LedgerOperation>, Vec<LedgerOperation>) {
+        state
+            .ledger()
+            .operations()
+            .into_iter()
+            .filter(|record| {
+                record.operation().as_attempt().is_some() || record.operation().as_call().is_some()
+            })
+            .cloned()
+            .partition(|record| record.operation().as_attempt().is_some())
+    };
+    let ids = |records: &[LedgerOperation]| {
+        records
+            .iter()
+            .map(LedgerOperation::operation_id)
+            .collect::<Vec<_>>()
+    };
+    assert!(
+        lock_mutex(&store.accepted_commits)
+            .iter()
+            .any(|(driver, _)| !closed_turn(driver).1.is_empty()),
+        "the long turn recorded no calls"
+    );
+    let (live_attempts, live_calls) = closed_turn(&live);
+    let (reopened_attempts, reopened_calls) = closed_turn(&reopened);
+    assert!(
+        (1..TOOL_ROUNDS).contains(&live_attempts.len()),
+        "the close kept {} attempts",
+        live_attempts.len()
+    );
+    assert!(
+        live_attempts == reopened_attempts,
+        "live attempts {:?} differ from reopened {:?}",
+        ids(&live_attempts),
+        ids(&reopened_attempts)
+    );
+    assert!(
+        live_calls.is_empty() && reopened_calls.is_empty(),
+        "the close kept calls: live {:?}, reopened {:?}",
+        ids(&live_calls),
+        ids(&reopened_calls)
+    );
+    let (live_all, reopened_all) = (live.ledger().operations(), reopened.ledger().operations());
+    assert!(
+        live_all == reopened_all,
+        "live operations {:?} differ from reopened {:?}",
+        live_all
+            .iter()
+            .map(|record| record.operation_id())
+            .collect::<Vec<_>>(),
+        reopened_all
+            .iter()
+            .map(|record| record.operation_id())
+            .collect::<Vec<_>>()
+    );
     let log = lock_mutex(&store.prune_log).clone();
     let accepted = lock_mutex(&store.accepted_commits).clone();
     assert!(

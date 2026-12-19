@@ -15,22 +15,23 @@ use super::turn_recovery::recovery_telemetry;
 use super::{DecodedCompactionWorkflow, DurableCompactionOperations};
 use crate::runtime::checkpoint::candidate::SuccessorFacts;
 use crate::runtime::checkpoint::owner::CheckpointOwner;
+use crate::runtime::compaction::DurableCompactionRequestRecord;
 use crate::runtime::compaction::continuation::with_post_compaction_note;
 use crate::runtime::compaction::fold::{build_compaction_success_fold, reconstruct_compaction_cut};
-use crate::runtime::compaction::record::compaction_operation_component;
 use crate::runtime::compaction::{CompactionCompletionError, DurableCompactionIdentity, residency};
 use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::driver::model_cleanup::ambiguous_compaction_error;
-use crate::runtime::feed_views::decode_compaction_failure_evidence;
-use crate::runtime::operation_record::compaction_success_lifecycle;
+use crate::runtime::feed_views::compaction_failure_error;
 use crate::runtime::operation_record::typed::{
-    CompactionRequest, compaction_request, settled_workflow_component, summary_or_failure,
+    AttemptEvidence, AttemptFold, AttemptPhase, CompactionClose, CompactionRequest, Phase,
+    WorkflowPhase,
 };
+use crate::runtime::operation_record::{OperationClass, compaction_success_lifecycle};
 use crate::runtime::terminal::DurableAgentError;
 use crate::runtime::{OperationId, PostCompactionNote};
 use crate::{
-    AgentError, AgentErrorKind, DriverState, DurableOperationKind, DurableOperationState,
-    DurableOperationTransition, RuntimeLifecycle, RuntimeWorkingRoot,
+    AgentError, AgentErrorKind, DriverState, DurableOperationKind, RuntimeLifecycle,
+    RuntimeWorkingRoot,
 };
 
 /// The row a workflow head matches, decided from the ledger alone.
@@ -103,14 +104,19 @@ pub(in crate::runtime) fn decode_compaction_operations(
     }
     let record = compaction.ok_or_else(|| integrity("compaction recovery operation is absent"))?;
     let compaction = OperationId(record.operation_id());
-    let request = match compaction_request(record.request().bytes(), identity.workflow_id) {
-        Ok(CompactionRequest::Paid(request)) => *request,
+    let workflow_request = record
+        .operation()
+        .as_workflow()
+        .map(|workflow| &workflow.request)
+        .filter(|request| request.admits(identity.workflow_id));
+    let request = match workflow_request {
+        Some(CompactionRequest::Paid(request)) => DurableCompactionRequestRecord::clone(request),
         offline => {
             if provider.is_some() {
                 return Err(integrity("offline compaction has a provider attempt"));
             }
             match offline {
-                Ok(CompactionRequest::Residency(offline)) => {
+                Some(CompactionRequest::Residency(offline)) => {
                     if offline.source_session != identity.source.session_id
                         || offline.source_branch != identity.source.branch_id
                         || offline.source_checkpoint != identity.source.checkpoint_id
@@ -122,18 +128,17 @@ pub(in crate::runtime) fn decode_compaction_operations(
                         return Err(integrity("image residency publication records disagree"));
                     }
                 }
-                Ok(CompactionRequest::Placeholders(offline)) => {
-                    if &compaction_operation_component(&offline)? != record.request()
-                        || !((offline.version == 1 && offline.replaced_results > 0)
-                            || (offline.version == 2
-                                && offline.replaced_results == 0
-                                && offline.replaced_bytes == 0))
+                Some(CompactionRequest::Placeholders(offline)) => {
+                    if !((offline.version == 1 && offline.replaced_results > 0)
+                        || (offline.version == 2
+                            && offline.replaced_results == 0
+                            && offline.replaced_bytes == 0))
                         || offline.workflow_id != identity.workflow_id
                     {
                         return Err(integrity("placeholders request encoding is not canonical"));
                     }
                 }
-                Ok(CompactionRequest::Paid(_)) | Err(_) => {
+                Some(CompactionRequest::Paid(_)) | None => {
                     return Err(integrity(
                         "compaction recovery request is not reconstructive",
                     ));
@@ -149,9 +154,7 @@ pub(in crate::runtime) fn decode_compaction_operations(
     let prepared = provider
         .prepared()
         .ok_or_else(|| integrity("prepared compaction recovery call is not reconstructive"))?;
-    if &compaction_operation_component(&request)? != record.request()
-        || &compaction_operation_component(&prepared)? != provider.request()
-        || !matches!(request.version, 2 | 3)
+    if !matches!(request.version, 2 | 3)
         || request.workflow_id != identity.workflow_id
         || request.source() != identity.source
         || request.request.metadata().root() != root
@@ -215,14 +218,20 @@ pub(in crate::runtime) fn workflow_compaction_closure(
                 if candidate == workflow_id)
         })
         .ok_or_else(|| integrity("an admitted session workflow has no compaction record"))
-        .and_then(
-            |record| match compaction_request(record.request().bytes(), *workflow_id) {
-                Ok(CompactionRequest::Paid(request)) => Ok(*request),
+        .and_then(|record| {
+            match record
+                .operation()
+                .as_workflow()
+                .map(|workflow| &workflow.request)
+            {
+                Some(CompactionRequest::Paid(request)) if request.workflow_id == *workflow_id => {
+                    Ok(DurableCompactionRequestRecord::clone(request))
+                }
                 _ => Err(integrity(
                     "a working session workflow is not a paid compaction",
                 )),
-            },
-        )?;
+            }
+        })?;
     if request.turn_fence {
         return Ok(None);
     }
@@ -244,44 +253,55 @@ pub(in crate::runtime) fn workflow_compaction_closure(
     {
         return Err(integrity("a working session workflow carries foreign debt"));
     }
-    let state = |operation: u64| {
+    let operation = |operation: u64| {
         ledger
             .operation(operation)
-            .map(|record| record.state().clone())
             .ok_or_else(|| integrity("a compaction record disappeared"))
     };
-    let compaction = state(operations.compaction.0)?;
-    let provider = state(operations.provider.0)?;
-    let uncertain = |state: &DurableOperationState| {
+    let compaction = operation(operations.compaction.0)?;
+    let provider = operation(operations.provider.0)?;
+    let open = |record: &crate::runtime::LedgerOperation| {
         matches!(
-            state,
-            DurableOperationState::Dispatched | DurableOperationState::OutcomeUnknown(_)
+            record.class(),
+            OperationClass::Prepared | OperationClass::Dispatched | OperationClass::Unresolved
         )
     };
-    let open = |state: &DurableOperationState| {
-        matches!(state, DurableOperationState::Prepared) || uncertain(state)
-    };
-    let row = match (&compaction, &provider) {
-        (
-            DurableOperationState::Completed(failure)
-            | DurableOperationState::ProvenNotDispatched(failure),
-            DurableOperationState::Completed(_) | DurableOperationState::ProvenNotDispatched(_),
-        ) if head.id() == identity.failure_evidence_checkpoint => {
-            WorkflowRow::PublishRecordedFailure(Box::new(decode_compaction_failure_evidence(
-                failure,
-            )?))
-        }
-        (DurableOperationState::Completed(applied), DurableOperationState::Completed(summary))
-            if head.id() == identity.completed_checkpoint && applied == summary =>
+    let settled =
+        |record: &crate::runtime::LedgerOperation| record.class() == OperationClass::Settled;
+    let workflow_settlement = compaction
+        .operation()
+        .as_workflow()
+        .and_then(crate::runtime::operation_record::typed::WorkflowOp::settlement);
+    let summary_settlement = provider
+        .operation()
+        .as_attempt()
+        .and_then(|attempt| attempt.settlement());
+    let row = match (workflow_settlement, summary_settlement) {
+        (Some((_, failure)), Some(_))
+            if settled(compaction)
+                && settled(provider)
+                && head.id() == identity.failure_evidence_checkpoint =>
         {
-            match summary_or_failure(summary.bytes()) {
-                Some(Ok(response)) => WorkflowRow::ApplySummary(response),
+            let Some(failure) = failure else {
+                return Err(integrity(
+                    "compaction failure evidence is not reconstructive",
+                ));
+            };
+            WorkflowRow::PublishRecordedFailure(Box::new(compaction_failure_error(failure)?))
+        }
+        (Some((false, None)), Some((false, summary)))
+            if settled(compaction)
+                && settled(provider)
+                && head.id() == identity.completed_checkpoint =>
+        {
+            match summary {
+                AttemptEvidence::Summary(response) => WorkflowRow::ApplySummary(response.clone()),
                 _ => {
                     return Err(integrity("a completed compaction summary does not decode"));
                 }
             }
         }
-        (compaction, provider) if open(compaction) && open(provider) => WorkflowRow::Abandon,
+        _ if open(compaction) && open(provider) => WorkflowRow::Abandon,
         _ => {
             return Err(integrity(
                 "a working session workflow has a shape no closure row admits",
@@ -383,43 +403,57 @@ pub(in crate::runtime) async fn publish_workflow_closure(
             ),
         ),
     };
-    let evidence = settled_workflow_component(&Err(DurableAgentError::from_error(&error)?))?;
+    let failure = DurableAgentError::from_error(&error)?;
+    let abandoned = checkpoint_id == identity.abandonment_evidence_checkpoint;
     let mut ledger = source.ledger().clone();
     for operation in [compaction, provider] {
         let record = ledger
             .operation(operation.0)
             .ok_or_else(|| integrity("a compaction record disappeared"))?;
-        let (closed, terminal) = match record.state() {
-            DurableOperationState::Prepared => (
-                Some(DurableOperationState::ProvenNotDispatched(evidence.clone())),
-                evidence.clone(),
-            ),
-            DurableOperationState::Dispatched | DurableOperationState::OutcomeUnknown(_) => (
-                Some(DurableOperationState::Completed(evidence.clone())),
-                evidence.clone(),
-            ),
-            DurableOperationState::Completed(prior)
-            | DurableOperationState::ProvenNotDispatched(prior) => {
-                // A failed fold does not replace the provider's recorded outcome.
-                (
-                    None,
-                    if operation == provider {
-                        prior.clone()
-                    } else {
-                        evidence.clone()
-                    },
-                )
-            }
+        let not_dispatched = match record.class() {
+            OperationClass::Prepared => Some(true),
+            OperationClass::Dispatched | OperationClass::Unresolved => Some(false),
+            // A failed fold does not replace the provider's recorded outcome.
+            OperationClass::Settled => None,
             _ => return Err(integrity("a compaction record cannot be settled")),
         };
+        let phases = if operation == provider {
+            // An abandoned summary keeps what it recorded, as a failed one
+            // does; only the workflow's close says it was abandoned.
+            let fold = if abandoned {
+                AttemptFold::Kept
+            } else {
+                AttemptFold::CompactionFailed
+            };
+            not_dispatched
+                .map(|not_dispatched| AttemptPhase::Settled {
+                    not_dispatched,
+                    evidence: AttemptEvidence::Failure(failure.clone()),
+                })
+                .into_iter()
+                .chain([AttemptPhase::Folded(fold)])
+                .map(Phase::Attempt)
+                .collect::<Vec<_>>()
+        } else {
+            let close = if abandoned {
+                CompactionClose::Abandoned
+            } else {
+                CompactionClose::Failed(failure.clone())
+            };
+            // A settled workflow keeps its settlement; the close records
+            // the failure that replaces it.
+            let settle = not_dispatched.map(|not_dispatched| WorkflowPhase::Settled {
+                not_dispatched,
+                failure: Some(failure.clone()),
+            });
+            settle
+                .into_iter()
+                .chain([WorkflowPhase::Closed(close)])
+                .map(Phase::Workflow)
+                .collect()
+        };
         ledger = ledger
-            .transition_operation_many(
-                operation.0,
-                closed
-                    .into_iter()
-                    .chain([DurableOperationState::Finalized(terminal)])
-                    .map(|state| DurableOperationTransition::new(checkpoint_id, state)),
-            )
+            .advance(operation.0, phases)
             .map_err(runtime_manifest_error)?;
     }
     owner

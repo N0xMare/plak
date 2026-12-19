@@ -1,12 +1,11 @@
 use super::{
     AgentError, AgentErrorKind, AwaitEffectDecisionV1, ContinuationBindingReference,
     ContinuationToolSlot, DriverState, DurableCommandDisposition, DurableOperationKind,
-    DurableOperationState, ModelOperationRoot, RecoveryAction, RoundDecision, RuntimeContinuation,
-    RuntimeLifecycle, RuntimeWorkingRoot, SessionStoreError, WorkingProjection,
-    WorkingRecoveryPhase, provider_outcome, restore_frame_plan,
+    ModelOperationRoot, RecoveryAction, RoundDecision, RuntimeContinuation, RuntimeLifecycle,
+    RuntimeWorkingRoot, SessionStoreError, WorkingProjection, WorkingRecoveryPhase,
+    provider_outcome, restore_frame_plan,
 };
 use crate::runtime::operation_record::OperationClass;
-use crate::runtime::operation_record::typed::runtime_continuation;
 
 /// The pending effect decision a working checkpoint pauses at, checked
 /// against its decision record, its slots and the checkpoint's bindings.
@@ -38,20 +37,16 @@ pub(in crate::runtime) fn decode_restored_continuation(
         .ledger()
         .operation(decision_obligations[0].operation_id())
         .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-    let DurableOperationState::DecisionRequired(pending) = decision_record.state() else {
-        return Err(AgentError::from_store(SessionStoreError::corrupt()));
-    };
-    if pending.dispatch_capability_minted() || pending.request() != decision_record.request() {
+    if decision_record.class() != OperationClass::DecisionRequired {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     }
-    let continuation = runtime_continuation(pending.request().bytes())
+    let RuntimeContinuation::AwaitEffectDecisionV1(frame) = decision_record
+        .decision_continuation()
         .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-    let RuntimeContinuation::AwaitEffectDecisionV1(frame) = continuation;
-    let frame = *frame;
+    let frame = AwaitEffectDecisionV1::clone(frame);
     let pending_index = usize::try_from(frame.pending_index)
         .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
-    if frame.dispatch_capability_minted
-        || frame.root.turn_id != *turn_id
+    if frame.root.turn_id != *turn_id
         || frame.decision.turn_id() != *turn_id
         || frame.decision.attempt_id() != frame.attempt_id
         || frame.decision.binding_digest()
@@ -124,8 +119,8 @@ pub(in crate::runtime) fn decode_restored_continuation(
             root: ModelOperationRoot::Turn(provider_turn),
             attempt_id,
         } if *provider_turn == *turn_id && *attempt_id == frame.attempt_id
-    ) || !matches!(provider_record.state(), DurableOperationState::Completed(_))
-        || !provider_outcome(provider_record)?.is_some_and(|outcome| {
+    ) || !provider_record.completed()
+        || !provider_outcome(provider_record).is_some_and(|outcome| {
             outcome.response() == Some(&frame.provider_response)
                 && outcome.decision == RoundDecision::ToolBatch
         })
@@ -165,11 +160,6 @@ pub(in crate::runtime) fn decode_restored_continuation(
             ContinuationToolSlot::NotAdmitted { .. } if index > pending_index => {}
             _ => return Err(AgentError::from_store(SessionStoreError::corrupt())),
         }
-    }
-    // No build writes a hosted tool batch, so a decision never pauses
-    // inside one.
-    if frame.hosted_continuation_operation.is_some() {
-        return Err(AgentError::from_store(SessionStoreError::corrupt()));
     }
     Ok(frame)
 }

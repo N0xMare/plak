@@ -1,12 +1,10 @@
 use crate::RuntimeComponentKind;
 use crate::manifest::{
-    BindingReference, DriverState, DurableCommandDisposition, DurableCommandRecord,
-    DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, ModelRouteBinding, ProducerProvenance, ReconstructiveComponent,
-    RecoveryAction, RecoveryHandlerSignature, RecoveryObligation, RecoveryObligationKind,
-    RevalidationFact, RuntimeCanonicalState, RuntimeContextState, RuntimeDurability,
-    RuntimeLifecycle, RuntimeOperationLedger, RuntimeOperationRoot, RuntimeTopology,
-    RuntimeWorkingRoot, ToolBindings, WorkingRecoveryPhase,
+    BindingReference, DriverState, DurableCommandRecord, ModelRouteBinding, ProducerProvenance,
+    ReconstructiveComponent, RecoveryAction, RecoveryHandlerSignature, RecoveryObligation,
+    RecoveryObligationKind, RevalidationFact, RuntimeCanonicalState, RuntimeContextState,
+    RuntimeDurability, RuntimeLifecycle, RuntimeOperationLedger, RuntimeOperationRoot,
+    RuntimeTopology, RuntimeWorkingRoot, ToolBindings, WorkingRecoveryPhase,
 };
 use crate::{
     CompilerModelFacts, CompilerRuntimeFacts, CompilerToolFacts, FeatureSupportFact,
@@ -319,48 +317,20 @@ fn fixture_with_context(
         BindingReference::new("policy-authority", "policy-ref", 1)?,
     )?;
     let turn_id = id::<TurnId>(7_001)?;
-    let operation = DurableOperationRecord::new(
-        1,
-        DurableOperationKind::Provider {
-            root: RuntimeOperationRoot::Turn(turn_id),
-            attempt_id: id(7_002)?,
-        },
-        component(RuntimeComponentKind::Operation, 1, b"provider-request")?,
-        if working {
-            vec![DurableOperationTransition::new(
-                id(7_003)?,
-                DurableOperationState::Prepared,
-            )]
-        } else {
-            vec![
-                DurableOperationTransition::new(id(7_003)?, DurableOperationState::Prepared),
-                DurableOperationTransition::new(id(7_004)?, DurableOperationState::Dispatched),
-                DurableOperationTransition::new(
-                    id(7_005)?,
-                    DurableOperationState::Completed(component(
-                        RuntimeComponentKind::Operation,
-                        1,
-                        b"provider-outcome",
-                    )?),
-                ),
-                DurableOperationTransition::new(
-                    id(7_006)?,
-                    DurableOperationState::Finalized(component(
-                        RuntimeComponentKind::Operation,
-                        1,
-                        b"provider-outcome",
-                    )?),
-                ),
-            ]
-        },
-    )?;
+    let root = RuntimeOperationRoot::Turn(turn_id);
+    let operation = if working {
+        crate::runtime::ledger_fixtures::prepared_attempt(1, root, id(7_002)?)?
+    } else {
+        crate::runtime::ledger_fixtures::settled_attempt(1, root, id(7_002)?, true)?
+    };
     let command = DurableCommandRecord::new(
         "command-1",
         1,
         Some(turn_id),
         digest(DigestDomain::Blob, b"command-binding")?,
-        component(RuntimeComponentKind::Command, 1, b"command-input")?,
-        DurableCommandDisposition::Accepted,
+        crate::runtime::DurableCommandKind::Start,
+        b"command-input".as_slice(),
+        crate::runtime::DurableActorCommandEffect::Root,
         None,
     )?;
     let ledger = match supplied_ledger {

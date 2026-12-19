@@ -1,10 +1,16 @@
 use super::*;
-use crate::runtime::compaction::DurableCompactionRequestRecord;
-use crate::runtime::compaction::record::compaction_operation_component;
-use crate::{DurableOperationTransition, RuntimeComponentKind, SessionWorkflowId};
+use crate::runtime::compaction::{
+    DurableCompactionPublicationEvidence, DurableCompactionRequestRecord,
+};
+use crate::runtime::operation_record::typed::{
+    AttemptFold, AttemptPhase, AttemptRequest, CompactionClose, Operation, Phase, Publication,
+    Request, WorkflowPhase,
+};
+use crate::runtime::terminal::DurableAgentError;
+use crate::{AgentError, AgentErrorKind, SessionWorkflowId};
 use plakous_model::{
-    AttemptId, CanonicalHistory, CheckpointId, Digest, DigestDomain, FinishDetails, ModelRequest,
-    ModelResponse, RequestMetadata, RunId, Timestamp,
+    AttemptId, CanonicalHistory, Digest, DigestDomain, FinishDetails, ModelRequest, ModelResponse,
+    RequestMetadata, RunId, Timestamp,
 };
 use uuid::Uuid;
 
@@ -47,115 +53,137 @@ fn request(workflow_id: SessionWorkflowId) -> TestResult<DurableCompactionReques
 pub(in crate::runtime) fn retirement_fold_pair(
     id: u64,
     successful: bool,
-) -> TestResult<Vec<DurableOperationRecord>> {
+) -> TestResult<Vec<LedgerOperation>> {
     let mut bytes = [0; 32];
     bytes[..8].copy_from_slice(&id.to_be_bytes());
     let workflow = SessionWorkflowId::new(bytes)?;
+    let attempt = AttemptId::try_from(Uuid::from_u128(u128::from(id) + 0x40000))?;
+    let failure =
+        DurableAgentError::from_error(&AgentError::new(AgentErrorKind::Model, "failed paid fold"))?;
+    let outcome = if successful {
+        Ok(FinishReason::Length)
+    } else {
+        Err(failure.clone())
+    };
+    let (compaction, provider) = harness_fold(id, workflow, attempt, outcome)?;
+    let close = if successful {
+        CompactionClose::Published(Publication::Summary(publication(workflow)?))
+    } else {
+        CompactionClose::Failed(failure)
+    };
+    let fold = if successful {
+        AttemptFold::CompactionApplied
+    } else {
+        AttemptFold::CompactionFailed
+    };
+    Ok(vec![
+        LedgerOperation::new(
+            compaction
+                .operation()
+                .append([Phase::Workflow(WorkflowPhase::Closed(close))])?,
+        ),
+        LedgerOperation::new(
+            provider
+                .operation()
+                .append([Phase::Attempt(AttemptPhase::Folded(fold))])?,
+        ),
+    ])
+}
+
+/// The publication a successful harness fold of `workflow` records.
+fn publication(workflow: SessionWorkflowId) -> TestResult<DurableCompactionPublicationEvidence> {
+    let digest = Digest::sha256(DigestDomain::Blob, 1, &[b"publication"])?;
+    Ok(DurableCompactionPublicationEvidence {
+        version: 1,
+        workflow_id: workflow,
+        source_checkpoint: request(workflow)?.source_checkpoint,
+        cut: digest,
+        operation: digest,
+        successor_history: digest,
+        after_measurement: digest,
+        after_status: digest,
+        after_input_tokens: 1,
+    })
+}
+
+/// A paid harness fold's workflow `id` and provider attempt `id + 1`, both
+/// settled with a summary that finished for `outcome`, or with its failure,
+/// and neither closed.
+fn harness_fold(
+    id: u64,
+    workflow: SessionWorkflowId,
+    attempt: AttemptId,
+    outcome: Result<FinishReason, DurableAgentError>,
+) -> TestResult<(LedgerOperation, LedgerOperation)> {
     let request = request(workflow)?;
-    let prepared = request.source_checkpoint;
-    let dispatched =
-        crate::runtime::compaction::record::compaction_checkpoint_id(workflow, b"dispatch")?;
-    let completed =
-        crate::runtime::compaction::record::compaction_checkpoint_id(workflow, b"completed")?;
-    let evidence = compaction_operation_component(&ModelResponse::new(
-        Vec::new(),
-        FinishDetails::new(FinishReason::Length, None),
-        None,
-        None,
-        request.cut,
-    ))?;
-    let finalization = crate::runtime::compaction::record::compaction_checkpoint_id(
-        workflow,
-        if successful { b"success" } else { b"failed" },
-    )?;
-    [
-        DurableOperationKind::Compaction {
+    let result = outcome.map(|finish| {
+        Box::new(ModelResponse::new(
+            Vec::new(),
+            FinishDetails::new(finish, None),
+            None,
+            None,
+            request.cut,
+        ))
+    });
+    let evidence = match &result {
+        Ok(response) => AttemptEvidence::Summary(response.clone()),
+        Err(failure) => AttemptEvidence::Failure(failure.clone()),
+    };
+    let root = ModelOperationRoot::SessionWorkflow(workflow);
+    let compaction = Operation::new(
+        id,
+        &DurableOperationKind::Compaction {
             workflow_id: workflow,
         },
-        DurableOperationKind::Provider {
-            root: ModelOperationRoot::SessionWorkflow(workflow),
-            attempt_id: AttemptId::try_from(Uuid::from_u128(u128::from(id) + 0x40000))?,
+        Request::Workflow(CompactionRequest::Paid(Box::new(request))),
+        vec![
+            Phase::Workflow(WorkflowPhase::Prepared),
+            Phase::Dispatched,
+            Phase::Workflow(WorkflowPhase::Settled {
+                not_dispatched: false,
+                failure: result.err(),
+            }),
+        ],
+    )?;
+    let provider = Operation::new(
+        id + 1,
+        &DurableOperationKind::Provider {
+            root,
+            attempt_id: attempt,
         },
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(offset, kind)| {
-        Ok(DurableOperationRecord::new(
-            id + u64::try_from(offset)?,
-            kind,
-            compaction_operation_component(&request)?,
-            vec![
-                DurableOperationTransition::new(prepared, DurableOperationState::Prepared),
-                DurableOperationTransition::new(dispatched, DurableOperationState::Dispatched),
-                DurableOperationTransition::new(
-                    completed,
-                    DurableOperationState::Completed(evidence.clone()),
-                ),
-                DurableOperationTransition::new(
-                    finalization,
-                    DurableOperationState::Finalized(evidence.clone()),
-                ),
-            ],
-        )?)
-    })
-    .collect()
+        Request::Attempt(AttemptRequest::Projection(Box::new(
+            crate::runtime::ledger_fixtures::round_projection(root, attempt)?,
+        ))),
+        vec![
+            Phase::Attempt(AttemptPhase::Prepared),
+            Phase::Dispatched,
+            Phase::Attempt(AttemptPhase::Settled {
+                not_dispatched: false,
+                evidence,
+            }),
+        ],
+    )?;
+    Ok((
+        LedgerOperation::new(compaction),
+        LedgerOperation::new(provider),
+    ))
 }
 
 #[test]
 fn latest_harness_fold_requires_finalized_compaction_record() -> TestResult {
     let workflow = SessionWorkflowId::try_from([1; 32])?;
-    let request = request(workflow)?;
-    let checkpoint = request.source_checkpoint;
-    let dispatched = CheckpointId::try_from(Uuid::from_u128(14))?;
-    let completed = CheckpointId::try_from(Uuid::from_u128(15))?;
-    let finalization = CheckpointId::try_from(Uuid::from_u128(16))?;
-    let response = compaction_operation_component(&ModelResponse::new(
-        Vec::new(),
-        FinishDetails::new(FinishReason::Length, None),
-        None,
-        None,
-        Digest::sha256(DigestDomain::RequestPlan, 1, &[b"response"])?,
-    ))?;
-    assert_eq!(response.kind(), RuntimeComponentKind::Operation);
-    let transitions = vec![
-        DurableOperationTransition::new(checkpoint, DurableOperationState::Prepared),
-        DurableOperationTransition::new(dispatched, DurableOperationState::Dispatched),
-        DurableOperationTransition::new(
-            completed,
-            DurableOperationState::Completed(response.clone()),
-        ),
-    ];
-    let mut finalized = transitions.clone();
-    finalized.push(DurableOperationTransition::new(
-        finalization,
-        DurableOperationState::Finalized(response.clone()),
-    ));
-    let ledger = RuntimeOperationLedger::new(
-        Vec::new(),
-        vec![
-            DurableOperationRecord::new(
-                1,
-                DurableOperationKind::Compaction {
-                    workflow_id: workflow,
-                },
-                compaction_operation_component(&request)?,
-                transitions,
-            )?,
-            DurableOperationRecord::new(
-                2,
-                DurableOperationKind::Provider {
-                    root: ModelOperationRoot::SessionWorkflow(workflow),
-                    attempt_id: AttemptId::try_from(Uuid::from_u128(12))?,
-                },
-                compaction_operation_component(&request)?,
-                finalized,
-            )?,
-        ],
-    )?;
+    let attempt = AttemptId::try_from(Uuid::from_u128(12))?;
+    let (compaction, provider) = harness_fold(1, workflow, attempt, Ok(FinishReason::Length))?;
+    let provider = LedgerOperation::new(provider.operation().append([Phase::Attempt(
+        AttemptPhase::Folded(AttemptFold::CompactionApplied),
+    )])?);
+    let ledger = RuntimeOperationLedger::new(Vec::new(), vec![compaction, provider])?;
     assert!(latest_harness_fold(&ledger).is_none());
-    let ledger = ledger.transition_operation(
+    let ledger = ledger.advance(
         1,
-        DurableOperationTransition::new(finalization, DurableOperationState::Finalized(response)),
+        [Phase::Workflow(WorkflowPhase::Closed(
+            CompactionClose::Published(Publication::Summary(publication(workflow)?)),
+        ))],
     )?;
     let (compaction, provider, finish) =
         latest_harness_fold(&ledger).ok_or("finalized pair missing")?;

@@ -1,4 +1,4 @@
-//! The epoch-42 row store: every DDL and DML statement, shared by the
+//! The row store: every DDL and DML statement, shared by the
 //! native SQLite store and the Durable Object store over the `Sql` port.
 
 use std::sync::atomic::{AtomicBool, Ordering};

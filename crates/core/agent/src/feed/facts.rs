@@ -15,11 +15,12 @@ use super::{
     FeedWorkflowKind, FeedWorkflowOutcome,
 };
 use crate::manifest::{RuntimeContextTransitionKind, RuntimeOperationRoot};
+use crate::runtime::LedgerOperation;
+use crate::runtime::feed_views::PhaseKind;
 use crate::runtime::feed_views::{self, CommandOperation};
 use crate::{
     AgentError, AgentErrorKind, CommandId, DriverState, DurableCommandDisposition,
-    DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, RuntimeLifecycle, RuntimeWorkingRoot,
+    DurableOperationKind, RuntimeLifecycle, RuntimeWorkingRoot,
 };
 
 /// The facts of a create: the session and whether its genesis was seeded.
@@ -43,9 +44,9 @@ pub(crate) fn commit_facts(
     successor: &Arc<DriverState>,
 ) -> Result<Vec<FeedFact>, AgentError> {
     let mut facts = command_facts(parent, successor)?;
-    let advanced = advanced_operations(parent, successor);
+    let advanced = successor.ledger().advanced_since(parent.ledger());
     let mut settled = Vec::new();
-    for &(record, added) in &advanced {
+    for &(record, start) in &advanced {
         if let DurableOperationKind::Compaction { workflow_id } = record.kind() {
             let view = feed_views::compaction_view(record)?;
             let reason = if view.turn_fence {
@@ -58,14 +59,14 @@ pub(crate) fn commit_facts(
                 FeedCompactReason::Endpoint => Some(view.operation_id.clone()),
                 FeedCompactReason::TurnFence => None,
             };
-            if added.len() == record.transitions().len() {
+            if start == 0 {
                 facts.push(FeedFact::WorkflowAdmitted {
                     workflow_id: *workflow_id,
                     operation_id: operation_id.clone(),
                     kind,
                 });
             }
-            if finalized(added) {
+            if folded(record, start) {
                 settled.push(FeedFact::WorkflowSettled {
                     workflow_id: *workflow_id,
                     operation_id,
@@ -91,13 +92,10 @@ pub(crate) fn commit_facts(
         )
     });
     facts.extend(history);
-    for &(record, added) in &advanced {
+    for &(record, start) in &advanced {
         if let Some(kind) = operation_kind(parent, successor, record) {
-            for transition in added {
-                if transition.relay_retry().is_some() {
-                    continue;
-                }
-                if let Some(state) = reported_state(transition.state()) {
+            for phase in record.phase_kinds().into_iter().skip(start) {
+                if let Some(state) = reported_state(phase) {
                     facts.push(FeedFact::OperationAdvanced {
                         operation_id: record.operation_id(),
                         turn_id: record.kind().turn_id(),
@@ -133,7 +131,7 @@ fn command_facts(
         .into_iter()
         .filter(|record| record.sequence() > last)
         .map(|record| {
-            let view = feed_views::command_view(record)?;
+            let view = feed_views::command_view(record);
             let command_id = CommandId::new(record.command_id())
                 .map_err(|_| integrity_error("feed command identity is invalid"))?;
             Ok(match (record.disposition(), view.rejection) {
@@ -155,69 +153,38 @@ fn command_facts(
         .collect()
 }
 
-fn finalized(added: &[DurableOperationTransition]) -> bool {
-    added
-        .iter()
-        .any(|transition| matches!(transition.state(), DurableOperationState::Finalized(_)))
+/// Whether the phases from `start` on fold the operation.
+fn folded(record: &LedgerOperation, start: usize) -> bool {
+    record
+        .phase_kinds()
+        .into_iter()
+        .skip(start)
+        .any(|phase| phase == PhaseKind::Folded)
 }
 
-/// The records this commit changed, each once with the transitions it added,
-/// in operation order.
-fn advanced_operations<'a>(
-    parent: &DriverState,
-    successor: &'a DriverState,
-) -> Vec<(&'a DurableOperationRecord, &'a [DurableOperationTransition])> {
-    let advanced = successor.ledger().advanced_since(parent.ledger());
-    #[cfg(any(test, feature = "test-hooks"))]
-    {
-        // The transitions `advanced_since` reports are exactly those stamped
-        // with this commit's checkpoint.
-        let checkpoint_id = successor.id();
-        let stamped = successor
-            .ledger()
-            .operations()
-            .into_iter()
-            .filter_map(|record| {
-                let here = record
-                    .transitions()
-                    .iter()
-                    .filter(|transition| transition.checkpoint_id() == checkpoint_id)
-                    .cloned()
-                    .collect::<Vec<_>>();
-                (!here.is_empty()).then_some((record.operation_id(), here))
-            })
-            .collect::<Vec<_>>();
-        let gained = advanced
-            .iter()
-            .map(|(record, added)| (record.operation_id(), added.to_vec()))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            gained, stamped,
-            "advanced_since differs from the commit's stamps"
-        );
-    }
-    advanced
-}
-
-fn reported_state(state: &DurableOperationState) -> Option<FeedOperationState> {
-    match state {
-        DurableOperationState::Dispatched => Some(FeedOperationState::Dispatched),
-        DurableOperationState::Completed(_) => Some(FeedOperationState::Completed),
-        DurableOperationState::OutcomeUnknown(_) => Some(FeedOperationState::OutcomeUnknown),
-        DurableOperationState::ProvenNotDispatched(_) => {
-            Some(FeedOperationState::ProvenNotDispatched)
-        }
-        DurableOperationState::Finalized(_) => Some(FeedOperationState::Finalized),
-        DurableOperationState::Prepared
-        | DurableOperationState::DecisionRequired(_)
-        | DurableOperationState::Claimed(_) => None,
+/// The feed state a phase reports. A relay retry is not a new state.
+const fn reported_state(phase: PhaseKind) -> Option<FeedOperationState> {
+    match phase {
+        PhaseKind::Dispatched => Some(FeedOperationState::Dispatched),
+        PhaseKind::Settled {
+            not_dispatched: false,
+        } => Some(FeedOperationState::Completed),
+        PhaseKind::Unresolved => Some(FeedOperationState::OutcomeUnknown),
+        PhaseKind::Settled {
+            not_dispatched: true,
+        } => Some(FeedOperationState::ProvenNotDispatched),
+        PhaseKind::Folded => Some(FeedOperationState::Finalized),
+        PhaseKind::Prepared
+        | PhaseKind::DecisionRequired
+        | PhaseKind::Claimed
+        | PhaseKind::RelayRetry => None,
     }
 }
 
 fn operation_kind(
     parent: &DriverState,
     successor: &DriverState,
-    record: &DurableOperationRecord,
+    record: &LedgerOperation,
 ) -> Option<FeedOperationKind> {
     Some(match record.kind() {
         DurableOperationKind::Provider { attempt_id, .. } => FeedOperationKind::ProviderAttempt {
@@ -250,9 +217,9 @@ fn operation_kind(
         DurableOperationKind::Compaction { workflow_id } => FeedOperationKind::Compaction {
             workflow_id: *workflow_id,
         },
-        DurableOperationKind::Command { .. }
-        | DurableOperationKind::EffectDecision { .. }
-        | DurableOperationKind::Commit { .. } => return None,
+        DurableOperationKind::Command { .. } | DurableOperationKind::EffectDecision { .. } => {
+            return None;
+        }
     })
 }
 
@@ -278,7 +245,7 @@ fn owning_turn(lifecycle: &RuntimeLifecycle) -> Option<TurnId> {
 fn compaction_outcome(
     parent: &DriverState,
     successor: &DriverState,
-    record: &DurableOperationRecord,
+    record: &LedgerOperation,
     view: &feed_views::CompactionView,
 ) -> Result<FeedWorkflowOutcome, AgentError> {
     let DurableOperationKind::Compaction { workflow_id } = record.kind() else {
@@ -326,29 +293,26 @@ fn compaction_outcome(
     let Some(summary) = summary else {
         return Ok(FeedWorkflowOutcome::NoEligibleRange);
     };
-    let reached = |matches: fn(&DurableOperationState) -> bool| {
-        summary
-            .transitions()
-            .iter()
-            .any(|transition| matches(transition.state()))
-    };
+    let phases = summary.phase_kinds();
     // Neither a bound recovery locator nor crossing the dispatch fence is
     // sending: a start refused after either records ProvenNotDispatched, which
     // proves the summary unsent.
-    let sent = reached(|state| {
+    let sent = phases.iter().any(|phase| {
         matches!(
-            state,
-            DurableOperationState::OutcomeUnknown(_) | DurableOperationState::Completed(_)
+            phase,
+            PhaseKind::Unresolved
+                | PhaseKind::Settled {
+                    not_dispatched: false
+                }
         )
     });
-    let proven_unsent =
-        reached(|state| matches!(state, DurableOperationState::ProvenNotDispatched(_))) && !sent;
-    let closure = [record, summary].into_iter().any(|operation| {
-        operation
-            .transitions()
-            .iter()
-            .any(|transition| transition.checkpoint_id() == view.abandonment_checkpoint)
-    }) || feed_views::operation_abandoned_at(successor, record.operation_id())?;
+    let proven_unsent = phases.contains(&PhaseKind::Settled {
+        not_dispatched: true,
+    }) && !sent;
+    // A lost owner's closure records the abandonment on the workflow or
+    // its summary attempt; a closed turn's report names what it abandoned.
+    let closure = feed_views::compaction_abandoned(record, summary)
+        || feed_views::operation_abandoned_at(successor, record.operation_id())?;
     if closure {
         return Ok(FeedWorkflowOutcome::Abandoned {
             summary_unsent: proven_unsent,
@@ -472,27 +436,27 @@ fn history_facts(
 fn terminal_facts(
     parent: &DriverState,
     successor: &Arc<DriverState>,
-    advanced: &[(&DurableOperationRecord, &[DurableOperationTransition])],
+    advanced: &[(&LedgerOperation, usize)],
     closed_exchange: bool,
 ) -> Result<Vec<FeedFact>, AgentError> {
     let mut terminals = Vec::new();
     let mut steering_settled = false;
-    for &(record, added) in advanced {
+    for &(record, start) in advanced {
         if !matches!(
             record.kind(),
             DurableOperationKind::Command { turn_id: Some(_) }
-        ) || !finalized(added)
+        ) || !folded(record, start)
         {
             continue;
         }
         if parent
             .ledger()
             .operation(record.operation_id())
-            .is_some_and(|prior| matches!(prior.state(), DurableOperationState::Finalized(_)))
+            .is_some_and(LedgerOperation::is_folded)
         {
             continue;
         }
-        match feed_views::command_operation(parent, successor, record)? {
+        match feed_views::command_operation(successor, record, start)? {
             CommandOperation::RootTerminal(terminal) => terminals.push(terminal),
             CommandOperation::SteerNotApplied => steering_settled = true,
             CommandOperation::Other => {}

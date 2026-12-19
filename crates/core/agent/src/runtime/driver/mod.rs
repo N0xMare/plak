@@ -18,10 +18,10 @@ use crate::tool_runtime::{
 };
 use crate::{
     ActorControl, AgentError, AgentErrorKind, AgentSessionEndpointError, CheckpointId, CommandId,
-    ControlError, ControlErrorKind, DurableOperationState, EffectDecisionRef,
-    EffectDecisionResolution, EventContext, EventHub, EventPipeline, SubscriptionLimits,
-    TelemetryContext, TelemetryEmitter, ToolAuditIdentity, ToolCallAttemptIdentity,
-    ToolCallObservation, ToolCallerLineageView, TurnCommand,
+    ControlError, ControlErrorKind, EffectDecisionRef, EffectDecisionResolution, EventContext,
+    EventHub, EventPipeline, SubscriptionLimits, TelemetryContext, TelemetryEmitter,
+    ToolAuditIdentity, ToolCallAttemptIdentity, ToolCallObservation, ToolCallerLineageView,
+    TurnCommand,
 };
 use admitted_round::AdmittedRound;
 use futures_util::FutureExt;
@@ -69,9 +69,11 @@ mod placement_wait;
 mod reresolution;
 mod turn;
 pub(in crate::runtime) mod turn_position;
-#[cfg(test)]
-pub(crate) use compaction::ledger_paid_fold_failed_since_last_round;
 pub(crate) use compaction::paid_fold_failed_since_last_round;
+#[cfg(test)]
+pub(crate) use compaction::{
+    PaidFoldHistory, ledger_paid_fold_failed_since_last_round, paid_fold_history,
+};
 pub(crate) use operator_input::last_operator_input_unix_ms;
 pub use turn::OPERATION_BUDGET_WRAP_UP_NOTE;
 
@@ -341,7 +343,7 @@ impl Driver {
                 .transition_operation(
                     command.turn_id,
                     operation_id,
-                    DurableOperationState::Dispatched,
+                    crate::runtime::operation_record::typed::Phase::Dispatched,
                 )
                 .await
             {
@@ -449,13 +451,45 @@ pub(in crate::runtime) struct EffectDecisionTombstone {
 pub(crate) struct DurableEffectIntentEnvelope {
     pub(in crate::runtime) intent_digest: Digest,
     pub(crate) call: ToolCallBlock,
+    #[serde(with = "crate::runtime::operation_record::typed::stored_bytes::vec")]
     intent: Vec<u8>,
 }
 
-/// An undispatched tool request's tuple, for tests that hand-build one.
+impl DurableEffectIntentEnvelope {
+    /// The dispatch intent's bytes, which a claim of this effect digests.
+    pub(in crate::runtime) fn intent(&self) -> &[u8] {
+        &self.intent
+    }
+}
+
 #[cfg(test)]
-pub(crate) type DurableUndispatchedToolRequest =
-    (String, Digest, ToolCallBlock, EntryId, ToolExecutionResult);
+impl DurableEffectIntentEnvelope {
+    /// The intent bytes of [`Self::fixture`].
+    pub(in crate::runtime) const FIXTURE_INTENT: &[u8] = b"fixture-intent";
+
+    /// A mutating call's envelope for tests that hand-build one.
+    pub(in crate::runtime) fn fixture(call: ToolCallBlock) -> Result<Self, AgentError> {
+        Self::fixture_with_intent(call, Self::FIXTURE_INTENT.to_vec())
+    }
+
+    /// [`Self::fixture`] with the intent bytes `intent`. The intent digest
+    /// stays the fixture's, so only the intent's length changes the encoding.
+    pub(in crate::runtime) fn fixture_with_intent(
+        call: ToolCallBlock,
+        intent: Vec<u8>,
+    ) -> Result<Self, AgentError> {
+        Ok(Self {
+            intent_digest: Digest::sha256(
+                plakous_model::DigestDomain::Blob,
+                1,
+                &[Self::FIXTURE_INTENT],
+            )
+            .map_err(|_| AgentError::new(AgentErrorKind::Internal, "fixture intent digest"))?,
+            call,
+            intent,
+        })
+    }
+}
 
 pub(in crate::runtime) struct ProgressForwardingGuard(ProgressSink);
 

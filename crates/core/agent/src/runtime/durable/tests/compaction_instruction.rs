@@ -73,11 +73,9 @@ async fn fold_once(
         .ok_or("provider missing")?;
     assert_eq!(
         provider
-            .transitions()
-            .iter()
-            .filter(|transition| {
-                matches!(transition.state(), DurableOperationState::Dispatched)
-            })
+            .phase_kinds()
+            .into_iter()
+            .filter(|kind| *kind == PhaseKind::Dispatched)
             .count(),
         1
     );
@@ -190,5 +188,122 @@ async fn response_free_tight_failure_keeps_length_selection_across_reopen_and_re
         AgentCompactSessionOutcome::Compacted { .. }
     ));
     agent.shutdown().await?;
+    Ok(())
+}
+
+async fn completed_turn(agent: &Agent, prompt: &str) -> TestResult {
+    let result = agent.prompt(prompt).await?.result().await?;
+    assert!(
+        matches!(result.outcome(), TurnResultOutcome::Completed(_)),
+        "{prompt}: {:?}",
+        result.outcome()
+    );
+    Ok(())
+}
+
+/// N9: 50 compactions and a turn, then receipts up to the high-water mark:
+/// the driver's own retention commit drops the old compaction operations
+/// through the store, which deletes exactly their progress rows, and the
+/// session reopens holding the attempt the next turn reads.
+#[tokio::test]
+async fn retention_after_fifty_compactions_forgets_exactly_the_dropped_progress_rows() -> TestResult
+{
+    use crate::runtime::operation_record::{
+        LEDGER_RETENTION_HIGH_WATER, recorded_provider_response,
+    };
+
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let store = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
+    let (agent, _) = seeded_compaction_source(
+        &sessions,
+        Arc::clone(&workspace),
+        "create:fifty-compactions",
+        193_000,
+    )
+    .await?;
+    for n in 0..50 {
+        let head = agent.checkpoint().id();
+        let (builder, _) = recovery_compaction_fixture(
+            Arc::clone(&workspace),
+            CompactionFixtureOutcome::ProviderError(ModelError::new(
+                ModelErrorKind::RateLimited,
+                "fixture dispatched 429",
+            )),
+        )?;
+        agent
+            .session_endpoint()
+            .compact_session(AgentCompactSessionRequest::new(
+                format!("compact:fifty-{n}"),
+                agent.session_id(),
+                agent.branch_id(),
+                head,
+                AgentCompactionReason::Manual,
+                builder,
+            ))
+            .await
+            .map_err(|error| format!("compact {n} rejected: {error:?}"))?;
+    }
+    let compactions = agent
+        .checkpoint()
+        .ledger()
+        .operations()
+        .into_iter()
+        .filter(|record| record.operation().as_workflow().is_some())
+        .map(LedgerOperation::operation_id)
+        .collect::<Vec<_>>();
+    assert_eq!(compactions.len(), 50);
+    // A turn after the folds makes them earlier turns' evidence.
+    completed_turn(&agent, "after fifty folds 0").await?;
+    // Rejected receipts bring the ledger to its high-water mark.
+    let ledger = agent.checkpoint().ledger().clone();
+    let fill = LEDGER_RETENTION_HIGH_WATER - ledger.command_count() - ledger.operation_count();
+    for index in 0..fill {
+        let submission = agent
+            .command(TurnCommand::Start {
+                command_id: CommandId::new(format!("fill:{index}"))?,
+                input: String::new().into(),
+            })
+            .await?;
+        assert!(submission.acknowledgement().rejection().is_some());
+    }
+    for turn in 1..3 {
+        completed_turn(&agent, &format!("after fifty folds {turn}")).await?;
+    }
+    let checkpoint = agent.checkpoint();
+    let dropped = compactions
+        .iter()
+        .copied()
+        .filter(|op| checkpoint.ledger().operation(*op).is_none())
+        .collect::<Vec<_>>();
+    assert_eq!(dropped, compactions, "retention kept a compaction");
+    agent.shutdown().await?;
+    let live = lock_mutex(&store.state).live.clone().ok_or("live rows")?;
+    // Every progress row names an operation the head still holds.
+    for row in &live.commands {
+        if let Some(op) = row.command.strip_prefix('@') {
+            let op = op.parse::<u64>()?;
+            assert!(!dropped.contains(&op), "tombstone row @{op} kept");
+            assert!(
+                checkpoint.ledger().operation(op).is_some(),
+                "orphan row @{op}"
+            );
+        }
+    }
+    // The next turn's previous-response metadata comes from the latest round.
+    let latest_round = checkpoint
+        .ledger()
+        .operations()
+        .into_iter()
+        .rev()
+        .find(|record| recorded_provider_response(record).is_some())
+        .ok_or("no recorded round")?;
+    let reopened = DriverState::from_rows(&live)?;
+    let kept = reopened
+        .ledger()
+        .operation(latest_round.operation_id())
+        .ok_or("retention dropped the attempt the next turn reads")?;
+    assert_eq!(kept, latest_round);
     Ok(())
 }

@@ -2,13 +2,14 @@
 
 use crate::feed::{FeedHeadKind, FeedSeq};
 use crate::internal::rows::{
-    AttemptPhase, Commit, Head, OpenRoot, ProviderStateRow, ProviderStateWrite, RootRow, RowDelta,
-    SegmentRow,
+    AttemptPhase, CommandRow, Commit, Head, ProviderStateRow, ProviderStateWrite, RootRow,
+    RowDelta, SegmentRow,
 };
 use crate::manifest::{
-    JobLedger, NamedState, RuntimeCompactionStrategy, RuntimeContextState,
+    JobLedger, LiveRoot, NamedState, RuntimeCompactionStrategy, RuntimeContextState,
     RuntimeContextTransitionKind,
 };
+use crate::runtime::LedgerOperation;
 use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::operation_record::OperationClass;
 use crate::runtime::operation_record::operation_rows;
@@ -19,6 +20,7 @@ use crate::{
 use plakous_model::{
     CanonicalHistory, HistorySegment, ModelOperationRoot, ProviderState, WorkingProjection,
 };
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 pub(in crate::runtime) struct SuccessorFacts {
@@ -127,10 +129,12 @@ pub(in crate::runtime) fn successor_candidate(
     prior: &DriverState,
     facts: SuccessorFacts,
     expected: Head,
+    operator_evidence: bool,
 ) -> Result<(Arc<DriverState>, Commit), AgentError> {
     let mut rows = Vec::new();
     let epoch = history_rows(prior, &facts, &mut rows);
     let ledger = validate_successor_ledger(prior, facts.ledger, &facts.lifecycle)?;
+    require_one_phase_per_commit(prior.ledger(), &ledger, operator_evidence)?;
     let topology = prior.topology();
     let branch_revision = topology.branch_revision.checked_add(1).ok_or_else(|| {
         AgentError::new(
@@ -188,8 +192,20 @@ pub(in crate::runtime) fn successor_candidate(
     // The context includes the exact parent used to resume publication.
     rows.push(RowDelta::Context(state.context_bytes()?));
     rows.extend(operation_rows(prior, &state)?);
-    let root = advance_root(prior.open_root().cloned(), &rows);
-    let next = Arc::new(state.with_open_root(root));
+    let (root, unretained) = advance_root(prior.live_root().cloned(), &rows, state.ledger());
+    let state = Arc::new(state.with_open_root(root));
+    let facts = crate::feed::facts::commit_facts(prior, &state)?;
+    // A reopen rebuilds no closed root's calls, and its attempts only from
+    // the progress rows its close wrote, so the live ledger drops the rest.
+    let next = if unretained.is_empty() {
+        state
+    } else {
+        Arc::new(
+            DriverState::clone(&state)
+                .without_operations(&unretained)
+                .map_err(runtime_manifest_error)?,
+        )
+    };
     let commit = Commit {
         session: topology.session_id,
         expected,
@@ -200,45 +216,84 @@ pub(in crate::runtime) fn successor_candidate(
         },
         next_op: next.ledger().next_op(),
         rows,
-        facts: crate::feed::facts::commit_facts(prior, &next)?,
+        facts,
     };
     Ok((next, commit))
 }
 
-fn advance_root(mut root: Option<OpenRoot>, rows: &[RowDelta]) -> Option<OpenRoot> {
+/// The open root after `rows` apply, and the calls of a root they close in
+/// `ledger` with its attempts that got no progress row.
+fn advance_root(
+    mut root: Option<LiveRoot>,
+    rows: &[RowDelta],
+    ledger: &RuntimeOperationLedger,
+) -> (Option<LiveRoot>, BTreeSet<u64>) {
+    let mut closed = BTreeSet::new();
+    let mut retained = BTreeSet::new();
     for delta in rows {
         match delta {
             RowDelta::AdmitRoot { root: id, command } => {
-                root = Some(OpenRoot {
-                    root: RootRow {
+                root = Some(LiveRoot {
+                    row: RootRow {
                         root: *id,
                         command: command.clone(),
                         admitted: FeedSeq::ZERO,
                     },
-                    calls: Vec::new(),
                     attempts: Vec::new(),
                 });
             }
-            RowDelta::CloseRoot { .. } => root = None,
-            _ => {
-                if let Some(active) = root.as_mut() {
-                    match delta {
-                        RowDelta::Call(row) => active.calls.push(row.clone()),
-                        RowDelta::Attempt(row) => {
-                            if row.phase == AttemptPhase::Bound {
-                                active.attempts.retain(|old| {
-                                    old.attempt != row.attempt || old.phase != AttemptPhase::Bound
-                                });
-                            }
-                            active.attempts.push(row.clone());
-                        }
-                        _ => {}
-                    }
+            RowDelta::CloseRoot { root: id, .. } => {
+                closed.extend(root.take().into_iter().flat_map(|open| open.attempts));
+                closed.extend(
+                    ledger
+                        .operations()
+                        .into_iter()
+                        .filter(|record| {
+                            record.operation().as_call().is_some() && record.root() == Some(*id)
+                        })
+                        .map(LedgerOperation::operation_id),
+                );
+            }
+            RowDelta::Command(row) => {
+                retained.extend(
+                    row.op
+                        .filter(|op| row.command == CommandRow::progress_key(*op)),
+                );
+            }
+            RowDelta::Attempt(row) => {
+                if let (Some(active), AttemptPhase::Prepared { op, .. }) =
+                    (root.as_mut(), &row.phase)
+                {
+                    active.attempts.push(*op);
                 }
             }
+            _ => {}
         }
     }
-    root
+    closed.retain(|op| !retained.contains(op));
+    (root, closed)
+}
+
+/// An operation gains one phase per commit, except the pairs that may land
+/// together (`Operation::commits_together`). This keeps a mutating call's
+/// dispatch durable in its own commit before its executor starts.
+fn require_one_phase_per_commit(
+    prior: &RuntimeOperationLedger,
+    ledger: &RuntimeOperationLedger,
+    operator_evidence: bool,
+) -> Result<(), AgentError> {
+    for (operation, start) in ledger.advanced_since(prior) {
+        if !operation
+            .operation()
+            .commits_together(start, operator_evidence)
+        {
+            return Err(AgentError::new(
+                AgentErrorKind::Internal,
+                "checkpoint successor commits an operation's phases together",
+            ));
+        }
+    }
+    Ok(())
 }
 fn validate_successor_ledger(
     prior: &DriverState,
@@ -329,14 +384,12 @@ fn counter_successor_ok(
         return false;
     };
     let Some(root) = ledger.command_operation(command).filter(|record| matches!(record.kind(), crate::DurableOperationKind::Command { turn_id: Some(turn) } if *turn == *turn_id)) else { return false; };
-    match (prior.operation(root.operation_id()), root.state()) {
-        (
-            None,
-            crate::DurableOperationState::Prepared | crate::DurableOperationState::Dispatched,
-        ) => true,
-        (Some(before), crate::DurableOperationState::Dispatched) => {
-            before.class() == OperationClass::Prepared
-        }
+    match (prior.operation(root.operation_id()), root.class()) {
+        (None, OperationClass::Prepared | OperationClass::Dispatched) => true,
+        (Some(before), OperationClass::Dispatched) => before.class() == OperationClass::Prepared,
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests;

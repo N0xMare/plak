@@ -2,8 +2,8 @@
 
 use crate::runtime::config::AgentConfig;
 use crate::runtime::{
-    ArtifactTransition, DurableActorCommandEffect, DurableControlRejection, OperationId,
-    PreparedPromptCommand, PromptCommand,
+    ArtifactTransition, DurableActorCommandEffect, DurableCommandKind, DurableControlRejection,
+    OperationId, PreparedPromptCommand, PromptCommand,
 };
 use crate::tool_runtime::EffectDispatchIntent;
 use crate::{
@@ -139,7 +139,7 @@ pub(super) fn control_agent_error(error: ControlError) -> AgentError {
 }
 
 pub(super) fn command_binding(command: &TurnCommand) -> Result<Digest, ControlError> {
-    let canonical = command_canonical_bytes(command);
+    let canonical = command_input(command).bytes;
     Digest::sha256(DigestDomain::Blob, 1, &[&canonical]).map_err(|_| {
         ControlError::new(
             ControlErrorKind::Internal,
@@ -148,19 +148,28 @@ pub(super) fn command_binding(command: &TurnCommand) -> Result<Digest, ControlEr
     })
 }
 
-pub(super) fn command_canonical_bytes(command: &TurnCommand) -> Vec<u8> {
+/// A command's class and canonical bytes, which its receipt stores.
+pub(super) struct CommandInput {
+    pub(super) kind: DurableCommandKind,
+    pub(super) bytes: Vec<u8>,
+}
+
+pub(super) fn command_input(command: &TurnCommand) -> CommandInput {
     fn frame(bytes: &mut Vec<u8>, value: &[u8]) {
         bytes.extend_from_slice(&u64::try_from(value.len()).unwrap_or(u64::MAX).to_be_bytes());
         bytes.extend_from_slice(value);
     }
 
     let mut canonical = Vec::with_capacity(256);
+    let kind;
     match command {
         TurnCommand::StartInstruction { text, .. } => {
+            kind = DurableCommandKind::StartInstruction;
             frame(&mut canonical, b"start-instruction");
             frame(&mut canonical, text.as_bytes());
         }
         TurnCommand::Start { input, .. } => {
+            kind = DurableCommandKind::Start;
             frame(&mut canonical, b"start");
             input.frame_into(&mut |value| frame(&mut canonical, value));
         }
@@ -169,11 +178,13 @@ pub(super) fn command_canonical_bytes(command: &TurnCommand) -> Vec<u8> {
             input,
             ..
         } => {
+            kind = DurableCommandKind::FollowUp;
             frame(&mut canonical, b"follow-up");
             frame(&mut canonical, target_turn_id.as_uuid().as_bytes());
             input.frame_into(&mut |value| frame(&mut canonical, value));
         }
         TurnCommand::Steer { turn_id, input, .. } => {
+            kind = DurableCommandKind::Steer;
             frame(&mut canonical, b"steer");
             frame(&mut canonical, turn_id.as_uuid().as_bytes());
             input.frame_into(&mut |value| frame(&mut canonical, value));
@@ -183,6 +194,7 @@ pub(super) fn command_canonical_bytes(command: &TurnCommand) -> Vec<u8> {
             decision,
             ..
         } => {
+            kind = DurableCommandKind::ResolveDecision;
             frame(&mut canonical, b"resolve-decision");
             frame(&mut canonical, reference.event_id().as_uuid().as_bytes());
             frame(&mut canonical, reference.turn_id().as_uuid().as_bytes());
@@ -201,11 +213,37 @@ pub(super) fn command_canonical_bytes(command: &TurnCommand) -> Vec<u8> {
             }
         }
         TurnCommand::Cancel { turn_id, .. } => {
+            kind = DurableCommandKind::Cancel;
             frame(&mut canonical, b"cancel");
             frame(&mut canonical, turn_id.as_uuid().as_bytes());
         }
     }
-    canonical
+    CommandInput {
+        kind,
+        bytes: canonical,
+    }
+}
+
+/// The receipt the driver stores for `command`.
+#[cfg(test)]
+pub(crate) fn command_receipt(
+    command: &TurnCommand,
+    sequence: u64,
+    turn_id: Option<plakous_model::TurnId>,
+    effect: DurableActorCommandEffect,
+    rejection: Option<&ControlError>,
+) -> Result<crate::DurableCommandRecord, Box<dyn std::error::Error>> {
+    let input = command_input(command);
+    Ok(crate::DurableCommandRecord::new(
+        command.command_id().as_str(),
+        sequence,
+        turn_id,
+        command_binding(command)?,
+        input.kind,
+        input.bytes,
+        effect,
+        rejection.map(durable_rejection),
+    )?)
 }
 
 pub(super) fn durable_command_effect(
@@ -238,7 +276,6 @@ pub(super) fn durable_command_effect(
                 })?,
             })
         }
-        ActorCommandEffect::Shutdown => Ok(DurableActorCommandEffect::Shutdown),
         ActorCommandEffect::Rejected => Ok(DurableActorCommandEffect::Rejected),
     }
 }
@@ -273,7 +310,6 @@ pub(super) fn actor_command_effect(
                 })?,
             })
         }
-        DurableActorCommandEffect::Shutdown => ActorCommandEffect::Shutdown,
         DurableActorCommandEffect::Rejected => ActorCommandEffect::Rejected,
     })
 }
@@ -282,17 +318,6 @@ pub(super) fn durable_rejection(error: &ControlError) -> DurableControlRejection
     DurableControlRejection {
         kind: error.kind(),
         message: error.message().to_owned(),
-    }
-}
-
-/// The kind's stored name, which a command record keeps as its rejection code.
-pub(super) fn rejection_code(kind: ControlErrorKind) -> Result<String, AgentError> {
-    match serde_json::to_value(kind) {
-        Ok(serde_json::Value::String(code)) => Ok(code),
-        _ => Err(AgentError::new(
-            AgentErrorKind::Internal,
-            "control error kind has no stored name",
-        )),
     }
 }
 

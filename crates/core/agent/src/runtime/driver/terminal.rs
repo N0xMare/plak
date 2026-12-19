@@ -4,17 +4,18 @@ use crate::runtime::cleanup::{combine_cleanup_results, contain_cleanup_panic};
 use crate::runtime::continuation::{terminal_record_at_checkpoint, terminal_record_for_command};
 use crate::runtime::driver::Driver;
 use crate::runtime::driver::operations::TurnConsequence;
+use crate::runtime::operation_record::OperationClass;
 use crate::runtime::terminal::{
-    DurableTerminalResultRecord, actor_panic_error, cancelled_error, encode_terminal_result_record,
-    recovery_gate_error, remove_known_turn, terminal_turn_result, valid_terminal_enrichment,
+    DurableTerminalResultRecord, actor_panic_error, cancelled_error, recovery_gate_error,
+    remove_known_turn, terminal_turn_result, valid_terminal_enrichment,
 };
 use crate::runtime::{
     CommandTerminal, LiveTerminalFacts, PromptCommand, TerminalProposal, TurnResult,
     TurnResultOutcome,
 };
 use crate::{
-    AgentError, AgentErrorKind, AgentEventKind, DurableOperationState, EventContext,
-    TelemetryObservationKind, TelemetryTerminalStatus,
+    AgentError, AgentErrorKind, AgentEventKind, EventContext, TelemetryObservationKind,
+    TelemetryTerminalStatus,
 };
 
 /// Minimum feed distance between automatic sweeps of superseded rows.
@@ -353,8 +354,8 @@ impl Driver {
         match self
             .root_operation_for_command(command)
             .and_then(|operation| {
-                self.operation_state(operation)
-                    .map(|state| matches!(state, DurableOperationState::Prepared))
+                self.operation_class(operation)
+                    .map(|class| class == OperationClass::Prepared)
             }) {
             Ok(true) => TerminalProposal::Failed(Box::new(error.clone())),
             Ok(false) | Err(_) => TerminalProposal::RecoveryRequired(Box::new(AgentError::new(
@@ -467,22 +468,10 @@ impl Driver {
                 )
             })?;
         let historical = terminal_record_for_command(checkpoint.ledger(), command)?;
-        let encode = |record| {
-            encode_terminal_result_record(record).map_err(|error| {
-                AgentError::new(
-                    AgentErrorKind::Session,
-                    format!("terminal result encoding failed: {error}"),
-                )
-            })
-        };
         // Recovery adds one report to a RecoveryRequired root without moving
-        // its result checkpoint. The codec admits no other enrichment.
+        // its result checkpoint. No other enrichment is admitted.
         if historical != *terminal
-            && !valid_terminal_enrichment(
-                terminal.turn_id,
-                &encode(&historical)?,
-                &encode(terminal)?,
-            )
+            && !valid_terminal_enrichment(terminal.turn_id, &historical, terminal)
         {
             return Err(AgentError::new(
                 AgentErrorKind::Session,

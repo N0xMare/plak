@@ -14,13 +14,13 @@ use crate::runtime::driver::model_cleanup::{
     join_cancelled_model_stream,
 };
 use crate::runtime::driver::{Driver, ModelStartAdmission};
+use crate::runtime::operation_record::typed::Phase;
 use crate::runtime::operation_record::working_lifecycle_for_root;
 use crate::runtime::request_slots::RequestSlot;
 use crate::runtime::terminal::cancelled_error;
 use crate::{
     AgentCompactSessionOutcome, AgentError, AgentErrorKind, AgentEventKind,
-    AgentSessionEndpointError, CheckpointId, DurableOperationState, DurableOperationTransition,
-    EventContext, TelemetryObservationKind,
+    AgentSessionEndpointError, CheckpointId, EventContext, TelemetryObservationKind,
 };
 use futures_util::StreamExt;
 use plakous_model::{
@@ -208,7 +208,7 @@ impl Driver {
                 compaction_operation,
                 provider_operation,
                 identity.dispatched_checkpoint,
-                DurableOperationState::Dispatched,
+                [Phase::Dispatched, Phase::Dispatched],
             )
             .await?;
             self.start_authority().admit().await?;
@@ -318,15 +318,15 @@ impl Driver {
         compaction_operation: OperationId,
         provider_operation: OperationId,
         checkpoint_id: CheckpointId,
-        state: DurableOperationState,
+        phases: [Phase; 2],
     ) -> Result<(), AgentError> {
         let mut ledger = self.authority.checkpoint().ledger().clone();
-        for operation in [compaction_operation, provider_operation] {
+        for (operation, phase) in [compaction_operation, provider_operation]
+            .into_iter()
+            .zip(phases)
+        {
             ledger = ledger
-                .transition_operation(
-                    operation.0,
-                    DurableOperationTransition::new(checkpoint_id, state.clone()),
-                )
+                .advance(operation.0, [phase])
                 .map_err(runtime_manifest_error)?;
         }
         let lifecycle = working_lifecycle_for_root(

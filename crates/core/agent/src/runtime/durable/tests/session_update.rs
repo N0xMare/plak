@@ -93,6 +93,9 @@ pub(in crate::runtime::durable) enum SessionUpdateFixtureMode {
     ExitedPaginated,
     ActiveThenJoinedForeground,
     ActiveThenJoinedForegroundStale,
+    /// Starts a live process, then on every later dispatch announces that
+    /// first session as Active again: a closed turn's exact identity.
+    ActiveAcrossTurns,
     ActiveAfterCancellation,
     JoinedForeground,
     PostStartError,
@@ -151,7 +154,9 @@ impl plakous_tools::ToolExecutor for SessionUpdateTool {
                 );
                 return ToolOutcome::success_text("preempt reset");
             }
-            let mode = if matches!(
+            let mode = if matches!(self.mode, SessionUpdateFixtureMode::ActiveAcrossTurns) {
+                SessionUpdateFixtureMode::Active
+            } else if matches!(
                 self.mode,
                 SessionUpdateFixtureMode::ActiveThenJoinedForeground
                     | SessionUpdateFixtureMode::ActiveThenJoinedForegroundStale
@@ -233,6 +238,19 @@ impl plakous_tools::ToolExecutor for SessionUpdateTool {
                             "fixture shell profile failed",
                         )
                     })?;
+            if matches!(self.mode, SessionUpdateFixtureMode::ActiveAcrossTurns) && dispatch > 0 {
+                let id = (*lock_mutex(&self.first_session_id)).ok_or_else(|| {
+                    ToolRuntimeError::new(
+                        ToolRuntimeErrorKind::Execution,
+                        "fixture lost the earlier turn's process identity",
+                    )
+                })?;
+                return Ok(plakous_tools::internal::process_session_active(
+                    ToolOutcome::success_text("earlier turn's page")?,
+                    &sessions,
+                    id,
+                ));
+            }
             if matches!(
                 self.mode,
                 SessionUpdateFixtureMode::ActiveThenJoinedForegroundStale
@@ -394,7 +412,8 @@ impl plakous_tools::ToolExecutor for SessionUpdateTool {
                 | SessionUpdateFixtureMode::ExitedRetained => "true",
                 SessionUpdateFixtureMode::ExitedPaginated
                 | SessionUpdateFixtureMode::ActiveThenJoinedForeground
-                | SessionUpdateFixtureMode::ActiveThenJoinedForegroundStale => unreachable!(),
+                | SessionUpdateFixtureMode::ActiveThenJoinedForegroundStale
+                | SessionUpdateFixtureMode::ActiveAcrossTurns => unreachable!(),
                 SessionUpdateFixtureMode::Active
                 | SessionUpdateFixtureMode::ActiveAfterCancellation
                 | SessionUpdateFixtureMode::PostStartError => "sleep 60",
@@ -438,6 +457,7 @@ impl plakous_tools::ToolExecutor for SessionUpdateTool {
                 self.mode,
                 SessionUpdateFixtureMode::ActiveThenJoinedForeground
                     | SessionUpdateFixtureMode::ActiveThenJoinedForegroundStale
+                    | SessionUpdateFixtureMode::ActiveAcrossTurns
             ) && dispatch == 0
             {
                 *lock_mutex(&self.first_session_id) = Some(id);
@@ -513,6 +533,7 @@ impl plakous_tools::ToolExecutor for SessionUpdateTool {
                 }
                 SessionUpdateFixtureMode::ActiveThenJoinedForeground
                 | SessionUpdateFixtureMode::ActiveThenJoinedForegroundStale
+                | SessionUpdateFixtureMode::ActiveAcrossTurns
                 | SessionUpdateFixtureMode::ExitedPaginated => unreachable!(),
             })
         })
@@ -724,10 +745,8 @@ async fn mid_response_steer_supersedes_the_whole_undispatched_batch() -> TestRes
     *lock_mutex(&model.held_call_release) = Some(release.clone());
     model.held_call.store(0, Ordering::Release);
     let (registry, tool) = session_update_registry(SessionUpdateFixtureMode::Active)?;
-    let sessions = DurableSessionRuntime::current(
-        Arc::new(TestCreateStore::default()),
-        RuntimeDurability::Required,
-    )?;
+    let store = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:steer-superseded",
@@ -760,10 +779,9 @@ async fn mid_response_steer_supersedes_the_whole_undispatched_batch() -> TestRes
             .all(|result| result.parts().iter().any(|part| matches!(part,
         ToolResultPart::Text(text) if text.text() == "not run: superseded by your message")))
     );
-    let effects = result
-        .checkpoint()
-        .ledger()
-        .operations()
+    // The closed turn's calls, from the phase rows that outlive its close.
+    let effects = store
+        .stored_calls(result.checkpoint().id())?
         .into_iter()
         .filter(|op| matches!(op.kind(), DurableOperationKind::Effect { .. }))
         .collect::<Vec<_>>();
@@ -772,16 +790,8 @@ async fn mid_response_steer_supersedes_the_whole_undispatched_batch() -> TestRes
         assert!(
             matches!(op.kind(), DurableOperationKind::Effect { source_index, .. } if *source_index as usize == index)
         );
-        assert!(
-            op.transitions()
-                .iter()
-                .any(|t| matches!(t.state(), DurableOperationState::ProvenNotDispatched(_)))
-        );
-        assert!(
-            !op.transitions()
-                .iter()
-                .any(|t| matches!(t.state(), DurableOperationState::Dispatched))
-        );
+        assert!(op.proven_not_dispatched());
+        assert!(!op.phase_kinds().contains(&PhaseKind::Dispatched));
     }
 
     Ok(())

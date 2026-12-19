@@ -4,9 +4,8 @@ use crate::runtime::config::{timestamp_after, timestamp_remaining};
 use crate::runtime::continuation::{
     AwaitEffectDecisionV1, ContinuationBindingReference, ContinuationRoot, ContinuationSteering,
     ContinuationToolSlot, DurableAgentConfig, RuntimeContinuation, ToolBatchContinuation,
-    runtime_manifest_error,
 };
-use crate::runtime::control::{command_binding, command_canonical_bytes, event_error};
+use crate::runtime::control::{command_binding, command_input, event_error};
 use crate::runtime::driver::commands::settlement_capacity_refusal;
 use crate::runtime::driver::execution::{
     canonicalize_observed_tool_execution, drain_tool_progress, publish_observation_clip,
@@ -20,7 +19,9 @@ use crate::runtime::observation::{
     normalized_tool_failure, tool_call_observation, tool_result_content_bytes,
     tool_result_observation_with_subject, validate_pending_effect_decision,
 };
-use crate::runtime::operation_record::typed::{CallReport, CallRequest};
+use crate::runtime::operation_record::typed::{
+    CallPhase, CallReport, CallRequest, CallUnobserved, Phase, Request,
+};
 use crate::runtime::terminal::{cancelled_error, tool_terminal_status};
 use crate::runtime::{OperationId, PromptCommand, ToolExecutionResult};
 use crate::tool_runtime::{
@@ -30,9 +31,8 @@ use crate::tool_runtime::{
 use crate::{
     ActorCommandEffect, ActorCommandReply, ActorControl, AgentError, AgentErrorKind,
     AgentEventKind, CommandAck, ControlError, ControlErrorKind, DurableOperationKind,
-    DurableOperationState, EffectDecisionChoice, EffectDecisionRef, EffectDecisionResolution,
-    EffectDecisionStatus, EventContext, PendingEffectDecisionState, ReconstructiveComponent,
-    ToolAuditIdentity, ToolCallerLineageView, TurnCommand, ViewError,
+    EffectDecisionChoice, EffectDecisionRef, EffectDecisionResolution, EffectDecisionStatus,
+    EventContext, ToolAuditIdentity, ToolCallerLineageView, TurnCommand, ViewError,
 };
 use plakous_model::{AttemptId, Digest, EntryId, EventId, ToolCallBlock, WorkingProjection};
 use plakous_tools::{
@@ -54,12 +54,8 @@ impl Driver {
         audit_identity: &ToolAuditIdentity,
         result_entry_id: EntryId,
     ) -> Result<MutatingExecution, AgentError> {
-        self.transition_operation(
-            command.turn_id,
-            operation_id,
-            DurableOperationState::Dispatched,
-        )
-        .await?;
+        self.transition_operation(command.turn_id, operation_id, Phase::Dispatched)
+            .await?;
         let call_id = call.call_id();
         let lineage = ToolCallerLineageView::from_lineage(call.correlation().caller_lineage());
         let (progress, progress_receiver) = ProgressSink::channel(
@@ -203,14 +199,11 @@ impl Driver {
                 .and_then(|execution| execution.value.as_ref()),
             outcome.as_ref().ok(),
         );
-        let evidence = CallReport::effect(result_entry_id, &exact)?.to_component()?;
-        let terminal = if !dispatched {
-            DurableOperationState::ProvenNotDispatched(evidence)
-        } else if outcome_unknown {
-            DurableOperationState::OutcomeUnknown(evidence)
+        let terminal = Phase::Call(if dispatched && outcome_unknown {
+            CallPhase::Unresolved(CallUnobserved::reported(result_entry_id, &exact)?)
         } else {
-            DurableOperationState::Completed(evidence)
-        };
+            CallPhase::settled(CallReport::effect(result_entry_id, &exact)?, !dispatched)
+        });
         self.transition_operation(command.turn_id, operation_id, terminal)
             .await?;
         if let Some(update) = process_session_update {
@@ -384,13 +377,11 @@ impl Driver {
                 decision: decision_ref.clone(),
                 decision_prompt: prompt.description().as_str().to_owned(),
                 decision_expires_at: expires_at,
-                dispatch_capability_minted: false,
-                hosted_continuation_operation: None,
                 observation_budget: self.observation_budget,
                 model_admission_reference,
                 policy_reference,
             }));
-        let request = CallRequest::Decision(Box::new(continuation)).to_component();
+        let request = CallRequest::Decision(Box::new(continuation)).bounded();
         self.persist_effect_decision_operation(command, attempt_id, call, operation_id, request)
             .await?;
         let published = match command.shared.events.publish_with(
@@ -441,7 +432,7 @@ impl Driver {
         attempt_id: AttemptId,
         call: &ToolCallBlock,
         operation_id: OperationId,
-        request: Result<ReconstructiveComponent, AgentError>,
+        request: Result<Request, AgentError>,
     ) -> Result<(), AgentError> {
         self.prepare_operation_with_id(
             command.turn_id,
@@ -451,7 +442,7 @@ impl Driver {
                 attempt_id,
                 call_id: call.call_id(),
             },
-            request.clone(),
+            request,
             None,
         )
         .await
@@ -461,12 +452,10 @@ impl Driver {
                 format!("continuation preparation failed: {}", error.message()),
             )
         })?;
-        let decision_state =
-            PendingEffectDecisionState::new(request?).map_err(runtime_manifest_error)?;
         self.transition_operation(
             command.turn_id,
             operation_id,
-            DurableOperationState::DecisionRequired(decision_state),
+            Phase::Call(CallPhase::DecisionRequired),
         )
         .await
         .map_err(|error| {
@@ -620,7 +609,7 @@ impl Driver {
                                     continue;
                                 }
                             };
-                            let canonical_input = command_canonical_bytes(&incoming);
+                            let canonical_input = command_input(&incoming);
                             if let Some(recorded) = self.command_ledger.get(incoming.command_id()) {
                                 let response = if recorded.binding == binding {
                                     ActorCommandReply {

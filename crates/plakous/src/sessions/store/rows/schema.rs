@@ -1,7 +1,9 @@
-//! The epoch-42 schema, its bootstrap and the writer fence.
+//! The epoch-43 schema, its bootstrap and the writer fence.
 
 use plakous_agent::internal::SessionStoreError;
-use plakous_agent::internal::rows::{ROW_FORMAT_EPOCH, ROW_SCHEMA_REVISION};
+use plakous_agent::internal::rows::{
+    OLDEST_ROW_FORMAT_EPOCH, ROW_FORMAT_EPOCH, ROW_SCHEMA_REVISION,
+};
 
 use super::codec::{Result, exactly_one, exec, one, unsigned};
 use crate::sessions::store::sql::{Sql, bind};
@@ -10,8 +12,8 @@ use crate::sessions::store::sql::{Sql, bind};
 pub(in crate::sessions::store) const SCHEMA: &str = r"
 CREATE TABLE store_meta (
   id           INTEGER PRIMARY KEY CHECK (id = 1),
-  format_epoch INTEGER NOT NULL CHECK (format_epoch >= 42),
-  schema_rev   INTEGER NOT NULL CHECK (schema_rev >= 29),
+  format_epoch INTEGER NOT NULL CHECK (format_epoch >= 43),
+  schema_rev   INTEGER NOT NULL CHECK (schema_rev >= 30),
   generation   INTEGER NOT NULL CHECK (generation BETWEEN 0 AND 9007199254740991),
   seed         TEXT CHECK (seed IS NULL OR length(seed) BETWEEN 1 AND 512),
   -- Aggregate usage, moved by each write that changes it.
@@ -22,7 +24,7 @@ CREATE TABLE store_meta (
   deleting     INTEGER NOT NULL DEFAULT 0 CHECK (deleting IN (0, 1)),
   pruning      INTEGER NOT NULL DEFAULT 0 CHECK (pruning >= 0)
 ) STRICT;
-INSERT INTO store_meta (id, format_epoch, schema_rev, generation) VALUES (1, 42, 29, 0);
+INSERT INTO store_meta (id, format_epoch, schema_rev, generation) VALUES (1, 43, 30, 0);
 
 CREATE TABLE sessions (
   session_id      TEXT PRIMARY KEY,
@@ -52,17 +54,12 @@ CREATE TABLE turns (
   kind         INTEGER NOT NULL CHECK (kind IN (1, 2)),
   command_id   TEXT NOT NULL,
   admitted_seq INTEGER NOT NULL CHECK (admitted_seq >= 1),
-  frame_kind   INTEGER CHECK (frame_kind IN (1, 2)),
-  frame        BLOB CHECK (frame IS NULL OR length(frame) <= 262144),
-  frame_len    INTEGER,
   terminal_seq INTEGER CHECK (terminal_seq >= admitted_seq),
   terminal     BLOB CHECK (terminal IS NULL OR length(terminal) <= 262144),
   terminal_len INTEGER,
   usage        BLOB,
-  CHECK ((frame_kind IS NULL) = (frame IS NULL)),
   CHECK ((terminal_seq IS NULL) = (terminal IS NULL)
      AND (terminal_seq IS NULL) = (usage IS NULL)),
-  CHECK (terminal_seq IS NULL OR frame IS NULL),
   PRIMARY KEY (session_id, root_id)
 ) STRICT, WITHOUT ROWID;
 CREATE UNIQUE INDEX turns_open ON turns(session_id) WHERE terminal_seq IS NULL;
@@ -102,46 +99,46 @@ CREATE TABLE body_parts (
 CREATE TABLE tool_calls (
   session_id   TEXT NOT NULL REFERENCES sessions(session_id),
   op_id        INTEGER NOT NULL CHECK (op_id >= 1),
-  phase        INTEGER NOT NULL CHECK (phase BETWEEN 1 AND 5),
+  phase        INTEGER NOT NULL CHECK (phase BETWEEN 1 AND 8),
   root_id      TEXT NOT NULL,
   seq          INTEGER NOT NULL CHECK (seq >= 1),
   attempt_id   TEXT,
   call_id      TEXT,
   source_index INTEGER CHECK (source_index >= 0),
-  kind         INTEGER CHECK (kind BETWEEN 1 AND 5),
+  kind         INTEGER CHECK (kind BETWEEN 1 AND 3),
   mutating     INTEGER CHECK (mutating IN (0, 1)),
-  parent_op    INTEGER,
-  outcome      INTEGER CHECK (outcome BETWEEN 1 AND 4),
+  outcome      INTEGER CHECK (outcome BETWEEN 1 AND 3),
   body         BLOB CHECK (body IS NULL OR length(body) <= 262144),
   body_len     INTEGER,
-  CHECK ((phase = 1) = (call_id IS NOT NULL)
-     AND (phase = 1) = (attempt_id IS NOT NULL)
-     AND (phase = 1) = (kind IS NOT NULL)
+  CHECK ((phase = 1) = (kind IS NOT NULL)
      AND (phase = 1) = (mutating IS NOT NULL)),
-  CHECK ((phase = 5) = (outcome IS NOT NULL)),
+  CHECK (phase = 1 OR (call_id IS NULL AND attempt_id IS NULL)),
+  CHECK (phase != 1 OR (kind = 3) = (call_id IS NULL)),
+  CHECK (phase != 1 OR (kind = 3) = (attempt_id IS NULL)),
+  CHECK ((phase = 6) = (outcome IS NOT NULL)),
   PRIMARY KEY (session_id, op_id, phase),
   FOREIGN KEY (session_id, root_id) REFERENCES turns(session_id, root_id)
 ) STRICT, WITHOUT ROWID;
-CREATE UNIQUE INDEX tool_calls_call ON tool_calls(session_id, attempt_id, call_id)
-  WHERE phase = 1;
+CREATE UNIQUE INDEX tool_calls_call ON tool_calls(session_id, attempt_id, call_id, kind)
+  WHERE phase = 1 AND kind IN (1, 2);
 CREATE INDEX tool_calls_root ON tool_calls(session_id, root_id, op_id);
 
 CREATE TABLE attempts (
   session_id TEXT NOT NULL REFERENCES sessions(session_id),
   attempt_id TEXT NOT NULL,
-  phase      INTEGER NOT NULL CHECK (phase BETWEEN 1 AND 4),
+  phase      INTEGER NOT NULL CHECK (phase BETWEEN 1 AND 7),
   root_id    TEXT NOT NULL,
   seq        INTEGER NOT NULL CHECK (seq >= 1),
   op_id      INTEGER CHECK (op_id >= 1),
   purpose    INTEGER CHECK (purpose IN (1, 2, 3)),
   round      INTEGER CHECK (round >= 0),
-  outcome    INTEGER CHECK (outcome BETWEEN 1 AND 5),
+  outcome    INTEGER CHECK (outcome BETWEEN 1 AND 3),
   usage      BLOB,
   body       BLOB CHECK (body IS NULL OR length(body) <= 262144),
   body_len   INTEGER,
   CHECK ((phase = 1) = (purpose IS NOT NULL) AND (phase = 1) = (op_id IS NOT NULL)),
-  CHECK ((phase = 4) = (outcome IS NOT NULL)),
-  CHECK (usage IS NULL OR phase = 4),
+  CHECK ((phase = 5) = (outcome IS NOT NULL)),
+  CHECK (usage IS NULL OR phase = 5),
   PRIMARY KEY (session_id, attempt_id, phase, seq),
   FOREIGN KEY (session_id, root_id) REFERENCES turns(session_id, root_id)
 ) STRICT, WITHOUT ROWID;
@@ -244,7 +241,11 @@ pub(in crate::sessions::store) fn bootstrap<C: Sql>(
             bind![],
             |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
         )?;
-        if format != Some((i64::from(ROW_FORMAT_EPOCH), i64::from(ROW_SCHEMA_REVISION))) {
+        // An epoch older than the oldest read in place is refused untouched.
+        let readable = i64::from(OLDEST_ROW_FORMAT_EPOCH)..=i64::from(ROW_FORMAT_EPOCH);
+        if !format.is_some_and(|(epoch, revision)| {
+            readable.contains(&epoch) && revision == i64::from(ROW_SCHEMA_REVISION)
+        }) {
             return Err(SessionStoreError::UnsupportedSchema);
         }
         exactly_one(exec(
@@ -301,7 +302,7 @@ fn admit_seed<C: Sql>(c: &C, seed: Option<&str>) -> Result<Option<String>> {
     Ok(Some(seed.to_owned()))
 }
 
-/// The first statement of every write: the store is still at epoch 42 and
+/// The first statement of every write: the store is still at epoch 43 and
 /// no later open took the writer generation.
 pub(super) fn require_writer_epoch<C: Sql>(c: &C, generation: u64) -> Result<()> {
     let (epoch, current) = one(

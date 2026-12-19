@@ -1,4 +1,4 @@
-//! Epoch-42 row store conformance, run against the native store.
+//! Epoch-43 row store conformance, run against the native store.
 
 use std::error::Error;
 use std::num::NonZeroUsize;
@@ -157,7 +157,7 @@ fn schema_is_twelve_strict_tables_six_indexes_and_no_triggers() -> TestResult {
     let c = Connection::open(dir.path().join("runtime.sqlite3"))?;
     assert_eq!(
         c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        29
+        30
     );
     assert_eq!(
         c.query_row("PRAGMA auto_vacuum", [], |r| r.get::<_, i64>(0))?,
@@ -189,7 +189,7 @@ fn schema_is_twelve_strict_tables_six_indexes_and_no_triggers() -> TestResult {
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
-    assert_eq!(meta, (42, 29, 1));
+    assert_eq!(meta, (43, 30, 1));
     Ok(())
 }
 
@@ -208,6 +208,54 @@ fn an_epoch_41_store_is_refused_unchanged() -> TestResult {
         |row| row.get(0),
     )?;
     assert_eq!(tables, 1);
+    Ok(())
+}
+
+/// N13: an epoch-42 store, and an epoch-42 meta row under this revision's
+/// file identity, are refused without writing a byte.
+#[test]
+fn an_epoch_42_store_is_refused_and_its_bytes_stay_unchanged() -> TestResult {
+    for user_version in [29, 30] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("runtime.sqlite3");
+        let store = file_store(dir.path())?;
+        seeded(&store, 0x180)?;
+        drop(store);
+        let c = Connection::open(&path)?;
+        c.execute_batch(&format!(
+            "PRAGMA ignore_check_constraints = ON;
+             UPDATE store_meta SET format_epoch = 42, schema_rev = {user_version};
+             PRAGMA user_version = {user_version};
+             PRAGMA wal_checkpoint(TRUNCATE);"
+        ))?;
+        drop(c);
+        let files = || -> TestResult<(Vec<u8>, Vec<u8>)> {
+            let wal = dir.path().join("runtime.sqlite3-wal");
+            Ok((
+                std::fs::read(&path)?,
+                if wal.exists() {
+                    std::fs::read(wal)?
+                } else {
+                    Vec::new()
+                },
+            ))
+        };
+        let before = files()?;
+        refused(
+            SqliteRowStore::open(&path, limits()),
+            SessionStoreError::UnsupportedSchema,
+        )?;
+        assert!(
+            before == files()?,
+            "user_version {user_version}: refusal wrote"
+        );
+        let meta: (i64, i64) = Connection::open(&path)?.query_row(
+            "SELECT format_epoch, generation FROM store_meta",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(meta, (42, 1));
+    }
     Ok(())
 }
 
@@ -392,7 +440,7 @@ fn read_items(
 }
 
 fn call_phases(store: &SqliteRowStore, at: &Committed, op: u64) -> TestResult<Vec<u8>> {
-    let RowsAt::Call(rows) = block_on(store.rows_at(RowsRead {
+    let RowsAt::Call { phases: rows, .. } = block_on(store.rows_at(RowsRead {
         session: at.session,
         at: at.head.checkpoint,
         target: RowTarget::Call(op),
@@ -421,6 +469,7 @@ fn call(root: RootId, phase: CallPhase) -> RowDelta {
         root,
         phase,
         body: Some(b"body".to_vec()),
+        seq: FeedSeq::ZERO,
     })
 }
 
@@ -430,6 +479,7 @@ fn attempt(attempt: AttemptId, root: RootId, phase: AttemptPhase) -> RowDelta {
         root,
         phase,
         body: None,
+        seq: FeedSeq::ZERO,
     })
 }
 
@@ -441,8 +491,8 @@ fn reads_as_of_a_checkpoint_survive_rewrites_epochs_and_prune() -> TestResult {
     let root = turn(0x601)?;
     let round = id::<AttemptId>(0x602)?;
     let intent = CallIntent {
-        attempt: round,
-        call: id::<CallId>(0x603)?,
+        attempt: Some(round),
+        call: Some(id::<CallId>(0x603)?),
         source_index: Some(0),
         kind: CallKind::Effect,
         mutating: true,
@@ -521,7 +571,7 @@ fn reads_as_of_a_checkpoint_survive_rewrites_epochs_and_prune() -> TestResult {
     check(false)?;
     assert_eq!(call_phases(&store, &appended, 1)?, [1]);
     assert_eq!(call_phases(&store, &masked_at, 1)?, [1, 4]);
-    assert_eq!(call_phases(&store, &compacted_at, 1)?, [1, 4, 5]);
+    assert_eq!(call_phases(&store, &compacted_at, 1)?, [1, 4, 6]);
     assert!(!has_terminal(&store, &compacted_at, root)?);
     assert!(has_terminal(&store, &closed_at, root)?);
     assert_eq!(block_on(store.open(session))?.history.len(), 2);
@@ -741,15 +791,16 @@ fn multi_megabyte_tool_settlement_reopens_in_bounded_parts_and_is_reclaimed() ->
     let genesis = seeded(&store, 0x990)?;
     let session = genesis.session;
     let root = turn(0x991)?;
+    let call_id: CallId = id(0x993)?;
     let intent = CallIntent {
-        attempt: id(0x992)?,
-        call: id(0x993)?,
+        attempt: Some(id(0x992)?),
+        call: Some(call_id),
         source_index: Some(0),
         kind: CallKind::Effect,
         mutating: false,
     };
     let result = ToolResultBlock::new(
-        intent.call,
+        call_id,
         ToolExecutionOwner::Local,
         ToolResultKind::Success,
         vec![ToolResultPart::Text(TextBlock::new(
@@ -770,6 +821,7 @@ fn multi_megabyte_tool_settlement_reopens_in_bounded_parts_and_is_reclaimed() ->
                 root,
                 phase: CallPhase::Settled(CallOutcome::Completed),
                 body: Some(serde_json::to_vec(&result)?),
+                seq: FeedSeq::ZERO,
             }),
             close(root),
         ],
@@ -786,7 +838,7 @@ fn multi_megabyte_tool_settlement_reopens_in_bounded_parts_and_is_reclaimed() ->
         at: closed.head.checkpoint,
         target: RowTarget::Call(1),
     };
-    let RowsAt::Call(phases) = block_on(store.rows_at(read))? else {
+    let RowsAt::Call { phases, .. } = block_on(store.rows_at(read))? else {
         return Err("missing call".into());
     };
     let body = phases[2].body.as_deref().ok_or("missing settlement")?;
@@ -1094,6 +1146,7 @@ fn command_progress_and_latest_attempt_locator_survive_reopen() -> TestResult {
             root,
             phase: AttemptPhase::Bound,
             body: Some(vec![locator]),
+            seq: FeedSeq::ZERO,
         })
     };
     let mut start = commit(
@@ -1130,8 +1183,18 @@ fn command_progress_and_latest_attempt_locator_survive_reopen() -> TestResult {
     assert_eq!(opened.session.next_op, 3);
     let working = opened.open_root.ok_or("missing continuation")?;
     assert_eq!(working.root.admitted, admitted.seq);
-    assert_eq!(working.attempts.len(), 3);
-    assert_eq!(RowDelta::Attempt(working.attempts[2].clone()), bound(2));
+    // Every bound row is read, in commit order: the latest locator is last.
+    let unsequenced = |row: &AttemptPhaseRow| {
+        RowDelta::Attempt(AttemptPhaseRow {
+            seq: FeedSeq::ZERO,
+            ..row.clone()
+        })
+    };
+    assert_eq!(working.attempts.len(), 4);
+    assert_eq!(unsequenced(&working.attempts[2]), bound(1));
+    assert_eq!(working.attempts[2].seq, admitted.seq);
+    assert_eq!(unsequenced(&working.attempts[3]), bound(2));
+    assert_eq!(working.attempts[3].seq, progress.seq);
     for (at, locator) in [(admitted.head.checkpoint, 1), (progress.head.checkpoint, 2)] {
         let RowsAt::Attempt(phases) = block_on(store.rows_at(RowsRead {
             session: genesis.session,
@@ -1141,8 +1204,11 @@ fn command_progress_and_latest_attempt_locator_survive_reopen() -> TestResult {
         else {
             return Err("missing attempt".into());
         };
-        assert_eq!(phases.len(), 3);
-        assert_eq!(RowDelta::Attempt(phases[2].clone()), bound(locator));
+        assert_eq!(phases.len(), 2 + usize::from(locator));
+        assert_eq!(
+            unsequenced(phases.last().ok_or("missing bound row")?),
+            bound(locator)
+        );
     }
     let settle = attempt(
         round,
@@ -1264,52 +1330,6 @@ fn shutdown_is_idempotent_and_fences_writes_but_preserves_reads() -> TestResult 
         SessionStoreError::Shutdown,
     )?;
     assert_eq!(block_on(store.open(genesis.session))?, before);
-    Ok(())
-}
-
-/// Frame code 1 named the removed provider-programmatic tool batch and code 2
-/// a provider server pause, which this build does not resume. An open root
-/// with a stored frame of either kind is corrupt, never a root without one.
-#[test]
-fn a_stored_frame_is_corrupt() -> TestResult {
-    for kind in [1, 2] {
-        let dir = tempfile::tempdir()?;
-        let store = file_store(dir.path())?;
-        let genesis = seeded(&store, 0xe40)?;
-        let root = turn(0xe43)?;
-        let mut start = commit(
-            &genesis,
-            0xe44,
-            vec![
-                admit(root, "root")?,
-                RowDelta::Command(CommandRow {
-                    command: "root".into(),
-                    op: Some(1),
-                    record: vec![1],
-                }),
-            ],
-        )?;
-        start.next_op = 2;
-        block_on(store.commit(start))?;
-        drop(store);
-        let store = file_store(dir.path())?;
-        assert!(block_on(store.open(genesis.session))?.open_root.is_some());
-        drop(store);
-        let updated = Connection::open(dir.path().join("runtime.sqlite3"))?.execute(
-            "UPDATE turns SET frame_kind = ?1, frame = X'05', frame_len = 1
-             WHERE terminal_seq IS NULL",
-            [kind],
-        )?;
-        assert_eq!(updated, 1);
-        let store = file_store(dir.path())?;
-        assert!(
-            matches!(
-                block_on(store.open(genesis.session)),
-                Err(SessionStoreError::Corrupt(_))
-            ),
-            "frame kind {kind}"
-        );
-    }
     Ok(())
 }
 
@@ -1516,8 +1536,8 @@ fn commits_are_held_to_their_admission_class() -> TestResult {
             call(
                 root,
                 CallPhase::Prepared(CallIntent {
-                    attempt: id(0x1402)?,
-                    call: id(0x1403)?,
+                    attempt: Some(id(0x1402)?),
+                    call: Some(id(0x1403)?),
                     source_index: Some(0),
                     kind: CallKind::Effect,
                     mutating: true,
@@ -1653,19 +1673,21 @@ fn kept_usage_totals_equal_a_full_recount() -> TestResult {
                     round: Some(0),
                 },
                 body: Some(big.clone()),
+                seq: FeedSeq::ZERO,
             }),
             RowDelta::AppendItems(rows(1, vec![segment(0x1711, "tool output")?])),
             RowDelta::Call(CallPhaseRow {
                 op: 1,
                 root,
                 phase: CallPhase::Prepared(CallIntent {
-                    attempt: round,
-                    call: id(0x1703)?,
+                    attempt: Some(round),
+                    call: Some(id(0x1703)?),
                     source_index: Some(0),
                     kind: CallKind::Effect,
                     mutating: true,
                 }),
                 body: Some(big.clone()),
+                seq: FeedSeq::ZERO,
             }),
         ],
     )?;
@@ -1685,6 +1707,7 @@ fn kept_usage_totals_equal_a_full_recount() -> TestResult {
                     usage: Some(b"usage".to_vec()),
                 },
                 body: None,
+                seq: FeedSeq::ZERO,
             }),
             RowDelta::RewriteItems(rows(0, vec![segment(0x1700, "[masked]")?])),
         ],
@@ -1759,8 +1782,8 @@ fn a_masked_original_outlives_its_pruned_source_on_its_call() -> TestResult {
     let root = turn(0x1501)?;
     let round = id::<AttemptId>(0x1502)?;
     let intent = CallIntent {
-        attempt: round,
-        call: id::<CallId>(0x1503)?,
+        attempt: Some(round),
+        call: Some(id::<CallId>(0x1503)?),
         source_index: Some(0),
         kind: CallKind::Effect,
         mutating: true,
@@ -1810,7 +1833,7 @@ fn a_masked_original_outlives_its_pruned_source_on_its_call() -> TestResult {
         )?))?;
     }
     let settled = call_phases(&store, &at, 1)?;
-    assert_eq!(settled, [1, 4, 5]);
+    assert_eq!(settled, [1, 4, 6]);
     block_on(store.prune(PruneSession {
         session,
         expected: at.head,
@@ -1820,7 +1843,7 @@ fn a_masked_original_outlives_its_pruned_source_on_its_call() -> TestResult {
         read_items(&store, session, Some(appended.head.checkpoint))?,
         None
     );
-    let RowsAt::Call(calls) = block_on(store.rows_at(RowsRead {
+    let RowsAt::Call { phases: calls, .. } = block_on(store.rows_at(RowsRead {
         session,
         at: at.head.checkpoint,
         target: RowTarget::Call(1),

@@ -8,16 +8,20 @@ use plakous_model::{
     CallId, CheckpointId, FinishReason, ToolCallBlock, ToolCallerLineage, ToolName, TurnId,
 };
 
+use super::LedgerOperation;
 use super::compaction::DurableCompactionIdentity;
 use super::durable::DurableSessionAddress;
 use super::durable::effect_recovery::decode_effect_call;
-use super::durable::turn_recovery::controls::steering_not_applied;
 use super::observation::history_tool_call_observation;
 use super::operation_record::typed::{
-    self, CallReport, CommandReport, CompactionClose, CompactionRequest, Publication,
+    CallPhase, CallReport, CommandPhase, CommandReport, CompactionClose, CompactionRequest, Fold,
+    NotApplied, Publication,
 };
-use super::terminal::{DurableTerminalOutcome, read_terminal_result_record, terminal_turn_result};
-use super::{DurableActorCommandEffect, DurableCommandEnvelope};
+use super::terminal::{
+    DurableTerminalOutcome, DurableTerminalResultRecord, read_terminal_result_record,
+    terminal_turn_result,
+};
+use super::{DurableActorCommandEffect, DurableCommandKind};
 use crate::feed::{
     FeedCallerLineage, FeedCancelCause, FeedCommandKind, FeedCompactPass, FeedContextLimit,
     FeedTurnOutcome,
@@ -25,8 +29,7 @@ use crate::feed::{
 use crate::internal::JobRow;
 use crate::{
     AgentError, AgentErrorKind, CommandId, ContextOverflowRemedy, ControlErrorKind, DriverState,
-    DurableCommandDisposition, DurableCommandRecord, DurableOperationRecord, DurableOperationState,
-    TurnUsage,
+    DurableCommandDisposition, DurableCommandRecord, TurnUsage,
 };
 
 /// What one command record says about itself.
@@ -35,44 +38,28 @@ pub(crate) struct CommandView {
     pub(crate) rejection: Option<ControlErrorKind>,
 }
 
-pub(crate) fn command_view(record: &DurableCommandRecord) -> Result<CommandView, AgentError> {
-    let envelope = command_envelope(record)?;
-    let kind = command_kind(&envelope.canonical_input)?;
-    let rejection = envelope.rejection.as_ref().map(|rejection| rejection.kind);
-    Ok(CommandView { kind, rejection })
+pub(crate) fn command_view(record: &DurableCommandRecord) -> CommandView {
+    let kind = match record.kind() {
+        DurableCommandKind::StartInstruction => FeedCommandKind::Root {
+            origin: plakous_model::TurnOrigin::HostWake,
+        },
+        DurableCommandKind::Start | DurableCommandKind::FollowUp => FeedCommandKind::Root {
+            origin: plakous_model::TurnOrigin::UserPrompt,
+        },
+        DurableCommandKind::Steer => FeedCommandKind::Steer,
+        DurableCommandKind::ResolveDecision => FeedCommandKind::EffectDecision,
+        DurableCommandKind::Cancel => FeedCommandKind::Cancel,
+    };
+    let rejection = record.rejection().map(super::DurableControlRejection::kind);
+    CommandView { kind, rejection }
 }
 
-pub(super) fn command_frame<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
+fn command_frame<'a>(rest: &mut &'a [u8]) -> Option<&'a [u8]> {
     let (length, tail) = rest.split_first_chunk::<8>()?;
     let length = usize::try_from(u64::from_be_bytes(*length)).ok()?;
     let (frame, tail) = tail.split_at_checked(length)?;
     *rest = tail;
     Some(frame)
-}
-
-/// The first frame of a canonical command names its class.
-fn command_kind(mut canonical: &[u8]) -> Result<FeedCommandKind, AgentError> {
-    let tag = command_frame(&mut canonical)
-        .ok_or_else(|| integrity("durable command canonical input is malformed"))?;
-    Ok(match tag {
-        b"start-instruction" => FeedCommandKind::Root {
-            origin: plakous_model::TurnOrigin::HostWake,
-        },
-        b"start" | b"follow-up" => FeedCommandKind::Root {
-            origin: plakous_model::TurnOrigin::UserPrompt,
-        },
-        b"steer" => FeedCommandKind::Steer,
-        b"resolve-decision" => FeedCommandKind::EffectDecision,
-        b"cancel" => FeedCommandKind::Cancel,
-        b"shutdown" => FeedCommandKind::Shutdown,
-        _ => return Err(integrity("durable command class is unsupported")),
-    })
-}
-
-fn command_envelope(record: &DurableCommandRecord) -> Result<DurableCommandEnvelope, AgentError> {
-    record
-        .envelope()
-        .ok_or_else(|| integrity("durable command receipt bytes could not be reconstructed"))
 }
 
 /// What an effect's committed call block says about the call.
@@ -84,7 +71,7 @@ pub(crate) struct EffectView {
 
 /// The exposed tool name, caller lineage and presentation subject of a direct
 /// effect, from its committed call block.
-pub(crate) fn effect_view(record: &DurableOperationRecord) -> Result<EffectView, AgentError> {
+pub(crate) fn effect_view(record: &LedgerOperation) -> Result<EffectView, AgentError> {
     Ok(call_view(decode_effect_call(record)?.call()))
 }
 
@@ -128,7 +115,7 @@ pub(crate) fn command_operation_id(
     successor
         .ledger()
         .command_operation(command)
-        .map(DurableOperationRecord::operation_id)
+        .map(LedgerOperation::operation_id)
 }
 
 /// What a compaction operation's request and evidence record about it.
@@ -139,93 +126,86 @@ pub(crate) struct CompactionView {
     pub(crate) tokens_before: u64,
     /// Present once a successor was published.
     pub(crate) tokens_after: Option<u64>,
-    /// The checkpoint only a lost owner's closure publishes.
-    pub(crate) abandonment_checkpoint: CheckpointId,
 }
 
-pub(crate) fn compaction_view(
-    record: &DurableOperationRecord,
-) -> Result<CompactionView, AgentError> {
+pub(crate) fn compaction_view(record: &LedgerOperation) -> Result<CompactionView, AgentError> {
     let invalid = || integrity("compaction operation request could not be reconstructed");
-    let crate::DurableOperationKind::Compaction { workflow_id } = record.kind() else {
+    let Some(workflow) = record
+        .operation()
+        .as_workflow()
+        .filter(|workflow| workflow.request.admits(workflow.workflow))
+    else {
         return Err(invalid());
     };
-    let (operation_id, source, pass, tokens_before, turn_fence) =
-        match typed::compaction_request(record.request().bytes(), *workflow_id)
-            .map_err(|_| invalid())?
-        {
-            CompactionRequest::Placeholders(offline) => {
-                let pass = match offline.version {
-                    1 => FeedCompactPass::Placeholders,
-                    2 => FeedCompactPass::ReplayOmission,
-                    _ => return Err(invalid()),
-                };
-                let source = DurableSessionAddress::new(
-                    offline.source_session,
-                    offline.source_branch,
-                    offline.source_checkpoint,
-                );
-                (
-                    offline.operation_id,
-                    source,
-                    pass,
-                    offline.before_input_tokens,
-                    offline.turn_fence,
-                )
-            }
-            CompactionRequest::Residency(offline) => {
-                let source = DurableSessionAddress::new(
-                    offline.source_session,
-                    offline.source_branch,
-                    offline.source_checkpoint,
-                );
-                (
-                    offline.operation_id,
-                    source,
-                    FeedCompactPass::Residency,
-                    offline.before_input_tokens,
-                    true,
-                )
-            }
-            CompactionRequest::Paid(paid) => {
-                let pass = match paid.version {
-                    2 => FeedCompactPass::Summary,
-                    3 => FeedCompactPass::Native,
-                    _ => return Err(invalid()),
-                };
-                let source = paid.source();
-                (
-                    paid.operation_id,
-                    source,
-                    pass,
-                    paid.before_input_tokens,
-                    paid.turn_fence,
-                )
-            }
-        };
+    let (operation_id, source, pass, tokens_before, turn_fence) = match &workflow.request {
+        CompactionRequest::Placeholders(offline) => {
+            let pass = match offline.version {
+                1 => FeedCompactPass::Placeholders,
+                2 => FeedCompactPass::ReplayOmission,
+                _ => return Err(invalid()),
+            };
+            let source = DurableSessionAddress::new(
+                offline.source_session,
+                offline.source_branch,
+                offline.source_checkpoint,
+            );
+            (
+                offline.operation_id.clone(),
+                source,
+                pass,
+                offline.before_input_tokens,
+                offline.turn_fence,
+            )
+        }
+        CompactionRequest::Residency(offline) => {
+            let source = DurableSessionAddress::new(
+                offline.source_session,
+                offline.source_branch,
+                offline.source_checkpoint,
+            );
+            (
+                offline.operation_id.clone(),
+                source,
+                FeedCompactPass::Residency,
+                offline.before_input_tokens,
+                true,
+            )
+        }
+        CompactionRequest::Paid(paid) => {
+            let pass = match paid.version {
+                2 => FeedCompactPass::Summary,
+                3 => FeedCompactPass::Native,
+                _ => return Err(invalid()),
+            };
+            let source = paid.source();
+            (
+                paid.operation_id.clone(),
+                source,
+                pass,
+                paid.before_input_tokens,
+                paid.turn_fence,
+            )
+        }
+    };
     let identity = DurableCompactionIdentity::new(&operation_id, source)?;
     // Only a publication of the request's own pass reports its tokens.
-    let tokens_after = match record.state() {
-        DurableOperationState::Finalized(evidence) => {
-            match (
-                pass,
-                typed::compaction_close(evidence.bytes(), identity.workflow_id),
-            ) {
-                (
-                    FeedCompactPass::Placeholders | FeedCompactPass::ReplayOmission,
-                    Ok(CompactionClose::Published(Publication::Placeholders(offline))),
-                ) => Some(offline.after_input_tokens),
-                (
-                    FeedCompactPass::Residency,
-                    Ok(CompactionClose::Published(Publication::Residency(residency))),
-                ) => Some(residency.after_input_tokens),
-                (
-                    FeedCompactPass::Summary | FeedCompactPass::Native,
-                    Ok(CompactionClose::Published(Publication::Summary(publication))),
-                ) => Some(publication.after_input_tokens()),
-                _ => None,
-            }
-        }
+    let close = workflow.close().filter(|close| match close {
+        CompactionClose::Published(publication) => publication.admits(identity.workflow_id),
+        _ => true,
+    });
+    let tokens_after = match (pass, close) {
+        (
+            FeedCompactPass::Placeholders | FeedCompactPass::ReplayOmission,
+            Some(CompactionClose::Published(Publication::Placeholders(offline))),
+        ) => Some(offline.after_input_tokens),
+        (
+            FeedCompactPass::Residency,
+            Some(CompactionClose::Published(Publication::Residency(residency))),
+        ) => Some(residency.after_input_tokens),
+        (
+            FeedCompactPass::Summary | FeedCompactPass::Native,
+            Some(CompactionClose::Published(Publication::Summary(publication))),
+        ) => Some(publication.after_input_tokens()),
         _ => None,
     };
     Ok(CompactionView {
@@ -234,18 +214,22 @@ pub(crate) fn compaction_view(
         pass,
         tokens_before,
         tokens_after,
-        abandonment_checkpoint: identity.abandonment_evidence_checkpoint,
     })
 }
 
 /// The failure a compaction finalized without a successor recorded.
-pub(crate) fn compaction_failure(
-    record: &DurableOperationRecord,
-) -> Result<AgentError, AgentError> {
-    let DurableOperationState::Finalized(evidence) = record.state() else {
-        return Err(integrity("compaction failure is not finalized"));
-    };
-    decode_compaction_failure_evidence(evidence)
+pub(crate) fn compaction_failure(record: &LedgerOperation) -> Result<AgentError, AgentError> {
+    match record
+        .operation()
+        .as_workflow()
+        .and_then(|workflow| workflow.close())
+    {
+        Some(CompactionClose::Failed(error)) => compaction_failure_error(error),
+        Some(_) => Err(integrity(
+            "compaction failure evidence is not reconstructive",
+        )),
+        None => Err(integrity("compaction failure is not finalized")),
+    }
 }
 
 /// Whether the closure record names this operation among those it abandoned.
@@ -260,11 +244,7 @@ pub(crate) fn operation_abandoned_at(
         else {
             continue;
         };
-        let DurableOperationState::Finalized(evidence) = record.state() else {
-            continue;
-        };
-        let Ok(CommandReport::Terminal(terminal)) = typed::command_report(record, evidence.bytes())
-        else {
+        let Some(terminal) = closed_terminal(record) else {
             continue;
         };
         if terminal.turn_id != *turn_id {
@@ -272,6 +252,7 @@ pub(crate) fn operation_abandoned_at(
         }
         if terminal
             .abandonment
+            .as_ref()
             .is_some_and(|report| report.operations().contains(&operation_id))
         {
             return Ok(true);
@@ -296,10 +277,34 @@ pub(crate) enum CommandOperation {
     Other,
 }
 
+pub(crate) use super::operation_record::typed::PhaseKind;
+
+/// Whether a compaction workflow or its summary attempt closed as
+/// abandoned.
+pub(crate) fn compaction_abandoned(workflow: &LedgerOperation, summary: &LedgerOperation) -> bool {
+    workflow
+        .operation()
+        .as_workflow()
+        .is_some_and(super::operation_record::typed::WorkflowOp::abandoned)
+        || summary.operation().as_attempt().is_some_and(|attempt| {
+            attempt.fold() == Some(super::operation_record::typed::AttemptFold::Abandoned)
+        })
+}
+
+/// The terminal a root command closed with.
+fn closed_terminal(record: &LedgerOperation) -> Option<&DurableTerminalResultRecord> {
+    match record.operation().as_command()?.phases.last()? {
+        CommandPhase::Closed(CommandReport::Terminal(terminal)) => Some(terminal),
+        _ => None,
+    }
+}
+
+/// What a command operation that gained the phases from `start` on in the
+/// commit to `successor` closed.
 pub(crate) fn command_operation(
-    _parent: &DriverState,
     successor: &Arc<DriverState>,
-    record: &DurableOperationRecord,
+    record: &LedgerOperation,
+    start: usize,
 ) -> Result<CommandOperation, AgentError> {
     let crate::DurableOperationKind::Command {
         turn_id: Some(turn_id),
@@ -317,20 +322,23 @@ pub(crate) fn command_operation(
     else {
         return Ok(CommandOperation::Other);
     };
-    match command_envelope(command)?.effect {
+    match command.effect() {
         DurableActorCommandEffect::Root => {}
         DurableActorCommandEffect::SteerQueued { .. } => {
-            let checkpoint_id = successor.id();
-            let not_applied = record.transitions().iter().any(|transition| {
-                transition.checkpoint_id() == checkpoint_id
-                    && match transition.state() {
-                        DurableOperationState::ProvenNotDispatched(evidence)
-                        | DurableOperationState::Completed(evidence)
-                        | DurableOperationState::Finalized(evidence) => {
-                            steering_not_applied(evidence.bytes(), record)
-                        }
-                        _ => false,
-                    }
+            let not_applied = record.operation().as_command().is_some_and(|command| {
+                command.phases.iter().skip(start).any(|phase| {
+                    matches!(
+                        phase,
+                        CommandPhase::Settled {
+                            report: CommandReport::NotApplied(
+                                NotApplied::SteerUnapplied | NotApplied::ClosedByTerminal
+                            ),
+                            ..
+                        } | CommandPhase::Closed(CommandReport::NotApplied(
+                            NotApplied::SteerUnapplied | NotApplied::ClosedByTerminal
+                        ))
+                    )
+                })
             });
             return Ok(if not_applied {
                 CommandOperation::SteerNotApplied
@@ -340,11 +348,10 @@ pub(crate) fn command_operation(
         }
         _ => return Ok(CommandOperation::Other),
     }
-    let DurableOperationState::Finalized(evidence) = record.state() else {
+    if !record.is_folded() {
         return Ok(CommandOperation::Other);
-    };
-    let Ok(CommandReport::Terminal(terminal)) = typed::command_report(record, evidence.bytes())
-    else {
+    }
+    let Some(terminal) = closed_terminal(record) else {
         return Err(integrity("root terminal record could not be read"));
     };
     let command_id = CommandId::new(terminal.command_id.as_str())
@@ -352,6 +359,7 @@ pub(crate) fn command_operation(
     if terminal.turn_id != *turn_id || terminal.command_id != command.command_id() {
         return Err(integrity("root terminal record does not match its command"));
     }
+    let terminal = terminal.clone();
     let outcome = match &terminal.outcome {
         DurableTerminalOutcome::Completed(response) => match response.finish().reason() {
             FinishReason::Refusal => FeedTurnOutcome::Refused,
@@ -438,7 +446,7 @@ pub fn checkpoint_operation_call(
 }
 
 fn operation_call(
-    record: &DurableOperationRecord,
+    record: &LedgerOperation,
     checkpoint: Option<&DriverState>,
 ) -> Result<Option<FeedOperationCall>, AgentError> {
     Ok(match record.kind() {
@@ -464,15 +472,13 @@ fn operation_call(
         }
         crate::DurableOperationKind::Command { turn_id: Some(_) } => checkpoint
             .and_then(|state| state.ledger().operation_command(record))
-            .map(command_envelope)
-            .transpose()?
-            .filter(|envelope| {
+            .filter(|command| {
                 matches!(
-                    envelope.effect,
+                    command.effect(),
                     DurableActorCommandEffect::SteerQueued { .. }
                 )
             })
-            .map(|envelope| steer_text(&envelope.canonical_input))
+            .map(|command| steer_text(command.input()))
             .transpose()?
             .map(FeedOperationCall::Steer),
         _ => None,
@@ -505,41 +511,6 @@ fn steer_text(mut rest: &[u8]) -> Result<String, AgentError> {
     Ok(shown.join("\n\n"))
 }
 
-/// The committed terminal of `turn_id`'s root command at `checkpoint`, with
-/// the abandonment report its closure certified when `parent` is the
-/// checkpoint the closure ran over. `None` when the checkpoint holds no
-/// committed terminal for that turn.
-///
-/// # Errors
-///
-/// Returns an integrity failure for a record this build cannot read.
-#[allow(
-    clippy::type_complexity,
-    reason = "the pure read carries only the terminal and its interruption report"
-)]
-pub fn checkpoint_turn_terminal(
-    checkpoint: &Arc<DriverState>,
-    turn_id: TurnId,
-) -> Result<Option<(crate::TurnResult, Option<crate::AbandonedTurnReport>)>, AgentError> {
-    read_checkpoint_turn_terminal(checkpoint, turn_id, false)
-}
-
-/// A pruned exact request may look up its retained terminal at the head.
-///
-/// # Errors
-///
-/// Returns an integrity error when the retained terminal cannot be decoded.
-#[allow(
-    clippy::type_complexity,
-    reason = "the pure read carries the terminal and interruption report"
-)]
-pub fn checkpoint_retained_turn_terminal(
-    checkpoint: &Arc<DriverState>,
-    turn_id: TurnId,
-) -> Result<Option<(crate::TurnResult, Option<crate::AbandonedTurnReport>)>, AgentError> {
-    read_checkpoint_turn_terminal(checkpoint, turn_id, true)
-}
-
 /// The authenticated publication checkpoint of a retained completed root.
 /// Later history is not the completed turn's conversation authority.
 ///
@@ -552,10 +523,7 @@ pub fn checkpoint_completed_terminal_source(
     for command in checkpoint.ledger().commands() {
         if command.turn_id() != Some(turn_id)
             || command.disposition() != DurableCommandDisposition::Accepted
-            || !matches!(
-                command_envelope(command)?.effect,
-                DurableActorCommandEffect::Root
-            )
+            || !matches!(command.effect(), DurableActorCommandEffect::Root)
         {
             continue;
         }
@@ -573,82 +541,12 @@ pub fn checkpoint_completed_terminal_source(
     Ok(None)
 }
 
-#[allow(
-    clippy::type_complexity,
-    reason = "the pure read carries the terminal and interruption report"
-)]
-fn read_checkpoint_turn_terminal(
-    checkpoint: &Arc<DriverState>,
-    turn_id: TurnId,
-    retained_lookup: bool,
-) -> Result<Option<(crate::TurnResult, Option<crate::AbandonedTurnReport>)>, AgentError> {
-    let mut root = None;
-    for command in checkpoint.ledger().commands() {
-        if command.turn_id() == Some(turn_id)
-            && command.disposition() == DurableCommandDisposition::Accepted
-            && matches!(
-                command_envelope(command)?.effect,
-                DurableActorCommandEffect::Root
-            )
-        {
-            root = Some(
-                CommandId::new(command.command_id())
-                    .map_err(|_| integrity("root command identity is invalid"))?,
-            );
-            break;
-        }
-    }
-    let Some(command_id) = root else {
-        return Ok(None);
-    };
-    if !matches!(checkpoint.lifecycle(), crate::RuntimeLifecycle::Quiescent) {
-        let Ok(terminal) =
-            super::continuation::terminal_record_at_checkpoint(checkpoint, &command_id)
-        else {
-            return Ok(None);
-        };
-        let report = terminal.abandonment.clone();
-        return terminal_turn_result(&terminal, Arc::clone(checkpoint))
-            .map(|result| Some((result, report)));
-    }
-    let Ok(terminal) = super::continuation::terminal_record_at_checkpoint(checkpoint, &command_id)
-    else {
-        return Ok(None);
-    };
-    if terminal.checkpoint_id != checkpoint.id() && !retained_lookup {
-        let enriched_here = terminal.abandonment.is_some()
-            && checkpoint.ledger().operations().into_iter().any(|record| {
-                record.operation_id() == terminal.operation_id.0
-                    && record
-                        .transitions()
-                        .last()
-                        .is_some_and(|transition| transition.checkpoint_id() == checkpoint.id())
-            });
-        if !enriched_here {
-            return Ok(None);
-        }
-    }
-    if matches!(terminal.outcome, DurableTerminalOutcome::Completed(_))
-        && terminal.conversation_identity != checkpoint.canonical().history().identity()
-    {
-        return Err(integrity("terminal conversation identity is inconsistent"));
-    }
-    let report = terminal.abandonment.clone();
-    terminal_turn_result(&terminal, Arc::clone(checkpoint)).map(|result| Some((result, report)))
-}
-pub(in crate::runtime) fn decode_compaction_failure_evidence(
-    evidence: &crate::ReconstructiveComponent,
+/// The error a compaction recorded as its failure.
+pub(in crate::runtime) fn compaction_failure_error(
+    failure: &super::terminal::DurableAgentError,
 ) -> Result<AgentError, AgentError> {
-    let Some(Err(durable)) = typed::summary_or_failure(evidence.bytes()) else {
-        return Err(integrity(
-            "compaction failure evidence is not reconstructive",
-        ));
-    };
-    let error = durable.into_error()?;
-    if error.kind() == AgentErrorKind::OutcomeUnknown
-        || super::operation_record::operation_result_component::<()>(&Err(error.clone()))?
-            != *evidence
-    {
+    let error = failure.clone().into_error()?;
+    if error.kind() == AgentErrorKind::OutcomeUnknown {
         return Err(integrity(
             "compaction failure evidence is ambiguous or non-canonical",
         ));
@@ -683,13 +581,19 @@ pub fn row_completed_effect(
         return Ok(None);
     }
     let record = crate::RuntimeOperationLedger::call_from_rows(rows)?;
-    let DurableOperationState::Completed(evidence) = record.state() else {
-        return Ok(None);
-    };
-    let Some(CallReport::Effect {
-        result: Ok(execution),
-        ..
-    }) = typed::effect_report(evidence.bytes())
+    // The settlement, through the fold that kept it in history.
+    let Some(CallPhase::Settled {
+        not_dispatched: false,
+        report: CallReport::Effect {
+            result: Ok(execution),
+            ..
+        },
+    }) = record.operation().as_call().and_then(|call| {
+        call.phases
+            .iter()
+            .rev()
+            .find(|phase| !matches!(phase, CallPhase::Folded(Fold::Kept)))
+    })
     else {
         return Ok(None);
     };
@@ -697,7 +601,7 @@ pub fn row_completed_effect(
     if call.call_id() != id || execution.result.call_id() != id {
         return Err(integrity("retained effect has a different call identity"));
     }
-    Ok(Some((call, execution.result)))
+    Ok(Some((call, execution.result.clone())))
 }
 
 /// Projects a closed turn against its exact as-of history.

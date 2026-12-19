@@ -1,18 +1,28 @@
-//! A permanently refused cut: operation request bytes cross the accepted root.
+//! A permanently refused cut: a command operation crosses its accepted root.
 
-use plakous::model::{CheckpointId, Digest, DigestDomain, ModelOperationRoot, TurnId};
+use plakous::model::{CheckpointId, Digest, ModelOperationRoot, TurnId};
 use plakous::sessions::SessionLocator;
 use plakous::sessions::test_support::{MemoryStoreLimits, SqliteRowStore};
 use plakous_agent::internal::rows::{CommandRow, Commit, RowDelta, RowStore};
-use plakous_agent::internal::{
-    CommandId, DriverState, DurableCommandDisposition, DurableCommandRecord, DurableOperationKind,
-    DurableOperationRecord, DurableOperationState, DurableOperationTransition, FeedHeadKind,
-    ReconstructiveComponent, RuntimeComponentKind,
-};
+use plakous_agent::internal::{CommandId, DriverState, FeedHeadKind};
 use std::{error::Error, path::Path};
 use uuid::Uuid;
 
-/// Seeds an operation whose request does not match its accepted root command.
+/// A command receipt in the store's encoding and field order.
+#[derive(serde::Serialize)]
+struct Receipt {
+    command_id: &'static str,
+    sequence: u64,
+    turn_id: TurnId,
+    binding: Digest,
+    kind: &'static str,
+    input: serde_json::Value,
+    effect: &'static str,
+    rejection: Option<()>,
+}
+
+/// Seeds a command operation whose turn does not match its accepted root
+/// command.
 ///
 /// # Errors
 /// Returns fixture construction or durable commit failures.
@@ -36,50 +46,29 @@ pub async fn seed_crossed_root(
         .ok_or("accepted command")?;
     let turn_id = TurnId::try_from(Uuid::new_v4())?;
     let operation_id = prior.ledger().next_op();
-    let command = DurableCommandRecord::new(
-        "crossed-root-fixture",
-        accepted.sequence() + 1,
-        Some(turn_id),
-        Digest::sha256(DigestDomain::Blob, 1, &[b"crossed-root-input"])?,
-        ReconstructiveComponent::new(
-            RuntimeComponentKind::Command,
-            1,
-            serde_json::to_vec(&serde_json::json!({
-                "version": 1,
-                "canonical_input": b"crossed-root-input".as_slice(),
-                "effect": "Root",
-                "rejection": null,
-            }))?,
-        )?,
-        DurableCommandDisposition::Accepted,
-        None,
-    )?;
-    let crossed = DurableOperationRecord::new(
-        operation_id,
-        DurableOperationKind::Command {
-            turn_id: Some(turn_id),
-        },
-        ReconstructiveComponent::new(
-            RuntimeComponentKind::Operation,
-            1,
-            b"crossed accepted root request".as_slice(),
-        )?,
-        vec![
-            DurableOperationTransition::new(
-                source.checkpoint_id(),
-                DurableOperationState::Prepared,
-            ),
-            DurableOperationTransition::new(
-                CheckpointId::try_from(Uuid::new_v4())?,
-                DurableOperationState::Dispatched,
-            ),
-        ],
-    )?;
-    // Deliberately bypass the driver's pairing check, not the store's CAS.
-    let id = CommandId::new(command.command_id())?;
-    let record = serde_json::to_vec(&serde_json::json!({
-        "Command": { "receipt": command, "operation": crossed, "retired": 0 }
-    }))?;
+    // A root receipt for a new turn, reusing the last receipt's binding and
+    // input.
+    let input = serde_json::to_value(accepted)?["input"].clone();
+    let receipt = Receipt {
+        command_id: "crossed-root-fixture",
+        sequence: accepted.sequence() + 1,
+        turn_id,
+        binding: accepted.binding(),
+        kind: "Start",
+        input,
+        effect: "Root",
+        rejection: None,
+    };
+    // Deliberately bypass the driver's pairing check, not the store's CAS:
+    // the admitted operation names another turn than its receipt. The body
+    // is written in the record's field order so only the crossing is wrong.
+    let id = CommandId::new(receipt.command_id)?;
+    let receipt = serde_json::to_string(&receipt)?;
+    let crossed_turn = serde_json::to_string(&TurnId::try_from(Uuid::new_v4())?)?;
+    let record = format!(
+        r#"{{"Command":{{"receipt":{receipt},"operation":{{"op":{operation_id},"turn":{crossed_turn},"phases":["Prepared","Dispatched"]}},"retired_attempts":0}}}}"#
+    )
+    .into_bytes();
     store
         .commit(Commit {
             session: source.session_id(),

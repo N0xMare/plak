@@ -5,8 +5,8 @@
 use super::{DecisionBarrier, RootClosure, newest_root_turn_closure, root_turn_command};
 use crate::runtime::continuation::decode_restored_continuation;
 use crate::runtime::durable::workflow_closure::{WorkflowClosure, workflow_compaction_closure};
-use crate::session::rows::OpenRoot;
-use crate::{AgentError, AgentErrorKind, DriverState, RuntimeLifecycle, WorkingRecoveryPhase};
+use crate::session::rows::RootRow;
+use crate::{AgentError, AgentErrorKind, DriverState, RuntimeLifecycle};
 use plakous_model::ModelOperationRoot;
 
 /// What a newly opened owner does with a head, and what every read-only caller
@@ -14,7 +14,7 @@ use plakous_model::ModelOperationRoot;
 pub(in crate::runtime) enum RecoveryVerdict {
     Quiescent,
     /// A restorable effect decision.
-    Restore(WorkingRecoveryPhase),
+    Restore,
     /// The closure-table row this head matches, published by the open.
     Close(Box<RootClosure>),
     /// The session-workflow compaction row this head matches, published by
@@ -37,7 +37,7 @@ impl RecoveryVerdict {
         match self {
             Self::Close(closure) => Ok(Some(*closure)),
             Self::Refuse(refusal) => Err(refusal),
-            Self::Quiescent | Self::Restore(_) | Self::SettleWorkflow(_) => Ok(None),
+            Self::Quiescent | Self::Restore | Self::SettleWorkflow(_) => Ok(None),
         }
     }
 }
@@ -45,7 +45,7 @@ impl RecoveryVerdict {
 /// The ledger and lifecycle are the validated projection of the open rows.
 /// Only an admitted root may close, and it must close its own command.
 pub(in crate::runtime) fn recovery_verdict(
-    open: Option<&OpenRoot>,
+    open: Option<&RootRow>,
     head: &DriverState,
     barrier: DecisionBarrier,
 ) -> RecoveryVerdict {
@@ -55,29 +55,22 @@ pub(in crate::runtime) fn recovery_verdict(
             "the open root and working state disagree",
         ))
     };
-    let (open, root, recovery_phase) = match (open, head.lifecycle()) {
+    let (open, root) = match (open, head.lifecycle()) {
         (None, RuntimeLifecycle::Quiescent) => return RecoveryVerdict::Quiescent,
-        (
-            Some(open),
-            RuntimeLifecycle::Working {
-                root,
-                recovery_phase,
-                ..
-            },
-        ) => (open, root.operation_root(), *recovery_phase),
+        (Some(open), RuntimeLifecycle::Working { root, .. }) => (open, root.operation_root()),
         _ => return mismatch(),
     };
-    if let ModelOperationRoot::Turn(turn_id) = open.root.root {
+    if let ModelOperationRoot::Turn(turn_id) = open.root {
         if !root_turn_command(head.ledger(), turn_id)
-            .is_ok_and(|command| command.command_id() == open.root.command.as_str())
+            .is_ok_and(|command| command.command_id() == open.command.as_str())
         {
             return mismatch();
         }
-    } else if open.root.root != root {
+    } else if open.root != root {
         return mismatch();
     }
     match workflow_compaction_closure(head) {
-        Ok(Some(_)) if open.root.root != root => return mismatch(),
+        Ok(Some(_)) if open.root != root => return mismatch(),
         Ok(Some(closure)) => return RecoveryVerdict::SettleWorkflow(Box::new(closure)),
         Ok(None) => {}
         Err(error) => return RecoveryVerdict::Refuse(error),
@@ -86,8 +79,8 @@ pub(in crate::runtime) fn recovery_verdict(
         Ok(Some(closure)) => {
             // A fenced in-turn compaction may be the only outstanding work
             // after the root already delivered RecoveryRequired.
-            if matches!(open.root.root, ModelOperationRoot::Turn(_))
-                && closure.command_id() != &open.root.command
+            if matches!(open.root, ModelOperationRoot::Turn(_))
+                && closure.command_id() != &open.command
             {
                 return mismatch();
             }
@@ -102,8 +95,9 @@ pub(in crate::runtime) fn recovery_verdict(
         Err(error) if error.kind() == AgentErrorKind::OutcomeUnknown => error,
         Err(error) => return RecoveryVerdict::Refuse(error),
     };
-    if root == open.root.root && decode_restored_continuation(head).is_ok() {
-        return RecoveryVerdict::Restore(recovery_phase);
+    // Only an effect decision's continuation decodes here.
+    if root == open.root && decode_restored_continuation(head).is_ok() {
+        return RecoveryVerdict::Restore;
     }
     RecoveryVerdict::Refuse(refusal)
 }
@@ -114,8 +108,8 @@ pub(in crate::runtime) fn recovery_verdict(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CheckpointRecoveryVerdict {
     Quiescent,
-    /// A restorable frame; not a closure.
-    Restore(WorkingRecoveryPhase),
+    /// A restorable effect decision; not a closure.
+    Restore,
     /// A closure that finishes the turn from its recorded terminal.
     Finish,
     /// A closure that abandons the turn's unfinished work.
@@ -132,7 +126,7 @@ pub enum CheckpointRecoveryVerdict {
 pub fn checkpoint_recovery_verdict(checkpoint: &DriverState) -> CheckpointRecoveryVerdict {
     match recovery_verdict(checkpoint.open_root(), checkpoint, DecisionBarrier::Restore) {
         RecoveryVerdict::Quiescent => CheckpointRecoveryVerdict::Quiescent,
-        RecoveryVerdict::Restore(phase) => CheckpointRecoveryVerdict::Restore(phase),
+        RecoveryVerdict::Restore => CheckpointRecoveryVerdict::Restore,
         RecoveryVerdict::Close(closure) => match *closure {
             RootClosure::Abandon { .. } => CheckpointRecoveryVerdict::Abandon,
             RootClosure::FinalizeRecorded { .. } | RootClosure::Complete(_) => {

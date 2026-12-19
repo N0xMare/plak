@@ -15,21 +15,6 @@ const CAUSES: [AbandonmentCause; 2] =
     [AbandonmentCause::ProcessLost, AbandonmentCause::Interrupted];
 use plakous_model::{Actor, Provenance, TurnId};
 
-#[test]
-fn interrupted_tool_evidence_distinguishes_conversation_from_workspace_changes() {
-    for evidence in [
-        super::abandoned_effect_evidence(),
-        super::abandoned_process_evidence(),
-    ] {
-        let evidence = evidence.expect("abandonment evidence");
-        let (_, message): (String, String) =
-            serde_json::from_slice(evidence.bytes()).expect("evidence tuple");
-        assert!(message.contains("conversation"), "{message}");
-        assert!(message.contains("workspace changes remain"), "{message}");
-        assert!(!message.contains("nothing from it was kept"), "{message}");
-    }
-}
-
 fn turn() -> TurnId {
     TurnId::try_from(uuid::Uuid::from_u128(0x5eed)).expect("a turn identity")
 }

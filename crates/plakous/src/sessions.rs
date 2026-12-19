@@ -37,14 +37,16 @@ use plakous_model::{
 use plakous_tools::{ToolExecutorId, ToolOutcome};
 
 /// Schema version of the SQLite runtime store this build reads and writes.
-/// A product keys its state directory by it and by [`RUNTIME_FORMAT_CUT`].
+/// A product keys its state directory by it and by
+/// [`OLDEST_RUNTIME_FORMAT_EPOCH`].
 #[cfg(not(target_arch = "wasm32"))]
 pub const RUNTIME_STORE_SCHEMA_VERSION: i64 =
     plakous_agent::internal::rows::ROW_SCHEMA_REVISION as i64;
-/// Last declared runtime format cut; encoding-epoch bumps do not move it.
-pub const RUNTIME_FORMAT_CUT: u32 = 42;
 /// Encoding epoch of newly published runtime rows.
 pub const RUNTIME_FORMAT_EPOCH: u32 = plakous_agent::internal::rows::ROW_FORMAT_EPOCH;
+/// Oldest runtime encoding epoch this build reads in place; an older store is
+/// refused and its settled sessions cross by export and import.
+pub const OLDEST_RUNTIME_FORMAT_EPOCH: u32 = plakous_agent::internal::rows::OLDEST_ROW_FORMAT_EPOCH;
 
 mod attached;
 

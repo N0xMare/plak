@@ -7,7 +7,8 @@
 
 use super::super::turn_recovery::{abandoned_turn_claim, abandoned_turn_recovery_fold};
 use super::*;
-use crate::runtime::operation_record::{RoundDecision, is_accepted_root};
+use crate::runtime::operation_record::typed::{AttemptEvidence, AttemptPhase, Operation};
+use crate::runtime::operation_record::{ProviderOutcome, RoundDecision, is_accepted_root};
 
 #[derive(Clone, Copy)]
 pub(in crate::runtime::durable) enum ExtraCall {
@@ -66,15 +67,14 @@ async fn root_turn_closure_for_test_keeps_the_landed_round_accept_set() -> TestR
 #[tokio::test]
 async fn a_landed_terminal_with_oversized_output_recovers_without_replaying_it() -> TestResult {
     use super::super::turn_recovery::{RootClosure, closure_for_test, root_turn_closure_for_test};
-    use crate::runtime::terminal::{DurableTerminalOutcome, decode_pending_terminal_record};
+    use crate::runtime::terminal::DurableTerminalOutcome;
 
     let cut = cut_text_turn(ExtraCall::OversizedResponse).await?;
     let loaded = cut;
     let Some(RootClosure::Complete(fold)) = root_turn_closure_for_test(&loaded)? else {
         return Err("oversized terminal must have a local finish".into());
     };
-    let (_, evidence) = fold.synthesized.ok_or("missing synthesized terminal")?;
-    let terminal = decode_pending_terminal_record(evidence.bytes()).ok_or("missing result")?;
+    let (_, terminal) = fold.synthesized.ok_or("missing synthesized terminal")?;
     let DurableTerminalOutcome::Failed(error) = terminal.outcome else {
         return Err("oversized terminal reported a different outcome".into());
     };
@@ -131,8 +131,7 @@ pub(in crate::runtime::durable) async fn cut_text_turn(
         .map(|(driver, _)| driver)
         .find(|stored| {
             stored.ledger().operations().iter().any(|record| {
-                matches!(record.kind(), DurableOperationKind::Provider { .. })
-                    && matches!(record.state(), DurableOperationState::Completed(_))
+                matches!(record.kind(), DurableOperationKind::Provider { .. }) && record.completed()
             })
         })
         .ok_or("landed provider cut")?
@@ -157,25 +156,39 @@ pub(in crate::runtime::durable) async fn cut_text_turn(
                 return Ok(record.clone());
             }
             let end = record
-                .transitions()
+                .phase_kinds()
                 .iter()
-                .position(|transition| {
-                    if is_root {
-                        matches!(transition.state(), DurableOperationState::Dispatched)
-                    } else {
-                        matches!(transition.state(), DurableOperationState::Completed(_))
-                    }
+                .position(|phase| {
+                    *phase
+                        == if is_root {
+                            PhaseKind::Dispatched
+                        } else {
+                            PhaseKind::Settled {
+                                not_dispatched: false,
+                            }
+                        }
                 })
                 .ok_or("cut transition missing")?;
-            let mut transitions = record.transitions()[..=end].to_vec();
-            if !is_root && !matches!(extra, ExtraCall::None) {
-                let DurableOperationState::Completed(evidence) = transitions[end].state() else {
-                    return Err("provider evidence missing".into());
-                };
-                let (tag, response) =
-                    crate::runtime::operation_record::test_support::recorded_response_parts(
-                        evidence,
-                    )?;
+            let cut = crate::runtime::ledger_fixtures::truncated(record, end + 1)
+                .ok_or("cut transition missing")?;
+            if is_root || matches!(extra, ExtraCall::None) {
+                return Ok(cut);
+            }
+            let Operation::Attempt(mut attempt) = cut.operation().clone() else {
+                return Err("provider attempt missing".into());
+            };
+            let Some(AttemptPhase::Settled {
+                evidence: AttemptEvidence::Round(outcome),
+                ..
+            }) = attempt.phases.last_mut()
+            else {
+                return Err("provider evidence missing".into());
+            };
+            let response = outcome
+                .response()
+                .ok_or("provider response missing")?
+                .clone();
+            {
                 let hosted = matches!(extra, ExtraCall::HostedCompleted);
                 let (owner, state, name) = if hosted {
                     (
@@ -230,39 +243,22 @@ pub(in crate::runtime::durable) async fn cut_text_turn(
                     response.response_id().map(str::to_owned),
                     response.plan_digest(),
                 );
-                let mut evidence = runtime_component(
-                    RuntimeComponentKind::Operation,
-                    crate::runtime::operation_record::test_support::recorded_response_bytes(
-                        tag, response,
-                    )?,
-                )?;
+                **outcome = crate::runtime::operation_record::test_support::with_response(
+                    ProviderOutcome::clone(outcome),
+                    response,
+                );
                 // The live driver records a tool batch for a single local
                 // call. A duplicate call never reaches a decision: its
                 // response does not validate, and the fixture keeps the
                 // original record to prove recovery refuses it.
                 if matches!(extra, ExtraCall::LocalRequested) {
-                    evidence = runtime_component(
-                        RuntimeComponentKind::Operation,
-                        crate::runtime::operation_record::test_support::recorded_decision_bytes(
-                            &evidence,
-                            RoundDecision::ToolBatch,
-                        )?,
-                    )?;
+                    outcome.decision = RoundDecision::ToolBatch;
                 }
-                transitions[end] = DurableOperationTransition::new(
-                    transitions[end].checkpoint_id(),
-                    DurableOperationState::Completed(evidence),
-                );
             }
-            Ok(DurableOperationRecord::new(
-                record.operation_id(),
-                record.kind().clone(),
-                record.request().clone(),
-                transitions,
-            )?)
+            Ok(LedgerOperation::new(Operation::Attempt(attempt)))
         })
         .collect::<TestResult<Vec<_>>>()?;
-    checkpoint_with_code_cell_records(&completed, turn_id, cut)
+    checkpoint_with_records(&completed, turn_id, cut)
 }
 
 fn refuses_abandonment(cut: &DriverState) {
@@ -307,21 +303,12 @@ pub(in crate::runtime::durable) async fn root_without_provider_cut(
     let root = cut.ledger().operations().into_iter().find(|record| {
         matches!(record.kind(), DurableOperationKind::Command { turn_id: Some(bound) } if *bound == turn_id)
     }).ok_or("root")?;
-    let transitions = if prepared {
-        root.transitions()[..1].to_vec()
+    let root = if prepared {
+        crate::runtime::ledger_fixtures::truncated(root, 1).ok_or("root")?
     } else {
-        root.transitions().to_vec()
+        root.clone()
     };
-    checkpoint_with_code_cell_records(
-        &cut,
-        turn_id,
-        vec![DurableOperationRecord::new(
-            root.operation_id(),
-            root.kind().clone(),
-            root.request().clone(),
-            transitions,
-        )?],
-    )
+    checkpoint_with_records(&cut, turn_id, vec![root])
 }
 
 #[tokio::test]
@@ -425,9 +412,9 @@ pub(in crate::runtime::durable) async fn completed_tool_round_cut_with_lineage(
         let providers = records.iter().filter(|record| matches!(record.kind(), DurableOperationKind::Provider { .. })).collect::<Vec<_>>();
         let effects = records.iter().filter(|record| matches!(record.kind(), DurableOperationKind::Effect { .. })).collect::<Vec<_>>();
         (providers.len() == 1 && !effects.is_empty()
-            && providers.iter().chain(effects.iter()).all(|record| if completed_debt { matches!(record.state(), DurableOperationState::Completed(_)) } else { matches!(record.state(), DurableOperationState::Finalized(_)) })
+            && providers.iter().chain(effects.iter()).all(|record| if completed_debt { record.completed() } else { record.is_folded() })
             && records.iter().any(|record| matches!(record.kind(), DurableOperationKind::Command { turn_id: Some(bound) } if *bound == turn_id)
-                && matches!(record.state(), DurableOperationState::Dispatched)))
+                && record.class() == OperationClass::Dispatched))
             .then(|| checkpoint.as_ref().clone())
     }).ok_or("no live completed-tool / before-next-provider cut")?;
     agent.shutdown().await?;
@@ -454,43 +441,39 @@ pub(in crate::runtime::durable) async fn completed_tool_round_cut_with_lineage(
         assert_eq!(report.tool_round_completed(), !completed_debt);
         assert!(!report.nothing_started());
         let head = reopened.checkpoint();
+        // The closure drops the closed turn's calls from the ledger; their
+        // phase rows keep how each ended.
+        let recorded = head
+            .ledger()
+            .operations()
+            .into_iter()
+            .filter(|record| record.operation().as_call().is_none())
+            .cloned()
+            .chain(store.stored_calls(head.id())?)
+            .collect::<Vec<_>>();
         let fold = abandoned_turn_recovery_fold(&cut)?;
         assert_eq!(report.claim(), abandoned_turn_claim(&fold));
         if completed_debt {
             assert_eq!(report.claim(), crate::AbandonedTurnClaim::RunningTool);
             for record in cut.ledger().operations() {
-                if let DurableOperationState::Completed(evidence) = record.state() {
-                    let retained = head
-                        .ledger()
-                        .operations()
-                        .into_iter()
+                if record.completed() {
+                    let retained = recorded
+                        .iter()
                         .find(|retained| retained.operation_id() == record.operation_id())
                         .ok_or("exact debt")?;
-                    assert_eq!(
-                        retained.state(),
-                        &DurableOperationState::Finalized(evidence.clone())
-                    );
-                    assert!(!retained.transitions().iter().any(|transition| matches!(
-                        transition.state(),
-                        DurableOperationState::OutcomeUnknown(_)
-                    )));
+                    // Folded keeping exactly what it recorded.
+                    assert!(retained.is_folded() && retained.extends(record));
+                    assert!(!retained.phase_kinds().contains(&PhaseKind::Unresolved));
                 }
             }
         }
         for operation in &fold.process_operations {
-            let records = head.ledger().operations();
-            let record = records
+            let record = recorded
                 .iter()
                 .find(|record| record.operation_id() == operation.0)
                 .ok_or("lost process record")?;
-            assert!(matches!(
-                record.state(),
-                DurableOperationState::Finalized(_)
-            ));
-            assert!(record.transitions().iter().any(|transition| matches!(
-                transition.state(),
-                DurableOperationState::OutcomeUnknown(_)
-            )));
+            assert!(record.is_folded());
+            assert!(record.phase_kinds().contains(&PhaseKind::Unresolved));
             assert!(report.effects().contains(&operation.0));
         }
         let before = cut.canonical().history().segments().to_vec();
@@ -537,11 +520,10 @@ pub(in crate::runtime::durable) async fn completed_tool_round_cut_with_lineage(
             );
         }
         for record in cut.ledger().operations() {
-            if matches!(record.state(), DurableOperationState::Finalized(_)) {
+            if record.is_folded() {
                 assert_eq!(
-                    head.ledger()
-                        .operations()
-                        .into_iter()
+                    recorded
+                        .iter()
                         .find(|new| new.operation_id() == record.operation_id()),
                     Some(record)
                 );

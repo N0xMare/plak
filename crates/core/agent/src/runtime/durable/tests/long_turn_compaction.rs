@@ -288,18 +288,13 @@ async fn long_turn_success_resets_backoff_but_preserves_the_failure_cap() -> Tes
         .operations()
         .iter()
         .filter(|record| {
-            let DurableOperationKind::Provider {
-                root: ModelOperationRoot::SessionWorkflow(workflow),
-                ..
-            } = record.kind()
-            else {
-                return false;
-            };
-            record.transitions().last().is_some_and(|transition| {
-                crate::runtime::compaction::record::compaction_checkpoint_id(*workflow, b"failed")
-                    .ok()
-                    == Some(transition.checkpoint_id())
-            })
+            matches!(
+                record.kind(),
+                DurableOperationKind::Provider {
+                    root: ModelOperationRoot::SessionWorkflow(_),
+                    ..
+                }
+            ) && record.fold() == Some(AttemptFold::CompactionFailed)
         })
         .count();
     assert_eq!(failures, 3);

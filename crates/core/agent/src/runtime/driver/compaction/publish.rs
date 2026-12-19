@@ -6,14 +6,16 @@ use crate::runtime::compaction::continuation::{
 };
 use crate::runtime::compaction::fold::build_compaction_success_fold;
 use crate::runtime::compaction::live::LiveCompaction;
+use crate::runtime::compaction::record::compaction_operation_bound;
 use crate::runtime::compaction::{CompactionCompletionError, DurableCompactionIdentity};
 use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::driver::Driver;
-use crate::runtime::operation_record::typed::{CompactionClose, CompactionRequest, Publication};
+use crate::runtime::operation_record::typed::{
+    CompactionClose, CompactionRequest, Operation, Phase, Publication, WorkflowPhase,
+};
 use crate::runtime::operation_record::{compaction_success_lifecycle, working_lifecycle};
 use crate::{
-    AgentError, CheckpointId, DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, RuntimeLifecycle, RuntimeOperationLedger,
+    AgentError, CheckpointId, DurableOperationKind, RuntimeLifecycle, RuntimeOperationLedger,
 };
 use plakous_model::{CanonicalHistory, ModelResponse};
 use std::sync::Arc;
@@ -27,25 +29,29 @@ impl Driver {
         request: &CompactionRequest,
         evidence: Publication,
     ) -> Result<RuntimeOperationLedger, AgentError> {
-        let request = request.to_component()?;
-        let evidence = CompactionClose::Published(evidence).to_component()?;
-        let operation = DurableOperationRecord::new(
+        let request = request.clone().bounded()?;
+        match &evidence {
+            Publication::Placeholders(publication) => compaction_operation_bound(publication)?,
+            Publication::Residency(publication) => compaction_operation_bound(publication)?,
+            Publication::Summary(_) => {}
+        }
+        // Decided and published in one commit: its one phase is the close.
+        let operation = Operation::new(
             self.take_operation_id()?.0,
-            DurableOperationKind::Compaction {
+            &DurableOperationKind::Compaction {
                 workflow_id: identity.workflow_id,
             },
             request,
-            vec![DurableOperationTransition::new(
-                identity.success_checkpoint,
-                DurableOperationState::Finalized(evidence),
-            )],
+            vec![Phase::Workflow(WorkflowPhase::Closed(
+                CompactionClose::Published(evidence),
+            ))],
         )
         .map_err(runtime_manifest_error)?;
         self.authority
             .checkpoint()
             .ledger()
             .clone()
-            .append_operation(operation)
+            .append_new(operation)
             .map_err(runtime_manifest_error)
     }
 

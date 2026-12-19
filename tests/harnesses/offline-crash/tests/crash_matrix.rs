@@ -142,9 +142,11 @@ fn every_runtime_commit_cut_reopens_without_redispatch() -> TestResult {
         let status = child.wait_before(Instant::now() + REPLY_DEADLINE)?;
         if status.success() {
             assert!(ordinal > 1, "the sweep never cut a commit");
+            // The fold is the effect's own phase row, in the commit that
+            // completes the tool round.
             assert_eq!(
                 effect_phases,
-                ["prepared", "claimed", "dispatched", "completed"]
+                ["prepared", "claimed", "dispatched", "completed", "folded"]
             );
             assert_eq!(
                 observations, EXPECTED_RUNTIME_CUTS,

@@ -64,12 +64,11 @@ fn round_bytes(store: &TestCreateStore, model: &ArtifactModel) -> TestResult<Vec
             {
                 round += 1;
                 assert_eq!(round, usize::try_from(number)?);
-                let (projection, request, _): (
-                    plakous_model::PreparedRoundRecord,
-                    Option<ReconstructiveComponent>,
-                    serde::de::IgnoredAny,
-                ) = serde_json::from_slice(row.body.as_deref().ok_or("missing prepared row")?)?;
-                assert!(request.is_none());
+                let body: serde_json::Value =
+                    serde_json::from_slice(row.body.as_deref().ok_or("missing prepared row")?)?;
+                let projection: plakous_model::PreparedRoundRecord =
+                    serde_json::from_value(body["projection"].clone())?;
+                assert!(body["prepared"].is_null());
                 let live = live
                     .get(&row.attempt)
                     .ok_or("attempt was not prepared live")?;

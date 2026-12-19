@@ -1,4 +1,30 @@
 use super::*;
+use crate::runtime::operation_record::ProviderOutcome;
+use crate::runtime::operation_record::test_support::outcome_record;
+use crate::runtime::operation_record::typed::{AttemptEvidence, AttemptPhase, Operation};
+
+/// `owner` as operation `op`: as recorded, or settled with `outcome` right
+/// after its dispatch.
+fn settled_as(
+    owner: &LedgerOperation,
+    op: u64,
+    outcome: Option<ProviderOutcome>,
+) -> TestResult<LedgerOperation> {
+    let Operation::Attempt(mut attempt) = owner.operation().clone() else {
+        return Err("provider attempt".into());
+    };
+    attempt.op = op;
+    if let Some(outcome) = outcome {
+        attempt.phases.truncate(2);
+        attempt.phases.push(AttemptPhase::Settled {
+            not_dispatched: false,
+            evidence: AttemptEvidence::Round(Box::new(outcome)),
+        });
+    }
+    let operation = Operation::Attempt(attempt);
+    operation.check()?;
+    Ok(LedgerOperation::new(operation))
+}
 
 pub(super) fn provenance_test_model(
     entry_base: u128,
@@ -174,7 +200,7 @@ async fn response_provenance_survives_tool_round_followup_and_exact_reopen() -> 
     let mut records: Vec<_> = ledger.operations().into_iter().cloned().collect();
     let next_id = records
         .iter()
-        .map(DurableOperationRecord::operation_id)
+        .map(LedgerOperation::operation_id)
         .max()
         .unwrap()
         + 1;
@@ -191,22 +217,13 @@ async fn response_provenance_survives_tool_round_followup_and_exact_reopen() -> 
     let owner = ledger
         .operations()
         .into_iter()
-        .find(|record| match record.state() {
-            DurableOperationState::Finalized(_) => {
-                crate::runtime::operation_record::recorded_provider_response(record)
-                    .ok()
-                    .flatten()
+        .find(|record| {
+            record.is_folded()
+                && crate::runtime::operation_record::recorded_provider_response(record)
                     .is_some_and(|r| r.output().iter().any(|i| i.id() == latest_id))
-            }
-            _ => false,
         })
         .ok_or("missing exact owner")?;
-    records.push(DurableOperationRecord::new(
-        next_id,
-        owner.kind().clone(),
-        owner.request().clone(),
-        owner.transitions().to_vec(),
-    )?);
+    records.push(settled_as(owner, next_id, None)?);
     assert!(
         previous_response_metadata(
             &RuntimeOperationLedger::new(Vec::new(), records)?,
@@ -295,26 +312,10 @@ async fn response_provenance_survives_tool_round_followup_and_exact_reopen() -> 
         None,
         Digest::sha256(DigestDomain::RequestPlan, 1, &[b"wrong-response-plan"])?,
     );
-    let evidence = crate::runtime::operation_record::test_support::outcome_component(Ok(
-        &mismatched_response,
-    ))?;
-    let checkpoints = [
-        CheckpointId::try_from(uuid::Uuid::from_u128(900_001))?,
-        CheckpointId::try_from(uuid::Uuid::from_u128(900_002))?,
-        CheckpointId::try_from(uuid::Uuid::from_u128(900_003))?,
-    ];
-    let wrong_plan_owner = DurableOperationRecord::new(
+    let wrong_plan_owner = settled_as(
+        owner,
         owner.operation_id(),
-        owner.kind().clone(),
-        owner.request().clone(),
-        vec![
-            DurableOperationTransition::new(checkpoints[0], DurableOperationState::Prepared),
-            DurableOperationTransition::new(checkpoints[1], DurableOperationState::Dispatched),
-            DurableOperationTransition::new(
-                checkpoints[2],
-                DurableOperationState::Completed(evidence),
-            ),
-        ],
+        Some(outcome_record(Ok(&mismatched_response))?),
     )?;
     assert!(
         previous_response_metadata(
@@ -324,34 +325,6 @@ async fn response_provenance_survives_tool_round_followup_and_exact_reopen() -> 
         )
         .is_none()
     );
-    // A committed outcome that does not decode stays corrupt on every read of
-    // the same ledger, never "no previous response".
-    let corrupt = RuntimeOperationLedger::new(
-        Vec::new(),
-        vec![DurableOperationRecord::new(
-            owner.operation_id(),
-            owner.kind().clone(),
-            owner.request().clone(),
-            vec![
-                DurableOperationTransition::new(checkpoints[0], DurableOperationState::Prepared),
-                DurableOperationTransition::new(checkpoints[1], DurableOperationState::Dispatched),
-                DurableOperationTransition::new(
-                    checkpoints[2],
-                    DurableOperationState::Completed(ReconstructiveComponent::new(
-                        RuntimeComponentKind::Operation,
-                        1,
-                        &br#"["not-an-outcome",{}]"#[..],
-                    )?),
-                ),
-            ],
-        )?],
-    )?;
-    for _ in 0..2 {
-        assert!(
-            crate::runtime::continuation::previous_response(&corrupt, plan, context.authority())
-                .is_err()
-        );
-    }
     // A later empty refusal (or failed provider attempt) contributes no canonical
     // assistant entry. It cannot replace the retained entry's actual request ID.
     for outcome in [
@@ -360,7 +333,9 @@ async fn response_provenance_survives_tool_round_followup_and_exact_reopen() -> 
             FinishDetails::new(FinishReason::Refusal, None),
             None,
             None,
-            serde_json::from_slice::<PreparedCallRecord>(owner.request().bytes())?
+            owner
+                .prepared()
+                .ok_or("the owner's prepared call")?
                 .projection()
                 .plan(),
         )
@@ -375,21 +350,11 @@ async fn response_provenance_survives_tool_round_followup_and_exact_reopen() -> 
             "fixture provider failure",
         )),
     ] {
-        let evidence =
-            crate::runtime::operation_record::test_support::outcome_component(outcome.as_ref())?;
         let mut records: Vec<_> = ledger.operations().into_iter().cloned().collect();
-        records.push(DurableOperationRecord::new(
+        records.push(settled_as(
+            owner,
             next_id,
-            owner.kind().clone(),
-            owner.request().clone(),
-            vec![
-                DurableOperationTransition::new(checkpoints[0], DurableOperationState::Prepared),
-                DurableOperationTransition::new(checkpoints[1], DurableOperationState::Dispatched),
-                DurableOperationTransition::new(
-                    checkpoints[2],
-                    DurableOperationState::Completed(evidence),
-                ),
-            ],
+            Some(outcome_record(outcome.as_ref())?),
         )?);
         assert_eq!(
             previous_response_metadata(

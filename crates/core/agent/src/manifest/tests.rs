@@ -1,9 +1,10 @@
 use super::context_state::compaction_provenance_identity;
 use super::*;
 use crate::feed::{FeedSeq, FeedTail};
+use crate::runtime::ledger_fixtures as fx;
 use crate::session::rows::{
-    Head, JobWrite, NamedStateWrite, OpenedRows, ProviderStateRow, RootRow, RowDelta, SessionRow,
-    SessionState,
+    Head, JobWrite, NamedStateWrite, OpenRoot, OpenedRows, ProviderStateRow, RootRow, RowDelta,
+    SessionRow, SessionState,
 };
 use crate::session::{BranchRevision, LineOrigin, SessionRevision};
 use crate::{
@@ -100,12 +101,6 @@ fn numeric_tool_segment_persisted_bytes_and_digest_are_unchanged() -> TestResult
     Ok(())
 }
 
-fn assert_operation_round_trips(record: &DurableOperationRecord) -> TestResult {
-    let decoded: DurableOperationRecord = parse(&json(record)?)?;
-    assert_eq!(&decoded, record);
-    Ok(())
-}
-
 const PROVIDER_HANDLER: RecoveryHandlerSignature = RecoveryHandlerSignature::new(
     RecoveryObligationKind::ProviderAttempt,
     RecoveryAction::ProviderEvidenceRequired,
@@ -154,78 +149,6 @@ fn component(
         _ => 1,
     };
     Ok(ReconstructiveComponent::new(kind, revision, label)?)
-}
-
-/// Abandoning an unfinished model request is the only way one closes unproven.
-///
-/// The transition table is the whole of the policy. `OutcomeUnknown` used to be
-/// a dead end, which is why a session whose process died mid-turn could never
-/// be opened again: nothing could move its provider attempt to a terminal
-/// state, so the turn stayed working for ever. It now finalizes, carrying the
-/// same evidence it recorded as unknown, and the two have to agree, because
-/// there is only one thing to say about an attempt nobody observed.
-#[test]
-fn an_unknown_outcome_finalizes_only_with_the_evidence_it_recorded() -> TestResult {
-    let evidence = component(RuntimeComponentKind::Operation, b"abandoned-v1")?;
-    let contradiction = component(RuntimeComponentKind::Operation, b"something-else")?;
-    let ledger = RuntimeOperationLedger::new(
-        Vec::new(),
-        vec![DurableOperationRecord::new(
-            7,
-            DurableOperationKind::Provider {
-                root: RuntimeOperationRoot::Turn(id(20)?),
-                attempt_id: id(21)?,
-            },
-            component(RuntimeComponentKind::Operation, b"provider-request-v1")?,
-            vec![
-                DurableOperationTransition::new(id(22)?, DurableOperationState::Prepared),
-                DurableOperationTransition::new(id(23)?, DurableOperationState::Dispatched),
-            ],
-        )?],
-    )?;
-
-    let unknown = ledger.transition_operation(
-        7,
-        DurableOperationTransition::new(
-            id(60_001)?,
-            DurableOperationState::OutcomeUnknown(evidence.clone()),
-        ),
-    )?;
-    assert!(
-        unknown
-            .transition_operation(
-                7,
-                DurableOperationTransition::new(
-                    id(60_001)?,
-                    DurableOperationState::Finalized(evidence.clone()),
-                ),
-            )
-            .is_ok(),
-        "an abandoned attempt closes carrying what it recorded"
-    );
-    assert_eq!(
-        unknown.transition_operation(
-            7,
-            DurableOperationTransition::new(
-                id(60_001)?,
-                DurableOperationState::Finalized(contradiction),
-            ),
-        ),
-        Err(StateError::InvalidLedger),
-        "two different stories about one attempt is not one abandonment"
-    );
-    assert_eq!(
-        ledger.transition_operation(
-            7,
-            DurableOperationTransition::new(
-                id(60_002)?,
-                DurableOperationState::Finalized(evidence),
-            ),
-        ),
-        Err(StateError::InvalidLedger),
-        "what is unknown has to be recorded before it is closed"
-    );
-    Ok(())
 }
 
 #[test]
@@ -711,20 +634,10 @@ fn opened(state: &DriverState) -> TestResult<OpenedRows> {
 
 #[test]
 fn hydration_derives_working_obligations_from_an_open_workflow() -> TestResult {
-    // Hand-built records carry bytes no writer emits.
-    let _hand_built = crate::runtime::operation_record::o2::admit_hand_built_records();
     let prior = quiescent("workflow")?;
     let workflow_id = workflow_id(5)?;
     let root = RuntimeOperationRoot::SessionWorkflow(workflow_id);
-    let operation = DurableOperationRecord::new(
-        1,
-        DurableOperationKind::Compaction { workflow_id },
-        component(RuntimeComponentKind::Operation, b"workflow")?,
-        vec![DurableOperationTransition::new(
-            id(12)?,
-            DurableOperationState::Prepared,
-        )],
-    )?;
+    let operation = fx::prepared_workflow(1, workflow_id)?;
     let ledger = RuntimeOperationLedger::new(Vec::new(), vec![operation])?;
     let lifecycle = crate::runtime::operation_record::working_lifecycle_for_root(root, &ledger)?;
     let state = manifest(prior.provenance.clone(), Some((lifecycle, ledger)))?;
@@ -748,7 +661,10 @@ fn hydration_derives_working_obligations_from_an_open_workflow() -> TestResult {
     }
     let reopened = DriverState::from_rows(&rows)?;
     assert_eq!(reopened.kind(), HeadKind::Working);
-    assert_eq!(reopened.open_root(), rows.open_root.as_ref());
+    assert_eq!(
+        reopened.open_root(),
+        rows.open_root.as_ref().map(|open| &open.root)
+    );
     assert_eq!(reopened.lifecycle(), state.lifecycle());
     assert_eq!(reopened.ledger(), state.ledger());
     rows.open_root = None;
@@ -758,13 +674,12 @@ fn hydration_derives_working_obligations_from_an_open_workflow() -> TestResult {
 
 #[test]
 fn historical_view_does_not_expose_the_live_continuation() -> TestResult {
-    let state = working()?.with_open_root(Some(OpenRoot {
-        root: RootRow {
+    let state = working()?.with_open_root(Some(LiveRoot {
+        row: RootRow {
             root: RuntimeOperationRoot::Turn(id(20)?),
             command: crate::CommandId::new("admit")?,
             admitted: FeedSeq::new(5),
         },
-        calls: Vec::new(),
         attempts: Vec::new(),
     }));
     let earlier = state.at_history(id(4)?, CanonicalHistory::default());
@@ -835,14 +750,10 @@ fn hydration_rejects_mismatched_job_numbers_and_duplicate_keys() -> TestResult {
 }
 
 #[test]
-fn decoding_row_records_revalidates_intent_transitions_and_commands() -> TestResult {
-    let mut operation = prepared_operation(1)?;
-    assert_operation_round_trips(&operation)?;
-    operation.transitions.clear();
-    assert!(parse::<DurableOperationRecord>(&json(&operation)?).is_err());
+fn decoding_command_records_revalidates_them() -> TestResult {
     let mut command = command_record("retry", 1)?;
     assert_eq!(parse::<DurableCommandRecord>(&json(&command)?)?, command);
-    command.command.bytes = Arc::from(b"changed".as_slice());
+    command.input = Arc::from(b"".as_slice());
     assert!(parse::<DurableCommandRecord>(&json(&command)?).is_err());
     Ok(())
 }
@@ -893,18 +804,7 @@ fn retired_interpreter_slot_stays_null_in_the_context_column() -> TestResult {
 
 fn working() -> TestResult<DriverState> {
     let turn_id = id(20)?;
-    let operation = DurableOperationRecord::new(
-        7,
-        DurableOperationKind::Provider {
-            root: RuntimeOperationRoot::Turn(turn_id),
-            attempt_id: id(21)?,
-        },
-        component(RuntimeComponentKind::Operation, b"provider-request-v1")?,
-        vec![DurableOperationTransition::new(
-            id(22)?,
-            DurableOperationState::Prepared,
-        )],
-    )?;
+    let operation = fx::prepared_attempt(7, RuntimeOperationRoot::Turn(turn_id), id(21)?)?;
     let lifecycle = RuntimeLifecycle::Working {
         root: RuntimeWorkingRoot::Turn {
             turn_id,
@@ -943,28 +843,15 @@ fn witness(manifest: &DriverState) -> TestResult<RuntimeRevalidationWitness> {
     ))
 }
 
-fn prepared_operation(operation_id: u64) -> TestResult<DurableOperationRecord> {
-    Ok(DurableOperationRecord::new(
-        operation_id,
-        DurableOperationKind::Command {
-            turn_id: Some(id(10_000 + u128::from(operation_id))?),
-        },
-        component(RuntimeComponentKind::Operation, b"operation-request-v1")?,
-        vec![DurableOperationTransition::new(
-            id(20_000 + u128::from(operation_id))?,
-            DurableOperationState::Prepared,
-        )],
-    )?)
-}
-
 fn command_record(command_id: &str, sequence: u64) -> TestResult<DurableCommandRecord> {
     Ok(DurableCommandRecord::new(
         command_id,
         sequence,
         None,
         digest(DigestDomain::Blob, b"command-binding")?,
-        component(RuntimeComponentKind::Command, b"command-v1")?,
-        DurableCommandDisposition::Accepted,
+        DurableCommandKind::Start,
+        b"command-v1".as_slice(),
+        DurableActorCommandEffect::Root,
         None,
     )?)
 }
@@ -1520,195 +1407,14 @@ fn historical_semantic_compaction_rotation_decodes_and_stays_constant_sized() ->
 }
 
 #[test]
-fn operation_updates_preserve_order_and_refuse_rewritten_transitions() -> TestResult {
-    let operations = (1..=7)
-        .map(prepared_operation)
-        .collect::<TestResult<Vec<_>>>()?;
-    let base = RuntimeOperationLedger::new(Vec::new(), operations)?;
-    let appended = base
-        .append_operation(prepared_operation(8)?)?
-        .append_operation(prepared_operation(9)?)?;
-    let updated = appended.transition_operation(
-        2,
-        DurableOperationTransition::new(id(30_002)?, DurableOperationState::Dispatched),
-    )?;
-    assert_eq!(
-        appended.operation(2).ok_or("operation")?.state(),
-        &DurableOperationState::Prepared
-    );
-    let updated = updated.transition_operation(
-        8,
-        DurableOperationTransition::new(id(30_008)?, DurableOperationState::Dispatched),
-    )?;
-
-    assert_eq!(updated.next_op(), 10);
-    assert_eq!(
-        updated
-            .operations()
-            .into_iter()
-            .map(DurableOperationRecord::operation_id)
-            .collect::<Vec<_>>(),
-        (1..=9).collect::<Vec<_>>()
-    );
-
-    let current = updated.operation(2).expect("updated operation exists");
-    let invalid_prefix = DurableOperationRecord::new(
-        2,
-        current.kind.clone(),
-        current.request.clone(),
-        vec![
-            DurableOperationTransition::new(id(40_002)?, DurableOperationState::Prepared),
-            DurableOperationTransition::new(id(40_003)?, DurableOperationState::Dispatched),
-        ],
-    )?;
-    assert_eq!(
-        updated.replace_operation(invalid_prefix),
-        Err(StateError::InvalidLedger)
-    );
-    assert_eq!(updated.unresolved_operation_count(), 9);
-    let updated = updated.transition_operation(
-        2,
-        DurableOperationTransition::new(
-            id(50_002)?,
-            DurableOperationState::Completed(component(
-                RuntimeComponentKind::Operation,
-                b"operation-outcome-v1",
-            )?),
-        ),
-    )?;
-    let updated = updated.transition_operation(
-        2,
-        DurableOperationTransition::new(
-            id(50_003)?,
-            DurableOperationState::Finalized(component(
-                RuntimeComponentKind::Operation,
-                b"operation-outcome-v1",
-            )?),
-        ),
-    )?;
-    assert_eq!(updated.unresolved_operation_count(), 8);
-    Ok(())
-}
-
-#[test]
-fn process_session_identity_kind_and_closed_lifetime_round_trip() -> TestResult {
-    assert_eq!(
-        ProcessSessionId::new([0; PROCESS_SESSION_ID_BYTES]),
-        Err(StateError::InvalidLedger)
-    );
-    assert_eq!(
-        ProcessSessionOwnerGeneration::new(0),
-        Err(StateError::InvalidLedger)
-    );
-    let turn_id = id(89_001)?;
-    let session_id = ProcessSessionId::new([0x89; PROCESS_SESSION_ID_BYTES])?;
-    let owner_generation = ProcessSessionOwnerGeneration::new(7)?;
-    let request = component(
-        RuntimeComponentKind::Operation,
-        b"joined-process-lifetime-v1",
-    )?;
-    let joined = component(RuntimeComponentKind::Operation, b"joined-proof-v1")?;
-    let record = DurableOperationRecord::new(
-        89,
-        DurableOperationKind::ProcessSession {
-            turn_id,
-            session_id,
-            owner_generation,
-        },
-        request.clone(),
-        vec![
-            DurableOperationTransition::new(id(89_002)?, DurableOperationState::Prepared),
-            DurableOperationTransition::new(id(89_003)?, DurableOperationState::Dispatched),
-            DurableOperationTransition::new(
-                id(89_004)?,
-                DurableOperationState::Completed(joined.clone()),
-            ),
-            DurableOperationTransition::new(
-                id(89_005)?,
-                DurableOperationState::Finalized(joined.clone()),
-            ),
-        ],
-    )?;
-    assert_operation_round_trips(&record)?;
-
-    for transitions in [
-        vec![
-            DurableOperationTransition::new(id(89_006)?, DurableOperationState::Prepared),
-            DurableOperationTransition::new(
-                id(89_007)?,
-                DurableOperationState::Completed(joined.clone()),
-            ),
-        ],
-        vec![
-            DurableOperationTransition::new(id(89_008)?, DurableOperationState::Prepared),
-            DurableOperationTransition::new(
-                id(89_009)?,
-                DurableOperationState::Claimed(joined.clone()),
-            ),
-        ],
-        vec![
-            DurableOperationTransition::new(id(89_010)?, DurableOperationState::Prepared),
-            DurableOperationTransition::new(
-                id(89_011)?,
-                DurableOperationState::OutcomeUnknown(joined.clone()),
-            ),
-        ],
-    ] {
-        assert_eq!(
-            DurableOperationRecord::new(
-                90,
-                DurableOperationKind::ProcessSession {
-                    turn_id,
-                    session_id,
-                    owner_generation,
-                },
-                request.clone(),
-                transitions,
-            ),
-            Err(StateError::InvalidLedger)
-        );
-    }
-
-    let duplicate = DurableOperationRecord::new(
-        90,
-        DurableOperationKind::ProcessSession {
-            turn_id,
-            session_id,
-            owner_generation: ProcessSessionOwnerGeneration::new(8)?,
-        },
-        request,
-        vec![DurableOperationTransition::new(
-            id(89_012)?,
-            DurableOperationState::Prepared,
-        )],
-    )?;
-    let ledger = RuntimeOperationLedger::new(Vec::new(), vec![record])?;
-    assert_eq!(
-        ledger.append_operation(duplicate),
-        Err(StateError::InvalidLedger)
-    );
-    Ok(())
-}
-
-#[test]
 fn process_session_working_obligation_is_effect_evidence_only() -> TestResult {
     let turn_id = id(89_101)?;
-    let operation = DurableOperationRecord::new(
+    let operation = fx::dispatched(&fx::prepared_process(
         89,
-        DurableOperationKind::ProcessSession {
-            turn_id,
-            session_id: ProcessSessionId::new([0x8a; PROCESS_SESSION_ID_BYTES])?,
-            owner_generation: ProcessSessionOwnerGeneration::new(11)?,
-        },
-        component(
-            RuntimeComponentKind::Operation,
-            b"active-process-session-v1",
-        )?,
-        vec![
-            DurableOperationTransition::new(id(89_102)?, DurableOperationState::Prepared),
-            DurableOperationTransition::new(id(89_103)?, DurableOperationState::Dispatched),
-        ],
-    )?;
+        turn_id,
+        ProcessSessionId::new([0x8a; PROCESS_SESSION_ID_BYTES])?,
+        ProcessSessionOwnerGeneration::new(11)?,
+    )?)?;
     let lifecycle = RuntimeLifecycle::Working {
         root: RuntimeWorkingRoot::Turn {
             turn_id,
@@ -1762,193 +1468,10 @@ fn process_session_working_obligation_is_effect_evidence_only() -> TestResult {
 }
 
 #[test]
-fn only_commands_may_be_atomically_recorded_as_finalized() -> TestResult {
-    let evidence = component(
-        RuntimeComponentKind::Operation,
-        b"atomic-command-finalization-v1",
-    )?;
-    let transition = DurableOperationTransition::new(
-        id(90_001)?,
-        DurableOperationState::Finalized(evidence.clone()),
-    );
-    let command = DurableOperationRecord::new(
-        90,
-        DurableOperationKind::Command {
-            turn_id: Some(id(90)?),
-        },
-        component(
-            RuntimeComponentKind::Operation,
-            b"atomic-command-request-v1",
-        )?,
-        vec![transition.clone()],
-    )?;
-    assert!(matches!(
-        command.state(),
-        DurableOperationState::Finalized(_)
-    ));
-    let prepared = DurableOperationTransition::new(id(90_002)?, DurableOperationState::Prepared);
-    let command = DurableOperationRecord::new(
-        91,
-        DurableOperationKind::Command {
-            turn_id: Some(id(91)?),
-        },
-        component(
-            RuntimeComponentKind::Operation,
-            b"atomic-command-request-v2",
-        )?,
-        vec![
-            prepared.clone(),
-            DurableOperationTransition::new(
-                id(90_003)?,
-                DurableOperationState::Finalized(evidence.clone()),
-            ),
-        ],
-    )?;
-    assert!(matches!(
-        command.state(),
-        DurableOperationState::Finalized(_)
-    ));
-    assert_eq!(
-        DurableOperationRecord::new(
-            92,
-            DurableOperationKind::Provider {
-                root: ModelOperationRoot::Turn(id(92)?),
-                attempt_id: id(93)?,
-            },
-            component(RuntimeComponentKind::Operation, b"provider-request-v1")?,
-            vec![transition],
-        ),
-        Err(StateError::InvalidLedger)
-    );
-    assert_eq!(
-        DurableOperationRecord::new(
-            93,
-            DurableOperationKind::Effect {
-                turn_id: id(93)?,
-                attempt_id: id(94)?,
-                call_id: id(95)?,
-                source_index: 0,
-            },
-            component(RuntimeComponentKind::Operation, b"effect-request-v1")?,
-            vec![
-                prepared,
-                DurableOperationTransition::new(
-                    id(90_004)?,
-                    DurableOperationState::Finalized(evidence),
-                ),
-            ],
-        ),
-        Err(StateError::InvalidLedger)
-    );
-    Ok(())
-}
-
-#[test]
-fn same_checkpoint_finalization_cannot_replace_terminal_evidence() -> TestResult {
-    let checkpoint = id(90_010)?;
-    let terminal = component(RuntimeComponentKind::Operation, b"terminal-evidence-v1")?;
-    let contradictory = component(
-        RuntimeComponentKind::Operation,
-        b"caller-selected-final-evidence-v1",
-    )?;
-    let transitions = vec![
-        DurableOperationTransition::new(id(90_009)?, DurableOperationState::Prepared),
-        DurableOperationTransition::new(id(90_008)?, DurableOperationState::Dispatched),
-        DurableOperationTransition::new(
-            checkpoint,
-            DurableOperationState::Completed(terminal.clone()),
-        ),
-        DurableOperationTransition::new(
-            checkpoint,
-            DurableOperationState::Finalized(contradictory),
-        ),
-    ];
-    assert_eq!(
-        DurableOperationRecord::new(
-            90_011,
-            DurableOperationKind::Provider {
-                root: ModelOperationRoot::Turn(id(90_012)?),
-                attempt_id: id(90_013)?,
-            },
-            component(RuntimeComponentKind::Operation, b"provider-request-v2")?,
-            transitions,
-        ),
-        Err(StateError::InvalidLedger)
-    );
-    let accepted = DurableOperationRecord::new(
-        90_014,
-        DurableOperationKind::Provider {
-            root: ModelOperationRoot::Turn(id(90_015)?),
-            attempt_id: id(90_016)?,
-        },
-        component(RuntimeComponentKind::Operation, b"provider-request-v3")?,
-        vec![
-            DurableOperationTransition::new(id(90_017)?, DurableOperationState::Prepared),
-            DurableOperationTransition::new(id(90_018)?, DurableOperationState::Dispatched),
-            DurableOperationTransition::new(
-                checkpoint,
-                DurableOperationState::Completed(terminal.clone()),
-            ),
-            DurableOperationTransition::new(checkpoint, DurableOperationState::Finalized(terminal)),
-        ],
-    )?;
-    assert!(matches!(
-        accepted.state(),
-        DurableOperationState::Finalized(_)
-    ));
-    Ok(())
-}
-
-#[test]
-fn a_provider_outcome_unknown_may_later_be_proven_not_dispatched() -> TestResult {
-    assert!(
-        DurableOperationRecord::new(
-            96,
-            DurableOperationKind::Provider {
-                root: RuntimeOperationRoot::Turn(id(96_001)?),
-                attempt_id: id(96_002)?,
-            },
-            component(RuntimeComponentKind::Operation, b"recovered-request")?,
-            vec![
-                DurableOperationTransition::new(id(96_003)?, DurableOperationState::Prepared),
-                DurableOperationTransition::new(id(96_004)?, DurableOperationState::Dispatched),
-                DurableOperationTransition::new(
-                    id(96_005)?,
-                    DurableOperationState::OutcomeUnknown(component(
-                        RuntimeComponentKind::Operation,
-                        b"ambiguous-provider-outcome",
-                    )?),
-                ),
-                DurableOperationTransition::new(
-                    id(96_006)?,
-                    DurableOperationState::ProvenNotDispatched(component(
-                        RuntimeComponentKind::Operation,
-                        b"validated-provider-recovery",
-                    )?),
-                ),
-            ],
-        )
-        .is_ok()
-    );
-    Ok(())
-}
-
-#[test]
 fn lifecycle_rejects_mixed_operation_roots() -> TestResult {
     let lifecycle_turn = id(94_001)?;
     let other_turn = id(94_004)?;
-    let operation = DurableOperationRecord::new(
-        94,
-        DurableOperationKind::Provider {
-            root: RuntimeOperationRoot::Turn(other_turn),
-            attempt_id: id(94_002)?,
-        },
-        component(RuntimeComponentKind::Operation, b"mixed-root-request")?,
-        vec![DurableOperationTransition::new(
-            id(94_003)?,
-            DurableOperationState::Prepared,
-        )],
-    )?;
+    let operation = fx::prepared_attempt(94, RuntimeOperationRoot::Turn(other_turn), id(94_002)?)?;
     let lifecycle = RuntimeLifecycle::Working {
         root: RuntimeWorkingRoot::Turn {
             turn_id: lifecycle_turn,
@@ -1976,38 +1499,12 @@ fn lifecycle_rejects_mixed_operation_roots() -> TestResult {
 fn turn_working_lifecycle_may_host_compaction_session_workflow() -> TestResult {
     let turn_id = id(95_001)?;
     let workflow_id = workflow_id(0x95)?;
-    let request = |label: &'static [u8]| component(RuntimeComponentKind::Operation, label);
-    let command = DurableOperationRecord::new(
-        1,
-        DurableOperationKind::Command {
-            turn_id: Some(turn_id),
-        },
-        request(b"fence-b-command")?,
-        vec![
-            DurableOperationTransition::new(id(95_011)?, DurableOperationState::Prepared),
-            DurableOperationTransition::new(id(95_012)?, DurableOperationState::Dispatched),
-        ],
-    )?;
-    let compaction = DurableOperationRecord::new(
-        2,
-        DurableOperationKind::Compaction { workflow_id },
-        request(b"fence-b-compaction")?,
-        vec![DurableOperationTransition::new(
-            id(95_013)?,
-            DurableOperationState::Prepared,
-        )],
-    )?;
-    let provider = DurableOperationRecord::new(
+    let command = fx::dispatched_command(1, turn_id)?;
+    let compaction = fx::prepared_workflow(2, workflow_id)?;
+    let provider = fx::prepared_attempt(
         3,
-        DurableOperationKind::Provider {
-            root: RuntimeOperationRoot::SessionWorkflow(workflow_id),
-            attempt_id: id(95_002)?,
-        },
-        request(b"fence-b-provider")?,
-        vec![DurableOperationTransition::new(
-            id(95_014)?,
-            DurableOperationState::Prepared,
-        )],
+        RuntimeOperationRoot::SessionWorkflow(workflow_id),
+        id(95_002)?,
     )?;
     let lifecycle = RuntimeLifecycle::Working {
         root: RuntimeWorkingRoot::Turn {
@@ -2070,48 +1567,15 @@ fn command_append_rejects_duplicate_identity_through_persistent_index() -> TestR
 fn effect_reconciliation_accepts_mixed_ambiguous_and_finalization_obligations() -> TestResult {
     let turn_id = id(70_001)?;
     let attempt_id = id(70_002)?;
-    let completed = DurableOperationRecord::new(
-        1,
-        DurableOperationKind::Effect {
-            turn_id,
-            attempt_id,
-            call_id: id(70_003)?,
-            source_index: 0,
-        },
-        component(RuntimeComponentKind::Operation, b"completed-effect-request")?,
-        vec![
-            DurableOperationTransition::new(id(70_004)?, DurableOperationState::Prepared),
-            DurableOperationTransition::new(id(70_005)?, DurableOperationState::Dispatched),
-            DurableOperationTransition::new(
-                id(70_006)?,
-                DurableOperationState::Completed(component(
-                    RuntimeComponentKind::Operation,
-                    b"completed-effect-outcome",
-                )?),
-            ),
-        ],
-    )?;
-    let ambiguous = DurableOperationRecord::new(
+    let completed = fx::read_effect(1, turn_id, attempt_id, id(70_003)?, true, false)?;
+    let ambiguous = fx::unresolved(&fx::dispatched(&fx::read_effect(
         2,
-        DurableOperationKind::Effect {
-            turn_id,
-            attempt_id,
-            call_id: id(70_007)?,
-            source_index: 1,
-        },
-        component(RuntimeComponentKind::Operation, b"ambiguous-effect-request")?,
-        vec![
-            DurableOperationTransition::new(id(70_008)?, DurableOperationState::Prepared),
-            DurableOperationTransition::new(id(70_009)?, DurableOperationState::Dispatched),
-            DurableOperationTransition::new(
-                id(70_010)?,
-                DurableOperationState::OutcomeUnknown(component(
-                    RuntimeComponentKind::Operation,
-                    b"ambiguous-effect-evidence",
-                )?),
-            ),
-        ],
-    )?;
+        turn_id,
+        attempt_id,
+        id(70_007)?,
+        false,
+        false,
+    )?)?)?;
     let lifecycle = RuntimeLifecycle::Working {
         root: RuntimeWorkingRoot::Turn {
             turn_id,
@@ -2145,105 +1609,6 @@ fn effect_reconciliation_accepts_mixed_ambiguous_and_finalization_obligations() 
 }
 
 #[test]
-fn effect_decision_pause_is_exact_pre_dispatch_and_closed() -> TestResult {
-    let request = component(
-        RuntimeComponentKind::Operation,
-        b"pending-effect-decision-v1",
-    )?;
-    let pending = PendingEffectDecisionState::new(request.clone())?;
-    assert!(!pending.dispatch_capability_minted());
-    assert_eq!(pending.request(), &request);
-    let kind = DurableOperationKind::EffectDecision {
-        turn_id: id(70_001)?,
-        attempt_id: id(70_002)?,
-        call_id: id(70_003)?,
-    };
-    let record = DurableOperationRecord::new(
-        1,
-        kind.clone(),
-        request.clone(),
-        vec![
-            DurableOperationTransition::new(id(70_004)?, DurableOperationState::Prepared),
-            DurableOperationTransition::new(
-                id(70_005)?,
-                DurableOperationState::DecisionRequired(pending),
-            ),
-        ],
-    )?;
-    assert!(matches!(
-        record.state(),
-        DurableOperationState::DecisionRequired(state)
-            if !state.dispatch_capability_minted() && state.request() == record.request()
-    ));
-    assert_eq!(
-        DurableOperationRecord::new(
-            2,
-            DurableOperationKind::Effect {
-                turn_id: id(70_001)?,
-                attempt_id: id(70_002)?,
-                call_id: id(70_003)?,
-                source_index: 0,
-            },
-            request.clone(),
-            vec![
-                DurableOperationTransition::new(id(70_006)?, DurableOperationState::Prepared,),
-                DurableOperationTransition::new(
-                    id(70_007)?,
-                    DurableOperationState::DecisionRequired(PendingEffectDecisionState::new(
-                        request.clone()
-                    )?,),
-                ),
-            ],
-        ),
-        Err(StateError::InvalidLedger)
-    );
-    assert_eq!(
-        record.append_transition(DurableOperationTransition::new(
-            id(70_008)?,
-            DurableOperationState::Dispatched,
-        )),
-        Err(StateError::InvalidLedger)
-    );
-    let completed = record.append_transition(DurableOperationTransition::new(
-        id(70_009)?,
-        DurableOperationState::ProvenNotDispatched(component(
-            RuntimeComponentKind::Operation,
-            b"decision-cancelled-v1",
-        )?),
-    ))?;
-    assert!(matches!(
-        completed.state(),
-        DurableOperationState::ProvenNotDispatched(_)
-    ));
-    Ok(())
-}
-
-/// A provider server pause stored by an earlier build no longer decodes: its
-/// operation kind and its restorable state are both gone.
-#[test]
-fn a_stored_server_pause_does_not_decode() -> TestResult {
-    let turn = serde_json::to_value(id::<TurnId>(0x611)?)?;
-    let attempt = serde_json::to_value(id::<AttemptId>(0x612)?)?;
-    let kind = serde_json::json!({
-        "ServerPauseContinuation": { "turn_id": turn, "attempt_id": attempt }
-    })
-    .to_string();
-    assert!(serde_json::from_str::<DurableOperationKind>(&kind).is_err());
-    let request = component(RuntimeComponentKind::Operation, b"hosted-continuation-v1")?;
-    let state = format!(
-        r#"{{"ContinuationRequired":{}}}"#,
-        serde_json::to_string(&request)?
-    );
-    assert!(serde_json::from_str::<DurableOperationState>(&state).is_err());
-    // The same request in a state this build keeps still decodes.
-    let decision = serde_json::to_string(&DurableOperationState::DecisionRequired(
-        PendingEffectDecisionState::new(request)?,
-    ))?;
-    assert!(serde_json::from_str::<DurableOperationState>(&decision).is_ok());
-    Ok(())
-}
-
-#[test]
 fn oversized_reconstructive_component_fails_closed() {
     assert_eq!(
         ReconstructiveComponent::new(
@@ -2259,7 +1624,6 @@ fn oversized_reconstructive_component_fails_closed() {
 fn reconstructive_component_bounds_are_per_kind_and_preserve_the_codec() -> TestResult {
     use RuntimeComponentKind as Kind;
 
-    const OPERATION_LIMIT: usize = 64 * 1024 * 1024;
     assert_eq!(MAX_RUNTIME_COMPONENT_BYTES, 4 * 1024 * 1024);
     for kind in [
         Kind::HarnessPlan,
@@ -2271,14 +1635,8 @@ fn reconstructive_component_bounds_are_per_kind_and_preserve_the_codec() -> Test
         Kind::ToolExposure,
         Kind::ExecutionEnvironment,
         Kind::EffectPolicy,
-        Kind::Command,
-        Kind::Operation,
     ] {
-        let limit = if kind == RuntimeComponentKind::Operation {
-            OPERATION_LIMIT
-        } else {
-            MAX_RUNTIME_COMPONENT_BYTES
-        };
+        let limit = MAX_RUNTIME_COMPONENT_BYTES;
         for length in [
             0,
             MAX_RUNTIME_COMPONENT_BYTES,

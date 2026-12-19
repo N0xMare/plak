@@ -102,21 +102,19 @@ async fn live_recovery_required_settles_queued_steer_in_exactly_one_terminal_fac
     };
     assert_eq!(settlements(), vec![true]);
     assert_eq!(model.calls.load(Ordering::Acquire), calls);
-    assert!(
-        crate::runtime::feed_views::checkpoint_turn_terminal(
-            &reopened.checkpoint(),
-            result.turn_id(),
-        )?
-        .is_some()
+    let root = reopened
+        .checkpoint()
+        .ledger()
+        .commands()
+        .into_iter()
+        .find(|command| command.turn_id() == Some(result.turn_id()))
+        .map(|command| CommandId::new(command.command_id()))
+        .ok_or("root receipt")??;
+    assert_eq!(
+        terminal_record_at_checkpoint(&reopened.checkpoint(), &root)?.turn_id,
+        result.turn_id()
     );
     reopened.prompt("later turn").await?.result().await?;
-    assert!(
-        crate::runtime::feed_views::checkpoint_turn_terminal(
-            &reopened.checkpoint(),
-            result.turn_id(),
-        )?
-        .is_none()
-    );
     reopened.shutdown().await?;
     Ok(())
 }

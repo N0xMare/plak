@@ -1,4 +1,22 @@
 use super::*;
+use crate::runtime::terminal::encode_terminal_result_record;
+
+/// The terminal record a pending one finalizes to.
+fn finalized(
+    pending: PendingTerminalResultRecord,
+    checkpoint_id: CheckpointId,
+    conversation_identity: Digest,
+) -> TestResult<DurableTerminalResultRecord> {
+    let CommandReport::Terminal(record) = finalized_operation_evidence(
+        &CommandReport::PendingTerminal(Box::new(pending)),
+        checkpoint_id,
+        conversation_identity,
+    )?
+    else {
+        return Err("a pending terminal finalizes to a terminal record".into());
+    };
+    Ok(*record)
+}
 
 #[test]
 fn command_identity_is_bounded_and_ack_is_stable() -> TestResult {
@@ -46,19 +64,16 @@ fn terminal_result_record_is_typed_canonical_and_tamper_closed() -> TestResult {
         )?),
         usage: TurnUsage::default(),
     };
-    let evidence = runtime_component(
-        RuntimeComponentKind::Operation,
-        encode_pending_terminal_record(pending)?,
-    )?;
     let checkpoint_id = CheckpointId::try_from(uuid::Uuid::from_u128(88_002))?;
     let conversation_identity = Digest::sha256(
         DigestDomain::CanonicalHistory,
         1,
         &[b"terminal-conversation"],
     )?;
-    let finalized = finalized_operation_evidence(&evidence, checkpoint_id, conversation_identity)?;
-    let record = decode_terminal_result_record(finalized.bytes())
-        .ok_or("finalized terminal result did not decode")?;
+    let bytes =
+        encode_terminal_result_record(&finalized(pending, checkpoint_id, conversation_identity)?)?;
+    let record =
+        decode_terminal_result_record(&bytes).ok_or("finalized terminal result did not decode")?;
     assert_eq!(record.command_id, "terminal:typed:1");
     assert_eq!(record.turn_id, turn_id);
     assert_eq!(record.operation_id, OperationId(91));
@@ -68,7 +83,7 @@ fn terminal_result_record_is_typed_canonical_and_tamper_closed() -> TestResult {
         record.outcome,
         DurableTerminalOutcome::RecoveryRequired(_)
     ));
-    let mut tampered = finalized.bytes().to_vec();
+    let mut tampered = bytes;
     let last = tampered.last_mut().ok_or("terminal record was empty")?;
     *last ^= 1;
     assert!(decode_terminal_result_record(&tampered).is_none());
@@ -112,15 +127,11 @@ fn a_terminal_record_without_a_peak_round_trips_byte_for_byte() -> TestResult {
             )?),
             usage,
         };
-        let evidence = runtime_component(
-            RuntimeComponentKind::Operation,
-            encode_pending_terminal_record(pending)?,
-        )?;
-        Ok(
-            finalized_operation_evidence(&evidence, checkpoint_id, conversation_identity)?
-                .bytes()
-                .to_vec(),
-        )
+        Ok(encode_terminal_result_record(&finalized(
+            pending,
+            checkpoint_id,
+            conversation_identity,
+        )?)?)
     };
 
     // Exactly the shape an earlier candidate wrote: no peak anywhere.
@@ -165,8 +176,9 @@ fn an_earlier_candidates_terminal_record_reopens_and_a_broken_one_says_why() -> 
         1,
         Some(turn_id),
         binding,
-        runtime_component(RuntimeComponentKind::Command, command_bytes.clone())?,
-        DurableCommandDisposition::Accepted,
+        crate::runtime::DurableCommandKind::Start,
+        command_bytes,
+        DurableActorCommandEffect::Root,
         None,
     )?
     .with_op(1)?;
@@ -182,36 +194,38 @@ fn an_earlier_candidates_terminal_record_reopens_and_a_broken_one_says_why() -> 
             )?),
             usage,
         };
-        let evidence = runtime_component(
-            RuntimeComponentKind::Operation,
-            encode_pending_terminal_record(pending)?,
-        )?;
         let conversation_identity = Digest::sha256(
             DigestDomain::CanonicalHistory,
             1,
             &[b"earlier-conversation"],
         )?;
-        Ok(
-            finalized_operation_evidence(&evidence, checkpoint_id, conversation_identity)?
-                .bytes()
-                .to_vec(),
-        )
+        Ok(encode_terminal_result_record(&finalized(
+            pending,
+            checkpoint_id,
+            conversation_identity,
+        )?)?)
     };
+    // The stored terminal bytes are read back before the root's terminal is.
     let reopen = |terminal: Vec<u8>| -> TestResult<Result<(), String>> {
-        let operation = DurableOperationRecord::new(
+        let terminal = match read_terminal_result_record(&terminal) {
+            Ok(terminal) => terminal,
+            Err(rejection) => {
+                return Ok(Err(format!(
+                    "accepted root command has {}",
+                    rejection.detail()
+                )));
+            }
+        };
+        let operation = LedgerOperation::new(Operation::new(
             1,
-            DurableOperationKind::Command {
+            &DurableOperationKind::Command {
                 turn_id: Some(turn_id),
             },
-            runtime_component(RuntimeComponentKind::Operation, command_bytes.clone())?,
-            vec![DurableOperationTransition::new(
-                checkpoint_id,
-                DurableOperationState::Finalized(runtime_component(
-                    RuntimeComponentKind::Operation,
-                    terminal,
-                )?),
-            )],
-        )?;
+            Request::Command,
+            vec![Phase::Command(CommandPhase::Closed(
+                CommandReport::Terminal(Box::new(terminal)),
+            ))],
+        )?);
         let ledger = RuntimeOperationLedger::new(vec![command.clone()], vec![operation])?;
         Ok(terminal_record_for_command(&ledger, &command)
             .map(|_| ())
@@ -311,34 +325,41 @@ fn provider_finalization_requires_exact_dispatch_rejection_proof() -> TestResult
             budgets: crate::runtime::operation_record::TurnBudgets::default(),
             steering: Vec::new(),
         };
-        crate::runtime::operation_record::provider_terminal_state(
-            Err(error),
-            &outcome,
-            true,
-            expected,
-        )
+        Ok(Some(
+            crate::runtime::operation_record::provider_terminal_phase(
+                Err(error),
+                &outcome,
+                true,
+                expected,
+            )
+            .kind(),
+        ))
     };
     let exact = AgentError::from_model(
         ModelError::new(ModelErrorKind::ResourceLimit, "admission rejected")
             .with_dispatch_rejection(proof)?,
     );
-    assert!(matches!(
+    assert_eq!(
         terminal_state(&exact, Some((prepared_call, attempt_id)))?,
-        DurableOperationState::ProvenNotDispatched(_)
-    ));
+        Some(PhaseKind::Settled {
+            not_dispatched: true
+        })
+    );
 
     let foreign_attempt = AttemptId::try_from(uuid::Uuid::from_u128(54))?;
-    assert!(matches!(
+    assert_eq!(
         terminal_state(&exact, Some((prepared_call, foreign_attempt)))?,
-        DurableOperationState::OutcomeUnknown(_)
-    ));
+        Some(PhaseKind::Unresolved)
+    );
     let absent = AgentError::from_model(ModelError::new(
         ModelErrorKind::ResourceLimit,
         "unproven admission rejection",
     ));
-    assert!(matches!(
+    assert_eq!(
         terminal_state(&absent, Some((prepared_call, attempt_id)))?,
-        DurableOperationState::Completed(_)
-    ));
+        Some(PhaseKind::Settled {
+            not_dispatched: false
+        })
+    );
     Ok(())
 }

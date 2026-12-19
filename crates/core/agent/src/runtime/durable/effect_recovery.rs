@@ -1,6 +1,8 @@
 //! Operator effect evidence for one durable obligation.
 
+use crate::feed::FeedSeq;
 use crate::manifest::require_recoverable;
+use crate::runtime::LedgerOperation;
 use crate::runtime::ToolExecutionResult;
 use crate::runtime::checkpoint::candidate::SuccessorFacts;
 use crate::runtime::checkpoint::identity::history_segment_kind;
@@ -15,16 +17,12 @@ use crate::runtime::durable::{
     DurableEffectEvidenceRecoveryRequest, DurableSessionAddress, DurableSessionRuntime,
     EffectEvidencePreparation,
 };
-#[cfg(test)]
-use crate::runtime::operation_record::completed_tool_outcome_component;
-use crate::runtime::operation_record::typed::{self, CallReport, CallRequest};
-use crate::runtime::operation_record::working_lifecycle;
-use crate::runtime::terminal::finalized_operation_evidence;
+use crate::runtime::operation_record::typed::{CallPhase, CallReport, CallRequest, Fold, Phase};
+use crate::runtime::operation_record::{OperationClass, working_lifecycle};
 use crate::session::row_store::{RowTarget, RowsAt, RowsRead};
-use crate::session::rows::SessionState;
+use crate::session::rows::{CallPhase as CallRowPhase, CallPhaseRow, SessionState};
 use crate::{
-    AgentError, AgentErrorKind, CheckpointId, DriverState, DurableOperationKind,
-    DurableOperationRecord, DurableOperationState, DurableOperationTransition, RecoveryAction,
+    AgentError, AgentErrorKind, CheckpointId, DriverState, DurableOperationKind, RecoveryAction,
     RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot, SessionStoreError,
 };
 use plakous_model::{
@@ -83,9 +81,8 @@ impl DurableSessionRuntime {
             )
             .await;
             match retained {
-                Ok(RowsAt::Call(phases)) => {
-                    let record = RuntimeOperationLedger::call_from_rows(&phases)?;
-                    validate_retained_effect(&record, identity, &request)?;
+                Ok(RowsAt::Call { phases, at }) => {
+                    validate_retained_effect(&phases, at, identity, &request)?;
                 }
                 Ok(RowsAt::Terminal(_) | RowsAt::Attempt(_)) => {
                     return Err(AgentError::from_store(SessionStoreError::corrupt()));
@@ -124,7 +121,8 @@ impl DurableSessionRuntime {
                     rows.session.head,
                     self.store_timeouts,
                 );
-                let mut owner = CheckpointOwner::for_recovery(Arc::clone(&checkpoint), branch);
+                let mut owner =
+                    CheckpointOwner::for_operator_evidence(Arc::clone(&checkpoint), branch);
                 owner
                     .publish(
                         SuccessorFacts {
@@ -300,11 +298,11 @@ fn prepare_effect_evidence_publication(
     if record.kind().turn_id() != Some(*turn_id) {
         return Ok(EffectEvidencePreparation::Conflict);
     }
-    match record.state() {
-        DurableOperationState::Prepared
-        | DurableOperationState::Claimed(_)
-        | DurableOperationState::Dispatched
-        | DurableOperationState::OutcomeUnknown(_) => {}
+    match record.class() {
+        OperationClass::Prepared
+        | OperationClass::Claimed
+        | OperationClass::Dispatched
+        | OperationClass::Unresolved => {}
         _ => return Ok(EffectEvidencePreparation::Conflict),
     }
     if !effect_obligation_is_evidence_required(checkpoint.lifecycle(), identity.recovery_operation)
@@ -330,8 +328,7 @@ fn prepare_effect_evidence_publication(
     let completed = CallReport::Effect {
         result_entry: result_entry_id,
         result: Ok(Box::new(execution.clone())),
-    }
-    .to_component()?;
+    };
     let item = canonicalize_tool_execution(
         result_entry_id,
         execution,
@@ -353,39 +350,21 @@ fn prepare_effect_evidence_publication(
                 "canonical history rejected recovered tool evidence",
             )
         })?;
-    let mut ledger = checkpoint.ledger().clone();
-    let checkpoint_id = identity.evidence_checkpoint;
-    if matches!(
-        record.state(),
-        DurableOperationState::Prepared | DurableOperationState::Claimed(_)
-    ) && request.dispatched
-    {
-        ledger = ledger
-            .transition_operation(
-                identity.recovery_operation,
-                DurableOperationTransition::new(checkpoint_id, DurableOperationState::Dispatched),
-            )
-            .map_err(runtime_manifest_error)?;
-    }
-    let terminal = if request.dispatched {
-        DurableOperationState::Completed(completed.clone())
-    } else {
-        DurableOperationState::ProvenNotDispatched(completed.clone())
-    };
-    ledger = ledger
-        .transition_operation(
+    // An operator's evidence that a claimed effect ran crosses its dispatch
+    // fence in this commit; nothing is executed here.
+    let dispatch = (matches!(
+        record.class(),
+        OperationClass::Prepared | OperationClass::Claimed
+    ) && request.dispatched)
+        .then_some(Phase::Dispatched);
+    let ledger = checkpoint
+        .ledger()
+        .advance(
             identity.recovery_operation,
-            DurableOperationTransition::new(checkpoint_id, terminal),
-        )
-        .map_err(runtime_manifest_error)?;
-    let finalized = finalized_operation_evidence(&completed, checkpoint_id, history.identity())?;
-    ledger = ledger
-        .transition_operation(
-            identity.recovery_operation,
-            DurableOperationTransition::new(
-                checkpoint_id,
-                DurableOperationState::Finalized(finalized),
-            ),
+            dispatch.into_iter().chain([
+                Phase::Call(CallPhase::settled(completed, !request.dispatched)),
+                Phase::Call(CallPhase::Folded(Fold::Kept)),
+            ]),
         )
         .map_err(runtime_manifest_error)?;
     let lifecycle = working_lifecycle(*turn_id, &ledger)?;
@@ -407,15 +386,15 @@ fn effect_obligation_is_evidence_required(lifecycle: &RuntimeLifecycle, operatio
 }
 
 fn effect_evidence_matches_ledger(
-    record: &DurableOperationRecord,
+    record: &LedgerOperation,
     claim_digest: Option<Digest>,
     dispatched: bool,
 ) -> bool {
     let prior_claim = record.claim_digest();
-    match record.state() {
-        DurableOperationState::Prepared => claim_digest.is_none() && prior_claim.is_none(),
-        state @ DurableOperationState::Claimed(_) => typed::claim_digest(state) == claim_digest,
-        DurableOperationState::Dispatched | DurableOperationState::OutcomeUnknown(_) => {
+    match record.class() {
+        OperationClass::Prepared => claim_digest.is_none() && prior_claim.is_none(),
+        OperationClass::Claimed => prior_claim == claim_digest,
+        OperationClass::Dispatched | OperationClass::Unresolved => {
             dispatched && prior_claim == claim_digest
         }
         _ => false,
@@ -443,13 +422,20 @@ impl EffectRequest {
 }
 
 pub(in crate::runtime) fn decode_effect_call(
-    record: &DurableOperationRecord,
+    record: &LedgerOperation,
 ) -> Result<EffectRequest, AgentError> {
-    match typed::effect_request(record.request().bytes()) {
-        Ok(CallRequest::Mutating(envelope)) => Ok(EffectRequest::Mutating(envelope.call)),
-        Ok(CallRequest::Read { call, .. }) => Ok(EffectRequest::Read(*call)),
-        Ok(CallRequest::Undispatched { call, .. }) => Ok(EffectRequest::Undispatched(*call)),
-        Ok(CallRequest::Decision(_) | CallRequest::Process(_)) | Err(_) => Err(AgentError::new(
+    let request = record
+        .operation()
+        .as_call()
+        .filter(|_| matches!(record.kind(), DurableOperationKind::Effect { .. }))
+        .map(|call| &call.request);
+    match request {
+        Some(CallRequest::Mutating(envelope)) => Ok(EffectRequest::Mutating(envelope.call.clone())),
+        Some(CallRequest::Read { call, .. }) => Ok(EffectRequest::Read(ToolCallBlock::clone(call))),
+        Some(CallRequest::Undispatched { call, .. }) => {
+            Ok(EffectRequest::Undispatched(ToolCallBlock::clone(call)))
+        }
+        Some(CallRequest::Decision(_) | CallRequest::Process(_)) | None => Err(AgentError::new(
             AgentErrorKind::Session,
             "effect operation request could not be reconstructed",
         )),
@@ -513,28 +499,39 @@ fn terminal_tool_execution(
         .with_presentation_subject(request.outcome.presentation_subject().map(str::to_owned)))
 }
 
+/// Checks the effect a retry's evidence commit retained: its settlement must
+/// have been written by the commit at the evidence checkpoint, whose feed
+/// sequence the read names as `at`, and must record the outcome now
+/// presented.
 fn validate_retained_effect(
-    record: &DurableOperationRecord,
+    phases: &[CallPhaseRow],
+    at: FeedSeq,
     identity: DurableEffectEvidenceIdentity,
     request: &DurableEffectEvidenceRecoveryRequest,
 ) -> Result<(), AgentError> {
+    let record = RuntimeOperationLedger::call_from_rows(phases)?;
+    let settled_here = phases
+        .iter()
+        .filter(|row| matches!(row.phase, CallRowPhase::Settled(_)))
+        .all(|row| row.seq == at);
+    let settlement = record
+        .operation()
+        .as_call()
+        .and_then(crate::runtime::operation_record::typed::CallOp::report);
     if !matches!(record.kind(), DurableOperationKind::Effect { .. })
         || record.operation_id() != identity.recovery_operation
-        || record
-            .transitions()
-            .last()
-            .is_none_or(|last| last.checkpoint_id() != identity.evidence_checkpoint)
+        || !settled_here
+        || !matches!(
+            record.class(),
+            OperationClass::Settled | OperationClass::Folded
+        )
     {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     }
-    // The settlement is immutable. Folding it into history is separate
-    // progress metadata, not a sixth call phase.
-    let (DurableOperationState::Completed(evidence)
-    | DurableOperationState::ProvenNotDispatched(evidence)) = record.state()
-    else {
+    let Some(report) = settlement else {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     };
-    let decoded = decode_effect_call(record)?;
+    let decoded = decode_effect_call(&record)?;
     if matches!(decoded, EffectRequest::Undispatched(_))
         || record.claim_digest() != request.claim_digest
     {
@@ -542,17 +539,17 @@ fn validate_retained_effect(
     }
     let expected = terminal_tool_execution(decoded.call(), request)?;
     // A failed outcome is not a retained execution; other bytes are corrupt.
-    let Some(CallReport::Effect {
+    let CallReport::Effect {
         result_entry: entry,
         result: Ok(execution),
-    }) = typed::effect_report(evidence.bytes())
+    } = report
     else {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     };
-    if entry != effect_evidence_entry_id(identity.workflow)? {
+    if *entry != effect_evidence_entry_id(identity.workflow)? {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     }
-    if !retained_evidence_matches(&execution, &expected) {
+    if !retained_evidence_matches(execution, &expected) {
         return Err(AgentError::from_store(SessionStoreError::IdentityConflict));
     }
     Ok(())

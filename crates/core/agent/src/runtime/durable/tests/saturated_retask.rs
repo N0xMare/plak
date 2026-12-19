@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::terminal::encode_terminal_result_record;
 
 #[tokio::test]
 async fn outcome_unknown_recycle_preserves_high_water_and_admits_a_new_root() -> TestResult {
@@ -125,10 +126,13 @@ fn terminal_evidence_bytes(checkpoint: &DriverState, command: &CommandId) -> Tes
         .ledger()
         .operation(terminal.operation_id.0)
         .ok_or("terminal operation")?;
-    let DurableOperationState::Finalized(evidence) = record.state() else {
+    let (true, Some(CommandReport::Terminal(evidence))) = (
+        record.is_folded(),
+        record.operation().as_command().and_then(CommandOp::report),
+    ) else {
         return Err("terminal evidence is not finalized".into());
     };
-    Ok(evidence.bytes().to_vec())
+    Ok(encode_terminal_result_record(evidence)?)
 }
 
 fn install_cut(store: &TestCreateStore, cut: &DriverState) -> TestResult<DurableSessionAddress> {
@@ -225,10 +229,10 @@ async fn assert_admission_crash_cuts(
             .iter()
             .any(|record| record.command_id() == command.as_str())
     );
-    assert!(matches!(
-        ledger.operations().last().ok_or("root operation")?.state(),
-        DurableOperationState::Prepared
-    ));
+    assert_eq!(
+        ledger.operations().last().ok_or("root operation")?.class(),
+        OperationClass::Prepared
+    );
     assert!(
         ledger
             .operations()

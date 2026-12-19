@@ -11,9 +11,9 @@ use crate::manifest::RuntimeContextState;
 use crate::runtime::checkpoint::candidate::SuccessorFacts;
 use crate::runtime::checkpoint::identity::history_segment_kind;
 use crate::runtime::checkpoint::io::DurabilityCommitTelemetry;
-use crate::runtime::continuation::{runtime_component, runtime_manifest_error};
+use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::control::{
-    durable_command_effect, durable_rejection, effect_intent_bytes, rejection_code,
+    CommandInput, durable_command_effect, durable_rejection, effect_intent_bytes,
 };
 use crate::runtime::driver::Driver;
 use crate::runtime::driver::admitted_round::AdmittedRound;
@@ -21,9 +21,10 @@ use crate::runtime::driver::notices;
 use crate::runtime::observation::{
     retained_tool_exchange_failure, shrink_tool_exchange_observations, tool_exchange_shrink_budget,
 };
+use crate::runtime::operation_record::typed::{LedgerOperation, Operation, Phase};
 use crate::runtime::operation_record::{
-    FailTurnShape, ProviderOutcome, RoundDecision, effect_operation_intent_digest,
-    ledger_needs_retention, provider_outcome, provider_terminal_state, retain_quiescent_ledger,
+    FailTurnShape, OperationClass, ProviderOutcome, RoundDecision, effect_operation_intent_digest,
+    ledger_needs_retention, provider_outcome, provider_terminal_phase, retain_quiescent_ledger,
     working_lifecycle, working_lifecycle_for_root,
 };
 use crate::runtime::terminal::{
@@ -31,17 +32,13 @@ use crate::runtime::terminal::{
     PendingTerminalResultRecord, TERMINAL_RESULT_RECORD_VERSION, cancelled_error,
     finalized_operation_evidence,
 };
-use crate::runtime::{
-    ArtifactTransition, DurableActorCommandEffect, DurableCommandEnvelope, OperationId,
-    PromptCommand,
-};
+use crate::runtime::{ArtifactTransition, DurableActorCommandEffect, OperationId, PromptCommand};
 use crate::tool_runtime::{AuthorizedToolInvocation, ClaimedToolInvocation, EffectDispatchIntent};
 use crate::{
     ActorCommandEffect, AgentError, AgentErrorKind, AgentEventKind, CheckpointId, CommandId,
     ControlError, DriverState, DurableCommandDisposition, DurableCommandRecord,
-    DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, EffectDecisionResolution, EventContext, RuntimeComponentKind,
-    RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot, TurnUsage,
+    DurableOperationKind, EffectDecisionResolution, EventContext, RuntimeLifecycle,
+    RuntimeOperationLedger, RuntimeWorkingRoot, TurnUsage,
 };
 use plakous_model::{
     Actor, AttemptId, CanonicalHistory, ContentBlock, ContextStatusKind, ConversationItem,
@@ -70,10 +67,10 @@ pub(super) enum TurnConsequence<'a> {
 /// consequences in exactly one checkpoint CAS (spec 01 §3.5).
 pub(super) struct CommitPlan {
     pub(super) checkpoint_id: CheckpointId,
-    /// Ledger transitions applied in order before anything is finalized.
-    pub(super) transitions: Vec<(OperationId, DurableOperationState)>,
-    /// Records appended to the ledger after the transitions.
-    pub(super) appended: Vec<DurableOperationRecord>,
+    /// Ledger phases appended in order before anything is finalized.
+    pub(super) transitions: Vec<(OperationId, Phase)>,
+    /// Operations appended to the ledger after the phases.
+    pub(super) appended: Vec<Operation>,
     /// Operations finalized against the committed history.
     pub(super) finalize: BTreeSet<OperationId>,
     /// Also finalize every same-turn record still owing finalization; any
@@ -100,21 +97,21 @@ fn settled_turn_operations(
         if record.turn() != Some(turn_id) {
             continue;
         }
-        match record.state() {
-            DurableOperationState::Completed(_) | DurableOperationState::ProvenNotDispatched(_) => {
+        match record.class() {
+            OperationClass::Settled => {
                 operations.push(OperationId(record.operation_id()));
             }
-            DurableOperationState::Prepared
-            | DurableOperationState::DecisionRequired(_)
-            | DurableOperationState::Claimed(_)
-            | DurableOperationState::Dispatched
-            | DurableOperationState::OutcomeUnknown(_) => {
+            OperationClass::Folded => {}
+            OperationClass::Prepared
+            | OperationClass::DecisionRequired
+            | OperationClass::Claimed
+            | OperationClass::Dispatched
+            | OperationClass::Unresolved => {
                 return Err(AgentError::new(
                     AgentErrorKind::OutcomeUnknown,
                     "terminal commit has an unresolved durable operation",
                 ));
             }
-            DurableOperationState::Finalized(_) => {}
         }
     }
     Ok(operations)
@@ -240,7 +237,7 @@ impl TerminalPromptTail {
 /// the next turn's model reads it as still pending and answers it alongside
 /// the new request.
 /// The prepared call and attempt a provider dispatch rejection must match.
-fn expected_provider_dispatch(record: &DurableOperationRecord) -> Option<(Digest, AttemptId)> {
+fn expected_provider_dispatch(record: &LedgerOperation) -> Option<(Digest, AttemptId)> {
     match record.kind() {
         DurableOperationKind::Provider { attempt_id, .. } => record
             .prepared()

@@ -1,9 +1,8 @@
 use super::{
     AgentError, AgentErrorKind, Arc, ArtifactTransition, CanonicalHistory, CheckpointId, CommandId,
-    ContextStatusKind, ConversationView, Digest, Driver, DriverState, DurableActorCommandEffect,
-    DurableAgentError, DurableCommandDisposition, DurableCommandEnvelope, DurableCommandRecord,
-    DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, DurableTerminalOutcome, DurableTerminalResultRecord, FailTurnShape,
+    CommandInput, ContextStatusKind, ConversationView, Digest, Driver, DriverState,
+    DurableActorCommandEffect, DurableAgentError, DurableCommandDisposition, DurableCommandRecord,
+    DurableOperationKind, DurableTerminalOutcome, DurableTerminalResultRecord, FailTurnShape,
     ModelErrorKind, ModelOperationRoot, OperationId, PendingTerminalResultRecord, ProviderOutcome,
     ProviderState, RoundDecision, RuntimeContextState, RuntimeLifecycle, RuntimeOperationLedger,
     TERMINAL_RESULT_RECORD_VERSION, TerminalPromptTail, TurnConsequence, TurnId, TurnUsage,
@@ -11,7 +10,9 @@ use super::{
     provider_outcome, runtime_manifest_error, trailing_prompt, working_lifecycle_for_root,
 };
 use crate::runtime::operation_record::OperationClass;
-use crate::runtime::operation_record::typed::{CommandReport, NotApplied};
+use crate::runtime::operation_record::typed::{
+    CommandPhase, CommandReport, NotApplied, Operation, Phase, Request,
+};
 
 impl Driver {
     /// The consequence commit of a turn's end (spec 01 §3.5 items 1b and 2):
@@ -157,7 +158,7 @@ impl Driver {
             if let Some(ProviderOutcome {
                 decision: RoundDecision::FailTurn(shape),
                 ..
-            }) = provider_outcome(record)?
+            }) = provider_outcome(record)
             {
                 newest = Some(shape);
             }
@@ -219,15 +220,12 @@ impl Driver {
         sequence: u64,
         turn_id: TurnId,
         binding: Digest,
-        canonical_input: Vec<u8>,
+        canonical_input: CommandInput,
         root_command_id: &CommandId,
         root_operation: OperationId,
         usage: TurnUsage,
     ) -> Result<Arc<DriverState>, AgentError> {
-        if !matches!(
-            self.operation_state(root_operation)?,
-            DurableOperationState::Prepared
-        ) {
+        if self.operation_class(root_operation)? != OperationClass::Prepared {
             return Err(AgentError::new(
                 AgentErrorKind::Internal,
                 "queued cancellation root was already dispatched",
@@ -236,20 +234,6 @@ impl Driver {
         let checkpoint_id = self.checkpoint_id()?;
         let cancel_operation = self.take_operation_id()?;
         let durable_effect = DurableActorCommandEffect::CancelRequested;
-        let envelope = DurableCommandEnvelope {
-            version: 1,
-            canonical_input,
-            effect: durable_effect.clone(),
-            rejection: None,
-        };
-        let bytes = serde_json::to_vec(&envelope).map_err(|_| {
-            AgentError::new(
-                AgentErrorKind::Internal,
-                "queued cancellation receipt could not be canonically encoded",
-            )
-        })?;
-        let (command_component, operation_request) =
-            crate::runtime::continuation::command_receipt_components(bytes)?;
         let error = DurableAgentError::from_error(&cancelled_error())?;
         let (history, ledger, context, family, lifecycle_root) = {
             let manifest = self.authority.checkpoint();
@@ -304,46 +288,43 @@ impl Driver {
                 outcome: DurableTerminalOutcome::Cancelled(error),
                 usage,
             };
-            let evidence = CommandReport::Terminal(Box::new(terminal)).to_component(None)?;
-            let command_evidence = CommandReport::Control(durable_effect).to_component(None)?;
-            let command_evidence =
-                finalized_operation_evidence(&command_evidence, checkpoint_id, history.identity())?;
+            let evidence = CommandReport::Terminal(Box::new(terminal));
+            let command_evidence = finalized_operation_evidence(
+                &CommandReport::Control(durable_effect.clone()),
+                checkpoint_id,
+                history.identity(),
+            )?;
             let command = DurableCommandRecord::new(
                 cancel_command_id.as_str(),
                 sequence,
                 Some(turn_id),
                 binding,
-                command_component,
-                DurableCommandDisposition::Accepted,
+                canonical_input.kind,
+                canonical_input.bytes,
+                durable_effect,
                 None,
             )
             .and_then(|command| command.with_op(cancel_operation.0))
             .map_err(runtime_manifest_error)?;
-            let cancel_operation = DurableOperationRecord::new(
+            let cancel_operation = Operation::new(
                 cancel_operation.0,
-                DurableOperationKind::Command {
+                &DurableOperationKind::Command {
                     turn_id: Some(turn_id),
                 },
-                operation_request,
-                vec![DurableOperationTransition::new(
-                    checkpoint_id,
-                    DurableOperationState::Finalized(command_evidence),
-                )],
+                Request::Command,
+                vec![Phase::Command(CommandPhase::Closed(command_evidence))],
             )
             .map_err(runtime_manifest_error)?;
             let ledger = manifest
                 .ledger()
                 .append_command(command)
                 .and_then(|ledger| {
-                    ledger.transition_operation(
+                    ledger.advance(
                         root_operation.0,
-                        DurableOperationTransition::new(
-                            checkpoint_id,
-                            DurableOperationState::Finalized(evidence),
-                        ),
+                        [Phase::Command(CommandPhase::Closed(evidence))],
                     )
                 })
-                .and_then(|ledger| ledger.append_operation(cancel_operation))
+                .and_then(|ledger| ledger.append_new(cancel_operation))
                 .map_err(runtime_manifest_error)?;
             (
                 history,
@@ -397,7 +378,7 @@ impl Driver {
         &self,
         turn_id: TurnId,
         root_operation: OperationId,
-    ) -> Result<Vec<(OperationId, DurableOperationState)>, AgentError> {
+    ) -> Result<Vec<(OperationId, Phase)>, AgentError> {
         let authority = self.authority.checkpoint();
         authority
             .ledger()
@@ -408,19 +389,16 @@ impl Driver {
                     && record.turn() == Some(turn_id)
                     && matches!(record.kind(), DurableOperationKind::Command { .. })
                     && matches!(
-                        record.state(),
-                        DurableOperationState::Prepared | DurableOperationState::Dispatched
+                        record.class(),
+                        OperationClass::Prepared | OperationClass::Dispatched
                     )
             })
             .map(|record| {
-                let evidence = CommandReport::NotApplied(NotApplied::ClosedByTerminal)
-                    .to_component(Some((record.operation_id(), record.request())))?;
-                let state = if record.class() == OperationClass::Prepared {
-                    DurableOperationState::ProvenNotDispatched(evidence)
-                } else {
-                    DurableOperationState::Completed(evidence)
-                };
-                Ok((OperationId(record.operation_id()), state))
+                let phase = Phase::Command(CommandPhase::Settled {
+                    not_dispatched: record.class() == OperationClass::Prepared,
+                    report: CommandReport::NotApplied(NotApplied::ClosedByTerminal),
+                });
+                Ok((OperationId(record.operation_id()), phase))
             })
             .collect()
     }
@@ -430,19 +408,21 @@ impl Driver {
         &self,
         operation_id: OperationId,
         report: &CommandReport,
-    ) -> Result<DurableOperationState, AgentError> {
-        let terminal = report.to_component(None)?;
-        match self.operation_state(operation_id)? {
-            DurableOperationState::Prepared => {
-                Ok(DurableOperationState::ProvenNotDispatched(terminal))
-            }
-            DurableOperationState::Dispatched => Ok(DurableOperationState::Completed(terminal)),
-            DurableOperationState::Completed(_)
-            | DurableOperationState::ProvenNotDispatched(_)
-            | DurableOperationState::DecisionRequired(_)
-            | DurableOperationState::Claimed(_)
-            | DurableOperationState::OutcomeUnknown(_)
-            | DurableOperationState::Finalized(_) => Err(AgentError::new(
+    ) -> Result<Phase, AgentError> {
+        let settled = |not_dispatched| {
+            Ok(Phase::Command(CommandPhase::Settled {
+                not_dispatched,
+                report: report.clone(),
+            }))
+        };
+        match self.operation_class(operation_id)? {
+            OperationClass::Prepared => settled(true),
+            OperationClass::Dispatched => settled(false),
+            OperationClass::Settled
+            | OperationClass::DecisionRequired
+            | OperationClass::Claimed
+            | OperationClass::Unresolved
+            | OperationClass::Folded => Err(AgentError::new(
                 AgentErrorKind::Internal,
                 "root command cannot be terminalized from its current durable state",
             )),

@@ -1,12 +1,12 @@
 //! Completed paid-fold evidence is not proof that the fold was applied.
 
 use super::{
-    AgentError, CheckpointId, DurableOperationKind, DurableOperationState,
-    DurableOperationTransition, ModelOperationRoot, OperationId, RuntimeOperationLedger,
+    AgentError, DurableOperationKind, ModelOperationRoot, OperationId, RuntimeOperationLedger,
     SessionStoreError, TurnId, replay, runtime_manifest_error,
 };
 use crate::runtime::compaction::residency;
-use crate::runtime::operation_record::typed::{CompactionClose, Publication, compaction_close};
+use crate::runtime::operation_record::kept_fold;
+use crate::runtime::operation_record::typed::{CompactionClose, Publication};
 
 /// Open compactions are already outstanding obligations. A committed one only
 /// explains why the turn stopped between requests; it must never run again.
@@ -16,24 +16,28 @@ pub(super) fn committed_since_round(
     root: OperationId,
 ) -> bool {
     let anchor = replay::newest_round(ledger, turn_id)
-        .map_or(root.0, crate::DurableOperationRecord::operation_id);
+        .map_or(root.0, crate::runtime::LedgerOperation::operation_id);
     let records = ledger.operations();
     records.iter().any(|record| {
         let DurableOperationKind::Compaction { workflow_id } = record.kind() else {
             return false;
         };
-        let DurableOperationState::Finalized(evidence) = record.state() else {
-            return false;
-        };
-        if record.operation_id() <= anchor {
+        if !record.is_folded() || record.operation_id() <= anchor {
             return false;
         }
-        match compaction_close(evidence.bytes(), *workflow_id) {
-            Ok(CompactionClose::Published(Publication::Placeholders(_))) => true,
-            Ok(CompactionClose::Published(Publication::Residency(_))) => {
+        let close = record
+            .operation()
+            .as_workflow()
+            .and_then(|workflow| workflow.close());
+        match close {
+            Some(CompactionClose::Published(publication)) if !publication.admits(*workflow_id) => {
+                false
+            }
+            Some(CompactionClose::Published(Publication::Placeholders(_))) => true,
+            Some(CompactionClose::Published(Publication::Residency(_))) => {
                 residency::record::is_publication(record, *workflow_id)
             }
-            Ok(CompactionClose::Published(Publication::Summary(publication))) => {
+            Some(CompactionClose::Published(Publication::Summary(publication))) => {
                 publication.version == 1
                     && publication.workflow_id == *workflow_id
                     && records.iter().any(|provider| {
@@ -51,14 +55,13 @@ pub(super) fn committed_since_round(
 pub(super) fn finalize_completed_fold(
     ledger: &RuntimeOperationLedger,
     operation: OperationId,
-    checkpoint_id: CheckpointId,
 ) -> Result<Option<RuntimeOperationLedger>, AgentError> {
     let record = ledger
         .operation(operation.0)
         .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-    let DurableOperationState::Completed(evidence) = record.state() else {
+    if !record.completed() {
         return Ok(None);
-    };
+    }
     if !matches!(
         record.kind(),
         DurableOperationKind::Compaction { .. }
@@ -70,13 +73,7 @@ pub(super) fn finalize_completed_fold(
         return Ok(None);
     }
     ledger
-        .transition_operation(
-            operation.0,
-            DurableOperationTransition::new(
-                checkpoint_id,
-                DurableOperationState::Finalized(evidence.clone()),
-            ),
-        )
+        .advance(operation.0, [kept_fold(record)?])
         .map(Some)
         .map_err(runtime_manifest_error)
 }

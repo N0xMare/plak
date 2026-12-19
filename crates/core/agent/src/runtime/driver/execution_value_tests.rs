@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::runtime::TurnUsage;
-use crate::runtime::operation_record::completed_tool_outcome_component;
+use crate::runtime::operation_record::typed::{CallPhase, CallReport, Phase};
 use crate::tool_runtime::EffectAuthorization;
 use plakous_model::{
     Digest, DigestDomain, ToolCallBlock, ToolCallState, ToolConcurrency, ToolCorrelation,
@@ -213,8 +213,8 @@ async fn supervised_read_only_and_claimed_effect_keep_values_out_of_evidence() -
         assert!(plain.value.is_none());
         let entry = EntryId::try_from(uuid::Uuid::from_u128(9304))?;
         assert_eq!(
-            completed_tool_outcome_component(&Ok(typed), entry)?.bytes(),
-            completed_tool_outcome_component(&Ok(plain), entry)?.bytes(),
+            serde_json::to_vec(&CallReport::effect(entry, &Ok(typed))?)?,
+            serde_json::to_vec(&CallReport::effect(entry, &Ok(plain))?)?,
         );
     }
     Ok(())
@@ -287,16 +287,19 @@ async fn cancellation_after_mutating_effect_keeps_completed_evidence() -> TestRe
         "unchanged\n[1 image(s) omitted: normalization cancelled after tool completed]"
     );
     let entry = EntryId::try_from(uuid::Uuid::from_u128(9305))?;
-    let state = crate::runtime::operation_record::tool_operation_terminal_state(
+    let phase = crate::runtime::operation_record::tool_operation_terminal_phase(
         &Ok(execution),
         true,
         entry,
     )?;
-    let crate::manifest::DurableOperationState::Completed(evidence) = state else {
+    let Phase::Call(CallPhase::Settled {
+        not_dispatched: false,
+        report: report @ CallReport::Effect { result: Ok(_), .. },
+    }) = phase
+    else {
         return Err("effect was not recorded completed".into());
     };
-    let value: serde_json::Value = serde_json::from_slice(evidence.bytes())?;
-    assert_eq!(value[0], "completed-tool-outcome-v1");
+    let value = serde_json::to_value(&report)?;
     assert!(value.to_string().contains("unchanged"));
     Ok(())
 }

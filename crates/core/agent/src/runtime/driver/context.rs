@@ -121,7 +121,6 @@ impl Driver {
             .with_cache_affinity(cache_affinity);
         preparation_context = self
             .with_previous_response_metadata(&plan, preparation_context)
-            .map_err(|_| AgentSessionEndpointError::Unavailable)?
             .with_turn_position(position);
         if let Some(state) = provider_state {
             preparation_context = preparation_context.with_provider_state(state);

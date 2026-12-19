@@ -273,10 +273,7 @@ pub(super) async fn reopen_pending_decision(allow: bool, supersede: bool) -> Tes
                 .operations()
                 .iter()
                 .filter(|op| matches!(op.kind(), DurableOperationKind::Effect { .. }))
-                .all(|op| !op
-                    .transitions()
-                    .iter()
-                    .any(|t| matches!(t.state(), DurableOperationState::Dispatched)))
+                .all(|op| !op.phase_kinds().contains(&PhaseKind::Dispatched))
         );
     }
     assert!(

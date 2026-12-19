@@ -1,4 +1,4 @@
-//! The epoch-42 store port: one transaction per method over plain rows.
+//! The row store port: one transaction per method over plain rows.
 //!
 //! `create`, `commit` and `fork` are idempotent on the deterministic
 //! [`CheckpointId`] they carry: a retry returns the first receipt. Every
@@ -155,7 +155,12 @@ pub struct RootTerminal {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RowsAt {
     /// The call's phases committed at or before the checkpoint.
-    Call(Vec<CallPhaseRow>),
+    Call {
+        /// The phases, in phase order.
+        phases: Vec<CallPhaseRow>,
+        /// Feed sequence of the commit the checkpoint read names.
+        at: FeedSeq,
+    },
     /// The attempt's phases committed at or before the checkpoint.
     Attempt(Vec<AttemptPhaseRow>),
     /// The root's terminal when it was committed at or before the
@@ -183,7 +188,7 @@ pub enum FeedRows {
     },
 }
 
-/// The epoch-42 session store.
+/// The session row store.
 pub trait RowStore: Send + Sync + 'static {
     /// The store activation that fences writes and owns runner jobs.
     fn writer_generation(&self) -> u64;

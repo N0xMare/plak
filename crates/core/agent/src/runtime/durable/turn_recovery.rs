@@ -18,14 +18,12 @@ pub(in crate::runtime) use relay::recover_relay_round;
 
 use terminal::{local_terminal_from_ledger, terminal_evidence_fold, terminal_turn_usage};
 
+pub(in crate::runtime) use abandonment::{abandoned_turn_claim, abandonment_cause};
 use abandonment::{
-    abandoned_compaction_evidence, abandoned_effect_evidence, abandoned_operation_evidence,
-    abandoned_process_evidence, abandoned_turn_note, abandoned_turn_segment,
-    abandoned_turn_segment_with_note, abandonment_evidence_fold, abandonment_fold,
-    close_as_unobserved, finalize_not_started, require_readable_provider_records,
+    abandoned_turn_note, abandoned_turn_segment, abandoned_turn_segment_with_note,
+    abandonment_evidence_fold, abandonment_fold, close_as_unobserved, finalize_not_started,
     root_is_only_turn_operation, root_turn_command,
 };
-pub(in crate::runtime) use abandonment::{abandoned_turn_claim, abandonment_cause};
 #[cfg(test)]
 pub(in crate::runtime) use live_cancel::live_cancel_report;
 pub(in crate::runtime) use live_cancel::observe_live_abandonment;
@@ -34,6 +32,7 @@ use abandonment_rows::{ClosureFacts, TurnFoldFacts, TurnRow};
 pub use verdict::{CheckpointRecoveryVerdict, checkpoint_recovery_verdict};
 pub(in crate::runtime) use verdict::{RecoveryVerdict, recovery_verdict};
 
+use crate::runtime::LedgerOperation;
 use crate::runtime::checkpoint::candidate::SuccessorFacts;
 use crate::runtime::checkpoint::identity::history_segment_kind;
 use crate::runtime::checkpoint::io::DurabilityCommitTelemetry;
@@ -42,23 +41,22 @@ use crate::runtime::continuation::{runtime_manifest_error, terminal_record_for_c
 use crate::runtime::durable::{
     AbandonedRoot, AbandonedTurnRecoveryFold, LocalTerminalRecoveryFold,
 };
+use crate::runtime::operation_record::typed::{CommandPhase, CommandReport, Operation, Phase};
+use crate::runtime::operation_record::{OperationClass, fold_phase};
 use crate::runtime::operation_record::{
     RoundDecision, is_accepted_root, pending_steering, provider_outcome, working_lifecycle,
 };
 use crate::runtime::terminal::{
     DurableAgentError, DurableTerminalOutcome, PendingTerminalResultRecord,
-    TERMINAL_RESULT_RECORD_VERSION, decode_pending_terminal_record, finalized_operation_evidence,
+    TERMINAL_RESULT_RECORD_VERSION, finalized_operation_evidence,
 };
 use crate::runtime::{AbandonedTurnClaim, AbandonmentCause, OperationId};
 use crate::{
     AgentError, AgentErrorKind, CheckpointId, CommandId, DriverState, DurableCommandDisposition,
-    DurableCommandRecord, DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, ReconstructiveComponent, RecoveryAction, RecoveryObligation,
+    DurableCommandRecord, DurableOperationKind, RecoveryAction, RecoveryObligation,
     RecoveryObligationKind, RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot,
     SessionStoreError, TelemetryContext, TelemetryEmitter, TurnUsage, WorkingRecoveryPhase,
 };
-#[cfg(test)]
-use crate::{RuntimeComponentKind, runtime::continuation::runtime_component};
 use plakous_model::{
     Actor, ContentBlock, ConversationItem, Digest, DigestDomain, DriverInstanceId, EntryId,
     HistorySegment, HistorySegmentKind, ModelOperationRoot, Provenance, ProviderState, RunId,
@@ -288,7 +286,7 @@ pub(in crate::runtime) fn model_round_boundary(
     fold: &AbandonedTurnRecoveryFold,
 ) -> bool {
     replay::closing_round_boundary(checkpoint.ledger(), fold.turn_id, fold.root_operation)
-        .is_ok_and(|boundary| boundary == Some(replay::RoundBoundary::Model))
+        == Some(replay::RoundBoundary::Model)
 }
 
 /// The decided retry or overflow fold the turn's dispatched root rests on,
@@ -299,8 +297,6 @@ fn unsent_decision(
     root: OperationId,
 ) -> Option<replay::UnsentDecision> {
     replay::unsent_decision(checkpoint.ledger(), turn_id, root)
-        .ok()
-        .flatten()
 }
 
 /// A process session whose outcome no record establishes: recovery closes it
@@ -344,13 +340,13 @@ fn abandoned_turn_entry_id(turn_id: TurnId) -> Result<EntryId, AgentError> {
     })
 }
 
-const fn uncertain_process_state(state: &DurableOperationState) -> bool {
+fn uncertain_process_state(record: &LedgerOperation) -> bool {
     matches!(
-        state,
-        DurableOperationState::Prepared
-            | DurableOperationState::Claimed(_)
-            | DurableOperationState::Dispatched
-            | DurableOperationState::OutcomeUnknown(_)
+        record.class(),
+        OperationClass::Prepared
+            | OperationClass::Claimed
+            | OperationClass::Dispatched
+            | OperationClass::Unresolved
     )
 }
 
@@ -397,7 +393,7 @@ fn abandonment_closure_state(
             .operation(operation.0)
             .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
         if controls::same_turn_control(&ledger, record, fold.turn_id) {
-            ledger = controls::settle_control(&ledger, record, checkpoint_id)?;
+            ledger = controls::settle_control(&ledger, record)?;
         }
     }
     let facts = closure_facts(source, &fold, claim, abandonment_cause(&fold));
@@ -407,7 +403,7 @@ fn abandonment_closure_state(
         .clone()
         .append(abandonment_note(&facts, &ledger)?)
         .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
-    let ledger = abandonment_rows::close_uncertain_operations(ledger, &fold, checkpoint_id)?;
+    let ledger = abandonment_rows::close_uncertain_operations(ledger, &fold)?;
     let ledger = abandonment_rows::finalize_retained_operations(
         ledger,
         source,
@@ -459,11 +455,9 @@ pub(in crate::runtime) fn recovery_required_fold(
     source: &DriverState,
     terminal: &LocalTerminalRecoveryFold,
 ) -> Result<Option<AbandonedTurnRecoveryFold>, AgentError> {
-    let Some((root, evidence)) = &terminal.synthesized else {
+    let Some((root, pending)) = &terminal.synthesized else {
         return Ok(None);
     };
-    let pending = decode_pending_terminal_record(evidence.bytes())
-        .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
     if !matches!(pending.outcome, DurableTerminalOutcome::RecoveryRequired(_)) {
         return Ok(None);
     }
@@ -481,7 +475,7 @@ pub(in crate::runtime) fn recovery_required_fold(
             .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
         // Controls are Command records, so only the kinds below can be
         // uncertain work; a control falls through to settled.
-        let uncertain = uncertain_process_state(record.state());
+        let uncertain = uncertain_process_state(record);
         match record.kind() {
             DurableOperationKind::Provider { .. } if uncertain => {
                 provider_operations.push(*operation);
@@ -552,8 +546,7 @@ fn terminal_closure_state(
             .append(tail)
             .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
     }
-    let (mut ledger, operations) =
-        settle_turn_controls(ledger, &fold.operations, fold.turn_id, checkpoint_id)?;
+    let (mut ledger, operations) = settle_turn_controls(ledger, &fold.operations, fold.turn_id)?;
     if let Some(abandoned) = &abandoned {
         history = history
             .append(recovery_required_note(source, &ledger, abandoned)?)
@@ -562,51 +555,35 @@ fn terminal_closure_state(
     for operation in &operations {
         if let Some(record) = ledger.operation(operation.0)
             && matches!(record.kind(), DurableOperationKind::ProcessSession { .. })
-            && uncertain_process_state(record.state())
+            && uncertain_process_state(record)
         {
-            let evidence = match record.state() {
-                DurableOperationState::OutcomeUnknown(evidence) => evidence.clone(),
-                _ => abandoned_process_evidence()?,
-            };
-            ledger = close_as_unobserved(&ledger, *operation, &evidence, checkpoint_id)?;
+            ledger = close_as_unobserved(&ledger, *operation, true)?;
             continue;
         }
-        if let Some(settled) =
-            terminal_siblings::settle_uncertain(source, &ledger, *operation, checkpoint_id)?
-        {
+        if let Some(settled) = terminal_siblings::settle_uncertain(source, &ledger, *operation)? {
             ledger = settled;
             continue;
         }
-        if let Some((root, evidence)) = &fold.synthesized
+        if let Some((root, pending)) = &fold.synthesized
             && root == operation
         {
             ledger = ledger
-                .transition_operation(
+                .advance(
                     operation.0,
-                    DurableOperationTransition::new(
-                        checkpoint_id,
-                        DurableOperationState::Completed(evidence.clone()),
-                    ),
+                    [Phase::Command(CommandPhase::Settled {
+                        not_dispatched: false,
+                        report: CommandReport::PendingTerminal(pending.clone()),
+                    })],
                 )
                 .map_err(runtime_manifest_error)?;
         }
-        let evidence = ledger
+        let fold = ledger
             .operation(operation.0)
-            .and_then(|record| match record.state() {
-                DurableOperationState::Completed(evidence)
-                | DurableOperationState::ProvenNotDispatched(evidence) => Some(evidence),
-                _ => None,
-            })
-            .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-        let finalized = finalized_operation_evidence(evidence, checkpoint_id, history.identity())?;
+            .filter(|record| record.class() == OperationClass::Settled)
+            .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))
+            .and_then(|record| fold_phase(record, checkpoint_id, history.identity(), None))?;
         ledger = ledger
-            .transition_operation(
-                operation.0,
-                DurableOperationTransition::new(
-                    checkpoint_id,
-                    DurableOperationState::Finalized(finalized),
-                ),
-            )
+            .advance(operation.0, [fold])
             .map_err(runtime_manifest_error)?;
     }
     Ok(RootClosureState {
@@ -623,13 +600,12 @@ fn settle_turn_controls(
     mut ledger: RuntimeOperationLedger,
     operations: &[OperationId],
     turn_id: TurnId,
-    checkpoint_id: CheckpointId,
 ) -> Result<(RuntimeOperationLedger, Vec<OperationId>), AgentError> {
     let mut others = Vec::with_capacity(operations.len());
     for operation in operations {
         match ledger.operation(operation.0) {
             Some(record) if controls::same_turn_control(&ledger, record, turn_id) => {
-                ledger = controls::settle_control(&ledger, record, checkpoint_id)?;
+                ledger = controls::settle_control(&ledger, record)?;
             }
             _ => others.push(*operation),
         }
@@ -676,50 +652,33 @@ pub(in crate::runtime) async fn recover_root_turn_publication(
         // Attach the report to the one terminal, including when its outcome
         // was already delivered and only sibling work remained outstanding.
         terminal.abandonment = Some(report);
-        let evidence = crate::runtime::operation_record::typed::CommandReport::Terminal(Box::new(
-            terminal.clone(),
-        ))
-        .to_component(None)?;
         let record = ledger
             .operation(terminal.operation_id.0)
             .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-        let mut transitions = record.transitions().to_vec();
-        if transitions
-            .last()
-            .is_some_and(|last| last.checkpoint_id() == checkpoint_id)
-        {
-            transitions.pop();
+        let Operation::Command(mut command) = record.operation().clone() else {
+            return Err(AgentError::from_store(SessionStoreError::corrupt()));
+        };
+        // A root this commit closed carries the report in that close; a root
+        // closed earlier is enriched by a second close.
+        let closed_here = source
+            .ledger()
+            .operation(terminal.operation_id.0)
+            .is_none_or(|before| before.phase_count() < command.phases.len());
+        if closed_here {
+            command.phases.pop();
         }
-        transitions.push(DurableOperationTransition::new(
-            checkpoint_id,
-            DurableOperationState::Finalized(evidence),
-        ));
-        let updated = DurableOperationRecord::new(
-            record.operation_id(),
-            record.kind().clone(),
-            record.request().clone(),
-            transitions,
-        )
+        command
+            .phases
+            .push(CommandPhase::Closed(CommandReport::Terminal(Box::new(
+                terminal,
+            ))));
+        let operation = LedgerOperation::new(Operation::Command(command));
+        ledger = if closed_here {
+            ledger.rewrite_newest_phase(operation)
+        } else {
+            ledger.replace_operation(operation)
+        }
         .map_err(runtime_manifest_error)?;
-        let commands = ledger.commands().into_iter().cloned().collect();
-        let records = ledger
-            .operations()
-            .into_iter()
-            .map(|record| {
-                if record.operation_id() == updated.operation_id() {
-                    &updated
-                } else {
-                    record
-                }
-            })
-            .cloned()
-            .collect();
-        let counter = ledger.retired_counter();
-        let next_op = ledger.next_op();
-        ledger = RuntimeOperationLedger::new(commands, records)
-            .and_then(|ledger| ledger.with_next_op(next_op))
-            .and_then(|ledger| ledger.with_retired_attempts(counter))
-            .map_err(runtime_manifest_error)?;
     }
     let lifecycle = working_lifecycle(turn_id, &ledger)?;
     if !matches!(lifecycle, RuntimeLifecycle::Quiescent) {
@@ -752,6 +711,3 @@ mod abandoned_turn_note_tests;
 
 #[cfg(test)]
 mod abandoned_turn_position_tests;
-
-#[cfg(test)]
-mod closure_tag_tests;

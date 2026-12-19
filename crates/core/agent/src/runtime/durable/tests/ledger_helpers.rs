@@ -1,8 +1,8 @@
 #[cfg(feature = "test-hooks")]
 use super::AtomicUsize;
 use super::{
-    AtomicBool, ContentBlock, ConversationItem, DurableOperationState, FrozenToolRegistry,
-    Ordering, TestResult, ToolRegistryBuilder, TurnResult,
+    AtomicBool, ContentBlock, ConversationItem, FrozenToolRegistry, Ordering, TestResult,
+    ToolRegistryBuilder, TurnResult,
 };
 
 pub(super) async fn wait_for_scheduler_fact(fact: &AtomicBool) {
@@ -18,19 +18,6 @@ pub(super) async fn wait_for_scheduler_count(count: &AtomicUsize, expected: usiz
     }
 }
 
-pub(super) fn durable_state_name(state: &DurableOperationState) -> &'static str {
-    match state {
-        DurableOperationState::Prepared => "Prepared",
-        DurableOperationState::DecisionRequired(_) => "DecisionRequired",
-        DurableOperationState::Claimed(_) => "Claimed",
-        DurableOperationState::Dispatched => "Dispatched",
-        DurableOperationState::Completed(_) => "Completed",
-        DurableOperationState::ProvenNotDispatched(_) => "ProvenNotDispatched",
-        DurableOperationState::OutcomeUnknown(_) => "OutcomeUnknown",
-        DurableOperationState::Finalized(_) => "Finalized",
-    }
-}
-
 pub(super) fn describe_ledger(result: &TurnResult) -> String {
     result
         .checkpoint()
@@ -39,10 +26,10 @@ pub(super) fn describe_ledger(result: &TurnResult) -> String {
         .into_iter()
         .map(|record| {
             format!(
-                "op {} {:?} -> {}",
+                "op {} {:?} -> {:?}",
                 record.operation_id(),
                 record.kind(),
-                durable_state_name(record.state())
+                record.operation().last_kind()
             )
         })
         .collect::<Vec<_>>()

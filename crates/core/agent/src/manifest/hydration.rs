@@ -10,9 +10,10 @@ use plakous_model::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    DriverState, ForkLineage, JobLedger, JobRow, ModelRouteBinding, NamedState, ProducerProvenance,
-    ReconstructiveComponent, RuntimeCanonicalState, RuntimeContextState, RuntimeLifecycle,
-    RuntimeOperationLedger, RuntimeTopology, StateError, ToolBindings, json, parse,
+    DriverState, ForkLineage, JobLedger, JobRow, LiveRoot, ModelRouteBinding, NamedState,
+    ProducerProvenance, ReconstructiveComponent, RuntimeCanonicalState, RuntimeContextState,
+    RuntimeLifecycle, RuntimeOperationLedger, RuntimeTopology, StateError, ToolBindings, json,
+    parse,
 };
 use crate::runtime::operation_record::working_lifecycle_for_root;
 use crate::session::rows::{JobRow as StoredJob, JobWrite, NamedStateWrite, OpenedRows, RowDelta};
@@ -158,7 +159,19 @@ impl DriverState {
         state.expired_commands = expired_commands;
         Ok(state
             .with_history_epoch(session.history_epoch)
-            .with_open_root(rows.open_root.clone()))
+            .with_open_root(rows.open_root.as_ref().map(|open| {
+                LiveRoot {
+                    row: open.root.clone(),
+                    attempts: open
+                        .attempts
+                        .iter()
+                        .filter_map(|row| match row.phase {
+                            crate::session::rows::AttemptPhase::Prepared { op, .. } => Some(op),
+                            _ => None,
+                        })
+                        .collect(),
+                }
+            })))
     }
 
     pub(crate) fn auxiliary_rows(&self, prior: Option<&Self>) -> Result<Vec<RowDelta>, AgentError> {

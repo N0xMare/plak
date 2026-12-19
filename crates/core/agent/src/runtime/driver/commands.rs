@@ -2,9 +2,10 @@
 
 use crate::input::UserInput;
 use crate::runtime::compaction::CompactOrigin;
-use crate::runtime::control::{command_binding, command_canonical_bytes};
+use crate::runtime::control::{CommandInput, command_binding, command_input};
 use crate::runtime::driver::{Driver, EffectDecisionTombstone};
 use crate::runtime::durable::turn_recovery::observe_live_abandonment;
+use crate::runtime::operation_record::typed::{CommandPhase, CommandReport, Phase};
 use crate::runtime::terminal::{
     cancelled_error, insert_known_turn, queued_turn_machine, remove_known_turn,
 };
@@ -15,8 +16,8 @@ use crate::runtime::{
 use crate::{
     ActorCommandEffect, ActorCommandReply, ActorControl, AgentError, AgentErrorKind,
     AgentEventKind, CancellationStatus, CommandAck, CommandId, ControlError, ControlErrorKind,
-    DurableOperationState, EffectDecisionRef, EffectDecisionResolution, EventContext,
-    SessionStoreError, SteeringStatus, StoreAdmission, TurnCommand, TurnControl, TurnUsage,
+    EffectDecisionRef, EffectDecisionResolution, EventContext, SessionStoreError, SteeringStatus,
+    StoreAdmission, TurnCommand, TurnControl, TurnUsage,
 };
 use plakous_model::{
     Actor, ConversationItem, Digest, HistorySegment, HistorySegmentKind, Provenance, TurnId,
@@ -246,7 +247,7 @@ impl Driver {
     ) -> ActorCommandReply {
         let command_id = command.command_id().clone();
         let target_turn_id = command.target_turn_id();
-        let canonical_input = command_canonical_bytes(&command);
+        let canonical_input = command_input(&command);
         let binding = match command_binding(&command) {
             Ok(binding) => binding,
             Err(error) => return self.unrecorded_rejection(command_id, target_turn_id, error),
@@ -460,7 +461,7 @@ impl Driver {
         active: Option<&PromptCommand>,
         command_id: CommandId,
         binding: Digest,
-        canonical_input: Vec<u8>,
+        canonical_input: CommandInput,
         target_turn_id: TurnId,
         input: UserInput,
     ) -> ActorCommandReply {
@@ -524,7 +525,7 @@ impl Driver {
         active: Option<&PromptCommand>,
         command_id: CommandId,
         binding: Digest,
-        canonical_input: Vec<u8>,
+        canonical_input: CommandInput,
         turn_id: TurnId,
         input: UserInput,
     ) -> ActorCommandReply {
@@ -586,7 +587,7 @@ impl Driver {
             }
         };
         if let Err(error) = self
-            .transition_operation(turn_id, operation_id, DurableOperationState::Dispatched)
+            .transition_operation(turn_id, operation_id, Phase::Dispatched)
             .await
         {
             return self.command_persistence_failure(command_id, Some(turn_id), &error);
@@ -618,7 +619,7 @@ impl Driver {
         active: Option<&PromptCommand>,
         command_id: CommandId,
         binding: Digest,
-        canonical_input: Vec<u8>,
+        canonical_input: CommandInput,
         turn_id: TurnId,
     ) -> ActorCommandReply {
         let shared = self.known_turn(turn_id);
@@ -779,7 +780,7 @@ impl Driver {
         &mut self,
         command_id: CommandId,
         binding: Digest,
-        canonical_input: Vec<u8>,
+        canonical_input: CommandInput,
         input: UserInput,
         instruction: bool,
         follow_up: bool,
@@ -993,7 +994,7 @@ impl Driver {
         &mut self,
         command_id: CommandId,
         binding: Digest,
-        canonical_input: Vec<u8>,
+        canonical_input: CommandInput,
         turn_id: Option<TurnId>,
         effect: ActorCommandEffect,
     ) -> Result<(CommandAck, OperationId), AgentError> {
@@ -1035,7 +1036,7 @@ impl Driver {
         &mut self,
         command_id: CommandId,
         binding: Digest,
-        canonical_input: Vec<u8>,
+        canonical_input: CommandInput,
         turn_id: Option<TurnId>,
         error: ControlError,
     ) -> ActorCommandReply {
@@ -1266,13 +1267,13 @@ impl Driver {
             HistorySegment::new(HistorySegmentKind::Steering, items)
                 .map_err(|_| super::notices::notice_history_error())?,
         );
-        let applied_evidence =
-            crate::runtime::operation_record::typed::CommandReport::SteeringApplied
-                .to_component(None)?;
         for operation in &operations {
             plan.transitions.push((
                 *operation,
-                DurableOperationState::Completed(applied_evidence.clone()),
+                Phase::Command(CommandPhase::Settled {
+                    not_dispatched: false,
+                    report: CommandReport::SteeringApplied,
+                }),
             ));
             plan.finalize.insert(*operation);
         }

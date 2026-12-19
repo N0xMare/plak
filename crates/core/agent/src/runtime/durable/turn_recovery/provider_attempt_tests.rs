@@ -1,12 +1,53 @@
 use super::super::super::tests::landed_round_abandonment::{ExtraCall, cut_text_turn};
 use super::*;
-use crate::runtime::terminal::decode_terminal_result_record;
+use crate::runtime::operation_record::ProviderOutcome;
+use crate::runtime::operation_record::test_support::{outcome_record, with_response};
+use crate::runtime::operation_record::typed::{
+    AttemptEvidence, AttemptFold, AttemptOp, AttemptPhase, AttemptRequest, AttemptUnobserved,
+    CommandOp, PhaseKind, Request,
+};
 use plakous_model::{AttemptId, ModelError, ModelErrorKind, ModelResponse, Usage};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-fn records(source: &DriverState) -> Vec<DurableOperationRecord> {
+fn records(source: &DriverState) -> Vec<LedgerOperation> {
     source.ledger().operations().into_iter().cloned().collect()
+}
+
+/// The round's recorded outcome, its response now reporting usage.
+fn reported_outcome(provider: &LedgerOperation) -> TestResult<ProviderOutcome> {
+    let outcome = provider
+        .operation()
+        .as_attempt()
+        .and_then(AttemptOp::outcome)
+        .ok_or("completed")?
+        .clone();
+    let response = outcome.response().ok_or("response")?;
+    let reported = Usage::new(17, 5, 0, 0, 0);
+    let response = ModelResponse::new(
+        response.output().to_vec(),
+        response.finish().clone(),
+        Some(reported),
+        response.response_id().map(str::to_owned),
+        response.plan_digest(),
+    );
+    Ok(with_response(outcome, response))
+}
+
+/// `provider` as operation `op` whose newest phase is `phase` instead.
+fn with_newest_phase(
+    provider: &LedgerOperation,
+    op: u64,
+    phase: AttemptPhase,
+) -> TestResult<LedgerOperation> {
+    let Operation::Attempt(mut attempt) = provider.operation().clone() else {
+        return Err("attempt".into());
+    };
+    attempt.op = op;
+    *attempt.phases.last_mut().ok_or("last")? = phase;
+    let operation = Operation::Attempt(attempt);
+    operation.check()?;
+    Ok(LedgerOperation::new(operation))
 }
 
 #[tokio::test]
@@ -18,77 +59,44 @@ async fn recovery_terminal_counts_failed_and_retried_attempts_once() -> TestResu
         .find(|record| matches!(record.kind(), DurableOperationKind::Provider { .. }))
         .ok_or("provider")?;
     let turn_id = provider.turn().ok_or("turn")?;
-    let DurableOperationState::Completed(evidence) = provider.state() else {
-        return Err("completed".into());
-    };
-    let (tag, response) =
-        crate::runtime::operation_record::test_support::recorded_response_parts(evidence)?;
-    let reported = Usage::new(17, 5, 0, 0, 0);
-    let response = ModelResponse::new(
-        response.output().to_vec(),
-        response.finish().clone(),
-        Some(reported),
-        response.response_id().map(str::to_owned),
-        response.plan_digest(),
-    );
-    let response_evidence = runtime_component(
-        RuntimeComponentKind::Operation,
-        crate::runtime::operation_record::test_support::recorded_response_bytes(tag, response)?,
-    )?;
+    let response_outcome = reported_outcome(provider)?;
     // The earlier attempt hit the output limit and the driver decided its
     // retry; the retry is the newest round and landed the answer.
     {
         for control_transition_count in 0..=4 {
-            let failure = crate::runtime::operation_record::test_support::outcome_component(Err(
-                &AgentError::from_model(ModelError::new(
-                    ModelErrorKind::OutputLimit,
-                    "earlier attempt failed",
-                )),
-            ))?;
-            let failure = runtime_component(
-                RuntimeComponentKind::Operation,
-                crate::runtime::operation_record::test_support::recorded_decision_bytes(
-                    &failure,
-                    RoundDecision::RetryOutputLimit,
-                )?,
-            )?;
-            let failed = DurableOperationRecord::new(
+            let mut failure = outcome_record(Err(&AgentError::from_model(ModelError::new(
+                ModelErrorKind::OutputLimit,
+                "earlier attempt failed",
+            ))))?;
+            failure.decision = RoundDecision::RetryOutputLimit;
+            let root = ModelOperationRoot::Turn(turn_id);
+            let attempt = AttemptId::try_from(uuid::Uuid::from_u128(0xE8C_971))?;
+            let failed = LedgerOperation::new(Operation::new(
                 provider.operation_id(),
-                DurableOperationKind::Provider {
-                    root: ModelOperationRoot::Turn(turn_id),
-                    attempt_id: AttemptId::try_from(uuid::Uuid::from_u128(0xE8C_971))?,
+                &DurableOperationKind::Provider {
+                    root,
+                    attempt_id: attempt,
                 },
-                provider.request().clone(),
+                Request::Attempt(AttemptRequest::Projection(Box::new(
+                    crate::runtime::ledger_fixtures::round_projection(root, attempt)?,
+                ))),
                 vec![
-                    DurableOperationTransition::new(
-                        CheckpointId::try_from(uuid::Uuid::from_u128(0xE8C_972))?,
-                        DurableOperationState::Prepared,
-                    ),
-                    DurableOperationTransition::new(
-                        CheckpointId::try_from(uuid::Uuid::from_u128(0xE8C_973))?,
-                        DurableOperationState::Dispatched,
-                    ),
-                    DurableOperationTransition::new(
-                        CheckpointId::try_from(uuid::Uuid::from_u128(0xE8C_974))?,
-                        DurableOperationState::Completed(failure.clone()),
-                    ),
-                    DurableOperationTransition::new(
-                        CheckpointId::try_from(uuid::Uuid::from_u128(0xE8C_975))?,
-                        DurableOperationState::Finalized(failure),
-                    ),
+                    Phase::Attempt(AttemptPhase::Prepared),
+                    Phase::Dispatched,
+                    Phase::Attempt(AttemptPhase::Settled {
+                        not_dispatched: false,
+                        evidence: AttemptEvidence::Round(Box::new(failure)),
+                    }),
+                    Phase::Attempt(AttemptPhase::Folded(AttemptFold::Kept)),
                 ],
-            )?;
-            let mut transitions = provider.transitions().to_vec();
-            let last = transitions.last_mut().ok_or("last")?;
-            *last = DurableOperationTransition::new(
-                last.checkpoint_id(),
-                DurableOperationState::Completed(response_evidence.clone()),
-            );
-            let newest = DurableOperationRecord::new(
+            )?);
+            let newest = with_newest_phase(
+                provider,
                 provider.operation_id() + 1,
-                provider.kind().clone(),
-                provider.request().clone(),
-                transitions,
+                AttemptPhase::Settled {
+                    not_dispatched: false,
+                    evidence: AttemptEvidence::Round(Box::new(response_outcome.clone())),
+                },
             )?;
             let mut changed = original
                 .iter()
@@ -112,8 +120,7 @@ async fn recovery_terminal_counts_failed_and_retried_attempts_once() -> TestResu
                 )?
             };
             let fold = local_terminal_recovery_fold(&changed)?;
-            let (_, evidence) = fold.synthesized.as_ref().ok_or("terminal")?;
-            let terminal = decode_pending_terminal_record(evidence.bytes()).ok_or("decode")?;
+            let (_, terminal) = fold.synthesized.clone().ok_or("terminal")?;
             assert!(matches!(
                 terminal.outcome,
                 DurableTerminalOutcome::Completed(_)
@@ -133,11 +140,12 @@ async fn recovery_terminal_counts_failed_and_retried_attempts_once() -> TestResu
                 .into_iter()
                 .find(|record| matches!(record.kind(), DurableOperationKind::Command { .. }))
                 .ok_or("closed root")?;
-            let DurableOperationState::Finalized(evidence) = root.state() else {
+            let (true, Some(CommandReport::Terminal(finalized))) = (
+                root.is_folded(),
+                root.operation().as_command().and_then(CommandOp::report),
+            ) else {
                 return Err("root not finalized".into());
             };
-            let finalized =
-                decode_terminal_result_record(evidence.bytes()).ok_or("closed terminal")?;
             assert_eq!(finalized.usage, terminal.usage);
         }
     }
@@ -157,34 +165,12 @@ async fn an_abandoned_round_bills_no_usage_from_its_earlier_unknown_report() -> 
         .find(|record| matches!(record.kind(), DurableOperationKind::Provider { .. }))
         .ok_or("provider")?;
     let turn_id = provider.turn().ok_or("turn")?;
-    let DurableOperationState::Completed(evidence) = provider.state() else {
-        return Err("completed".into());
-    };
-    let (outcome, response) =
-        crate::runtime::operation_record::test_support::recorded_response_parts(evidence)?;
-    let reported = Usage::new(17, 5, 0, 0, 0);
-    let response = ModelResponse::new(
-        response.output().to_vec(),
-        response.finish().clone(),
-        Some(reported),
-        response.response_id().map(str::to_owned),
-        response.plan_digest(),
-    );
-    let report = runtime_component(
-        RuntimeComponentKind::Operation,
-        crate::runtime::operation_record::test_support::recorded_response_bytes(outcome, response)?,
-    )?;
-    let mut transitions = provider.transitions().to_vec();
-    let last = transitions.last_mut().ok_or("last")?;
-    *last = DurableOperationTransition::new(
-        last.checkpoint_id(),
-        DurableOperationState::OutcomeUnknown(report),
-    );
-    let unknown = DurableOperationRecord::new(
+    let unknown = with_newest_phase(
+        provider,
         provider.operation_id(),
-        provider.kind().clone(),
-        provider.request().clone(),
-        transitions,
+        AttemptPhase::Unresolved(AttemptUnobserved::Reported(AttemptEvidence::Round(
+            Box::new(reported_outcome(provider)?),
+        ))),
     )?;
     let changed = original
         .iter()
@@ -208,16 +194,13 @@ async fn an_abandoned_round_bills_no_usage_from_its_earlier_unknown_report() -> 
     let closed = close_as_unobserved(
         changed.ledger(),
         OperationId(provider.operation_id()),
-        &abandoned_operation_evidence()?,
-        CheckpointId::try_from(uuid::Uuid::from_u128(0xE8C_981))?,
+        false,
     )?;
     let round = closed
         .operation(provider.operation_id())
         .ok_or("closed round")?;
-    assert!(matches!(
-        round.transitions()[round.transitions().len() - 2].state(),
-        DurableOperationState::OutcomeUnknown(_)
-    ));
+    let phases = round.phase_kinds();
+    assert_eq!(phases[phases.len() - 2], PhaseKind::Unresolved);
     assert!(round.is_folded());
     let usage = terminal_turn_usage(&closed, turn_id)?;
     assert_eq!(usage.model_operations(), 1);

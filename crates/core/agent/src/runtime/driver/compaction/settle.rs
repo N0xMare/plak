@@ -2,17 +2,17 @@
 
 use super::{COMMITTED_PRESSURE_FOLD_CAP, CompactionAttempt, CompactionDetail, MeasuredSource};
 use crate::runtime::compaction::live::LiveCompaction;
+use crate::runtime::compaction::record::compaction_operation_bound;
 use crate::runtime::compaction::{
     CompactionCompletionError, DurableCompactionIdentity, ExactCompactionRuntime,
 };
 use crate::runtime::driver::Driver;
 use crate::runtime::durable::DurableSessionAddress;
 use crate::runtime::observation::committed_compaction_summary;
-use crate::runtime::operation_record::typed::settled_workflow_component;
-use crate::{
-    AgentCompactSessionOutcome, AgentError, AgentErrorKind, AgentSessionEndpointError,
-    DurableOperationState,
+use crate::runtime::operation_record::typed::{
+    AttemptEvidence, AttemptPhase, Phase, WorkflowPhase,
 };
+use crate::{AgentCompactSessionOutcome, AgentError, AgentErrorKind, AgentSessionEndpointError};
 use plakous_model::ModelResponse;
 
 impl Driver {
@@ -34,17 +34,26 @@ impl Driver {
             Err(error) => (error.clone(), None),
             Ok(response) => {
                 // Losing completion evidence after payment never authorizes replay.
-                let Ok(completed) = settled_workflow_component(&Ok(Box::new(response.clone())))
-                else {
+                if compaction_operation_bound(response).is_err() {
                     return Ok(recovery(self));
-                };
+                }
+                let summary = Box::new(response.clone());
                 if self
                     .transition_compaction_operations(
                         identity,
                         compaction,
                         provider,
                         identity.completed_checkpoint,
-                        DurableOperationState::Completed(completed),
+                        [
+                            Phase::Workflow(WorkflowPhase::Settled {
+                                not_dispatched: false,
+                                failure: None,
+                            }),
+                            Phase::Attempt(AttemptPhase::Settled {
+                                not_dispatched: false,
+                                evidence: AttemptEvidence::Summary(summary),
+                            }),
+                        ],
                     )
                     .await
                     .is_err()

@@ -21,8 +21,6 @@ pub enum OfflineReopenOutcome {
     ResolvesCompactionWorkflow,
     /// Resume restores an effect decision for the operator.
     RestoresEffectDecision,
-    /// Runtime open restores another release-owned working frame.
-    RestoresWorkingFrame,
     /// This working phase is outside the build's pure reopen closure.
     RefusesRecoveryScope,
 }
@@ -66,12 +64,8 @@ pub(super) fn inspect_exact(exact: &ExactSource) -> OfflineReopenInspection {
         CheckpointRecoveryVerdict::SettleWorkflow => {
             OfflineReopenOutcome::ResolvesCompactionWorkflow
         }
-        CheckpointRecoveryVerdict::Restore(_) => match recovery_phase {
-            Some(SessionRecoveryPhase::EffectDecision) => {
-                OfflineReopenOutcome::RestoresEffectDecision
-            }
-            _ => OfflineReopenOutcome::RestoresWorkingFrame,
-        },
+        // The only restorable working phase is an effect decision.
+        CheckpointRecoveryVerdict::Restore => OfflineReopenOutcome::RestoresEffectDecision,
         CheckpointRecoveryVerdict::Refuse => OfflineReopenOutcome::RefusesRecoveryScope,
     };
     OfflineReopenInspection {

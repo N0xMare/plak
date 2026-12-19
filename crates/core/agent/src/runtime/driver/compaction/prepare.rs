@@ -17,11 +17,10 @@ use crate::runtime::compaction::{
 use crate::runtime::context::pending_user_segment;
 use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::driver::Driver;
-use crate::runtime::operation_record::typed::{AttemptRequest, CompactionRequest};
+use crate::runtime::operation_record::typed::{AttemptRequest, CompactionRequest, Operation};
 use crate::runtime::operation_record::working_lifecycle_for_root;
 use crate::{
     AgentCompactSessionOutcome, AgentError, AgentSessionEndpointError, DurableOperationKind,
-    DurableOperationRecord, DurableOperationState, DurableOperationTransition,
 };
 use plakous_model::{
     ContextHistoryPlan, ModelCacheAffinity, ModelError, ModelErrorKind, ModelErrorPhase,
@@ -314,37 +313,29 @@ impl Driver {
         let provider_operation = self.take_operation_id()?;
         let root = ModelOperationRoot::SessionWorkflow(identity.workflow_id);
         let compaction_request =
-            CompactionRequest::Paid(Box::new(request_record.clone())).to_component()?;
+            CompactionRequest::Paid(Box::new(request_record.clone())).bounded()?;
         let provider_request =
-            AttemptRequest::Prepared(Box::new(prepared_record.clone())).to_component(root)?;
+            AttemptRequest::Prepared(Box::new(prepared_record.clone())).bounded(root)?;
         let mut ledger = self.authority.checkpoint().ledger().clone();
         for record in [
-            DurableOperationRecord::new(
+            Operation::prepared(
                 compaction_operation.0,
-                DurableOperationKind::Compaction {
+                &DurableOperationKind::Compaction {
                     workflow_id: identity.workflow_id,
                 },
                 compaction_request,
-                vec![DurableOperationTransition::new(
-                    identity.prepared_checkpoint,
-                    DurableOperationState::Prepared,
-                )],
             ),
-            DurableOperationRecord::new(
+            Operation::prepared(
                 provider_operation.0,
-                DurableOperationKind::Provider {
+                &DurableOperationKind::Provider {
                     root,
                     attempt_id: identity.attempt_id,
                 },
                 provider_request,
-                vec![DurableOperationTransition::new(
-                    identity.prepared_checkpoint,
-                    DurableOperationState::Prepared,
-                )],
             ),
         ] {
             ledger = ledger
-                .append_operation(record.map_err(runtime_manifest_error)?)
+                .append_new(record.map_err(runtime_manifest_error)?)
                 .map_err(runtime_manifest_error)?;
         }
         let lifecycle = working_lifecycle_for_root(

@@ -86,8 +86,8 @@ are not prerequisites or authority for current behavior.
 - Remove obsolete paths rather than preserve backward compatibility outside
   [the persisted-version rules](docs/spec/00-overview.md#persisted-versions).
   Bump the runtime epoch only when persisted runtime encoding changes.
-  Read the current and previous epoch in place on non-cut bumps. Epoch 42
-  is the last declared cut; an epoch-41 or older store is refused in place
+  Read the current and previous epoch in place on non-cut bumps. Epoch 43
+  is the last declared cut; an epoch-42 or older store is refused in place
   and its settled sessions cross by export and import. Session export,
   runner job retention and the credential gateway support the current and
   previous version of their own formats; additive in-place store revisions

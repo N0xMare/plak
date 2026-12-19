@@ -1,6 +1,7 @@
-//! Epoch-42 rows: what one session's store holds and the deltas one commit
+//! Epoch-43 rows: what one session's store holds and the deltas one commit
 //! applies. Every value is plain data the store writes and reads back
-//! without interpreting history, provider state or recovery decisions.
+//! without interpreting history, provider state or recovery decisions; an
+//! operation phase's body is the typed phase the agent encodes.
 
 use plakous_model::{
     AttemptId, BranchId, CallId, CheckpointId, HistorySegment, LineId, ModelOperationRoot,
@@ -13,9 +14,12 @@ use crate::control::CommandId;
 use crate::feed::{FeedSeq, FeedTail};
 
 /// Runtime format epoch of the row store.
-pub const ROW_FORMAT_EPOCH: u32 = 42;
+pub const ROW_FORMAT_EPOCH: u32 = 43;
+/// The oldest runtime format epoch this build reads in place. A store of an
+/// older epoch is refused; its settled sessions cross by export and import.
+pub const OLDEST_ROW_FORMAT_EPOCH: u32 = 43;
 /// Schema revision of the row store.
-pub const ROW_SCHEMA_REVISION: u32 = 29;
+pub const ROW_SCHEMA_REVISION: u32 = 30;
 /// Largest stored part of one history segment.
 pub const ITEM_PART_BYTES: usize = 256 * 1024;
 /// Largest unchunked provider state, named value or job record.
@@ -109,6 +113,8 @@ pub struct SegmentRow {
 pub enum CallKind {
     /// A tool effect.
     Effect,
+    /// A pending decision on a tool effect.
+    Decision,
     /// A process session.
     ProcessSession,
 }
@@ -122,17 +128,15 @@ pub enum CallOutcome {
     Failed,
     /// It never ran.
     NotRun,
-    /// It may have run; its outcome is unknown.
-    OutcomeUnknown,
 }
 
 /// Identity of one call, recorded once on its `prepared` row.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CallIntent {
-    /// Model attempt that emitted the call.
-    pub attempt: AttemptId,
-    /// Canonical call identity.
-    pub call: CallId,
+    /// Model attempt that emitted the call; none for a process session.
+    pub attempt: Option<AttemptId>,
+    /// Canonical call identity; none for a process session.
+    pub call: Option<CallId>,
     /// Index of the call in its source response, when known.
     pub source_index: Option<u32>,
     /// Operation class.
@@ -152,12 +156,18 @@ pub enum CallPhase {
     Claimed,
     /// Handed to the executor; never run again.
     Dispatched,
+    /// It may have run; its outcome is not known.
+    Unresolved,
     /// Settled with an outcome.
     Settled(CallOutcome),
+    /// Its result is in history, or its turn closed it.
+    Folded,
+    /// An open root's retirement dropped it; reopen skips it.
+    Retired,
 }
 
 impl CallPhase {
-    /// The phase number, 1 to 5.
+    /// The phase number, 1 to 8.
     #[must_use]
     pub const fn number(self) -> u8 {
         match self {
@@ -165,7 +175,10 @@ impl CallPhase {
             Self::DecisionRequired => 2,
             Self::Claimed => 3,
             Self::Dispatched => 4,
-            Self::Settled(_) => 5,
+            Self::Unresolved => 5,
+            Self::Settled(_) => 6,
+            Self::Folded => 7,
+            Self::Retired => 8,
         }
     }
 }
@@ -179,8 +192,10 @@ pub struct CallPhaseRow {
     pub root: RootId,
     /// The phase reached.
     pub phase: CallPhase,
-    /// Intent, decision request or terminal report.
+    /// The typed phase.
     pub body: Option<Vec<u8>>,
+    /// Feed sequence of the commit that wrote it; zero in a delta.
+    pub seq: FeedSeq,
 }
 
 /// Why a paid provider dispatch was made.
@@ -203,10 +218,6 @@ pub enum AttemptOutcome {
     Failed,
     /// Nothing was sent.
     NotDispatched,
-    /// It may have been sent; its outcome is unknown.
-    OutcomeUnknown,
-    /// A compaction whose epoch was never published.
-    CompactionNotApplied,
 }
 
 /// One phase a paid provider dispatch reached.
@@ -221,10 +232,12 @@ pub enum AttemptPhase {
         /// Round number inside its root, when a round.
         round: Option<u32>,
     },
-    /// Sent without a journal locator.
+    /// Sent: the dispatch fence.
     Dispatched,
-    /// Bound to a relay journal; reads select the latest visible locator.
+    /// One relay retry. Every bound row is read, in commit order.
     Bound,
+    /// It may have been sent; its outcome is not known.
+    Unresolved,
     /// Settled. The single row per attempt that carries usage.
     Settled {
         /// The outcome.
@@ -232,17 +245,24 @@ pub enum AttemptPhase {
         /// Encoded usage, summed once per attempt.
         usage: Option<Vec<u8>>,
     },
+    /// Folded into its root's history, or closed with it.
+    Folded,
+    /// An open root's retirement dropped it; reopen skips it.
+    Retired,
 }
 
 impl AttemptPhase {
-    /// The phase number, 1 to 4.
+    /// The phase number, 1 to 7.
     #[must_use]
     pub const fn number(&self) -> u8 {
         match self {
             Self::Prepared { .. } => 1,
             Self::Dispatched => 2,
             Self::Bound => 3,
-            Self::Settled { .. } => 4,
+            Self::Unresolved => 4,
+            Self::Settled { .. } => 5,
+            Self::Folded => 6,
+            Self::Retired => 7,
         }
     }
 }
@@ -256,8 +276,10 @@ pub struct AttemptPhaseRow {
     pub root: RootId,
     /// The phase reached.
     pub phase: AttemptPhase,
-    /// Prepared projection or journal locator.
+    /// The typed phase.
     pub body: Option<Vec<u8>>,
+    /// Feed sequence of the commit that wrote it; zero in a delta.
+    pub seq: FeedSeq,
 }
 
 /// One recorded command and the reply a redelivery gets.
@@ -380,6 +402,8 @@ pub enum RowDelta {
     Command(CommandRow),
     /// Releases an expired command identity as part of ledger retirement.
     ForgetCommand(CommandId),
+    /// Deletes an operation's progress row once retention dropped it.
+    ForgetOperation(u64),
     /// Changes provider state.
     ProviderState(ProviderStateWrite),
     /// Replaces the encoded runtime context state.
@@ -397,7 +421,7 @@ pub struct OpenRoot {
     pub root: RootRow,
     /// Every phase row of its calls, by operation and phase.
     pub calls: Vec<CallPhaseRow>,
-    /// Every phase row of its attempts, by attempt and phase.
+    /// Every phase row of its attempts, by attempt, then in commit order.
     pub attempts: Vec<AttemptPhaseRow>,
 }
 

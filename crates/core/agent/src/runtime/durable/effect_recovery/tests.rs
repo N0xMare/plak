@@ -8,12 +8,13 @@ use super::{
     ToolResultKind, effect_evidence_matches_ledger, retained_evidence_matches,
     terminal_tool_execution, validate_retained_effect,
 };
-use crate::runtime::operation_record::operation_binding_component;
-use crate::runtime::operation_record::typed::{CallReport, effect_report};
-use crate::{
-    CheckpointId, DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, ReconstructiveComponent,
+use crate::runtime::LedgerOperation;
+use crate::runtime::ledger_fixtures;
+use crate::runtime::operation_record::call_rows_at;
+use crate::runtime::operation_record::typed::{
+    CallPhase, CallReport, CallRequest, CallUnobserved, Operation, Phase, Request,
 };
+use crate::{CheckpointId, DurableOperationKind, SessionStoreError};
 
 type TestError = Box<dyn std::error::Error>;
 
@@ -25,49 +26,36 @@ fn digest(label: &[u8]) -> Result<Digest, TestError> {
     )?)
 }
 
-fn component(label: &[u8]) -> Result<ReconstructiveComponent, TestError> {
-    Ok(operation_binding_component(digest(label)?)?)
-}
-
-fn checkpoint(value: u128) -> Result<CheckpointId, TestError> {
-    Ok(CheckpointId::try_from(uuid::Uuid::from_u128(value))?)
-}
-
-/// One effect record carried through the given states, in order.
-fn effect_record(states: Vec<DurableOperationState>) -> Result<DurableOperationRecord, TestError> {
-    let kind = DurableOperationKind::Effect {
-        turn_id: TurnId::try_from(uuid::Uuid::from_u128(900))?,
-        attempt_id: AttemptId::try_from(uuid::Uuid::from_u128(901))?,
-        call_id: CallId::try_from(uuid::Uuid::from_u128(902))?,
-        source_index: 0,
-    };
-    let mut states = states.into_iter().enumerate();
-    let (_, first) = states
-        .next()
-        .ok_or("the fixture needs at least one state")?;
-    let mut record = DurableOperationRecord::new(
+/// One mutating effect carried through `phases` after its prepared one.
+fn effect_record(phases: Vec<CallPhase>) -> Result<LedgerOperation, TestError> {
+    let prepared = ledger_fixtures::mutating_effect(
         1,
-        kind,
-        component(b"request")?,
-        vec![DurableOperationTransition::new(checkpoint(910)?, first)],
+        TurnId::try_from(uuid::Uuid::from_u128(900))?,
+        AttemptId::try_from(uuid::Uuid::from_u128(901))?,
+        recovery_call()?,
     )?;
-    for (index, state) in states {
-        let at = checkpoint(910_u128.saturating_add(index as u128))?;
-        record = record.append_transition(DurableOperationTransition::new(at, state))?;
+    if phases.is_empty() {
+        return Ok(prepared);
     }
-    Ok(record)
+    Ok(LedgerOperation::new(
+        prepared
+            .operation()
+            .append(phases.into_iter().map(Phase::Call))?,
+    ))
 }
 
-/// A claim the caller can present, and the evidence the ledger holds for it.
-fn claimed() -> Result<(ReconstructiveComponent, Digest), TestError> {
-    let evidence = component(b"claim")?;
-    let integrity = evidence.integrity();
-    Ok((evidence, integrity))
+/// A claim the caller can present, and the digest the ledger binds it by.
+fn claimed() -> Result<(CallPhase, Digest), TestError> {
+    let phase = ledger_fixtures::claimed()?;
+    let CallPhase::Claimed { digest, .. } = phase else {
+        return Err("a claim phase".into());
+    };
+    Ok((phase, digest))
 }
 
 #[test]
 fn a_prepared_effect_matches_only_an_unclaimed_request() -> Result<(), TestError> {
-    let record = effect_record(vec![DurableOperationState::Prepared])?;
+    let record = effect_record(Vec::new())?;
     // No claim was ever taken, so no claim digest is the only truthful one.
     assert!(effect_evidence_matches_ledger(&record, None, false));
     assert!(effect_evidence_matches_ledger(&record, None, true));
@@ -82,10 +70,7 @@ fn a_prepared_effect_matches_only_an_unclaimed_request() -> Result<(), TestError
 #[test]
 fn a_claimed_effect_matches_its_own_claim_and_no_other() -> Result<(), TestError> {
     let (evidence, integrity) = claimed()?;
-    let record = effect_record(vec![
-        DurableOperationState::Prepared,
-        DurableOperationState::Claimed(evidence),
-    ])?;
+    let record = effect_record(vec![evidence])?;
     assert!(effect_evidence_matches_ledger(
         &record,
         Some(integrity),
@@ -105,11 +90,7 @@ fn a_claimed_effect_matches_its_own_claim_and_no_other() -> Result<(), TestError
 #[test]
 fn a_dispatched_effect_needs_both_the_prior_claim_and_the_dispatch() -> Result<(), TestError> {
     let (evidence, integrity) = claimed()?;
-    let record = effect_record(vec![
-        DurableOperationState::Prepared,
-        DurableOperationState::Claimed(evidence),
-        DurableOperationState::Dispatched,
-    ])?;
+    let record = effect_record(vec![evidence, CallPhase::Dispatched])?;
     assert!(effect_evidence_matches_ledger(
         &record,
         Some(integrity),
@@ -135,10 +116,9 @@ fn a_dispatched_effect_needs_both_the_prior_claim_and_the_dispatch() -> Result<(
 fn an_unknown_outcome_is_matched_the_same_way_as_a_dispatch() -> Result<(), TestError> {
     let (evidence, integrity) = claimed()?;
     let record = effect_record(vec![
-        DurableOperationState::Prepared,
-        DurableOperationState::Claimed(evidence),
-        DurableOperationState::Dispatched,
-        DurableOperationState::OutcomeUnknown(component(b"unknown")?),
+        evidence,
+        CallPhase::Dispatched,
+        CallPhase::Unresolved(CallUnobserved::Abandoned),
     ])?;
     assert!(effect_evidence_matches_ledger(
         &record,
@@ -166,28 +146,8 @@ fn only_the_named_successor_of_the_named_source_answers_for_evidence() -> Result
     let request = recovery_request(None)?;
     let identity = DurableEffectEvidenceIdentity::new(&request)?;
     let call = recovery_call()?;
-    let outcome = super::completed_tool_outcome_component(
-        &Ok(terminal_tool_execution(&call, &request)?),
-        super::effect_evidence_entry_id(identity.workflow)?,
-    )?;
-    let prepared = effect_record(vec![
-        DurableOperationState::Prepared,
-        DurableOperationState::Dispatched,
-    ])?;
-    let record = DurableOperationRecord::new(
-        prepared.operation_id(),
-        prepared.kind().clone(),
-        crate::runtime::continuation::runtime_component(
-            crate::RuntimeComponentKind::Operation,
-            serde_json::to_vec(&(digest(b"call")?, call))?,
-        )?,
-        prepared.transitions().to_vec(),
-    )?
-    .append_transition(DurableOperationTransition::new(
-        identity.evidence_checkpoint,
-        DurableOperationState::Completed(outcome),
-    ))?;
-    validate_retained_effect(&record, identity, &request)?;
+    let (rows, at) = retained_rows(&call, &request, identity)?;
+    validate_retained_effect(&rows, at, identity, &request)?;
 
     let mut foreign = request.clone();
     foreign.source.session_id = SessionId::try_from(uuid::Uuid::from_u128(799))?;
@@ -201,8 +161,88 @@ fn only_the_named_successor_of_the_named_source_answers_for_evidence() -> Result
     other_claim.claim_digest = Some(digest(b"invented")?);
     for retry in [foreign, other_branch, other_source, other_op, other_claim] {
         let identity = DurableEffectEvidenceIdentity::new(&retry)?;
-        assert!(validate_retained_effect(&record, identity, &retry).is_err());
+        assert!(validate_retained_effect(&rows, at, identity, &retry).is_err());
     }
+    Ok(())
+}
+
+/// The phase rows of a read-only effect prepared and dispatched before the
+/// evidence commit and settled with the presented outcome in it, and that
+/// commit's feed sequence.
+fn retained_rows(
+    call: &ToolCallBlock,
+    request: &DurableEffectEvidenceRecoveryRequest,
+    identity: DurableEffectEvidenceIdentity,
+) -> Result<
+    (
+        Vec<crate::session::rows::CallPhaseRow>,
+        crate::feed::FeedSeq,
+    ),
+    TestError,
+> {
+    let outcome = CallReport::effect(
+        super::effect_evidence_entry_id(identity.workflow)?,
+        &Ok(terminal_tool_execution(call, request)?),
+    )?;
+    let record = LedgerOperation::new(Operation::new(
+        1,
+        &DurableOperationKind::Effect {
+            turn_id: TurnId::try_from(uuid::Uuid::from_u128(900))?,
+            attempt_id: AttemptId::try_from(uuid::Uuid::from_u128(901))?,
+            call_id: call.call_id(),
+            source_index: 0,
+        },
+        Request::Call(CallRequest::Read {
+            binding: digest(b"call")?,
+            call: Box::new(call.clone()),
+        }),
+        vec![
+            Phase::Call(CallPhase::Prepared),
+            Phase::Dispatched,
+            Phase::Call(CallPhase::settled(outcome, false)),
+        ],
+    )?);
+    Ok((
+        call_rows_at(&record, &[1, 2, 3])?,
+        crate::feed::FeedSeq::new(3),
+    ))
+}
+
+/// N10: a retry after the head moved answers only from a settlement the
+/// evidence commit itself wrote, with the outcome now presented.
+#[test]
+fn a_retry_answers_only_from_the_evidence_commits_own_settlement() -> Result<(), TestError> {
+    let request = recovery_request(None)?;
+    let identity = DurableEffectEvidenceIdentity::new(&request)?;
+    let call = recovery_call()?;
+    let (rows, at) = retained_rows(&call, &request, identity)?;
+    validate_retained_effect(&rows, at, identity, &request)?;
+    // The same settlement read at another commit was committed elsewhere.
+    for elsewhere in [2, 4] {
+        let error = validate_retained_effect(
+            &rows,
+            crate::feed::FeedSeq::new(elsewhere),
+            identity,
+            &request,
+        )
+        .err()
+        .ok_or("a settlement of another commit answered")?;
+        assert_eq!(
+            error.store_error(),
+            Some(SessionStoreError::corrupt()),
+            "{error}"
+        );
+    }
+    // The evidence commit's own settlement with another outcome conflicts.
+    let mut other = request.clone();
+    other.outcome = ToolOutcome::success_text("another outcome")?;
+    let error = validate_retained_effect(&rows, at, identity, &other)
+        .err()
+        .ok_or("a different outcome answered")?;
+    assert_eq!(
+        error.store_error(),
+        Some(SessionStoreError::IdentityConflict)
+    );
     Ok(())
 }
 
@@ -233,17 +273,6 @@ fn retained_evidence_answers_only_for_the_same_outcome() -> Result<(), TestError
     let undispatched = execution("the tool wrote the file", false)?;
     assert!(!retained_evidence_matches(&undispatched, &expected));
 
-    // Decodable bytes under another tag are not this record.
-    let entry = plakous_model::EntryId::try_from(uuid::Uuid::from_u128(0xEFFE))?;
-    let under = |tag: &str| -> Result<bool, TestError> {
-        Ok(matches!(
-            effect_report(&serde_json::to_vec(&(tag, entry, &same))?),
-            Some(CallReport::Effect { result: Ok(_), .. })
-        ))
-    };
-    assert!(under("completed-tool-outcome-v1")?);
-    assert!(!under("completed-tool-outcome-v2")?);
-    assert!(!under("")?);
     Ok(())
 }
 
@@ -279,7 +308,6 @@ fn recovery_request(
 
 #[tokio::test]
 async fn prepared_undispatched_cut_refuses_external_success_evidence() -> Result<(), TestError> {
-    use crate::runtime::continuation::runtime_component;
     use crate::runtime::durable::tests::{
         SessionUpdateFixtureMode, landed_round_abandonment::completed_tool_round_cut,
     };
@@ -293,25 +321,17 @@ async fn prepared_undispatched_cut_refuses_external_success_evidence() -> Result
         .find(|record| matches!(record.kind(), DurableOperationKind::Effect { .. }))
         .ok_or("effect")?;
     let call = super::decode_effect_call(effect)?.into_call();
-    let request: crate::runtime::driver::DurableUndispatchedToolRequest = (
-        "proven-not-dispatched-tool-v1".into(),
-        digest(b"undispatched")?,
-        call,
-        plakous_model::EntryId::try_from(uuid::Uuid::from_u128(0xEFFF))?,
-        execution("not dispatched", false)?,
-    );
-    let rejected = DurableOperationRecord::new(
+    let rejected = LedgerOperation::new(Operation::new(
         effect.operation_id(),
-        effect.kind().clone(),
-        runtime_component(
-            crate::RuntimeComponentKind::Operation,
-            serde_json::to_vec(&request)?,
-        )?,
-        vec![DurableOperationTransition::new(
-            source.id(),
-            DurableOperationState::Prepared,
-        )],
-    )?;
+        effect.kind(),
+        Request::Call(CallRequest::Undispatched {
+            binding: digest(b"undispatched")?,
+            call: Box::new(call),
+            result_entry: plakous_model::EntryId::try_from(uuid::Uuid::from_u128(0xEFFF))?,
+            execution: Box::new(execution("not dispatched", false)?),
+        }),
+        vec![Phase::Call(CallPhase::Prepared)],
+    )?);
     let records = source
         .ledger()
         .operations()
@@ -349,34 +369,6 @@ async fn prepared_undispatched_cut_refuses_external_success_evidence() -> Result
 }
 
 #[test]
-fn undispatched_request_decoder_checks_the_recorded_tag() -> Result<(), TestError> {
-    for tag in ["proven-not-dispatched-tool-v1", "other-tool-v1"] {
-        let request: crate::runtime::driver::DurableUndispatchedToolRequest = (
-            tag.into(),
-            digest(b"request")?,
-            recovery_call()?,
-            plakous_model::EntryId::try_from(uuid::Uuid::from_u128(0xEFFF))?,
-            execution("not dispatched", false)?,
-        );
-        let original = effect_record(vec![DurableOperationState::Prepared])?;
-        let record = DurableOperationRecord::new(
-            original.operation_id(),
-            original.kind().clone(),
-            crate::runtime::continuation::runtime_component(
-                crate::RuntimeComponentKind::Operation,
-                serde_json::to_vec(&request)?,
-            )?,
-            original.transitions().to_vec(),
-        )?;
-        assert_eq!(
-            super::decode_effect_call(&record).is_ok(),
-            tag == "proven-not-dispatched-tool-v1"
-        );
-    }
-    Ok(())
-}
-
-#[test]
 fn recovered_terminal_execution_carries_the_presentation_subject() -> Result<(), TestError> {
     let call = recovery_call()?;
     let execution = terminal_tool_execution(&call, &recovery_request(Some("c1,c2"))?)?;
@@ -393,10 +385,15 @@ fn recovered_terminal_execution_carries_the_presentation_subject() -> Result<(),
 fn an_already_terminal_effect_matches_nothing() -> Result<(), TestError> {
     let (evidence, integrity) = claimed()?;
     let record = effect_record(vec![
-        DurableOperationState::Prepared,
-        DurableOperationState::Claimed(evidence),
-        DurableOperationState::Dispatched,
-        DurableOperationState::Completed(component(b"outcome")?),
+        evidence,
+        CallPhase::Dispatched,
+        CallPhase::settled(
+            CallReport::effect(
+                plakous_model::EntryId::try_from(uuid::Uuid::from_u128(0xEFFD))?,
+                &Ok(execution("outcome", true)?),
+            )?,
+            false,
+        ),
     ])?;
     // A completed effect is answered by retained call rows, never by fresh
     // evidence; letting evidence match here would overwrite a settled fact.

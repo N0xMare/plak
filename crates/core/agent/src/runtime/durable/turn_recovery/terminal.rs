@@ -1,15 +1,15 @@
 use super::{
     AgentError, AgentErrorKind, CommandId, DriverState, DurableCommandRecord, DurableOperationKind,
-    DurableOperationRecord, DurableOperationState, DurableTerminalOutcome,
-    LocalTerminalRecoveryFold, ModelOperationRoot, OperationId, PendingTerminalResultRecord,
-    RecoveryAction, RecoveryObligationKind, RoundDecision, RuntimeLifecycle,
-    RuntimeOperationLedger, RuntimeWorkingRoot, SessionStoreError, TERMINAL_RESULT_RECORD_VERSION,
-    TurnId, TurnUsage, WorkingRecoveryPhase, controls, pending_steering, provider_outcome, replay,
-    require_readable_provider_records, root_turn_command, terminal_record_for_command,
+    DurableTerminalOutcome, LocalTerminalRecoveryFold, ModelOperationRoot, OperationId,
+    PendingTerminalResultRecord, RecoveryAction, RecoveryObligationKind, RoundDecision,
+    RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot, SessionStoreError,
+    TERMINAL_RESULT_RECORD_VERSION, TurnId, TurnUsage, WorkingRecoveryPhase, controls,
+    pending_steering, provider_outcome, replay, root_turn_command, terminal_record_for_command,
     terminal_siblings, uncertain_process_state,
 };
+use crate::runtime::LedgerOperation;
 use crate::runtime::operation_record::OperationClass;
-use crate::runtime::operation_record::typed::{CommandReport, command_report, relay_unclaimed};
+use crate::runtime::operation_record::typed::CommandReport;
 use crate::runtime::terminal::response_segment;
 use plakous_model::ModelErrorKind;
 
@@ -43,7 +43,6 @@ pub(super) fn local_terminal_from_ledger(
             "working checkpoint is outside local terminal finalization scope",
         ));
     };
-    require_readable_provider_records(ledger, *turn_id)?;
     let root_command = root_turn_command(ledger, *turn_id)?;
     let root_operation = ledger
         .command_operation(root_command)
@@ -89,14 +88,12 @@ pub(super) fn local_terminal_from_ledger(
         if controls::same_turn_control(ledger, record, *turn_id)
             && obligation.kind() == RecoveryObligationKind::Command
             && matches!(
-                (record.state(), obligation.action()),
+                (record.class(), obligation.action()),
                 (
-                    DurableOperationState::Prepared,
+                    OperationClass::Prepared,
                     RecoveryAction::ProvenNotDispatched
                 ) | (
-                    DurableOperationState::Dispatched
-                        | DurableOperationState::Completed(_)
-                        | DurableOperationState::ProvenNotDispatched(_),
+                    OperationClass::Dispatched | OperationClass::Settled,
                     RecoveryAction::FinalizationRequired
                 )
             )
@@ -107,7 +104,7 @@ pub(super) fn local_terminal_from_ledger(
         if allow_uncertain_siblings
             && root_recorded
             && record.turn() == Some(*turn_id)
-            && terminal_siblings::uncertain_evidence(record, obligation)?.is_some()
+            && terminal_siblings::is_uncertain(record, obligation)
         {
             operations.push(OperationId(record.operation_id()));
             continue;
@@ -161,13 +158,11 @@ pub(super) fn local_terminal_from_ledger(
     if !operations.contains(&OperationId(root_operation.operation_id())) {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     }
-    let (DurableOperationState::Completed(evidence)
-    | DurableOperationState::ProvenNotDispatched(evidence)) = root_operation.state()
-    else {
-        return Err(AgentError::from_store(SessionStoreError::corrupt()));
-    };
-    let Ok(CommandReport::PendingTerminal(pending)) =
-        command_report(root_operation, evidence.bytes())
+    let Some(CommandReport::PendingTerminal(pending)) = root_operation
+        .operation()
+        .as_command()
+        .filter(|_| root_operation.class() == OperationClass::Settled)
+        .and_then(crate::runtime::operation_record::typed::CommandOp::report)
     else {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     };
@@ -190,10 +185,9 @@ pub(super) fn local_terminal_from_ledger(
                 .filter(|record| matches!(record.kind(), DurableOperationKind::Provider { .. }))
                 // Every provider record of the turn decoded above.
                 .filter(|record| {
-                    matches!(record.state(), DurableOperationState::Completed(_))
-                        && provider_outcome(record).is_ok_and(|outcome| {
-                            outcome.is_some_and(|outcome| outcome.response() == Some(response))
-                        })
+                    record.completed()
+                        && provider_outcome(record)
+                            .is_some_and(|outcome| outcome.response() == Some(response))
                 })
                 .collect::<Vec<_>>();
             if matching_providers.len() != 1 {
@@ -232,7 +226,7 @@ pub(super) fn local_terminal_from_ledger(
 fn landed_terminal_recovery_fold(
     checkpoint: &DriverState,
     command: &DurableCommandRecord,
-    root: &DurableOperationRecord,
+    root: &LedgerOperation,
     turn_id: TurnId,
 ) -> Result<LocalTerminalRecoveryFold, AgentError> {
     let refusal = || {
@@ -242,12 +236,10 @@ fn landed_terminal_recovery_fold(
         )
     };
     let ledger = checkpoint.ledger();
-    let (provider, recorded) = replay::newest_decision(ledger, turn_id)?.ok_or_else(refusal)?;
+    let (provider, recorded) = replay::newest_decision(ledger, turn_id).ok_or_else(refusal)?;
     if !matches!(
-        provider.state(),
-        DurableOperationState::Completed(_)
-            | DurableOperationState::ProvenNotDispatched(_)
-            | DurableOperationState::OutcomeUnknown(_)
+        provider.class(),
+        OperationClass::Settled | OperationClass::Unresolved
     ) || !matches!(
         recorded.decision,
         RoundDecision::Terminal | RoundDecision::FailTurn(_)
@@ -270,20 +262,10 @@ fn landed_terminal_recovery_fold(
             pending_steering(checkpoint, record, turn_id)
                 || record.class() == OperationClass::Settled
         } else {
-            match (record.kind(), record.state()) {
-                (
-                    DurableOperationKind::Command { .. },
-                    DurableOperationState::Completed(_)
-                    | DurableOperationState::ProvenNotDispatched(_),
-                ) => false,
-                (
-                    _,
-                    DurableOperationState::Completed(_)
-                    | DurableOperationState::ProvenNotDispatched(_),
-                ) => true,
-                (DurableOperationKind::ProcessSession { .. }, state) => {
-                    uncertain_process_state(state)
-                }
+            match (record.kind(), record.class()) {
+                (DurableOperationKind::Command { .. }, OperationClass::Settled) => false,
+                (_, OperationClass::Settled) => true,
+                (DurableOperationKind::ProcessSession { .. }, _) => uncertain_process_state(record),
                 _ => false,
             }
         };
@@ -355,7 +337,7 @@ fn landed_terminal_recovery_fold(
     let command_id = CommandId::new(command.command_id())
         .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
     let operation = OperationId(root.operation_id());
-    let evidence = CommandReport::PendingTerminal(Box::new(PendingTerminalResultRecord {
+    let evidence = Box::new(PendingTerminalResultRecord {
         remedy: match &recorded.decision {
             RoundDecision::FailTurn(shape) => shape.remedy,
             _ => None,
@@ -366,8 +348,7 @@ fn landed_terminal_recovery_fold(
         operation_id: operation,
         outcome,
         usage,
-    }))
-    .to_component(None)?;
+    });
     Ok(LocalTerminalRecoveryFold {
         synthesized: Some((operation, evidence)),
         command_id,
@@ -397,7 +378,7 @@ pub(super) fn terminal_turn_usage(
             "recovered turn usage overflows its counters",
         )
     };
-    let dispatched = |record: &DurableOperationRecord| record.dispatches().next().is_some();
+    let dispatched = |record: &LedgerOperation| !record.dispatches().is_empty();
     let mut usage = TurnUsage::default();
     usage
         .record_retired_local_tool_attempts(ledger.retired_attempts(turn_id))
@@ -414,14 +395,8 @@ pub(super) fn terminal_turn_usage(
             } => {
                 // Unclaimed relay evidence is never an outcome, so only a
                 // round without one can be the unclaimed closure.
-                let outcome = provider_outcome(record)?;
-                if outcome.is_none()
-                    && (!dispatched(record)
-                        || matches!(record.state(),
-                            DurableOperationState::ProvenNotDispatched(evidence)
-                            | DurableOperationState::Finalized(evidence)
-                                if relay_unclaimed(record, evidence)))
-                {
+                let outcome = provider_outcome(record);
+                if outcome.is_none() && (!dispatched(record) || record.relay_unclaimed()) {
                     continue;
                 }
                 let reported = outcome.and_then(|outcome| outcome.usage);

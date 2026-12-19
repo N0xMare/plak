@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 #[serde(deny_unknown_fields)]
 pub(in crate::runtime) struct ResidencyRequest {
     pub version: u32,
+    #[serde(with = "crate::runtime::operation_record::typed::stored_bytes::fixed")]
     pub workflow_id: SessionWorkflowId,
     pub operation_id: String,
     pub source_session: SessionId,
@@ -128,6 +129,7 @@ fn valid_plan_shape(plan: &ResidencyPlan) -> bool {
 #[serde(deny_unknown_fields)]
 pub(in crate::runtime) struct ResidencyEvidence {
     pub version: u32,
+    #[serde(with = "crate::runtime::operation_record::typed::stored_bytes::fixed")]
     pub workflow_id: SessionWorkflowId,
     pub source_checkpoint: CheckpointId,
     pub operation: Digest,
@@ -205,25 +207,28 @@ pub(in crate::runtime) fn publication(
 }
 
 pub(in crate::runtime) fn is_publication(
-    record: &crate::DurableOperationRecord,
+    record: &crate::runtime::LedgerOperation,
     workflow: SessionWorkflowId,
 ) -> bool {
     use crate::runtime::operation_record::typed::{
-        CompactionClose, CompactionRequest, Publication, compaction_close, compaction_request,
+        CompactionClose, CompactionRequest, Publication, WorkflowPhase,
     };
-    let Ok(CompactionRequest::Residency(request)) =
-        compaction_request(record.request().bytes(), workflow)
+    // The publication is the workflow's one phase: it is decided and
+    // published in one commit at its success checkpoint.
+    let Some(op) = record.operation().as_workflow() else {
+        return false;
+    };
+    let CompactionRequest::Residency(request) = &op.request else {
+        return false;
+    };
+    let [WorkflowPhase::Closed(CompactionClose::Published(Publication::Residency(evidence)))] =
+        op.phases.as_slice()
     else {
         return false;
     };
-    let crate::DurableOperationState::Finalized(component) = record.state() else {
+    if !request.admits(workflow) || !evidence.admits(workflow) {
         return false;
-    };
-    let Ok(CompactionClose::Published(Publication::Residency(evidence))) =
-        compaction_close(component.bytes(), workflow)
-    else {
-        return false;
-    };
+    }
     let source = crate::runtime::durable::DurableSessionAddress::new(
         request.source_session,
         request.source_branch,
@@ -253,6 +258,4 @@ pub(in crate::runtime) fn is_publication(
             evidence.after_input_tokens,
         )
         .is_ok()
-        && record.transitions().len() == 1
-        && record.transitions()[0].checkpoint_id() == identity.success_checkpoint
 }

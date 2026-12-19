@@ -1,7 +1,7 @@
 use super::*;
 use crate::feed::{FeedCompactReason, FeedFact, FeedWorkflowKind};
 use crate::runtime::operation_record::is_accepted_root;
-use crate::runtime::terminal::encode_terminal_result_record;
+use crate::runtime::operation_record::typed;
 use crate::runtime::{AbandonedTurnClaim, AbandonmentCause};
 
 #[tokio::test]
@@ -56,28 +56,38 @@ async fn turn_fence_workflow_after_recovery_required_closes_the_turn_not_an_endp
     // Seed the live-written shape: an in-turn fold remains open after the
     // root's RecoveryRequired publication leaves a SessionWorkflow head.
     let mut original_terminal = None;
-    let records = working.ledger().operations().into_iter().map(|record| {
-        let mut request = record.request().clone();
-        let mut transitions = record.transitions().to_vec();
-        if matches!(record.kind(), DurableOperationKind::Compaction { workflow_id } if *workflow_id == identity.workflow_id) {
-            let mut paid: crate::runtime::compaction::DurableCompactionRequestRecord = serde_json::from_slice(request.bytes())?;
-            paid.turn_fence = true;
-            request = runtime_component(RuntimeComponentKind::Operation, serde_json::to_vec(&paid)?)?;
-        }
-        if matches!(record.kind(), DurableOperationKind::Command { turn_id: Some(bound) } if *bound == turn_id) {
-            let last = transitions.last_mut().ok_or("root transition")?;
-            let DurableOperationState::Finalized(evidence) = last.state() else { return Err("root terminal".into()); };
-            let mut terminal = read_terminal_result_record(evidence.bytes()).map_err(|error| error.detail())?;
-            terminal.outcome = DurableTerminalOutcome::RecoveryRequired(DurableAgentError::from_error(
-                &AgentError::new(AgentErrorKind::OutcomeUnknown, "turn-fence compaction remains uncertain"),
-            )?);
-            original_terminal = Some(terminal.clone());
-            *last = DurableOperationTransition::new(last.checkpoint_id(), DurableOperationState::Finalized(
-                runtime_component(RuntimeComponentKind::Operation, encode_terminal_result_record(&terminal)?)?
-            ));
-        }
-        Ok(DurableOperationRecord::new(record.operation_id(), record.kind().clone(), request, transitions)?)
-    }).collect::<TestResult<Vec<_>>>()?;
+    let records = working
+        .ledger()
+        .operations()
+        .into_iter()
+        .map(|record| {
+            let mut operation = record.operation().clone();
+            match &mut operation {
+                Operation::Workflow(workflow) if workflow.workflow == identity.workflow_id => {
+                    let typed::CompactionRequest::Paid(paid) = &mut workflow.request else {
+                        return Err("paid workflow request".into());
+                    };
+                    paid.turn_fence = true;
+                }
+                Operation::Command(command) if command.turn == Some(turn_id) => {
+                    let Some(CommandPhase::Closed(CommandReport::Terminal(terminal))) =
+                        command.phases.last_mut()
+                    else {
+                        return Err("root terminal".into());
+                    };
+                    terminal.outcome = DurableTerminalOutcome::RecoveryRequired(
+                        DurableAgentError::from_error(&AgentError::new(
+                            AgentErrorKind::OutcomeUnknown,
+                            "turn-fence compaction remains uncertain",
+                        ))?,
+                    );
+                    original_terminal = Some(DurableTerminalResultRecord::clone(terminal));
+                }
+                _ => {}
+            }
+            Ok(LedgerOperation::new(operation))
+        })
+        .collect::<TestResult<Vec<_>>>()?;
     let cut = checkpoint_with_compaction_records(&working, identity, records)?;
     assert!(matches!(
         cut.lifecycle(),
@@ -93,8 +103,21 @@ async fn turn_fence_workflow_after_recovery_required_closes_the_turn_not_an_endp
         // real dispatch cut. Keep the live-written attempt and history rows.
         let mut state = lock_mutex(&store.state);
         let prior = DriverState::from_rows(&state.at(source.checkpoint_id)?)?;
+        // No commit rewrites a closed root's terminal in place, so write its
+        // command row as a commit that first records the root would.
+        let unwritten = checkpoint_with_compaction_records(
+            &prior,
+            identity,
+            prior
+                .ledger()
+                .operations()
+                .into_iter()
+                .filter(|record| Some(record.operation_id()) != root_command.op())
+                .cloned()
+                .collect(),
+        )?;
         let rows = state.live.as_mut().ok_or("dispatch cut")?;
-        for change in crate::runtime::operation_record::operation_rows(&prior, &cut)? {
+        for change in crate::runtime::operation_record::operation_rows(&unwritten, &cut)? {
             if let crate::session::rows::RowDelta::Command(command) = change {
                 let stored = rows
                     .commands

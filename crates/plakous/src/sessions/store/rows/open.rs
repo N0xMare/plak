@@ -16,15 +16,13 @@ use super::reads::live_segments;
 use crate::sessions::store::sql::{Row, Sql, bind};
 
 pub(super) const CALL_COLUMNS: &str = "op_id, phase, root_id, attempt_id, call_id, source_index,
-    kind, mutating, parent_op, outcome, body, body_len";
+    kind, mutating, outcome, body, body_len, seq";
 
 pub(super) fn decode_call(c: &impl Sql, id: &str, row: &Row<'_>) -> Result<CallPhaseRow> {
     let phase = match int_at(row, 1)? {
-        // No call has a composition parent any more.
-        1 if opt_int_at(row, 8)?.is_some() => return Err(corrupt()),
         1 => CallPhase::Prepared(CallIntent {
-            attempt: parse(&opt_text_at(row, 3)?.ok_or_else(corrupt)?)?,
-            call: parse(&opt_text_at(row, 4)?.ok_or_else(corrupt)?)?,
+            attempt: opt_text_at(row, 3)?.map(|text| parse(&text)).transpose()?,
+            call: opt_text_at(row, 4)?.map(|text| parse(&text)).transpose()?,
             source_index: opt_int_at(row, 5)?
                 .map(|index| u32::try_from(index).map_err(|_| corrupt()))
                 .transpose()?,
@@ -34,7 +32,10 @@ pub(super) fn decode_call(c: &impl Sql, id: &str, row: &Row<'_>) -> Result<CallP
         2 => CallPhase::DecisionRequired,
         3 => CallPhase::Claimed,
         4 => CallPhase::Dispatched,
-        5 => CallPhase::Settled(call_outcome(opt_int_at(row, 9)?.ok_or_else(corrupt)?)?),
+        5 => CallPhase::Unresolved,
+        6 => CallPhase::Settled(call_outcome(opt_int_at(row, 8)?.ok_or_else(corrupt)?)?),
+        7 => CallPhase::Folded,
+        8 => CallPhase::Retired,
         _ => return Err(corrupt()),
     };
     let op = uint_at(row, 0)?;
@@ -42,7 +43,8 @@ pub(super) fn decode_call(c: &impl Sql, id: &str, row: &Row<'_>) -> Result<CallP
         op,
         root: parse_root(&text_at(row, 2)?)?,
         phase,
-        body: Body::Call(op, i64::from(phase.number())).read(c, id, row, 10)?,
+        body: Body::Call(op, i64::from(phase.number())).read(c, id, row, 9)?,
+        seq: FeedSeq::new(uint_at(row, 11)?),
     })
 }
 
@@ -60,19 +62,23 @@ pub(super) fn decode_attempt(c: &impl Sql, id: &str, row: &Row<'_>) -> Result<At
         },
         2 => AttemptPhase::Dispatched,
         3 => AttemptPhase::Bound,
-        4 => AttemptPhase::Settled {
+        4 => AttemptPhase::Unresolved,
+        5 => AttemptPhase::Settled {
             outcome: attempt_outcome(opt_int_at(row, 6)?.ok_or_else(corrupt)?)?,
             usage: opt_blob_at(row, 7)?,
         },
+        6 => AttemptPhase::Folded,
+        7 => AttemptPhase::Retired,
         _ => return Err(corrupt()),
     };
     let attempt = text_at(row, 0)?;
+    let seq = int_at(row, 10)?;
     Ok(AttemptPhaseRow {
         attempt: parse(&attempt)?,
         root: parse_root(&text_at(row, 2)?)?,
-        body: Body::Attempt(&attempt, i64::from(phase.number()), int_at(row, 10)?)
-            .read(c, id, row, 8)?,
+        body: Body::Attempt(&attempt, i64::from(phase.number()), seq).read(c, id, row, 8)?,
         phase,
+        seq: FeedSeq::new(unsigned(seq)?),
     })
 }
 
@@ -90,15 +96,10 @@ pub(in crate::sessions::store) fn open<C: Sql>(
         let id = session.to_string();
         let open_root = all(
             c,
-            "SELECT root_id, command_id, admitted_seq, frame_kind FROM turns
+            "SELECT root_id, command_id, admitted_seq FROM turns
              WHERE session_id = ?1 AND terminal_seq IS NULL",
             bind![id],
             |r| {
-                // Only a provider server pause stored a frame, and this build
-                // does not resume one.
-                if opt_int_at(r, 3)?.is_some() {
-                    return Err(corrupt());
-                }
                 Ok((
                     RootRow {
                         root: parse_root(&text_at(r, 0)?)?,
@@ -126,9 +127,12 @@ pub(in crate::sessions::store) fn open<C: Sql>(
                 )?,
                 attempts: all(
                     c,
-                    &format!("SELECT {ATTEMPT_COLUMNS} FROM attempts a WHERE session_id = ?1 AND root_id = ?2
-                     AND (phase != 3 OR seq = (SELECT max(seq) FROM attempts b WHERE b.session_id = ?1
-                         AND b.attempt_id = a.attempt_id AND b.phase = 3)) ORDER BY attempt_id, phase"),
+                    // Every bound row is read, in commit order: each is one
+                    // relay retry the attempt recorded.
+                    &format!(
+                        "SELECT {ATTEMPT_COLUMNS} FROM attempts WHERE session_id = ?1
+                     AND root_id = ?2 ORDER BY attempt_id, seq, phase"
+                    ),
                     bind![id, text],
                     |r| decode_attempt(c, &id, r),
                 )?,
@@ -160,7 +164,9 @@ pub(in crate::sessions::store) fn open<C: Sql>(
                 Ok(CommandRow {
                     command: text_at(r, 0)?,
                     op: opt_int_at(r, 1)?.map(unsigned).transpose()?,
-                    record: Body::Command(&text_at(r, 0)?).read(c, &id, r, 2)?.ok_or_else(corrupt)?,
+                    record: Body::Command(&text_at(r, 0)?)
+                        .read(c, &id, r, 2)?
+                        .ok_or_else(corrupt)?,
                 })
             },
         )?;

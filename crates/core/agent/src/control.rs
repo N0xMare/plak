@@ -545,8 +545,6 @@ pub(crate) enum ActorCommandEffect {
     Cancel(CancellationStatus),
     EffectDecision(EffectDecisionStatus),
     Steer(SteeringStatus),
-    /// Read back from a shutdown receipt an earlier build retained.
-    Shutdown,
     Rejected,
 }
 

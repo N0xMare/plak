@@ -291,7 +291,6 @@ pub enum SessionRecoveryAction {
 pub struct RecoveryObligationReport {
     pub(super) operation_id: u64,
     pub(super) action: SessionRecoveryAction,
-    pub(super) request_identity: Digest,
 }
 
 /// Exact recovery-only opening report. It never carries an ordinary `Agent`.
@@ -316,18 +315,7 @@ impl RecoveryRequiredReport {
         else {
             return None;
         };
-        let obligations = obligations
-            .iter()
-            .copied()
-            .map(|obligation| {
-                checkpoint
-                    .ledger()
-                    .operations()
-                    .into_iter()
-                    .find(|record| record.operation_id() == obligation.operation_id())
-                    .map(|record| obligation_report(obligation, record.request_identity()))
-            })
-            .collect::<Option<Vec<_>>>()?;
+        let obligations = obligations.iter().copied().map(obligation_report).collect();
         Some(Self {
             locator,
             phase: recovery_phase_report(*recovery_phase),
@@ -345,10 +333,7 @@ pub(super) fn recovery_phase_report(phase: WorkingRecoveryPhase) -> SessionRecov
     }
 }
 
-pub(super) fn obligation_report(
-    obligation: RecoveryObligation,
-    request_identity: Digest,
-) -> RecoveryObligationReport {
+pub(super) fn obligation_report(obligation: RecoveryObligation) -> RecoveryObligationReport {
     let action = match obligation.action() {
         RecoveryAction::ProviderEvidenceRequired => SessionRecoveryAction::ProviderEvidenceRequired,
         RecoveryAction::EffectEvidenceRequired => SessionRecoveryAction::EffectEvidenceRequired,
@@ -359,7 +344,6 @@ pub(super) fn obligation_report(
     RecoveryObligationReport {
         operation_id: obligation.operation_id(),
         action,
-        request_identity,
     }
 }
 

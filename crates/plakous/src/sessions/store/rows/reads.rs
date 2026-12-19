@@ -153,20 +153,23 @@ pub(in crate::sessions::store) fn rows_at<C: Sql>(
         let (seq, _) = resolve(c, read.session, read.at)?;
         let id = read.session.to_string();
         match read.target {
-            RowTarget::Call(op) => Ok(RowsAt::Call(all(
-                c,
-                &format!(
-                    "SELECT {CALL_COLUMNS} FROM tool_calls WHERE session_id = ?1 AND op_id = ?2
-                     AND seq <= ?3 ORDER BY phase"
-                ),
-                bind![id, int(op)?, int(seq)?],
-                |r| decode_call(c, &id, r),
-            )?)),
+            RowTarget::Call(op) => Ok(RowsAt::Call {
+                phases: all(
+                    c,
+                    &format!(
+                        "SELECT {CALL_COLUMNS} FROM tool_calls WHERE session_id = ?1 AND op_id = ?2
+                         AND seq <= ?3 ORDER BY phase"
+                    ),
+                    bind![id, int(op)?, int(seq)?],
+                    |r| decode_call(c, &id, r),
+                )?,
+                at: FeedSeq::new(seq),
+            }),
+            // Every bound row is read, in commit order.
             RowTarget::Attempt(attempt) => Ok(RowsAt::Attempt(all(
                 c,
                 &format!("SELECT {ATTEMPT_COLUMNS} FROM attempts WHERE session_id = ?1 AND attempt_id = ?2
-                    AND seq <= ?3 AND (phase != 3 OR seq = (SELECT max(seq) FROM attempts WHERE session_id = ?1
-                        AND attempt_id = ?2 AND phase = 3 AND seq <= ?3)) ORDER BY phase"),
+                    AND seq <= ?3 ORDER BY seq, phase"),
                 bind![id, attempt.to_string(), int(seq)?],
                 |r| decode_attempt(c, &id, r),
             )?)),

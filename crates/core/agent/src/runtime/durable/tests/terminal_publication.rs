@@ -36,8 +36,8 @@ async fn mutating_tool_uses_one_durable_operation_from_intent_through_finalizati
             Arc::new(FixedClock::new(Timestamp::new(10, 0)?)),
             Arc::new(SystemIdGenerator),
         );
-    let semantic_store: Arc<dyn RowStore> = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(semantic_store, RuntimeDurability::Required)?;
+    let store = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create("create:one-effect-operation", builder)
         .await?;
@@ -47,10 +47,9 @@ async fn mutating_tool_uses_one_durable_operation_from_intent_through_finalizati
         "unexpected mutating outcome: {:?}",
         result.outcome()
     );
-    let effects = result
-        .checkpoint()
-        .ledger()
-        .operations()
+    // The closed turn's calls, from the phase rows that outlive its close.
+    let effects = store
+        .stored_calls(result.checkpoint().id())?
         .into_iter()
         .filter(|record| matches!(record.kind(), DurableOperationKind::Effect { .. }))
         .collect::<Vec<_>>();
@@ -60,17 +59,11 @@ async fn mutating_tool_uses_one_durable_operation_from_intent_through_finalizati
         "effect must not create a peer journal operation"
     );
     assert!(
-        effects[0]
-            .transitions()
-            .iter()
-            .any(|transition| matches!(transition.state(), DurableOperationState::Claimed(_))),
-        "effect transitions omitted the durable claim: {:?}",
-        effects[0].transitions()
+        effects[0].phase_kinds().contains(&PhaseKind::Claimed),
+        "effect phases omitted the durable claim: {:?}",
+        effects[0].phase_kinds()
     );
-    assert!(matches!(
-        effects[0].state(),
-        DurableOperationState::Finalized(_)
-    ));
+    assert!(effects[0].is_folded());
     agent.shutdown().await?;
     Ok(())
 }
@@ -110,18 +103,14 @@ async fn process_session_active_is_working_then_terminal_cleanup_finalizes_and_q
         result.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
-    let lifetimes = result
-        .checkpoint()
-        .ledger()
-        .operations()
+    // The closed turn's calls, from the phase rows that outlive its close.
+    let lifetimes = store
+        .stored_calls(result.checkpoint().id())?
         .into_iter()
         .filter(|record| matches!(record.kind(), DurableOperationKind::ProcessSession { .. }))
         .collect::<Vec<_>>();
     assert_eq!(lifetimes.len(), 1);
-    assert!(matches!(
-        lifetimes[0].state(),
-        DurableOperationState::Finalized(_)
-    ));
+    assert!(lifetimes[0].is_folded());
     assert!(
         lock_mutex(&tool.sessions)
             .as_ref()
@@ -138,11 +127,7 @@ async fn process_session_active_is_working_then_terminal_cleanup_finalizes_and_q
                     .iter()
                     .any(|record| {
                         matches!(record.kind(), DurableOperationKind::Effect { .. })
-                            && matches!(
-                                record.state(),
-                                DurableOperationState::Completed(_)
-                                    | DurableOperationState::ProvenNotDispatched(_)
-                            )
+                            && (record.class() == OperationClass::Settled)
                     })
                     .then_some(manifest.topology().branch_revision)
             })
@@ -157,7 +142,7 @@ async fn process_session_active_is_working_then_terminal_cleanup_finalizes_and_q
                     .iter()
                     .any(|record| {
                         matches!(record.kind(), DurableOperationKind::ProcessSession { .. })
-                            && matches!(record.state(), DurableOperationState::Dispatched)
+                            && (record.class() == OperationClass::Dispatched)
                     })
                     .then_some(manifest.topology().branch_revision)
             })
@@ -196,10 +181,8 @@ async fn sequential_process_sessions_cross_cap_without_losing_cleanup_proof() ->
         .with_scripted_tool_calls((0..commands).map(|index| (index, "probe", "{}".to_owned()))),
     );
     let (registry, tool) = session_update_registry(SessionUpdateFixtureMode::ExitedRetained)?;
-    let sessions = DurableSessionRuntime::current(
-        Arc::new(TestCreateStore::default()),
-        RuntimeDurability::Required,
-    )?;
+    let store = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:sequential-process-sessions",
@@ -222,19 +205,14 @@ async fn sequential_process_sessions_cross_cap_without_losing_cleanup_proof() ->
         result.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
-    let lifetimes = result
-        .checkpoint()
-        .ledger()
-        .operations()
+    // The closed turn's calls, from the phase rows that outlive its close.
+    let lifetimes = store
+        .stored_calls(result.checkpoint().id())?
         .into_iter()
         .filter(|record| matches!(record.kind(), DurableOperationKind::ProcessSession { .. }))
         .collect::<Vec<_>>();
     assert_eq!(lifetimes.len(), commands);
-    assert!(
-        lifetimes
-            .iter()
-            .all(|record| matches!(record.state(), DurableOperationState::Finalized(_)))
-    );
+    assert!(lifetimes.iter().all(LedgerOperation::is_folded));
     let next = agent
         .prompt("continue after cleanup")
         .await?
@@ -266,10 +244,8 @@ async fn exited_process_with_four_output_pages_remains_correlatable() -> TestRes
         .with_scripted_tool_calls((0..4).map(|index| (index, "probe", "{}".to_owned()))),
     );
     let (registry, tool) = session_update_registry(SessionUpdateFixtureMode::ExitedPaginated)?;
-    let sessions = DurableSessionRuntime::current(
-        Arc::new(TestCreateStore::default()),
-        RuntimeDurability::Required,
-    )?;
+    let store = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:exited-paginated-process-session",
@@ -285,18 +261,14 @@ async fn exited_process_with_four_output_pages_remains_correlatable() -> TestRes
         "unexpected paginated process outcome: {:?}",
         result.outcome()
     );
-    let lifetimes = result
-        .checkpoint()
-        .ledger()
-        .operations()
+    // The closed turn's calls, from the phase rows that outlive its close.
+    let lifetimes = store
+        .stored_calls(result.checkpoint().id())?
         .into_iter()
         .filter(|record| matches!(record.kind(), DurableOperationKind::ProcessSession { .. }))
         .collect::<Vec<_>>();
     assert_eq!(lifetimes.len(), 1);
-    assert!(matches!(
-        lifetimes[0].state(),
-        DurableOperationState::Finalized(_)
-    ));
+    assert!(lifetimes[0].is_folded());
     assert!(
         lock_mutex(&tool.sessions)
             .as_ref()
@@ -328,10 +300,8 @@ async fn foreground_joins_preserve_an_earlier_active_lifetime_past_the_cap() -> 
     );
     let (registry, tool) =
         session_update_registry(SessionUpdateFixtureMode::ActiveThenJoinedForeground)?;
-    let sessions = DurableSessionRuntime::current(
-        Arc::new(TestCreateStore::default()),
-        RuntimeDurability::Required,
-    )?;
+    let store = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:foreground-joins-after-active",
@@ -350,18 +320,14 @@ async fn foreground_joins_preserve_an_earlier_active_lifetime_past_the_cap() -> 
         "unexpected cleanup outcome: {:?}",
         result.outcome()
     );
-    let lifetimes = result
-        .checkpoint()
-        .ledger()
-        .operations()
+    // The closed turn's calls, from the phase rows that outlive its close.
+    let lifetimes = store
+        .stored_calls(result.checkpoint().id())?
         .into_iter()
         .filter(|record| matches!(record.kind(), DurableOperationKind::ProcessSession { .. }))
         .collect::<Vec<_>>();
     assert_eq!(lifetimes.len(), 1);
-    assert!(matches!(
-        lifetimes[0].state(),
-        DurableOperationState::Finalized(_)
-    ));
+    assert!(lifetimes[0].is_folded());
     agent.shutdown().await?;
     Ok(())
 }
@@ -388,10 +354,8 @@ async fn stale_active_after_joined_proof_eviction_keeps_lifetime_finalized() -> 
     );
     let (registry, tool) =
         session_update_registry(SessionUpdateFixtureMode::ActiveThenJoinedForegroundStale)?;
-    let sessions = DurableSessionRuntime::current(
-        Arc::new(TestCreateStore::default()),
-        RuntimeDurability::Required,
-    )?;
+    let store = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let agent = sessions
         .create(
             "create:stale-active-after-proof-eviction",
@@ -410,18 +374,85 @@ async fn stale_active_after_joined_proof_eviction_keeps_lifetime_finalized() -> 
         "unexpected stale Active outcome: {:?}",
         result.outcome()
     );
-    let lifetimes = result
-        .checkpoint()
-        .ledger()
-        .operations()
+    // The closed turn's calls, from the phase rows that outlive its close.
+    let lifetimes = store
+        .stored_calls(result.checkpoint().id())?
         .into_iter()
         .filter(|record| matches!(record.kind(), DurableOperationKind::ProcessSession { .. }))
         .collect::<Vec<_>>();
     assert_eq!(lifetimes.len(), 1);
-    assert!(matches!(
-        lifetimes[0].state(),
-        DurableOperationState::Finalized(_)
-    ));
+    assert!(lifetimes[0].is_folded());
+    agent.shutdown().await?;
+    Ok(())
+}
+
+/// A closed turn's process lifetimes leave the live ledger with its calls.
+/// No backend announces a session the close terminated as Active again; were
+/// one to, the update would record a second lifetime owned by the turn that
+/// reported it, as a reopened session always did, and the closed turn's
+/// rows would stay as they were.
+#[tokio::test]
+async fn an_active_update_for_a_closed_turns_session_records_a_new_lifetime() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let descriptor = durable_test_descriptor("test.route")?;
+    let model = Arc::new(
+        ArtifactModel::new(
+            descriptor.clone(),
+            artifact_authority(&descriptor, 1)?,
+            0,
+            92_710,
+            false,
+        )
+        .with_scripted_tool_calls([0, 2].map(|round| (round, "probe", "{}".to_owned()))),
+    );
+    let (registry, tool) = session_update_registry(SessionUpdateFixtureMode::ActiveAcrossTurns)?;
+    let store = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
+    let agent = sessions
+        .create(
+            "create:active-across-turns",
+            session_update_builder(workspace, model, registry)?,
+        )
+        .await?;
+    let lifetimes = |checkpoint| -> TestResult<Vec<LedgerOperation>> {
+        Ok(store
+            .stored_calls(checkpoint)?
+            .into_iter()
+            .filter(|record| matches!(record.kind(), DurableOperationKind::ProcessSession { .. }))
+            .collect())
+    };
+    let first = agent.prompt("start a process").await?.result().await?;
+    assert!(matches!(first.outcome(), TurnResultOutcome::Completed(_)));
+    let [closed] = lifetimes(first.checkpoint().id())?
+        .try_into()
+        .map_err(|_| "one lifetime after the first turn")?;
+    let second = agent.prompt("read it again").await?.result().await?;
+    assert!(
+        matches!(second.outcome(), TurnResultOutcome::Completed(_)),
+        "{:?}",
+        second.outcome()
+    );
+    assert_eq!(tool.dispatches.load(Ordering::Acquire), 2);
+    let [kept, reported] = lifetimes(second.checkpoint().id())?
+        .try_into()
+        .map_err(|_| "two lifetimes after the second turn")?;
+    assert!(kept == closed, "the closed turn's lifetime changed");
+    let identity = |record: &LedgerOperation| match record.kind() {
+        DurableOperationKind::ProcessSession {
+            turn_id,
+            session_id,
+            owner_generation,
+        } => Some((*turn_id, *session_id, *owner_generation)),
+        _ => None,
+    };
+    let (closed_turn, session, generation) = identity(&kept).ok_or("a process lifetime")?;
+    assert_eq!(
+        identity(&reported),
+        Some((second.turn_id(), session, generation))
+    );
+    assert_eq!(closed_turn, first.turn_id());
+    assert!(reported.is_folded());
     agent.shutdown().await?;
     Ok(())
 }
@@ -525,15 +556,14 @@ async fn process_session_sideband_is_committed_before_concurrent_boundary_error(
         result.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
+    // The closed turn's calls, from the phase rows that outlive its close.
     assert!(
-        result
-            .checkpoint()
-            .ledger()
-            .operations()
+        store
+            .stored_calls(result.checkpoint().id())?
             .into_iter()
             .any(|record| {
                 matches!(record.kind(), DurableOperationKind::ProcessSession { .. })
-                    && matches!(record.state(), DurableOperationState::Finalized(_))
+                    && record.is_folded()
             })
     );
     let correlated = lock_mutex(&store.accepted_commits)
@@ -541,7 +571,7 @@ async fn process_session_sideband_is_committed_before_concurrent_boundary_error(
         .any(|(stored, _)| {
             stored.ledger().operations().into_iter().any(|record| {
                 matches!(record.kind(), DurableOperationKind::ProcessSession { .. })
-                    && matches!(record.state(), DurableOperationState::Dispatched)
+                    && (record.class() == OperationClass::Dispatched)
             })
         });
     assert!(
@@ -555,14 +585,10 @@ async fn process_session_sideband_is_committed_before_concurrent_boundary_error(
                 let operations = stored.ledger().operations();
                 operations.iter().any(|record| {
                     matches!(record.kind(), DurableOperationKind::Effect { .. })
-                        && matches!(
-                            record.state(),
-                            DurableOperationState::Completed(_)
-                                | DurableOperationState::ProvenNotDispatched(_)
-                        )
+                        && (record.class() == OperationClass::Settled)
                 }) && operations.iter().any(|record| {
                     matches!(record.kind(), DurableOperationKind::ProcessSession { .. })
-                        && matches!(record.state(), DurableOperationState::Dispatched)
+                        && (record.class() == OperationClass::Dispatched)
                 })
             });
     assert!(
@@ -664,7 +690,7 @@ async fn process_session_working_reopen_abandons_and_never_redispatches() -> Tes
             let checkpoint = agent.checkpoint();
             if checkpoint.ledger().operations().into_iter().any(|record| {
                 matches!(record.kind(), DurableOperationKind::ProcessSession { .. })
-                    && matches!(record.state(), DurableOperationState::Dispatched)
+                    && (record.class() == OperationClass::Dispatched)
             }) && model.calls.load(Ordering::Acquire) >= 2
             {
                 break checkpoint;
@@ -719,7 +745,7 @@ async fn process_session_working_reopen_abandons_and_never_redispatches() -> Tes
             .operations()
             .into_iter()
             .filter(|record| matches!(record.kind(), DurableOperationKind::ProcessSession { .. }))
-            .all(|record| matches!(record.state(), DurableOperationState::Finalized(_)))
+            .all(LedgerOperation::is_folded)
     );
     assert_eq!(reopening_model.calls.load(Ordering::Acquire), 0);
     assert_eq!(reopening_tool.dispatches.load(Ordering::Acquire), 0);
@@ -969,13 +995,15 @@ async fn queued_cancel_is_one_atomic_publication_and_duplicate_safe() -> TestRes
                 DurableOperationKind::Command {
                     turn_id: Some(turn_id)
                 } if *turn_id == queued_turn_id
-            ) && record.transitions().len() > 1
+            ) && record.phase_count() > 1
         })
         .ok_or("queued root operation was not retained")?;
-    let terminal = match root.state() {
-        DurableOperationState::Finalized(evidence) => {
-            decode_terminal_result_record(evidence.bytes())
-        }
+    let terminal = match root
+        .operation()
+        .as_command()
+        .map(|command| command.phases.last())
+    {
+        Some(Some(CommandPhase::Closed(CommandReport::Terminal(terminal)))) => Some(terminal),
         _ => None,
     }
     .ok_or("queued root omitted canonical cancellation evidence")?;
@@ -990,11 +1018,14 @@ async fn queued_cancel_is_one_atomic_publication_and_duplicate_safe() -> TestRes
         .operations()
         .into_iter()
         .find(|record| {
-            record.transitions().len() == 1
-                && matches!(record.state(), DurableOperationState::Finalized(_))
-                && serde_json::from_slice::<DurableCommandEnvelope>(record.request().bytes())
-                    .is_ok_and(|envelope| {
-                        matches!(envelope.effect, DurableActorCommandEffect::CancelRequested)
+            record.phase_count() == 1
+                && record.is_folded()
+                && checkpoint
+                    .ledger()
+                    .operation_command(record)
+                    .map(DurableCommandRecord::effect)
+                    .is_some_and(|effect| {
+                        matches!(effect, DurableActorCommandEffect::CancelRequested)
                     })
         })
         .ok_or("atomic cancel operation was not finalized")?;
@@ -1056,7 +1087,7 @@ async fn terminal_checkpoint_failure_returns_exact_recovery_required_authority()
             .ledger()
             .operations()
             .into_iter()
-            .any(|record| matches!(record.state(), DurableOperationState::Completed(_)))
+            .any(LedgerOperation::completed)
     );
     assert_eq!(model.calls.load(Ordering::Acquire), 1);
     let _ = agent.shutdown().await;

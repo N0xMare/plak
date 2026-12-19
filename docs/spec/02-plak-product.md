@@ -278,8 +278,8 @@ versioned three ways:
 
 - **Runtime sessions.** Line objects store runtime sessions under chapter
   00's runtime rules: the same schema, format epochs and current-and-previous
-  epoch reads. A runtime format epoch cut is declared there. At the epoch-42
-  cut a line whose storage holds an epoch-41 session cannot open it; its
+  epoch reads. A runtime format epoch cut is declared there. At the epoch-43
+  cut a line whose storage holds an epoch-42 session cannot open it; its
   settled session crosses through the export document (section 2.5.1).
 - **Object stores and the object protocol.** Each changes revision in two
   phases (section 4.8): a build that introduces revision N+1 reads N and N+1

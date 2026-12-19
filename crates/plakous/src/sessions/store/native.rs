@@ -1,4 +1,4 @@
-//! The native epoch-42 row store: bundled SQLite, file-backed under a
+//! The native row store: bundled SQLite, file-backed under a
 //! process-lifetime lock, or `:memory:`.
 
 use std::ffi::OsString;
@@ -26,11 +26,11 @@ use super::MemoryStoreLimits;
 use super::rows::{self, Meta};
 use super::sql::map_error as sqlite;
 
-/// `application_id` of an epoch-42 store ("PLK6").
+/// `application_id` of a row store file ("PLK6").
 pub(super) const APPLICATION_ID: i64 = 0x504c_4b36;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// One process's handle to an epoch-42 store. Opening takes the next writer
+/// One process's handle to a row store. Opening takes the next writer
 /// generation; a file store also holds `<database>.lock` until dropped, so
 /// a second process is refused with `StoreOwned`.
 pub struct SqliteRowStore {
@@ -93,8 +93,9 @@ fn take_lock(database: &Path) -> Result<File, SessionStoreError> {
 }
 
 impl SqliteRowStore {
-    /// Opens or creates the store at `path`. An epoch-41 or foreign
-    /// database is refused and left unchanged.
+    /// Opens or creates the store at `path`. A store of another schema
+    /// revision, an older epoch or a foreign database is refused and left
+    /// unchanged.
     ///
     /// # Errors
     /// `StoreOwned` while another handle holds the lock, `UnsupportedSchema`
@@ -139,11 +140,17 @@ impl SqliteRowStore {
         }
         drop(database);
         connection.busy_timeout(BUSY_TIMEOUT).map_err(sqlite)?;
+        // On an existing file this pragma rewrites the header, so only a
+        // fresh file sets it; a refused store stays byte-identical.
+        if fresh {
+            connection
+                .execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")
+                .map_err(sqlite)?;
+        }
         connection
             .execute_batch(
-                "PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL;
-                 PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;
-                 PRAGMA trusted_schema = OFF;",
+                "PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;
+                 PRAGMA foreign_keys = ON; PRAGMA trusted_schema = OFF;",
             )
             .map_err(sqlite)?;
         let (generation, _) = rows::bootstrap(&mut connection, None)?;

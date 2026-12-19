@@ -1,7 +1,5 @@
 //! Single-terminal transitions, result records and error reconstruction.
 
-#[cfg(test)]
-use crate::RuntimeComponentKind;
 use crate::manifest::DriverState;
 use crate::runtime::cleanup::error_with_cleanup_disposition;
 use crate::runtime::control::usage_error;
@@ -19,9 +17,8 @@ use crate::state::{
 };
 use crate::{
     AgentError, AgentErrorKind, AgentEventKind, CheckpointId, CommandId, EventContext,
-    ReconstructiveComponent, SessionStoreError, TelemetryObservation, TelemetryObservationKind,
-    TelemetryTerminalStatus, ToolAuditIdentity, ToolCallObservation, ToolCallerLineageView,
-    TurnUsage,
+    SessionStoreError, TelemetryObservation, TelemetryObservationKind, TelemetryTerminalStatus,
+    ToolAuditIdentity, ToolCallObservation, ToolCallerLineageView, TurnUsage,
 };
 use plakous_model::{
     CancellationToken, Digest, HistoryError, HistorySegment, ModelError, ModelErrorKind,
@@ -834,11 +831,10 @@ pub(super) fn tool_error_kind_from_durable(kind: &str) -> Result<ToolRuntimeErro
     }
 }
 
+use super::operation_record::typed::CommandReport;
 #[cfg(test)]
-pub(in crate::runtime) use super::operation_record::typed::encode_pending_terminal_record;
-pub(in crate::runtime) use super::operation_record::typed::{
-    decode_pending_terminal_record, encode_terminal_result_record, read_terminal_result_record,
-};
+pub(in crate::runtime) use super::operation_record::typed::encode_terminal_result_record;
+pub(in crate::runtime) use super::operation_record::typed::read_terminal_result_record;
 
 /// Why stored bytes were not accepted as a terminal result record.
 ///
@@ -868,16 +864,14 @@ impl TerminalRecordRejection {
     }
 }
 
-pub(crate) fn valid_terminal_enrichment(turn_id: TurnId, before: &[u8], after: &[u8]) -> bool {
-    let (Ok(original), Ok(mut enriched)) = (
-        read_terminal_result_record(before),
-        read_terminal_result_record(after),
-    ) else {
-        return false;
-    };
+pub(crate) fn valid_terminal_enrichment(
+    turn_id: TurnId,
+    original: &DurableTerminalResultRecord,
+    enriched: &DurableTerminalResultRecord,
+) -> bool {
     if original.turn_id != turn_id
         || original.abandonment.is_some()
-        || enriched.abandonment.take().is_none()
+        || enriched.abandonment.is_none()
         || !matches!(
             original.outcome,
             DurableTerminalOutcome::RecoveryRequired(_)
@@ -885,7 +879,9 @@ pub(crate) fn valid_terminal_enrichment(turn_id: TurnId, before: &[u8], after: &
     {
         return false;
     }
-    encode_terminal_result_record(&enriched).is_ok_and(|bytes| bytes == before)
+    let mut stripped = enriched.clone();
+    stripped.abandonment = None;
+    stripped == *original
 }
 
 /// The `Option` form, for callers that only need "was there one".
@@ -987,25 +983,26 @@ fn json_field_at(bytes: &[u8], offset: usize) -> Option<String> {
 }
 
 pub(super) fn finalized_operation_evidence(
-    evidence: &ReconstructiveComponent,
+    evidence: &CommandReport,
     checkpoint_id: CheckpointId,
     conversation_identity: Digest,
-) -> Result<ReconstructiveComponent, AgentError> {
+) -> Result<CommandReport, AgentError> {
     finalized_operation_evidence_with(evidence, checkpoint_id, conversation_identity, None)
 }
 
 /// [`finalized_operation_evidence`] that attaches `abandonment` when the
 /// pending record is a cancellation. Any other outcome keeps `None`, so a
-/// plain cancel and every non-cancel finalization stay byte-identical.
+/// plain cancel and every non-cancel finalization stay as they were.
 pub(super) fn finalized_operation_evidence_with(
-    evidence: &ReconstructiveComponent,
+    evidence: &CommandReport,
     checkpoint_id: CheckpointId,
     conversation_identity: Digest,
     abandonment: Option<crate::runtime::AbandonedTurnReport>,
-) -> Result<ReconstructiveComponent, AgentError> {
-    let Some(pending) = decode_pending_terminal_record(evidence.bytes()) else {
+) -> Result<CommandReport, AgentError> {
+    let CommandReport::PendingTerminal(pending) = evidence else {
         return Ok(evidence.clone());
     };
+    let pending = PendingTerminalResultRecord::clone(pending);
     CommandId::new(&pending.command_id).map_err(|_| {
         AgentError::new(
             AgentErrorKind::Session,
@@ -1016,20 +1013,20 @@ pub(super) fn finalized_operation_evidence_with(
         DurableTerminalOutcome::Cancelled(_) => abandonment,
         _ => None,
     };
-    let record = DurableTerminalResultRecord {
-        version: TERMINAL_RESULT_RECORD_VERSION,
-        command_id: pending.command_id,
-        turn_id: pending.turn_id,
-        operation_id: pending.operation_id,
-        checkpoint_id,
-        conversation_identity,
-        outcome: pending.outcome,
-        usage: pending.usage,
-        abandonment,
-        remedy: pending.remedy,
-    };
-    crate::runtime::operation_record::typed::CommandReport::Terminal(Box::new(record))
-        .to_component(None)
+    Ok(CommandReport::Terminal(Box::new(
+        DurableTerminalResultRecord {
+            version: TERMINAL_RESULT_RECORD_VERSION,
+            command_id: pending.command_id,
+            turn_id: pending.turn_id,
+            operation_id: pending.operation_id,
+            checkpoint_id,
+            conversation_identity,
+            outcome: pending.outcome,
+            usage: pending.usage,
+            abandonment,
+            remedy: pending.remedy,
+        },
+    )))
 }
 
 pub(super) fn remove_known_turn(
@@ -1362,28 +1359,24 @@ pub(in crate::runtime) fn terminal_turn_result(
 pub(crate) fn checkpoint_retained_history(checkpoint: &DriverState) -> BTreeSet<CheckpointId> {
     const RETAINED_TERMINAL_RESULTS: usize = 4;
     const RETAINED_COMPACTION_SOURCES: usize = 4;
-    use super::operation_record::typed::{CompactionRequest, compaction_request};
+    use super::operation_record::typed::CompactionRequest;
 
     let operations = checkpoint.ledger().operations();
     let terminals = operations
         .iter()
-        .filter_map(|operation| match operation.state() {
-            crate::DurableOperationState::Finalized(evidence) => {
-                read_terminal_result_record(evidence.bytes()).ok()
-            }
-            _ => None,
-        })
-        .map(|terminal| terminal.checkpoint_id)
+        .filter(|operation| operation.is_folded())
+        .filter_map(
+            |operation| match operation.operation().as_command()?.report()? {
+                CommandReport::Terminal(terminal) => Some(terminal.checkpoint_id),
+                _ => None,
+            },
+        )
         .collect::<Vec<_>>();
     let sources = operations
         .iter()
-        .filter_map(|operation| match (operation.kind(), operation.state()) {
-            (
-                crate::DurableOperationKind::Compaction { workflow_id },
-                crate::DurableOperationState::Finalized(_),
-            ) => compaction_request(operation.request().bytes(), *workflow_id).ok(),
-            _ => None,
-        })
+        .filter(|operation| operation.is_folded())
+        .filter_map(|operation| operation.operation().as_workflow())
+        .map(|workflow| workflow.request.clone())
         // The source every compaction request names, whatever its pass.
         .map(|request| match request {
             CompactionRequest::Paid(request) => request.source_checkpoint,
@@ -1432,12 +1425,11 @@ mod exact_terminal_tests {
         reason = "unit test assertions"
     )]
     use super::*;
-    use crate::runtime::continuation::runtime_component;
-    use crate::{
-        DurableCommandDisposition, DurableCommandRecord, DurableOperationKind,
-        DurableOperationRecord, DurableOperationState, DurableOperationTransition,
-        RuntimeOperationLedger,
+    use crate::runtime::LedgerOperation;
+    use crate::runtime::operation_record::typed::{
+        CommandPhase, CommandReport, Operation, Phase, Request,
     };
+    use crate::{DurableCommandRecord, DurableOperationKind, RuntimeOperationLedger};
 
     #[test]
     fn matching_finalized_terminal_corruption_is_not_a_nonmatch() {
@@ -1456,31 +1448,46 @@ mod exact_terminal_tests {
             1,
             Some(turn),
             binding,
-            runtime_component(RuntimeComponentKind::Command, bytes.clone()).unwrap(),
-            DurableCommandDisposition::Accepted,
+            crate::runtime::DurableCommandKind::Start,
+            bytes,
+            crate::runtime::DurableActorCommandEffect::Root,
             None,
         )
         .unwrap()
         .with_op(1)
         .unwrap();
-        let operation = DurableOperationRecord::new(
-            1,
-            DurableOperationKind::Command {
-                turn_id: Some(turn),
-            },
-            runtime_component(RuntimeComponentKind::Operation, bytes).unwrap(),
-            vec![DurableOperationTransition::new(
-                checkpoint,
-                DurableOperationState::Finalized(
-                    runtime_component(
-                        RuntimeComponentKind::Operation,
-                        b"corrupt-terminal".to_vec(),
-                    )
-                    .unwrap(),
-                ),
-            )],
-        )
-        .unwrap();
+        // The root's closed terminal names another command.
+        let terminal = DurableTerminalResultRecord {
+            remedy: None,
+            abandonment: None,
+            version: TERMINAL_RESULT_RECORD_VERSION,
+            command_id: "root:other".to_owned(),
+            turn_id: turn,
+            operation_id: OperationId(1),
+            checkpoint_id: checkpoint,
+            conversation_identity: binding,
+            outcome: DurableTerminalOutcome::Failed(
+                DurableAgentError::from_error(&AgentError::new(
+                    AgentErrorKind::Model,
+                    "synthetic failure",
+                ))
+                .unwrap(),
+            ),
+            usage: TurnUsage::default(),
+        };
+        let operation = LedgerOperation::new(
+            Operation::new(
+                1,
+                &DurableOperationKind::Command {
+                    turn_id: Some(turn),
+                },
+                Request::Command,
+                vec![Phase::Command(CommandPhase::Closed(
+                    CommandReport::Terminal(Box::new(terminal)),
+                ))],
+            )
+            .unwrap(),
+        );
         let ledger = RuntimeOperationLedger::new(vec![command], vec![operation]).unwrap();
         let error = terminal_published_here(
             &ledger,

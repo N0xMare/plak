@@ -2,19 +2,14 @@
 //! attempt returned and what the driver decided on it, written as that
 //! attempt's terminal evidence.
 
-use crate::runtime::continuation::runtime_component;
 use crate::runtime::terminal::DurableAgentError;
 use crate::runtime::{ContextOverflowRemedy, OperationId};
-use crate::{
-    AgentError, AgentErrorKind, DurableOperationKind, DurableOperationRecord,
-    DurableOperationState, ReconstructiveComponent, RuntimeComponentKind, SessionStoreError,
-};
 use plakous_model::{
     ConversationItem, Digest, EntryId, ModelOperationRoot, ModelResponse, ModelResponseMetadata,
     Usage,
 };
 
-use super::typed::PROVIDER_OUTCOME;
+use super::typed::{LedgerOperation, Operation};
 
 /// Per-root-turn guard state; the only authority for each guard, live and
 /// restored. Frames carry the same value.
@@ -61,6 +56,21 @@ pub(in crate::runtime) enum RoundDecision {
     RetryOutputLimit,
     RetryContentFilter,
     OverflowFold,
+}
+
+impl RoundDecision {
+    /// The decision's stored variant name.
+    pub(in crate::runtime) const fn name(&self) -> &'static str {
+        match self {
+            Self::Terminal => "Terminal",
+            Self::FailTurn(_) => "FailTurn",
+            Self::Continue => "Continue",
+            Self::ToolBatch => "ToolBatch",
+            Self::RetryOutputLimit => "RetryOutputLimit",
+            Self::RetryContentFilter => "RetryContentFilter",
+            Self::OverflowFold => "OverflowFold",
+        }
+    }
 }
 
 /// The terminal a `FailTurn` decision committed the turn to, so the
@@ -116,16 +126,6 @@ pub(in crate::runtime) struct ProviderOutcome {
 }
 
 impl ProviderOutcome {
-    pub(in crate::runtime) fn component(&self) -> Result<ReconstructiveComponent, AgentError> {
-        let bytes = serde_json::to_vec(&(PROVIDER_OUTCOME, self)).map_err(|_| {
-            AgentError::new(
-                AgentErrorKind::Internal,
-                "provider outcome could not be canonicalized",
-            )
-        })?;
-        runtime_component(RuntimeComponentKind::Operation, bytes)
-    }
-
     /// Whether the decision is one the driver can take on this result: a
     /// terminal answer, continuation or tool batch on a response, and a retry
     /// or fold on a failure. `Terminal` requires no pending steering; a
@@ -158,60 +158,27 @@ impl ProviderOutcome {
     }
 }
 
-/// The outcome record a round provider operation's current state carries,
-/// if any. Compaction attempts are compaction records and carry none.
-///
-/// `Completed`, and a `Finalized` that followed `Completed`, are only ever
-/// written with the record itself, so either without it is corrupt.
-pub(in crate::runtime) fn provider_outcome(
-    record: &DurableOperationRecord,
-) -> Result<Option<ProviderOutcome>, AgentError> {
-    use DurableOperationState::{Completed, Finalized, OutcomeUnknown, ProvenNotDispatched};
-
-    if !matches!(
-        record.kind(),
-        DurableOperationKind::Provider {
-            root: ModelOperationRoot::Turn(_),
-            ..
-        }
-    ) {
-        return Ok(None);
-    }
-    let (evidence, required) = match record.state() {
-        Completed(evidence) => (evidence, true),
-        Finalized(evidence) => (
-            evidence,
-            record
-                .transitions()
-                .iter()
-                .rev()
-                .nth(1)
-                .is_some_and(|previous| matches!(previous.state(), Completed(_))),
-        ),
-        ProvenNotDispatched(evidence) | OutcomeUnknown(evidence) => (evidence, false),
-        _ => return Ok(None),
-    };
-    match ProviderOutcome::decode(evidence)? {
-        None if required => Err(AgentError::from_store(SessionStoreError::corrupt())),
-        outcome => Ok(outcome),
-    }
+/// The outcome record a round provider operation's current phase carries,
+/// if any. Compaction attempts are compaction records and carry none, and
+/// an abandonment hides an earlier reported outcome.
+pub(in crate::runtime) fn provider_outcome(record: &LedgerOperation) -> Option<ProviderOutcome> {
+    record
+        .operation()
+        .as_attempt()
+        .filter(|attempt| matches!(attempt.root, ModelOperationRoot::Turn(_)))
+        .and_then(super::typed::AttemptOp::outcome)
+        .cloned()
 }
 
 /// The commit-valid response a round provider operation's current state
 /// records, for readers that only ask whether there is one.
-///
-/// # Errors
-///
-/// A record that carries a corrupt outcome is an error, never "no response".
 pub(in crate::runtime) fn recorded_provider_response(
-    record: &DurableOperationRecord,
-) -> Result<Option<ModelResponse>, AgentError> {
-    Ok(
-        provider_outcome(record)?.and_then(|outcome| match outcome.result {
-            ProviderAttemptResult::Response(response) => Some(response),
-            ProviderAttemptResult::Failure(_) => None,
-        }),
-    )
+    record: &LedgerOperation,
+) -> Option<ModelResponse> {
+    provider_outcome(record).and_then(|outcome| match outcome.result {
+        ProviderAttemptResult::Response(response) => Some(response),
+        ProviderAttemptResult::Failure(_) => None,
+    })
 }
 
 /// What continuation provenance reads from a recorded response, kept
@@ -225,17 +192,18 @@ pub(crate) struct ResponseProvenance {
 
 impl ResponseProvenance {
     /// The provenance of [`recorded_provider_response`].
-    ///
-    /// # Errors
-    ///
-    /// The record carries a corrupt outcome.
-    pub(crate) fn of_record(record: &DurableOperationRecord) -> Result<Option<Self>, AgentError> {
-        Ok(recorded_provider_response(record)?.map(|response| Self {
+    pub(in crate::runtime) fn of_operation(operation: &Operation) -> Option<Self> {
+        let response = operation
+            .as_attempt()
+            .filter(|attempt| matches!(attempt.root, ModelOperationRoot::Turn(_)))
+            .and_then(super::typed::AttemptOp::outcome)
+            .and_then(ProviderOutcome::response)?;
+        Some(Self {
             output_ids: response.output().iter().map(ConversationItem::id).collect(),
             plan_digest: response.plan_digest(),
             metadata: response.metadata().clone(),
             response_id: response.response_id().map(str::to_owned),
-        }))
+        })
     }
 }
 
@@ -243,18 +211,17 @@ impl ResponseProvenance {
 #[cfg(test)]
 pub(in crate::runtime) mod test_support {
     use super::{
-        AgentError, FailTurnShape, ProviderAttemptResult, ProviderOutcome, RoundDecision,
-        SessionStoreError, TurnBudgets,
+        FailTurnShape, ProviderAttemptResult, ProviderOutcome, RoundDecision, TurnBudgets,
     };
-    use crate::ReconstructiveComponent;
+    use crate::AgentError;
     use crate::runtime::terminal::DurableAgentError;
     use plakous_model::ModelResponse;
 
     /// The record the live driver writes for a final answer or a failure
     /// that ends the turn, with no usage, budgets or steering.
-    pub(in crate::runtime) fn outcome_component(
+    pub(in crate::runtime) fn outcome_record(
         attempt: Result<&ModelResponse, &AgentError>,
-    ) -> Result<ReconstructiveComponent, AgentError> {
+    ) -> Result<ProviderOutcome, AgentError> {
         // What the live driver records for such a fixture round: a round
         // that asks the harness for tools is a tool batch, any other answer
         // is terminal.
@@ -290,51 +257,23 @@ pub(in crate::runtime) mod test_support {
                 }),
             ),
         };
-        ProviderOutcome {
+        Ok(ProviderOutcome {
             result,
             usage,
             decision,
             budgets: TurnBudgets::default(),
             steering: Vec::new(),
-        }
-        .component()
+        })
     }
 
-    /// A recorded response with the rest of its record, so a test can
-    /// rewrite the response and keep the decision.
-    pub(in crate::runtime) fn recorded_response_parts(
-        evidence: &ReconstructiveComponent,
-    ) -> Result<(ProviderOutcome, ModelResponse), AgentError> {
-        let outcome = ProviderOutcome::decode(evidence)?
-            .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-        let response = outcome
-            .response()
-            .cloned()
-            .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-        Ok((outcome, response))
-    }
-
-    /// The canonical bytes of the record in `evidence` with `decision` in
-    /// place of the one it recorded, so a test fixture records the decision
-    /// the live driver takes on its rewritten response.
-    pub(in crate::runtime) fn recorded_decision_bytes(
-        evidence: &ReconstructiveComponent,
-        decision: RoundDecision,
-    ) -> Result<Vec<u8>, AgentError> {
-        let mut outcome = ProviderOutcome::decode(evidence)?
-            .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-        outcome.decision = decision;
-        Ok(outcome.component()?.bytes().to_vec())
-    }
-
-    /// The canonical bytes of `outcome` recording `response` instead.
-    pub(in crate::runtime) fn recorded_response_bytes(
+    /// `outcome` recording `response` instead.
+    pub(in crate::runtime) fn with_response(
         mut outcome: ProviderOutcome,
         response: ModelResponse,
-    ) -> Result<Vec<u8>, AgentError> {
+    ) -> ProviderOutcome {
         outcome.usage = response.usage();
         outcome.result = ProviderAttemptResult::Response(response);
-        Ok(outcome.component()?.bytes().to_vec())
+        outcome
     }
 }
 

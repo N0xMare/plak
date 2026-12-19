@@ -2694,3 +2694,96 @@ async fn process_session_executor_rejects_stale_poll_cursor_as_model_failure()
     );
     Ok(())
 }
+
+/// A turn's close terminates every unpromoted session, which retires it and
+/// releases its output, so a read in a later turn cannot announce the closed
+/// turn's session as Active, even with output left unread.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_terminated_at_turn_close_is_never_announced_active_again()
+-> Result<(), Box<dyn Error>> {
+    use plakous_tools::{
+        ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope,
+        JoinedProcessCommand, JoinedProcessSessions, JoinedProcessStartRequest,
+        JoinedProcessTerminalMode,
+    };
+
+    let workspace = tempfile::tempdir()?;
+    let environment = ExecutionEnvironment::host(
+        ExecutionEnvironmentScope::Run(RunId::from_str("00000000-0000-0000-0000-000000000569")?),
+        workspace.path(),
+        ".",
+        ExecutionEnvironmentConfig::default(),
+    )?;
+    let sessions = environment.joined_process_sessions()?;
+    let tools = ProcessSessionTools::posix_sh()?;
+    let control = OperationContext::new(plakous_model::CancellationToken::new());
+    // An unpromoted session with output past one page, still running.
+    let id = plakous_tools::internal::start_process_with_output_limit(
+        &sessions,
+        JoinedProcessStartRequest::new(
+            JoinedProcessCommand::shell(
+                tools.shell,
+                "head -c 8192 /dev/zero | tr '\\0' x; read ignored",
+            )?,
+            ".",
+            Vec::new(),
+            true,
+            JoinedProcessTerminalMode::Pipes,
+        )?,
+        control.clone(),
+        1 << 20,
+    )?;
+    let handle = u64::from(JoinedProcessSessions::job_number(id));
+    let mut buffered = JoinedProcessOutputCursor::new(0);
+    while buffered.get() < 8192 {
+        buffered = sessions.poll_from(id, buffered, 8192, 256)?.next_cursor();
+        tokio::task::yield_now().await;
+    }
+    let poll = |cursor: u64| {
+        let environment = &environment;
+        let control = &control;
+        async move {
+            ProcessSessionTools::poll_canonical(
+                environment,
+                &CanonicalProcessPollRequest {
+                    session_id: handle,
+                    cursor: Some(cursor),
+                    read_so_far: false,
+                    wait_for_exit: false,
+                    yield_time_ms: 0,
+                    max_output_bytes: 64,
+                    max_output_records: 4,
+                },
+                control,
+            )
+            .await
+        }
+    };
+    let page = poll(0).await?;
+    let next = page.cursor;
+    assert!(!page.joined);
+    let Some(ProcessSessionUpdate::Active {
+        session_id,
+        owner_generation,
+    }) = process_session_update(&page.into_outcome()?)
+    else {
+        return Err("a live unpromoted page did not announce Active".into());
+    };
+    // What the driver's close does with every unpromoted session.
+    for id in sessions.active_session_ids() {
+        if !sessions.is_promoted(id) {
+            sessions.terminate(id)?;
+        }
+    }
+    let later = poll(next).await?;
+    assert!(later.joined);
+    assert!(matches!(
+        process_session_update(&later.into_outcome()?),
+        Some(ProcessSessionUpdate::Joined {
+            session_id: joined,
+            owner_generation: generation,
+        }) if joined == session_id && generation == owner_generation
+    ));
+    Ok(())
+}

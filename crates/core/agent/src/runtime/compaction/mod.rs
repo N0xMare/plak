@@ -51,6 +51,7 @@ pub(in crate::runtime) struct DurableCompactionIdentity {
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub(in crate::runtime) struct DurableCompactionRequestRecord {
     pub(in crate::runtime) version: u32,
+    #[serde(with = "crate::runtime::operation_record::typed::stored_bytes::fixed")]
     pub(in crate::runtime) workflow_id: SessionWorkflowId,
     pub(in crate::runtime) turn_fence: bool,
     /// The request's session operation identity, the workflow's join key.
@@ -70,6 +71,7 @@ pub(in crate::runtime) struct DurableCompactionRequestRecord {
     /// affinity and selects the current output and exchange-tail policies.
     /// Nonzero is historical rotation entropy and selects the original
     /// summary bound and newest-exchange-only policy on recovery and receipt reads.
+    #[serde(with = "crate::runtime::operation_record::typed::stored_bytes::fixed")]
     pub(in crate::runtime) target_affinity_entropy: [u8; 32],
 }
 
@@ -82,6 +84,7 @@ pub(in crate::runtime) struct DurableCompactionRequestRecord {
 #[serde(deny_unknown_fields)]
 pub(in crate::runtime) struct DurablePlaceholderRequestRecord {
     pub(in crate::runtime) version: u32,
+    #[serde(with = "crate::runtime::operation_record::typed::stored_bytes::fixed")]
     pub(in crate::runtime) workflow_id: SessionWorkflowId,
     pub(in crate::runtime) turn_fence: bool,
     /// The request's session operation identity, the workflow's join key.
@@ -99,6 +102,7 @@ pub(in crate::runtime) struct DurablePlaceholderRequestRecord {
     pub(in crate::runtime) before_measurement: Digest,
     pub(in crate::runtime) before_status: Digest,
     pub(in crate::runtime) before_input_tokens: u64,
+    #[serde(with = "crate::runtime::operation_record::typed::stored_bytes::fixed")]
     pub(in crate::runtime) target_affinity_entropy: [u8; 32],
 }
 
@@ -107,6 +111,7 @@ pub(in crate::runtime) struct DurablePlaceholderRequestRecord {
 #[serde(deny_unknown_fields)]
 pub(in crate::runtime) struct DurablePlaceholderEvidence {
     pub(in crate::runtime) version: u32,
+    #[serde(with = "crate::runtime::operation_record::typed::stored_bytes::fixed")]
     pub(in crate::runtime) workflow_id: SessionWorkflowId,
     pub(in crate::runtime) source_checkpoint: CheckpointId,
     pub(in crate::runtime) operation: Digest,
@@ -123,6 +128,7 @@ pub(in crate::runtime) struct DurablePlaceholderEvidence {
 #[serde(deny_unknown_fields)]
 pub(in crate::runtime) struct DurableCompactionPublicationEvidence {
     pub(in crate::runtime) version: u32,
+    #[serde(with = "crate::runtime::operation_record::typed::stored_bytes::fixed")]
     pub(in crate::runtime) workflow_id: SessionWorkflowId,
     source_checkpoint: CheckpointId,
     cut: Digest,

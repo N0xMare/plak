@@ -321,8 +321,8 @@ async fn reopened_receipts_name_the_operations_their_controls_admitted() -> Test
             .command_operation(command)
             .ok_or("every control keeps its operation while its turn is open")?;
         assert_eq!(
-            operation.request().bytes(),
-            command.command_component().bytes()
+            reopened.ledger().operation_command(operation),
+            Some(command)
         );
         ops.insert(operation.operation_id());
     }

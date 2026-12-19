@@ -1,43 +1,21 @@
 use super::{
     AgentError, AgentErrorKind, Arc, CommitPlan, ConversationItem, Digest, Driver, DriverState,
-    DurableOperationState, DurableOperationTransition, EffectDecisionResolution, HistorySegment,
-    HistorySegmentKind, ModelResponse, OperationId, ProviderOutcome, TurnId,
-    expected_provider_dispatch, finalized_operation_evidence, history_segment_kind,
-    provider_terminal_state, runtime_manifest_error, working_lifecycle,
+    EffectDecisionResolution, HistorySegment, HistorySegmentKind, ModelResponse, OperationId,
+    Phase, ProviderOutcome, TurnId, expected_provider_dispatch, history_segment_kind,
+    provider_terminal_phase, runtime_manifest_error, working_lifecycle,
 };
-use crate::runtime::operation_record::OperationClass;
-use crate::runtime::operation_record::typed::CallReport;
+use crate::runtime::operation_record::typed::{CallPhase, CallReport, PhaseKind};
+use crate::runtime::operation_record::{OperationClass, fold_phase};
 
 impl Driver {
     pub(in crate::runtime::driver) async fn transition_operation(
         &mut self,
         turn_id: TurnId,
         operation_id: OperationId,
-        state: DurableOperationState,
-    ) -> Result<Arc<DriverState>, AgentError> {
-        self.transition_operation_with_relay(turn_id, operation_id, state, None, None)
-            .await
-    }
-
-    pub(in crate::runtime::driver) async fn transition_operation_with_relay(
-        &mut self,
-        turn_id: TurnId,
-        operation_id: OperationId,
-        state: DurableOperationState,
-        locator: Option<crate::ReconstructiveComponent>,
-        retry: Option<plakous_model::ModelDispatchRetry>,
+        phase: Phase,
     ) -> Result<Arc<DriverState>, AgentError> {
         let checkpoint_id = self.checkpoint_id()?;
-        let transition = if let Some(locator) = locator {
-            let dispatch = DurableOperationTransition::relay_dispatch(checkpoint_id, locator);
-            match retry {
-                Some(retry) => dispatch.with_relay_retry(retry),
-                None => dispatch,
-            }
-        } else {
-            DurableOperationTransition::new(checkpoint_id, state)
-        };
-        self.commit_transitions(turn_id, checkpoint_id, [(operation_id, transition)])
+        self.commit_transitions(turn_id, checkpoint_id, vec![(operation_id, phase)])
             .await
     }
 
@@ -45,34 +23,28 @@ impl Driver {
     pub(in crate::runtime::driver) async fn transition_operations(
         &mut self,
         turn_id: TurnId,
-        transitions: Vec<(OperationId, DurableOperationState)>,
+        transitions: Vec<(OperationId, Phase)>,
     ) -> Result<Arc<DriverState>, AgentError> {
         if transitions.is_empty() {
             return Ok(self.authority.checkpoint());
         }
         let checkpoint_id = self.checkpoint_id()?;
-        self.commit_transitions(
-            turn_id,
-            checkpoint_id,
-            transitions
-                .into_iter()
-                .map(|(id, state)| (id, DurableOperationTransition::new(checkpoint_id, state))),
-        )
-        .await
+        self.commit_transitions(turn_id, checkpoint_id, transitions)
+            .await
     }
 
     async fn commit_transitions(
         &mut self,
         turn_id: TurnId,
         checkpoint_id: crate::CheckpointId,
-        transitions: impl IntoIterator<Item = (OperationId, DurableOperationTransition)> + Send,
+        transitions: Vec<(OperationId, Phase)>,
     ) -> Result<Arc<DriverState>, AgentError> {
         let mut ledger = self.authority.checkpoint().ledger().clone();
         let mut terminals = Vec::new();
-        for (id, transition) in transitions {
+        for (id, phase) in transitions {
             // A queued root starts accounting at dispatch, not at admission
             // while its predecessor may still be running.
-            if matches!(transition.state(), DurableOperationState::Dispatched)
+            if phase.kind() == PhaseKind::Dispatched
                 && self
                     .active_root
                     .as_ref()
@@ -85,9 +57,9 @@ impl Driver {
                     .with_retired_attempts(None)
                     .map_err(runtime_manifest_error)?;
             }
-            terminals.extend(self.runner_terminal_call(id, transition.state()));
+            terminals.extend(self.runner_terminal_call(id, &phase));
             ledger = ledger
-                .transition_operation(id.0, transition)
+                .advance(id.0, [phase])
                 .map_err(runtime_manifest_error)?;
         }
         let lifecycle = working_lifecycle(turn_id, &ledger)?;
@@ -105,13 +77,14 @@ impl Driver {
     fn runner_terminal_call(
         &self,
         id: OperationId,
-        state: &DurableOperationState,
+        phase: &Phase,
     ) -> Option<(plakous_model::CallId, plakous_model::AttemptId)> {
         if !matches!(
-            state,
-            DurableOperationState::Completed(_)
-                | DurableOperationState::OutcomeUnknown(_)
-                | DurableOperationState::Finalized(_)
+            phase.kind(),
+            PhaseKind::Settled {
+                not_dispatched: false
+            } | PhaseKind::Unresolved
+                | PhaseKind::Folded
         ) {
             return None;
         }
@@ -132,24 +105,22 @@ impl Driver {
         turn_id: TurnId,
         operation_id: OperationId,
     ) -> Result<Arc<DriverState>, AgentError> {
-        match self.operation_state(operation_id)? {
-            DurableOperationState::Completed(evidence)
-            | DurableOperationState::ProvenNotDispatched(evidence) => {
+        match self.operation_class(operation_id)? {
+            OperationClass::Settled => {
                 let checkpoint_id = self.checkpoint_id()?;
                 let (history, ledger, context, family) = {
                     let manifest = self.authority.checkpoint();
                     let history = manifest.canonical().history().clone();
-                    let evidence =
-                        finalized_operation_evidence(&evidence, checkpoint_id, history.identity())?;
+                    let record = manifest.ledger().operation(operation_id.0).ok_or_else(|| {
+                        AgentError::new(
+                            AgentErrorKind::Internal,
+                            "operation state referenced an unknown identity",
+                        )
+                    })?;
+                    let fold = fold_phase(record, checkpoint_id, history.identity(), None)?;
                     let ledger = manifest
                         .ledger()
-                        .transition_operation(
-                            operation_id.0,
-                            DurableOperationTransition::new(
-                                checkpoint_id,
-                                DurableOperationState::Finalized(evidence),
-                            ),
-                        )
+                        .advance(operation_id.0, [fold])
                         .map_err(runtime_manifest_error)?;
                     (
                         history,
@@ -170,18 +141,18 @@ impl Driver {
                 )
                 .await
             }
-            DurableOperationState::Claimed(_)
-            | DurableOperationState::DecisionRequired(_)
-            | DurableOperationState::OutcomeUnknown(_) => Err(AgentError::new(
+            OperationClass::Claimed
+            | OperationClass::DecisionRequired
+            | OperationClass::Unresolved => Err(AgentError::new(
                 AgentErrorKind::OutcomeUnknown,
                 "operation outcome requires exact certified recovery",
             )),
-            DurableOperationState::Prepared
-            | DurableOperationState::Dispatched
-            | DurableOperationState::Finalized(_) => Err(AgentError::new(
-                AgentErrorKind::Internal,
-                "operation cannot be finalized from its current state",
-            )),
+            OperationClass::Prepared | OperationClass::Dispatched | OperationClass::Folded => {
+                Err(AgentError::new(
+                    AgentErrorKind::Internal,
+                    "operation cannot be finalized from its current state",
+                ))
+            }
         }
     }
 
@@ -281,15 +252,15 @@ impl Driver {
         Ok(checkpoint)
     }
 
-    pub(in crate::runtime::driver) fn operation_state(
+    pub(in crate::runtime::driver) fn operation_class(
         &self,
         operation_id: OperationId,
-    ) -> Result<DurableOperationState, AgentError> {
+    ) -> Result<OperationClass, AgentError> {
         self.authority
             .checkpoint()
             .ledger()
             .operation(operation_id.0)
-            .map(|record| record.state().clone())
+            .map(crate::runtime::LedgerOperation::class)
             .ok_or_else(|| {
                 AgentError::new(
                     AgentErrorKind::Internal,
@@ -339,12 +310,12 @@ impl Driver {
                     "operation finalization referenced an unknown identity",
                 )
             })?;
-        let terminal = provider_terminal_state(
+        let terminal = provider_terminal_phase(
             attempt,
             outcome,
             record.class() == OperationClass::Dispatched,
             expected_provider_dispatch(record),
-        )?;
+        );
         plan.transitions.push((operation_id, terminal));
         Ok(())
     }
@@ -357,19 +328,14 @@ impl Driver {
         resolution: EffectDecisionResolution,
         decision_recorded: bool,
     ) -> Result<(), AgentError> {
-        let evidence = CallReport::Decision {
+        let report = CallReport::Decision {
             binding,
             resolution,
-        }
-        .to_component()?;
+        };
         let mut plan = self.commit_plan()?;
         plan.transitions.push((
             operation_id,
-            if decision_recorded {
-                DurableOperationState::Completed(evidence)
-            } else {
-                DurableOperationState::ProvenNotDispatched(evidence)
-            },
+            Phase::Call(CallPhase::settled(report, !decision_recorded)),
         ));
         plan.finalize.insert(operation_id);
         self.publish_commit_plan(turn_id, plan).await?;

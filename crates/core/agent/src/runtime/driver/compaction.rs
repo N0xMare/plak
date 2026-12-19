@@ -13,16 +13,16 @@ use crate::runtime::durable::DurableSessionAddress;
 use crate::runtime::observation::{
     compaction_event_reason, compaction_session_event_outcome, compaction_telemetry_tokens,
 };
-use crate::runtime::operation_record::OperationFold;
+use crate::runtime::operation_record::typed::AttemptFold;
 use crate::{
     AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentCompactionReason, AgentError,
     AgentErrorKind, AgentSessionEndpointError, CompactionEventOutcome, CompactionMeasurement,
-    ContextEvaluationAudit, DriverState, DurableOperationKind, DurableOperationRecord,
-    RuntimeLifecycle, TelemetryObservationKind,
+    ContextEvaluationAudit, DriverState, DurableOperationKind, RuntimeLifecycle,
+    TelemetryObservationKind,
 };
 use plakous_model::{
     ContextStatus, ContextStatusKind, ConversationView, Digest, ModelCacheAffinity, ModelError,
-    ModelOperationRoot, ModelRequest, PreparedModelCall, ValidatedRequestPlan,
+    ModelOperationRoot, ModelRequest, PreparedModelCall, TurnId, ValidatedRequestPlan,
 };
 use std::sync::Arc;
 
@@ -106,12 +106,68 @@ impl TurnCompactionOutcome {
 
 /// A finalized compaction provider record that failed after dispatch, so it
 /// was billed and did not commit.
-fn failed_paid_fold(record: &DurableOperationRecord) -> bool {
-    record.fold().ok().flatten() == Some(OperationFold::CompactionFailed) && possibly_billed(record)
+fn failed_paid_fold(record: &crate::runtime::LedgerOperation) -> bool {
+    record.fold() == Some(AttemptFold::CompactionFailed) && possibly_billed(record)
 }
 
-fn possibly_billed(record: &DurableOperationRecord) -> bool {
-    record.dispatches().next().is_some() && !record.proven_not_dispatched()
+/// A root's paid folds since its command: failed paid folds, the failures
+/// since the last applied fold, and its model rounds since the last applied
+/// or failed fold. A fold that neither applied nor failed changes none.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct PaidFoldHistory {
+    pub(crate) failures: usize,
+    pub(crate) consecutive_failures: usize,
+    pub(crate) rounds: usize,
+}
+
+/// `turn_id`'s [`PaidFoldHistory`]; `None` when the ledger no longer holds
+/// its command.
+pub(crate) fn paid_fold_history(
+    ledger: &crate::RuntimeOperationLedger,
+    turn_id: TurnId,
+) -> Option<PaidFoldHistory> {
+    // The ledger retains every operation since this root's command. Read
+    // paid finalization fences, not placeholder commits or provider success:
+    // a completed summary can still fail the shrink proof and be billed.
+    let operations = ledger.operations();
+    let start = operations.iter().position(|record| {
+        matches!(record.kind(), DurableOperationKind::Command { turn_id: Some(root) } if *root == turn_id)
+    })?;
+    let mut history = PaidFoldHistory {
+        failures: 0,
+        consecutive_failures: 0,
+        rounds: 0,
+    };
+    for record in &operations[start..] {
+        if !record.is_folded() {
+            continue;
+        }
+        match record.kind() {
+            DurableOperationKind::Provider {
+                root: ModelOperationRoot::SessionWorkflow(_),
+                ..
+            } => {
+                if record.fold() == Some(AttemptFold::CompactionApplied) {
+                    history.consecutive_failures = 0;
+                    history.rounds = 0;
+                } else if failed_paid_fold(record) {
+                    history.failures += 1;
+                    history.consecutive_failures += 1;
+                    history.rounds = 0;
+                }
+            }
+            DurableOperationKind::Provider {
+                root: ModelOperationRoot::Turn(root),
+                ..
+            } if *root == turn_id => history.rounds += 1,
+            _ => {}
+        }
+    }
+    Some(history)
+}
+
+fn possibly_billed(record: &crate::runtime::LedgerOperation) -> bool {
+    !record.dispatches().is_empty() && !record.proven_not_dispatched()
 }
 
 /// Whether `checkpoint`'s newest finalized provider call is a fold that failed

@@ -1,4 +1,5 @@
 use super::*;
+use crate::AgentError;
 use plakous_model::{
     Actor, ContentBlock, ConversationItem, Digest, DigestDomain, EntryId, FinishDetails,
     FinishReason, ModelError, ModelErrorKind, Provenance, TextBlock,
@@ -88,9 +89,11 @@ fn every_decision_round_trips_through_its_exact_canonical_bytes() -> TestResult 
             budgets: budgets(),
             steering,
         };
-        let component = outcome.component()?;
-        assert!(component.bytes().starts_with(b"[\"provider-outcome-v2\","));
-        assert_eq!(ProviderOutcome::decode(&component)?, Some(outcome));
+        let bytes = serde_json::to_vec(&outcome)?;
+        assert_eq!(
+            crate::manifest::decode_exact::<ProviderOutcome>(&bytes),
+            Some(outcome)
+        );
     }
     Ok(())
 }
@@ -136,8 +139,12 @@ fn an_incoherent_decision_is_corrupt() -> TestResult {
             budgets: TurnBudgets::default(),
             steering,
         };
+        let root = ModelOperationRoot::Turn(plakous_model::TurnId::try_from(
+            uuid::Uuid::from_u128(0xA2_02),
+        )?);
         assert!(
-            ProviderOutcome::decode(&outcome.component()?).is_err(),
+            !super::super::typed::AttemptEvidence::Round(Box::new(outcome.clone()))
+                .belongs_to(root),
             "{:?}",
             outcome.decision
         );
@@ -145,18 +152,19 @@ fn an_incoherent_decision_is_corrupt() -> TestResult {
     Ok(())
 }
 
-/// The frozen bytes of one record per decision. A change here is an epoch
-/// bump, never a silent re-pin.
+/// The frozen bytes of one record per decision, as an attempt's typed
+/// evidence holds it since epoch 43. A change here is an epoch bump, never a
+/// silent re-pin.
 #[test]
 fn one_record_per_decision_has_frozen_bytes() -> TestResult {
     const GOLDEN: [&str; 7] = [
-        "b0b683b4ae1e0bd9499b9f19ce68589175ec8bbcd1edab4262743d105b9a04bd",
-        "6976c4d2283d4c87f09ee9703039402d78c4b9a488e9fa4db8925e9c142c4ab1",
-        "6f20caa88e11bd4ae0a937c1b42a716cbbb34fe0edc6aca35942ea2324754e86",
-        "149487ced9e8d22acd070eef9458bc37403d3024387f228447fb015c3a30b0db",
-        "8bb87b1ff4247f2936df201468d5a66fc76d89ce1b237a5abddb898d260d2aa7",
-        "df056b6fdfcf3cf7565519103cd238a154bbd36499252dd3fae4cbb65b69a901",
-        "57aadb4f022c0b70d202cce8ba3aba080e878461ec18d0e7e436ba1d97d8e50a",
+        "16731853b0f2b1100042b5c2081d7761d2d875ad7b980dbf450a95234e914297",
+        "379661cf92f0b49a2c8a19110d6edcf98c154fac0d49d952f62823c1d432588a",
+        "aee5a46336acf00f012eb8ced75935ebf11ff8365beb386730408449bbd60944",
+        "d37a799e3a336c1608f8b93905cbdd2e81f0fd2d154c0d53233248df5e113c4c",
+        "d55ace338052b453bd33672f799deaebe84d7d47ce5b3e454cd0be64b0e891e6",
+        "0b8c0d558fd5834e69a5c92017d09964acc0d74cf8d75f8c854ebc955bf1efea",
+        "53f8e7024597655f609203719ab12e5873370ff50a7bef6bae5ff426b42b28ac",
     ];
     let fail = RoundDecision::FailTurn(FailTurnShape {
         failure: failure(ModelErrorKind::ContextLimit)?,
@@ -199,23 +207,20 @@ fn one_record_per_decision_has_frozen_bytes() -> TestResult {
         } else {
             vec![OperationId(4)]
         };
-        let bytes = ProviderOutcome {
+        let bytes = serde_json::to_vec(&ProviderOutcome {
             result,
             usage: Some(Usage::new(7, 2, 0, 0, 0)),
             decision,
             budgets: budgets(),
             steering,
-        }
-        .component()?
-        .bytes()
-        .to_vec();
+        })?;
         let digest = Digest::sha256(DigestDomain::Blob, 1, &[&bytes])?;
         actual.push(digest.bytes().iter().fold(String::new(), |mut text, byte| {
             let _ = std::fmt::Write::write_fmt(&mut text, format_args!("{byte:02x}"));
             text
         }));
     }
-    assert_eq!(actual, GOLDEN, "provider-outcome-v2 golden bytes changed");
+    assert_eq!(actual, GOLDEN, "provider outcome golden bytes changed");
     Ok(())
 }
 

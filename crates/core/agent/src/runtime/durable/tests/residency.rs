@@ -1,5 +1,21 @@
 use super::*;
 use crate::runtime::compaction::residency::record::{ResidencyEvidence, ResidencyRequest};
+use crate::runtime::operation_record::typed::{CompactionClose, CompactionRequest, Publication};
+
+/// A residency workflow's request and, once published, its evidence.
+fn residency_parts(
+    record: &LedgerOperation,
+) -> TestResult<(&ResidencyRequest, Option<&ResidencyEvidence>)> {
+    let workflow = record.operation().as_workflow().ok_or("workflow")?;
+    let CompactionRequest::Residency(request) = &workflow.request else {
+        return Err("residency request".into());
+    };
+    let evidence = match workflow.close() {
+        Some(CompactionClose::Published(Publication::Residency(evidence))) => Some(&**evidence),
+        _ => None,
+    };
+    Ok((request, evidence))
+}
 use crate::runtime::compaction::residency::{ImageTotals, image_totals};
 use crate::runtime::durable::turn_recovery::{
     RootClosure, close_root_turn_for_test, root_turn_closure_for_test,
@@ -130,8 +146,9 @@ async fn admission_residency() -> TestResult {
     let DurableOperationKind::Compaction { workflow_id } = record.kind() else {
         return Err("compaction".into());
     };
-    let request = ResidencyRequest::decode(record.request().bytes(), *workflow_id)
-        .ok_or("canonical v3 request")?;
+    let (request, _) = residency_parts(record)?;
+    assert!(request.admits(*workflow_id), "canonical v3 request");
+    let request = request.clone();
     assert_canonical_decoders(record, &request)?;
     let source = commits
         .iter()
@@ -577,12 +594,10 @@ fn assert_recovery_cut(
         .into_iter()
         .find(|record| matches!(record.kind(), DurableOperationKind::Compaction { .. }))
         .ok_or("compaction record")?;
-    assert_eq!(record.transitions().len(), 1);
-    assert_eq!(record.transitions()[0].checkpoint_id(), cut.id());
-    assert!(matches!(
-        record.state(),
-        DurableOperationState::Finalized(_)
-    ));
+    // Decided and published in this one commit.
+    assert_eq!(record.phase_count(), 1);
+    assert!(source.ledger().operation(record.operation_id()).is_none());
+    assert!(record.is_folded());
     assert!(matches!(
         decode_compaction_operations(cut, identity)?,
         DecodedCompactionWorkflow::OfflinePlaceholders { resolved: true, .. }
@@ -591,16 +606,14 @@ fn assert_recovery_cut(
     assert!(
         crate::runtime::compaction::residency::record::is_publication(record, identity.workflow_id)
     );
-    let request = ResidencyRequest::decode(record.request().bytes(), identity.workflow_id)
-        .ok_or("residency request")?;
+    let (request, evidence) = residency_parts(record)?;
+    assert!(request.admits(identity.workflow_id), "residency request");
     assert_eq!(
         request.source_history,
         source.canonical().history().identity()
     );
-    let DurableOperationState::Finalized(value) = record.state() else {
-        return Err("missing publication".into());
-    };
-    let evidence = ResidencyEvidence::decode(value.bytes(), identity.workflow_id)
+    let evidence = evidence
+        .filter(|evidence| evidence.admits(identity.workflow_id))
         .ok_or("publication evidence")?;
     assert_eq!(
         evidence.successor_history,
@@ -622,31 +635,26 @@ fn assert_recovery_cut(
     Ok(())
 }
 
-fn assert_canonical_decoders(
-    record: &DurableOperationRecord,
-    request: &ResidencyRequest,
-) -> TestResult {
+fn assert_canonical_decoders(record: &LedgerOperation, request: &ResidencyRequest) -> TestResult {
     let mut bad = request.clone();
     bad.version = 4;
-    assert!(ResidencyRequest::decode(&serde_json::to_vec(&bad)?, request.workflow_id).is_none());
+    assert!(!bad.admits(request.workflow_id));
     let mut bad = request.clone();
     bad.plan.selection.swap(0, 1);
-    assert!(ResidencyRequest::decode(&serde_json::to_vec(&bad)?, request.workflow_id).is_none());
+    assert!(!bad.admits(request.workflow_id));
     let mut bad = request.clone();
     bad.plan.selection[0].part = Some(0);
-    assert!(ResidencyRequest::decode(&serde_json::to_vec(&bad)?, request.workflow_id).is_none());
+    assert!(!bad.admits(request.workflow_id));
     let mut bad = request.clone();
     bad.plan.after.count += 1;
-    assert!(ResidencyRequest::decode(&serde_json::to_vec(&bad)?, request.workflow_id).is_none());
-    let DurableOperationState::Finalized(component) = record.state() else {
-        return Err("finalized evidence".into());
-    };
-    let mut evidence = ResidencyEvidence::decode(component.bytes(), request.workflow_id)
-        .ok_or("canonical evidence")?;
+    assert!(!bad.admits(request.workflow_id));
+    let (_, evidence) = residency_parts(record)?;
+    let mut evidence = evidence
+        .filter(|evidence| evidence.admits(request.workflow_id))
+        .ok_or("canonical evidence")?
+        .clone();
     evidence.version = 4;
-    assert!(
-        ResidencyEvidence::decode(&serde_json::to_vec(&evidence)?, request.workflow_id).is_none()
-    );
+    assert!(!evidence.admits(request.workflow_id));
     Ok(())
 }
 

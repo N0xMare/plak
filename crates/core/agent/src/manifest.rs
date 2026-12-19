@@ -48,11 +48,11 @@ pub use context_state::{
 pub(crate) use jobs::fixture_job_owner;
 pub use jobs::{JobLedger, JobRow, JobTerminal, JobTerminalStatus, LineJobTerminal};
 
+use lifecycle::validate_lifecycle;
 pub use lifecycle::{
     RecoveryAction, RecoveryHandlerSignature, RecoveryObligation, RecoveryObligationKind,
     RuntimeLifecycle, WorkingRecoveryPhase,
 };
-use lifecycle::{validate_lifecycle, validate_operation_transitions};
 pub(crate) use records::RetentionAnchor;
 pub use records::RuntimeOperationLedger;
 pub use revalidation::{
@@ -60,7 +60,11 @@ pub use revalidation::{
 };
 pub(crate) use revalidation::{holds_retired_composition, require_recoverable};
 
-use crate::session::rows::OpenRoot;
+use crate::runtime::operation_record::OperationClass;
+use crate::runtime::{
+    DurableActorCommandEffect, DurableCommandKind, DurableControlRejection, LedgerOperation,
+};
+use crate::session::rows::RootRow;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -94,8 +98,10 @@ pub(crate) const MAX_RUNTIME_CHECKPOINT_BYTES: usize = 16 * 1024 * 1024 + 1024;
 pub(crate) const MAX_RUNTIME_CONTEXT_STATE_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum bytes in a non-operation reconstruction component.
 pub(crate) const MAX_RUNTIME_COMPONENT_BYTES: usize = 4 * 1024 * 1024;
-// Operation payloads retain complete requests and outcomes, not just metadata.
-// This resource budget does not change their encoding or integrity identity.
+/// Maximum encoded bytes of a call's request and of a compaction workflow's
+/// values, which retain complete provider requests. A turn attempt's request
+/// stays within the 4 MiB prepared-record bound. Phase evidence has no
+/// runtime bound; the store caps each stored body.
 pub(crate) const MAX_RUNTIME_OPERATION_COMPONENT_BYTES: usize = 64 * 1024 * 1024;
 /// History-segment object payload. Messages thinking+signature replay is stored
 /// in the segment body and can exceed a reconstructive-component bound.
@@ -111,13 +117,6 @@ pub(crate) const SEGMENT_PRESSURE_SEGMENTS: usize = MAX_RUNTIME_RECORDS / 4 * 3;
 pub(crate) const SEGMENT_REFUSAL_SEGMENTS: usize = MAX_RUNTIME_RECORDS - 64;
 /// Exact byte width of one runtime-minted durable process-session identity.
 pub const PROCESS_SESSION_ID_BYTES: usize = 16;
-
-// Prepared/post-dispatch locators may each be checkpointed before terminal
-// evidence and finalization. The exact closed path remains statically bounded.
-// A relay may reprepare within each physical retry; all those transmissions
-// share the round's operation record, not the ordinary transition allowance.
-const MAX_DURABLE_OPERATION_TRANSITIONS: usize = 192;
-const MAX_ORDINARY_OPERATION_TRANSITIONS: usize = 8;
 
 const CONTEXT_STATE_MAGIC: [u8; 8] = *b"PLAKRCS\0";
 const MAX_ID_BYTES: usize = 128;
@@ -177,10 +176,6 @@ pub enum RuntimeComponentKind {
     ExecutionEnvironment = 8,
     /// Tool policy/effect protocol facts.
     EffectPolicy = 9,
-    /// Exact canonical command input.
-    Command = 10,
-    /// Exact operation request, outcome, or reconciliation evidence.
-    Operation = 11,
 }
 
 checked_record! {
@@ -262,9 +257,12 @@ pub struct DurableCommandRecord {
     sequence: u64,
     turn_id: Option<TurnId>,
     binding: Digest,
-    command: ReconstructiveComponent,
-    disposition: DurableCommandDisposition,
-    rejection_code: Option<String>,
+    kind: DurableCommandKind,
+    /// The canonical command bytes: the binding preimage and the steer text.
+    #[serde(with = "components")]
+    input: Arc<[u8]>,
+    effect: DurableActorCommandEffect,
+    rejection: Option<DurableControlRejection>,
     /// The operation an accepted command admitted. The store keeps it in the
     /// row's `op_id` column, not in the receipt body.
     #[serde(skip)]
@@ -280,27 +278,24 @@ impl<'de> serde::Deserialize<'de> for DurableCommandRecord {
             sequence: u64,
             turn_id: Option<TurnId>,
             binding: Digest,
-            command: ReconstructiveComponent,
-            disposition: DurableCommandDisposition,
-            rejection_code: Option<String>,
+            kind: DurableCommandKind,
+            #[serde(with = "components")]
+            input: Arc<[u8]>,
+            effect: DurableActorCommandEffect,
+            rejection: Option<DurableControlRejection>,
         }
         let Fields {
             command_id,
             sequence,
             turn_id,
             binding,
-            command,
-            disposition,
-            rejection_code,
+            kind,
+            input,
+            effect,
+            rejection,
         } = Fields::deserialize(deserializer)?;
         Self::new(
-            command_id,
-            sequence,
-            turn_id,
-            binding,
-            command,
-            disposition,
-            rejection_code,
+            command_id, sequence, turn_id, binding, kind, input, effect, rejection,
         )
         .map_err(serde::de::Error::custom)
     }
@@ -340,7 +335,7 @@ pub enum RuntimeWorkingRoot {
 }
 
 /// Closed durable operation kind.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum DurableOperationKind {
     /// Caller command classification or safe-point handoff.
     Command {
@@ -383,89 +378,11 @@ pub enum DurableOperationKind {
         /// Exact process-local owner generation.
         owner_generation: ProcessSessionOwnerGeneration,
     },
-    /// One exact checkpoint commit.
-    Commit {
-        /// Bound logical operation root.
-        root: RuntimeOperationRoot,
-    },
     /// One exact high-level compaction workflow.
     Compaction {
         /// Bound session workflow; compaction cannot fabricate a turn.
         workflow_id: SessionWorkflowRootId,
     },
-}
-
-/// One exact operation transition, including all terminal evidence bytes.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub enum DurableOperationState {
-    /// Identity and intent are recorded; absence of later state proves nothing.
-    Prepared,
-    /// One exact authorization request is durably paused before dispatch.
-    ///
-    /// The enclosed reconstruction state carries the complete bounded request
-    /// and an explicit false dispatch-capability fence. It is legal only for
-    /// the effect-decision operation kind.
-    DecisionRequired(PendingEffectDecisionState),
-    /// The exact mutating-effect dispatch claim and fence are durable.
-    Claimed(ReconstructiveComponent),
-    /// The durable dispatch fence was crossed and physical start was authorized.
-    ///
-    /// This state deliberately does not assert that the provider observed the
-    /// call. A crash between this checkpoint and the first paid poll is
-    /// reconciled only through exact provider recovery evidence.
-    Dispatched,
-    /// A typed outcome is proven but not necessarily folded/finalized.
-    Completed(ReconstructiveComponent),
-    /// Exact evidence proves physical dispatch did not occur.
-    ProvenNotDispatched(ReconstructiveComponent),
-    /// Physical outcome is ambiguous and requires reconciliation.
-    OutcomeUnknown(ReconstructiveComponent),
-    /// Proven terminal evidence was folded into checkpoint authority.
-    ///
-    /// Retaining the exact evidence is required for authoritative duplicate
-    /// result retrieval after the operation has left the working set.
-    Finalized(ReconstructiveComponent),
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum OperationStateClass {
-    Prepared,
-    DecisionRequired,
-    Claimed,
-    Dispatched,
-    Completed,
-    ProvenNotDispatched,
-    OutcomeUnknown,
-    Finalized,
-}
-
-/// Reconstruction-complete pre-dispatch effect-decision pause.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PendingEffectDecisionState {
-    request: ReconstructiveComponent,
-    dispatch_capability_minted: bool,
-}
-
-/// State transition committed at one immutable checkpoint boundary.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DurableOperationTransition {
-    checkpoint_id: CheckpointId,
-    state: DurableOperationState,
-    relay_transmission: Option<ReconstructiveComponent>,
-    relay_retry: Option<plakous_model::ModelDispatchRetry>,
-}
-
-checked_record! {
-    /// Validated operation history, including its exact intent and evidence.
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct DurableOperationRecord {
-        operation_id: u64,
-        kind: DurableOperationKind,
-        request: ReconstructiveComponent,
-        transitions: Vec<DurableOperationTransition>,
-    } => new
 }
 
 /// Exact branch source recorded for a forked checkpoint lineage.
@@ -537,11 +454,18 @@ pub struct OutputBoundRederived {
     current: Option<std::num::NonZeroU32>,
 }
 
+/// The open root and the attempts its rows hold, which its close retains.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct LiveRoot {
+    pub(crate) row: RootRow,
+    pub(crate) attempts: Vec<u64>,
+}
+
 /// The driver's validated live values at one head.
 #[derive(Clone, PartialEq)]
 pub struct DriverState {
     history_epoch: u64,
-    open_root: Option<Arc<OpenRoot>>,
+    open_root: Option<Arc<LiveRoot>>,
     expired_commands: Vec<crate::CommandId>,
     named_state: NamedState,
     output_bound_rederived: Option<OutputBoundRederived>,
@@ -679,14 +603,24 @@ impl DriverState {
 
     /// The active root's persisted rows, if a turn or workflow is open.
     #[must_use]
-    pub fn open_root(&self) -> Option<&OpenRoot> {
-        self.open_root.as_deref()
+    pub fn open_root(&self) -> Option<&RootRow> {
+        self.open_root.as_deref().map(|open| &open.row)
     }
 
     #[must_use]
-    pub(crate) fn with_open_root(mut self, root: Option<OpenRoot>) -> Self {
+    pub(crate) fn live_root(&self) -> Option<&LiveRoot> {
+        self.open_root.as_deref()
+    }
+
+    pub(crate) fn with_open_root(mut self, root: Option<LiveRoot>) -> Self {
         self.open_root = root.map(Arc::new);
         self
+    }
+
+    /// Without the folded operations `ops`.
+    pub(crate) fn without_operations(mut self, ops: &BTreeSet<u64>) -> Result<Self, StateError> {
+        self.ledger = self.ledger.without_operations(ops)?;
+        Ok(self)
     }
 
     /// Returns the output-bound re-derivation this reopen applied, if any.

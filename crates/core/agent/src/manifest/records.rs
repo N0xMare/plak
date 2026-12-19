@@ -1,16 +1,12 @@
-//! Ordered in-memory command and operation records. The store owns the
-//! allocation high-water mark even when the last call belongs to a closed root.
+//! Ordered in-memory command receipts and typed operations. The store owns
+//! the allocation high-water mark even when the last call belongs to a
+//! closed root.
 
 use std::collections::BTreeSet;
-use std::ops::Deref;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-use super::{
-    DurableCommandRecord, DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, MAX_RUNTIME_RECORDS, StateError, TurnId,
-};
-use crate::AgentError;
-use crate::runtime::operation_record::ResponseProvenance;
+use super::{DurableCommandRecord, DurableOperationKind, MAX_RUNTIME_RECORDS, StateError, TurnId};
+use crate::runtime::LedgerOperation;
 
 /// The driver's live records in command sequence and operation id order.
 #[derive(Clone, Debug)]
@@ -23,56 +19,6 @@ pub struct RuntimeOperationLedger {
     retirement_source: Option<Box<LiveRetirementProof>>,
 }
 
-/// One operation record with the provenance of the response it records,
-/// decoded on first read. Ledgers share unchanged entries, so a driver asking
-/// every round decodes each record once; a replaced record starts a new entry.
-pub(crate) struct LedgerOperation {
-    record: DurableOperationRecord,
-    response: OnceLock<Result<Option<ResponseProvenance>, AgentError>>,
-}
-
-impl LedgerOperation {
-    fn new(record: DurableOperationRecord) -> Self {
-        Self {
-            record,
-            response: OnceLock::new(),
-        }
-    }
-
-    pub(crate) const fn record(&self) -> &DurableOperationRecord {
-        &self.record
-    }
-
-    /// [`ResponseProvenance::of_record`] for this record.
-    pub(crate) fn response_provenance(&self) -> Result<Option<&ResponseProvenance>, AgentError> {
-        self.response
-            .get_or_init(|| ResponseProvenance::of_record(&self.record))
-            .as_ref()
-            .map(Option::as_ref)
-            .map_err(Clone::clone)
-    }
-}
-
-impl Deref for LedgerOperation {
-    type Target = DurableOperationRecord;
-
-    fn deref(&self) -> &DurableOperationRecord {
-        &self.record
-    }
-}
-
-impl PartialEq for LedgerOperation {
-    fn eq(&self, other: &Self) -> bool {
-        self.record == other.record
-    }
-}
-
-impl std::fmt::Debug for LedgerOperation {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.record.fmt(f)
-    }
-}
-
 #[derive(Clone, Debug)]
 struct LiveRetirementProof {
     source: RuntimeOperationLedger,
@@ -81,7 +27,7 @@ struct LiveRetirementProof {
 
 pub(crate) enum RetentionAnchor {
     ExistingHighest,
-    NewRecord(DurableOperationRecord),
+    NewRecord(Box<LedgerOperation>),
 }
 
 impl PartialEq for RuntimeOperationLedger {
@@ -93,40 +39,46 @@ impl PartialEq for RuntimeOperationLedger {
     }
 }
 
+fn process_session(operation: &LedgerOperation) -> Option<crate::manifest::ProcessSessionId> {
+    match operation.kind() {
+        DurableOperationKind::ProcessSession { session_id, .. } => Some(*session_id),
+        _ => None,
+    }
+}
+
 impl RuntimeOperationLedger {
     /// Orders the records, rejecting duplicate commands, operations and process lifetimes.
-    pub fn new(
+    pub(crate) fn new(
         mut commands: Vec<DurableCommandRecord>,
-        mut operations: Vec<DurableOperationRecord>,
+        mut operations: Vec<LedgerOperation>,
     ) -> Result<Self, StateError> {
         if commands.len() > MAX_RUNTIME_RECORDS || operations.len() > MAX_RUNTIME_RECORDS {
             return Err(StateError::RecordLimit);
         }
         commands.sort_by_key(DurableCommandRecord::sequence);
-        operations.sort_by_key(DurableOperationRecord::operation_id);
+        operations.sort_by_key(LedgerOperation::operation_id);
         let mut command_ids = BTreeSet::new();
         let mut sessions = BTreeSet::new();
         if commands.iter().any(|c| !command_ids.insert(c.command_id()))
             || commands.windows(2).any(|p| p[0].sequence == p[1].sequence)
-            || operations.windows(2).any(|p| p[0].operation_id == p[1].operation_id)
-            || operations.iter().any(|record| matches!(record.kind(),
-                DurableOperationKind::ProcessSession { session_id, .. } if !sessions.insert(*session_id)))
+            || operations
+                .windows(2)
+                .any(|p| p[0].operation_id() == p[1].operation_id())
+            || operations
+                .iter()
+                .filter_map(process_session)
+                .any(|session| !sessions.insert(session))
         {
             return Err(StateError::InvalidLedger);
         }
         let next_op = operations
             .last()
-            .map_or(0, DurableOperationRecord::operation_id)
+            .map_or(0, LedgerOperation::operation_id)
             .checked_add(1)
             .ok_or(StateError::InvalidLedger)?;
         Ok(Self {
             commands: Arc::new(commands.into_iter().map(Arc::new).collect()),
-            operations: Arc::new(
-                operations
-                    .into_iter()
-                    .map(|record| Arc::new(LedgerOperation::new(record)))
-                    .collect(),
-            ),
+            operations: Arc::new(operations.into_iter().map(Arc::new).collect()),
             next_op,
             retired_local_tool_attempts: None,
             retirement_source: None,
@@ -155,37 +107,31 @@ impl RuntimeOperationLedger {
 
     /// Returns operations in allocation order.
     #[must_use]
-    pub fn operations(&self) -> Vec<&DurableOperationRecord> {
-        self.operations.iter().map(|entry| entry.record()).collect()
+    pub fn operations(&self) -> Vec<&LedgerOperation> {
+        self.operations.iter().map(Arc::as_ref).collect()
     }
 
-    /// Operations in allocation order, with their decoded response provenance.
-    pub(crate) fn operation_entries(&self) -> impl Iterator<Item = &LedgerOperation> {
-        self.operations.iter().map(Arc::as_ref)
-    }
-
-    pub(crate) fn operation(&self, id: u64) -> Option<&DurableOperationRecord> {
+    pub(crate) fn operation(&self, id: u64) -> Option<&LedgerOperation> {
         let index = self
             .operations
-            .binary_search_by_key(&id, |r| r.operation_id)
+            .binary_search_by_key(&id, |r| r.operation_id())
             .ok()?;
-        Some(self.operations[index].record())
+        Some(&self.operations[index])
     }
 
-    /// The transitions each operation gained since `parent`, in operation
-    /// order; an operation that gained none is left out.
+    /// Each operation that gained phases since `parent`, with the index of
+    /// its first new phase, in operation order.
     pub(crate) fn advanced_since<'a>(
         &'a self,
         parent: &RuntimeOperationLedger,
-    ) -> Vec<(&'a DurableOperationRecord, &'a [DurableOperationTransition])> {
-        self.operations()
-            .into_iter()
-            .filter_map(|record| {
+    ) -> Vec<(&'a LedgerOperation, usize)> {
+        self.operations
+            .iter()
+            .filter_map(|operation| {
                 let start = parent
-                    .operation(record.operation_id())
-                    .map_or(0, |before| before.transitions().len());
-                let added = record.transitions().get(start..).unwrap_or_default();
-                (!added.is_empty()).then_some((record, added))
+                    .operation(operation.operation_id())
+                    .map_or(0, LedgerOperation::phase_count);
+                (operation.phase_count() > start).then_some((operation.as_ref(), start))
             })
             .collect()
     }
@@ -194,25 +140,25 @@ impl RuntimeOperationLedger {
     pub(crate) fn command_operation(
         &self,
         command: &DurableCommandRecord,
-    ) -> Option<&DurableOperationRecord> {
+    ) -> Option<&LedgerOperation> {
         command
             .op()
             .and_then(|op| self.operation(op))
-            .filter(|record| matches!(record.kind(), DurableOperationKind::Command { .. }))
+            .filter(|operation| operation.is_command())
     }
 
     /// The command that admitted a command operation.
     pub(crate) fn operation_command(
         &self,
-        record: &DurableOperationRecord,
+        operation: &LedgerOperation,
     ) -> Option<&DurableCommandRecord> {
-        if !matches!(record.kind(), DurableOperationKind::Command { .. }) {
+        if !operation.is_command() {
             return None;
         }
         self.commands
             .iter()
             .map(Arc::as_ref)
-            .find(|command| command.op() == Some(record.operation_id()))
+            .find(|command| command.op() == Some(operation.operation_id()))
     }
 
     pub(crate) fn command_count(&self) -> usize {
@@ -224,10 +170,7 @@ impl RuntimeOperationLedger {
     }
 
     pub(super) fn unresolved_operation_count(&self) -> usize {
-        self.operations
-            .iter()
-            .filter(|r| !matches!(r.state(), DurableOperationState::Finalized(_)))
-            .count()
+        self.operations.iter().filter(|r| !r.is_folded()).count()
     }
 
     /// Appends one command in admission order.
@@ -250,90 +193,99 @@ impl RuntimeOperationLedger {
     }
 
     /// Appends a newly allocated operation.
-    pub fn append_operation(&self, record: DurableOperationRecord) -> Result<Self, StateError> {
+    pub(crate) fn append_operation(&self, operation: LedgerOperation) -> Result<Self, StateError> {
         if self.operation_count() >= MAX_RUNTIME_RECORDS
-            || record.operation_id < self.next_op
-            || matches!(&record.kind, DurableOperationKind::ProcessSession { session_id, .. }
-                if self.operations.iter().any(|r| matches!(r.kind(),
-                    DurableOperationKind::ProcessSession { session_id: prior, .. } if prior == session_id)))
+            || operation.operation_id() < self.next_op
+            || process_session(&operation).is_some_and(|session| {
+                self.operations
+                    .iter()
+                    .any(|prior| process_session(prior) == Some(session))
+            })
         {
             return Err(StateError::InvalidLedger);
         }
         let mut next = self.clone();
-        next.next_op = record
-            .operation_id
+        next.next_op = operation
+            .operation_id()
             .checked_add(1)
             .ok_or(StateError::InvalidLedger)?;
-        Arc::make_mut(&mut next.operations).push(Arc::new(LedgerOperation::new(record)));
+        Arc::make_mut(&mut next.operations).push(Arc::new(operation));
         Ok(next)
     }
 
-    /// Replaces one operation with a strict extension of its transition history.
-    pub fn replace_operation(&self, record: DurableOperationRecord) -> Result<Self, StateError> {
+    /// Replaces one operation with a strict extension of its phases.
+    pub(crate) fn replace_operation(&self, operation: LedgerOperation) -> Result<Self, StateError> {
         let index = self
             .operations
-            .binary_search_by_key(&record.operation_id, |r| r.operation_id)
+            .binary_search_by_key(&operation.operation_id(), |r| r.operation_id())
             .map_err(|_| StateError::InvalidLedger)?;
         let prior = &self.operations[index];
-        if record.kind != prior.kind
-            || record.request != prior.request
-            || record.transitions.len() <= prior.transitions.len()
-            || !record.transitions.starts_with(&prior.transitions)
-        {
+        if operation.kind() != prior.kind() || operation.phase_count() <= prior.phase_count() {
             return Err(StateError::InvalidLedger);
         }
         let mut next = self.clone();
-        Arc::make_mut(&mut next.operations)[index] = Arc::new(LedgerOperation::new(record));
+        Arc::make_mut(&mut next.operations)[index] = Arc::new(operation);
         Ok(next)
     }
 
-    /// Appends one transition to the named operation.
-    pub fn transition_operation(
+    /// Replaces one operation's newest phase, which the commit being built
+    /// added, with `operation`'s.
+    pub(crate) fn rewrite_newest_phase(
         &self,
-        id: u64,
-        transition: DurableOperationTransition,
+        operation: LedgerOperation,
     ) -> Result<Self, StateError> {
-        self.transition_operation_many(id, [transition])
+        let index = self
+            .operations
+            .binary_search_by_key(&operation.operation_id(), |r| r.operation_id())
+            .map_err(|_| StateError::InvalidLedger)?;
+        let prior = &self.operations[index];
+        if operation.kind() != prior.kind() || operation.phase_count() != prior.phase_count() {
+            return Err(StateError::InvalidLedger);
+        }
+        let mut next = self.clone();
+        Arc::make_mut(&mut next.operations)[index] = Arc::new(operation);
+        Ok(next)
     }
 
-    /// Validates a single commit's transitions together.
-    pub fn transition_operation_many(
-        &self,
-        id: u64,
-        transitions: impl IntoIterator<Item = DurableOperationTransition>,
-    ) -> Result<Self, StateError> {
-        let record = self
-            .operation(id)
-            .ok_or(StateError::InvalidLedger)?
-            .append_transitions(transitions)?;
-        self.replace_operation(record)
+    /// Without the folded operations `ops`; the commands and the next
+    /// operation id stay.
+    pub(crate) fn without_operations(&self, ops: &BTreeSet<u64>) -> Result<Self, StateError> {
+        if ops.iter().any(|op| {
+            self.operation(*op)
+                .is_some_and(|record| !record.is_folded())
+        }) {
+            return Err(StateError::InvalidLedger);
+        }
+        let mut next = self.clone();
+        Arc::make_mut(&mut next.operations).retain(|record| !ops.contains(&record.operation_id()));
+        Ok(next)
     }
 
     pub(crate) fn retained(
         &self,
         anchor: RetentionAnchor,
         mut keep_command: impl FnMut(&DurableCommandRecord) -> bool,
-        mut keep: impl FnMut(&DurableOperationRecord) -> bool,
+        mut keep: impl FnMut(&LedgerOperation) -> bool,
     ) -> Result<Self, StateError> {
         let mut retained = self.clone();
         let last_command = self.commands.last().map(|r| r.sequence);
         Arc::make_mut(&mut retained.commands)
             .retain(|r| keep_command(r) || Some(r.sequence) == last_command);
-        let highest = self.operations.last().map(|r| r.operation_id);
+        let highest = self.operations.last().map(|r| r.operation_id());
         let mut records = Vec::new();
         for record in self.operations.iter() {
             if keep(record)
                 || matches!(anchor, RetentionAnchor::ExistingHighest)
-                    && Some(record.operation_id) == highest
+                    && Some(record.operation_id()) == highest
             {
                 records.push(Arc::clone(record));
-            } else if !matches!(record.state(), DurableOperationState::Finalized(_)) {
+            } else if !record.is_folded() {
                 return Err(StateError::InvalidLedger);
             }
         }
         retained.operations = Arc::new(records);
         if let RetentionAnchor::NewRecord(record) = anchor {
-            retained = retained.append_operation(record)?;
+            retained = retained.append_operation(*record)?;
         }
         retained.with_retired_attempts(self.retired_counter())
     }
@@ -368,13 +320,24 @@ impl RuntimeOperationLedger {
         self
     }
 
+    fn root_command(&self, turn: TurnId) -> Option<&LedgerOperation> {
+        self.operations
+            .iter()
+            .map(Arc::as_ref)
+            .find(|record| matches!(record.kind(), DurableOperationKind::Command { turn_id: Some(bound) } if *bound == turn))
+    }
+
     pub(crate) fn retirement_preserves_owned_roots(&self) -> bool {
         self.retirement_source.as_ref().is_none_or(|proof| {
             proof.owned.iter().all(|turn| {
-                let Some(root) = proof.source.operations.iter().find(|record| matches!(record.kind(), DurableOperationKind::Command { turn_id: Some(bound) } if bound == turn)) else { return false; };
+                let Some(root) = proof.source.root_command(*turn) else {
+                    return false;
+                };
                 self.operation(root.operation_id()).is_some()
-                    && proof.source.operation_command(root.record())
-                        .is_some_and(|command| command.turn_id() == Some(*turn) && self.commands.iter().any(|kept| kept.as_ref() == command))
+                    && proof.source.operation_command(root).is_some_and(|command| {
+                        command.turn_id() == Some(*turn)
+                            && self.commands.iter().any(|kept| kept.as_ref() == command)
+                    })
             })
         })
     }
@@ -392,9 +355,9 @@ impl RuntimeOperationLedger {
             return false;
         };
         self.retired_counter().is_none()
-            && prior.operations.iter().find(|record| {
-                matches!(record.kind(), DurableOperationKind::Command { turn_id: Some(turn) } if *turn == root)
-            }).is_some_and(|record| matches!(record.state(), DurableOperationState::Finalized(_)))
+            && prior
+                .root_command(root)
+                .is_some_and(LedgerOperation::is_folded)
     }
 
     pub(crate) fn with_retired_attempts(
@@ -402,9 +365,7 @@ impl RuntimeOperationLedger {
         counter: Option<(TurnId, u64)>,
     ) -> Result<Self, StateError> {
         if let Some((root, attempts)) = counter
-            && (attempts == 0 || !self.operations.iter().any(|record| {
-                matches!(record.kind(), DurableOperationKind::Command { turn_id: Some(turn) } if *turn == root)
-            }))
+            && (attempts == 0 || self.root_command(root).is_none())
         {
             return Err(StateError::InvalidLedger);
         }
@@ -428,12 +389,10 @@ impl RuntimeOperationLedger {
                     .binary_search_by_key(&record.sequence, |r| r.sequence)
                     .is_ok_and(|index| prior.commands[index] == *record)
         }) && self.operations.iter().all(|record| {
-            record.operation_id >= prior.next_op
-                || prior.operation(record.operation_id).is_some_and(|old| {
-                    old.kind == record.kind
-                        && old.request == record.request
-                        && record.transitions.starts_with(&old.transitions)
-                })
+            record.operation_id() >= prior.next_op
+                || prior
+                    .operation(record.operation_id())
+                    .is_some_and(|old| record.extends(old))
         })
     }
 }

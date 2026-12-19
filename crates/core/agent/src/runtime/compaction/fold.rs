@@ -17,10 +17,12 @@ use crate::runtime::compaction::{
 use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::driver::model_cleanup::ambiguous_compaction_error;
 use crate::runtime::driver::turn_position::summarized_turns;
-use crate::runtime::operation_record::typed::{AttemptEvidence, CompactionClose, Publication};
+use crate::runtime::operation_record::OperationClass;
+use crate::runtime::operation_record::typed::{
+    AttemptEvidence, AttemptFold, AttemptPhase, CompactionClose, Phase, Publication, WorkflowPhase,
+};
 use crate::{
-    AgentError, AgentErrorKind, ContextEvaluationAudit, DriverState, DurableOperationState,
-    DurableOperationTransition, SemanticCompactionPublication,
+    AgentError, AgentErrorKind, ContextEvaluationAudit, DriverState, SemanticCompactionPublication,
 };
 use plakous_model::{
     Actor, CanonicalHistory, Clock, CompactionBlock, CompiledProviderConfiguration, ContentBlock,
@@ -619,15 +621,25 @@ pub(super) fn fold_compaction_success(
     response: &ModelResponse,
     after: ContextEvaluationAudit,
 ) -> Result<CompactionSuccessFold, AgentError> {
-    let provider_evidence = AttemptEvidence::Summary(Box::new(response.clone())).to_component()?;
     for id in [provider, compaction] {
-        match manifest
-            .ledger()
-            .operation(id.0)
-            .map(crate::DurableOperationRecord::state)
-        {
-            Some(DurableOperationState::Completed(actual)) if actual == &provider_evidence => {}
-            Some(DurableOperationState::Completed(_)) => {
+        let record = manifest.ledger().operation(id.0);
+        let completed = record
+            .is_some_and(|record| record.class() == OperationClass::Settled && record.completed());
+        // The workflow records that the summary arrived and its attempt
+        // holds it; this response must be that summary.
+        let same = record.is_some_and(|record| match record.operation() {
+            crate::runtime::operation_record::typed::Operation::Workflow(workflow) => {
+                matches!(workflow.settlement(), Some((false, None)))
+            }
+            crate::runtime::operation_record::typed::Operation::Attempt(attempt) => matches!(
+                attempt.settlement(),
+                Some((false, AttemptEvidence::Summary(summary))) if **summary == *response
+            ),
+            _ => false,
+        });
+        match (completed, same) {
+            (true, true) => {}
+            (true, false) => {
                 return Err(ambiguous_compaction_error(
                     "compaction completion response contradicts durable provider evidence",
                 ));
@@ -709,23 +721,22 @@ pub(super) fn fold_compaction_success(
             after_measurement: after.measurement_identity(),
             after_status: after.status_identity(),
             after_input_tokens: after.input_tokens(),
-        }))
-        .to_component()?;
-    let mut ledger = manifest.ledger().clone();
-    for (operation_id, evidence) in [
-        (compaction, compaction_evidence),
-        (provider, provider_evidence),
-    ] {
-        ledger = ledger
-            .transition_operation(
-                operation_id.0,
-                DurableOperationTransition::new(
-                    identity.success_checkpoint,
-                    DurableOperationState::Finalized(evidence),
-                ),
+        }));
+    let ledger = manifest
+        .ledger()
+        .advance(
+            compaction.0,
+            [Phase::Workflow(WorkflowPhase::Closed(compaction_evidence))],
+        )
+        .and_then(|ledger| {
+            ledger.advance(
+                provider.0,
+                [Phase::Attempt(AttemptPhase::Folded(
+                    AttemptFold::CompactionApplied,
+                ))],
             )
-            .map_err(runtime_manifest_error)?;
-    }
+        })
+        .map_err(runtime_manifest_error)?;
     Ok(CompactionSuccessFold {
         history: successor,
         ledger,

@@ -1,4 +1,4 @@
-//! The Durable Object epoch-42 row store: the shared row statements over the
+//! The Durable Object row store: the shared row statements over the
 //! object's synchronous SQLite storage, reached through a host SQL function.
 //!
 //! The platform runs one activation per object, so the writer generation
@@ -34,7 +34,7 @@ pub(in crate::sessions) struct WasmRowStore {
 /// the recorded commitment.
 ///
 /// # Errors
-/// `UnsupportedSchema` for an epoch-41 object, `IdentityConflict` for a
+/// `UnsupportedSchema` for an object of an older epoch, `IdentityConflict` for a
 /// seed that disagrees with the recorded one or arrives after a session
 /// exists, or a backend failure.
 pub(in crate::sessions) fn open_wasm_rows(

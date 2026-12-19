@@ -1,11 +1,11 @@
 use super::{
     AgentError, AgentErrorKind, ArtifactTransition, AttemptId, ContinuationToolSlot, Driver,
-    DurableOperationKind, DurableOperationState, EntryId, HistorySegmentKind, ModelResponse,
-    OperationId, PromptCommand, SessionStoreError, ToolCallBlock,
-    canonicalize_observed_tool_execution, tool_operation_terminal_state,
+    DurableOperationKind, EntryId, HistorySegmentKind, ModelResponse, OperationId, PromptCommand,
+    SessionStoreError, ToolCallBlock, canonicalize_observed_tool_execution,
+    tool_operation_terminal_phase,
 };
 use crate::runtime::operation_record::OperationClass;
-use crate::runtime::operation_record::typed::{CallReport, effect_report};
+use crate::runtime::operation_record::typed::{CallOp, CallReport};
 
 impl Driver {
     /// Closes the exchange of a batch that stopped with `error` and returns the
@@ -103,7 +103,7 @@ impl Driver {
             let item = if let Some(record) = outcome {
                 if record.class() == OperationClass::Prepared {
                     let operation_id = OperationId(record.operation_id());
-                    let terminal = tool_operation_terminal_state(
+                    let terminal = tool_operation_terminal_phase(
                         &Err(interruption.clone()),
                         false,
                         *result_entry_id,
@@ -113,19 +113,21 @@ impl Driver {
                     operations.push(operation_id);
                     self.undispatched_tool_result(call, *result_entry_id, interruption)?
                 } else {
-                    let (DurableOperationState::Completed(evidence)
-                    | DurableOperationState::ProvenNotDispatched(evidence)) = record.state()
-                    else {
+                    if record.class() != OperationClass::Settled {
                         return Err(AgentError::new(
                             AgentErrorKind::OutcomeUnknown,
                             "interrupted tool batch contains an unresolved effect",
                         ));
-                    };
+                    }
                     operations.push(OperationId(record.operation_id()));
                     let Some(CallReport::Effect {
                         result_entry: evidence_entry,
                         result,
-                    }) = effect_report(evidence.bytes())
+                    }) = record
+                        .operation()
+                        .as_call()
+                        .and_then(CallOp::report)
+                        .cloned()
                     else {
                         return Err(AgentError::from_store(SessionStoreError::corrupt()));
                     };

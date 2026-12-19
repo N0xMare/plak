@@ -78,6 +78,7 @@ mod compaction_instruction;
 mod continuation_reopen;
 mod credential_wait;
 mod descriptor_fixtures;
+mod dispatch_fence;
 mod dispatch_parking;
 mod fence_compaction;
 mod ledger_helpers;
@@ -107,6 +108,7 @@ use crate::profile::{
     HarnessProfileProvenance, HarnessProfileSpecBuilder, InstructionCompositionStrategy,
     ProfileSemanticVersion, ReasoningPreferenceStrategy, ToolExposureStrategy,
 };
+use crate::runtime::LedgerOperation;
 use crate::runtime::admission::{
     SealedRuntimeAdmission, sealed_runtime_admission, validate_configuration_runtime_authority,
 };
@@ -124,8 +126,8 @@ use crate::runtime::compaction::request::{
 };
 use crate::runtime::config::{AgentConfig, AgentRequestPolicy};
 use crate::runtime::continuation::{
-    decode_restored_continuation, previous_response_metadata, runtime_component,
-    runtime_revalidation_witness, terminal_record_at_checkpoint, terminal_record_for_command,
+    decode_restored_continuation, previous_response_metadata, runtime_revalidation_witness,
+    terminal_record_at_checkpoint, terminal_record_for_command,
 };
 use crate::runtime::control::run_environment;
 use crate::runtime::durable::DecodedCompactionWorkflow;
@@ -136,16 +138,22 @@ use crate::runtime::durable::workflow_closure::{
 use crate::runtime::durable::{
     DurableGenesisIdentities, DurableRuntimeOpen, DurableSessionAddress, DurableSessionRuntime,
 };
+use crate::runtime::operation_record::OperationClass;
+use crate::runtime::operation_record::typed::AttemptFold;
+use crate::runtime::operation_record::typed::{
+    CommandOp, CommandPhase, CommandReport, Operation, Phase, PhaseKind, Request,
+};
 use crate::runtime::operation_record::{working_lifecycle, working_lifecycle_for_root};
+use crate::runtime::terminal::DurableTerminalResultRecord;
 use crate::runtime::terminal::{
     DurableAgentError, DurableSessionStoreError, DurableTerminalOutcome,
     PendingTerminalResultRecord, TERMINAL_RESULT_RECORD_VERSION, TerminalRecordRejection,
-    decode_terminal_result_record, encode_pending_terminal_record, finalized_operation_evidence,
-    lock_mutex, read_terminal_result_record, tool_error_kind_from_durable,
+    decode_terminal_result_record, finalized_operation_evidence, lock_mutex,
+    read_terminal_result_record, tool_error_kind_from_durable,
 };
 use crate::runtime::{
-    Agent, AgentBuilder, DurableActorCommandEffect, DurableCommandEnvelope, OperationId,
-    ToolPresentation, TurnResult, TurnResultOutcome,
+    Agent, AgentBuilder, DurableActorCommandEffect, OperationId, ToolPresentation, TurnResult,
+    TurnResultOutcome,
 };
 use crate::session::{StoreAdmission, StoreCapacityBound, StoreInvalidReason};
 use crate::tool_runtime::ToolRuntime;
@@ -155,13 +163,12 @@ use crate::{
     CheckpointId, CommandAck, CommandAckDisposition, CommandId, CompactionEventOutcome,
     CompactionEventReason, ControlError, ControlErrorKind, DriverState, DurabilityAttemptKind,
     DurabilityAttemptOutcome, DurableCommandDisposition, DurableCommandRecord,
-    DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, EffectDecisionStatus, ReconstructiveComponent, ResumeOutcome,
-    RowStore, RuntimeCanonicalState, RuntimeComponentKind, RuntimeDurability, RuntimeLifecycle,
-    RuntimeOperationLedger, RuntimeRehydration, RuntimeRevalidationWitness, RuntimeTopology,
-    RuntimeWorkingRoot, SessionStoreError, TelemetryEmitter, TelemetryObservation,
-    TelemetryObservationKind, TelemetrySink, TelemetrySinkError, TelemetryTerminalStatus,
-    TurnCommand, TurnEvents, TurnUsage, ViewError, ViewRequest, WorkingRecoveryPhase,
+    DurableOperationKind, EffectDecisionStatus, ResumeOutcome, RowStore, RuntimeCanonicalState,
+    RuntimeDurability, RuntimeLifecycle, RuntimeOperationLedger, RuntimeRehydration,
+    RuntimeRevalidationWitness, RuntimeTopology, RuntimeWorkingRoot, SessionStoreError,
+    TelemetryEmitter, TelemetryObservation, TelemetryObservationKind, TelemetrySink,
+    TelemetrySinkError, TelemetryTerminalStatus, TurnCommand, TurnEvents, TurnUsage, ViewError,
+    ViewRequest, WorkingRecoveryPhase,
 };
 use futures_util::StreamExt;
 use plakous::tools::ProcessSessionTools;
@@ -254,7 +261,7 @@ pub(in crate::runtime) fn execution_value_fixture(
 /// The operation records of a durable turn parked at an effect decision: a
 /// real prepared call and a real decision frame, for tests outside this
 /// module.
-pub(in crate::runtime) async fn decision_turn_records() -> TestResult<Vec<DurableOperationRecord>> {
+pub(in crate::runtime) async fn decision_turn_records() -> TestResult<Vec<LedgerOperation>> {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let (builder, _model) = placeholder_fixture(

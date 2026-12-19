@@ -210,7 +210,7 @@ async fn a_restored_decision_refuses_the_calls_past_the_batch_headroom() -> Test
     let directory = tempfile::tempdir()?;
     let batch = DecisionBatch::new(directory.path(), calls_in_batch, &[0x6000])?;
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let command = CommandId::new("root:restored-headroom")?;
     let address = crash_at_the_decision(&sessions, &batch, "restored-headroom", &command).await?;
     let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
@@ -251,16 +251,16 @@ async fn a_restored_decision_refuses_the_calls_past_the_batch_headroom() -> Test
             })
             .collect::<Vec<_>>()
     };
-    let journaled = |checkpoint: &DriverState| {
-        checkpoint
-            .ledger()
-            .operations()
+    // The closed turn's calls, from the phase rows that outlive its close.
+    let journaled = |checkpoint: &DriverState| -> TestResult<BTreeSet<u128>> {
+        Ok(store
+            .stored_calls(checkpoint.id())?
             .into_iter()
             .filter_map(|op| match op.kind() {
                 DurableOperationKind::Effect { call_id, .. } => Some(call_id.as_uuid().as_u128()),
                 _ => None,
             })
-            .collect::<BTreeSet<_>>()
+            .collect())
     };
     let settled = refusals(&result);
     let ran = batch.ran();
@@ -278,7 +278,7 @@ async fn a_restored_decision_refuses_the_calls_past_the_batch_headroom() -> Test
     assert!(settled[..ran.len()].iter().all(|(_, refused)| !refused));
     assert!(settled[ran.len()..].iter().all(|(_, refused)| *refused));
     assert_eq!(
-        journaled(result.checkpoint()),
+        journaled(result.checkpoint())?,
         ran.iter().copied().collect::<BTreeSet<_>>()
     );
     let address = DurableSessionAddress::new(
@@ -315,8 +315,8 @@ fn pending_decision_operation(checkpoint: &DriverState) -> TestResult<u64> {
         .ledger()
         .operations()
         .into_iter()
-        .filter(|record| matches!(record.state(), DurableOperationState::DecisionRequired(_)))
-        .map(DurableOperationRecord::operation_id);
+        .filter(|record| record.class() == OperationClass::DecisionRequired)
+        .map(LedgerOperation::operation_id);
     let operation = pending.next().ok_or("no pending decision operation")?;
     if pending.next().is_some() {
         return Err("more than one pending decision operation".into());
@@ -339,7 +339,7 @@ async fn end_a_restored_decision(abandon: bool) -> TestResult<Arc<TurnResult>> {
     let directory = tempfile::tempdir()?;
     let batch = DecisionBatch::new(directory.path(), 1, &[0x6000])?;
     let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let command = CommandId::new(format!("root:{name}"))?;
     let address = crash_at_the_decision(&sessions, &batch, name, &command).await?;
     assert_eq!(batch.model.remaining_scenarios(), 1, "one model round ran");
@@ -367,14 +367,15 @@ async fn end_a_restored_decision(abandon: bool) -> TestResult<Arc<TurnResult>> {
         "the ended restored turn left {:?}",
         result.checkpoint().lifecycle()
     );
-    let state = result
-        .checkpoint()
-        .ledger()
-        .operation(decision)
-        .map(|record| record.state().clone())
+    // The closed turn's calls, from the phase rows that outlive its close.
+    let state = store
+        .stored_calls(result.checkpoint().id())?
+        .into_iter()
+        .find(|record| record.operation_id() == decision)
+        .map(|record| record.class())
         .ok_or("the restored decision's operation is gone")?;
     assert!(
-        matches!(state, DurableOperationState::Finalized(_)),
+        state == OperationClass::Folded,
         "the restored decision stays open: {state:?}"
     );
     assert!(batch.ran().is_empty(), "the decided tool never ran");
@@ -490,9 +491,7 @@ async fn a_second_crash_at_the_reopened_decision_restores_it() -> TestResult {
     assert!(
         checkpoint.ledger().operations().iter().all(|record| {
             !matches!(record.kind(), DurableOperationKind::Effect { .. })
-                || record.transitions().iter().all(|transition| {
-                    !matches!(transition.state(), DurableOperationState::Dispatched)
-                })
+                || !record.phase_kinds().contains(&PhaseKind::Dispatched)
         }),
         "nothing was dispatched across the two cuts"
     );

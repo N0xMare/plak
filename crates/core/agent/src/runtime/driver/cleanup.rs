@@ -8,11 +8,11 @@ use crate::runtime::cleanup::{
 };
 use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::driver::Driver;
-use crate::runtime::operation_record::typed::{CallReport, CallRequest};
-use crate::runtime::terminal::tool_cleanup_error;
-use crate::{
-    AgentError, AgentErrorKind, DurabilityAttemptKind, DurableOperationKind, DurableOperationState,
+use crate::runtime::operation_record::typed::{
+    CallPhase, CallReport, CallRequest, Phase, PhaseKind,
 };
+use crate::runtime::terminal::tool_cleanup_error;
+use crate::{AgentError, AgentErrorKind, DurabilityAttemptKind, DurableOperationKind};
 use plakous_model::{Digest, DigestDomain, TurnId};
 use std::collections::BTreeSet;
 use std::num::NonZeroU64;
@@ -292,7 +292,7 @@ impl Driver {
                         OperationId(record.operation_id()),
                         *record_turn,
                         *record_generation,
-                        record.state().clone(),
+                        record.operation().last_kind(),
                     )),
                     _ => None,
                 })
@@ -322,7 +322,7 @@ impl Driver {
                     "process session identity could not be digested",
                 )
             })?;
-            let request = CallRequest::Process(binding.bytes().to_vec()).to_component();
+            let request = CallRequest::Process(binding.bytes().to_vec()).bounded();
             let operation_id = self
                 .prepare_operation(
                     turn_id,
@@ -336,7 +336,7 @@ impl Driver {
                 )
                 .await?;
             // The process already started; recording its lifetime settles it.
-            self.transition_operation(turn_id, operation_id, DurableOperationState::Dispatched)
+            self.transition_operation(turn_id, operation_id, Phase::Dispatched)
                 .await?;
             return self.reconcile_joined_process_sessions(turn_id).await;
         };
@@ -348,10 +348,10 @@ impl Driver {
         }
         if !joined {
             return match state {
-                DurableOperationState::Dispatched => {
+                Some(PhaseKind::Dispatched) => {
                     self.reconcile_joined_process_sessions(turn_id).await
                 }
-                DurableOperationState::Finalized(_) => {
+                Some(PhaseKind::Folded) => {
                     // The backend may have joined an exited child while output
                     // remains paginated. The next bounded page still announces
                     // Active, but this exact durable lifetime already carries
@@ -366,27 +366,28 @@ impl Driver {
             };
         }
         match state {
-            DurableOperationState::Dispatched => {
-                let evidence = CallReport::ProcessJoined {
+            Some(PhaseKind::Dispatched) => {
+                let report = CallReport::ProcessJoined {
                     turn: turn_id,
                     session: session_bytes,
                     generation,
-                }
-                .to_component()?;
+                };
                 self.transition_operation(
                     turn_id,
                     operation_id,
-                    DurableOperationState::Completed(evidence),
+                    Phase::Call(CallPhase::settled(report, false)),
                 )
                 .await?;
                 self.finalize_operation(turn_id, operation_id).await?;
                 Ok(())
             }
-            DurableOperationState::Completed(_) => {
+            Some(PhaseKind::Settled {
+                not_dispatched: false,
+            }) => {
                 self.finalize_operation(turn_id, operation_id).await?;
                 Ok(())
             }
-            DurableOperationState::Finalized(_) => Ok(()),
+            Some(PhaseKind::Folded) => Ok(()),
             _ => Err(AgentError::new(
                 AgentErrorKind::OutcomeUnknown,
                 "joined process session contradicts its durable lifetime state",
@@ -414,20 +415,22 @@ impl Driver {
                 .ledger()
                 .operations()
                 .into_iter()
-                .filter_map(|record| match (record.kind(), record.state()) {
-                    (
-                        DurableOperationKind::ProcessSession {
-                            turn_id: record_turn,
-                            session_id,
-                            owner_generation,
-                        },
-                        DurableOperationState::Dispatched,
-                    ) if *record_turn == turn_id => {
-                        let identity = (session_id.as_bytes(), owner_generation.get());
-                        joined.contains(&identity).then_some(identity)
-                    }
-                    _ => None,
-                })
+                .filter_map(
+                    |record| match (record.kind(), record.operation().last_kind()) {
+                        (
+                            DurableOperationKind::ProcessSession {
+                                turn_id: record_turn,
+                                session_id,
+                                owner_generation,
+                            },
+                            Some(PhaseKind::Dispatched),
+                        ) if *record_turn == turn_id => {
+                            let identity = (session_id.as_bytes(), owner_generation.get());
+                            joined.contains(&identity).then_some(identity)
+                        }
+                        _ => None,
+                    },
+                )
                 .collect::<Vec<_>>()
         };
         for (session_id, generation) in unresolved {
@@ -482,17 +485,19 @@ impl Driver {
                 .ledger()
                 .operations()
                 .into_iter()
-                .filter_map(|record| match (record.kind(), record.state()) {
-                    (
-                        DurableOperationKind::ProcessSession {
-                            turn_id: record_turn,
-                            session_id,
-                            owner_generation,
-                        },
-                        DurableOperationState::Dispatched,
-                    ) if *record_turn == turn_id => Some((*session_id, *owner_generation)),
-                    _ => None,
-                })
+                .filter_map(
+                    |record| match (record.kind(), record.operation().last_kind()) {
+                        (
+                            DurableOperationKind::ProcessSession {
+                                turn_id: record_turn,
+                                session_id,
+                                owner_generation,
+                            },
+                            Some(PhaseKind::Dispatched),
+                        ) if *record_turn == turn_id => Some((*session_id, *owner_generation)),
+                        _ => None,
+                    },
+                )
                 .collect::<Vec<_>>()
         };
         let Some(sessions) = self.tools.existing_joined_process_sessions() else {

@@ -2,34 +2,25 @@
 
 use super::*;
 use crate::runtime::durable::turn_recovery::local_terminal_recovery_fold;
-use crate::runtime::terminal::{
-    PendingTerminalResultRecord, checkpoint_root_terminal_result, decode_pending_terminal_record,
-};
+use crate::runtime::terminal::{PendingTerminalResultRecord, checkpoint_root_terminal_result};
 
-/// The pending terminal record the live driver committed for a root, as the
-/// bytes recovery synthesizes: the consequence commit finalizes the root in
+/// The pending terminal record the live driver committed for a root, as
+/// recovery synthesizes it: the consequence commit finalizes the root in
 /// the commit that records it, so it is read back from the finalized record.
-fn live_pending_terminal(record: &DurableOperationRecord) -> Option<Vec<u8>> {
-    if !matches!(record.kind(), DurableOperationKind::Command { .. }) {
-        return None;
-    }
-    match record.state() {
-        DurableOperationState::Completed(evidence) => {
-            decode_pending_terminal_record(evidence.bytes()).map(|_| evidence.bytes().to_vec())
+fn live_pending_terminal(record: &LedgerOperation) -> Option<PendingTerminalResultRecord> {
+    match record.operation().as_command()?.report()? {
+        CommandReport::PendingTerminal(pending) => {
+            Some(PendingTerminalResultRecord::clone(pending))
         }
-        DurableOperationState::Finalized(evidence) => {
-            let terminal = read_terminal_result_record(evidence.bytes()).ok()?;
-            encode_pending_terminal_record(PendingTerminalResultRecord {
-                remedy: terminal.remedy,
-                version: terminal.version,
-                command_id: terminal.command_id,
-                turn_id: terminal.turn_id,
-                operation_id: terminal.operation_id,
-                outcome: terminal.outcome,
-                usage: terminal.usage,
-            })
-            .ok()
-        }
+        CommandReport::Terminal(terminal) => Some(PendingTerminalResultRecord {
+            remedy: terminal.remedy,
+            version: terminal.version,
+            command_id: terminal.command_id.clone(),
+            turn_id: terminal.turn_id,
+            operation_id: terminal.operation_id,
+            outcome: terminal.outcome.clone(),
+            usage: terminal.usage,
+        }),
         _ => None,
     }
 }
@@ -148,8 +139,7 @@ async fn artifact_finalization_parity(candidate_calls: usize) -> TestResult {
             fold.synthesized.is_some()
         );
         assert_eq!(fold.provider_state.as_ref(), live_artifact);
-        if let Some((_, evidence)) = &fold.synthesized {
-            let pending = decode_pending_terminal_record(evidence.bytes()).ok_or("terminal")?;
+        if let Some((_, pending)) = &fold.synthesized {
             assert_eq!(pending.usage, result.usage());
             assert!(
                 matches!(pending.outcome, DurableTerminalOutcome::Completed(ref value) if value == response)
@@ -160,7 +150,7 @@ async fn artifact_finalization_parity(candidate_calls: usize) -> TestResult {
                 .into_iter()
                 .find_map(live_pending_terminal)
                 .ok_or("live pending")?;
-            assert_eq!(evidence.bytes(), live_pending.as_slice());
+            assert_eq!(**pending, live_pending);
         }
         let topology = checkpoint.topology();
         let source =

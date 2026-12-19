@@ -1,16 +1,16 @@
+use crate::DriverState;
 use crate::runtime::operation_record::OperationClass;
-use crate::runtime::operation_record::typed::CommandReport;
-use crate::{DriverState, ReconstructiveComponent};
+use crate::runtime::operation_record::typed::{
+    CallPhase, CommandPhase, CommandReport, LedgerOperation, Operation, Request, claim_digest,
+};
 
 use super::{
     ActorCommandEffect, AgentError, AgentErrorKind, AuthorizedToolInvocation,
-    ClaimedToolInvocation, CommandId, ControlError, Digest, Driver, DurableCommandDisposition,
-    DurableCommandEnvelope, DurableCommandRecord, DurableOperationKind, DurableOperationRecord,
-    DurableOperationState, DurableOperationTransition, EffectDispatchIntent, HistorySegment,
-    OperationId, Ordering, RuntimeComponentKind, RuntimeLifecycle, RuntimeWorkingRoot, TurnId,
-    durable_command_effect, durable_rejection, effect_intent_bytes, effect_operation_intent_digest,
-    ledger_needs_retention, rejection_code, runtime_component, runtime_manifest_error,
-    working_lifecycle,
+    ClaimedToolInvocation, CommandId, CommandInput, ControlError, Digest, Driver,
+    DurableCommandRecord, DurableOperationKind, EffectDispatchIntent, HistorySegment, OperationId,
+    Ordering, Phase, RuntimeLifecycle, RuntimeWorkingRoot, TurnId, durable_command_effect,
+    durable_rejection, effect_intent_bytes, effect_operation_intent_digest, ledger_needs_retention,
+    runtime_manifest_error, working_lifecycle,
 };
 
 impl Driver {
@@ -18,7 +18,7 @@ impl Driver {
         &mut self,
         turn_id: TurnId,
         kind: DurableOperationKind,
-        request: Result<ReconstructiveComponent, AgentError>,
+        request: Result<Request, AgentError>,
         segment: Option<HistorySegment>,
     ) -> Result<OperationId, AgentError> {
         let operation_id = self.take_operation_id()?;
@@ -31,7 +31,7 @@ impl Driver {
         turn_id: TurnId,
         operation_id: OperationId,
         kind: DurableOperationKind,
-        request: Result<ReconstructiveComponent, AgentError>,
+        request: Result<Request, AgentError>,
         segment: Option<HistorySegment>,
     ) -> Result<OperationId, AgentError> {
         Box::pin(self.publish_prepared_operations(
@@ -46,10 +46,7 @@ impl Driver {
     pub(in crate::runtime::driver) async fn prepare_effect_operations(
         &mut self,
         turn_id: TurnId,
-        requests: Vec<(
-            DurableOperationKind,
-            Result<ReconstructiveComponent, AgentError>,
-        )>,
+        requests: Vec<(DurableOperationKind, Result<Request, AgentError>)>,
     ) -> Result<Vec<OperationId>, AgentError> {
         let mut ids = Vec::with_capacity(requests.len());
         let mut records = Vec::with_capacity(requests.len());
@@ -69,7 +66,7 @@ impl Driver {
             Item = (
                 OperationId,
                 DurableOperationKind,
-                Result<ReconstructiveComponent, AgentError>,
+                Result<Request, AgentError>,
             ),
         > + Send,
         segment: Option<HistorySegment>,
@@ -95,18 +92,10 @@ impl Driver {
         for (operation_id, kind, request) in records {
             // The request's size bound is checked here, after its id is
             // taken and the segment appended, as it always was.
-            let record = DurableOperationRecord::new(
-                operation_id.0,
-                kind,
-                request?,
-                vec![DurableOperationTransition::new(
-                    checkpoint_id,
-                    DurableOperationState::Prepared,
-                )],
-            )
-            .map_err(runtime_manifest_error)?;
+            let operation = Operation::prepared(operation_id.0, &kind, request?)
+                .map_err(runtime_manifest_error)?;
             ledger = ledger
-                .append_operation(record)
+                .append_new(operation)
                 .map_err(runtime_manifest_error)?;
         }
         let lifecycle = working_lifecycle(turn_id, &ledger)?;
@@ -152,9 +141,10 @@ impl Driver {
         let mut transitions = Vec::new();
         let mut digests = Vec::new();
         for (operation, intent) in operations {
-            let evidence = Self::effect_claim_evidence(&checkpoint, turn_id, operation, intent)?;
-            digests.push(evidence.integrity());
-            transitions.push((operation, DurableOperationState::Claimed(evidence)));
+            let claim = Self::effect_claim_evidence(&checkpoint, turn_id, operation, intent)?;
+            let digest = claim_digest(&claim).map_err(runtime_manifest_error)?;
+            digests.push(digest);
+            transitions.push((operation, Phase::Call(CallPhase::Claimed { digest })));
         }
         self.transition_operations(turn_id, transitions).await?;
         Ok(digests)
@@ -165,7 +155,7 @@ impl Driver {
         turn_id: TurnId,
         effect_operation: OperationId,
         intent: &EffectDispatchIntent,
-    ) -> Result<ReconstructiveComponent, AgentError> {
+    ) -> Result<Vec<u8>, AgentError> {
         if intent.digest() != effect_operation_intent_digest(checkpoint, effect_operation)? {
             return Err(AgentError::new(
                 AgentErrorKind::InvalidInput,
@@ -195,10 +185,7 @@ impl Driver {
                 "effect claim targets another turn",
             ));
         }
-        runtime_component(
-            RuntimeComponentKind::Operation,
-            effect_intent_bytes(intent)?,
-        )
+        effect_intent_bytes(intent)
     }
 
     pub(in crate::runtime::driver) async fn persist_command_classification(
@@ -207,26 +194,12 @@ impl Driver {
         sequence: u64,
         turn_id: Option<TurnId>,
         binding: Digest,
-        canonical_input: Vec<u8>,
+        canonical_input: CommandInput,
         effect: ActorCommandEffect,
         rejection: Option<&ControlError>,
     ) -> Result<Option<OperationId>, AgentError> {
         let checkpoint_id = self.checkpoint_id()?;
         let durable_effect = durable_command_effect(effect)?;
-        let envelope = DurableCommandEnvelope {
-            version: 1,
-            canonical_input,
-            effect: durable_effect,
-            rejection: rejection.map(durable_rejection),
-        };
-        let bytes = serde_json::to_vec(&envelope).map_err(|_| {
-            AgentError::new(
-                AgentErrorKind::Internal,
-                "command receipt could not be canonically encoded",
-            )
-        })?;
-        let (component, operation) =
-            crate::runtime::continuation::command_receipt_components(bytes)?;
         let accepted = rejection.is_none();
         let operation_id = accepted.then(|| self.take_operation_id()).transpose()?;
         let (history, ledger, context, family, prior_lifecycle) = {
@@ -256,15 +229,10 @@ impl Driver {
                 sequence,
                 turn_id,
                 binding,
-                component,
-                if accepted {
-                    DurableCommandDisposition::Accepted
-                } else {
-                    DurableCommandDisposition::Rejected
-                },
-                rejection
-                    .map(|error| rejection_code(error.kind()))
-                    .transpose()?,
+                canonical_input.kind,
+                canonical_input.bytes,
+                durable_effect,
+                rejection.map(durable_rejection),
             )
             .and_then(|record| match operation_id {
                 Some(operation_id) => record.with_op(operation_id.0),
@@ -284,17 +252,14 @@ impl Driver {
             }
             let pending_operation = operation_id
                 .map(|operation_id| {
-                    DurableOperationRecord::new(
+                    Operation::prepared(
                         operation_id.0,
-                        DurableOperationKind::Command {
+                        &DurableOperationKind::Command {
                             turn_id: operation_turn_id,
                         },
-                        operation,
-                        vec![DurableOperationTransition::new(
-                            checkpoint_id,
-                            DurableOperationState::Prepared,
-                        )],
+                        Request::Command,
                     )
+                    .map(LedgerOperation::new)
                     .map_err(runtime_manifest_error)
                 })
                 .transpose()?;
@@ -320,7 +285,7 @@ impl Driver {
                 ledger = crate::runtime::operation_record::retain_quiescent_ledger_with_anchor(
                     &ledger,
                     &owned_turns,
-                    crate::manifest::RetentionAnchor::NewRecord(anchor),
+                    crate::manifest::RetentionAnchor::NewRecord(Box::new(anchor)),
                 )?;
             } else if let Some(record) = pending_operation {
                 ledger = ledger
@@ -377,17 +342,17 @@ impl Driver {
         effect: ActorCommandEffect,
     ) -> Result<(), AgentError> {
         let mut plan = self.commit_plan()?;
-        if matches!(
-            self.operation_state(operation_id)?,
-            DurableOperationState::Prepared
-        ) {
-            plan.transitions
-                .push((operation_id, DurableOperationState::Dispatched));
+        if self.operation_class(operation_id)? == OperationClass::Prepared {
+            plan.transitions.push((operation_id, Phase::Dispatched));
         }
-        let evidence =
-            CommandReport::Control(durable_command_effect(effect)?).to_component(None)?;
-        plan.transitions
-            .push((operation_id, DurableOperationState::Completed(evidence)));
+        let report = CommandReport::Control(durable_command_effect(effect)?);
+        plan.transitions.push((
+            operation_id,
+            Phase::Command(CommandPhase::Settled {
+                not_dispatched: false,
+                report,
+            }),
+        ));
         plan.finalize.insert(operation_id);
         self.publish_commit_plan(turn_id, plan).await?;
         Ok(())
