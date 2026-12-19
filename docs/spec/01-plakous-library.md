@@ -2715,8 +2715,8 @@ carrier wraps the same frame stream in authenticated records (chapter 04
 after the host commits its observation.
 Its bounded number list is duplicate-free and nonzero; any running job
 refuses the request atomically, and absent numbers are idempotent no-ops.
-A snapshot read alone never authorizes consumption. `OwnerFloors` and
-`JobTerminals` are bounded reads outside paired qualification.
+A snapshot read alone never authorizes consumption. `JobTerminals` is a
+bounded read outside paired qualification.
 
 An unavailable remote root-identity probe refuses a new effect as proven
 no-effect I/O, not identity drift, and never checks the host filesystem.
@@ -2817,18 +2817,8 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   failure; collection is bounded by rows and never returns partial proof.
   Inspection and qualification cannot read it. The read grants no adoption,
   transfer, lease, dispatch, acknowledgement or consumption. Lines and
-  ordinary job snapshots lack terminal proof; OwnerFloors proves custody, not
-  outcome. Bounds and codec live in
+  ordinary job snapshots lack terminal proof. Bounds and codec live in
   `crates/runtimes/runner/src/service/job_terminals.rs`.
-- Only a normal bind may query `OwnerFloors`: bounded distinct line IDs in,
-  one ordered row per ID out, with null owner for an unseen native line. The
-  authenticated host supplies namespace. Reload floors through the
-  post-acquisition backend even for lines without a process environment;
-  failure refuses rather than using cache. The read changes no floor, lease,
-  environment, registration, adoption or live/operation table and does not
-  list historical floors. Schemas and bounds are in
-  `crates/runtimes/runner/src/service/owner_floors.rs` and
-  `crates/runtimes/runner/src/protocol/message.rs`.
 - A paired host may qualify instead of binding, with the same protocol
   version and allowlisted host. Home-local daemons do not qualify. Only
   ping and the closed ownerless, non-replay `BuildRead` allowlist are

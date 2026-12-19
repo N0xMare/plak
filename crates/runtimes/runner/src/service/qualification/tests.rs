@@ -466,10 +466,6 @@ async fn qualification_refuses_transfer_and_all_non_read_frames_and_leaves_unpai
         HostFrame::Lines {
             request_id: "lines".into(),
         },
-        HostFrame::OwnerFloors {
-            request_id: "floors".into(),
-            lines: vec!["line".into()],
-        },
         HostFrame::Cancel {
             request_id: "read".into(),
         },
@@ -503,9 +499,15 @@ async fn qualification_refuses_transfer_and_all_non_read_frames_and_leaves_unpai
     }
     for frame in [
         HostFrame::Request(fixture.request(RunnerVerb::ProbeWorkspace)),
-        HostFrame::OwnerFloors {
-            request_id: "floors".into(),
-            lines: vec!["line".into()],
+        HostFrame::JobTerminals {
+            request_id: "terminals".into(),
+            owner: LineOwner {
+                line: "line".into(),
+                generation: 1,
+                branch: "branch".into(),
+                fence: 1,
+            },
+            after: 0,
         },
     ] {
         let mut peer = Peer::connect(
@@ -538,8 +540,95 @@ async fn qualification_refuses_transfer_and_all_non_read_frames_and_leaves_unpai
     fixture.untouched();
 }
 
+/// A terminal read checks its owner against this host's durable floor for
+/// the line, read again from disk: a newer floor another process recorded,
+/// or a file whose only floor for the line is another host's, refuses it
+/// although the runner's cache still holds the owner.
 #[tokio::test]
-async fn owner_floors_are_bounded_host_scoped_and_do_not_create_authority() {
+async fn a_terminal_read_refuses_an_owner_its_durable_floor_does_not_hold() {
+    let owner = LineOwner {
+        line: "line".into(),
+        generation: 1,
+        branch: "branch".into(),
+        fence: 7,
+    };
+    for case in ["newer", "other host"] {
+        let fixture = Fixture::new();
+        let mut peer = Peer::connect(
+            &fixture,
+            HostFrame::Bind(Bind {
+                host_id: "paired".into(),
+                host_instance: "normal".into(),
+                version: fixture.service.hello().version.clone(),
+                inspect: false,
+            }),
+        )
+        .await;
+        peer.send(HostFrame::TransferOwner(TransferOwner {
+            control_id: "seed".into(),
+            from: None,
+            to: owner.clone(),
+        }))
+        .await;
+        assert!(matches!(
+            peer.next().await,
+            RunnerFrame::TransferAccepted { .. }
+        ));
+        if case == "newer" {
+            FileOwnerFloors::open(fixture.floors.path())
+                .unwrap()
+                .record(
+                    "paired",
+                    &crate::Floor {
+                        owner: LineOwner {
+                            fence: 8,
+                            ..owner.clone()
+                        },
+                        holder: "successor".into(),
+                    },
+                )
+                .unwrap();
+        } else {
+            let elsewhere = fixture.root.path().join("elsewhere.json");
+            FileOwnerFloors::open(&elsewhere)
+                .unwrap()
+                .record(
+                    "other",
+                    &crate::Floor {
+                        owner: owner.clone(),
+                        holder: "other-instance".into(),
+                    },
+                )
+                .unwrap();
+            std::fs::copy(&elsewhere, fixture.floors.path()).unwrap();
+        }
+        peer.send(HostFrame::JobTerminals {
+            request_id: "read".into(),
+            owner: owner.clone(),
+            after: 0,
+        })
+        .await;
+        assert!(
+            matches!(
+                peer.next().await,
+                RunnerFrame::Refused {
+                    request_id: Some(id),
+                    refusal: Refusal::OwnerNotTransferred,
+                } if id == "read"
+            ),
+            "{case}"
+        );
+        assert_eq!(
+            lock(&fixture.service.inner.tables).owner("paired", "line"),
+            Some((owner.clone(), true)),
+            "{case}: the read changes no cached owner"
+        );
+        peer.close().await;
+    }
+}
+
+#[tokio::test]
+async fn a_terminal_read_refuses_a_failed_floor_reload_without_falling_back_to_cache() {
     let fixture = Fixture::new();
     let owner = LineOwner {
         line: "line".into(),
@@ -547,98 +636,41 @@ async fn owner_floors_are_bounded_host_scoped_and_do_not_create_authority() {
         branch: "branch".into(),
         fence: 7,
     };
-    let paired = LineOwner {
-        line: "owned".into(),
-        ..owner.clone()
+    let mut peer = Peer::connect(
+        &fixture,
+        HostFrame::Bind(Bind {
+            host_id: "paired".into(),
+            host_instance: "normal".into(),
+            version: fixture.service.hello().version.clone(),
+            inspect: false,
+        }),
+    )
+    .await;
+    peer.send(HostFrame::TransferOwner(TransferOwner {
+        control_id: "seed".into(),
+        from: None,
+        to: owner.clone(),
+    }))
+    .await;
+    assert!(matches!(
+        peer.next().await,
+        RunnerFrame::TransferAccepted { .. }
+    ));
+    let read = |request_id: &str| HostFrame::JobTerminals {
+        request_id: request_id.into(),
+        owner: owner.clone(),
+        after: 0,
     };
-    {
-        let mut tables = lock(&fixture.service.inner.tables);
-        tables.transfer(
-            "paired",
-            "normal",
-            "paired-seed".into(),
-            None,
-            paired.clone(),
-        );
-        tables.transfer("other", "other-instance", "seed".into(), None, owner);
-    }
-    let before = fixture.floors.load();
-    let mut peer = Peer::connect(
-        &fixture,
-        HostFrame::Bind(Bind {
-            host_id: "paired".into(),
-            host_instance: "normal".into(),
-            version: fixture.service.hello().version.clone(),
-            inspect: false,
-        }),
-    )
-    .await;
-    for lines in [
-        vec![],
-        vec!["line".into(), "line".into()],
-        vec!["line".into(); 257],
-        vec!["a".repeat(129)],
-        vec!["not a line".into()],
-    ] {
-        peer.send(HostFrame::OwnerFloors {
-            request_id: "bad".into(),
-            lines,
-        })
-        .await;
-        assert!(
-            matches!(peer.next().await, RunnerFrame::Refused { request_id: Some(id), refusal: Refusal::Malformed { .. } } if id == "bad")
-        );
-    }
-    let lines = (0..256)
-        .map(|number| match number {
-            0 => "line".into(),
-            1 => "owned".into(),
-            _ => format!("unknown-{number}"),
-        })
-        .collect::<Vec<_>>();
-    peer.send(HostFrame::OwnerFloors {
-        request_id: "bounded".into(),
-        lines: lines.clone(),
-    })
-    .await;
-    assert!(
-        matches!(peer.next().await, RunnerFrame::OwnerFloors { request_id, floors }
-        if request_id == "bounded" && floors.len() == lines.len()
-            && floors.iter().zip(&lines).all(|(row, line)| {
-                &row.line == line && row.owner.as_ref() == (line == "owned").then_some(&paired)
-            }))
-    );
-    assert_eq!(fixture.floors.load(), before);
-    assert!(lock(&fixture.service.inner.lines).is_empty());
-    assert!(lock(&fixture.service.inner.running).is_empty());
-    assert!(lock(&fixture.service.inner.services).is_empty());
-    peer.close().await;
-    assert_eq!(fixture.floors.load(), before);
-}
-
-#[tokio::test]
-async fn owner_floor_query_refuses_a_failed_reload_without_falling_back_to_cache() {
-    let fixture = Fixture::new();
-    let mut peer = Peer::connect(
-        &fixture,
-        HostFrame::Bind(Bind {
-            host_id: "paired".into(),
-            host_instance: "normal".into(),
-            version: fixture.service.hello().version.clone(),
-            inspect: false,
-        }),
-    )
-    .await;
+    peer.send(read("cached")).await;
+    assert!(matches!(
+        peer.next().await,
+        RunnerFrame::JobTerminals { request_id, .. } if request_id == "cached"
+    ));
     std::fs::write(fixture.floors.path(), b"not json").unwrap();
-    peer.send(HostFrame::OwnerFloors {
-        request_id: "reload".into(),
-        lines: vec!["line".into()],
-    })
-    .await;
+    peer.send(read("reload")).await;
     assert!(
         matches!(peer.next().await, RunnerFrame::Refused { request_id: Some(id), refusal: Refusal::Unsupported { .. } } if id == "reload")
     );
-    assert!(lock(&fixture.service.inner.lines).is_empty());
     peer.send(HostFrame::Ping { nonce: 9 }).await;
     assert!(matches!(peer.next().await, RunnerFrame::Pong { nonce: 9 }));
     peer.close().await;

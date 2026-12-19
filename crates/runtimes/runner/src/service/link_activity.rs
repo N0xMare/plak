@@ -27,9 +27,9 @@ impl Calls {
     pub(super) fn received(&self, frame: &HostFrame) {
         let id = match frame {
             HostFrame::Request(request) => &request.request_id,
-            HostFrame::Lines { request_id }
-            | HostFrame::OwnerFloors { request_id, .. }
-            | HostFrame::JobTerminals { request_id, .. } => request_id,
+            HostFrame::Lines { request_id } | HostFrame::JobTerminals { request_id, .. } => {
+                request_id
+            }
             HostFrame::TransferOwner(transfer) => {
                 lock(&self.transfers).insert(transfer.control_id.clone());
                 return;
@@ -52,7 +52,6 @@ impl Calls {
             | RunnerFrame::Spent { request_id, .. }
             | RunnerFrame::Expired { request_id, .. }
             | RunnerFrame::Lines { request_id, .. }
-            | RunnerFrame::OwnerFloors { request_id, .. }
             | RunnerFrame::JobTerminals { request_id, .. }
             | RunnerFrame::Refused {
                 request_id: Some(request_id),

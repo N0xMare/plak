@@ -68,7 +68,6 @@ const fn host_variant(frame: &HostFrame) -> &'static str {
         HostFrame::Ack { .. } => "ack",
         HostFrame::TransferOwner(_) => "transfer_owner",
         HostFrame::Lines { .. } => "lines",
-        HostFrame::OwnerFloors { .. } => "owner_floors",
         HostFrame::JobTerminals { .. } => "job_terminals",
         HostFrame::Ping { .. } => "ping",
         HostFrame::RenewOwnerLease { .. } => "renew_owner_lease",
@@ -90,7 +89,6 @@ const fn runner_variant(frame: &RunnerFrame) -> &'static str {
         RunnerFrame::TransferRefused { .. } => "transfer_refused",
         RunnerFrame::Expired { .. } => "expired",
         RunnerFrame::Lines { .. } => "lines",
-        RunnerFrame::OwnerFloors { .. } => "owner_floors",
         RunnerFrame::JobTerminals { .. } => "job_terminals",
         RunnerFrame::Refused { .. } => "refused",
         RunnerFrame::Pong { .. } => "pong",
@@ -201,10 +199,6 @@ fn host_frames() -> Vec<HostFrame> {
         HostFrame::Lines {
             request_id: "request".into(),
         },
-        HostFrame::OwnerFloors {
-            request_id: "request".into(),
-            lines: vec!["line".into(), "unknown".into()],
-        },
         HostFrame::JobTerminals {
             request_id: "request".into(),
             owner: owner(),
@@ -303,19 +297,6 @@ fn runner_frames() -> Vec<RunnerFrame> {
                 jobs: json!({"jobs": []}),
             }],
         },
-        RunnerFrame::OwnerFloors {
-            request_id: "request".into(),
-            floors: vec![
-                crate::protocol::OwnerFloor {
-                    line: "line".into(),
-                    owner: Some(owner()),
-                },
-                crate::protocol::OwnerFloor {
-                    line: "unknown".into(),
-                    owner: None,
-                },
-            ],
-        },
         RunnerFrame::JobTerminals {
             request_id: "request".into(),
             owner: owner(),
@@ -356,8 +337,8 @@ fn encoded() -> String {
         names.dedup();
         names.len()
     };
-    assert_eq!(named(hosts.iter().map(host_variant).collect()), 13);
-    assert_eq!(named(runners.iter().map(runner_variant).collect()), 18);
+    assert_eq!(named(hosts.iter().map(host_variant).collect()), 12);
+    assert_eq!(named(runners.iter().map(runner_variant).collect()), 17);
     assert_eq!(named(classes().iter().map(class_variant).collect()), 5);
     assert_eq!(named(events().iter().map(event_variant).collect()), 3);
     assert_eq!(named(refusals().iter().map(refusal_variant).collect()), 7);

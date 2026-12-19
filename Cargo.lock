@@ -1944,12 +1944,8 @@ dependencies = [
 name = "plakous-runner"
 version = "0.0.7"
 dependencies = [
- "base64 0.22.1",
- "filedescriptor",
- "nix",
  "plakous-model",
  "plakous-tools",
- "portable-pty",
  "rustix",
  "serde",
  "serde_json",

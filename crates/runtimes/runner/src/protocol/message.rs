@@ -358,19 +358,6 @@ pub enum Refusal {
     },
 }
 
-/// A read-only witness for one explicitly requested line of the bound host.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct OwnerFloor {
-    /// The requested line, including when no floor has ever been recorded.
-    pub line: String,
-    /// The durable accepted owner, not a new lease or adoption.
-    pub owner: Option<LineOwner>,
-}
-
-/// Maximum number of explicitly named lines in one owner-floor read.
-pub const OWNER_FLOOR_QUERY_LIMIT: usize = 256;
-
 /// At most this many rows answer one [`HostFrame::JobTerminals`] read.
 pub const JOB_TERMINALS_PAGE_SIZE: usize = 64;
 
@@ -521,14 +508,6 @@ pub enum HostFrame {
         /// Names the answer.
         request_id: String,
     },
-    /// Reads only these durable owner floors, scoped to the normally bound host.
-    /// Neither inspection nor qualification admits this request.
-    OwnerFloors {
-        /// Names the answer.
-        request_id: String,
-        /// Unique, nonempty line IDs, at most [`OWNER_FLOOR_QUERY_LIMIT`].
-        lines: Vec<String>,
-    },
     /// Reads terminal evidence for one exact accepted owner, without consumption.
     /// Neither inspection nor qualification admits this request.
     JobTerminals {
@@ -642,13 +621,6 @@ pub enum RunnerFrame {
         request_id: String,
         /// The lines, in line order.
         lines: Vec<LineStatus>,
-    },
-    /// Read-only owner-floor witnesses, in the request's order.
-    OwnerFloors {
-        /// The question.
-        request_id: String,
-        /// Exactly one witness for each requested line, without side effects.
-        floors: Vec<OwnerFloor>,
     },
     /// One bounded page of terminal evidence of jobs this runner instance ran.
     JobTerminals {

@@ -43,7 +43,6 @@ mod job_terminals;
 mod link_activity;
 #[cfg(test)]
 mod native_job_ack_tests;
-mod owner_floors;
 pub(crate) mod qualification;
 #[cfg(test)]
 mod quiet_workspace_tests;
@@ -843,9 +842,6 @@ impl RunnerService {
                     let lines = service.lines(Some(&host)).await;
                     let _ = sender.send(RunnerFrame::Lines { request_id, lines });
                 });
-            }
-            HostFrame::OwnerFloors { request_id, lines } => {
-                let _ = sender.send(self.owner_floors(host, request_id, &lines));
             }
             HostFrame::JobTerminals {
                 request_id,

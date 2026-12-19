@@ -303,9 +303,9 @@ Probe before starting; ambiguous supervisor result is not permission to start.
 Paired qualification is same-protocol, ownerless, read-only BuildRead with
 verified digest; allowed workspace/skill/config inspection only. No lines,
 control/stream, owner registration, sweep or durable records. Unpaired
-inspection is separate. Only normal Bind admits host-scoped exact OwnerFloors
-and owner-bound JobTerminals, including floor-only cases, not adoption or
-consumption. Incomplete or mismatched proof cannot settle source jobs.
+inspection is separate. Only normal Bind admits owner-bound JobTerminals,
+checked against the reloaded owner floor, not adoption or consumption.
+Incomplete or mismatched proof cannot settle jobs.
 
 ### 2.10 The web endpoint
 

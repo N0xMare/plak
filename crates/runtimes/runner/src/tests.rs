@@ -463,10 +463,8 @@ fn owner_floor_query_reloads_without_orphaning_owners_or_forgetting_live_effects
             },
         )
         .unwrap();
-    let queried = tables
-        .read_owner_floors(HOST, &["other-line".into()])
-        .unwrap();
-    assert_eq!(queried[0].owner.as_ref(), Some(&newer));
+    let queried = tables.read_owner_floor(HOST, "other-line").unwrap();
+    assert_eq!(queried.as_ref(), Some(&newer));
     assert_eq!(tables.owner(HOST, "other-line"), None);
     assert_eq!(tables.owner(HOST, &head.line), Some((head.clone(), true)));
     assert_eq!(
@@ -476,11 +474,7 @@ fn owner_floor_query_reloads_without_orphaning_owners_or_forgetting_live_effects
         })
     );
     std::fs::write(&path, b"not json").unwrap();
-    assert!(
-        tables
-            .read_owner_floors(HOST, std::slice::from_ref(&head.line))
-            .is_err()
-    );
+    assert!(tables.read_owner_floor(HOST, &head.line).is_err());
     assert!(tables.holds_unacknowledged(now));
     assert_eq!(tables.owner(HOST, &head.line), Some((head, true)));
 }

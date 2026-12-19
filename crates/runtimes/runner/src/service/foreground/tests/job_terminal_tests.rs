@@ -112,7 +112,7 @@ async fn add_live_job(sessions: &RunnerSessions, number: u32) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn job_terminals_pages_are_complete_original_and_leave_jobs_and_output_unconsumed() {
+async fn job_terminals_pages_are_complete_and_leave_jobs_and_output_unconsumed() {
     let root = tempfile::tempdir().unwrap();
     let scope =
         ExecutionEnvironmentScope::Run("00000000-0000-0000-0000-000000000001".parse().unwrap());

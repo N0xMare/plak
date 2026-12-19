@@ -69,12 +69,13 @@ impl RunnerService {
 
     fn require_terminal_owner(&self, host: &str, owner: &LineOwner) -> Result<(), Refusal> {
         let tables = lock(&self.inner.tables);
-        let floors = tables
-            .read_owner_floors(host, std::slice::from_ref(&owner.line))
-            .map_err(|_| Refusal::Unsupported {
-                what: "durable owner floor cannot be read for terminal proof".into(),
-            })?;
-        if floors.first().and_then(|floor| floor.owner.as_ref()) != Some(owner)
+        let floor =
+            tables
+                .read_owner_floor(host, &owner.line)
+                .map_err(|_| Refusal::Unsupported {
+                    what: "durable owner floor cannot be read for terminal proof".into(),
+                })?;
+        if floor.as_ref() != Some(owner)
             || tables
                 .owner(host, &owner.line)
                 .as_ref()

@@ -86,7 +86,7 @@ async fn job_terminals_join_all_pages_without_claiming_or_acknowledging_effects(
 }
 
 #[tokio::test]
-async fn job_terminals_refuse_owner_drift_partial_pages_and_nonoriginal_outcomes() {
+async fn job_terminals_refuse_owner_drift_partial_pages_and_unknown_outcomes() {
     for fault in ["owner", "partial", "unknown", "interrupted"] {
         let root = tempfile::tempdir().unwrap();
         let journal = journal(root.path());

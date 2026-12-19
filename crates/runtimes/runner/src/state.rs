@@ -113,38 +113,22 @@ impl Tables {
         Ok(())
     }
 
-    pub(crate) fn read_owner_floors(
+    /// The owner `host` last recorded for `line`, read again from the
+    /// durable floors when they are kept, never from the cache.
+    pub(crate) fn read_owner_floor(
         &self,
         host: &str,
-        lines: &[String],
-    ) -> std::io::Result<Vec<crate::protocol::OwnerFloor>> {
-        let durable = self
-            .floors
-            .as_ref()
-            .map(|floors| {
-                floors.reload()?;
-                Ok::<_, std::io::Error>(
-                    floors
-                        .load()
-                        .into_iter()
-                        .filter_map(|(recorded_host, floor)| {
-                            (recorded_host == host)
-                                .then_some((floor.owner.line.clone(), floor.owner))
-                        })
-                        .collect::<HashMap<_, _>>(),
-                )
-            })
-            .transpose()?;
-        Ok(lines
-            .iter()
-            .map(|line| crate::protocol::OwnerFloor {
-                line: line.clone(),
-                owner: durable.as_ref().map_or_else(
-                    || self.owner(host, line).map(|(owner, _)| owner),
-                    |floors| floors.get(line).cloned(),
-                ),
-            })
-            .collect())
+        line: &str,
+    ) -> std::io::Result<Option<LineOwner>> {
+        let Some(floors) = &self.floors else {
+            return Ok(self.owner(host, line).map(|(owner, _)| owner));
+        };
+        floors.reload()?;
+        Ok(floors
+            .load()
+            .into_iter()
+            .find(|(recorded_host, floor)| recorded_host == host && floor.owner.line == line)
+            .map(|(_, floor)| floor.owner))
     }
 
     /// Tables whose owners start from `floors`' record.
