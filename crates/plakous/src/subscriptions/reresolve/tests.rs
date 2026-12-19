@@ -59,10 +59,13 @@ pub(in crate::subscriptions) fn resolved(fixture: &Fixture) -> TestResult<Resolv
         ),
         observed,
     )?;
+    let account = Digest::sha256(DigestDomain::ModelBinding, 1, &[fixture.account])?;
+    let credential = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"credential-authority"])?;
+    let descriptor = crate::test_model::bind_scripted_contract(descriptor, account, credential)?;
     let authority = RuntimeModelAuthority::new(
         &descriptor,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[fixture.account])?,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"credential-authority"])?,
+        account,
+        credential,
         fixture.generation,
         observed,
         Some(expires),

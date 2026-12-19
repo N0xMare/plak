@@ -159,11 +159,14 @@ fn windowed(
     ResolvedModelDescriptor,
     RuntimeModelAuthority,
 )> {
-    let descriptor = descriptor(observed)?;
+    let account = Digest::sha256(DigestDomain::ModelBinding, 1, &[account])?;
+    let credential = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"fixture-gateway-custody"])?;
+    let descriptor =
+        crate::test_model::bind_scripted_contract(descriptor(observed)?, account, credential)?;
     let authority = RuntimeModelAuthority::new(
         &descriptor,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[account])?,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"fixture-gateway-custody"])?,
+        account,
+        credential,
         observed,
         Timestamp::new(observed, 0)?,
         Some(Timestamp::new(until, 0)?),

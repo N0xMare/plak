@@ -235,7 +235,7 @@ fn compaction_runtime_binding_for(
     account: &[u8],
     local_durability: LocalDurabilityDisposition,
 ) -> TestResult<SessionRuntimeBinding> {
-    let authority = scripted_authority(&descriptor, account)?;
+    let (descriptor, authority) = scripted_authority(descriptor, account)?;
     let model: Arc<dyn LanguageModel> = Arc::new(
         plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
             .with_runtime_authority(authority.clone())
@@ -280,19 +280,18 @@ async fn assert_branch_unchanged(
     Ok(())
 }
 
-/// The model authority a scripted test model holds for `account`.
+/// The model authority a scripted test model holds for `account`, with the
+/// descriptor's contract bound to that authority.
 fn scripted_authority(
-    descriptor: &ResolvedModelDescriptor,
+    descriptor: ResolvedModelDescriptor,
     account: &[u8],
-) -> TestResult<RuntimeModelAuthority> {
-    Ok(RuntimeModelAuthority::new(
-        descriptor,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[account])?,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"credential", account])?,
-        1,
-        timestamp()?,
-        None,
-    )?)
+) -> TestResult<(ResolvedModelDescriptor, RuntimeModelAuthority)> {
+    let credential = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"credential", account])?;
+    let account = Digest::sha256(DigestDomain::ModelBinding, 1, &[account])?;
+    let descriptor = crate::test_model::bind_scripted_contract(descriptor, account, credential)?;
+    let authority =
+        RuntimeModelAuthority::new(&descriptor, account, credential, 1, timestamp()?, None)?;
+    Ok((descriptor, authority))
 }
 
 /// An agent builder with the session tests' request policy and fixed clock.
@@ -372,7 +371,7 @@ fn scripted_binding(
     SessionRuntimeBinding,
     Arc<plakous_test_support::ScriptedModel>,
 )> {
-    let authority = scripted_authority(&descriptor, account)?;
+    let (descriptor, authority) = scripted_authority(descriptor, account)?;
     let model = Arc::new(
         plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
             .with_runtime_authority(authority.clone())
@@ -601,7 +600,7 @@ fn completing_runtime_binding_with_capture_and_durability(
     SessionRuntimeBinding,
     Arc<Mutex<Option<PreparedCallRecord>>>,
 )> {
-    let authority = scripted_authority(&descriptor, account)?;
+    let (descriptor, authority) = scripted_authority(descriptor, account)?;
     let scripted = Arc::new(
         plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
             .with_runtime_authority(authority.clone())
@@ -637,7 +636,7 @@ fn hosted_pause_runtime_binding_for(
     account: &[u8],
     model: Arc<HostedPauseModel>,
 ) -> TestResult<SessionRuntimeBinding> {
-    let authority = scripted_authority(&descriptor, account)?;
+    let (descriptor, authority) = scripted_authority(descriptor, account)?;
     let registry = ToolRegistryBuilder::default().freeze();
     let configured = crate::test_model::configured_model(
         model,
@@ -660,7 +659,7 @@ fn completing_compaction_runtime_binding_for(
     account: &[u8],
     local_durability: LocalDurabilityDisposition,
 ) -> TestResult<SessionRuntimeBinding> {
-    let authority = scripted_authority(&descriptor, account)?;
+    let (descriptor, authority) = scripted_authority(descriptor, account)?;
     let scripted = Arc::new(
         plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
             .with_runtime_authority(authority.clone())
@@ -1112,7 +1111,7 @@ impl CrashRecoveryModel {
         outcome_unknown: bool,
         start_marker: Option<PathBuf>,
     ) -> TestResult<Arc<Self>> {
-        let authority = scripted_authority(&descriptor, account)?;
+        let (descriptor, authority) = scripted_authority(descriptor, account)?;
         Ok(Arc::new(Self {
             descriptor,
             authority,
@@ -2094,7 +2093,7 @@ async fn facade_open_restores_hosted_working_turn_and_cleans_driver_registration
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let descriptor = descriptor()?;
     let account = b"hosted-working-account";
-    let authority = scripted_authority(&descriptor, account)?;
+    let (descriptor, authority) = scripted_authority(descriptor, account)?;
     let model = Arc::new(HostedPauseModel {
         scripted: Arc::new(
             plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
@@ -2368,10 +2367,10 @@ async fn context_status_turn_scoped_inspect_reports_overflow_without_operation_r
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let sessions = AgentSessions::new(SessionBackend::memory()?)?;
     let observed = timestamp()?;
-    let descriptor = crate::test_model::with_shared_window_context_contract(
+    let descriptor = crate::test_model::with_input_ceiling_context_contract(
         descriptor_without_context_contract("test.route", "test.model")?,
         observed,
-        80,
+        48,
     )?;
     let (runtime, model) = runtime_binding_with_turn_scoped_model(
         workspace,
@@ -2932,7 +2931,7 @@ mod portable_history {
         descriptor: ResolvedModelDescriptor,
         account: &[u8],
     ) -> TestResult<(SessionRuntimeBinding, CapturedHistory)> {
-        let authority = scripted_authority(&descriptor, account)?;
+        let (descriptor, authority) = scripted_authority(descriptor, account)?;
         let scripted = Arc::new(
             plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
                 .with_runtime_authority(authority.clone())
@@ -3571,10 +3570,10 @@ async fn attached_context_status_qualifies_scheduled_compaction() -> TestResult 
             SessionOperationId::new("create:lost-owner-context")?,
             runtime_binding_for(
                 Arc::clone(&workspace),
-                crate::test_model::with_shared_window_context_contract(
+                crate::test_model::with_input_ceiling_context_contract(
                     descriptor_without_context_contract("test.route", "test.model")?,
                     timestamp()?,
-                    80,
+                    48,
                 )?,
                 b"lost-owner-context",
             )?,
@@ -3612,10 +3611,10 @@ async fn attached_context_status_qualifies_scheduled_compaction() -> TestResult 
                 CompactReason::Scheduled,
                 compaction_runtime_binding_for(
                     workspace,
-                    crate::test_model::with_shared_window_context_contract(
+                    crate::test_model::with_input_ceiling_context_contract(
                         descriptor_without_context_contract("test.route", "test.model")?,
                         timestamp()?,
-                        80,
+                        48,
                     )?,
                     b"lost-owner-context",
                     LocalDurabilityDisposition::Ephemeral,

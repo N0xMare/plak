@@ -3,55 +3,24 @@ const PLACEHOLDER_UNREACHABLE_CEILING: u64 = 700;
 
 /// A descriptor whose context window is small enough to reach in a test.
 ///
-/// One shared window supplies the headroom fence and, under the 128-token
-/// output reservation, the admitted input ceiling, so a single number drives
-/// both the fence and the dispatch gate.
+/// The model window is `ceiling` and the input envelope holds it less the
+/// fixture's 128-token output bound, so a single number drives both the
+/// headroom fence and the dispatch gate.
 fn placeholder_test_context_contract(
     protocol: ProtocolId,
     observed_at: Timestamp,
     ceiling: u64,
 ) -> TestResult<ContextContract> {
-    placeholder_test_context_contract_rule(
+    test_context_contract(
         protocol,
         observed_at,
-        CapacityRule::SharedWindow {
-            total: SafeLimit::Exact(ceiling),
+        artifact_authority_class()?,
+        CapacityRule::ProviderReservedInput {
+            reported_context_window: Some(ceiling),
+            maximum_projected_input: ceiling - 128,
+            auto_compact_input: None,
         },
     )
-}
-
-fn placeholder_test_context_contract_rule(
-    protocol: ProtocolId,
-    observed_at: Timestamp,
-    rule: CapacityRule,
-) -> TestResult<ContextContract> {
-    let freshness = EvidenceFreshness::new(observed_at, None)?;
-    Ok(ContextContract::new(
-        protocol,
-        "artifact-accounting-v1",
-        "artifact-projection-v1",
-        "artifact-reservation-v1",
-        CapacityCertificate::new(
-            &plakous_model::StandardIntegrationAuthority::release_owned(),
-            "agent-scripted-capacity",
-            "agent-scripted-capacity-v1",
-            ContextEvidenceSource::BuiltInCatalog,
-            rule,
-            None,
-            freshness,
-        )?,
-        vec![MeasurementCertificate::standard(
-            &plakous_model::StandardIntegrationAuthority::release_owned(),
-            "agent-scripted-counter",
-            "agent-scripted-exact-v1",
-            "agent-scripted-complete-projection",
-            "agent-scripted-method-v1",
-            ContextEvidenceSource::BuiltInCatalog,
-            CountCertificateKind::ExactTokenizer,
-            None,
-            freshness,
-        )?],
-    )?)
 }
 
 pub(super) fn placeholder_test_descriptor(
@@ -463,7 +432,7 @@ async fn the_refusal_survives_when_even_full_placeholders_cannot_fit() -> TestRe
     let capacity = result
         .context_capacity()
         .ok_or("an exhausted ladder must still report its typed capacity boundary")?;
-    assert!(capacity.failure().overflow().shared().is_some());
+    assert!(capacity.failure().overflow().input().is_some());
     assert!(matches!(
         result.context_overflow_remedy(),
         Some(crate::ContextOverflowRemedy::Compact | crate::ContextOverflowRemedy::ClearOrFork)

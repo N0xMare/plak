@@ -919,7 +919,7 @@ fn blocked_runtime_binding(
     account: &[u8],
     local_durability: LocalDurabilityDisposition,
 ) -> TestResult<SessionRuntimeBinding> {
-    let authority = scripted_authority(&descriptor, account)?;
+    let (descriptor, authority) = scripted_authority(descriptor, account)?;
     let scenario = plakous_test_support::ModelScenario::new(
         plakous_test_support::ExpectedRequest::Any,
         plakous_test_support::ScenarioStart::AwaitCancellation,

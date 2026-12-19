@@ -15,8 +15,8 @@ use plakous_model::{
 use plakous_model::{
     Capability, CapabilityRequirement, CapacityCertificate, CapacityRule, ContextContract,
     ContextContractError, ContextEvidenceSource, CountCertificateKind, CountObservation,
-    EvidenceFreshness, MeasurementCertificate, ProtocolId, ResolvedModelDescriptor, SafeLimit,
-    Support, Timestamp,
+    EvidenceFreshness, MeasurementCertificate, ProtocolId, ResolvedModelDescriptor, Support,
+    Timestamp,
 };
 use plakous_model::{Digest, DigestDomain};
 use std::sync::Arc;
@@ -25,49 +25,105 @@ pub(crate) const TEST_CONTEXT_ACCOUNTING_REVISION: &str = "scripted-accounting-v
 pub(crate) const TEST_CONTEXT_PROJECTION_REVISION: &str = "scripted-projection-v1";
 pub(crate) const TEST_CONTEXT_RESERVATION_REVISION: &str = "scripted-reservation-v1";
 pub(crate) const TEST_CONTEXT_COUNTER_ID: &str = "scripted-counter";
-pub(crate) const TEST_CONTEXT_COUNTER_REVISION: &str = "scripted-exact-v1";
+pub(crate) const TEST_CONTEXT_COUNTER_REVISION: &str = "scripted-upper-bound-v1";
 
 pub(crate) fn context_contract(
     protocol_family: ProtocolId,
     observed_at: Timestamp,
 ) -> Result<ContextContract, ContextContractError> {
-    context_contract_with_shared_total(protocol_family, observed_at, 1_000_000)
+    context_contract_with_input_ceiling(protocol_family, observed_at, 1_000_000)
 }
 
-pub(crate) fn context_contract_with_shared_total(
+pub(crate) fn context_contract_with_input_ceiling(
     protocol_family: ProtocolId,
     observed_at: Timestamp,
-    total: u64,
+    maximum_projected_input: u64,
 ) -> Result<ContextContract, ContextContractError> {
+    let (account, credential) = scripted_authority_bindings()?;
+    scripted_contract(
+        protocol_family,
+        observed_at,
+        authority_class(account, credential)?,
+        maximum_projected_input,
+    )
+}
+
+/// Builds the caller-declared input envelope the live routes use, scoped to
+/// one runtime authority class.
+fn scripted_contract(
+    protocol_family: ProtocolId,
+    observed_at: Timestamp,
+    class: Digest,
+    maximum_projected_input: u64,
+) -> Result<ContextContract, ContextContractError> {
+    let declaration = Digest::sha256(
+        DigestDomain::ModelBinding,
+        1,
+        &[b"plakous-facade-scripted-declaration"],
+    )?;
     let freshness = EvidenceFreshness::new(observed_at, None)?;
     ContextContract::new(
         protocol_family,
         TEST_CONTEXT_ACCOUNTING_REVISION,
         TEST_CONTEXT_PROJECTION_REVISION,
         TEST_CONTEXT_RESERVATION_REVISION,
-        CapacityCertificate::new(
-            &plakous_model::StandardIntegrationAuthority::release_owned(),
+        CapacityCertificate::custom_envelope(
             "scripted-capacity",
             "scripted-capacity-v1",
-            ContextEvidenceSource::BuiltInCatalog,
-            CapacityRule::SharedWindow {
-                total: SafeLimit::Exact(total),
+            CapacityRule::ProviderReservedInput {
+                reported_context_window: None,
+                maximum_projected_input,
+                auto_compact_input: None,
             },
-            None,
+            class,
             freshness,
+            declaration,
+            "scripted-declaration-v1",
         )?,
-        vec![MeasurementCertificate::standard(
-            &plakous_model::StandardIntegrationAuthority::release_owned(),
+        vec![MeasurementCertificate::new(
             TEST_CONTEXT_COUNTER_ID,
             TEST_CONTEXT_COUNTER_REVISION,
             "scripted-complete-projection",
             "scripted-method-v1",
-            ContextEvidenceSource::BuiltInCatalog,
-            CountCertificateKind::ExactTokenizer,
-            None,
+            ContextEvidenceSource::CallerDeclaration,
+            CountCertificateKind::CustomEnvelopeUpperBound { declaration },
+            Some(class),
             freshness,
         )?],
     )
+}
+
+fn authority_class(account: Digest, credential: Digest) -> Result<Digest, ContextContractError> {
+    RuntimeModelAuthority::authority_class_for(account, credential).map_err(|error| {
+        ContextContractError::DescriptorBinding {
+            reason: error.to_string(),
+        }
+    })
+}
+
+/// Rebinds the scripted contract `descriptor` carries to the authority class
+/// of `account` and `credential`, as a custom route binds its contract to the
+/// authority it resolved. A descriptor without a contract is returned as is.
+#[cfg_attr(
+    not(feature = "store"),
+    allow(dead_code, reason = "the session tests use it")
+)]
+pub(crate) fn bind_scripted_contract(
+    descriptor: ResolvedModelDescriptor,
+    account: Digest,
+    credential: Digest,
+) -> Result<ResolvedModelDescriptor, ContextContractError> {
+    let Some(contract) = descriptor.context_contract() else {
+        return Ok(descriptor);
+    };
+    let capacity = contract.capacity();
+    let contract = scripted_contract(
+        contract.protocol_family().clone(),
+        capacity.freshness().observed_at(),
+        authority_class(account, credential)?,
+        capacity.rule().input_ceiling(),
+    )?;
+    Ok(descriptor.with_context_contract(contract))
 }
 
 pub(crate) fn with_context_contract(
@@ -79,17 +135,17 @@ pub(crate) fn with_context_contract(
 }
 
 #[cfg(all(feature = "codex", feature = "grok", feature = "claude"))]
-pub(crate) fn with_shared_window_context_contract(
+pub(crate) fn with_input_ceiling_context_contract(
     descriptor: ResolvedModelDescriptor,
     observed_at: Timestamp,
-    total: u64,
+    maximum_projected_input: u64,
 ) -> Result<ResolvedModelDescriptor, ContextContractError> {
     let protocol_family = descriptor.protocol().clone();
     Ok(
-        descriptor.with_context_contract(context_contract_with_shared_total(
+        descriptor.with_context_contract(context_contract_with_input_ceiling(
             protocol_family,
             observed_at,
-            total,
+            maximum_projected_input,
         )?),
     )
 }
@@ -98,20 +154,26 @@ pub(crate) fn context_observation() -> Result<CountObservation, ContextContractE
     CountObservation::new(TEST_CONTEXT_COUNTER_ID, TEST_CONTEXT_COUNTER_REVISION, 64)
 }
 
+fn scripted_authority_bindings() -> Result<(Digest, Digest), ContextContractError> {
+    Ok((
+        Digest::sha256(
+            DigestDomain::ModelBinding,
+            1,
+            &[b"plakous-facade-scripted-account"],
+        )?,
+        Digest::sha256(
+            DigestDomain::ModelBinding,
+            1,
+            &[b"plakous-facade-scripted-credential"],
+        )?,
+    ))
+}
+
 pub(crate) fn runtime_authority(
     descriptor: &ResolvedModelDescriptor,
     checked_at: Timestamp,
 ) -> Result<RuntimeModelAuthority, Box<dyn Error>> {
-    let account = Digest::sha256(
-        DigestDomain::ModelBinding,
-        1,
-        &[b"plakous-facade-scripted-account"],
-    )?;
-    let credential = Digest::sha256(
-        DigestDomain::ModelBinding,
-        1,
-        &[b"plakous-facade-scripted-credential"],
-    )?;
+    let (account, credential) = scripted_authority_bindings()?;
     Ok(RuntimeModelAuthority::new(
         descriptor, account, credential, 1, checked_at, None,
     )?)

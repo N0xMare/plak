@@ -8,40 +8,47 @@ use plakous_model::{
     CapacityCertificate, CapacityRule, ContextContract, ContextEvidenceSource, ConversationView,
     CountCertificateKind, DigestDomain, EvidenceFreshness, FactProvenance, FactSource,
     FeatureSupport, GenerationLimits, MeasurementCertificate, ModelAdapterProfileId, ModelId,
-    ProtocolId, RequestMetadata, RouteId, RunId, SafeLimit, Support, Timestamp, TurnId,
-    ValidationMode,
+    ProtocolId, RequestMetadata, RouteId, RunId, Support, Timestamp, TurnId, ValidationMode,
 };
 
 fn context_contract() -> ContextContract {
     let freshness = EvidenceFreshness::new(Timestamp::new(1, 0).expect("observed timestamp"), None)
         .expect("context freshness");
+    let class = RuntimeModelAuthority::authority_class_for(
+        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"script-account"]).expect("account"),
+        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"script-credential"]).expect("credential"),
+    )
+    .expect("authority class");
+    let declaration = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"scripted-declaration"])
+        .expect("declaration");
     ContextContract::new(
         ProtocolId::new("test-protocol").expect("protocol family"),
         "scripted-accounting-v1",
         "scripted-projection-v1",
         "scripted-reservation-v1",
-        CapacityCertificate::new(
-            &plakous_model::StandardIntegrationAuthority::release_owned(),
+        CapacityCertificate::custom_envelope(
             "scripted-capacity",
             "scripted-capacity-v1",
-            ContextEvidenceSource::BuiltInCatalog,
-            CapacityRule::SharedWindow {
-                total: SafeLimit::Exact(1_000),
+            CapacityRule::ProviderReservedInput {
+                reported_context_window: None,
+                maximum_projected_input: 1_000,
+                auto_compact_input: None,
             },
-            None,
+            class,
             freshness,
+            declaration,
+            "scripted-declaration-v1",
         )
         .expect("capacity certificate"),
         vec![
-            MeasurementCertificate::standard(
-                &plakous_model::StandardIntegrationAuthority::release_owned(),
+            MeasurementCertificate::new(
                 "scripted-counter",
                 "scripted-exact-v1",
                 "scripted-complete-projection",
                 "scripted-method-v1",
-                ContextEvidenceSource::BuiltInCatalog,
-                CountCertificateKind::ExactTokenizer,
-                None,
+                ContextEvidenceSource::CallerDeclaration,
+                CountCertificateKind::CustomEnvelopeUpperBound { declaration },
+                Some(class),
                 freshness,
             )
             .expect("measurement certificate"),

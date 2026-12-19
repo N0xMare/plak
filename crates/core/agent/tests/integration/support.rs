@@ -20,7 +20,7 @@ use plakous_model::{
     ProviderRouteSelection, ProviderSemanticEvidence, ProviderStorageDisposition,
     ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningSummaryDisposition,
     ReplayDisposition, ResolvedModelDescriptor, ResolvedProviderAuthorityBinding,
-    ResponseStateDisposition, RetentionDisposition, RouteId, RuntimeModelAuthority, SafeLimit,
+    ResponseStateDisposition, RetentionDisposition, RouteId, RuntimeModelAuthority,
     SelectedProviderConfiguration, SequenceIdGenerator, Support, TextBlock, TextPhase, Timestamp,
     ToolChoice, ToolDefinition, ToolExecutionDisposition,
 };
@@ -71,36 +71,46 @@ pub(crate) fn timestamp() -> TestResult<Timestamp> {
     Ok(Timestamp::new(1, 0)?)
 }
 
+/// The caller-declared input envelope the live routes use, scoped to the
+/// fixture's runtime authority.
 pub(crate) fn context_contract(
     fixture: &Fixture,
     protocol: ProtocolId,
 ) -> TestResult<ContextContract> {
     let freshness = EvidenceFreshness::new(timestamp()?, None)?;
+    let (account, credential) = authority_bindings(fixture)?;
+    let class = RuntimeModelAuthority::authority_class_for(account, credential)?;
+    let declaration = plakous_model::Digest::sha256(
+        plakous_model::DigestDomain::ModelBinding,
+        1,
+        &[fixture.scripted("declaration").as_bytes()],
+    )?;
     Ok(ContextContract::new(
         protocol,
         "scripted-accounting-v1",
         "scripted-projection-v1",
         "scripted-reservation-v1",
-        CapacityCertificate::new(
-            &plakous_model::StandardIntegrationAuthority::release_owned(),
+        CapacityCertificate::custom_envelope(
             fixture.scripted("capacity"),
             fixture.scripted("capacity-v1"),
-            ContextEvidenceSource::BuiltInCatalog,
-            CapacityRule::SharedWindow {
-                total: SafeLimit::Exact(1_000_000_000),
+            CapacityRule::ProviderReservedInput {
+                reported_context_window: None,
+                maximum_projected_input: 1_000_000_000,
+                auto_compact_input: None,
             },
-            None,
+            class,
             freshness,
+            declaration,
+            fixture.scripted("declaration-v1"),
         )?,
-        vec![MeasurementCertificate::standard(
-            &plakous_model::StandardIntegrationAuthority::release_owned(),
+        vec![MeasurementCertificate::new(
             fixture.scripted("counter"),
             fixture.scripted("exact-v1"),
             fixture.scripted("complete-projection"),
             "scripted-lowering-v1",
-            ContextEvidenceSource::BuiltInCatalog,
-            CountCertificateKind::ExactTokenizer,
-            None,
+            ContextEvidenceSource::CallerDeclaration,
+            CountCertificateKind::CustomEnvelopeUpperBound { declaration },
+            Some(class),
             freshness,
         )?],
     )?)
@@ -121,10 +131,9 @@ pub(crate) fn generation_limits() -> TestResult<GenerationLimits> {
     )?)
 }
 
-pub(crate) fn runtime_authority(
+fn authority_bindings(
     fixture: &Fixture,
-    descriptor: &ResolvedModelDescriptor,
-) -> TestResult<RuntimeModelAuthority> {
+) -> TestResult<(plakous_model::Digest, plakous_model::Digest)> {
     let account = plakous_model::Digest::sha256(
         plakous_model::DigestDomain::ModelBinding,
         1,
@@ -135,6 +144,14 @@ pub(crate) fn runtime_authority(
         1,
         &[fixture.scripted("credential").as_bytes()],
     )?;
+    Ok((account, credential))
+}
+
+pub(crate) fn runtime_authority(
+    fixture: &Fixture,
+    descriptor: &ResolvedModelDescriptor,
+) -> TestResult<RuntimeModelAuthority> {
+    let (account, credential) = authority_bindings(fixture)?;
     Ok(RuntimeModelAuthority::new(
         descriptor,
         account,

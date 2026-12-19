@@ -258,7 +258,7 @@ fn counting_compaction_binding(
     starts: &Arc<AtomicUsize>,
 ) -> TestResult<SessionRuntimeBinding> {
     let descriptor = descriptor()?;
-    let authority = scripted_authority(&descriptor, account)?;
+    let (descriptor, authority) = scripted_authority(descriptor, account)?;
     let scripted = Arc::new(
         plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
             .with_runtime_authority(authority.clone())

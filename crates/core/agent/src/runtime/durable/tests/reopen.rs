@@ -979,7 +979,7 @@ async fn tool_growth_terminalizes_with_exact_compactable_checkpoint() -> TestRes
             false,
         )
         .with_tool_call_on(1)
-        .with_context_tokens_from_prepare(2, 1_000_000),
+        .with_context_tokens_from_prepare(2, 1_000_001),
     );
     let authority = model.authority.clone();
     let runtime_model: Arc<dyn LanguageModel> = model.clone();
@@ -1022,7 +1022,7 @@ async fn tool_growth_terminalizes_with_exact_compactable_checkpoint() -> TestRes
     assert_eq!(capacity.source_checkpoint(), result.checkpoint_id());
     assert_eq!(capacity.source_checkpoint(), agent.checkpoint_id());
     assert!(capacity.failure().is_compactable());
-    assert!(capacity.failure().overflow().shared().is_some());
+    assert!(capacity.failure().overflow().input().is_some());
     assert_eq!(
         result.context_overflow_remedy(),
         Some(crate::ContextOverflowRemedy::Compact)

@@ -1,50 +1,23 @@
 //! Managed final responses with provider state for the finalization crash cut.
 
 use plakous::model::{
-    CapacityCertificate, CapacityRule, ContentBlock, ContextContract, ContextEvidenceSource,
-    CountCertificateKind, EvidenceFreshness, MeasurementCertificate, ModelResponse, OpaqueBlock,
-    OpaqueFallback, ReplayEnvelope, ReplayKindId, ReplayScope, ResolvedModelDescriptor,
-    ValidatedRequestPlan,
+    ContentBlock, ModelResponse, OpaqueBlock, OpaqueFallback, ReplayEnvelope, ReplayKindId,
+    ReplayScope, ResolvedModelDescriptor, ValidatedRequestPlan,
 };
 use plakous_model::{ProviderState, ProviderStateKind, StandardIntegrationAuthority};
 
-use crate::fixture::{HarnessResult, descriptor_with_projected_input, fixture_time};
+use crate::fixture::{HarnessResult, descriptor_with_projected_input};
 
 pub(super) fn artifact_fixture_descriptor(
     account: &[u8],
     maximum: u64,
 ) -> HarnessResult<ResolvedModelDescriptor> {
     let base = descriptor_with_projected_input(account, maximum)?;
+    let contract = base
+        .context_contract()
+        .ok_or("fixture descriptor has no context contract")?
+        .clone();
     let authority = StandardIntegrationAuthority::release_owned();
-    let freshness = EvidenceFreshness::new(fixture_time()?, None)?;
-    let contract = ContextContract::new(
-        base.protocol().clone(),
-        "offline-loopback-accounting-v1",
-        "offline-loopback-projection-v1",
-        "offline-loopback-output-reservation-v1",
-        CapacityCertificate::new(
-            &authority,
-            "offline-loopback-capacity",
-            "exact-v1",
-            ContextEvidenceSource::BuiltInCatalog,
-            CapacityRule::SharedWindow {
-                total: plakous::model::SafeLimit::Exact(maximum),
-            },
-            None,
-            freshness,
-        )?,
-        vec![MeasurementCertificate::standard(
-            &authority,
-            "offline-loopback-byte-counter",
-            "exact-v1",
-            "complete-loopback-wire",
-            "byte-tokenizer-v1",
-            ContextEvidenceSource::BuiltInCatalog,
-            CountCertificateKind::ExactTokenizer,
-            None,
-            freshness,
-        )?],
-    )?;
     Ok(ResolvedModelDescriptor::new(
         &authority,
         base.protocol().clone(),

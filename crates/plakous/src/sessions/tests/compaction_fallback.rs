@@ -93,15 +93,11 @@ fn binding(
     calls: Arc<AtomicUsize>,
     compact: bool,
 ) -> TestResult<SessionRuntimeBinding> {
-    let descriptor = descriptor()?;
-    let authority = RuntimeModelAuthority::new(
-        &descriptor,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"endpoint-account"])?,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"endpoint-credential"])?,
-        1,
-        timestamp()?,
-        None,
-    )?;
+    let account = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"endpoint-account"])?;
+    let credential = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"endpoint-credential"])?;
+    let descriptor = crate::test_model::bind_scripted_contract(descriptor()?, account, credential)?;
+    let authority =
+        RuntimeModelAuthority::new(&descriptor, account, credential, 1, timestamp()?, None)?;
     let scripted = Arc::new(
         plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
             .with_runtime_authority(authority.clone())

@@ -4,34 +4,68 @@ pub(super) fn durable_test_context_contract(
     protocol: ProtocolId,
     observed_at: Timestamp,
 ) -> TestResult<ContextContract> {
+    test_context_contract(
+        protocol,
+        observed_at,
+        artifact_authority_class()?,
+        CapacityRule::ProviderReservedInput {
+            reported_context_window: None,
+            maximum_projected_input: 1_000_000,
+            auto_compact_input: None,
+        },
+    )
+}
+
+/// The caller-declared input envelope the live routes use, scoped to one
+/// runtime authority class.
+pub(super) fn test_context_contract(
+    protocol: ProtocolId,
+    observed_at: Timestamp,
+    authority_class: Digest,
+    rule: CapacityRule,
+) -> TestResult<ContextContract> {
     let freshness = EvidenceFreshness::new(observed_at, None)?;
+    let declaration = Digest::sha256(
+        DigestDomain::ModelBinding,
+        1,
+        &[b"agent scripted complete-projection upper bound"],
+    )?;
     Ok(ContextContract::new(
         protocol,
         "artifact-accounting-v1",
         "artifact-projection-v1",
         "artifact-reservation-v1",
-        CapacityCertificate::new(
-            &plakous_model::StandardIntegrationAuthority::release_owned(),
+        CapacityCertificate::custom_envelope(
             "agent-scripted-capacity",
             "agent-scripted-capacity-v1",
-            ContextEvidenceSource::BuiltInCatalog,
-            CapacityRule::SharedWindow {
-                total: SafeLimit::Exact(1_000_000),
-            },
-            None,
+            rule,
+            authority_class,
             freshness,
+            declaration,
+            "agent-scripted-declaration-v1",
         )?,
-        vec![MeasurementCertificate::standard(
-            &plakous_model::StandardIntegrationAuthority::release_owned(),
+        vec![MeasurementCertificate::new(
             "agent-scripted-counter",
             "agent-scripted-exact-v1",
             "agent-scripted-complete-projection",
             "agent-scripted-method-v1",
-            ContextEvidenceSource::BuiltInCatalog,
-            CountCertificateKind::ExactTokenizer,
-            None,
+            ContextEvidenceSource::CallerDeclaration,
+            CountCertificateKind::CustomEnvelopeUpperBound { declaration },
+            Some(authority_class),
             freshness,
         )?],
+    )?)
+}
+
+/// The authority class of [`artifact_authority`], which most fixtures use.
+pub(super) fn artifact_authority_class() -> TestResult<Digest> {
+    Ok(RuntimeModelAuthority::authority_class_for(
+        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"artifact-account"])?,
+        Digest::sha256(
+            DigestDomain::ModelBinding,
+            1,
+            &[b"artifact-credential-authority"],
+        )?,
     )?)
 }
 
@@ -86,49 +120,7 @@ pub(super) fn durable_test_descriptor_at(
 
 pub(super) fn custom_artifact_test_descriptor(route: &str) -> TestResult<ResolvedModelDescriptor> {
     let base = durable_test_descriptor(route)?;
-    let freshness = EvidenceFreshness::new(Timestamp::new(1, 0)?, None)?;
-    let authority_binding = RuntimeModelAuthority::authority_class_for(
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"artifact-account"])?,
-        Digest::sha256(
-            DigestDomain::ModelBinding,
-            1,
-            &[b"artifact-credential-authority"],
-        )?,
-    )?;
-    let declaration = Digest::sha256(
-        DigestDomain::ModelBinding,
-        1,
-        &[b"custom artifact fixture complete-projection upper bound"],
-    )?;
-    let contract = ContextContract::new(
-        base.protocol().clone(),
-        "artifact-accounting-v1",
-        "artifact-projection-v1",
-        "artifact-reservation-v1",
-        CapacityCertificate::custom_envelope(
-            "agent-custom-artifact-capacity",
-            "agent-custom-artifact-capacity-v1",
-            CapacityRule::ProviderReservedInput {
-                reported_context_window: None,
-                maximum_projected_input: 1_000_000,
-                auto_compact_input: None,
-            },
-            authority_binding,
-            freshness,
-            declaration,
-            "agent-custom-artifact-declaration-v1",
-        )?,
-        vec![MeasurementCertificate::new(
-            "agent-scripted-counter",
-            "agent-scripted-exact-v1",
-            "agent-scripted-complete-projection",
-            "agent-scripted-method-v1",
-            ContextEvidenceSource::CallerDeclaration,
-            CountCertificateKind::CustomEnvelopeUpperBound { declaration },
-            Some(authority_binding),
-            freshness,
-        )?],
-    )?;
+    let contract = base.context_contract().ok_or("fixture contract")?.clone();
     Ok(ResolvedModelDescriptor::new_custom(
         base.protocol().clone(),
         base.route().clone(),
@@ -445,15 +437,27 @@ pub(super) fn durable_test_builder_with_family_revision(
     policy_changed: bool,
     family_revision: u32,
 ) -> TestResult<AgentBuilder> {
-    let descriptor = durable_test_descriptor(route)?;
+    let account_binding = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"account", account])?;
+    let credential_binding = Digest::sha256(
+        DigestDomain::ModelBinding,
+        1,
+        &[b"credential-authority", account],
+    )?;
+    let base = durable_test_descriptor(route)?;
+    let contract = test_context_contract(
+        base.protocol().clone(),
+        Timestamp::new(1, 0)?,
+        RuntimeModelAuthority::authority_class_for(account_binding, credential_binding)?,
+        base.context_contract()
+            .ok_or("fixture contract")?
+            .capacity()
+            .rule(),
+    )?;
+    let descriptor = base.with_context_contract(contract);
     let authority = RuntimeModelAuthority::new(
         &descriptor,
-        Digest::sha256(DigestDomain::ModelBinding, 1, &[b"account", account])?,
-        Digest::sha256(
-            DigestDomain::ModelBinding,
-            1,
-            &[b"credential-authority", account],
-        )?,
+        account_binding,
+        credential_binding,
         1,
         Timestamp::new(9, 0)?,
         Some(Timestamp::new(20, 0)?),
