@@ -70,16 +70,6 @@ impl Driver {
         restored_slots: Option<&[ContinuationToolSlot]>,
         interruption: &AgentError,
     ) -> Result<(), AgentError> {
-        // Provider-programmatic calls carry a server continuation whose next
-        // request has stricter adjacency rules than an ordinary local batch.
-        if calls.iter().any(|call| {
-            call.correlation()
-                .caller_lineage()
-                .provider_programmatic_kind()
-                .is_some()
-        }) {
-            return Ok(());
-        }
         let authority = self.authority.checkpoint();
         let mut effects = std::collections::BTreeMap::new();
         for record in authority.ledger().operations() {

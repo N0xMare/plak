@@ -383,14 +383,12 @@ pub(super) fn segment_kind(kind: HistorySegmentKind) -> Result<i64> {
 
 pub(super) const fn frame_code(kind: FrameKind) -> i64 {
     match kind {
-        FrameKind::ToolBatch => 1,
         FrameKind::ServerPause => 2,
     }
 }
 
 pub(super) fn frame_kind(code: i64) -> Result<FrameKind> {
     Ok(match code {
-        1 => FrameKind::ToolBatch,
         2 => FrameKind::ServerPause,
         _ => return Err(corrupt()),
     })

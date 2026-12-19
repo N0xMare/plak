@@ -282,7 +282,6 @@ fn ledger_facts(
                 Kind::Provider { .. } => "provider",
                 Kind::EffectDecision { .. } => "effect_decision",
                 Kind::Effect { .. } => "effect",
-                Kind::ToolBatchContinuation { .. } => "tool_batch",
                 Kind::ServerPauseContinuation { .. } => "server_pause",
                 Kind::ProcessSession { .. } => "process_session",
                 Kind::Commit { .. } => "commit",

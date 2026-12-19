@@ -4,8 +4,8 @@ use super::{
     DurableOperationState, FinishReason, ModelOperationRoot, OperationId, RecoveryAction,
     RestoredContinuationFrame, RestoredHostedFrame, RoundDecision, RuntimeContinuation,
     RuntimeLifecycle, RuntimeWorkingRoot, SessionStoreError, WorkingProjection,
-    WorkingRecoveryPhase, collect_local_calls, provider_outcome, reconcile_hosted_tool_slots,
-    restore_frame_plan, validate_hosted_frame,
+    WorkingRecoveryPhase, collect_local_calls, provider_outcome, restore_frame_plan,
+    validate_hosted_frame,
 };
 
 pub(in crate::runtime) fn decode_await_effect_decision_continuation(
@@ -170,28 +170,10 @@ pub(in crate::runtime) fn decode_await_effect_decision_continuation(
             _ => return Err(AgentError::from_store(SessionStoreError::corrupt())),
         }
     }
-    if let Some(operation) = frame.hosted_continuation_operation {
-        if frame.provider_response.provider_state().is_none() {
-            return Err(AgentError::from_store(SessionStoreError::corrupt()));
-        }
-        let hosted = manifest
-            .ledger()
-            .operation(operation.0)
-            .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-        if !matches!(
-            (hosted.kind(), hosted.state()),
-            (
-                DurableOperationKind::ToolBatchContinuation {
-                    turn_id: hosted_turn,
-                    attempt_id,
-                },
-                DurableOperationState::ContinuationRequired(component)
-            ) if *hosted_turn == *turn_id
-                && *attempt_id == frame.attempt_id
-                && component == hosted.request()
-        ) {
-            return Err(AgentError::from_store(SessionStoreError::corrupt()));
-        }
+    // No build writes a hosted tool batch, so a decision never pauses
+    // inside one.
+    if frame.hosted_continuation_operation.is_some() {
+        return Err(AgentError::from_store(SessionStoreError::corrupt()));
     }
     Ok(frame)
 }
@@ -235,12 +217,7 @@ pub(in crate::runtime) fn decode_hosted_continuation(
     };
     let hosted = obligations
         .iter()
-        .filter(|obligation| {
-            matches!(
-                obligation.action(),
-                RecoveryAction::RestoreToolBatch | RecoveryAction::RestoreServerPause
-            )
-        })
+        .filter(|obligation| matches!(obligation.action(), RecoveryAction::RestoreServerPause))
         .collect::<Vec<_>>();
     if hosted.len() != 1 {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
@@ -290,49 +267,11 @@ pub(in crate::runtime) fn decode_hosted_continuation(
             {
                 return Err(AgentError::from_store(SessionStoreError::corrupt()));
             }
-            let remaining_observation_budget = frame.observation_budget;
             Ok(RestoredContinuationFrame::ServerPause(Box::new(
                 RestoredHostedFrame {
                     frame: *frame,
                     continuation_operation: operation,
-                    remaining_observation_budget,
                     promoted,
-                    recovered_dispatched: 0,
-                    observation_clips: Vec::new(),
-                },
-            )))
-        }
-        (
-            RecoveryAction::RestoreToolBatch,
-            DurableOperationKind::ToolBatchContinuation {
-                turn_id: operation_turn,
-                attempt_id,
-            },
-            RuntimeContinuation::AwaitToolBatchV2(frame),
-        ) if operation_turn == turn_id && *attempt_id == frame.attempt_id => {
-            let promoted = validate_hosted_frame(
-                manifest,
-                &frame.root,
-                &frame.provider_request,
-                frame.provider_plan_digest,
-                &frame.provider_response,
-                frame.attempt_id,
-                frame.provider_operation,
-                &RoundDecision::ToolBatch,
-                &frame.working,
-                &frame.model_admission_reference,
-                &frame.policy_reference,
-            )?;
-            let (frame, remaining_observation_budget, recovered_dispatched, observation_clips) =
-                reconcile_hosted_tool_slots(manifest, *frame, promoted)?;
-            Ok(RestoredContinuationFrame::ToolBatch(Box::new(
-                RestoredHostedFrame {
-                    frame,
-                    continuation_operation: operation,
-                    remaining_observation_budget,
-                    promoted,
-                    recovered_dispatched,
-                    observation_clips,
                 },
             )))
         }

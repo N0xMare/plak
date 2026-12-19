@@ -248,7 +248,7 @@ async fn native_compaction_admits_anchored_input_when_whole_wire_exceeds_ceiling
 
 #[tokio::test]
 async fn restored_approval_after_steer_is_superseded() -> TestResult {
-    Box::pin(reopen_pending_decision(true, false, true)).await
+    Box::pin(reopen_pending_decision(true, true)).await
 }
 
 #[tokio::test]

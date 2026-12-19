@@ -114,9 +114,10 @@ impl Driver {
             .flatten()
     }
 
-    /// The restored hosted baton a cancel of that frame finalizes. A live
-    /// programmatic continuation is a different operation, so cancellation
-    /// leaves it open and the unresolved commit becomes recovery.
+    /// The restored server-pause baton a cancel of that frame finalizes. A
+    /// pause opened live in this process is a different operation, so
+    /// cancellation leaves it open and the unresolved commit becomes
+    /// recovery.
     fn restored_baton_on_cancel(
         &self,
         turn_id: TurnId,
@@ -140,8 +141,7 @@ impl Driver {
                     DurableOperationState::ContinuationRequired(_)
                 ) && matches!(
                     record.kind(),
-                    DurableOperationKind::ToolBatchContinuation { .. }
-                        | DurableOperationKind::ServerPauseContinuation { .. }
+                    DurableOperationKind::ServerPauseContinuation { .. }
                 )
             });
         open.then_some(baton)

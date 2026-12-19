@@ -60,8 +60,7 @@ pub(super) fn record_dependencies(
     }
     if !matches!(
         record.kind(),
-        DurableOperationKind::ToolBatchContinuation { .. }
-            | DurableOperationKind::ServerPauseContinuation { .. }
+        DurableOperationKind::ServerPauseContinuation { .. }
             | DurableOperationKind::EffectDecision { .. }
     ) {
         return Ok(pins);
@@ -69,13 +68,6 @@ pub(super) fn record_dependencies(
     let frame: RuntimeContinuation =
         serde_json::from_slice(record.request().bytes()).map_err(|_| corrupt())?;
     match frame {
-        RuntimeContinuation::AwaitToolBatchV2(frame) => frame_dependencies(
-            &frame.root,
-            frame.provider_operation,
-            &frame.steering,
-            &frame.slots,
-            &mut pins,
-        ),
         RuntimeContinuation::AwaitServerPauseV1(frame) => frame_dependencies(
             &frame.root,
             frame.provider_operation,

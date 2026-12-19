@@ -155,39 +155,26 @@ fn durable_decision_builder_at(
         .identity_sources(Arc::new(FixedClock::new(now)), Arc::new(SystemIdGenerator)))
 }
 
-pub(super) async fn reopen_pending_decision(
-    allow: bool,
-    hosted: bool,
-    supersede: bool,
-) -> TestResult {
+pub(super) async fn reopen_pending_decision(allow: bool, supersede: bool) -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let descriptor = durable_test_descriptor("test.route")?;
-    let mut fixture = ArtifactModel::new(
-        descriptor.clone(),
-        artifact_authority(&descriptor, 1)?,
-        usize::from(hosted),
-        match (allow, hosted) {
-            (true, false) => 80_000,
-            (false, false) => 81_000,
-            (true, true) => 82_000,
-            (false, true) => 83_000,
-        },
-        false,
-    )
-    .with_tool_first();
-    if hosted {
-        fixture = fixture.with_programmatic_local_tool()?;
-    }
-    let model = Arc::new(fixture);
+    let model = Arc::new(
+        ArtifactModel::new(
+            descriptor.clone(),
+            artifact_authority(&descriptor, 1)?,
+            0,
+            if allow { 80_000 } else { 81_000 },
+            false,
+        )
+        .with_tool_first(),
+    );
     let registry = one_mutating_tool_registry()?;
     let store = Arc::new(TestCreateStore::default());
     let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let original = sessions
         .create(
-            if hosted {
-                "create:restore-hosted-allow"
-            } else if allow {
+            if allow {
                 "create:restore-allow"
             } else {
                 "create:restore-deny"
@@ -228,9 +215,7 @@ pub(super) async fn reopen_pending_decision(
     assert!(original.checkpoint().open_root().is_some());
     let opened = sessions
         .open(
-            if hosted {
-                "open:restore-hosted-allow"
-            } else if allow {
+            if allow {
                 "open:restore-allow"
             } else {
                 "open:restore-deny"
@@ -311,17 +296,12 @@ pub(super) async fn reopen_pending_decision(
 
 #[tokio::test]
 async fn durable_pending_decision_reopens_allow_without_provider_replay() -> TestResult {
-    Box::pin(reopen_pending_decision(true, false, false)).await
+    Box::pin(reopen_pending_decision(true, false)).await
 }
 
 #[tokio::test]
 async fn durable_pending_decision_reopens_deny_without_provider_replay() -> TestResult {
-    Box::pin(reopen_pending_decision(false, false, false)).await
-}
-
-#[tokio::test]
-async fn durable_hosted_pending_decision_reopens_with_baton_and_quiesces() -> TestResult {
-    Box::pin(reopen_pending_decision(true, true, false)).await
+    Box::pin(reopen_pending_decision(false, false)).await
 }
 
 fn v2_direct_builder(

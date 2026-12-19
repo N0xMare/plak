@@ -229,7 +229,6 @@ fn operation_kind(
         },
         DurableOperationKind::Command { .. }
         | DurableOperationKind::EffectDecision { .. }
-        | DurableOperationKind::ToolBatchContinuation { .. }
         | DurableOperationKind::ServerPauseContinuation { .. }
         | DurableOperationKind::Commit { .. } => return None,
     })

@@ -85,8 +85,6 @@ pub struct SessionRow {
 /// A root's single restorable continuation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FrameKind {
-    /// A provider-programmatic tool batch.
-    ToolBatch,
     /// A server pause.
     ServerPause,
 }

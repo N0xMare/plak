@@ -10,13 +10,11 @@ use crate::runtime::agent::context_overflow_remedy;
 use crate::runtime::checkpoint::identity::history_segment_kind;
 use crate::runtime::compaction::request::apply_completed_model_round_occupancy;
 use crate::runtime::continuation::{
-    AwaitEffectDecisionV1, AwaitServerPauseV1, AwaitToolBatchV2, ContinuationBindingReference,
-    ContinuationRoot, ContinuationSteering, ContinuationToolSlot, DurableAgentConfig,
-    RestoredContinuationFrame, RestoredHostedFrame, RuntimeContinuation, runtime_component,
-    runtime_manifest_error,
+    AwaitEffectDecisionV1, AwaitServerPauseV1, ContinuationBindingReference, ContinuationRoot,
+    ContinuationSteering, ContinuationToolSlot, DurableAgentConfig, RestoredContinuationFrame,
+    RestoredHostedFrame, RuntimeContinuation, runtime_component, runtime_manifest_error,
 };
 use crate::runtime::control::provider_artifact_transition;
-use crate::runtime::driver::execution::publish_observation_clip;
 use crate::runtime::driver::model_cleanup::resolve_model_operation;
 use crate::runtime::driver::operations;
 use crate::runtime::driver::operations::{CommitPlan, TurnConsequence};
@@ -44,10 +42,10 @@ use crate::{
 };
 use futures_util::FutureExt;
 use plakous_model::{
-    Actor, AttemptId, ContentBlock, ConversationItem, Digest, EntryId, HistorySegment,
-    HistorySegmentKind, ModelError, ModelErrorKind, ModelErrorPhase, ModelOperationRoot,
-    ModelRequest, ModelResponse, ModelRetryRisk, ModelRetryability, Provenance, TextBlock,
-    ToolCallBlock, TurnId, Usage, ValidatedRequestPlan, WorkingProjection,
+    Actor, AttemptId, ContentBlock, ConversationItem, Digest, HistorySegment, HistorySegmentKind,
+    ModelError, ModelErrorKind, ModelErrorPhase, ModelOperationRoot, ModelRequest, ModelResponse,
+    ModelRetryRisk, ModelRetryability, Provenance, TextBlock, TurnId, Usage, ValidatedRequestPlan,
+    WorkingProjection,
 };
 use plakous_tools::{ToolInvocation, ToolProjectionReceiptV2};
 use std::collections::BTreeSet;

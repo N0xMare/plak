@@ -264,7 +264,6 @@ pub(super) struct TestCreateStore {
     pub(super) halt_after_checkpoint: Mutex<Option<CheckpointId>>,
     pub(super) block_after_promoted_hosted: AtomicBool,
     pub(super) block_after_content_filter_guidance: AtomicBool,
-    pub(super) block_after_hosted_effect_count: AtomicUsize,
     pub(super) commits_blocked: AtomicBool,
     pub(super) commits_halted: AtomicBool,
     pub(super) reject_next_commit: Mutex<Option<SessionStoreError>>,
@@ -312,7 +311,6 @@ impl TestCreateStore {
         }
         self.record_snapshots
             || self.block_after_promoted_hosted.load(Ordering::Acquire)
-            || self.block_after_hosted_effect_count.load(Ordering::Acquire) != 0
             || self.full_after_completed_round.load(Ordering::Acquire)
             || self.fail_provider_preparation.load(Ordering::Acquire)
     }
@@ -349,11 +347,6 @@ impl TestCreateStore {
     pub(super) fn block_after_promoted_hosted(&self) {
         self.block_after_promoted_hosted
             .store(true, Ordering::Release);
-    }
-
-    pub(super) fn block_after_hosted_effect_count(&self, completed: usize) {
-        self.block_after_hosted_effect_count
-            .store(completed.saturating_add(1), Ordering::Release);
     }
 
     pub(super) fn resume_commits(&self) {
@@ -694,49 +687,6 @@ impl RowStore for TestCreateStore {
                     } if obligations.len() == 2
                 )
             });
-            let hosted_effect_target = self.block_after_hosted_effect_count.load(Ordering::Acquire);
-            if hosted_effect_target != 0
-                && let Some(checkpoint) = &checkpoint
-            {
-                let hosted_effect_count = checkpoint
-                    .ledger()
-                    .operations()
-                    .into_iter()
-                    .filter(|record| {
-                        matches!(record.kind(), DurableOperationKind::Effect { .. })
-                            && matches!(
-                                record.state(),
-                                DurableOperationState::Completed(_)
-                                    | DurableOperationState::ProvenNotDispatched(_)
-                                    | DurableOperationState::Finalized(_)
-                            )
-                    })
-                    .count();
-                let hosted_tool_prefix =
-                    matches!(
-                        checkpoint.lifecycle(),
-                        RuntimeLifecycle::Working {
-                            recovery_phase: WorkingRecoveryPhase::HostedContinuation,
-                            ..
-                        }
-                    ) && checkpoint.ledger().operations().into_iter().any(|record| {
-                        matches!(
-                            record.kind(),
-                            DurableOperationKind::ToolBatchContinuation { .. }
-                        ) && matches!(
-                            record.state(),
-                            DurableOperationState::ContinuationRequired(_)
-                        )
-                    }) && hosted_effect_count.saturating_add(1) == hosted_effect_target;
-                // One cut: a restored owner whose own commits return the
-                // head to the cut frame's shape (a cancel settling before
-                // its batch starts) is not cut again.
-                if hosted_tool_prefix {
-                    self.block_after_hosted_effect_count
-                        .store(0, Ordering::Release);
-                    self.commits_blocked.store(true, Ordering::Release);
-                }
-            }
             if self.block_after_content_filter_guidance.load(Ordering::Acquire)
                 && state.session(request.session)?.history.iter().flat_map(HistorySegment::items).any(|item| {
                     item.actor() == Actor::User && item.provenance() == Provenance::Instruction

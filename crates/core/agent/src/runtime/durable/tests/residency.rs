@@ -551,51 +551,6 @@ async fn server_pause_steered_images_refuse_and_finalize_the_pause() -> TestResu
     Ok(())
 }
 
-/// A provider-programmatic batch keeps its continuation open across the
-/// tool-batch fence; an image refusal there finalizes it before failing.
-#[tokio::test]
-async fn programmatic_tool_batch_image_refusal_finalizes_its_continuation() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let descriptor = image_descriptor(1_000_000)?;
-    let model = Arc::new(
-        ArtifactModel::new(
-            descriptor.clone(),
-            artifact_authority(&descriptor, 1)?,
-            1,
-            0xA200_0000,
-            false,
-        )
-        .with_tool_first()
-        .with_programmatic_local_tool()?,
-    );
-    let image = ImageBlock::new("image/png", MediaSource::bytes(vec![1; 100])?)?;
-    let registry = mutating_tool_registry_with_results([ToolOutcome::success(vec![
-        ToolResultPart::Image(image);
-        21
-    ])])?;
-    let sessions = DurableSessionRuntime::current(
-        Arc::new(TestCreateStore::default()),
-        RuntimeDurability::Required,
-    )?;
-    let agent = sessions
-        .create(
-            "create:programmatic-image-refusal",
-            durable_decision_builder(workspace, Arc::clone(&model), registry)?
-                .image_normalizer(Arc::new(FixtureImageNormalizer))
-                .tool_policy(Arc::new(AlwaysAllowPolicy))
-                .with_scheduled_compaction_enabled(false),
-        )
-        .await?;
-    let result = agent.prompt("run the image tool").await?.result().await?;
-    assert_finalized_continuation(&result, |kind| {
-        matches!(kind, DurableOperationKind::ToolBatchContinuation { .. })
-    })?;
-    assert_eq!(model.calls.load(Ordering::Acquire), 1);
-    agent.shutdown().await?;
-    Ok(())
-}
-
 fn assert_closed_recovery(
     checkpoint: &DriverState,
     source: &DriverState,

@@ -113,8 +113,7 @@ fn settled_turn_operations(
             DurableOperationState::ContinuationRequired(_)
                 if matches!(
                     record.kind(),
-                    DurableOperationKind::ToolBatchContinuation { .. }
-                        | DurableOperationKind::ServerPauseContinuation { .. }
+                    DurableOperationKind::ServerPauseContinuation { .. }
                 ) && closing.contains(&OperationId(record.operation_id())) => {}
             DurableOperationState::Prepared
             | DurableOperationState::DecisionRequired(_)

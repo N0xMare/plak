@@ -1903,16 +1903,10 @@ fn same_checkpoint_finalization_cannot_replace_terminal_evidence() -> TestResult
 fn hosted_continuations_have_no_unrecoverable_published_state() -> TestResult {
     let turn_id = id(90_100)?;
     let attempt_id = id(90_101)?;
-    for kind in [
-        DurableOperationKind::ToolBatchContinuation {
-            turn_id,
-            attempt_id,
-        },
-        DurableOperationKind::ServerPauseContinuation {
-            turn_id,
-            attempt_id,
-        },
-    ] {
+    for kind in [DurableOperationKind::ServerPauseContinuation {
+        turn_id,
+        attempt_id,
+    }] {
         let request = component(RuntimeComponentKind::Operation, b"hosted-continuation-v1")?;
         let restorable = DurableOperationTransition::new(
             id(90_102)?,
@@ -2281,30 +2275,17 @@ fn effect_decision_pause_is_exact_pre_dispatch_and_closed() -> TestResult {
 fn hosted_lifecycle_tags_are_explicit_closed_goldens() -> TestResult {
     let turn_id = id(0x611)?;
     let attempt_id = id(0x612)?;
-    for (kind, expected) in [
-        (
-            DurableOperationKind::ToolBatchContinuation {
-                turn_id,
-                attempt_id,
-            },
-            "ToolBatchContinuation",
-        ),
-        (
-            DurableOperationKind::ServerPauseContinuation {
-                turn_id,
-                attempt_id,
-            },
-            "ServerPauseContinuation",
-        ),
-    ] {
-        let wire = json(&kind)?;
-        assert!(
-            serde_json::from_slice::<serde_json::Value>(&wire)?
-                .get(expected)
-                .is_some()
-        );
-        assert_eq!(parse::<DurableOperationKind>(&wire)?, kind);
-    }
+    let kind = DurableOperationKind::ServerPauseContinuation {
+        turn_id,
+        attempt_id,
+    };
+    let wire = json(&kind)?;
+    assert!(
+        serde_json::from_slice::<serde_json::Value>(&wire)?
+            .get("ServerPauseContinuation")
+            .is_some()
+    );
+    assert_eq!(parse::<DurableOperationKind>(&wire)?, kind);
     assert!(parse::<DurableOperationKind>(br#""Unknown""#).is_err());
     Ok(())
 }

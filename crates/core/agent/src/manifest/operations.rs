@@ -156,7 +156,6 @@ impl DurableOperationKind {
             Self::Provider { root, .. } | Self::Commit { root } => Some(*root),
             Self::EffectDecision { turn_id, .. }
             | Self::Effect { turn_id, .. }
-            | Self::ToolBatchContinuation { turn_id, .. }
             | Self::ServerPauseContinuation { turn_id, .. }
             | Self::ProcessSession { turn_id, .. } => Some(RuntimeOperationRoot::Turn(*turn_id)),
             Self::Compaction { workflow_id } => {
@@ -177,9 +176,7 @@ impl DurableOperationKind {
             Self::Provider { .. } => RecoveryObligationKind::ProviderAttempt,
             Self::EffectDecision { .. } => RecoveryObligationKind::EffectDecision,
             Self::Effect { .. } => RecoveryObligationKind::Effect,
-            Self::ToolBatchContinuation { .. } | Self::ServerPauseContinuation { .. } => {
-                RecoveryObligationKind::HostedContinuation
-            }
+            Self::ServerPauseContinuation { .. } => RecoveryObligationKind::HostedContinuation,
             Self::ProcessSession { .. } => RecoveryObligationKind::ProcessSession,
             Self::Commit { .. } => RecoveryObligationKind::Commit,
             Self::Compaction { .. } => RecoveryObligationKind::Compaction,

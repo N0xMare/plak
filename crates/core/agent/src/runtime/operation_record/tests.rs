@@ -362,7 +362,7 @@ fn a_pending_frame_and_a_queued_turn_preserve_settled_and_folded_effects() -> Te
     let evidence = runtime_component(RuntimeComponentKind::Operation, b"evidence".to_vec())?;
     operations.push(DurableOperationRecord::new(
         3,
-        DurableOperationKind::ToolBatchContinuation {
+        DurableOperationKind::ServerPauseContinuation {
             turn_id: turn,
             attempt_id: attempt,
         },

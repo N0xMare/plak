@@ -40,7 +40,6 @@ fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, AgentError> {
 
 fn frame_kind(record: &Record) -> Result<FrameKind, AgentError> {
     match record.kind() {
-        Kind::ToolBatchContinuation { .. } => Ok(FrameKind::ToolBatch),
         Kind::ServerPauseContinuation { .. } => Ok(FrameKind::ServerPause),
         _ => Err(corrupt()),
     }
@@ -184,9 +183,7 @@ pub(crate) fn operation_rows(
             continue;
         }
         match record.kind() {
-            Kind::Command { .. }
-            | Kind::ToolBatchContinuation { .. }
-            | Kind::ServerPauseContinuation { .. } => {}
+            Kind::Command { .. } | Kind::ServerPauseContinuation { .. } => {}
             Kind::Compaction { .. } => commands::metadata(
                 &mut rows,
                 record.operation_id(),

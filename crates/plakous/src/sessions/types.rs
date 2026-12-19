@@ -268,7 +268,7 @@ pub enum SessionRecoveryPhase {
     Finalization,
     /// A proven pre-dispatch effect decision can be restored exactly.
     EffectDecision,
-    /// A provider-hosted tool batch or server pause can be restored exactly.
+    /// A provider server pause can be restored exactly.
     HostedContinuation,
 }
 
@@ -286,8 +286,6 @@ pub enum SessionRecoveryAction {
     FinalizationRequired,
     /// Restore only the exact pre-dispatch control-plane decision capability.
     RestoreEffectDecision,
-    /// Restore one exact provider-programmatic customer-tool batch.
-    RestoreToolBatch,
     /// Restore one exact provider server pause before its next round.
     RestoreServerPause,
 }
@@ -362,7 +360,6 @@ pub(super) fn obligation_report(
         RecoveryAction::ProvenNotDispatched => SessionRecoveryAction::ProvenNotDispatched,
         RecoveryAction::FinalizationRequired => SessionRecoveryAction::FinalizationRequired,
         RecoveryAction::RestoreEffectDecision => SessionRecoveryAction::RestoreEffectDecision,
-        RecoveryAction::RestoreToolBatch => SessionRecoveryAction::RestoreToolBatch,
         RecoveryAction::RestoreServerPause => SessionRecoveryAction::RestoreServerPause,
     };
     RecoveryObligationReport {

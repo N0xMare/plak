@@ -1,17 +1,16 @@
 use super::{
-    Actor, AgentError, AgentErrorKind, AgentEventKind, ArtifactTransition, AttemptId, AttemptRetry,
-    AwaitToolBatchV2, CommitPlan, ContentBlock, ContinuationBindingReference, ContinuationRoot,
-    ContinuationSteering, ContinuationToolSlot, ConversationItem, Driver, DurableAgentConfig,
-    DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, EntryId, EventContext, HistorySegment, HistorySegmentKind,
+    Actor, AgentError, AgentErrorKind, AgentEventKind, ArtifactTransition, AttemptRetry,
+    CommitPlan, ContentBlock, ContinuationBindingReference, ContinuationRoot, ConversationItem,
+    Driver, DurableOperationKind, DurableOperationRecord, DurableOperationState,
+    DurableOperationTransition, EventContext, HistorySegment, HistorySegmentKind,
     HostedRoundDisposition, ModelError, ModelErrorKind, ModelErrorPhase, ModelResponse,
     OPERATION_BUDGET_WRAP_UP_NOTE, OperationId, PromptCommand, Provenance, ProviderOutcome,
     RoundClassificationError, RoundClassificationInput, RoundDecision, RoundRequest,
-    RuntimeComponentKind, RuntimeContinuation, SessionStoreError, SettledRound, TextBlock,
-    ToolCallBlock, TurnId, TurnResult, Usage, ValidatedRequestPlan, WorkingProjection,
-    apply_completed_model_round_occupancy, cancelled_error, classify_round, operation_turn_id,
-    output_limit_retry_eligible, output_limit_retry_note, provider_artifact_transition,
-    resolve_model_operation, round_failure_action, runtime_component, runtime_manifest_error,
+    RuntimeComponentKind, RuntimeContinuation, SessionStoreError, SettledRound, TextBlock, TurnId,
+    TurnResult, Usage, apply_completed_model_round_occupancy, cancelled_error, classify_round,
+    operation_turn_id, output_limit_retry_eligible, output_limit_retry_note,
+    provider_artifact_transition, resolve_model_operation, round_failure_action, runtime_component,
+    runtime_manifest_error,
 };
 
 impl Driver {
@@ -131,8 +130,7 @@ impl Driver {
                     && operation_turn_id(record) == Some(turn_id)
                     && matches!(
                         record.kind(),
-                        DurableOperationKind::ToolBatchContinuation { .. }
-                            | DurableOperationKind::ServerPauseContinuation { .. }
+                        DurableOperationKind::ServerPauseContinuation { .. }
                     )
                     && matches!(
                         record.state(),
@@ -607,20 +605,18 @@ impl Driver {
             let result_entry_ids = (0..calls.len())
                 .map(|_| self.entry_id())
                 .collect::<Result<Vec<_>, _>>()?;
-            let provider_programmatic_count = calls
-                .iter()
-                .filter(|call| {
-                    call.correlation()
-                        .caller_lineage()
-                        .provider_programmatic_kind()
-                        .is_some()
-                })
-                .count();
-            let provider_programmatic = provider_programmatic_count != 0;
-            if provider_programmatic && response.provider_state().is_none() {
+            // No provider builds provider-programmatic lineage, and this build
+            // has no hosted batch to resume. Refuse rather than run such a
+            // call as a direct one.
+            if calls.iter().any(|call| {
+                call.correlation()
+                    .caller_lineage()
+                    .provider_programmatic_kind()
+                    .is_some()
+            }) {
                 let error = self.model_failure(
                     ModelErrorKind::IncompleteResponse,
-                    "provider-programmatic batch omitted its continuation state",
+                    "provider-programmatic tool calls are not supported",
                     ModelErrorPhase::Terminal,
                 );
                 let decision = self.fail_turn_decision(command.turn_id, &error).await?;
@@ -635,53 +631,16 @@ impl Driver {
                 .await?;
                 return Err(error);
             }
-            if !provider_programmatic {
-                self.record_provider_decision(
-                    command.turn_id,
-                    provider_operation,
-                    Ok(&response),
-                    last_round_usage,
-                    RoundDecision::ToolBatch,
-                    continuation_baton,
-                )
-                .await?;
-                continuation_baton = None;
-            }
-            let continuation = self.tool_batch_continuation(
-                command,
-                tool_calls,
-                attempt_id,
+            self.record_provider_decision(
+                command.turn_id,
                 provider_operation,
-                &provider_plan,
-                &response,
-                &calls,
-                &result_entry_ids,
-            )?;
-            let continuation_operation = if provider_programmatic {
-                let outcome = self.provider_outcome(
-                    Ok(&response),
-                    last_round_usage,
-                    RoundDecision::ToolBatch,
-                )?;
-                Some(
-                    Box::pin(self.commit_hosted_round(
-                        command.turn_id,
-                        provider_operation,
-                        outcome,
-                        continuation_baton,
-                        DurableOperationKind::ToolBatchContinuation {
-                            turn_id: command.turn_id,
-                            attempt_id,
-                        },
-                        continuation,
-                        None,
-                    ))
-                    .await?,
-                )
-            } else {
-                None
-            };
-            continuation_baton = continuation_operation;
+                Ok(&response),
+                last_round_usage,
+                RoundDecision::ToolBatch,
+                continuation_baton,
+            )
+            .await?;
+            continuation_baton = None;
             command
                 .shared
                 .transition(crate::state::TurnTransition::BeginTools)?;
@@ -737,66 +696,5 @@ impl Driver {
             let _ = self.apply_steering(command).await?;
             command.shared.begin_preparing()?;
         }
-    }
-
-    /// The restorable frame of a round paused at its customer tool batch.
-    pub(super) fn tool_batch_continuation(
-        &self,
-        command: &PromptCommand,
-        tool_calls: usize,
-        attempt_id: AttemptId,
-        provider_operation: OperationId,
-        provider_plan: &ValidatedRequestPlan,
-        response: &ModelResponse,
-        calls: &[ToolCallBlock],
-        result_entry_ids: &[EntryId],
-    ) -> Result<RuntimeContinuation, AgentError> {
-        let (model_admission_reference, policy_reference) = self.continuation_bindings();
-        Ok(RuntimeContinuation::AwaitToolBatchV2(Box::new(
-            AwaitToolBatchV2 {
-                root: Self::continuation_root(command),
-                config: DurableAgentConfig::from_config(self.config)?,
-                budgets: self.turn_budgets,
-                tool_calls: u64::try_from(tool_calls).map_err(|_| {
-                    AgentError::new(AgentErrorKind::Internal, "tool call counter overflowed")
-                })?,
-                usage: command.shared.usage(),
-                context_anchor: self.context_anchor,
-                request_anchor: self
-                    .request_anchor
-                    .as_ref()
-                    .map(plakous_model::ContextRequestAnchor::identity)
-                    .transpose()
-                    .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?,
-                attempt_id,
-                provider_operation,
-                provider_request: provider_plan.request().clone(),
-                provider_plan_digest: provider_plan.digest(),
-                provider_response: response.clone(),
-                working: WorkingProjection::default(),
-                steering: self
-                    .steering
-                    .iter()
-                    .map(|queued| ContinuationSteering {
-                        content: queued.content.clone(),
-                        operation_id: queued.operation_id,
-                    })
-                    .collect(),
-                slots: calls
-                    .iter()
-                    .cloned()
-                    .zip(result_entry_ids.iter().copied())
-                    .map(
-                        |(call, result_entry_id)| ContinuationToolSlot::NotAdmitted {
-                            call,
-                            result_entry_id,
-                        },
-                    )
-                    .collect(),
-                observation_budget: self.observation_budget,
-                model_admission_reference,
-                policy_reference,
-            },
-        )))
     }
 }

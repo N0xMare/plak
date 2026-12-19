@@ -1,6 +1,8 @@
-//! A restored effect decision with calls after it. The fixtures use the
+//! A restored effect decision: the calls after it, its cancel and abandon,
+//! and a second crash before it is decided. The fixtures use the
 //! ledger-retirement batch model and the ledger headroom hook.
 
+use super::live_abandon::{history_text, terminal_records};
 use super::*;
 
 /// Asks for an effect decision only for the listed call ids.
@@ -304,5 +306,214 @@ async fn a_restored_decision_refuses_the_calls_past_the_batch_headroom() -> Test
     assert_eq!(refusals(&again), settled);
     assert_eq!(batch.ran(), ran);
     reopened.shutdown().await?;
+    Ok(())
+}
+
+/// The effect operation of the one pending decision in `checkpoint`.
+fn pending_decision_operation(checkpoint: &DriverState) -> TestResult<u64> {
+    let mut pending = checkpoint
+        .ledger()
+        .operations()
+        .into_iter()
+        .filter(|record| matches!(record.state(), DurableOperationState::DecisionRequired(_)))
+        .map(DurableOperationRecord::operation_id);
+    let operation = pending.next().ok_or("no pending decision operation")?;
+    if pending.next().is_some() {
+        return Err("more than one pending decision operation".into());
+    }
+    Ok(operation)
+}
+
+/// Restores a one-call batch at its pending effect decision and ends the
+/// turn with an abandon as process lost or with a plain cancel, while the
+/// decision is still pending. Checks what both share: the turn is
+/// cancelled, the session is quiescent, the decision's operation is
+/// finalized, nothing ran or was replayed, and there is exactly one
+/// terminal record.
+async fn end_a_restored_decision(abandon: bool) -> TestResult<Arc<TurnResult>> {
+    let name = if abandon {
+        "restored-decision-abandon"
+    } else {
+        "restored-decision-cancel"
+    };
+    let directory = tempfile::tempdir()?;
+    let batch = DecisionBatch::new(directory.path(), 1, &[0x6000])?;
+    let store = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
+    let command = CommandId::new(format!("root:{name}"))?;
+    let address = crash_at_the_decision(&sessions, &batch, name, &command).await?;
+    assert_eq!(batch.model.remaining_scenarios(), 1, "one model round ran");
+    let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
+        .open(&format!("open:{name}"), address, batch.builder()?)
+        .await?
+    else {
+        return Err("pending decision did not restore as working".into());
+    };
+    assert!(turn.pending_decision().is_some(), "the decision is pending");
+    let decision = pending_decision_operation(&agent.checkpoint())?;
+    if abandon {
+        turn.control()
+            .abandon(crate::AbandonmentCause::ProcessLost)
+            .await?;
+    } else {
+        turn.control().cancel().await?;
+    }
+    let result = tokio::time::timeout(Duration::from_secs(30), turn.result().result()).await??;
+    let TurnResultOutcome::Cancelled(_) = result.outcome() else {
+        return Err(format!("expected a cancelled turn, got {:?}", result.outcome()).into());
+    };
+    assert!(
+        matches!(result.checkpoint().lifecycle(), RuntimeLifecycle::Quiescent),
+        "the ended restored turn left {:?}",
+        result.checkpoint().lifecycle()
+    );
+    let state = result
+        .checkpoint()
+        .ledger()
+        .operation(decision)
+        .map(|record| record.state().clone())
+        .ok_or("the restored decision's operation is gone")?;
+    assert!(
+        matches!(state, DurableOperationState::Finalized(_)),
+        "the restored decision stays open: {state:?}"
+    );
+    assert!(batch.ran().is_empty(), "the decided tool never ran");
+    assert_eq!(batch.model.remaining_scenarios(), 1, "no provider replay");
+    assert_eq!(
+        terminal_records(result.as_ref()).len(),
+        1,
+        "exactly one terminal record"
+    );
+    agent.shutdown().await?;
+    Ok(result)
+}
+
+#[tokio::test]
+async fn a_restored_decision_abandoned_as_process_lost_writes_the_abandonment_note() -> TestResult {
+    let result = end_a_restored_decision(true).await?;
+    let text = history_text(result.as_ref());
+    assert!(
+        !text.contains("the user cancelled"),
+        "an owner loss must not say the operator cancelled: {text}"
+    );
+    // The decided call is an unrun effect, so nothing started.
+    assert!(
+        text.contains(
+            "this turn was abandoned after the process was lost. Exact evidence proves the \
+             tool its last round asked for never started"
+        ),
+        "{text}"
+    );
+    let records = terminal_records(result.as_ref());
+    let report = records[0]
+        .abandonment
+        .as_ref()
+        .ok_or("the cancelled terminal omitted its abandonment report")?;
+    assert_eq!(report.cause(), crate::AbandonmentCause::ProcessLost);
+    assert_eq!(report.claim(), crate::AbandonedTurnClaim::NothingStarted);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_restored_decision_plain_cancel_keeps_the_operator_note_and_null_report() -> TestResult {
+    let result = end_a_restored_decision(false).await?;
+    let text = history_text(result.as_ref());
+    assert!(
+        text.contains("the user cancelled the request above"),
+        "a plain cancel keeps the operator note: {text}"
+    );
+    assert!(
+        terminal_records(result.as_ref())[0].abandonment.is_none(),
+        "a plain cancel must keep a null abandonment report"
+    );
+    Ok(())
+}
+
+/// A process cut while a reopened decision is still pending restores the
+/// same decision again: nothing was dispatched or replayed in between, and
+/// allowing it then runs the call once.
+#[tokio::test]
+async fn a_second_crash_at_the_reopened_decision_restores_it() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let batch = DecisionBatch::new(directory.path(), 1, &[0x6000])?;
+    let store = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
+    let command = CommandId::new("root:decision-crash-again")?;
+    let address =
+        crash_at_the_decision(&sessions, &batch, "decision-crash-again", &command).await?;
+    let DurableRuntimeOpen::RestoredWorking {
+        agent: reopened,
+        turn,
+    } = sessions
+        .open("open:decision-crash-again", address, batch.builder()?)
+        .await?
+    else {
+        return Err("pending decision did not restore as working".into());
+    };
+    let turn_id = turn.turn_id();
+    let decision = turn
+        .pending_decision()
+        .ok_or("restored effect decision was absent")?
+        .clone();
+    // Cut only once the reopened driver is waiting on the decision again.
+    let mut events = turn
+        .take_turn()
+        .ok_or("the restored turn was already taken")?
+        .take_events()?;
+    let republished = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let event = events.recv().await?;
+            if let AgentEventKind::EffectDecisionRequired { decision, .. } = event.kind() {
+                break Ok::<_, Box<dyn std::error::Error>>(decision.clone());
+            }
+        }
+    })
+    .await??;
+    assert_eq!(republished, decision);
+    let checkpoint = reopened.checkpoint();
+    let operation = pending_decision_operation(&checkpoint)?;
+    let address =
+        DurableSessionAddress::new(reopened.session_id(), reopened.branch_id(), checkpoint.id());
+    // The second cut: the reopened driver ends without a decision.
+    reopened.abort_driver_for_test();
+    tokio::task::yield_now().await;
+    let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
+        .open("open:decision-crash-again-twice", address, batch.builder()?)
+        .await?
+    else {
+        return Err("the decision did not restore after a second crash".into());
+    };
+    assert_eq!(turn.turn_id(), turn_id);
+    assert_eq!(turn.pending_decision(), Some(&decision));
+    let checkpoint = agent.checkpoint();
+    assert_eq!(pending_decision_operation(&checkpoint)?, operation);
+    assert!(
+        checkpoint.ledger().operations().iter().all(|record| {
+            !matches!(record.kind(), DurableOperationKind::Effect { .. })
+                || record.transitions().iter().all(|transition| {
+                    !matches!(transition.state(), DurableOperationState::Dispatched)
+                })
+        }),
+        "nothing was dispatched across the two cuts"
+    );
+    assert!(batch.ran().is_empty(), "the decided tool never ran");
+    assert_eq!(batch.model.remaining_scenarios(), 1, "no provider replay");
+    turn.control()
+        .allow_effect(
+            decision,
+            EffectDecisionAuditId::new("test:decision-crash-again")?,
+        )
+        .await?;
+    let result = tokio::time::timeout(Duration::from_secs(10), turn.result().result()).await??;
+    assert_eq!(result.turn_id(), turn_id);
+    assert!(
+        matches!(result.outcome(), TurnResultOutcome::Completed(_)),
+        "{:?}",
+        result.outcome()
+    );
+    assert_eq!(batch.ran(), [0x6000], "the allowed call ran exactly once");
+    assert_eq!(batch.model.remaining_scenarios(), 0);
+    agent.shutdown().await?;
+    let _ = reopened.shutdown().await;
     Ok(())
 }

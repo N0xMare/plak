@@ -385,8 +385,7 @@ impl Driver {
                 decision_prompt: prompt.description().as_str().to_owned(),
                 decision_expires_at: expires_at,
                 dispatch_capability_minted: false,
-                hosted_continuation_operation: self
-                    .hosted_continuation_operation(command, attempt_id)?,
+                hosted_continuation_operation: None,
                 observation_budget: self.observation_budget,
                 model_admission_reference,
                 policy_reference,
@@ -445,41 +444,6 @@ impl Driver {
             self.config.effect_decision_timeout,
         ))
         .await
-    }
-
-    /// The hosted tool-batch continuation operation that owns this attempt, if any.
-    fn hosted_continuation_operation(
-        &self,
-        command: &PromptCommand,
-        attempt_id: AttemptId,
-    ) -> Result<Option<OperationId>, AgentError> {
-        let authority = self.authority.checkpoint();
-        let matches = authority
-            .ledger()
-            .operations()
-            .into_iter()
-            .filter(|record| {
-                matches!(
-                    (record.kind(), record.state()),
-                    (
-                        DurableOperationKind::ToolBatchContinuation {
-                            turn_id,
-                            attempt_id: operation_attempt,
-                        },
-                        DurableOperationState::ContinuationRequired(_)
-                    ) if *turn_id == command.turn_id && *operation_attempt == attempt_id
-                )
-            })
-            .map(|record| OperationId(record.operation_id()))
-            .collect::<Vec<_>>();
-        match matches.as_slice() {
-            [] => Ok(None),
-            [operation] => Ok(Some(*operation)),
-            _ => Err(AgentError::new(
-                AgentErrorKind::Internal,
-                "effect decision found multiple hosted continuation owners",
-            )),
-        }
     }
 
     /// Prepares the effect-decision operation and publishes it as decision-required.

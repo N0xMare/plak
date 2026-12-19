@@ -22,7 +22,6 @@ impl Driver {
         self.restored_turn = Some((
             command.turn_id,
             match &frame {
-                RestoredContinuationFrame::ToolBatch(frame) => Some(frame.continuation_operation),
                 RestoredContinuationFrame::ServerPause(frame) => Some(frame.continuation_operation),
                 RestoredContinuationFrame::EffectDecision(_) => None,
             },
@@ -113,12 +112,6 @@ impl Driver {
                         pending,
                     ))
                     .await
-                }
-                RestoredContinuationFrame::ToolBatch(frame) => {
-                    command
-                        .shared
-                        .transition(crate::state::TurnTransition::BeginTools)?;
-                    Box::pin(self.resume_hosted_tool_batch(&command, *frame)).await
                 }
                 RestoredContinuationFrame::ServerPause(frame) => {
                     Box::pin(self.resume_hosted_server_pause(&command, *frame)).await

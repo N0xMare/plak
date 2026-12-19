@@ -402,9 +402,9 @@ impl Driver {
         Ok(())
     }
 
-    /// A definite refusal ends the turn, so an open server-pause or
-    /// provider-programmatic continuation is finalized before it fails and
-    /// the head settles Quiescent with one terminal. Cancellation,
+    /// A definite refusal ends the turn, so an open server-pause
+    /// continuation is finalized before it fails and the head settles
+    /// Quiescent with one terminal. Cancellation,
     /// outcome-unknown, storage and binding failures keep the baton for their
     /// own recovery.
     pub(in crate::runtime::driver) async fn finalize_continuation_on_refusal<T>(

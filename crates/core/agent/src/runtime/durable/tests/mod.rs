@@ -75,7 +75,6 @@ mod checkpoint_fixtures;
 mod compaction_admission;
 mod compaction_failure;
 mod compaction_instruction;
-mod continuation_refusal;
 mod continuation_reopen;
 mod credential_wait;
 mod descriptor_fixtures;

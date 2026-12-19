@@ -91,8 +91,7 @@ impl Driver {
                                 | DurableOperationState::ProvenNotDispatched(_)
                         ) || (matches!(
                             record.kind(),
-                            DurableOperationKind::ToolBatchContinuation { .. }
-                                | DurableOperationKind::ServerPauseContinuation { .. }
+                            DurableOperationKind::ServerPauseContinuation { .. }
                         ) && matches!(
                             record.state(),
                             DurableOperationState::ContinuationRequired(_)
@@ -120,8 +119,7 @@ impl Driver {
                     | DurableOperationState::ContinuationRequired(evidence)
                         if matches!(
                             record.kind(),
-                            DurableOperationKind::ToolBatchContinuation { .. }
-                                | DurableOperationKind::ServerPauseContinuation { .. }
+                            DurableOperationKind::ServerPauseContinuation { .. }
                         ) || !matches!(
                             record.state(),
                             DurableOperationState::ContinuationRequired(_)

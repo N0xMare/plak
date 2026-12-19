@@ -111,7 +111,7 @@ pub(super) fn turn_row(
         (Kind::EffectDecision, action, state) if facts.closed_decision == Some(id) => {
             decision_row(action, state)
         }
-        (Kind::HostedContinuation, Action::RestoreServerPause | Action::RestoreToolBatch, _)
+        (Kind::HostedContinuation, Action::RestoreServerPause, _)
             if facts.closed_continuation == Some(id) =>
         {
             Some(TurnRow::Settled)

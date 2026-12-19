@@ -1276,6 +1276,46 @@ fn shutdown_is_idempotent_and_fences_writes_but_preserves_reads() -> TestResult 
     Ok(())
 }
 
+/// Frame code 1 named the removed provider-programmatic tool batch; a stored
+/// frame of that kind is corrupt, never an absent or other frame.
+#[test]
+fn a_stored_frame_of_a_removed_kind_is_corrupt() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = file_store(dir.path())?;
+    let genesis = seeded(&store, 0xe40)?;
+    let root = turn(0xe43)?;
+    let mut start = commit(
+        &genesis,
+        0xe44,
+        vec![
+            admit(root, "root")?,
+            RowDelta::Command(CommandRow {
+                command: "root".into(),
+                op: Some(1),
+                record: vec![1],
+            }),
+            RowDelta::SetFrame {
+                root,
+                frame: Some(Frame {
+                    kind: FrameKind::ServerPause,
+                    bytes: vec![5],
+                }),
+            },
+        ],
+    )?;
+    start.next_op = 2;
+    block_on(store.commit(start))?;
+    drop(store);
+    Connection::open(dir.path().join("runtime.sqlite3"))?
+        .execute_batch("UPDATE turns SET frame_kind = 1 WHERE frame_kind = 2")?;
+    let store = file_store(dir.path())?;
+    assert!(matches!(
+        block_on(store.open(genesis.session)),
+        Err(SessionStoreError::Corrupt(_))
+    ));
+    Ok(())
+}
+
 #[test]
 fn a_gap_or_corrupt_record_is_not_an_empty_feed_page() -> TestResult {
     for sql in [

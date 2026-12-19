@@ -1,13 +1,10 @@
 use super::{
-    Actor, AgentError, AgentErrorKind, AttemptId, AwaitToolBatchV2, BTreeMap, BTreeSet,
-    CompiledProviderConfiguration, ContinuationBindingReference, ContinuationRoot,
-    ContinuationToolSlot, Digest, DriverState, DurableCommandDisposition, DurableOperationKind,
-    DurableOperationState, EntryId, ModelOperationRoot, ModelRequest, ModelResponse, OperationId,
-    PreparedCallRecord, Provenance, ProviderOutcome, ReconstructiveComponent,
-    RestoredObservationClip, RoundDecision, RuntimeLifecycle, RuntimeModelAuthority,
-    RuntimeOperationLedger, RuntimeWorkingRoot, SessionStoreError, ToolCallBlock,
-    ToolExecutionResult, ValidatedRequestPlan, ValidationMode, WorkingProjection,
-    canonicalize_observed_tool_execution, collect_local_calls,
+    Actor, AgentError, AttemptId, CompiledProviderConfiguration, ContinuationBindingReference,
+    ContinuationRoot, Digest, DriverState, DurableCommandDisposition, DurableOperationKind,
+    DurableOperationState, ModelOperationRoot, ModelRequest, ModelResponse, OperationId,
+    PreparedCallRecord, Provenance, ProviderOutcome, ReconstructiveComponent, RoundDecision,
+    RuntimeLifecycle, RuntimeModelAuthority, RuntimeOperationLedger, RuntimeWorkingRoot,
+    SessionStoreError, ValidatedRequestPlan, ValidationMode, WorkingProjection,
 };
 use crate::DurableOperationRecord;
 use crate::runtime::operation_record::ResponseProvenance;
@@ -173,157 +170,6 @@ pub(super) fn validate_hosted_frame(
         }
     }
     Ok(promoted)
-}
-
-pub(super) fn reconcile_hosted_tool_slots(
-    manifest: &DriverState,
-    mut frame: AwaitToolBatchV2,
-    promoted: bool,
-) -> Result<
-    (
-        AwaitToolBatchV2,
-        crate::runtime::observation::budget::ObservationBudget,
-        usize,
-        Vec<RestoredObservationClip>,
-    ),
-    AgentError,
-> {
-    let canonical = manifest.canonical().projection();
-    let prior = if promoted {
-        frame.provider_request.input()
-    } else {
-        &canonical
-    };
-    let calls = collect_local_calls(&frame.provider_response, prior)
-        .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?
-        .into_iter()
-        .cloned()
-        .collect::<Vec<_>>();
-    if calls.len() != frame.slots.len()
-        || calls.iter().zip(&frame.slots).any(|(call, slot)| {
-            let stored = match slot {
-                ContinuationToolSlot::Completed { call, .. }
-                | ContinuationToolSlot::PendingDecision { call, .. }
-                | ContinuationToolSlot::NotAdmitted { call, .. } => call,
-            };
-            call != stored
-        })
-    {
-        return Err(AgentError::from_store(SessionStoreError::corrupt()));
-    }
-    if !calls.iter().any(|call| {
-        call.correlation()
-            .caller_lineage()
-            .provider_programmatic_kind()
-            .is_some()
-    }) {
-        return Err(AgentError::from_store(SessionStoreError::corrupt()));
-    }
-    let mut effects = BTreeMap::new();
-    let mut resolved_decisions = BTreeSet::new();
-    for record in manifest.ledger().operations() {
-        match record.kind() {
-            DurableOperationKind::Effect {
-                turn_id,
-                attempt_id,
-                call_id,
-                source_index,
-            } if *turn_id == frame.root.turn_id && *attempt_id == frame.attempt_id => {
-                let index = usize::try_from(*source_index)
-                    .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
-                if calls.get(index).map(ToolCallBlock::call_id) != Some(*call_id)
-                    || effects.insert(index, record).is_some()
-                {
-                    return Err(AgentError::from_store(SessionStoreError::corrupt()));
-                }
-            }
-            DurableOperationKind::EffectDecision {
-                turn_id,
-                attempt_id,
-                call_id,
-            } if *turn_id == frame.root.turn_id && *attempt_id == frame.attempt_id => {
-                let index = calls
-                    .iter()
-                    .position(|call| call.call_id() == *call_id)
-                    .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-                if !matches!(record.state(), DurableOperationState::DecisionRequired(_))
-                    && !resolved_decisions.insert(index)
-                {
-                    return Err(AgentError::from_store(SessionStoreError::corrupt()));
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut remaining_budget = frame.observation_budget;
-    let mut clips = Vec::new();
-    let mut dispatched = 0usize;
-    let mut saw_gap = false;
-    for (index, slot) in frame.slots.iter_mut().enumerate() {
-        let (call, result_entry_id) = match slot {
-            ContinuationToolSlot::NotAdmitted {
-                call,
-                result_entry_id,
-            } => (call.clone(), *result_entry_id),
-            _ => return Err(AgentError::from_store(SessionStoreError::corrupt())),
-        };
-        let effect = effects.remove(&index);
-        let Some(effect) = effect else {
-            if resolved_decisions.contains(&index) {
-                return Err(AgentError::new(
-                    AgentErrorKind::OutcomeUnknown,
-                    "resolved hosted effect decision lacks an exact effect operation",
-                ));
-            }
-            saw_gap = true;
-            continue;
-        };
-        if saw_gap {
-            return Err(AgentError::from_store(SessionStoreError::corrupt()));
-        }
-        let (evidence, was_dispatched) = match effect.state() {
-            DurableOperationState::Completed(evidence) => (evidence, true),
-            DurableOperationState::ProvenNotDispatched(evidence) => (evidence, false),
-            DurableOperationState::Finalized(_) => effect
-                .transitions()
-                .iter()
-                .rev()
-                .find_map(|transition| match transition.state() {
-                    DurableOperationState::Completed(evidence) => Some((evidence, true)),
-                    DurableOperationState::ProvenNotDispatched(evidence) => Some((evidence, false)),
-                    _ => None,
-                })
-                .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?,
-            _ => return Err(AgentError::from_store(SessionStoreError::corrupt())),
-        };
-        dispatched = dispatched.saturating_add(usize::from(was_dispatched));
-        let (tag, evidence_entry, execution): (String, EntryId, ToolExecutionResult) =
-            serde_json::from_slice(evidence.bytes())
-                .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
-        if tag != "completed-tool-outcome-v1" || evidence_entry != result_entry_id {
-            return Err(AgentError::from_store(SessionStoreError::corrupt()));
-        }
-        let (item, clip) =
-            canonicalize_observed_tool_execution(result_entry_id, execution, &mut remaining_budget)
-                .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
-        if let Some(clip) = clip {
-            clips.push(RestoredObservationClip {
-                name: call.exposed_name().clone(),
-                call_id: call.call_id(),
-                clip,
-            });
-        }
-        *slot = ContinuationToolSlot::Completed {
-            call,
-            result_entry_id,
-            item,
-            operation_id: OperationId(effect.operation_id()),
-        };
-    }
-    if !effects.is_empty() {
-        return Err(AgentError::from_store(SessionStoreError::corrupt()));
-    }
-    Ok((frame, remaining_budget, dispatched, clips))
 }
 
 #[cfg(test)]

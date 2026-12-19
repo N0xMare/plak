@@ -393,13 +393,6 @@ pub(crate) fn working_lifecycle_for_root(
                 RecoveryAction::RestoreEffectDecision,
             ),
             (
-                DurableOperationKind::ToolBatchContinuation { .. },
-                DurableOperationState::ContinuationRequired(_),
-            ) => (
-                RecoveryObligationKind::HostedContinuation,
-                RecoveryAction::RestoreToolBatch,
-            ),
-            (
                 DurableOperationKind::ServerPauseContinuation { .. },
                 DurableOperationState::ContinuationRequired(_),
             ) => (
@@ -439,7 +432,7 @@ pub(crate) fn working_lifecycle_for_root(
             {
                 WorkingRecoveryPhase::EffectDecision
             }
-            RecoveryAction::RestoreToolBatch | RecoveryAction::RestoreServerPause => {
+            RecoveryAction::RestoreServerPause => {
                 if phase == WorkingRecoveryPhase::Finalization {
                     WorkingRecoveryPhase::HostedContinuation
                 } else {

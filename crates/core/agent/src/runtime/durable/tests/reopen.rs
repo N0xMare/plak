@@ -863,109 +863,6 @@ async fn candidate_tool_round_admits_then_promotes_before_one_continuation_dispa
 }
 
 #[tokio::test]
-async fn provider_programmatic_mcp_call_uses_registered_tool_pipeline() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let descriptor = durable_test_descriptor("test.route")?;
-    let model = Arc::new(
-        ArtifactModel::new(
-            descriptor.clone(),
-            artifact_authority(&descriptor, 1)?,
-            1,
-            9_225,
-            false,
-        )
-        .with_tool_first()
-        .with_programmatic_mcp_tool()?,
-    );
-    let authority = model.authority.clone();
-    let runtime_model: Arc<dyn LanguageModel> = model.clone();
-    let registry = one_tool_registry_owned_by(plakous_tools::ToolOwnerClass::Mcp(
-        plakous_tools::McpServerName::new("test_mcp")?,
-    ))?;
-    let configured = configured_test_model(
-        runtime_model,
-        descriptor,
-        authority,
-        &registry,
-        LocalDurabilityDisposition::Ephemeral,
-        ContextAdmissionRequirement::AnyBounded,
-    )?;
-    let agent = AgentBuilder::new(configured, registry, workspace)
-        .request_policy(AgentRequestPolicy::new(
-            GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
-            ReasoningPolicy::Disabled,
-        ))
-        .tool_policy(Arc::new(AlwaysAllowPolicy))
-        .identity_sources(
-            Arc::new(FixedClock::new(Timestamp::new(10, 0)?)),
-            Arc::new(SystemIdGenerator),
-        )
-        .build()?;
-    let result = agent.prompt("use the MCP probe").await?.result().await?;
-    assert!(
-        matches!(result.outcome(), TurnResultOutcome::Completed(_)),
-        "unexpected MCP outcome: {:?}",
-        result.outcome()
-    );
-    assert_eq!(result.tool_calls(), 1);
-    assert_eq!(model.calls.load(Ordering::Acquire), 2);
-    agent.shutdown().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn mixed_direct_and_provider_programmatic_calls_share_one_hosted_batch() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let descriptor = durable_test_descriptor("test.route")?;
-    let model = Arc::new(
-        ArtifactModel::new(
-            descriptor.clone(),
-            artifact_authority(&descriptor, 1)?,
-            1,
-            9_250,
-            false,
-        )
-        .with_tool_first()
-        .with_mixed_programmatic_and_direct_tools()?,
-    );
-    let authority = model.authority.clone();
-    let runtime_model: Arc<dyn LanguageModel> = model.clone();
-    let registry = one_tool_registry()?;
-    let configured = configured_test_model(
-        runtime_model,
-        descriptor,
-        authority,
-        &registry,
-        LocalDurabilityDisposition::Ephemeral,
-        ContextAdmissionRequirement::AnyBounded,
-    )?;
-    let agent = AgentBuilder::new(configured, registry, workspace)
-        .request_policy(AgentRequestPolicy::new(
-            GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
-            ReasoningPolicy::Disabled,
-        ))
-        .tool_policy(Arc::new(AlwaysAllowPolicy))
-        .identity_sources(
-            Arc::new(FixedClock::new(Timestamp::new(10, 0)?)),
-            Arc::new(SystemIdGenerator),
-        )
-        .build()?;
-
-    let result = agent
-        .prompt("use both probe routes")
-        .await?
-        .result()
-        .await?;
-    assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
-    assert_eq!(result.tool_calls(), 2);
-    assert_eq!(model.calls.load(Ordering::Acquire), 2);
-    agent.shutdown().await?;
-    Ok(())
-}
-
-#[tokio::test]
 async fn tool_growth_terminalizes_with_exact_compactable_checkpoint() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
@@ -1040,6 +937,74 @@ async fn tool_growth_terminalizes_with_exact_compactable_checkpoint() -> TestRes
         result.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
+    agent.shutdown().await?;
+    Ok(())
+}
+
+/// No provider builds provider-programmatic lineage and this build has no
+/// hosted batch to resume, so a call carrying it fails the turn before any
+/// effect is prepared, instead of running as a direct call.
+#[tokio::test]
+async fn a_provider_programmatic_call_fails_the_turn_without_running() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let descriptor = durable_test_descriptor("test.route")?;
+    let model = Arc::new(
+        ArtifactModel::new(
+            descriptor.clone(),
+            artifact_authority(&descriptor, 1)?,
+            1,
+            9_225,
+            false,
+        )
+        .with_tool_first()
+        .with_programmatic_local_tool()?,
+    );
+    let tool = Arc::new(plakous_test_support::ScriptedTool::new([
+        ToolOutcome::success_text("ran"),
+    ]));
+    let registry = mutating_tool_registry_over(Arc::clone(&tool))?;
+    let store = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
+    let agent = sessions
+        .create(
+            "create:programmatic-refused",
+            durable_decision_builder(Arc::clone(&workspace), Arc::clone(&model), registry)?
+                .tool_policy(Arc::new(AlwaysAllowPolicy)),
+        )
+        .await?;
+    let result = agent
+        .prompt("run the hosted program")
+        .await?
+        .result()
+        .await?;
+    let TurnResultOutcome::Failed(error) = result.outcome() else {
+        return Err(format!("expected a failed turn, got {:?}", result.outcome()).into());
+    };
+    assert!(
+        error.message().contains("provider-programmatic"),
+        "{error:?}"
+    );
+    assert!(tool.captured().is_empty(), "the tool never ran");
+    assert_eq!(model.calls.load(Ordering::Acquire), 1, "no further round");
+    assert!(matches!(
+        result.checkpoint().lifecycle(),
+        RuntimeLifecycle::Quiescent
+    ));
+    assert!(
+        result
+            .checkpoint()
+            .ledger()
+            .operations()
+            .iter()
+            .all(|record| !matches!(
+                record.kind(),
+                DurableOperationKind::Effect { .. }
+                    | DurableOperationKind::EffectDecision { .. }
+                    | DurableOperationKind::ServerPauseContinuation { .. }
+            )),
+        "nothing was prepared for the call"
+    );
     agent.shutdown().await?;
     Ok(())
 }

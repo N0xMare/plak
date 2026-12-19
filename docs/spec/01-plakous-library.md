@@ -2130,7 +2130,7 @@ preserves typed neutral sources so the host need not parse diagnostics.
 
 Emit content-free ModelReresolved acceptance telemetry. The swap changes
 no history or durable binding; exact reopen works even with a parked
-effect barrier, server pause or tool batch. Rebuild its plan only from the
+effect barrier or server pause. Rebuild its plan only from the
 operation's recorded prepared call and descriptor observation, not the
 current or checkpoint descriptor. Check recorded request, root, attempt,
 plan and exact stable account, authority, route/models/adapter,

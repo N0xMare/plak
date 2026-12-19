@@ -10,7 +10,6 @@ mod validate;
 pub(super) use validate::previous_response;
 #[cfg(test)]
 pub(super) use validate::previous_response_metadata;
-use validate::reconcile_hosted_tool_slots;
 pub(in crate::runtime) use validate::restore_frame_plan;
 use validate::validate_hosted_frame;
 mod rehydrate;
@@ -22,17 +21,13 @@ pub(super) use rehydrate::terminal_record_for_command;
 
 use crate::runtime::config::{AgentConfig, RUNTIME_COMPONENT_CODEC_REVISION};
 use crate::runtime::control::{actor_command_effect, control_error_from_durable};
-use crate::runtime::driver::execution::canonicalize_observed_tool_execution;
-use crate::runtime::observation::ObservationClip;
 use crate::runtime::operation_record::{
     ProviderOutcome, RoundDecision, TurnBudgets, collect_local_calls, provider_outcome,
 };
 use crate::runtime::terminal::{
     DurableTerminalResultRecord, TerminalRecordRejection, read_terminal_result_record,
 };
-use crate::runtime::{
-    CommandLedgerEntry, DurableCommandEnvelope, OperationId, ToolExecutionResult, ToolPresentation,
-};
+use crate::runtime::{CommandLedgerEntry, DurableCommandEnvelope, OperationId, ToolPresentation};
 use crate::tool_runtime::ToolRuntime;
 use crate::{
     ActorCommandEffect, AgentError, AgentErrorKind, BindingReference, CommandAck, CommandId,
@@ -55,21 +50,10 @@ use plakous_tools::{
     TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION, ToolBindingError, ToolExecutorBindings,
     WorkspacePolicy,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 pub(super) mod command_feed;
-
-/// One clipped observation recovered while reconciling a restored tool batch.
-#[derive(Clone)]
-pub(in crate::runtime) struct RestoredObservationClip {
-    /// Tool whose observation was truncated.
-    pub(in crate::runtime) name: plakous_model::ToolName,
-    /// Call whose observation was truncated.
-    pub(in crate::runtime) call_id: plakous_model::CallId,
-    /// What the budget kept and removed.
-    pub(in crate::runtime) clip: ObservationClip,
-}
 
 pub(super) fn runtime_component(
     kind: RuntimeComponentKind,
@@ -172,7 +156,6 @@ impl RestoredContinuationFrame {
     pub(super) const fn root(&self) -> &ContinuationRoot {
         match self {
             Self::EffectDecision(frame) => &frame.root,
-            Self::ToolBatch(frame) => &frame.frame.root,
             Self::ServerPause(frame) => &frame.frame.root,
         }
     }
@@ -180,7 +163,6 @@ impl RestoredContinuationFrame {
     pub(super) const fn config(&self) -> DurableAgentConfig {
         match self {
             Self::EffectDecision(frame) => frame.config,
-            Self::ToolBatch(frame) => frame.frame.config,
             Self::ServerPause(frame) => frame.frame.config,
         }
     }
@@ -188,7 +170,6 @@ impl RestoredContinuationFrame {
     pub(super) const fn usage(&self) -> TurnUsage {
         match self {
             Self::EffectDecision(frame) => frame.usage,
-            Self::ToolBatch(frame) => frame.frame.usage,
             Self::ServerPause(frame) => frame.frame.usage,
         }
     }
@@ -196,7 +177,6 @@ impl RestoredContinuationFrame {
     pub(super) const fn budgets(&self) -> TurnBudgets {
         match self {
             Self::EffectDecision(frame) => frame.budgets,
-            Self::ToolBatch(frame) => frame.frame.budgets,
             Self::ServerPause(frame) => frame.frame.budgets,
         }
     }
@@ -204,7 +184,6 @@ impl RestoredContinuationFrame {
     pub(super) fn request_anchor(&self) -> Option<Digest> {
         match self {
             Self::EffectDecision(frame) => frame.request_anchor,
-            Self::ToolBatch(frame) => frame.frame.request_anchor,
             Self::ServerPause(frame) => frame.frame.request_anchor,
         }
     }
@@ -212,7 +191,6 @@ impl RestoredContinuationFrame {
     pub(super) const fn context_anchor(&self) -> Option<plakous_model::ContextAnchor> {
         match self {
             Self::EffectDecision(frame) => frame.context_anchor,
-            Self::ToolBatch(frame) => frame.frame.context_anchor,
             Self::ServerPause(frame) => frame.frame.context_anchor,
         }
     }
@@ -220,7 +198,6 @@ impl RestoredContinuationFrame {
     pub(super) const fn provider_request(&self) -> &ModelRequest {
         match self {
             Self::EffectDecision(frame) => &frame.provider_request,
-            Self::ToolBatch(frame) => &frame.frame.provider_request,
             Self::ServerPause(frame) => &frame.frame.provider_request,
         }
     }
@@ -228,7 +205,6 @@ impl RestoredContinuationFrame {
     pub(super) fn steering(&self) -> &[ContinuationSteering] {
         match self {
             Self::EffectDecision(frame) => &frame.steering,
-            Self::ToolBatch(frame) => &frame.frame.steering,
             Self::ServerPause(frame) => &frame.frame.steering,
         }
     }
@@ -236,7 +212,7 @@ impl RestoredContinuationFrame {
     pub(super) fn pending_decision(&self) -> Option<EffectDecisionRef> {
         match self {
             Self::EffectDecision(frame) => Some(frame.decision.clone()),
-            Self::ToolBatch(_) | Self::ServerPause(_) => None,
+            Self::ServerPause(_) => None,
         }
     }
 }
@@ -285,32 +261,7 @@ impl DurableAgentConfig {
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub(in crate::runtime) enum RuntimeContinuation {
     AwaitEffectDecisionV1(Box<AwaitEffectDecisionV1>),
-    AwaitToolBatchV2(Box<AwaitToolBatchV2>),
     AwaitServerPauseV1(Box<AwaitServerPauseV1>),
-}
-
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub(in crate::runtime) struct AwaitToolBatchV2 {
-    pub(in crate::runtime) root: ContinuationRoot,
-    pub(in crate::runtime) config: DurableAgentConfig,
-    pub(in crate::runtime) budgets: TurnBudgets,
-    pub(in crate::runtime) tool_calls: u64,
-    pub(in crate::runtime) usage: TurnUsage,
-    pub(in crate::runtime) context_anchor: Option<plakous_model::ContextAnchor>,
-    pub(in crate::runtime) request_anchor: Option<Digest>,
-    pub(in crate::runtime) attempt_id: AttemptId,
-    pub(in crate::runtime) provider_operation: OperationId,
-    pub(in crate::runtime) provider_request: ModelRequest,
-    pub(in crate::runtime) provider_plan_digest: Digest,
-    pub(in crate::runtime) provider_response: ModelResponse,
-    pub(in crate::runtime) working: WorkingProjection,
-    pub(in crate::runtime) steering: Vec<ContinuationSteering>,
-    pub(in crate::runtime) slots: Vec<ContinuationToolSlot>,
-    pub(in crate::runtime) observation_budget:
-        crate::runtime::observation::budget::ObservationBudget,
-    pub(in crate::runtime) model_admission_reference: ContinuationBindingReference,
-    pub(in crate::runtime) policy_reference: ContinuationBindingReference,
 }
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
@@ -332,11 +283,6 @@ pub(in crate::runtime) struct AwaitServerPauseV1 {
     pub(in crate::runtime) steering: Vec<ContinuationSteering>,
     /// Observation bytes still available when the round paused.
     ///
-    /// `AwaitToolBatchV2` has always carried this; the server-pause frame did
-    /// not, so restoring one reset the budget to `None` and the tool results of
-    /// the round after a pause were never measured against it. Nothing was
-    /// clipped and nothing was reported.
-    ///
     /// Capacity pressure is restored with the remaining allowance.
     pub(in crate::runtime) observation_budget:
         crate::runtime::observation::budget::ObservationBudget,
@@ -347,7 +293,6 @@ pub(in crate::runtime) struct AwaitServerPauseV1 {
 #[derive(Clone)]
 pub(in crate::runtime) enum RestoredContinuationFrame {
     EffectDecision(Box<AwaitEffectDecisionV1>),
-    ToolBatch(Box<RestoredHostedFrame<AwaitToolBatchV2>>),
     ServerPause(Box<RestoredHostedFrame<AwaitServerPauseV1>>),
 }
 
@@ -355,16 +300,7 @@ pub(in crate::runtime) enum RestoredContinuationFrame {
 pub(in crate::runtime) struct RestoredHostedFrame<T> {
     pub(in crate::runtime) frame: T,
     pub(in crate::runtime) continuation_operation: OperationId,
-    pub(in crate::runtime) remaining_observation_budget:
-        crate::runtime::observation::budget::ObservationBudget,
-    /// What the budget cut while canonicalizing this round's results.
-    ///
-    /// A durable session canonicalizes its tool results here, not at the
-    /// driver's own call sites, so this is where an ordinary durable round's
-    /// clips are found. The caller publishes them.
-    pub(in crate::runtime) observation_clips: Vec<RestoredObservationClip>,
     pub(in crate::runtime) promoted: bool,
-    pub(in crate::runtime) recovered_dispatched: usize,
 }
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]

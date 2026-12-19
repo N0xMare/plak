@@ -337,13 +337,6 @@ pub enum DurableOperationKind {
         /// Assistant source order.
         source_index: u32,
     },
-    /// One reconstruction-complete customer-tool batch continuation barrier.
-    ToolBatchContinuation {
-        /// Bound root turn.
-        turn_id: TurnId,
-        /// Provider attempt whose response requested the batch.
-        attempt_id: AttemptId,
-    },
     /// One reconstruction-complete provider server-pause continuation barrier.
     ServerPauseContinuation {
         /// Bound root turn.

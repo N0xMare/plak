@@ -290,21 +290,6 @@ impl ArtifactModel {
         self
     }
 
-    pub(super) fn with_programmatic_mcp_tool(mut self) -> TestResult<Self> {
-        self.tool_owner = ToolExecutionOwner::Mcp {
-            server: plakous_model::McpServerId::new("test_mcp")?,
-        };
-        self.tool_correlation = ToolCorrelation::new(
-            Some("remote-call-1".to_owned()),
-            Some("container-1".to_owned()),
-            plakous_model::ToolCallerLineage::provider_programmatic(
-                NamespaceId::new("test.program")?,
-                "execution-1",
-            )?,
-        )?;
-        Ok(self)
-    }
-
     pub(super) fn with_programmatic_local_tool(mut self) -> TestResult<Self> {
         self.tool_correlation = ToolCorrelation::new(
             Some("remote-call-local".to_owned()),
@@ -314,23 +299,6 @@ impl ArtifactModel {
                 "execution-1",
             )?,
         )?;
-        Ok(self)
-    }
-
-    pub(super) fn with_mixed_programmatic_and_direct_tools(mut self) -> TestResult<Self> {
-        self.tool_correlation = ToolCorrelation::new(
-            Some("remote-call-programmatic".to_owned()),
-            Some("container-1".to_owned()),
-            plakous_model::ToolCallerLineage::provider_programmatic(
-                NamespaceId::new("test.program")?,
-                "execution-1",
-            )?,
-        )?;
-        self.secondary_tool_correlation = Some(ToolCorrelation::new(
-            Some("remote-call-direct".to_owned()),
-            None,
-            plakous_model::ToolCallerLineage::Direct,
-        )?);
         Ok(self)
     }
 
