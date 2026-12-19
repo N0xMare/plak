@@ -241,6 +241,32 @@ export class Line extends DurableObject {
             .map(row => JSON.parse(row.body).body.msg_id);
     }
     advanceHead() { this.ctx.storage.sql.exec("UPDATE fake_line SET head=head || ':advanced'"); }
+
+    // A queue only the refresh stage turns on; other lines answer as a
+    // line without one.
+    #queue() {
+        const sql = this.ctx.storage.sql;
+        sql.exec("CREATE TABLE IF NOT EXISTS fake_queue(body TEXT NOT NULL, seq INTEGER NOT NULL)");
+        const row = [...sql.exec("SELECT body, seq FROM fake_queue")][0];
+        if (!row) throw new Error("this fixture line holds no queue");
+        return { view: JSON.parse(row.body), seq: row.seq };
+    }
+    holdQueue(view) {
+        const sql = this.ctx.storage.sql;
+        sql.exec("CREATE TABLE IF NOT EXISTS fake_queue(body TEXT NOT NULL, seq INTEGER NOT NULL)");
+        sql.exec("DELETE FROM fake_queue");
+        sql.exec("INSERT INTO fake_queue VALUES(?, 100)", JSON.stringify(view));
+    }
+    queue() {
+        const { view, seq } = this.#queue();
+        return { ...view, mark: { generation: "1", seq } };
+    }
+    editQueue(edit) {
+        const { view, seq } = this.#queue();
+        if (edit.id === "refused") return { kind: "refused" };
+        this.ctx.storage.sql.exec("UPDATE fake_queue SET seq=?", seq + 1);
+        return { kind: "edited", applied: view.items.some(item => item.id === edit.id) };
+    }
 }
 
 const stream = { src: "tree:test", dst: "line:smoke" };
@@ -1249,3 +1275,226 @@ async function exerciseWireBounds(connect, node) {
     check((await timeout).code === 1008 && silent.frames.some(frame => frame.frame === "refused" && frame.kind === "malformed"),
         "hello deadline sends a malformed refusal");
 }
+
+// The Home's refresh of an attached client, pinned frame by frame: live
+// text and keyed deltas, request waits, a streaming segment across a
+// commit, topology, queue views and edits, resyncs and release fan-out.
+export const refresh = {
+    async test(_ctrl, env) {
+        const home = objectStub(env.HOME, "home");
+        const opened = [];
+        const connect = async () => {
+            const socket = await openSocket(home);
+            opened.push(socket);
+            const client = wireClient(socket);
+            client.hello();
+            await client.read(frame => frame.frame === "welcome");
+            return client;
+        };
+        try {
+            await refresh.exercise(env, home, connect);
+        } finally {
+            for (const socket of opened) if (socket.readyState === WebSocket.OPEN) socket.close(1000);
+        }
+    },
+    async exercise(env, home, connect) {
+        const native = JSON.parse(env.NATIVE_WIRE);
+        const client = await connect();
+        client.req(1, { op: "new_session", ...request, request_id: crypto.randomUUID() });
+        const created = (await client.read(frame => frame.id === 1)).outcome.ok;
+        check(created?.answer === "created", "refresh session created");
+        const { node, session } = created;
+        const tree = objectStub(env.TREE, "tree:" + node.tree_id);
+        await tree.tick();
+        const { roster: [root] } = await tree.attach({ node: node.agent_id, conn: "fixture", cursor: null });
+        const lineKey = "line:" + root.line_id;
+        const line = objectStub(env.LINE, lineKey);
+
+        client.req(2, { op: "attach", node });
+        const attachment = (await client.read(frame => frame.id === 2)).outcome.ok.attachment;
+        await client.read(frame => frame.frame === "snapshot");
+        // An attach naming a tree this Home does not hold is an unknown node.
+        const other = crypto.randomUUID();
+        client.req(3, { op: "attach", node: { tree_id: other, agent_id: other } });
+        equal((await client.read(frame => frame.id === 3)).outcome, { refused: { refusal: "unknown_node" } },
+            "an unowned tree is an unknown node");
+
+        const draft = crypto.randomUUID();
+        client.req(4, { op: "intent", attachment, client_id: draft, blobs: [],
+            intent: { kind: "prompt", body: { text: "hello", images: [] } } });
+        check((await client.read(frame => frame.id === 4)).outcome.ok?.answer === "accepted", "refresh prompt");
+        await tree.tick();
+        const stream = { src: lineKey, dst: "tree:" + node.tree_id };
+        const fact = async (seq, facts, change, reads = []) => {
+            const [reply] = await tree.deliver(stream, [{
+                proto: 1, stream, seq, msg_id: lineKey + ":" + seq, expect: {},
+                body: { kind: "facts", reads, records: [{
+                    header: { seq, session_id: root.line_id, branch_id: root.line_id, committed_at_ms: seq, change },
+                    facts,
+                }] },
+            }], 0);
+            check(reply?.body?.settlement?.kind === "applied", "Tree published refresh facts");
+        };
+        await fact(1, [{ session_created: { operation_id: "refresh-genesis", seeded: false } }],
+            { created: { genesis: checkpoint, revision: 1, line: root.line_id, generation: 1 } });
+        const advanced = (revision, head) => ({ advanced: { parent: checkpoint, checkpoint, revision, head } });
+        const liveTurn = crypto.randomUUID();
+        await fact(2, [{ command_accepted: { command_id: draft, kind: { root: { origin: "user_prompt" } },
+            turn_id: liveTurn, sequence: 1, operation_id: null } }], advanced(2, "working"));
+        await client.read(frame => frame.observation?.body?.turn_id === liveTurn
+            && frame.observation.body.phase === "admitted");
+
+        // Waits keep a revision sequence apart from the line's text.
+        let revision = 0x2000000;
+        let waits = 0x3000000;
+        const project = async deltas => (await home.projectDeltas({
+            proto: 1, stream: { src: lineKey, dst: "home" },
+            revision: ["queued", "started"].includes(deltas[0]?.kind) ? ++waits : ++revision,
+            body: { tree: stream.dst, deltas },
+        })).kind;
+        const text = (body, extra = {}) => project([{ kind: "text", turn: liveTurn, text: body, ...extra }]);
+        const streams = () => client.frames.filter(frame => frame.observation?.kind === "transcript_stream");
+
+        // Live text: a seed, then each contiguous chunk's unsent bytes from
+        // the length already sent.
+        check(await text("Café ☕") === "applied", "first chunk applied");
+        const seeded = await client.read(frame => frame.frame === "snapshot" && frame.live_rows.length === 1);
+        check(seeded.live_rows[0].len === 9, "the seed's UTF-8 length");
+        check(await text("!") === "applied" && await text("é") === "applied", "contiguous chunks applied");
+        const second = await client.read(frame => frame.observation?.kind === "transcript_stream"
+            && frame.observation.body.text === "é");
+        const firstAppend = client.frames.find(frame => frame.observation?.body?.text === "!");
+        equal(firstAppend?.observation, native.stream, "the first append starts at the seed's length");
+        check(second.observation.body.offset === 10 && second.observation.body.end === 12
+            && second.seq === firstAppend.seq + 1, "the second append continues from the first");
+        client.frames.splice(0, client.frames.length);
+
+        // A model request waiting on an account budget, then going on.
+        check(await project([{ kind: "queued", turn: liveTurn, slots: "pro" }]) === "applied", "a wait applied");
+        equal((await client.read(frame => frame.observation?.kind === "model_request_queued")).observation.body,
+            { slots: "pro" }, "the wait names its budget");
+        check(await project([{ kind: "started", turn: liveTurn }]) === "applied", "a start applied");
+        await client.read(frame => frame.observation?.kind === "model_request_started");
+
+        // Keyed deltas are framed one event each; a batch that cannot be
+        // framed is answered with a baseline.
+        check(await project([native.stream, native.stream]) === "applied", "a keyed batch applied");
+        const keyed = [await client.read(frame => frame.observation?.kind === "transcript_stream"),
+            await client.read(frame => frame.observation?.kind === "transcript_stream")];
+        check(keyed[1].seq === keyed[0].seq + 1, "keyed deltas take consecutive sequence numbers");
+        client.frames.splice(0, client.frames.length);
+        check(await project(["x"]) === "applied", "an unframable batch applied");
+        await client.read(frame => frame.frame === "snapshot");
+        check(streams().length === 0, "an unframable batch sends no delta");
+
+        // A commit while a numbered segment streams carries that segment in
+        // its baseline; a settled segment is left to its committed row.
+        check(await text("streaming", { segment: 7 }) === "applied", "a numbered segment applied");
+        await client.read(frame => frame.frame === "snapshot" && frame.items.some(item => item.row.text === "streaming"));
+        let ordinal = 0;
+        const commit = async (seq, said) => {
+            const first_entry = crypto.randomUUID();
+            const range = { first_ordinal: ordinal++, count: 1, first_entry, last_entry: first_entry };
+            await fact(seq, [{ history_appended: { turn_id: liveTurn, segment: "conversation", ...range,
+                tool_results: [] } }], advanced(seq, "working"), [[
+                { Items: { branch: root.line_id, checkpoint, ...range } },
+                { Items: [{ actor: "Assistant", harness_authored: false, parts: [{ Text: said }] }] },
+            ]]);
+            return client.read(frame => frame.frame === "snapshot" && frame.items.some(item => item.row.text === said));
+        };
+        const carried = await commit(3, "committed one");
+        check(carried.items.some(item => item.row.text === "streaming") && carried.live_rows.length === 1,
+            "the baseline after a commit carries the streaming segment");
+        check(await text("settled", { segment: 8, settled: true }) === "applied", "a settled segment applied");
+        const settled = await commit(4, "committed two");
+        check(!settled.items.some(item => item.row.text === "settled") && settled.live_rows.length === 0,
+            "a settled segment is not seeded");
+        check(!client.frames.some(frame => frame.frame === "snapshot" && frame.items?.some(item => item.row.text === "settled")),
+            "a settled segment sends no snapshot of its own");
+
+        // Topology is re-sent on a commit once the client asked for it.
+        client.req(5, { op: "intent", attachment, blobs: [], intent: { kind: "refresh_topology_tree" } });
+        check((await client.read(frame => frame.id === 5)).outcome.ok?.answer === "accepted", "topology refresh");
+        const asked = await client.read(frame => frame.observation?.kind === "topology_navigator_snapshot");
+        await commit(5, "committed three");
+        const moved = await client.read(frame => frame.observation?.kind === "topology_navigator_snapshot");
+        check(moved.observation.body.revision > asked.observation.body.revision && moved.seq > asked.seq,
+            "a commit re-sends the moved topology");
+
+        // Queue views: kept by mark, sent once per change, dropped when too
+        // large or with their line.
+        const queueView = (id, text) => ({ items: [{ id, revision: 1, text }], paused: false });
+        const projectQueue = (seq, queue) => home.projectQueue({ tree: stream.dst, line: lineKey,
+            mark: { generation: "1", seq }, queue }).then(reply => reply.kind);
+        check(await projectQueue(2, queueView("q1", "later")) === "applied", "a queue view applied");
+        const firstQueue = await client.read(frame => frame.observation?.kind === "queue_snapshot");
+        check(firstQueue.observation.body.items[0].id === "q1", "the queue view is sent");
+        check(await projectQueue(1, queueView("q0", "stale")) === "unchanged", "a stale mark is not kept");
+        check(await projectQueue(3, queueView("q1", "later")) === "applied", "the same view at a later mark");
+        check(await projectQueue(4, queueView("q2", "next")) === "applied", "a changed view");
+        const nextQueue = await client.read(frame => frame.observation?.kind === "queue_snapshot");
+        check(nextQueue.observation.body.items[0].id === "q2" && nextQueue.seq > firstQueue.seq
+            && !client.frames.some(frame => frame.observation?.kind === "queue_snapshot"),
+        "an unchanged view is not sent again");
+        check(await projectQueue(9, queueView("big", "x".repeat(1024 * 1024 + 1))) === "unchanged",
+            "a view too large for a frame is not kept");
+        check(await projectQueue(5, queueView("q3", "after")) === "applied", "the oversized view displaced the held one");
+        await client.read(frame => frame.observation?.kind === "queue_snapshot" && frame.observation.body.items[0].id === "q3");
+        await home.closeLiveStream(stream.dst, lineKey);
+        check(await projectQueue(1, queueView("q4", "reopened")) === "applied", "a closed line's view is forgotten");
+        await client.read(frame => frame.observation?.kind === "queue_snapshot" && frame.observation.body.items[0].id === "q4");
+
+        // A second client attaching reads the queue from its line when Home
+        // holds none.
+        await home.closeLiveStream(stream.dst, lineKey);
+        await line.holdQueue(queueView("held", "from the line"));
+        const peer = await connect();
+        peer.req(1, { op: "attach", node });
+        const peerAttachment = (await peer.read(frame => frame.id === 1)).outcome.ok.attachment;
+        check((await peer.read(frame => frame.observation?.kind === "queue_snapshot")).observation.body.items[0].id === "held",
+            "an attach reads the queue from the line");
+
+        // Queue edits: the new queue lands before the item's verdict; a
+        // resume names no item; a refused edit is refused.
+        client.frames.splice(0, client.frames.length);
+        client.req(6, { op: "intent", attachment, blobs: [],
+            intent: { kind: "edit_queued", body: { id: "held", revision: 1, text: "edited" } } });
+        check((await client.read(frame => frame.id === 6)).outcome.ok?.answer === "accepted", "queue edit accepted");
+        const verdict = await client.read(frame => frame.observation?.kind === "queue_edit_applied");
+        const reread = await client.read(frame => frame.observation?.kind === "queue_snapshot");
+        check(reread.seq < verdict.seq && verdict.observation.body.id === "held",
+            "the queue is re-read and sent before the edit's verdict");
+        client.frames.splice(0, client.frames.length);
+        client.req(7, { op: "intent", attachment, blobs: [], intent: { kind: "resume_queue_drain" } });
+        check((await client.read(frame => frame.id === 7)).outcome.ok?.answer === "accepted", "resume accepted");
+        client.req(8, { op: "intent", attachment, blobs: [],
+            intent: { kind: "delete_queued", body: { id: "refused", revision: 1 } } });
+        check((await client.read(frame => frame.id === 8)).outcome.refused !== undefined, "a refused edit is refused");
+        check(!client.frames.some(frame => frame.observation?.kind?.startsWith("queue_edit")),
+            "a resume sends no item verdict");
+
+        // Resyncs: the root from a baseline, and only an open child.
+        client.frames.splice(0, client.frames.length);
+        client.req(9, { op: "intent", attachment, blobs: [], intent: { kind: "resync_transcript", body: { scope: "root" } } });
+        check((await client.read(frame => frame.id === 9)).outcome.ok?.answer === "accepted", "root resync accepted");
+        await client.read(frame => frame.frame === "snapshot");
+        client.req(10, { op: "intent", attachment, blobs: [],
+            intent: { kind: "resync_transcript", body: { scope: { agent: "c1" } } } });
+        equal((await client.read(frame => frame.id === 10)).outcome, { refused: { refusal: "unknown_node" } },
+            "a resync of a child not open is an unknown node");
+
+        // A release detaches every client attached to the session.
+        await fact(6, [{ turn_terminal: { turn_id: liveTurn, command_id: draft,
+            outcome: { cancelled: { cause: "requested" } }, closed_exchange: true, steering_settled_unapplied: false,
+            usage: {
+                model: { input_tokens: 0, output_tokens: 0, reasoning_tokens: 0, cached_input_tokens: 0, cache_write_tokens: 0 },
+                model_operations: 0, model_operations_reporting_usage: 0, local_tool_attempts: 0, usage_reports_missing_cost: 0,
+            } } }], advanced(6, "quiescent"));
+        check(await tree.rootTurn() === null, "the refresh turn ended");
+        client.req(11, { op: "release_session", session });
+        const released = (await client.read(frame => frame.id === 11)).outcome;
+        check(released.ok?.answer === "released", "release: " + JSON.stringify(released));
+        await client.read(frame => frame.frame === "detached" && frame.attachment === attachment);
+        await peer.read(frame => frame.frame === "detached" && frame.attachment === peerAttachment);
+    },
+};
