@@ -142,7 +142,7 @@ async fn check_native(dir: &Path, kind: &str) {
             .unwrap()
             .status()
             .unwrap(),
-        _ => crate::anthropic::ClaudeOfflineSelectedSlot::open_explicit(path, slot)
+        _ => crate::routes::claude_oauth::ClaudeOfflineSelectedSlot::open_explicit(path, slot)
             .unwrap()
             .status()
             .unwrap(),

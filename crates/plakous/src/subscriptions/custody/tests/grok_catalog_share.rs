@@ -9,8 +9,10 @@ use std::sync::Arc;
 
 use plakous_model::Timestamp;
 use plakous_providers::auth::custody::{AccountFacts, CredentialCustodian, CustodySlot};
+use plakous_providers::routes::supergrok_oauth::{
+    StandardXaiHttpConfig, XaiCatalogSnapshot, XaiNativeAuthManager,
+};
 use plakous_providers::transport::{Client, Limits};
-use plakous_providers::xai::{StandardXaiHttpConfig, XaiCatalogSnapshot, XaiNativeAuthManager};
 
 use super::catalog_share::{Share, check_share};
 use super::{GROK_MODEL, TestResult, Upstream, at_review, upstream};

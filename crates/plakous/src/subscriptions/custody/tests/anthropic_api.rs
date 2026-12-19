@@ -16,12 +16,13 @@ use plakous_model::{
     ReasoningIncludeDisposition, ReasoningPolicy, ReasoningSummaryDisposition, ReplayDisposition,
     ResponseStateDisposition, RetentionDisposition, SystemClock, ToolChoice, ToolPresentationMode,
 };
-use plakous_providers::anthropic::{AnthropicKeySource, AnthropicLanguageModel, ApiKey};
+use plakous_providers::auth::api_key::ApiKey;
 use plakous_providers::auth::api_key::{CredentialProviderTag, StaticApiKeySource};
 use plakous_providers::auth::custody::{
     CustodyError, CustodySlot, KeyHeaderForm, KeyInjection, KeySource, LocalKey, LocalKeyCustodian,
     LocalKeyStore,
 };
+use plakous_providers::routes::anthropic_api::{AnthropicKeySource, AnthropicLanguageModel};
 use plakous_providers::transport::{Client, Limits, Origin};
 
 use super::{Respond, TestResult, key_binding as binding, upstream_with};
@@ -116,7 +117,7 @@ fn behavior() -> TestResult<ProviderBehaviorConfiguration> {
         storage: ProviderStorageDisposition::OmittedRouteContract,
         retention: RetentionDisposition::RouteContract {
             profile: ModelAdapterProfileId::new(
-                plakous_providers::anthropic::ANTHROPIC_API_ADAPTIVE_PROFILE_ID,
+                plakous_providers::routes::anthropic_api::ANTHROPIC_API_ADAPTIVE_PROFILE_ID,
             )?,
             revision: ProviderProfileRevisionId::new("messages-local-retention-v1")?,
         },
@@ -133,8 +134,8 @@ async fn configured(
     Ok(AnthropicLanguageModel::configured_with_client(
         source,
         ACCOUNT,
-        &plakous_providers::anthropic::AnthropicApiModel::bundled(
-            plakous_providers::anthropic::CLAUDE_SONNET_5_MODEL_ID,
+        &plakous_providers::routes::anthropic_api::AnthropicApiModel::bundled(
+            plakous_providers::routes::anthropic_api::CLAUDE_SONNET_5_MODEL_ID,
         )?,
         b"fixture-admitted-facts",
         behavior()?,
@@ -189,8 +190,7 @@ async fn an_anthropic_api_key_binds_and_relays_through_a_gateway_byte_for_byte()
     let bound = configured(Arc::clone(&local), direct()?).await?;
     dispatch(&bound).await?;
     let listed_direct =
-        plakous_providers::anthropic::list_anthropic_api_models_over(local.as_ref(), &direct()?)
-            .await?;
+        plakous_providers::routes::anthropic_api::list_models(local.as_ref(), &direct()?).await?;
     let direct_requests = upstream.take();
 
     // The same key held by an in-process gateway.
@@ -227,11 +227,9 @@ async fn an_anthropic_api_key_binds_and_relays_through_a_gateway_byte_for_byte()
     let reopened = configured(Arc::clone(&custodied), relayed()?).await?;
     assert_eq!(binding(&reopened), binding(&bound));
     dispatch(&reopened).await?;
-    let listed_gateway = plakous_providers::anthropic::list_anthropic_api_models_over(
-        custodied.as_ref(),
-        &relayed()?,
-    )
-    .await?;
+    let listed_gateway =
+        plakous_providers::routes::anthropic_api::list_models(custodied.as_ref(), &relayed()?)
+            .await?;
     let gateway_requests = upstream.take();
 
     assert_eq!(listed_gateway, listed_direct);
@@ -454,8 +452,8 @@ async fn a_restarted_session_recovers_its_relayed_round_without_another_send() -
         let model = AnthropicLanguageModel::configured_with_client(
             Arc::clone(&custodied),
             ACCOUNT,
-            &plakous_providers::anthropic::AnthropicApiModel::bundled(
-                plakous_providers::anthropic::CLAUDE_SONNET_5_MODEL_ID,
+            &plakous_providers::routes::anthropic_api::AnthropicApiModel::bundled(
+                plakous_providers::routes::anthropic_api::CLAUDE_SONNET_5_MODEL_ID,
             )?,
             b"fixture-admitted-facts",
             behavior,

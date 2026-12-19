@@ -5,8 +5,8 @@
     reason = "test fixture construction"
 )]
 use plakous_model::*;
+use plakous_providers::routes::xai_api::*;
 use plakous_providers::transport::{Client, Limits, TlsConfigIdentity};
-use plakous_providers::xai::*;
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ClientConfig, RootCertStore, ServerConfig};

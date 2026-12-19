@@ -415,9 +415,9 @@ pub mod subscriptions {
         GatewaySubscriptionError, GatewaySubscriptionRoute, gateway_route_selection,
     };
     #[cfg(all(feature = "gateway-client", feature = "codex"))]
-    pub use plakous_providers::openai::CodexCatalogSnapshot;
+    pub use plakous_providers::routes::codex_oauth::CodexCatalogSnapshot;
     #[cfg(all(feature = "gateway-client", feature = "grok"))]
-    pub use plakous_providers::xai::XaiCatalogSnapshot;
+    pub use plakous_providers::routes::supergrok_oauth::XaiCatalogSnapshot;
 }
 
 mod providers;

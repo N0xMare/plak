@@ -45,24 +45,26 @@ pub mod pins {
     /// Anthropic Platform and Claude subscription rows.
     #[cfg(any(feature = "anthropic", feature = "claude"))]
     pub mod anthropic {
-        pub use plakous_providers::anthropic::{
+        pub use plakous_providers::routes::anthropic_api::{
             ANTHROPIC_API_CREDENTIAL_HEADERS, ANTHROPIC_API_UPSTREAM_PINS,
+        };
+        pub use plakous_providers::routes::claude_oauth::{
             CLAUDE_CREDENTIAL_HEADERS, CLAUDE_UPSTREAM_PINS,
         };
     }
     /// OpenAI Platform and Codex subscription rows.
     #[cfg(any(feature = "openai", feature = "codex"))]
     pub mod openai {
-        pub use plakous_providers::openai::{
-            CODEX_CREDENTIAL_HEADERS, OPENAI_API_CREDENTIAL_HEADERS,
-        };
+        pub use plakous_providers::routes::codex_oauth::CODEX_CREDENTIAL_HEADERS;
         #[cfg(not(target_arch = "wasm32"))]
-        pub use plakous_providers::openai::{CODEX_UPSTREAM_PINS, OPENAI_API_UPSTREAM_PINS};
+        pub use plakous_providers::routes::codex_oauth::CODEX_UPSTREAM_PINS;
+        pub use plakous_providers::routes::openai_api::OPENAI_API_CREDENTIAL_HEADERS;
+        pub use plakous_providers::routes::openai_api::OPENAI_API_UPSTREAM_PINS;
     }
     /// OpenRouter rows.
     #[cfg(feature = "openrouter")]
     pub mod openrouter {
-        pub use plakous_providers::openrouter::{
+        pub use plakous_providers::routes::openrouter::{
             OPENROUTER_CREDENTIAL_HEADERS, OPENROUTER_UPSTREAM_PINS,
         };
     }
@@ -74,9 +76,13 @@ pub mod pins {
     /// xAI Platform and SuperGrok subscription rows.
     #[cfg(any(feature = "xai", feature = "grok"))]
     pub mod xai {
-        pub use plakous_providers::xai::{
-            SUPERGROK_CREDENTIAL_HEADERS, SUPERGROK_UPSTREAM_PINS, XAI_API_CREDENTIAL_HEADERS,
-            XAI_API_UPSTREAM_PINS,
+        pub use plakous_providers::routes::supergrok_oauth::{
+            CREDENTIAL_HEADERS as SUPERGROK_CREDENTIAL_HEADERS,
+            UPSTREAM_PINS as SUPERGROK_UPSTREAM_PINS,
+        };
+        pub use plakous_providers::routes::xai_api::{
+            CREDENTIAL_HEADERS as XAI_API_CREDENTIAL_HEADERS,
+            UPSTREAM_PINS as XAI_API_UPSTREAM_PINS,
         };
     }
 }

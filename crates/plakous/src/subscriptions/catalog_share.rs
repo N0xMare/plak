@@ -19,11 +19,11 @@ use plakous_model::Timestamp;
 use plakous_providers::auth::custody::gateway::GatewayCustodian;
 use plakous_providers::auth::custody::{AccountFacts, Consent, CustodySlot, CustodyStatus};
 #[cfg(feature = "codex")]
-use plakous_providers::openai::{
+use plakous_providers::routes::codex_oauth::{
     CodexCatalogSnapshot, CodexModelCatalog, CodexModelResolver, NativeCodexAuthError,
 };
 #[cfg(feature = "grok")]
-use plakous_providers::xai::{
+use plakous_providers::routes::supergrok_oauth::{
     XaiCatalogSnapshot, XaiNativeAuthError, XaiNativeAuthManager, XaiNativeCatalogReceipt,
 };
 

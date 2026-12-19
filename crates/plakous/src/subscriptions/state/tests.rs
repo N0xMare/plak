@@ -21,8 +21,8 @@ async fn capture_codex_authenticated_catalog() -> Result<(), Box<dyn Error>> {
     let status = subscriptions.status_unlocked(NativeProvider::Codex).await?;
     let mut captured = None;
     run_classified_model_catalog(NativeProvider::Codex, status, |gate| async {
-        let online = subscriptions.online::<plakous_providers::openai::CodexSubscriptionCredentialManager>(Some(gate)).await?;
-        let resolver = plakous_providers::openai::CodexModelResolver::new(
+        let online = subscriptions.online::<plakous_providers::routes::codex_oauth::CodexSubscriptionCredentialManager>(Some(gate)).await?;
+        let resolver = plakous_providers::routes::codex_oauth::CodexModelResolver::new(
             online.manager,
             online.client,
             codex_native_http_config()?,
@@ -57,7 +57,7 @@ async fn capture_codex_authenticated_catalog() -> Result<(), Box<dyn Error>> {
         "schema": "plak.provider-authority.authenticated-catalog-observation.v1",
         "provider": "openai",
         "vertical": "codex-oauth",
-        "client_version": plakous_providers::openai::OPENAI_CODEX_REFERENCE_CLIENT_VERSION,
+        "client_version": plakous_providers::routes::codex_oauth::OPENAI_CODEX_REFERENCE_CLIENT_VERSION,
         "account_material_removed": true,
         "capture_procedure": "PLAK_CAPTURE_STATE_HOME=<Plak XDG state home> PLAK_CAPTURE_OUTPUT=<fixture path> cargo test --locked -p plakous --features codex,grok,claude capture_codex_authenticated_catalog -- --ignored",
         "models": captured.ok_or("catalog capture did not complete")?,
@@ -157,11 +157,13 @@ fn native_inference_configs_match_product_budget_without_changing_api_defaults()
     );
     assert_eq!(xai.operation_timeout(), NATIVE_INFERENCE_OPERATION_TIMEOUT);
     assert_eq!(
-        plakous_providers::openai::StandardOpenAiHttpConfig::default().operation_timeout(),
+        plakous_providers::routes::openai_api::StandardOpenAiHttpConfig::default()
+            .operation_timeout(),
         Duration::from_secs(120)
     );
     assert_eq!(
-        plakous_providers::xai::StandardXaiHttpConfig::default().operation_timeout(),
+        plakous_providers::routes::supergrok_oauth::StandardXaiHttpConfig::default()
+            .operation_timeout(),
         Duration::from_secs(120)
     );
     let limits = plakous_providers::transport::Limits::for_streaming_inference();
@@ -250,15 +252,15 @@ fn client_device_identity_rejects_symlink() -> Result<(), Box<dyn Error>> {
 fn exact_native_tool_mode_requirement_fails_closed() {
     for (provider, facade) in [
         (
-            plakous_providers::openai::CodexCatalogToolMode::Direct,
+            plakous_providers::routes::codex_oauth::CodexCatalogToolMode::Direct,
             NativeToolMode::Direct,
         ),
         (
-            plakous_providers::openai::CodexCatalogToolMode::CodeMode,
+            plakous_providers::routes::codex_oauth::CodexCatalogToolMode::CodeMode,
             NativeToolMode::CodeMode,
         ),
         (
-            plakous_providers::openai::CodexCatalogToolMode::CodeModeOnly,
+            plakous_providers::routes::codex_oauth::CodexCatalogToolMode::CodeModeOnly,
             NativeToolMode::CodeModeOnly,
         ),
     ] {
@@ -290,11 +292,13 @@ fn exact_native_tool_mode_requirement_fails_closed() {
 #[test]
 fn xai_callback_correlation_and_expiry_are_actionable_callback_errors() {
     assert_eq!(
-        map_xai_error(plakous_providers::xai::XaiNativeAuthError::InvalidCallback),
+        map_xai_error(
+            plakous_providers::routes::supergrok_oauth::XaiNativeAuthError::InvalidCallback
+        ),
         NativeSubscriptionError::InvalidCallback
     );
     assert_eq!(
-        map_xai_error(plakous_providers::xai::XaiNativeAuthError::LoginExpired),
+        map_xai_error(plakous_providers::routes::supergrok_oauth::XaiNativeAuthError::LoginExpired),
         NativeSubscriptionError::InvalidCallback
     );
 }
@@ -303,27 +307,27 @@ fn xai_callback_correlation_and_expiry_are_actionable_callback_errors() {
 fn provider_login_stages_map_to_exact_payload_free_facade_failures() {
     for (error, expected) in [
         (
-            plakous_providers::openai::NativeCodexAuthError::LoginTokenTransport,
+            plakous_providers::routes::codex_oauth::NativeCodexAuthError::LoginTokenTransport,
             NativeSubscriptionError::LoginTokenTransport,
         ),
         (
-            plakous_providers::openai::NativeCodexAuthError::LoginTokenRejected,
+            plakous_providers::routes::codex_oauth::NativeCodexAuthError::LoginTokenRejected,
             NativeSubscriptionError::LoginTokenRejected,
         ),
         (
-            plakous_providers::openai::NativeCodexAuthError::LoginTokenResponseInvalid,
+            plakous_providers::routes::codex_oauth::NativeCodexAuthError::LoginTokenResponseInvalid,
             NativeSubscriptionError::LoginTokenResponseInvalid,
         ),
         (
-            plakous_providers::openai::NativeCodexAuthError::LoginSigningKeys,
+            plakous_providers::routes::codex_oauth::NativeCodexAuthError::LoginSigningKeys,
             NativeSubscriptionError::LoginSigningKeys,
         ),
         (
-            plakous_providers::openai::NativeCodexAuthError::LoginAccountVerification,
+            plakous_providers::routes::codex_oauth::NativeCodexAuthError::LoginAccountVerification,
             NativeSubscriptionError::LoginAccountVerification,
         ),
         (
-            plakous_providers::openai::NativeCodexAuthError::LoginPersistence,
+            plakous_providers::routes::codex_oauth::NativeCodexAuthError::LoginPersistence,
             NativeSubscriptionError::LoginPersistence,
         ),
     ] {
@@ -331,19 +335,19 @@ fn provider_login_stages_map_to_exact_payload_free_facade_failures() {
     }
     for (error, expected) in [
         (
-            plakous_providers::xai::XaiNativeAuthError::LoginTokenExchange,
+            plakous_providers::routes::supergrok_oauth::XaiNativeAuthError::LoginTokenExchange,
             NativeSubscriptionError::LoginTokenExchange,
         ),
         (
-            plakous_providers::xai::XaiNativeAuthError::LoginSigningKeys,
+            plakous_providers::routes::supergrok_oauth::XaiNativeAuthError::LoginSigningKeys,
             NativeSubscriptionError::LoginSigningKeys,
         ),
         (
-            plakous_providers::xai::XaiNativeAuthError::LoginAccountVerification,
+            plakous_providers::routes::supergrok_oauth::XaiNativeAuthError::LoginAccountVerification,
             NativeSubscriptionError::LoginAccountVerification,
         ),
         (
-            plakous_providers::xai::XaiNativeAuthError::LoginPersistence,
+            plakous_providers::routes::supergrok_oauth::XaiNativeAuthError::LoginPersistence,
             NativeSubscriptionError::LoginPersistence,
         ),
     ] {
@@ -370,9 +374,9 @@ fn provider_login_stages_map_to_exact_payload_free_facade_failures() {
         ),
     ] {
         assert_eq!(
-            map_claude_error(plakous_providers::anthropic::ClaudeNativeAuthError::Login(
-                error
-            )),
+            map_claude_error(
+                plakous_providers::routes::claude_oauth::ClaudeNativeAuthError::Login(error)
+            ),
             expected
         );
     }
@@ -1035,7 +1039,7 @@ async fn explicit_login_retires_armed_recovery_before_starting_a_fresh_attempt()
     assert!(!claude.is_killed());
     assert_eq!(
         claude.kill_switch_revision(),
-        plakous_providers::anthropic::CLAUDE_OAUTH_KILL_SWITCH_REVISION
+        plakous_providers::routes::claude_oauth::CLAUDE_OAUTH_KILL_SWITCH_REVISION
     );
     Ok(())
 }

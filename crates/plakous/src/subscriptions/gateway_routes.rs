@@ -51,15 +51,15 @@ pub enum GatewaySubscriptionError {
     /// The Claude login, catalog or dispatch refused.
     #[cfg(feature = "claude")]
     #[error(transparent)]
-    Claude(#[from] plakous_providers::anthropic::ClaudeNativeAuthError),
+    Claude(#[from] plakous_providers::routes::claude_oauth::ClaudeNativeAuthError),
     /// The Codex login, catalog or dispatch refused.
     #[cfg(feature = "codex")]
     #[error(transparent)]
-    Codex(#[from] plakous_providers::openai::NativeCodexAuthError),
+    Codex(#[from] plakous_providers::routes::codex_oauth::NativeCodexAuthError),
     /// The SuperGrok login, catalog or dispatch refused.
     #[cfg(feature = "grok")]
     #[error(transparent)]
-    Grok(#[from] plakous_providers::xai::XaiNativeAuthError),
+    Grok(#[from] plakous_providers::routes::supergrok_oauth::XaiNativeAuthError),
     /// The resolved model's live authority was not revalidated.
     #[error("subscription model authority was not revalidated")]
     Authority,
@@ -111,7 +111,7 @@ fn route_failure(error: GatewaySubscriptionError) -> super::gateway_reresolve::R
         | Error::AcceptanceRequired => true,
         #[cfg(feature = "codex")]
         Error::Codex(error) => {
-            use plakous_providers::openai::NativeCodexAuthError as Codex;
+            use plakous_providers::routes::codex_oauth::NativeCodexAuthError as Codex;
             match error {
                 Codex::AccountChanged | Codex::SelectionChanged => return RouteFailure::Changed,
                 Codex::Unavailable
@@ -123,7 +123,7 @@ fn route_failure(error: GatewaySubscriptionError) -> super::gateway_reresolve::R
         }
         #[cfg(feature = "grok")]
         Error::Grok(error) => {
-            use plakous_providers::xai::XaiNativeAuthError as Grok;
+            use plakous_providers::routes::supergrok_oauth::XaiNativeAuthError as Grok;
             match error {
                 Grok::AccountChanged | Grok::SelectionChanged => return RouteFailure::Changed,
                 Grok::NotLoggedIn
@@ -191,7 +191,7 @@ pub fn gateway_route_selection(
     let ids: [&str; 6] = match provider {
         #[cfg(feature = "claude")]
         NativeProvider::Claude => {
-            use plakous_providers::anthropic as pins;
+            use plakous_providers::routes::claude_oauth as pins;
             [
                 pins::CLAUDE_OAUTH_PROTOCOL_ID,
                 pins::CLAUDE_OAUTH_ROUTE_ID,
@@ -203,19 +203,19 @@ pub fn gateway_route_selection(
         }
         #[cfg(feature = "codex")]
         NativeProvider::Codex => {
-            use plakous_providers::openai as pins;
+            use plakous_providers::routes::codex_oauth as pins;
             [
                 pins::OPENAI_CODEX_RESPONSES_PROTOCOL_ID,
                 pins::OPENAI_CODEX_SUBSCRIPTION_ROUTE_ID,
                 pins::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
-                pins::OPENAI_RESPONSES_ADAPTER_REVISION,
+                plakous_providers::routes::openai_api::OPENAI_RESPONSES_ADAPTER_REVISION,
                 pins::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
                 pins::OPENAI_CODEX_SOURCE_REVISION,
             ]
         }
         #[cfg(feature = "grok")]
         NativeProvider::Xai => {
-            use plakous_providers::xai as pins;
+            use plakous_providers::routes::supergrok_oauth as pins;
             [
                 pins::SUPERGROK_RESPONSES_DIALECT.protocol_id(),
                 pins::SUPERGROK_RESPONSES_DIALECT.route().route_id(),
@@ -313,9 +313,10 @@ pub async fn claude_with_gateway(
     selected: &SelectedProviderConfiguration,
     lineage: plakous_model::SessionLineage,
 ) -> Result<GatewaySubscriptionRoute> {
-    use plakous_providers::anthropic::{
-        ANTHROPIC_API_VERSION, CLAUDE_OAUTH_PROFILE as PROFILE, ClaudeNativeAuthManager,
-        claude_oauth_beta_header, compile_messages_oauth_configuration,
+    use plakous_providers::routes::anthropic_api::ANTHROPIC_API_VERSION;
+    use plakous_providers::routes::claude_oauth::{
+        CLAUDE_OAUTH_PROFILE as PROFILE, ClaudeNativeAuthManager, claude_oauth_beta_header,
+        compile_messages_oauth_configuration,
     };
     let (slot, _) = accepted(gateway, account, PROFILE.id, PROFILE.notice_revision).await?;
     let model = selected.route().requested_model().as_str();
@@ -360,7 +361,7 @@ pub async fn claude_with_gateway(
 /// read, every catalog permit from the read's request gate.
 #[cfg(feature = "codex")]
 pub struct GatewayCodexCatalog {
-    resolver: plakous_providers::openai::CodexModelResolver,
+    resolver: plakous_providers::routes::codex_oauth::CodexModelResolver,
     gateway: GatewayCustody,
     account: String,
     clock: Arc<dyn Clock>,
@@ -398,7 +399,9 @@ impl GatewayCodexCatalog {
         clock: Arc<dyn Clock>,
         account: &str,
         request_gate: Arc<TurnScopedSubscriptionRequestGate>,
-        share: &dyn super::catalog_share::CatalogShare<plakous_providers::openai::CodexCatalogSnapshot>,
+        share: &dyn super::catalog_share::CatalogShare<
+            plakous_providers::routes::codex_oauth::CodexCatalogSnapshot,
+        >,
     ) -> Result<Self> {
         let (catalog, slot, facts) = Self::open(gateway, clock, account, request_gate).await?;
         super::catalog_share::read_codex_catalog(
@@ -421,10 +424,10 @@ impl GatewayCodexCatalog {
         account: &str,
         request_gate: Arc<TurnScopedSubscriptionRequestGate>,
     ) -> Result<(Self, CustodySlot, AccountFacts)> {
-        use plakous_providers::openai::{
+        use plakous_providers::routes::codex_oauth::{
             CODEX_OAUTH_PROFILE as PROFILE, CodexModelResolver, CodexSubscriptionCredentialManager,
-            StandardOpenAiHttpConfig,
         };
+        use plakous_providers::routes::openai_api::StandardOpenAiHttpConfig;
         let (slot, facts) = accepted(gateway, account, PROFILE.id, PROFILE.notice_revision).await?;
         let transport = gateway.transport();
         let manager = CodexSubscriptionCredentialManager::gateway_custodied(
@@ -514,7 +517,7 @@ impl GatewayCodexCatalog {
         &self,
         selected: &SelectedProviderConfiguration,
     ) -> Result<super::gateway_reresolve::WindowedRoute> {
-        use plakous_providers::openai::compile_codex_subscription_configuration;
+        use plakous_providers::routes::codex_oauth::compile_codex_subscription_configuration;
         let (model, evidence, retrieval, images) = self
             .resolver
             .resolve_with_retrieval(selected.route().requested_model().as_str())?;
@@ -554,9 +557,9 @@ impl GatewayCodexCatalog {
 /// build recognizes.
 #[cfg(feature = "codex")]
 fn codex_tool_mode(
-    evidence: &plakous_providers::openai::CodexModelResolutionEvidence,
+    evidence: &plakous_providers::routes::codex_oauth::CodexModelResolutionEvidence,
 ) -> Option<super::NativeToolMode> {
-    use plakous_providers::openai::CodexCatalogToolMode;
+    use plakous_providers::routes::codex_oauth::CodexCatalogToolMode;
     evidence.tool_mode().map(|mode| match mode {
         CodexCatalogToolMode::Direct => super::NativeToolMode::Direct,
         CodexCatalogToolMode::CodeMode => super::NativeToolMode::CodeMode,
@@ -585,7 +588,9 @@ pub async fn grok_with_gateway(
     account: &str,
     request_gate: Arc<TurnScopedSubscriptionRequestGate>,
     selected: &SelectedProviderConfiguration,
-    share: &dyn super::catalog_share::CatalogShare<plakous_providers::xai::XaiCatalogSnapshot>,
+    share: &dyn super::catalog_share::CatalogShare<
+        plakous_providers::routes::supergrok_oauth::XaiCatalogSnapshot,
+    >,
 ) -> Result<GatewaySubscriptionRoute> {
     let route = grok_windowed_shared(
         gateway,
@@ -632,7 +637,7 @@ async fn grok_windowed(
         .resolve_model_with_gateway(
             selected.route().requested_model().as_str(),
             &gateway.transport(),
-            plakous_providers::xai::StandardXaiHttpConfig::default(),
+            plakous_providers::routes::supergrok_oauth::StandardXaiHttpConfig::default(),
         )
         .await?;
     grok_route(resolved, clock, request_gate, selected).await
@@ -647,7 +652,9 @@ async fn grok_windowed_shared(
     account: &str,
     request_gate: Arc<TurnScopedSubscriptionRequestGate>,
     selected: &SelectedProviderConfiguration,
-    share: &dyn super::catalog_share::CatalogShare<plakous_providers::xai::XaiCatalogSnapshot>,
+    share: &dyn super::catalog_share::CatalogShare<
+        plakous_providers::routes::supergrok_oauth::XaiCatalogSnapshot,
+    >,
 ) -> Result<super::gateway_reresolve::WindowedRoute> {
     let (manager, slot, facts) =
         grok_manager(gateway, clock.clone(), account, &request_gate).await?;
@@ -664,7 +671,7 @@ async fn grok_windowed_shared(
         .resolve_admitted_model_with_gateway(
             selected.route().requested_model().as_str(),
             &gateway.transport(),
-            plakous_providers::xai::StandardXaiHttpConfig::default(),
+            plakous_providers::routes::supergrok_oauth::StandardXaiHttpConfig::default(),
         )
         .await?;
     grok_route(resolved, clock, request_gate, selected).await
@@ -680,11 +687,13 @@ async fn grok_manager(
     account: &str,
     request_gate: &Arc<TurnScopedSubscriptionRequestGate>,
 ) -> Result<(
-    plakous_providers::xai::XaiNativeAuthManager,
+    plakous_providers::routes::supergrok_oauth::XaiNativeAuthManager,
     CustodySlot,
     AccountFacts,
 )> {
-    use plakous_providers::xai::{SUPERGROK_PROFILE as PROFILE, XaiNativeAuthManager};
+    use plakous_providers::routes::supergrok_oauth::{
+        SUPERGROK_PROFILE as PROFILE, XaiNativeAuthManager,
+    };
     let (slot, facts) = accepted(gateway, account, PROFILE.id, PROFILE.notice_revision).await?;
     let manager = XaiNativeAuthManager::gateway_custodied(
         gateway.custodian().clone(),
@@ -702,19 +711,20 @@ async fn grok_manager(
 async fn grok_route(
     (model, evidence, retrieval, images): (
         Arc<dyn LanguageModel>,
-        plakous_providers::xai::XaiModelResolutionEvidence,
-        plakous_providers::xai::XaiRetrieval,
-        plakous_providers::xai::XaiImages,
+        plakous_providers::routes::supergrok_oauth::XaiModelResolutionEvidence,
+        plakous_providers::routes::xai_api::XaiRetrieval,
+        plakous_providers::routes::xai_api::XaiImages,
     ),
     clock: Arc<dyn Clock>,
     request_gate: Arc<TurnScopedSubscriptionRequestGate>,
     selected: &SelectedProviderConfiguration,
 ) -> Result<super::gateway_reresolve::WindowedRoute> {
     let authority = authority(&model, clock.as_ref()).await?;
-    let configuration = plakous_providers::xai::compile_supergrok_subscription_configuration(
-        selected, &authority, &evidence,
-    )
-    .map_err(responses_configuration)?;
+    let configuration =
+        plakous_providers::routes::supergrok_oauth::compile_supergrok_subscription_configuration(
+            selected, &authority, &evidence,
+        )
+        .map_err(responses_configuration)?;
     let route = super::gateway_reresolve::WindowedRoute {
         configured: configured(model, configuration, authority, request_gate)?,
         admitted_until: evidence.catalog_expires_at(),

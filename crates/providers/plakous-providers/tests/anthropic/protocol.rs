@@ -6,8 +6,8 @@
 mod support;
 
 use plakous_model::{CancellationToken, ReasoningEffort, ToolChoice, ToolName};
-use plakous_providers::anthropic;
 use plakous_providers::routes::claude_cch::claude_oauth_cch_matches_body;
+use plakous_providers::routes::{anthropic_api, claude_oauth};
 use serde_json::json;
 
 use support::{Custodian, Shape, TestResult};
@@ -70,7 +70,7 @@ async fn claude_request(shape: &Shape) -> TestResult<Result<(String, Vec<u8>), S
 #[tokio::test]
 async fn api_key_requests_carry_exact_headers_and_adaptive_thinking() -> TestResult {
     let (head, body) = api_request(&Shape::new(
-        anthropic::CLAUDE_SONNET_5_MODEL_ID,
+        anthropic_api::CLAUDE_SONNET_5_MODEL_ID,
         Some(ReasoningEffort::Low),
     ))
     .await?;
@@ -94,7 +94,7 @@ async fn api_key_requests_carry_exact_headers_and_adaptive_thinking() -> TestRes
     assert_eq!(support::header(&head, "x-api-key"), Some(support::API_KEY));
     assert_eq!(
         support::header(&head, "anthropic-version"),
-        Some(anthropic::ANTHROPIC_API_VERSION)
+        Some(anthropic_api::ANTHROPIC_API_VERSION)
     );
     assert_eq!(support::header(&head, "accept"), Some("text/event-stream"));
     assert_eq!(body["thinking"], json!({"type": "adaptive"}));
@@ -105,8 +105,8 @@ async fn api_key_requests_carry_exact_headers_and_adaptive_thinking() -> TestRes
 
 #[tokio::test]
 async fn an_api_model_outside_the_reviewed_families_is_refused() {
-    assert!(anthropic::AnthropicApiModel::bundled("claude-3-5-haiku").is_err());
-    assert!(anthropic::AnthropicApiModel::bundled("claude-sonnet-5").is_ok());
+    assert!(anthropic_api::AnthropicApiModel::bundled("claude-3-5-haiku").is_err());
+    assert!(anthropic_api::AnthropicApiModel::bundled("claude-sonnet-5").is_ok());
 }
 
 #[tokio::test]
@@ -123,7 +123,7 @@ async fn claude_oauth_costume_is_per_enrolled_model() -> TestResult {
     assert!(
         models
             .iter()
-            .all(|model| anthropic::claude_enrollment(model).is_some())
+            .all(|model| claude_oauth::claude_enrollment(model).is_some())
     );
     for model in models {
         let (head, raw) = claude_request(&Shape::new(model, Some(ReasoningEffort::Low)))
@@ -139,7 +139,7 @@ async fn claude_oauth_costume_is_per_enrolled_model() -> TestResult {
         );
         assert_eq!(
             support::header(&head, "anthropic-beta"),
-            Some(anthropic::claude_oauth_beta_header(model)),
+            Some(claude_oauth::claude_oauth_beta_header(model)),
             "{model}"
         );
         assert_eq!(
@@ -159,7 +159,7 @@ async fn claude_oauth_costume_is_per_enrolled_model() -> TestResult {
             "{billing}"
         );
         assert!(!billing.contains("cch=00000"), "{billing}");
-        assert_eq!(system[1]["text"], anthropic::CLAUDE_OAUTH_IDENTITY);
+        assert_eq!(system[1]["text"], claude_oauth::CLAUDE_OAUTH_IDENTITY);
         let user = body["metadata"]["user_id"].as_str().ok_or("user id")?;
         let user: serde_json::Value = serde_json::from_str(user)?;
         assert_eq!(user["account_uuid"], support::CLAUDE_ACCOUNT);
@@ -250,13 +250,13 @@ async fn sonnet_5_5_refuses_forced_tool_choice_and_haiku_5_5_admits_it() -> Test
 
 #[test]
 fn unknown_ids_fall_back_to_the_baseline_beta_and_a_closed_output_ceiling() {
-    assert!(anthropic::claude_enrollment("claude-unknown").is_none());
+    assert!(claude_oauth::claude_enrollment("claude-unknown").is_none());
     assert_eq!(
-        anthropic::claude_max_output_tokens("claude-unknown"),
+        claude_oauth::claude_max_output_tokens("claude-unknown"),
         64_000
     );
     assert!(
-        anthropic::claude_oauth_beta_header("claude-unknown")
+        claude_oauth::claude_oauth_beta_header("claude-unknown")
             .split(',')
             .any(|beta| beta == "oauth-2025-04-20")
     );

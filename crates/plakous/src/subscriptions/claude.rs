@@ -10,14 +10,15 @@ use super::{
 use plakous_model::{
     ResolvedProviderAuthorityBinding, subscription_limit::SubscriptionRequestPermit,
 };
-use plakous_providers::anthropic::{
-    self, ClaudeNativeAuthError as AuthError, ClaudeNativeAuthManager,
-    MessagesProviderConfigurationError as Messages,
-};
 use plakous_providers::auth::custody::{
     AccountFacts, CredentialCustodian, CustodyError, CustodySlot, CustodyStatus,
 };
 use plakous_providers::oauth::OAuthError;
+use plakous_providers::routes::anthropic_api;
+use plakous_providers::routes::claude_oauth::{
+    self, ClaudeNativeAuthError as AuthError, ClaudeNativeAuthManager,
+    MessagesProviderConfigurationError as Messages,
+};
 use plakous_providers::transport::Client;
 
 /// The facade's handle on one opened Claude login.
@@ -85,7 +86,7 @@ impl Dialect for Manager {
     }
 }
 
-impl super::login::NativePendingLogin for anthropic::ClaudeOAuthLogin {
+impl super::login::NativePendingLogin for claude_oauth::ClaudeOAuthLogin {
     fn keep_signed_in_account(&mut self) {
         self.set_replacement(plakous_providers::auth::LoginReplacement::SameAccount);
     }
@@ -229,8 +230,8 @@ async fn catalog(
     if online.manager.facts().await?.status != CustodyStatus::Ready {
         return Err(NativeSubscriptionError::CredentialUnavailable);
     }
-    Ok(anthropic::claude_oauth_enrolled_models()
-        .filter_map(anthropic::claude_enrollment)
+    Ok(claude_oauth::claude_oauth_enrolled_models()
+        .filter_map(claude_oauth::claude_enrollment)
         .map(|row| NativeModelSummary {
             unavailable_reason: None,
             exact_id: row.id.clone(),
@@ -252,10 +253,10 @@ pub(super) struct Vertical;
 
 impl NativeVertical for Vertical {
     fn notice(&self) -> CompatibilityNotice {
-        compatibility_notice(Manager::PROVIDER, &anthropic::CLAUDE_OAUTH_PROFILE)
+        compatibility_notice(Manager::PROVIDER, &claude_oauth::CLAUDE_OAUTH_PROFILE)
     }
     super::online::offline_operations!(
-        anthropic::ClaudeOfflineSelectedSlot,
+        claude_oauth::ClaudeOfflineSelectedSlot,
         map_claude_error,
         map_offline_lifecycle
     );
@@ -334,10 +335,10 @@ impl NativeVertical for Vertical {
 
     fn route_ids(&self) -> super::provider::RoutePins {
         super::provider::RoutePins {
-            protocol: anthropic::CLAUDE_OAUTH_PROTOCOL_ID,
-            route: anthropic::CLAUDE_OAUTH_ROUTE_ID,
-            adapter_revision: anthropic::CLAUDE_OAUTH_ADAPTER_REVISION,
-            source_revision: anthropic::CLAUDE_OAUTH_SOURCE_REVISION,
+            protocol: claude_oauth::CLAUDE_OAUTH_PROTOCOL_ID,
+            route: claude_oauth::CLAUDE_OAUTH_ROUTE_ID,
+            adapter_revision: claude_oauth::CLAUDE_OAUTH_ADAPTER_REVISION,
+            source_revision: claude_oauth::CLAUDE_OAUTH_SOURCE_REVISION,
         }
     }
 
@@ -346,7 +347,7 @@ impl NativeVertical for Vertical {
     }
 
     fn maximum_output_tokens(&self, model: &str) -> Option<u32> {
-        Some(anthropic::claude_max_output_tokens(model))
+        Some(claude_oauth::claude_max_output_tokens(model))
     }
 
     fn revoke<'a>(
@@ -408,8 +409,8 @@ impl NativeVertical for Vertical {
                 .ok_or(NativeSubscriptionError::ResolutionEvidenceRejected)?;
             let evidence = SubscriptionResolutionEvidence {
                 credential_selection_epoch: subscriptions.state.slot_id()?.as_str().to_owned(),
-                route_fingerprint: anthropic::CLAUDE_OAUTH_ROUTE_ID.to_owned(),
-                adapter_revision: anthropic::CLAUDE_OAUTH_ADAPTER_REVISION.to_owned(),
+                route_fingerprint: claude_oauth::CLAUDE_OAUTH_ROUTE_ID.to_owned(),
+                adapter_revision: claude_oauth::CLAUDE_OAUTH_ADAPTER_REVISION.to_owned(),
                 catalog_expires_at,
                 exact: None,
             };
@@ -434,7 +435,8 @@ impl NativeVertical for Vertical {
         resolved: &ResolvedNativeModel,
         authority: &RuntimeModelAuthority,
     ) -> Result<CompiledProviderConfiguration, NativeSubscriptionError> {
-        let beta = anthropic::claude_oauth_beta_header(selected.route().requested_model().as_str());
+        let beta =
+            claude_oauth::claude_oauth_beta_header(selected.route().requested_model().as_str());
         let evidence = plakous_model::ProviderSemanticEvidence::new(
             1,
             b"plakous-anthropic/claude-oauth-semantic-evidence-v1".to_vec(),
@@ -443,11 +445,11 @@ impl NativeVertical for Vertical {
         let binding =
             ResolvedProviderAuthorityBinding::new(&resolved.descriptor, authority, evidence)
                 .map_err(|_| NativeSubscriptionError::ProviderConfigurationIdentityRejected)?;
-        anthropic::compile_messages_oauth_configuration(
+        claude_oauth::compile_messages_oauth_configuration(
             selected,
             resolved.descriptor.clone(),
             binding,
-            anthropic::ANTHROPIC_API_VERSION,
+            anthropic_api::ANTHROPIC_API_VERSION,
             beta,
         )
         .map_err(|error| match error {

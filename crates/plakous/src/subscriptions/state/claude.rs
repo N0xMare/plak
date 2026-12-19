@@ -9,7 +9,10 @@ static DEVICE_ID: std::sync::Mutex<()> = std::sync::Mutex::new(());
 impl SubscriptionPaths {
     pub(in crate::subscriptions) fn claude_client_device_id(
         &self,
-    ) -> Result<plakous_providers::anthropic::ClaudeClientDeviceId, NativeSubscriptionError> {
+    ) -> Result<
+        plakous_providers::routes::claude_oauth::ClaudeClientDeviceId,
+        NativeSubscriptionError,
+    > {
         self.prepare()?;
         let path = self.layout_root().join("client-device-id");
         let _guard = DEVICE_ID
@@ -26,14 +29,17 @@ impl SubscriptionPaths {
             }
             Err(error) => return Err(error),
         };
-        plakous_providers::anthropic::ClaudeClientDeviceId::new(value)
+        plakous_providers::routes::claude_oauth::ClaudeClientDeviceId::new(value)
             .map_err(|_| NativeSubscriptionError::UnsafeStorage)
     }
 }
 impl SubscriptionState {
     pub(in crate::subscriptions) fn claude_client_device_id(
         &self,
-    ) -> Result<plakous_providers::anthropic::ClaudeClientDeviceId, NativeSubscriptionError> {
+    ) -> Result<
+        plakous_providers::routes::claude_oauth::ClaudeClientDeviceId,
+        NativeSubscriptionError,
+    > {
         self.paths.claude_client_device_id()
     }
 }

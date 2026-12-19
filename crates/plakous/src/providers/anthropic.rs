@@ -1,14 +1,15 @@
 pub use crate::anthropic_retrieval::AnthropicRetrievalPort;
-pub use plakous_providers::anthropic::{
-    ANTHROPIC_API_VERSION, ANTHROPIC_MESSAGES_PATH,
-    ANTHROPIC_PLATFORM_ADMISSION_REVIEW_DUE_AT_UNIX_SECONDS, ANTHROPIC_PLATFORM_ORIGIN,
-    AnthropicApiKeyRequest, AnthropicApiModel, AnthropicError, AnthropicKeySource,
-    AnthropicLanguageModel, AnthropicRetrieval, ApiKey, CLAUDE_SONNET_5_MODEL_ID,
-    claude_enrollment, claude_max_output_tokens,
-};
+pub use plakous_providers::auth::api_key::ApiKey;
 pub use plakous_providers::hosted_retrieval::{
     ANTHROPIC_API_HOSTED_RETRIEVAL, CLAUDE_OAUTH_HOSTED_RETRIEVAL,
 };
+pub use plakous_providers::routes::anthropic_api::{
+    ANTHROPIC_API_VERSION, ANTHROPIC_MESSAGES_PATH,
+    ANTHROPIC_PLATFORM_ADMISSION_REVIEW_DUE_AT_UNIX_SECONDS, ANTHROPIC_PLATFORM_ORIGIN,
+    AnthropicApiKeyRequest, AnthropicApiModel, AnthropicError, AnthropicKeySource,
+    AnthropicLanguageModel, AnthropicRetrieval, CLAUDE_SONNET_5_MODEL_ID,
+};
+pub use plakous_providers::routes::claude_oauth::{claude_enrollment, claude_max_output_tokens};
 
 /// The Messages route connector under its pre-registry name.
 #[doc(hidden)]

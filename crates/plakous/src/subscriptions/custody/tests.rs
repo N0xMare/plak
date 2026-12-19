@@ -487,7 +487,7 @@ async fn a_codex_session_reopens_through_a_gateway_with_an_equal_binding_and_ide
     );
     direct.codex_test_transport = Some((
         dialing,
-        plakous_providers::openai::EndpointOrigin::parse(CHATGPT)?,
+        plakous_providers::routes::openai_api::EndpointOrigin::parse(CHATGPT)?,
     ));
     let bound = direct
         .resolve_turn_scoped_provider(selection()?, limits()?, SessionLineage::Root)
@@ -749,7 +749,7 @@ async fn a_named_codex_session_reopens_through_a_gateway_over_its_named_slot() -
     );
     direct.codex_test_transport = Some((
         dialing,
-        plakous_providers::openai::EndpointOrigin::parse(CHATGPT)?,
+        plakous_providers::routes::openai_api::EndpointOrigin::parse(CHATGPT)?,
     ));
     let bound = direct
         .resolve_turn_scoped_provider(selection()?, limits()?, SessionLineage::Root)
@@ -904,7 +904,7 @@ async fn an_unanchored_codex_fold_is_bounded_by_the_reference_client_count() -> 
             upstream.origin.clone(),
             upstream.client.clone(),
         ),
-        plakous_providers::openai::EndpointOrigin::parse(CHATGPT)?,
+        plakous_providers::routes::openai_api::EndpointOrigin::parse(CHATGPT)?,
     ));
     let provider = direct
         .resolve_turn_scoped_provider(selection()?, limits()?, SessionLineage::Root)

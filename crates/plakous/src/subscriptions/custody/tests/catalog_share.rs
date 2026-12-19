@@ -11,10 +11,10 @@ use plakous_model::Timestamp;
 use plakous_providers::auth::custody::{
     AccountFacts, Consent, CredentialCustodian, CustodySlot, CustodyStatus, IdentityDigest,
 };
-use plakous_providers::openai::{
+use plakous_providers::routes::codex_oauth::{
     CodexCatalogSnapshot, CodexModelResolver, CodexSubscriptionCredentialManager,
-    StandardOpenAiHttpConfig,
 };
+use plakous_providers::routes::openai_api::StandardOpenAiHttpConfig;
 use plakous_providers::transport::{Client, Limits};
 
 use super::{

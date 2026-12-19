@@ -63,19 +63,19 @@ use CredentialProbeFailure as Failure;
 fn probe_read(kind: &str) -> Option<ProbeRead> {
     match kind {
         #[cfg(feature = "openai")]
-        "openai" => Some(plakous_providers::openai::models_probe()),
+        "openai" => Some(plakous_providers::routes::openai_api::models_probe()),
         #[cfg(feature = "anthropic")]
-        "anthropic" => Some(plakous_providers::anthropic::models_probe()),
+        "anthropic" => Some(plakous_providers::routes::anthropic_api::models_probe()),
         #[cfg(feature = "xai")]
-        "xai-api" => Some(plakous_providers::xai::models_probe()),
+        "xai-api" => Some(plakous_providers::routes::xai_api::models_probe()),
         #[cfg(feature = "openrouter")]
-        "openrouter" => Some(plakous_providers::openrouter::key_usage_probe()),
+        "openrouter" => Some(plakous_providers::routes::openrouter::key_usage_probe()),
         #[cfg(feature = "claude")]
-        "claude" => Some(plakous_providers::anthropic::usage_probe()),
+        "claude" => Some(plakous_providers::routes::claude_oauth::usage_probe()),
         #[cfg(feature = "grok")]
-        "grok" => Some(plakous_providers::xai::usage_probe()),
+        "grok" => Some(plakous_providers::routes::supergrok_oauth::usage_probe()),
         #[cfg(feature = "codex")]
-        "codex" => Some(plakous_providers::openai::catalog_probe()),
+        "codex" => Some(plakous_providers::routes::codex_oauth::catalog_probe()),
         _ => None,
     }
 }
@@ -86,9 +86,11 @@ fn check_reply(kind: &str, body: &[u8], environment: bool) -> Result<(), Failure
     match kind {
         #[cfg(feature = "openrouter")]
         "openrouter" => {
-            let usage =
-                plakous_providers::openrouter::decode_openrouter_key_usage(body, SystemClock.now())
-                    .map_err(|_| Failure::InvalidReply)?;
+            let usage = plakous_providers::routes::openrouter::decode_openrouter_key_usage(
+                body,
+                SystemClock.now(),
+            )
+            .map_err(|_| Failure::InvalidReply)?;
             if usage.is_provisioning_key() {
                 return Err(Failure::ProvisioningKey { environment });
             }
@@ -102,8 +104,11 @@ fn check_reply(kind: &str, body: &[u8], environment: bool) -> Result<(), Failure
         }
         #[cfg(feature = "claude")]
         "claude" => {
-            plakous_providers::anthropic::decode_claude_subscription_usage(body, SystemClock.now())
-                .map_err(|_| Failure::InvalidReply)?;
+            plakous_providers::routes::claude_usage::decode_claude_subscription_usage(
+                body,
+                SystemClock.now(),
+            )
+            .map_err(|_| Failure::InvalidReply)?;
             // The allowance decoder deliberately accepts absent meters. For
             // authentication, require recognizable usage data, not just {}.
             serde_json::from_slice::<Value>(body)

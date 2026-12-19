@@ -4,7 +4,8 @@
 use crate::retrieval_outcome::{error_of, outcome};
 use std::sync::Arc;
 
-use plakous_providers::anthropic::{AnthropicRetrieval, RetrievalQuery};
+use plakous_providers::codec::side::Query as RetrievalQuery;
+use plakous_providers::routes::anthropic_api::AnthropicRetrieval;
 use plakous_tools::{
     OperationContext, RetrievalError, RetrievalErrorKind, RetrievalFuture, RetrievalKind,
     RetrievalPort, RetrievalRequest,

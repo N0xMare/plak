@@ -130,9 +130,9 @@ impl Swap {
         )
         .request_policy(AgentRequestPolicy::new(
             GenerationLimits::new(
-                NonZeroU32::new(plakous_providers::anthropic::claude_max_output_tokens(
-                    MODEL,
-                )),
+                NonZeroU32::new(
+                    plakous_providers::routes::claude_oauth::claude_max_output_tokens(MODEL),
+                ),
                 Vec::new(),
             )?,
             ReasoningPolicy::Disabled,

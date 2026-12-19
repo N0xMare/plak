@@ -92,13 +92,13 @@ impl Route {
     pub fn model(self) -> &'static str {
         match self {
             Self::AnthropicApi | Self::ClaudeOAuth => {
-                plakous_providers::anthropic::CLAUDE_SONNET_5_MODEL_ID
+                plakous_providers::routes::anthropic_api::CLAUDE_SONNET_5_MODEL_ID
             }
             Self::OpenAiPlatform => {
                 plakous_providers::routes::openai_api::OpenAiPlatformModelFacts::Gpt56Luna
                     .model_id()
             }
-            Self::XaiApi => plakous_providers::xai::XAI_PLATFORM_GROK_46_MODEL,
+            Self::XaiApi => plakous_providers::routes::xai_api::XAI_PLATFORM_GROK_46_MODEL,
             Self::OpenRouterChat | Self::OpenRouterResponses | Self::OpenRouterMessages => {
                 OPENROUTER_MODEL
             }
@@ -127,9 +127,9 @@ impl Route {
             Self::OpenAiPlatform => review(
                 plakous_providers::routes::openai_api::OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS,
             ),
-            Self::XaiApi => review(plakous_providers::xai::XAI_PLATFORM_REVIEW_DUE_AT_UNIX_SECONDS),
+            Self::XaiApi => review(plakous_providers::routes::xai_api::XAI_PLATFORM_REVIEW_DUE_AT_UNIX_SECONDS),
             Self::OpenRouterChat | Self::OpenRouterResponses | Self::OpenRouterMessages => {
-                review(plakous_providers::openrouter::OPENROUTER_CHAT_REVIEW_DUE_AT)
+                review(plakous_providers::routes::openrouter::OPENROUTER_CHAT_REVIEW_DUE_AT)
             }
         }
     }
@@ -202,11 +202,11 @@ impl Route {
     pub async fn configure(self, plan: Plan, peer: &Peer) -> TestResult<ConfiguredLanguageModel> {
         match self {
             Self::AnthropicApi => {
-                let source: Arc<plakous_providers::anthropic::AnthropicKeySource> = Arc::new(
+                let source: Arc<plakous_providers::routes::anthropic_api::AnthropicKeySource> = Arc::new(
                     plakous_providers::auth::api_key::StaticApiKeySource::for_key(
-                        plakous_providers::anthropic::ApiKey::new(ANTHROPIC_KEY)?,
+                        plakous_providers::auth::api_key::ApiKey::new(ANTHROPIC_KEY)?,
                         plakous_providers::auth::api_key::CredentialProviderTag::AnthropicPlatform,
-                        plakous_providers::anthropic::ANTHROPIC_PLATFORM_ORIGIN,
+                        plakous_providers::routes::anthropic_api::ANTHROPIC_PLATFORM_ORIGIN,
                         None,
                         (),
                     ),
@@ -216,14 +216,14 @@ impl Route {
                     ReasoningIncludeDisposition::Omit,
                     ReasoningSummaryDisposition::Omit,
                     ProviderStorageDisposition::OmittedRouteContract,
-                    plakous_providers::anthropic::ANTHROPIC_API_ADAPTIVE_PROFILE_ID,
+                    plakous_providers::routes::anthropic_api::ANTHROPIC_API_ADAPTIVE_PROFILE_ID,
                     "messages-local-retention-v1",
                 )?;
                 Ok(
-                    plakous_providers::anthropic::AnthropicLanguageModel::configured_with_client(
+                    plakous_providers::routes::anthropic_api::AnthropicLanguageModel::configured_with_client(
                         source,
                         "parity-account",
-                        &plakous_providers::anthropic::AnthropicApiModel::bundled(self.model())?,
+                        &plakous_providers::routes::anthropic_api::AnthropicApiModel::bundled(self.model())?,
                         b"parity-admitted-facts",
                         plan.behavior(&base)?,
                         NonZeroU64::new(64_000).ok_or("input bound")?,
@@ -291,7 +291,7 @@ impl Route {
                 Ok(model.configured().await?)
             }
             Self::XaiApi => {
-                use plakous_providers::xai;
+                use plakous_providers::routes::xai_api as xai;
                 let authority =
                     xai::XaiPlatformApiKeyAuthority::new("parity-account", "parity-xai-key", 1)?;
                 let source: Arc<xai::XaiPlatformKeySource> = Arc::new(
@@ -333,7 +333,9 @@ impl Route {
             }
             Self::ClaudeOAuth => self.claude(plan, peer).await,
             Self::OpenAiCompat => {
-                use plakous_providers::openai_compat::{ApiKey, ChatClient, ChatProfile, Endpoint};
+                use plakous_providers::routes::openai_compat::{
+                    ApiKey, ChatClient, ChatProfile, Endpoint,
+                };
                 let client = ChatClient::connect(
                     Endpoint::parse(&format!("http://{}/v1", peer.authority))?,
                     Some(ApiKey::new(COMPAT_KEY)?),
@@ -354,32 +356,32 @@ impl Route {
     }
 
     async fn claude(self, plan: Plan, peer: &Peer) -> TestResult<ConfiguredLanguageModel> {
-        use plakous_providers::anthropic;
+        use plakous_providers::routes::{anthropic_api, claude_oauth};
         let slot = CustodySlot::new("claude")?;
-        let profile = anthropic::CLAUDE_OAUTH_PROFILE;
+        let profile = claude_oauth::CLAUDE_OAUTH_PROFILE;
         let device = "ab".repeat(32);
         let custodian = Arc::new(FixtureCustodian::ready(
             &slot,
             (profile.id, profile.notice_revision),
             &[
-                (anthropic::CLAUDE_ACCOUNT_UUID_IDENTITY, CLAUDE_ACCOUNT),
-                (anthropic::CLAUDE_DEVICE_ID_IDENTITY, &device),
+                (claude_oauth::CLAUDE_ACCOUNT_UUID_IDENTITY, CLAUDE_ACCOUNT),
+                (claude_oauth::CLAUDE_DEVICE_ID_IDENTITY, &device),
             ],
             vec![("authorization", CLAUDE_TOKEN)],
         )?);
         let client = peer.dialing(&["https://api.anthropic.com/"])?;
         let (model, authority, descriptor) =
-            anthropic::ClaudeNativeAuthManager::custodied(custodian, slot, client.clone())
+            claude_oauth::ClaudeNativeAuthManager::custodied(custodian, slot, client.clone())
                 .with_subscription_request_gate(request_gate()?)
                 .resolve_model(self.model(), client, SessionLineage::Root)
                 .await?;
         let route = ProviderRouteSelection::new(
-            ProtocolId::new(anthropic::CLAUDE_OAUTH_PROTOCOL_ID)?,
-            RouteId::new(anthropic::CLAUDE_OAUTH_ROUTE_ID)?,
-            ModelAdapterProfileId::new(anthropic::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID)?,
-            ProviderProfileRevisionId::new(anthropic::CLAUDE_OAUTH_ADAPTER_REVISION)?,
-            ModelAdapterProfileId::new(anthropic::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID)?,
-            ProviderProfileRevisionId::new(anthropic::CLAUDE_OAUTH_SOURCE_REVISION)?,
+            ProtocolId::new(claude_oauth::CLAUDE_OAUTH_PROTOCOL_ID)?,
+            RouteId::new(claude_oauth::CLAUDE_OAUTH_ROUTE_ID)?,
+            ModelAdapterProfileId::new(claude_oauth::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID)?,
+            ProviderProfileRevisionId::new(claude_oauth::CLAUDE_OAUTH_ADAPTER_REVISION)?,
+            ModelAdapterProfileId::new(claude_oauth::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID)?,
+            ProviderProfileRevisionId::new(claude_oauth::CLAUDE_OAUTH_SOURCE_REVISION)?,
             ProviderAuthorityClassId::new("oauth-subscription")?,
             CredentialSelectionId::new("primary")?,
             ModelId::new(self.model())?,
@@ -391,7 +393,7 @@ impl Route {
                 requirement: CapabilityRequirement::Required,
             },
             output_bound: OutputBoundDisposition::Enforced(
-                NonZeroU32::new(anthropic::claude_max_output_tokens(self.model()))
+                NonZeroU32::new(claude_oauth::claude_max_output_tokens(self.model()))
                     .ok_or("output ceiling")?,
             ),
             ..base_behavior(
@@ -399,8 +401,8 @@ impl Route {
                 ReasoningIncludeDisposition::Omit,
                 ReasoningSummaryDisposition::Omit,
                 ProviderStorageDisposition::OmittedRouteContract,
-                anthropic::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
-                anthropic::CLAUDE_OAUTH_SOURCE_REVISION,
+                claude_oauth::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
+                claude_oauth::CLAUDE_OAUTH_SOURCE_REVISION,
             )?
         };
         let selected = SelectedProviderConfiguration::new(route, plan.behavior(&base)?)?;
@@ -412,12 +414,12 @@ impl Route {
                 b"plakous-anthropic/claude-oauth-semantic-evidence-v1".to_vec(),
             )?,
         )?;
-        let configuration = anthropic::compile_messages_oauth_configuration(
+        let configuration = claude_oauth::compile_messages_oauth_configuration(
             &selected,
             descriptor,
             binding,
-            anthropic::ANTHROPIC_API_VERSION,
-            anthropic::claude_oauth_beta_header(self.model()),
+            anthropic_api::ANTHROPIC_API_VERSION,
+            claude_oauth::claude_oauth_beta_header(self.model()),
         )?;
         Ok(ConfiguredLanguageModel::new(
             &StandardIntegrationAuthority::release_owned(),
@@ -428,7 +430,7 @@ impl Route {
     }
 
     async fn openrouter(self, plan: Plan, peer: &Peer) -> TestResult<ConfiguredLanguageModel> {
-        use plakous_providers::openrouter;
+        use plakous_providers::routes::openrouter;
         let source = Arc::new(openrouter::static_openrouter_api_key_source(
             openrouter::ApiKey::new(OPENROUTER_KEY)?,
             "parity-account",
@@ -547,7 +549,7 @@ fn base_behavior_with_retention(
 }
 
 fn openrouter_context(
-    route: &plakous_providers::openrouter::OpenRouterRoute,
+    route: &plakous_providers::routes::openrouter::OpenRouterRoute,
     family: &str,
     accounting: &str,
     projection: &str,

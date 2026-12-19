@@ -9,11 +9,11 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use plakous_model::{CancellationToken, ModelErrorKind, ModelRetryDeclineReason, ReasoningEffort};
-use plakous_providers::anthropic;
+use plakous_providers::routes::anthropic_api;
 
 use support::{Custodian, Outcome, Shape, TestResult};
 
-const SONNET: &str = anthropic::CLAUDE_SONNET_5_MODEL_ID;
+const SONNET: &str = anthropic_api::CLAUDE_SONNET_5_MODEL_ID;
 
 fn api_shape() -> Shape {
     Shape::new(SONNET, Some(ReasoningEffort::Low))

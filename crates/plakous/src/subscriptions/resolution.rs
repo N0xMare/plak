@@ -153,9 +153,9 @@ pub(super) struct SubscriptionResolutionEvidence {
 
 pub(super) enum ExactNativeEvidence {
     #[cfg(feature = "codex")]
-    Codex(Box<plakous_providers::openai::CodexModelResolutionEvidence>),
+    Codex(Box<plakous_providers::routes::codex_oauth::CodexModelResolutionEvidence>),
     #[cfg(feature = "grok")]
-    Xai(Box<plakous_providers::xai::XaiModelResolutionEvidence>),
+    Xai(Box<plakous_providers::routes::supergrok_oauth::XaiModelResolutionEvidence>),
 }
 
 // Both Responses dialects expose the same authenticated facts, but Codex

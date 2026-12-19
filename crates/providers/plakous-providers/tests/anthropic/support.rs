@@ -28,13 +28,14 @@ use plakous_model::{
     ToolEffect, ToolExecutionDisposition, ToolInputContract, ToolName, ToolOutputContract,
     ToolPresentationMode, TurnId, ValidationMode,
 };
-use plakous_providers::anthropic;
 use plakous_providers::auth::CredentialGeneration;
+use plakous_providers::auth::api_key;
 use plakous_providers::auth::custody::{
     AccountFacts, Consent, CredentialCustodian, CredentialField, CredentialFields, CustodyError,
     CustodyFuture, CustodySlot, CustodyStatus, ExpectedFence, IdentityDigest, ProfileFacts,
     RefreshRequest,
 };
+use plakous_providers::routes::{anthropic_api, claude_oauth};
 
 #[allow(dead_code, reason = "each binary uses part of the shared peer")]
 #[path = "../parity/peer.rs"]
@@ -108,15 +109,15 @@ pub struct Custodian {
 
 impl Custodian {
     pub fn ready(renews: bool) -> TestResult<Arc<Self>> {
-        let profile = anthropic::CLAUDE_OAUTH_PROFILE;
+        let profile = claude_oauth::CLAUDE_OAUTH_PROFILE;
         let digest =
             |label: &str| IdentityDigest::derive(b"plakous-anthropic", &[label.as_bytes()]);
         let wire_identity = [
             (
-                anthropic::CLAUDE_ACCOUNT_UUID_IDENTITY,
+                claude_oauth::CLAUDE_ACCOUNT_UUID_IDENTITY,
                 CLAUDE_ACCOUNT.to_owned(),
             ),
-            (anthropic::CLAUDE_DEVICE_ID_IDENTITY, "ab".repeat(32)),
+            (claude_oauth::CLAUDE_DEVICE_ID_IDENTITY, "ab".repeat(32)),
         ]
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value))
@@ -281,30 +282,31 @@ impl Shape {
 
 /// The API route over `peer`, dialed at its production origin.
 pub async fn api(shape: &Shape, peer: &Peer) -> TestResult<ConfiguredLanguageModel> {
-    let source: Arc<anthropic::AnthropicKeySource> = Arc::new(
-        plakous_providers::auth::api_key::StaticApiKeySource::for_key(
-            anthropic::ApiKey::new(API_KEY)?,
-            plakous_providers::auth::api_key::CredentialProviderTag::AnthropicPlatform,
-            anthropic::ANTHROPIC_PLATFORM_ORIGIN,
+    let source: Arc<anthropic_api::AnthropicKeySource> =
+        Arc::new(api_key::StaticApiKeySource::for_key(
+            api_key::ApiKey::new(API_KEY)?,
+            api_key::CredentialProviderTag::AnthropicPlatform,
+            anthropic_api::ANTHROPIC_PLATFORM_ORIGIN,
             None,
             (),
-        ),
-    );
-    Ok(anthropic::AnthropicLanguageModel::configured_with_client(
-        source,
-        "fixture-account",
-        &anthropic::AnthropicApiModel::bundled(shape.model)?,
-        b"fixture-admitted-facts",
-        shape.behavior(
-            anthropic::ANTHROPIC_API_ADAPTIVE_PROFILE_ID,
-            "messages-local-retention-v1",
-            64,
-            false,
-        )?,
-        NonZeroU64::new(64_000).ok_or("input bound")?,
-        peer.dialing(&["https://api.anthropic.com/"])?,
+        ));
+    Ok(
+        anthropic_api::AnthropicLanguageModel::configured_with_client(
+            source,
+            "fixture-account",
+            &anthropic_api::AnthropicApiModel::bundled(shape.model)?,
+            b"fixture-admitted-facts",
+            shape.behavior(
+                anthropic_api::ANTHROPIC_API_ADAPTIVE_PROFILE_ID,
+                "messages-local-retention-v1",
+                64,
+                false,
+            )?,
+            NonZeroU64::new(64_000).ok_or("input bound")?,
+            peer.dialing(&["https://api.anthropic.com/"])?,
+        )
+        .await?,
     )
-    .await?)
 }
 
 /// The Claude subscription route over `custodian` and `peer`, configured
@@ -319,7 +321,7 @@ pub async fn claude(
         SubscriptionRequestLimits::new(4, 8, 16, 1_000_000, None, 0)?,
         Arc::new(ZeroClock),
     ));
-    let (model, authority, descriptor) = anthropic::ClaudeNativeAuthManager::custodied(
+    let (model, authority, descriptor) = claude_oauth::ClaudeNativeAuthManager::custodied(
         custodian,
         CustodySlot::new("claude")?,
         client.clone(),
@@ -328,20 +330,20 @@ pub async fn claude(
     .resolve_model(shape.model, client, SessionLineage::Root)
     .await?;
     let route = ProviderRouteSelection::new(
-        ProtocolId::new(anthropic::CLAUDE_OAUTH_PROTOCOL_ID)?,
-        RouteId::new(anthropic::CLAUDE_OAUTH_ROUTE_ID)?,
-        ModelAdapterProfileId::new(anthropic::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID)?,
-        ProviderProfileRevisionId::new(anthropic::CLAUDE_OAUTH_ADAPTER_REVISION)?,
-        ModelAdapterProfileId::new(anthropic::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID)?,
-        ProviderProfileRevisionId::new(anthropic::CLAUDE_OAUTH_SOURCE_REVISION)?,
+        ProtocolId::new(claude_oauth::CLAUDE_OAUTH_PROTOCOL_ID)?,
+        RouteId::new(claude_oauth::CLAUDE_OAUTH_ROUTE_ID)?,
+        ModelAdapterProfileId::new(claude_oauth::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID)?,
+        ProviderProfileRevisionId::new(claude_oauth::CLAUDE_OAUTH_ADAPTER_REVISION)?,
+        ModelAdapterProfileId::new(claude_oauth::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID)?,
+        ProviderProfileRevisionId::new(claude_oauth::CLAUDE_OAUTH_SOURCE_REVISION)?,
         ProviderAuthorityClassId::new("oauth-subscription")?,
         CredentialSelectionId::new("primary")?,
         ModelId::new(shape.model)?,
     );
     let behavior = shape.behavior(
-        anthropic::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
-        anthropic::CLAUDE_OAUTH_SOURCE_REVISION,
-        anthropic::claude_max_output_tokens(shape.model),
+        claude_oauth::CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
+        claude_oauth::CLAUDE_OAUTH_SOURCE_REVISION,
+        claude_oauth::claude_max_output_tokens(shape.model),
         true,
     )?;
     let selected = SelectedProviderConfiguration::new(route, behavior)?;
@@ -353,12 +355,12 @@ pub async fn claude(
             b"plakous-anthropic/claude-oauth-semantic-evidence-v1".to_vec(),
         )?,
     )?;
-    let configuration = anthropic::compile_messages_oauth_configuration(
+    let configuration = claude_oauth::compile_messages_oauth_configuration(
         &selected,
         descriptor,
         binding,
-        anthropic::ANTHROPIC_API_VERSION,
-        anthropic::claude_oauth_beta_header(shape.model),
+        anthropic_api::ANTHROPIC_API_VERSION,
+        claude_oauth::claude_oauth_beta_header(shape.model),
     )?;
     Ok(ConfiguredLanguageModel::new(
         &StandardIntegrationAuthority::release_owned(),

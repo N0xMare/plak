@@ -10,14 +10,10 @@ use plakous_tools::{
     RetrievalPort, RetrievalRequest,
 };
 
-#[cfg(any(feature = "openai", feature = "codex"))]
-use plakous_providers::openai as responses;
-#[cfg(all(
-    any(feature = "xai", feature = "grok"),
-    not(any(feature = "openai", feature = "codex"))
-))]
-use plakous_providers::xai as responses;
-use responses::{ResponsesRetrievalError, ResponsesRetrievalOutcome, ResponsesRetrievalQuery};
+use plakous_providers::codec::side::{
+    ResponsesRetrievalQuery, Retrieved as ResponsesRetrievalOutcome,
+    SideError as ResponsesRetrievalError,
+};
 
 #[cfg(any(feature = "openai", feature = "codex"))]
 mod openai;
@@ -86,7 +82,7 @@ fn query(request: RetrievalRequest) -> Result<ResponsesRetrievalQuery, Retrieval
 #[cfg(test)]
 mod tests {
     use super::*;
-    use responses::ResponsesRetrievalErrorKind;
+    use plakous_providers::codec::side::SideErrorKind as ResponsesRetrievalErrorKind;
 
     #[tokio::test]
     async fn requests_and_errors_map_onto_the_side_request() {

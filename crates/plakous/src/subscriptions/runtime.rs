@@ -16,7 +16,7 @@ pub struct NativeSubscriptions {
     #[cfg(all(test, feature = "codex"))]
     pub(super) codex_test_transport: Option<(
         plakous_providers::transport::Client,
-        plakous_providers::openai::EndpointOrigin,
+        plakous_providers::routes::openai_api::EndpointOrigin,
     )>,
     /// The client every SuperGrok exchange dials through, in tests.
     #[cfg(all(test, feature = "grok"))]

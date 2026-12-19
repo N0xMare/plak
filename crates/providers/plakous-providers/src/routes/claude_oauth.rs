@@ -26,6 +26,10 @@ use super::anthropic_api::{
     BASE_RECORD, ClaudeCostume,
 };
 use super::claude_cch::{attest_claude_oauth_cch, claude_oauth_billing_header};
+pub use crate::codec::messages::configuration::{
+    MessagesProviderConfigurationError, compile_messages_oauth_configuration,
+};
+
 use crate::auth::CompatibilityDrift;
 use crate::auth::custody::{
     CredentialCustodian, CustodyError, CustodySlot, PinPath, PinQuery, RefreshRequest, UpstreamPin,

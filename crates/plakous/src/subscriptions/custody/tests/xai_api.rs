@@ -21,10 +21,10 @@ use plakous_providers::auth::custody::{
     CustodyError, CustodySlot, KeyHeaderForm, KeyInjection, KeySource, LocalKey, LocalKeyCustodian,
     LocalKeyStore,
 };
-use plakous_providers::transport::{Client, Limits, Origin};
-use plakous_providers::xai::{
+use plakous_providers::routes::xai_api::{
     ApiKey, XaiPlatformApiKeyAuthority, XaiPlatformKeySource, XaiPlatformModel,
 };
+use plakous_providers::transport::{Client, Limits, Origin};
 
 use super::{Respond, TestResult, key_binding as binding, upstream_with};
 use crate::gateway::GatewayCustody;
@@ -33,7 +33,7 @@ use crate::gateway::server::{InProcessGateway, LocalCustody, new_instance};
 
 const KEY: &str = "synthetic-xai-platform-key";
 const ORIGIN: &str = "https://api.x.ai";
-const MODEL: &str = plakous_providers::xai::XAI_PLATFORM_GROK_46_MODEL;
+const MODEL: &str = plakous_providers::routes::xai_api::XAI_PLATFORM_GROK_46_MODEL;
 
 struct Keys;
 
@@ -49,7 +49,8 @@ impl LocalKeyStore for Keys {
 
 fn now() -> TestResult<Timestamp> {
     Ok(Timestamp::new(
-        plakous_providers::xai::XAI_PLATFORM_REVIEW_DUE_AT_UNIX_SECONDS - 90 * 86_400 + 60,
+        plakous_providers::routes::xai_api::XAI_PLATFORM_REVIEW_DUE_AT_UNIX_SECONDS - 90 * 86_400
+            + 60,
         0,
     )?)
 }
@@ -102,36 +103,40 @@ fn replies() -> Respond {
 }
 
 fn selected() -> TestResult<plakous_model::SelectedProviderConfiguration> {
-    Ok(plakous_providers::xai::xai_platform_selection_for(
-        MODEL,
-        ProviderBehaviorConfiguration {
-            processing_tier: plakous_model::ProcessingTierDisposition::Standard,
-            tool_mode: ToolPresentationMode::Direct,
-            reasoning_effort: ReasoningEffortDisposition::Enabled(ReasoningEffort::Low),
-            reasoning_summary: ReasoningSummaryDisposition::Omit,
-            reasoning_include: ReasoningIncludeDisposition::EncryptedContent,
-            replay: ReplayDisposition::StrictEncrypted,
-            cache: CachePolicy::Disabled,
-            tools: Vec::new(),
-            hosted_tools: Vec::new(),
-            tool_choice: ToolChoice::Auto,
-            parallel_tools: ParallelToolDisposition::Disabled,
-            output: OutputPolicy::default(),
-            output_bound: OutputBoundDisposition::Enforced(NonZeroU32::new(128).ok_or("bound")?),
-            storage: ProviderStorageDisposition::DisabledOnWire,
-            retention: RetentionDisposition::RouteContract {
-                profile: ModelAdapterProfileId::new(
-                    plakous_providers::xai::XAI_PLATFORM_GROK_46_PROFILE,
-                )?,
-                revision: ProviderProfileRevisionId::new(
-                    plakous_providers::xai::XAI_PLATFORM_EXECUTION_REVISION,
-                )?,
+    Ok(
+        plakous_providers::routes::xai_api::xai_platform_selection_for(
+            MODEL,
+            ProviderBehaviorConfiguration {
+                processing_tier: plakous_model::ProcessingTierDisposition::Standard,
+                tool_mode: ToolPresentationMode::Direct,
+                reasoning_effort: ReasoningEffortDisposition::Enabled(ReasoningEffort::Low),
+                reasoning_summary: ReasoningSummaryDisposition::Omit,
+                reasoning_include: ReasoningIncludeDisposition::EncryptedContent,
+                replay: ReplayDisposition::StrictEncrypted,
+                cache: CachePolicy::Disabled,
+                tools: Vec::new(),
+                hosted_tools: Vec::new(),
+                tool_choice: ToolChoice::Auto,
+                parallel_tools: ParallelToolDisposition::Disabled,
+                output: OutputPolicy::default(),
+                output_bound: OutputBoundDisposition::Enforced(
+                    NonZeroU32::new(128).ok_or("bound")?,
+                ),
+                storage: ProviderStorageDisposition::DisabledOnWire,
+                retention: RetentionDisposition::RouteContract {
+                    profile: ModelAdapterProfileId::new(
+                        plakous_providers::routes::xai_api::XAI_PLATFORM_GROK_46_PROFILE,
+                    )?,
+                    revision: ProviderProfileRevisionId::new(
+                        plakous_providers::routes::xai_api::XAI_PLATFORM_EXECUTION_REVISION,
+                    )?,
+                },
+                response_state: ResponseStateDisposition::Stateless,
+                context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
+                local_durability: LocalDurabilityDisposition::DurableRequired,
             },
-            response_state: ResponseStateDisposition::Stateless,
-            context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
-            local_durability: LocalDurabilityDisposition::DurableRequired,
-        },
-    )?)
+        )?,
+    )
 }
 
 async fn configured(
@@ -195,7 +200,8 @@ async fn an_xai_api_key_binds_and_relays_through_a_gateway_byte_for_byte() -> Te
     let bound = configured(Arc::clone(&local), direct()?).await?;
     dispatch(&bound).await?;
     let listed_direct =
-        plakous_providers::xai::list_xai_api_models_over(local.as_ref(), &direct()?).await?;
+        plakous_providers::routes::xai_api::list_xai_api_models_over(local.as_ref(), &direct()?)
+            .await?;
     let direct_requests = upstream.take();
 
     // The same key held by an in-process gateway.
@@ -231,8 +237,11 @@ async fn an_xai_api_key_binds_and_relays_through_a_gateway_byte_for_byte() -> Te
     let reopened = configured(Arc::clone(&custodied), relayed()?).await?;
     assert_eq!(binding(&reopened), binding(&bound));
     dispatch(&reopened).await?;
-    let listed_gateway =
-        plakous_providers::xai::list_xai_api_models_over(custodied.as_ref(), &relayed()?).await?;
+    let listed_gateway = plakous_providers::routes::xai_api::list_xai_api_models_over(
+        custodied.as_ref(),
+        &relayed()?,
+    )
+    .await?;
     let gateway_requests = upstream.take();
 
     assert_eq!(listed_gateway, listed_direct);

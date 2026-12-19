@@ -6,14 +6,10 @@ use std::sync::Arc;
 use crate::packs::web::{ImageGenFuture, ImageGenPort, ImageGenRequest};
 use plakous_tools::OperationContext;
 
-#[cfg(any(feature = "openai", feature = "codex"))]
-use plakous_providers::openai as responses;
-#[cfg(all(
-    any(feature = "xai", feature = "grok"),
-    not(any(feature = "openai", feature = "codex"))
-))]
-use plakous_providers::xai as responses;
-use responses::{ResponsesImageFlavor, ResponsesImageRequest, ResponsesImageSource};
+use plakous_providers::codec::side::{
+    ImageFlavor as ResponsesImageFlavor, ImageRequest as ResponsesImageRequest,
+    ImageSource as ResponsesImageSource,
+};
 
 use crate::retrieval_outcome::error_of;
 

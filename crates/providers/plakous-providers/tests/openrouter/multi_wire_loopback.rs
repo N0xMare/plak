@@ -25,12 +25,12 @@ use plakous_model::{
     ToolExecutionOwner, ToolName, ToolPresentationMode, ToolResultBlock, ToolResultKind,
     ToolResultPart, TurnId, ValidationMode,
 };
-use plakous_providers::openrouter::{
+use plakous_providers::registry::Api;
+use plakous_providers::routes::openrouter::{
     self, ApiKey, CHAT_COMPLETIONS_FAMILY_ID, MESSAGES_FAMILY_ID, OPENROUTER_CHAT_COMPLETIONS_PATH,
     OPENROUTER_MESSAGES_PATH, OPENROUTER_RESPONSES_PATH, OpenRouterChatModelEvidence,
     OpenRouterKeySource, OpenRouterRetentionPolicy, OpenRouterRoute, StaticOpenRouterKeySource,
 };
-use plakous_providers::registry::Api;
 use plakous_providers::transport::{Client, Limits, Origin, RouteTransport, TlsConfigIdentity};
 use plakous_tools::{ToolRegistryBuilder, ToolRuntimeErrorKind, WorkspacePolicy};
 use rcgen::{CertifiedKey, generate_simple_self_signed};

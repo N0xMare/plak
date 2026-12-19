@@ -22,11 +22,11 @@ use plakous_providers::auth::custody::{
     CustodyError, CustodySlot, KeyHeaderForm, KeyInjection, KeySource, LocalKey, LocalKeyCustodian,
     LocalKeyStore,
 };
-use plakous_providers::openrouter::{
+use plakous_providers::registry::Api;
+use plakous_providers::routes::openrouter::{
     self, ApiKey, CHAT_COMPLETIONS_FAMILY_ID, OpenRouterCredentialBinding, OpenRouterKeySource,
     OpenRouterRetentionPolicy, OpenRouterRoute,
 };
-use plakous_providers::registry::Api;
 use plakous_providers::transport::{Client, Limits, Origin, RouteTransport};
 
 use super::{Respond, TestResult, upstream_with};

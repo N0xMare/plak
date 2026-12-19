@@ -8,7 +8,7 @@ pub(in crate::subscriptions) const MODEL: &str = "gpt-5.6-luna";
 
 pub(in crate::subscriptions) struct CatalogFixture {
     pub(in crate::subscriptions) client: plakous_providers::transport::Client,
-    pub(in crate::subscriptions) origin: plakous_providers::openai::EndpointOrigin,
+    pub(in crate::subscriptions) origin: plakous_providers::routes::openai_api::EndpointOrigin,
     pub(in crate::subscriptions) gets: Arc<AtomicUsize>,
     pub(in crate::subscriptions) server: tokio::task::JoinHandle<TestResult>,
 }
@@ -42,7 +42,7 @@ pub(in crate::subscriptions) async fn usage_server(
         identity,
     )?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let origin = plakous_providers::openai::EndpointOrigin::parse(&format!(
+    let origin = plakous_providers::routes::openai_api::EndpointOrigin::parse(&format!(
         "https://{}/",
         listener.local_addr()?
     ))?;
@@ -84,7 +84,7 @@ pub(in crate::subscriptions) fn seed(paths: &SubscriptionPaths, now: u64) -> Tes
         now,
     )?;
     let profile = plakous_providers::auth::SubscriptionIntegrationProfileId::new(
-        plakous_providers::openai::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
+        plakous_providers::routes::codex_oauth::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
     )?;
     let store = plakous_providers::auth::PrivateCredentialStore::open_slot(
         paths.provider_record(NativeProvider::Codex),
@@ -156,7 +156,7 @@ pub(in crate::subscriptions) fn codex_store(
     Ok(plakous_providers::auth::PrivateCredentialStore::open_slot(
         paths.provider_record(NativeProvider::Codex),
         plakous_providers::auth::SubscriptionIntegrationProfileId::new(
-            plakous_providers::openai::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
+            plakous_providers::routes::codex_oauth::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
         )?,
         slot_of(paths)?,
     )?)
@@ -214,17 +214,17 @@ pub(in crate::subscriptions) fn grok_selection(
             parallel_tools: ParallelToolDisposition::Disabled,
             output_bound: OutputBoundDisposition::Enforced(
                 std::num::NonZeroU32::new(
-                    plakous_providers::xai::grok_max_output_tokens(model)
+                    plakous_providers::routes::supergrok_oauth::grok_max_output_tokens(model)
                         .ok_or("grok output ceiling")?,
                 )
                 .ok_or("grok output ceiling")?,
             ),
             retention: RetentionDisposition::RouteContract {
                 profile: ModelAdapterProfileId::new(
-                    plakous_providers::xai::XAI_GROK_COMPATIBILITY_PROFILE,
+                    plakous_providers::routes::supergrok_oauth::XAI_GROK_COMPATIBILITY_PROFILE,
                 )?,
                 revision: ProviderProfileRevisionId::new(
-                    plakous_providers::xai::XAI_RESPONSES_ADAPTER_REVISION,
+                    plakous_providers::routes::supergrok_oauth::XAI_RESPONSES_ADAPTER_REVISION,
                 )?,
             },
             ..selection()?.behavior().clone()
@@ -367,9 +367,9 @@ pub(in crate::subscriptions) fn claude_selection(
             reasoning_summary: ReasoningSummaryDisposition::Omit,
             reasoning_include: ReasoningIncludeDisposition::Omit,
             output_bound: OutputBoundDisposition::Enforced(
-                std::num::NonZeroU32::new(plakous_providers::anthropic::claude_max_output_tokens(
-                    model,
-                ))
+                std::num::NonZeroU32::new(
+                    plakous_providers::routes::claude_oauth::claude_max_output_tokens(model),
+                )
                 .ok_or("claude output ceiling")?,
             ),
             storage: ProviderStorageDisposition::OmittedRouteContract,
@@ -402,10 +402,10 @@ pub(in crate::subscriptions) fn selection() -> TestResult<SelectedProviderConfig
             storage: ProviderStorageDisposition::DisabledOnWire,
             retention: RetentionDisposition::RouteContract {
                 profile: ModelAdapterProfileId::new(
-                    plakous_providers::openai::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
+                    plakous_providers::routes::codex_oauth::OPENAI_CODEX_COMPATIBILITY_PROFILE_ID,
                 )?,
                 revision: ProviderProfileRevisionId::new(
-                    plakous_providers::openai::OPENAI_RESPONSES_ADAPTER_REVISION,
+                    plakous_providers::routes::openai_api::OPENAI_RESPONSES_ADAPTER_REVISION,
                 )?,
             },
             response_state: ResponseStateDisposition::Stateless,

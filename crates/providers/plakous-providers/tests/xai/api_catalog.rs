@@ -6,7 +6,7 @@
     reason = "test fixture construction"
 )]
 use plakous_model::*;
-use plakous_providers::xai::*;
+use plakous_providers::routes::xai_api::*;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
