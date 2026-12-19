@@ -15,7 +15,7 @@ use crate::auth::custody::{
     AccountFacts, CredentialCustodian, CredentialFields, CustodyError, CustodyFuture, CustodySlot,
     CustodyStatus, ExpectedFence, IdentityDigest, RefreshRequest,
 };
-use crate::auth::subscription_limit::{CatalogRequestDispatch, SubscriptionRequestGate};
+use crate::auth::subscription_limit::CatalogRequestDispatch;
 use crate::dispatch::Client;
 use crate::dispatch::lookup::{self, Instant, LookupBudget, LookupError};
 use crate::oauth::{OAuthProvider, catalog};
@@ -23,6 +23,7 @@ use crate::transport::{
     Failure, HeaderMap, HeaderName, Method, Origin, Request, RequestError, StatusCode,
     sensitive_header_value,
 };
+use plakous_model::subscription_limit::SubscriptionRequestGate;
 
 /// One subscription login a custodian holds.
 pub(crate) struct CustodiedAccount {

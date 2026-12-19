@@ -14,12 +14,12 @@ use super::{
 use crate::auth::custody::{
     AccountFacts, CredentialCustodian, CustodySlot, CustodyStatus, RefreshRequest,
 };
-use crate::auth::subscription_limit::SubscriptionRequestGate;
 use crate::auth::{AccountBinding, CredentialGeneration, CredentialStatus};
 use crate::dispatch::Client;
 use crate::registry::CompatibilityProfile;
 use crate::routes::custodied;
 use crate::routes::custodied::Remote;
+use plakous_model::subscription_limit::SubscriptionRequestGate;
 
 /// The login's wire identity: its subject, selection epoch and authority id.
 pub(super) const SUBJECT: &str = "grok_subject";

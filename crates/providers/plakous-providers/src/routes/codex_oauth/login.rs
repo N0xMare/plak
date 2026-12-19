@@ -3,14 +3,12 @@ use super::{
     CODEX_OAUTH, NativeCodexAuthError as Error, OPENAI_CODEX_COMPATIBILITY_PROFILE_ID as PROFILE,
     OPENAI_CODEX_SOURCE_REVISION as SOURCE,
 };
-use crate::auth::{
-    custody::{AccountFacts, CredentialCustodian, CustodyError, CustodySlot},
-    subscription_limit::SubscriptionRequestGate,
-};
+use crate::auth::custody::{AccountFacts, CredentialCustodian, CustodyError, CustodySlot};
 use crate::dispatch::Client;
 use crate::registry::CompatibilityProfile;
 use crate::transport::Origin;
 use plakous_model::Clock;
+use plakous_model::subscription_limit::SubscriptionRequestGate;
 use std::sync::Arc;
 
 /// The pinned facts an operator's Codex consent names.

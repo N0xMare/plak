@@ -1,6 +1,10 @@
 //! Classified native-request dispatch over the neutral request gate.
 
-pub use plakous_model::subscription_limit::*;
+#[cfg(feature = "auth-refresh")]
+use plakous_model::subscription_limit::{
+    SubscriptionLimitError, SubscriptionRequestClass, SubscriptionRequestGate,
+    SubscriptionRequestPermit,
+};
 
 /// Per-physical-attempt catalog authorization and trusted unsent refunds.
 #[cfg(feature = "auth-refresh")]
@@ -51,6 +55,9 @@ impl CatalogRequestDispatch {
 )]
 mod catalog_dispatch_tests {
     use super::*;
+    use plakous_model::subscription_limit::{
+        InMemorySubscriptionRequestGate, SubscriptionRequestLimits, SystemSubscriptionGateClock,
+    };
     use std::sync::Arc;
 
     #[test]

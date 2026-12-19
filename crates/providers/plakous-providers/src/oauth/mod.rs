@@ -489,7 +489,7 @@ mod native {
         }
     }
 
-    use crate::auth::subscription_limit::{
+    use plakous_model::subscription_limit::{
         SubscriptionRequestClass, SubscriptionRequestGate, SubscriptionRequestPermit,
     };
     use plakous_model::{Digest, DigestDomain};
