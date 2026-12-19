@@ -7,8 +7,7 @@ use plakous::model::{
     ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderSemanticEvidence,
     ProviderStorageDisposition, ReasoningEffortDisposition, ReasoningIncludeDisposition,
     ReasoningSummaryDisposition, ReplayDisposition, ResponseStateDisposition, RetentionDisposition,
-    ToolChoice, ToolDefinition, ToolPresentationMode,
-};
+    ToolChoice, ToolDefinition, };
 
 pub(super) fn provider_configuration(
     model: &ConsumerModel,
@@ -17,7 +16,6 @@ pub(super) fn provider_configuration(
     let descriptor = model.descriptor();
     let behavior = ProviderBehaviorConfiguration {
         processing_tier: ProcessingTierDisposition::Standard,
-        tool_mode: ToolPresentationMode::Direct,
         reasoning_effort: ReasoningEffortDisposition::Disabled,
         reasoning_summary: ReasoningSummaryDisposition::Omit,
         reasoning_include: ReasoningIncludeDisposition::Omit,

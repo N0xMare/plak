@@ -4,7 +4,7 @@ use super::session::session_operation_uuid;
 use super::{
     DurableGenesisIdentities, DurableRuntimeOpen, DurableSessionAddress, DurableSessionRuntime,
 };
-use crate::manifest::{LineJobTerminal, holds_retired_composition, require_recoverable};
+use crate::manifest::{LineJobTerminal, require_recoverable};
 use crate::runtime::admission::SealedRuntimeAdmission;
 use crate::runtime::build::{
     construction_tool_presentation, initial_memory_checkpoint, resolve_construction_harness_plan,
@@ -162,13 +162,6 @@ impl DurableSessionRuntime {
         admission: SealedRuntimeAdmission,
         inspection: bool,
     ) -> Result<DurableRuntimeBootstrap, AgentError> {
-        if holds_retired_composition(&loaded.checkpoint) {
-            return Err(AgentError::new(
-                AgentErrorKind::IncompatibleSession,
-                "durable checkpoint names a retired local-composition tool mode; the session \
-                 stays readable but cannot resume",
-            ));
-        }
         require_recoverable(&loaded.checkpoint).map_err(|_| {
             AgentError::new(
                 AgentErrorKind::IncompatibleSession,

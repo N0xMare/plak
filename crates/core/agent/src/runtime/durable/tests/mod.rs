@@ -92,7 +92,6 @@ mod record_tests;
 mod reopen;
 #[cfg(feature = "test-hooks")]
 mod restored_decisions;
-mod retired_composition;
 mod seeded_history;
 mod segment_pressure;
 mod session_update;
@@ -198,8 +197,8 @@ use plakous_model::{
     SequenceIdGenerator, SessionId, StableRequestPrefix, Support, SystemIdGenerator, TextBlock,
     TextDelta, Timestamp, ToolCallBlock, ToolCallState, ToolChoice, ToolConcurrency,
     ToolCorrelation, ToolDefinition, ToolEffect, ToolExecutionOwner, ToolInputContract, ToolName,
-    ToolOutputContract, ToolPresentationMode, ToolResultBlock, ToolResultKind, ToolResultPart,
-    TurnId, TurnPosition, Usage, UsageUpdate, ValidatedRequestPlan, WorkingProjection,
+    ToolOutputContract, ToolResultBlock, ToolResultKind, ToolResultPart, TurnId, TurnPosition,
+    Usage, UsageUpdate, ValidatedRequestPlan, WorkingProjection,
 };
 use plakous_tools::{
     AlwaysAllowPolicy, EffectDecisionAuditId, EffectDecisionPrompt, ExecutionEnvironment,

@@ -13,7 +13,7 @@ use plakous_model::{
     ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningSummaryDisposition,
     ReplayDisposition, ResolvedModelDescriptor, ResolvedProviderAuthorityBinding,
     ResponseStateDisposition, RetentionDisposition, RouteId, RuntimeModelAuthority,
-    SelectedProviderConfiguration, Support, Timestamp, ToolChoice, ToolPresentationMode,
+    SelectedProviderConfiguration, Support, Timestamp, ToolChoice,
 };
 
 use super::{CustomProviderConfigurationRequest, provider_model_projection_identity};
@@ -96,7 +96,6 @@ fn descriptor_and_authority() -> Fallible<(ResolvedModelDescriptor, RuntimeModel
 fn behavior(descriptor: &ResolvedModelDescriptor) -> Fallible<ProviderBehaviorConfiguration> {
     Ok(ProviderBehaviorConfiguration {
         processing_tier: ProcessingTierDisposition::Standard,
-        tool_mode: ToolPresentationMode::Direct,
         reasoning_effort: ReasoningEffortDisposition::Disabled,
         reasoning_summary: ReasoningSummaryDisposition::Omit,
         reasoning_include: ReasoningIncludeDisposition::Omit,

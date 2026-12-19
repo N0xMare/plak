@@ -13,7 +13,7 @@ use plakous_model::{
     ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderStorageDisposition,
     ReasoningEffort, ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningPolicy,
     ReasoningSummaryDisposition, ReplayDisposition, ResponseStateDisposition, RetentionDisposition,
-    Timestamp, ToolChoice, ToolPresentationMode,
+    Timestamp, ToolChoice,
 };
 use plakous_providers::auth::api_key::{CredentialProviderTag, StaticApiKeySource};
 use plakous_providers::auth::custody::{
@@ -107,7 +107,6 @@ fn selected() -> TestResult<plakous_model::SelectedProviderConfiguration> {
             MODEL,
             ProviderBehaviorConfiguration {
                 processing_tier: plakous_model::ProcessingTierDisposition::Standard,
-                tool_mode: ToolPresentationMode::Direct,
                 reasoning_effort: ReasoningEffortDisposition::Enabled(ReasoningEffort::Low),
                 reasoning_summary: ReasoningSummaryDisposition::Omit,
                 reasoning_include: ReasoningIncludeDisposition::EncryptedContent,

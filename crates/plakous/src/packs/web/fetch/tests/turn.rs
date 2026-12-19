@@ -19,8 +19,7 @@ use plakous_model::{
     ResolvedModelDescriptor, ResolvedProviderAuthorityBinding, ResponseStarted,
     ResponseStateDisposition, RetentionDisposition, RouteId, RuntimeModelAuthority,
     SelectedProviderConfiguration, Support, SystemIdGenerator, TextBlock, Timestamp, ToolCallBlock,
-    ToolCallState, ToolChoice, ToolCorrelation, ToolExecutionOwner, ToolPresentationMode,
-    ToolResultKind,
+    ToolCallState, ToolChoice, ToolCorrelation, ToolExecutionOwner, ToolResultKind,
 };
 use plakous_test_support::{
     ExpectedRequest, ModelScenario, ScenarioStart, ScenarioStep, ScriptedModel,
@@ -128,7 +127,6 @@ fn configuration(
 ) -> TestResult<CompiledProviderConfiguration> {
     let behavior = ProviderBehaviorConfiguration {
         processing_tier: ProcessingTierDisposition::Standard,
-        tool_mode: ToolPresentationMode::Direct,
         reasoning_effort: ReasoningEffortDisposition::Disabled,
         reasoning_summary: ReasoningSummaryDisposition::Omit,
         reasoning_include: ReasoningIncludeDisposition::Omit,

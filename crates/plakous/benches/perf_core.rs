@@ -1042,7 +1042,6 @@ fn configured_model(
     let standard = StandardIntegrationAuthority::release_owned();
     let authority = fixture_authority(descriptor);
     let behavior = ProviderBehaviorConfiguration {
-        tool_mode: plakous_model::ToolPresentationMode::Direct,
         reasoning_effort: ReasoningEffortDisposition::Disabled,
         reasoning_summary: ReasoningSummaryDisposition::Omit,
         reasoning_include: ReasoningIncludeDisposition::Omit,

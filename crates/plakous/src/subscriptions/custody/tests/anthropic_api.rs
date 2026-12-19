@@ -14,7 +14,7 @@ use plakous_model::{
     ProviderProfileRevisionId, ProviderStorageDisposition, ReasoningEffort,
     ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningPolicy,
     ReasoningSummaryDisposition, ReplayDisposition, ResponseStateDisposition, RetentionDisposition,
-    SystemClock, ToolChoice, ToolPresentationMode,
+    SystemClock, ToolChoice,
 };
 use plakous_providers::auth::api_key::ApiKey;
 use plakous_providers::auth::api_key::{CredentialProviderTag, StaticApiKeySource};
@@ -102,7 +102,6 @@ fn replies() -> Respond {
 fn behavior() -> TestResult<ProviderBehaviorConfiguration> {
     Ok(ProviderBehaviorConfiguration {
         processing_tier: plakous_model::ProcessingTierDisposition::Standard,
-        tool_mode: ToolPresentationMode::Direct,
         reasoning_effort: ReasoningEffortDisposition::Enabled(ReasoningEffort::Low),
         reasoning_summary: ReasoningSummaryDisposition::Omit,
         reasoning_include: ReasoningIncludeDisposition::Omit,

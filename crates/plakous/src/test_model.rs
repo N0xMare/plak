@@ -194,29 +194,6 @@ pub(crate) fn scripted_model(
     not(feature = "store"),
     allow(dead_code, reason = "the session tests use it")
 )]
-pub(crate) fn configured_model(
-    model: Arc<dyn LanguageModel>,
-    descriptor: ResolvedModelDescriptor,
-    authority: RuntimeModelAuthority,
-    tools: impl IntoIterator<Item = ToolDefinition>,
-    local_durability: LocalDurabilityDisposition,
-    output_bound: OutputBoundDisposition,
-) -> Result<ConfiguredLanguageModel, Box<dyn Error>> {
-    configured_model_for_operation(
-        model,
-        descriptor,
-        authority,
-        tools,
-        local_durability,
-        output_bound,
-        plakous_model::ToolPresentationMode::Direct,
-    )
-}
-
-#[cfg_attr(
-    not(feature = "store"),
-    allow(dead_code, reason = "the session tests use it")
-)]
 pub(crate) fn configured_compaction_model(
     model: Arc<dyn LanguageModel>,
     descriptor: ResolvedModelDescriptor,
@@ -243,20 +220,18 @@ pub(crate) fn configured_compaction_model(
     not(feature = "store"),
     allow(dead_code, reason = "the session tests use it")
 )]
-pub(crate) fn configured_model_for_operation(
+pub(crate) fn configured_model(
     model: Arc<dyn LanguageModel>,
     descriptor: ResolvedModelDescriptor,
     authority: RuntimeModelAuthority,
     tools: impl IntoIterator<Item = ToolDefinition>,
     local_durability: LocalDurabilityDisposition,
     output_bound: OutputBoundDisposition,
-    tool_mode: plakous_model::ToolPresentationMode,
 ) -> Result<ConfiguredLanguageModel, Box<dyn Error>> {
-    let cache = if tool_mode == plakous_model::ToolPresentationMode::Direct
-        && descriptor
-            .capabilities()
-            .get(Capability::Caching)
-            .is_some_and(|fact| fact.support() == Support::Native)
+    let cache = if descriptor
+        .capabilities()
+        .get(Capability::Caching)
+        .is_some_and(|fact| fact.support() == Support::Native)
     {
         CachePolicy::Enabled
     } else {
@@ -264,7 +239,6 @@ pub(crate) fn configured_model_for_operation(
     };
     let behavior = ProviderBehaviorConfiguration {
         processing_tier: plakous_model::ProcessingTierDisposition::Standard,
-        tool_mode,
         reasoning_effort: ReasoningEffortDisposition::Disabled,
         reasoning_summary: ReasoningSummaryDisposition::Omit,
         reasoning_include: ReasoningIncludeDisposition::Omit,

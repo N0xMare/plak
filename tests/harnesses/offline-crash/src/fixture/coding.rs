@@ -267,7 +267,6 @@ fn text_scenario_runtime_binding_for_target(
         Vec::new(),
         account,
         NonZeroU32::new(1_024),
-        plakous::model::ToolPresentationMode::Direct,
         None,
     )?;
     let builder = AgentBuilder::new(
@@ -307,7 +306,6 @@ pub fn terminal_failure_runtime_binding(
         Vec::new(),
         account,
         NonZeroU32::new(1_024),
-        plakous::model::ToolPresentationMode::Direct,
         None,
     )?;
     let builder = AgentBuilder::new(
@@ -522,15 +520,8 @@ fn projected_coding_builder(
     // order, and the configured tools must match it exactly.
     let mut definitions = registry.definitions().to_vec();
     definitions.sort_by(|left, right| left.name().as_str().cmp(right.name().as_str()));
-    let configured = configured_model_with_tools(
-        model,
-        descriptor,
-        definitions,
-        account,
-        None,
-        plakous::model::ToolPresentationMode::Direct,
-        effort,
-    )?;
+    let configured =
+        configured_model_with_tools(model, descriptor, definitions, account, None, effort)?;
     let effective = configured.configuration().effective();
     let facts = effective.descriptor();
     let family = facts
@@ -631,7 +622,6 @@ pub(super) fn configured_model(
         vec![tool],
         account,
         output_bound,
-        plakous::model::ToolPresentationMode::Direct,
         profile_effort,
     )
 }
@@ -642,7 +632,6 @@ pub(super) fn configured_model_with_tools(
     tools: Vec<ToolDefinition>,
     account: &[u8],
     output_bound: Option<NonZeroU32>,
-    tool_mode: plakous::model::ToolPresentationMode,
     profile_effort: Option<plakous::model::ReasoningEffort>,
 ) -> HarnessResult<ConfiguredLanguageModel> {
     let tools = tools.into_iter().map(ConfiguredTool::new).collect();
@@ -652,7 +641,6 @@ pub(super) fn configured_model_with_tools(
         tools,
         account,
         output_bound,
-        tool_mode,
         profile_effort,
     )
 }
@@ -687,7 +675,6 @@ pub(super) fn configured_model_with_configured_tools(
     tools: Vec<ConfiguredTool>,
     account: &[u8],
     output_bound: Option<NonZeroU32>,
-    tool_mode: plakous::model::ToolPresentationMode,
     profile_effort: Option<plakous::model::ReasoningEffort>,
 ) -> HarnessResult<ConfiguredLanguageModel> {
     let (account_binding, credential_binding) = authority_bindings(account)?;
@@ -701,7 +688,6 @@ pub(super) fn configured_model_with_configured_tools(
     )?;
     let behavior = ProviderBehaviorConfiguration {
         processing_tier: plakous::model::ProcessingTierDisposition::Standard,
-        tool_mode,
         reasoning_effort: profile_effort.map_or(
             ReasoningEffortDisposition::Disabled,
             ReasoningEffortDisposition::Enabled,

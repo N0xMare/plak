@@ -59,8 +59,8 @@ use plakous_model::{
     ResponseStateDisposition, RetentionDisposition, RouteId, RuntimeModelAuthority,
     RuntimeModelAuthorityError, RuntimeModelAuthorityOperation, Support, SystemIdGenerator,
     TextBlock, TextDelta, Timestamp, ToolCallBlock, ToolCallState, ToolChoice, ToolCorrelation,
-    ToolDefinition, ToolExecutionOwner, ToolInputDelta, ToolName, ToolPresentationMode, Usage,
-    UsageUpdate, ValidatedRequestPlan,
+    ToolDefinition, ToolExecutionOwner, ToolInputDelta, ToolName, Usage, UsageUpdate,
+    ValidatedRequestPlan,
 };
 use plakous_tools::{FrozenToolRegistry, WorkspacePolicy};
 
@@ -338,7 +338,6 @@ impl FauxModel {
         let inner = &self.inner;
         let behavior = ProviderBehaviorConfiguration {
             processing_tier: ProcessingTierDisposition::Standard,
-            tool_mode: ToolPresentationMode::Direct,
             reasoning_effort: ReasoningEffortDisposition::Disabled,
             reasoning_summary: ReasoningSummaryDisposition::Omit,
             reasoning_include: ReasoningIncludeDisposition::Omit,

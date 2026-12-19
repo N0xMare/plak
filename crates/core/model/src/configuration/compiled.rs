@@ -6,8 +6,7 @@ use super::{
     ReplayDisposition, ResolvedModelDescriptor, ResponseStateDisposition, RuntimeModelAuthority,
     SELECTED_PROVIDER_CONFIGURATION_REVISION, SEMANTIC_COMPACTION_MAX_OUTPUT_TOKENS,
     SelectedProviderConfiguration, SelectedProviderConfigurationId, Serialize, Timestamp,
-    ToolChoice, ToolPresentationMode, configuration_digest, effective_identity,
-    validate_resolution,
+    ToolChoice, configuration_digest, effective_identity, validate_resolution,
 };
 
 validated_struct! {
@@ -74,7 +73,6 @@ impl CompiledProviderConfiguration {
         let source = self.effective.behavior();
         let behavior = ProviderBehaviorConfiguration {
             processing_tier: source.processing_tier.clone(),
-            tool_mode: ToolPresentationMode::Direct,
             reasoning_effort: ReasoningEffortDisposition::Disabled,
             reasoning_summary: ReasoningSummaryDisposition::Omit,
             reasoning_include: ReasoningIncludeDisposition::Omit,

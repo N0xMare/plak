@@ -21,8 +21,8 @@ use plakous_model::{
     ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningSummaryDisposition,
     ReplayDisposition, RequestMetadata, ResponseStateDisposition, RetentionDisposition, RunId,
     RuntimeModelAuthority, SequenceIdGenerator, TextBlock, Timestamp, ToolCallBlock, ToolCallState,
-    ToolCallerLineage, ToolChoice, ToolCorrelation, ToolExecutionOwner, ToolName,
-    ToolPresentationMode, ToolResultBlock, ToolResultKind, ToolResultPart, TurnId,
+    ToolCallerLineage, ToolChoice, ToolCorrelation, ToolExecutionOwner, ToolName, ToolResultBlock,
+    ToolResultKind, ToolResultPart, TurnId,
 };
 use plakous_providers::registry::Api;
 use plakous_providers::routes::openrouter::{
@@ -179,7 +179,6 @@ const MODEL: &str = "vendor/model-v1:free";
 fn behavior(profile: &str, revision: &str) -> TestResult<ProviderBehaviorConfiguration> {
     Ok(ProviderBehaviorConfiguration {
         processing_tier: plakous_model::ProcessingTierDisposition::Standard,
-        tool_mode: ToolPresentationMode::Direct,
         reasoning_effort: ReasoningEffortDisposition::Disabled,
         reasoning_summary: ReasoningSummaryDisposition::Omit,
         reasoning_include: ReasoningIncludeDisposition::Omit,

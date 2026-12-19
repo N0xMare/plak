@@ -192,7 +192,6 @@ pub(super) fn configured_test_model_for_operation(
         family_revision,
         reasoning_effort,
         None,
-        ToolPresentationMode::Direct,
         true,
     )
 }
@@ -210,7 +209,6 @@ pub(super) fn configured_test_model_for_operation_with_tools(
     family_revision: u32,
     reasoning_effort: ReasoningEffortDisposition,
     configured_tool_names: Option<&[&str]>,
-    tool_mode: ToolPresentationMode,
     cache_enabled: bool,
 ) -> TestResult<ConfiguredLanguageModel> {
     configured_test_model_with_output_bound(
@@ -222,7 +220,6 @@ pub(super) fn configured_test_model_for_operation_with_tools(
         family_revision,
         reasoning_effort,
         configured_tool_names,
-        tool_mode,
         cache_enabled,
         128,
     )
@@ -241,13 +238,11 @@ pub(super) fn configured_test_model_with_output_bound(
     family_revision: u32,
     reasoning_effort: ReasoningEffortDisposition,
     configured_tool_names: Option<&[&str]>,
-    tool_mode: ToolPresentationMode,
     cache_enabled: bool,
     output_bound: u32,
 ) -> TestResult<ConfiguredLanguageModel> {
     let behavior = ProviderBehaviorConfiguration {
         processing_tier: plakous_model::ProcessingTierDisposition::Standard,
-        tool_mode,
         reasoning_effort,
         reasoning_summary: ReasoningSummaryDisposition::Omit,
         reasoning_include: ReasoningIncludeDisposition::Omit,

@@ -55,10 +55,10 @@ pub use lifecycle::{
 };
 pub(crate) use records::RetentionAnchor;
 pub use records::RuntimeOperationLedger;
+pub(crate) use revalidation::require_recoverable;
 pub use revalidation::{
     RevalidationError, RuntimeRehydration, RuntimeRehydrationError, RuntimeRevalidationWitness,
 };
-pub(crate) use revalidation::{holds_retired_composition, require_recoverable};
 
 use crate::runtime::operation_record::OperationClass;
 use crate::runtime::{

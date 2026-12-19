@@ -385,7 +385,6 @@ pub(in crate::subscriptions) fn selection() -> TestResult<SelectedProviderConfig
         native_provider_route_selection(NativeProvider::Codex, ModelId::new(MODEL)?)?,
         ProviderBehaviorConfiguration {
             processing_tier: ProcessingTierDisposition::Standard,
-            tool_mode: ToolPresentationMode::Direct,
             reasoning_effort: ReasoningEffortDisposition::Enabled(ReasoningEffort::Low),
             reasoning_summary: ReasoningSummaryDisposition::Auto,
             reasoning_include: ReasoningIncludeDisposition::EncryptedContent,

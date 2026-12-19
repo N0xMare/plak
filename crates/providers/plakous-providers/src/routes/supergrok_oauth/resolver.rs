@@ -13,7 +13,6 @@ use plakous_model::{
     ProtocolId, ProviderConfigurationError, ReasoningEffortDisposition, ResolvedModelDescriptor,
     ResolvedProviderAuthorityBinding, RouteId, RuntimeAdmissionWitness, RuntimeModelAuthority,
     SelectedProviderConfiguration, StandardIntegrationAuthority, Support, Timestamp,
-    ToolPresentationMode,
 };
 use serde::{Deserialize, Serialize};
 
@@ -412,9 +411,6 @@ pub fn compile_supergrok_subscription_configuration(
         .any(|effort| behavior.reasoning_effort == ReasoningEffortDisposition::Enabled(*effort))
     {
         return Err(ConfigError::PolicyMismatch("reasoning_effort"));
-    }
-    if behavior.tool_mode != ToolPresentationMode::Direct {
-        return Err(ConfigError::PolicyMismatch("tool_mode"));
     }
     let semantic = custodied::semantic_provider_evidence(
         2,

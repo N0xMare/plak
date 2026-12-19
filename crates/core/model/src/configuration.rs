@@ -815,32 +815,12 @@ impl ProviderRouteSelection {
     }
 }
 
-/// Exact provider-neutral model-facing tool-surface mode.
-///
-/// This identity-bearing selection distinguishes ordinary direct tools from a
-/// local programmatic-composition surface without naming a provider, language,
-/// interpreter, or presentation grammar. Exact provider admission still owns
-/// the mapping from authenticated evidence to one of these closed meanings.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToolPresentationMode {
-    /// Expose only ordinary direct tools.
-    #[default]
-    Direct,
-    /// Expose ordinary direct tools plus local programmatic composition.
-    LocalComposition,
-    /// Expose only local programmatic composition controls.
-    LocalCompositionOnly,
-}
-
 /// Complete explicit provider-neutral behavior selection.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProviderBehaviorConfiguration {
     /// Exact provider processing/service tier.
     pub processing_tier: ProcessingTierDisposition,
-    /// Exact model-facing tool-surface mode.
-    pub tool_mode: ToolPresentationMode,
     /// Exact reasoning effort.
     pub reasoning_effort: ReasoningEffortDisposition,
     /// Exact reasoning summary.
@@ -887,7 +867,6 @@ impl ProviderBehaviorConfiguration {
     ) -> Self {
         Self {
             processing_tier: ProcessingTierDisposition::Standard,
-            tool_mode: ToolPresentationMode::Direct,
             reasoning_effort: ReasoningEffortDisposition::Disabled,
             reasoning_summary: ReasoningSummaryDisposition::Omit,
             reasoning_include: ReasoningIncludeDisposition::Omit,

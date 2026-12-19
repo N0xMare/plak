@@ -110,9 +110,8 @@ For a portable runtime, see the Cloudflare host in
 ## Pick a presentation
 
 Expose your tools directly. Put your frozen registry's selected definitions
-into `ProviderBehaviorConfiguration.tools` as local `ConfiguredTool` entries
-with `tool_mode: ToolPresentationMode::Direct`; registering an executor alone
-does not expose it. `direct_custom_tool` shows this, together with streamed
+into `ProviderBehaviorConfiguration.tools` as local `ConfiguredTool` entries;
+registering an executor alone does not expose it. `direct_custom_tool` shows this, together with streamed
 turn events and a reopen from a persisted locator string.
 
 With `coding-tools`, `tools::standard_coding_packs` gives the same six-tool coding
@@ -122,10 +121,7 @@ core the Plak host presents: `read`, `edit`, `write`, `bash`,
 `exec` and `wait`, that you present directly; the model then writes cells
 that call the nested tools.
 
-The agent has no separate programmatic-composition mode. Sessions an
-earlier release recorded with a local-composition tool mode or cell still
-read, but reopening one returns an incompatible-session error; nothing is
-dispatched or migrated.
+The agent has no separate programmatic-composition mode.
 
 ## Run code cells yourself
 

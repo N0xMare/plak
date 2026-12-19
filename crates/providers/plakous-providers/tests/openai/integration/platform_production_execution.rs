@@ -82,7 +82,6 @@ fn selected_configuration(
         authority,
         ProviderBehaviorConfiguration {
             processing_tier: plakous_model::ProcessingTierDisposition::Standard,
-            tool_mode: plakous_model::ToolPresentationMode::Direct,
             reasoning_effort: ReasoningEffortDisposition::Enabled(effort),
             reasoning_summary: ReasoningSummaryDisposition::Auto,
             reasoning_include: ReasoningIncludeDisposition::EncryptedContent,

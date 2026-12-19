@@ -25,7 +25,7 @@ use plakous_model::{
     ResolvedProviderAuthorityBinding, ResponseStateDisposition, RetentionDisposition, RouteId,
     RunId, SelectedProviderConfiguration, SessionId, SessionLineage, StandardIntegrationAuthority,
     SystemClock, TextBlock, ToolChoice, ToolConcurrency, ToolDefinition, ToolEffect,
-    ToolInputContract, ToolName, ToolOutputContract, ToolPresentationMode, TurnId,
+    ToolInputContract, ToolName, ToolOutputContract, TurnId,
 };
 use plakous_providers::auth::CredentialGeneration;
 use plakous_providers::auth::api_key;
@@ -239,7 +239,6 @@ impl Shape {
     ) -> TestResult<ProviderBehaviorConfiguration> {
         Ok(ProviderBehaviorConfiguration {
             processing_tier: plakous_model::ProcessingTierDisposition::Standard,
-            tool_mode: ToolPresentationMode::Direct,
             reasoning_effort: self.effort.map_or(
                 ReasoningEffortDisposition::Disabled,
                 ReasoningEffortDisposition::Enabled,

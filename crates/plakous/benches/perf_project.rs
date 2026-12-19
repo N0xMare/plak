@@ -1004,7 +1004,6 @@ fn provider_configuration(
 ) -> BenchResult<CompiledProviderConfiguration> {
     let standard = StandardIntegrationAuthority::release_owned();
     let behavior = ProviderBehaviorConfiguration {
-        tool_mode: plakous_model::ToolPresentationMode::Direct,
         reasoning_effort: match reasoning {
             ReasoningPolicy::Disabled => ReasoningEffortDisposition::Disabled,
             ReasoningPolicy::Enabled { effort, .. } => ReasoningEffortDisposition::Enabled(

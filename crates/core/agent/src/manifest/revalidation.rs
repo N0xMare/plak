@@ -6,7 +6,7 @@
 //! one authority for that — or restores its recorded continuation. There are
 //! no ranges, wildcards or checkpoint-supplied authority.
 
-use plakous_model::{Digest, Timestamp, ToolPresentationMode};
+use plakous_model::{Digest, Timestamp};
 use thiserror::Error;
 
 use super::{
@@ -23,24 +23,11 @@ pub struct UnsupportedRecoveryScope;
 pub(crate) fn require_recoverable(
     checkpoint: &DriverState,
 ) -> Result<(), UnsupportedRecoveryScope> {
-    if holds_retired_composition(checkpoint) || crate::runtime::recovery_verdict_refuses(checkpoint)
-    {
+    if crate::runtime::recovery_verdict_refuses(checkpoint) {
         Err(UnsupportedRecoveryScope)
     } else {
         Ok(())
     }
-}
-
-/// Whether the checkpoint's provider configuration names one of the model
-/// crate's retired local-composition tool modes. The agent has no composition
-/// driver, so such a session still decodes and reads but no build resumes it.
-pub(crate) fn holds_retired_composition(state: &DriverState) -> bool {
-    state
-        .provider_configuration()
-        .effective()
-        .behavior()
-        .tool_mode
-        != ToolPresentationMode::Direct
 }
 
 /// Fresh externally owned facts a reopen must match.

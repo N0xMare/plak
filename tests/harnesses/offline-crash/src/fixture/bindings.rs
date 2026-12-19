@@ -371,7 +371,6 @@ pub fn exited_child_process_runtime_binding(
         definitions,
         account,
         None,
-        plakous::model::ToolPresentationMode::Direct,
         None,
     )?;
     let workspace = Arc::new(WorkspacePolicy::host(workspace, ".")?);
@@ -427,7 +426,6 @@ pub fn topology_runtime_binding(
         definitions,
         account,
         None,
-        plakous::model::ToolPresentationMode::Direct,
         None,
     )?;
     let workspace = Arc::new(WorkspacePolicy::host(workspace, ".")?);
@@ -540,7 +538,6 @@ pub(super) fn scripted_topology_runtime_binding_inner(
         definitions,
         account,
         None,
-        plakous::model::ToolPresentationMode::Direct,
         script.profile_effort,
     )?;
     let workspace = Arc::new(WorkspacePolicy::host(workspace, ".")?);
@@ -1093,7 +1090,6 @@ fn scripted_loopback_builder(
         direct_configured_tools(&registry)?,
         account,
         None,
-        plakous::model::ToolPresentationMode::Direct,
         script.profile_effort,
     )?;
     let workspace = Arc::new(WorkspacePolicy::host(workspace, ".")?);
@@ -1170,7 +1166,6 @@ fn scripted_process_runtime_binding(
         definitions,
         account,
         None,
-        plakous::model::ToolPresentationMode::Direct,
         script.profile_effort,
     )?;
     let workspace = Arc::new(WorkspacePolicy::host(workspace, ".")?);

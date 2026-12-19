@@ -33,7 +33,6 @@ use plakous_model::{
     NamespaceId, ProtocolId, ProviderConfigurationError, ReasoningEffortDisposition,
     ResolvedModelDescriptor, ResolvedProviderAuthorityBinding, RouteId, RuntimeModelAuthority,
     SelectedProviderConfiguration, StandardIntegrationAuthority, Support, Timestamp,
-    ToolPresentationMode,
 };
 use serde_json::Value;
 use std::{
@@ -433,26 +432,12 @@ pub fn compile_codex_subscription_configuration(
     {
         return Err(ConfigError::PolicyMismatch("reasoning_effort"));
     }
-    let has = |name: &str| {
-        behavior
-            .tools
-            .iter()
-            .any(|tool| tool.definition().name().as_str() == name)
-    };
-    let controls = has("exec") && has("wait");
-    let exact = controls && behavior.tools.len() == 2;
-    let direct = behavior.tool_mode == ToolPresentationMode::Direct
-        && (exact || (!has("exec") && !has("wait")));
-    let admitted = match row.tool_mode {
-        CodexCatalogToolMode::Direct => direct,
-        CodexCatalogToolMode::CodeModeOnly => {
-            direct || (exact && behavior.tool_mode == ToolPresentationMode::LocalCompositionOnly)
-        }
-        CodexCatalogToolMode::CodeMode => {
-            controls && !exact && behavior.tool_mode == ToolPresentationMode::LocalComposition
-        }
-    };
-    if !admitted {
+    let tools = behavior
+        .tools
+        .iter()
+        .map(|tool| tool.definition().name().as_str())
+        .collect::<Vec<_>>();
+    if !admits_tools(row.tool_mode, &tools) {
         return Err(ConfigError::PolicyMismatch("tools"));
     }
     let semantic = custodied::semantic_provider_evidence(
@@ -474,6 +459,20 @@ pub fn compile_codex_subscription_configuration(
     };
     compile_provider_configuration(selected, evidence.descriptor.clone(), stable, policy)
 }
+/// Whether a catalog row of `mode` admits presenting `tools` directly: no
+/// Code Mode controls, or exactly `exec` and `wait`. A code-mode row would
+/// need local composition, which no build drives.
+fn admits_tools(mode: CodexCatalogToolMode, tools: &[&str]) -> bool {
+    let has = |name: &str| tools.contains(&name);
+    let exact = has("exec") && has("wait") && tools.len() == 2;
+    match mode {
+        CodexCatalogToolMode::Direct | CodexCatalogToolMode::CodeModeOnly => {
+            exact || (!has("exec") && !has("wait"))
+        }
+        CodexCatalogToolMode::CodeMode => false,
+    }
+}
+
 type Resolved = (
     Arc<dyn LanguageModel>,
     CodexModelResolutionEvidence,
@@ -756,5 +755,27 @@ impl CodexModelResolver {
             },
             facts,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CodexCatalogToolMode, admits_tools};
+
+    /// The product's Code Mode is the exactly-`exec`-and-`wait` row: a
+    /// direct or code-mode-only catalog row must admit it.
+    #[test]
+    fn a_row_admits_direct_tools_or_exactly_the_code_mode_controls() {
+        use CodexCatalogToolMode::{CodeMode, CodeModeOnly, Direct};
+        let sets: [&[&str]; 4] = [&[], &["exec", "wait"], &["exec", "wait", "read"], &["exec"]];
+        for (mode, admitted) in [
+            (Direct, [true, true, false, false]),
+            (CodeModeOnly, [true, true, false, false]),
+            (CodeMode, [false, false, false, false]),
+        ] {
+            for (tools, expected) in sets.iter().zip(admitted) {
+                assert_eq!(admits_tools(mode, tools), expected, "{mode:?} {tools:?}");
+            }
+        }
     }
 }

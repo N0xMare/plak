@@ -18,7 +18,6 @@ use plakous_model::{
     ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningSummaryDisposition,
     ReplayDisposition, ResponseStateDisposition, RetentionDisposition, RouteId,
     RuntimeModelAuthority, SelectedProviderConfiguration, SystemClock, Timestamp, ToolChoice,
-    ToolPresentationMode,
 };
 
 use plakous_model::{
@@ -525,7 +524,6 @@ fn base_behavior_with_retention(
 ) -> TestResult<ProviderBehaviorConfiguration> {
     Ok(ProviderBehaviorConfiguration {
         processing_tier: plakous_model::ProcessingTierDisposition::Standard,
-        tool_mode: ToolPresentationMode::Direct,
         reasoning_effort: effort,
         reasoning_summary: summary,
         reasoning_include: include,

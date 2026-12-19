@@ -30,7 +30,6 @@ use plakous_model::{
     ProviderRouteSelection, ProviderSemanticEvidence, ReasoningEffort, ReasoningEffortDisposition,
     ResolvedModelDescriptor, ResolvedProviderAuthorityBinding, RouteId, RuntimeModelAuthority,
     SelectedProviderConfiguration, StandardIntegrationAuthority, Support, Timestamp,
-    ToolPresentationMode,
 };
 
 use super::{
@@ -587,7 +586,6 @@ impl XaiPlatformModel {
         // shared context.
         if xai_platform_selection_for(model, behavior.clone())? != selected
             || !listing::effort_admitted(model, effort)
-            || behavior.tool_mode != ToolPresentationMode::Direct
             || behavior.local_durability != LocalDurabilityDisposition::DurableRequired
             || !listing::capacity_admitted(model, maximum_input.get(), output.get())
         {

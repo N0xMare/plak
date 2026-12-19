@@ -145,7 +145,6 @@ fn selected_for(model: &str, effort: ReasoningEffort) -> TestResult<SelectedProv
         model,
         ProviderBehaviorConfiguration {
             processing_tier: ProcessingTierDisposition::Standard,
-            tool_mode: ToolPresentationMode::Direct,
             reasoning_effort: ReasoningEffortDisposition::Enabled(effort),
             reasoning_summary: ReasoningSummaryDisposition::Omit,
             reasoning_include: ReasoningIncludeDisposition::EncryptedContent,

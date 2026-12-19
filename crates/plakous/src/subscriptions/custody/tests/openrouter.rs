@@ -15,7 +15,7 @@ use plakous_model::{
     ProtocolId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
     ProviderStorageDisposition, ReasoningEffortDisposition, ReasoningIncludeDisposition,
     ReasoningSummaryDisposition, ReplayDisposition, ResponseStateDisposition, RetentionDisposition,
-    RuntimeModelAuthority, Timestamp, ToolChoice, ToolPresentationMode,
+    RuntimeModelAuthority, Timestamp, ToolChoice,
 };
 use plakous_providers::auth::api_key::CredentialProviderTag;
 use plakous_providers::auth::custody::{
@@ -104,7 +104,6 @@ fn openrouter_replies() -> Respond {
 fn behavior() -> TestResult<ProviderBehaviorConfiguration> {
     Ok(ProviderBehaviorConfiguration {
         processing_tier: plakous_model::ProcessingTierDisposition::Standard,
-        tool_mode: ToolPresentationMode::Direct,
         reasoning_effort: ReasoningEffortDisposition::Disabled,
         reasoning_summary: ReasoningSummaryDisposition::Omit,
         reasoning_include: ReasoningIncludeDisposition::Omit,

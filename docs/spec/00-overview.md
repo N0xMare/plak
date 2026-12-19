@@ -197,9 +197,6 @@ upgrades stay within a cut. Sessions cross a cut offline by settled export
 and import (chapter 02 §2.5.1), never by opening an older-epoch store as
 session authority.
 
-Reopening a checkpoint whose provider configuration names a retired
-local-composition tool mode returns `IncompatibleSession` (chapter 01 §9.2). Direct sessions reopen unchanged.
-
 The first exception is the session export document. A reader MUST admit
 export documents of its own version and of the immediately previous version
 by their envelope (format, version and `portable_session` kind); the previous

@@ -710,7 +710,6 @@ fn semantic_compact_accepts_refreshed_evidence_but_rejects_operation_drift() -> 
             if drift == "family-policy" { 2 } else { 1 },
             ReasoningEffortDisposition::Disabled,
             None,
-            ToolPresentationMode::Direct,
             drift != "behavior",
         )?;
         assert!(

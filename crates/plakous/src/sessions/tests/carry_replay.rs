@@ -7,14 +7,13 @@ use plakous_model::{
     ReasoningBlock, ReasoningEffort, ReasoningEffortDisposition, ReasoningIncludeDisposition,
     ReasoningSummaryDisposition, ReasoningVisibility, ReplayDisposition, ReplayEnvelope,
     ReplayKindId, ReplayScope, ResponseStateDisposition, RetentionDisposition, SystemClock,
-    ToolChoice, ToolPresentationMode,
+    ToolChoice,
 };
 use std::num::NonZeroU64;
 
 fn behavior() -> TestResult<ProviderBehaviorConfiguration> {
     Ok(ProviderBehaviorConfiguration {
         processing_tier: ProcessingTierDisposition::Standard,
-        tool_mode: ToolPresentationMode::Direct,
         reasoning_effort: ReasoningEffortDisposition::Enabled(ReasoningEffort::Low),
         reasoning_summary: ReasoningSummaryDisposition::Auto,
         reasoning_include: ReasoningIncludeDisposition::EncryptedContent,

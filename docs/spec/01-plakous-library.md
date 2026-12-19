@@ -1797,8 +1797,8 @@ row, `hide` resolves it by exact id without listing it, and `none` refuses
 it outright. The row's own tool mode, with a missing one read as Direct,
 selects Direct, Code Mode or CodeModeOnly. A CodeModeOnly row admits either
 ordinary Direct tools without `exec` or `wait`, or exactly `exec` and `wait`
-under the Direct tool mode, which is how a hosted line presents Code Mode as
-its own tools. A row that needs a newer client,
+presented directly, which is how a hosted line presents Code Mode as its own
+tools. A row that needs a newer client,
 names an unrecognized visibility or tool mode, or loses text, local tools or
 named reasoning is contract drift, typed `CompatibilityDrift`, not absence
 or permission to adapt. If none survives and any drifted, refuse the route
@@ -4520,14 +4520,12 @@ the epoch-42 cut and older stores are refused in place (chapter 00), so the
 agent decodes none of them. The stored encodings keep only names that change
 at a later format cut:
 
-- `ToolPresentationMode::{LocalComposition, LocalCompositionOnly}` in the
-  model crate;
 - `FeedOperationKind::CodeCell` and `FeedCallerLineage::LocalProgrammatic`.
 
-Creating or reopening a session refuses with `IncompatibleSession` when its
-provider configuration names a non-Direct tool mode (`holds_retired_composition`
-in `crates/core/agent/src/manifest/revalidation.rs`). The refusal dispatches
-nothing, and the session stays readable.
+Provider configuration has no tool-surface mode: every configured tool is
+presented directly. A Codex catalog row whose tool mode is `code_mode` needs
+local composition, so its resolver admits no configuration; a
+`code_mode_only` row admits what a `direct` row admits.
 
 ### 9.3 Session-owned named state
 

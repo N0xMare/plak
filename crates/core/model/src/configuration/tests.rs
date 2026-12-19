@@ -47,7 +47,6 @@ fn retention() -> Result<RetentionDisposition, crate::IdentityError> {
 fn behavior() -> Result<ProviderBehaviorConfiguration, crate::IdentityError> {
     Ok(ProviderBehaviorConfiguration {
         processing_tier: ProcessingTierDisposition::Standard,
-        tool_mode: ToolPresentationMode::Direct,
         reasoning_effort: ReasoningEffortDisposition::Disabled,
         reasoning_summary: ReasoningSummaryDisposition::Omit,
         reasoning_include: ReasoningIncludeDisposition::Omit,
@@ -800,40 +799,6 @@ fn selected_and_effective_behavior_cannot_disagree() -> TestResult {
 }
 
 #[test]
-fn tool_presentation_mode_rotates_selected_and_effective_identity() -> TestResult {
-    let direct = behavior()?;
-    let selected_direct = SelectedProviderConfiguration::new(route()?, direct.clone())?;
-    let effective_direct = compile_identity_case(EffectiveIdentityCase::default())?;
-
-    let mut composition_only = direct;
-    composition_only.tool_mode = ToolPresentationMode::LocalCompositionOnly;
-    let selected_composition =
-        SelectedProviderConfiguration::new(route()?, composition_only.clone())?;
-    let descriptor = descriptor()?;
-    let effective_composition = EffectiveProviderConfiguration::compile(
-        &selected_composition,
-        descriptor.clone(),
-        implementation()?,
-        stable_authority(&descriptor)?,
-        composition_only,
-        family_policy(b"policy-one")?,
-    )?;
-
-    assert_ne!(selected_direct.identity(), selected_composition.identity());
-    assert_ne!(
-        effective_direct.effective_identity(),
-        effective_composition.identity()
-    );
-    let round_trip: SelectedProviderConfiguration =
-        serde_json::from_slice(&serde_json::to_vec(&selected_composition)?)?;
-    assert_eq!(
-        round_trip.behavior().tool_mode,
-        ToolPresentationMode::LocalCompositionOnly
-    );
-    Ok(())
-}
-
-#[test]
 fn a_tool_without_an_mcp_owner_admits_local_and_mcp_projections() -> TestResult {
     let direct = configured_tool("lookup")?;
     let mcp = ToolExecutionOwner::Mcp {
@@ -966,7 +931,6 @@ fn missing_tampered_and_cross_bound_values_fail_closed() -> TestResult {
 #[test]
 fn generic_capability_mismatch_is_rejected() -> TestResult {
     let selected_behavior = ProviderBehaviorConfiguration {
-        tool_mode: ToolPresentationMode::Direct,
         cache: CachePolicy::Enabled,
         ..behavior()?
     };

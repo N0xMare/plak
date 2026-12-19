@@ -553,11 +553,11 @@ pub mod model {
         SummarizedTurns, Support, SystemClock, SystemIdGenerator, TextBlock, TextDelta, TextPhase,
         Timestamp, ToolCallBlock, ToolCallState, ToolCallerLineage, ToolChoice, ToolConcurrency,
         ToolCorrelation, ToolDefinition, ToolEffect, ToolExecutionOwner, ToolInputContract,
-        ToolInputDelta, ToolName, ToolOutputContract, ToolPresentationMode, ToolResourceKey,
-        ToolResultBlock, ToolResultKind, ToolResultPart, ToolResultUpdateBlock, TurnId, TurnOrigin,
-        Usage, UsageUpdate, Utf8TextContractV1, ValidatedRequestPlan, ValidationError,
-        WorkingProjection, WorkingProjectionLimits, context_occupancy_tokens, hex_lower,
-        now_unix_millis, now_unix_secs, sha256_bytes, sha256_hex,
+        ToolInputDelta, ToolName, ToolOutputContract, ToolResourceKey, ToolResultBlock,
+        ToolResultKind, ToolResultPart, ToolResultUpdateBlock, TurnId, TurnOrigin, Usage,
+        UsageUpdate, Utf8TextContractV1, ValidatedRequestPlan, ValidationError, WorkingProjection,
+        WorkingProjectionLimits, context_occupancy_tokens, hex_lower, now_unix_millis,
+        now_unix_secs, sha256_bytes, sha256_hex,
     };
 }
 /// External cloud agents: the provider seam, the Amp Threads API v2 client

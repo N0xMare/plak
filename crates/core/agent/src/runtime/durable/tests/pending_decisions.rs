@@ -316,7 +316,6 @@ fn v2_direct_builder(
         1,
         ReasoningEffortDisposition::Disabled,
         None,
-        ToolPresentationMode::Direct,
         false,
     )?;
     let profile = HarnessProfileSpecBuilder::new()

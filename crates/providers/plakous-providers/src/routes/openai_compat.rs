@@ -22,7 +22,7 @@ use plakous_model::{
     ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningSummaryDisposition,
     ReplayDisposition, ResolvedModelDescriptor, ResolvedProviderAuthorityBinding,
     ResponseStateDisposition, RetentionDisposition, RouteId, RuntimeModelAuthority,
-    SelectedProviderConfiguration, Support, Timestamp, ToolChoice, ToolPresentationMode,
+    SelectedProviderConfiguration, Support, Timestamp, ToolChoice,
 };
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -378,7 +378,6 @@ impl ChatClient {
         )?;
         let behavior = ProviderBehaviorConfiguration {
             processing_tier: ProcessingTierDisposition::Standard,
-            tool_mode: ToolPresentationMode::Direct,
             reasoning_effort: ReasoningEffortDisposition::Disabled,
             reasoning_summary: ReasoningSummaryDisposition::Omit,
             reasoning_include: ReasoningIncludeDisposition::Omit,

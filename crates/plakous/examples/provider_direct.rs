@@ -25,7 +25,6 @@ use plakous::model::{
     ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderStorageDisposition,
     ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningSummaryDisposition,
     ReplayDisposition, ResponseStateDisposition, RetentionDisposition, ToolChoice,
-    ToolPresentationMode,
 };
 use plakous::openrouter::{ApiKey, OpenRouterChatClient};
 use plakous::tools::{ToolRegistryBuilder, WorkspacePolicy};
@@ -69,7 +68,6 @@ async fn main() -> Fallible<()> {
     )?;
     let behavior = ProviderBehaviorConfiguration {
         processing_tier: ProcessingTierDisposition::Standard,
-        tool_mode: ToolPresentationMode::Direct,
         reasoning_effort: ReasoningEffortDisposition::Disabled,
         reasoning_summary: ReasoningSummaryDisposition::Omit,
         reasoning_include: ReasoningIncludeDisposition::Omit,
