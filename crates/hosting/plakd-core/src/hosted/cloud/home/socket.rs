@@ -369,7 +369,8 @@ pub struct Attached {
     /// The account budget the turn's model request was shown waiting on.
     #[serde(default)]
     pub waiting: Option<String>,
-    /// The queue view the client was last sent.
+    /// The digest of the queue view the client was last sent; the view
+    /// itself can outgrow the socket's attachment.
     #[serde(default)]
     pub queue: Option<String>,
     /// The tree revision the client was last sent, once it asked for one.

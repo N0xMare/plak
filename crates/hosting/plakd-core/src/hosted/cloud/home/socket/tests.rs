@@ -3989,3 +3989,36 @@ async fn a_message_queued_while_a_refresh_fails_is_still_answered() {
     assert_eq!(saved(&sockets)["retry"], NOW + 500);
     assert_eq!(sent(&sockets), [[pong(1)]]);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_queue_larger_than_an_attachment_is_saved_as_its_digest() {
+    let sockets = attached(None);
+    let tree = format!("tree:{TREE}");
+    let follow_up = "x".repeat(2_000);
+    let ids: Vec<String> = (0..16).map(|i| format!("q{i}")).collect();
+    let items: Vec<_> = ids
+        .iter()
+        .map(|id| (id.as_str(), 1, follow_up.as_str()))
+        .collect();
+    let view = queue_view(&items).to_string();
+    let mark = |seq: u64| json!({"generation": "1", "seq": seq}).to_string();
+    let queue = || Noted {
+        queue: true,
+        ..Noted::default()
+    };
+    sockets.queue_changed(&tree, "l1", &mark(1), &view).unwrap();
+    sockets.refreshed(&0, queue()).await.unwrap();
+    let frames = sent(&sockets);
+    assert_eq!(frames[0][0]["observation"]["kind"], "queue_snapshot");
+    // The client got the whole view; the socket keeps far less than it.
+    let attachment = sockets.host().attachment.borrow().clone().unwrap();
+    assert!(
+        view.len() > 32_000 && attachment.len() < 2_048,
+        "{}",
+        attachment.len()
+    );
+    // The same view at a later mark is not sent again.
+    sockets.queue_changed(&tree, "l1", &mark(2), &view).unwrap();
+    sockets.refreshed(&0, queue()).await.unwrap();
+    assert_eq!(sent(&sockets), NOTHING);
+}

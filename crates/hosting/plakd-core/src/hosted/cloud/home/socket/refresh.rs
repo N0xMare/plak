@@ -19,6 +19,7 @@ use crate::hosted::cloud::home::wire::{
 
 use crate::hosted::cloud::line::{QueueEdit, QueueView};
 use crate::hosted::cloud::{Error, Result};
+use crate::hosted::sessions::digest_parts;
 
 /// The directory sessions that changed since a socket's last refresh.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -857,7 +858,8 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
         let Some(key) = key else {
             return Ok(false);
         };
-        if !force && node.queue.as_ref() == Some(&key) {
+        let digest = digest_parts(&[&key]);
+        if !force && node.queue.as_ref() == Some(&digest) {
             return Ok(false);
         }
         let seq = node.seq + 1;
@@ -867,7 +869,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
         }
         if self.send(&[frame])? {
             node.seq = seq;
-            node.queue = Some(key);
+            node.queue = Some(digest);
         }
         Ok(false)
     }

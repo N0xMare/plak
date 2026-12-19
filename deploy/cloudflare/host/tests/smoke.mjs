@@ -39,16 +39,29 @@ export class Home extends inspectable(WorkerHome) {
         const socket = this.ctx.getWebSockets().find(socket => socket.deserializeAttachment()?.node);
         const state = socket.deserializeAttachment();
         const tag = this.ctx.getTags(socket)[0];
+        // Every saved field at the largest value Home saves: a u64 or i64
+        // crosses JavaScript as a number, ids and generations as decimal
+        // text, and the open agent's mark as the JSON text Rust wrote.
+        const u64 = 18446744073709551615;
+        const i64 = 9223372036854775807;
         const wide = "18446744073709551615";
-        const large = Number.MAX_SAFE_INTEGER;
-        Object.assign(state, { principal: "p".repeat(320), exp: large, retry: large,
-            generation: wide, checked: wide, next: large, rateAt: large, outputAt: large,
+        const hex = length => "f".repeat(length);
+        const rowKey = `{"anchor":${wide},"lane":"runtime","ordinal":4294967295}`;
+        const mark = `{"revision":${wide},"session":"${crypto.randomUUID()}","cursor":${wide},`
+            + `"nested":${wide},"start":${rowKey},"end":${rowKey},"sealed":"${hex(32)}",`
+            + `"keys":"${hex(32)}","tail":"${hex(32)}"}`;
+        Object.assign(state, { principal: "p".repeat(320), exp: i64, retry: i64,
+            generation: wide, checked: wide, next: u64, rateAt: i64, outputAt: i64,
             rate: 59.99999999999999, outputBytes: 8388607.999999999,
             ids: Array.from({ length: 9 }, () => [wide, wide]),
-            watch: { attachment: large, seq: large, include_archived: true } });
+            watch: { attachment: u64, seq: u64, include_archived: true } });
+        // A wait label is at most 128 UTF-16 units; control characters
+        // escape to six bytes each.
         Object.assign(state.node, { agent_id: "a".repeat(128), tree_id: "t".repeat(128), line: "l".repeat(64),
-            attachment: large, seq: large, cursor: wide, turn, terminal: turn, live: large,
-            liveStart: large, liveBytes: 65_536, liveOffset: 65_536, baselines: large });
+            attachment: u64, seq: u64, cursor: wide, turn, terminal: turn, live: u64,
+            liveStart: u64, liveBytes: Number.MAX_SAFE_INTEGER, liveOffset: 65_536, baselines: u64,
+            waiting: "\u0001".repeat(128), queue: hex(64), topologyRev: u64,
+            agent: { id: "a".repeat(128), mark } });
         return { tag, bytes: new TextEncoder().encode(JSON.stringify(state)).byteLength };
     }
     primeRunner() {
@@ -841,7 +854,11 @@ export const wire = {
         const attachment = attached.outcome.ok.attachment;
         const metadata = await home.socketMetadata();
         check(/^[a-f0-9]{64}$/.test(metadata.tag), "principal is tagged by digest");
-        check(metadata.bytes < 1900, "worst-case attachment has margin below 2048 bytes: " + metadata.bytes);
+        // The platform keeps at most 16,384 bytes per socket. A quarter of it
+        // leaves a field that grows without a cap failing here long before
+        // a socket's save could close it.
+        check(metadata.bytes < 4096, "worst-case attachment stays under a quarter of the 16,384-byte limit: "
+            + metadata.bytes);
 
         client.req(3, { op: "watch_sessions" });
         const watch = (await client.read(frame => frame.id === 3)).outcome.ok.attachment;
@@ -1455,6 +1472,14 @@ export const refresh = {
         await home.closeLiveStream(stream.dst, lineKey);
         check(await projectQueue(1, queueView("q4", "reopened")) === "applied", "a closed line's view is forgotten");
         await client.read(frame => frame.observation?.kind === "queue_snapshot" && frame.observation.body.items[0].id === "q4");
+        // A queue larger than the socket's attachment is sent and kept open.
+        const followUps = Array.from({ length: 8 }, (_, i) => ({ id: "f" + i, revision: 1, text: "x".repeat(2_000) }));
+        check(await projectQueue(2, { items: followUps, paused: false }) === "applied", "a large queue view applied");
+        const large = await client.read(frame => frame.observation?.kind === "queue_snapshot" && frame.observation.body.items.length === 8);
+        client.req(40, { op: "ping" });
+        await client.read(frame => frame.id === 40);
+        check(large.observation.body.items[7].text.length === 2_000 && client.socket.readyState === WebSocket.OPEN,
+            "a queue larger than the socket attachment keeps the socket open");
 
         // A second client attaching reads the queue from its line when Home
         // holds none.
