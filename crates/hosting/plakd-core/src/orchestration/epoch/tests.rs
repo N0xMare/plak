@@ -1,21 +1,34 @@
 use super::*;
 use crate::orchestration::tree::text::PLAK_DELEGATION_EXPLICIT;
 
-/// An epoch whose templates list no optional tools serializes and
-/// digests exactly as it did before cards could carry tools: the fixture
-/// hashes were taken from the encoder that predates the two fields.
+/// The stored snapshot and its digest cover the bind authority and nothing
+/// the cut retired. The digest was computed outside this crate, as SHA-256
+/// of the sorted, compact JSON of every field but the digest.
 #[test]
-fn an_epoch_without_tools_keeps_its_pre_tool_encoding_and_digest() {
-    const PRE_TOOL_JSON_SHA256: &str =
-        "9c08a5f8a5cae045d5ad9e3654bdd16e9734ea8cf739f1d57877dcd6a6287110";
-    const PRE_TOOL_DIGEST: &str =
-        "af96b17cbebc7f36cdd4c5388742ef90b1400e6c8bbe32d53ade5a65eb94ebf3";
+fn an_epoch_encodes_and_digests_only_its_bind_authority() {
+    const JSON_SHA256: &str = "794ad71fb002c13eec951cd6036b44de7045bf2ad1a2049e45b9c61dddb0070b";
+    const DIGEST: &str = "25779764ace91e71aded0b75e7b8350037da8bcb28fa7c436302717d2feaadcb";
     let snapshot = OrchestrationSnapshot::freeze(RosterInput::test_working_set("fixture-tuple"));
     let json = serde_json::to_string(&snapshot).unwrap();
-    assert_eq!(sha256_hex(&[json.as_bytes()]), PRE_TOOL_JSON_SHA256);
-    assert_eq!(snapshot.digest, PRE_TOOL_DIGEST);
-    assert!(!json.contains("\"tools\""));
-    assert!(!json.contains("tool_sections"));
+    assert_eq!(sha256_hex(&[json.as_bytes()]), JSON_SHA256);
+    assert_eq!(snapshot.digest, DIGEST);
+    for retired in [
+        "writer_mode",
+        "workspace_budget_mib",
+        "child_retention",
+        "max_agents_per_cell",
+        "require_review_evidence",
+        "transient_resumes",
+        "templates_digest",
+        "bind_hints",
+        "tool_sections",
+        "\"tools\"",
+    ] {
+        assert!(!json.contains(retired), "{retired}");
+    }
+    let mut stored: serde_json::Value = serde_json::from_str(&json).unwrap();
+    stored["transient_resumes"] = serde_json::json!(1);
+    assert!(serde_json::from_value::<OrchestrationSnapshot>(stored).is_err());
 }
 
 /// A card's runner is placement authority: set, it is inside the stored
@@ -46,14 +59,14 @@ fn a_card_runner_is_inside_the_snapshot_and_digest_only_when_set() {
     );
 }
 
-/// A card's tool list and the frozen tool tables are bind authority:
-/// both roll the digest, both round-trip through the stored JSON.
+/// A card's tool list is bind authority: it rolls the digest and
+/// round-trips through the stored JSON.
 #[test]
-fn frozen_tools_and_tool_tables_are_inside_the_digest() {
+fn frozen_tools_are_inside_the_digest() {
     let base = RosterInput::test_working_set("fixture-tuple");
     let plain = OrchestrationSnapshot::freeze(base.clone());
 
-    let mut with_card_tools = base.clone();
+    let mut with_card_tools = base;
     let review = TemplateName::parse("review").unwrap();
     with_card_tools.templates.get_mut(&review).unwrap().tools =
         vec!["web_search".to_owned(), "mcp:github".to_owned()];
@@ -61,28 +74,10 @@ fn frozen_tools_and_tool_tables_are_inside_the_digest() {
     assert_ne!(carded.digest, plain.digest);
     assert!(carded.digest_matches());
 
-    let mut with_tables = base;
-    with_tables.tool_sections = BTreeMap::from([(
-        "mcp_servers.github".to_owned(),
-        "[mcp_servers.github]\ntransport = \"stdio\"\n".to_owned(),
-    )]);
-    let tabled = OrchestrationSnapshot::freeze(with_tables.clone());
-    assert_ne!(tabled.digest, plain.digest);
-    with_tables.tool_sections.insert(
-        "mcp_servers.github".to_owned(),
-        "[mcp_servers.github]\ntransport = \"http\"\n".to_owned(),
-    );
-    assert_ne!(
-        OrchestrationSnapshot::freeze(with_tables).digest,
-        tabled.digest
-    );
-
-    for snapshot in [carded, tabled] {
-        let json = serde_json::to_string(&snapshot).unwrap();
-        let reread: OrchestrationSnapshot = serde_json::from_str(&json).unwrap();
-        assert_eq!(reread, snapshot);
-        assert!(reread.digest_matches());
-    }
+    let json = serde_json::to_string(&carded).unwrap();
+    let reread: OrchestrationSnapshot = serde_json::from_str(&json).unwrap();
+    assert_eq!(reread, carded);
+    assert!(reread.digest_matches());
 }
 
 #[test]
@@ -209,21 +204,4 @@ fn the_digest_covers_the_closure_and_the_working_set() {
         .spawns
         .push(name("review"));
     assert!(!edited.digest_matches());
-}
-
-/// The frozen agents-per-cell bound is lower-only, and the ceiling is left
-/// out of the stored snapshot so older digests still match.
-#[test]
-fn the_agents_per_cell_bound_is_lower_only_and_the_ceiling_is_not_written() {
-    let frozen = |value| {
-        let mut input = RosterInput::test_working_set("fixture-tuple");
-        input.bounds.max_agents_per_cell = value;
-        OrchestrationSnapshot::freeze(input)
-    };
-    for (configured, frozen_bound) in [(0, 1), (1, 1), (3, 3), (8, 8), (u16::MAX, 8)] {
-        assert_eq!(frozen(configured).max_agents_per_cell, frozen_bound);
-    }
-    let json = |value| serde_json::to_string(&frozen(value)).unwrap();
-    assert!(!json(8).contains("max_agents_per_cell"));
-    assert!(json(3).contains("\"max_agents_per_cell\":3"));
 }

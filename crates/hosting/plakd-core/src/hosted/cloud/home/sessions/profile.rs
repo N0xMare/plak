@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use plakd_wire_types::HostedSettings;
 use plakd_wire_types::topology::TemplateName;
@@ -7,9 +7,7 @@ use plakous::model::{ProcessingTierDisposition, ProviderServiceTierId};
 use super::NewSession;
 use crate::hosted::account::AccountRef;
 use crate::hosted::line_settings::{HostedSettingsError, resolve_profile};
-use crate::orchestration::epoch::{
-    BindHints, OrchestrationSnapshot, RootBind, RosterBinding, RosterInput,
-};
+use crate::orchestration::epoch::{OrchestrationSnapshot, RootBind, RosterBinding, RosterInput};
 use plakd_wire_types::CompositionSelection;
 
 /// The native config parser already resolved the template/profile inputs.
@@ -86,10 +84,9 @@ pub(super) fn freeze_profile(
     input.bounds.max_children = bound(orchestration.max_children);
     input.bounds.max_nodes = bound(orchestration.max_nodes);
     input.workspace_idle_seconds = bound(orchestration.workspace_idle_seconds);
-    input.workspace_budget_mib = bound(orchestration.workspace_budget_mib);
     input.root = RootBind {
         template: Some(name.to_owned()),
-        account: root_account.clone(),
+        account: root_account,
         tuple_id: root.model.clone(),
         effort: root.effort.clone(),
         delegation: root.delegation,
@@ -146,15 +143,6 @@ pub(super) fn freeze_profile(
             },
         );
     }
-    input.bind_hints = BindHints::new(
-        input
-            .templates
-            .values()
-            .map(|card| card.account.clone())
-            .chain([root_account])
-            .collect(),
-        BTreeSet::new(),
-    );
     let composition = profile_composition.unwrap_or(root.composition);
     Ok((OrchestrationSnapshot::freeze(input), composition))
 }

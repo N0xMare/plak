@@ -19,9 +19,9 @@
 //! one durable id, and a `revision` that advances on every mutation and is the
 //! store's compare-and-swap token.
 //!
-//! An **epoch** is the tree's frozen bind authority: the root bind, the five
-//! `[orchestration]` bounds, the working set of template cards, the product's
-//! account roster, and a digest over all of it. It is frozen at genesis, so
+//! An **epoch** is the tree's frozen bind authority: the root bind, the
+//! `[orchestration]` bounds, the working set of template cards, and a digest
+//! over all of it. It is frozen at genesis, so
 //! editing `config.toml` or a template file mid-tree changes nothing until a
 //! successor epoch installs — which only a quiescent tree admits.
 //!

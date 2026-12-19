@@ -286,17 +286,6 @@ fn spawn_wires_parent_peer_to_child_and_adopt_follows_may_adopt() {
 }
 
 #[test]
-fn writer_mode_parse_is_closed_to_single_lease() {
-    assert_eq!(
-        WriterMode::parse("single_lease"),
-        Ok(WriterMode::SingleLease)
-    );
-    assert!(WriterMode::parse("shared_cwd_mutate").is_err());
-    assert!(WriterMode::parse("yolo").is_err());
-    assert_eq!(WriterMode::SingleLease.as_str(), "single_lease");
-}
-
-#[test]
 fn wait_defaults_to_five_minutes_and_clamps_to_one_hour() {
     let ok = WaitAgentsRequest {
         agent_ids: Some(vec!["a".into()]),

@@ -2544,14 +2544,12 @@ fn start_prompts_name_the_childs_composition_and_machine() {
 /// before its line has reported a presentation; a Direct row is not.
 #[test]
 fn a_first_start_follows_the_api_rows_tool_mode() {
-    use crate::orchestration::epoch::BindHints;
     use plakd_wire_types::selection::CompositionSelection;
 
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let tree = reopen(dir, 10);
     let mut roster = RosterInput::test_working_set("fixture-tuple");
-    roster.bind_hints = BindHints::from_names(&[RosterInput::TEST_ACCOUNT, "openai"], &[]);
     for (template, model) in [("review", "gpt-6.2-sol"), ("explore", "gpt-5.5")] {
         let name = crate::orchestration::protocol::TemplateName::parse(template).unwrap();
         let card = roster.templates.get_mut(&name).unwrap();
@@ -2593,14 +2591,12 @@ fn a_first_start_follows_the_api_rows_tool_mode() {
 /// the row reported presenting, and is Direct before any has.
 #[test]
 fn a_first_start_follows_what_a_line_on_its_row_presented() {
-    use crate::orchestration::epoch::BindHints;
     use plakd_wire_types::selection::CompositionSelection;
 
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path();
     let tree = reopen(dir, 10);
     let mut roster = RosterInput::test_working_set("fixture-tuple");
-    roster.bind_hints = BindHints::from_names(&[RosterInput::TEST_ACCOUNT, "codex"], &[]);
     for template in ["review", "explore"] {
         let name = crate::orchestration::protocol::TemplateName::parse(template).unwrap();
         let card = roster.templates.get_mut(&name).unwrap();

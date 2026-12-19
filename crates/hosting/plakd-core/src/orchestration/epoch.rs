@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::orchestration::protocol::{
     DEFAULT_DIRECT_CHILDREN, DEFAULT_GRANT_DEPTH, DEFAULT_TREE_ATTEMPTS, DEFAULT_TREE_NODES,
     Delegation, MAX_DIRECT_CHILDREN, MAX_TREE_ATTEMPTS, MAX_TREE_DEPTH, MAX_TREE_NODES,
-    TemplateName, Tier, WriterMode,
+    TemplateName, Tier,
 };
 use crate::orchestration::tree::text::{
     PLAK_TEMPLATE_CARDS_HEADER, PLAK_TEMPLATE_CARDS_NONE, delegation_policy_sentence,
@@ -30,8 +30,8 @@ use plakous::model::ProcessingTierDisposition;
 pub struct RosterBinding {
     /// Template file name this binding was frozen from.
     pub template: String,
-    /// The account this card binds; it must be in the epoch's
-    /// [`BindHints`]. A child never takes its caller's account.
+    /// The account this card binds. A child never takes its caller's
+    /// account.
     pub account: String,
     /// The exact model this card binds.
     pub tuple_id: String,
@@ -174,65 +174,13 @@ const fn yes_no(value: bool) -> &'static str {
     if value { "yes" } else { "no" }
 }
 
-/// The product's account roster, frozen into the epoch.
-///
-/// The tree admits or refuses a template's pinned account by *membership*
-/// alone: it never spells an account name, so which accounts exist and which
-/// speak no native protocol are the product's
-/// facts, supplied once at freeze time. Empty sets mean the epoch pins
-/// nothing — every binding is refused — which is what the bootstrap
-/// placeholder wants.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct BindHints {
-    /// Accounts a template binding may pin at all.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pinnable: BTreeSet<String>,
-    /// Accounts on which no model admits `native-ptc`, so such a card is
-    /// refused at spawn. An account that admits it on some models only (the
-    /// OpenAI API's CodeModeOnly rows) is not listed: the product decides
-    /// that per model when it pins the child.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    no_native_protocol: BTreeSet<String>,
-}
-
-impl BindHints {
-    /// The product's roster as two membership sets.
-    #[must_use]
-    pub fn new(pinnable: BTreeSet<String>, no_native_protocol: BTreeSet<String>) -> Self {
-        Self {
-            pinnable,
-            no_native_protocol,
-        }
-    }
-
-    /// No account is pinnable: the bootstrap placeholder, and any epoch whose
-    /// `snapshot_json` predates the hints.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.pinnable.is_empty() && self.no_native_protocol.is_empty()
-    }
-
-    /// Hints built from two name lists, for a test fixture.
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub fn from_names(pinnable: &[&str], no_native_protocol: &[&str]) -> Self {
-        let set = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
-        Self::new(set(pinnable), set(no_native_protocol))
-    }
-}
-
 /// Genesis freeze of root bind + working set. Child bind reads this, not a
 /// later `config.toml` load.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OrchestrationSnapshot {
     /// Frozen checkout reclamation policy.
     pub workspace_idle_seconds: u16,
-    /// Soft disk budget over this tree's fork checkouts, in MiB.
-    pub workspace_budget_mib: u16,
-    /// Age bound for dormant child conversations, in days.
-    pub child_retention_days: u16,
-    /// Count bound for retained dormant child conversations.
-    pub child_retention_count: u16,
     /// Content digest over the epoch's bind authority; `digest_matches`
     /// recomputes it, so a snapshot edited in the file is detectable.
     pub digest: String,
@@ -248,9 +196,6 @@ pub struct OrchestrationSnapshot {
     /// The root's reasoning effort, when it named one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_effort: Option<String>,
-    /// Whether one lease or many may write the launch checkout for this epoch.
-    ///
-    pub writer_mode: WriterMode,
     /// Frozen bounds for this epoch. Genesis may only lower the appendix
     /// ceilings (4 / 64 / 65); running nodes stays at the appendix value.
     /// Deepest descendant this epoch admits.
@@ -261,74 +206,15 @@ pub struct OrchestrationSnapshot {
     pub max_nodes: u8,
     /// Attempts this epoch may open; lower-only against
     /// `MAX_TREE_ATTEMPTS`.
-    #[serde(default = "default_max_attempts")]
     pub max_attempts: u16,
-    /// The configured agents-per-Code-Mode-cell bound, clamped into
-    /// `1..=MAX_AGENTS_PER_CELL`. No host enforces it; stored epochs and
-    /// their digests carry it, so it stays until a format cut. Written only
-    /// when it departs from the ceiling.
-    #[serde(
-        default = "default_max_agents_per_cell",
-        skip_serializing_if = "is_default_max_agents_per_cell"
-    )]
-    pub max_agents_per_cell: u16,
-    /// Always false. Review evidence was retired; stored epochs, their
-    /// digests and session exports still carry the field.
-    #[serde(default)]
-    pub require_review_evidence: bool,
-    /// Retired: nothing reads it. Every epoch stores and digests it, so a
-    /// fresh epoch still records [`STORED_TRANSIENT_RESUMES`].
-    pub transient_resumes: u8,
     /// The root's spawn menu: `[roster] working_set`.
     pub working_set: BTreeSet<TemplateName>,
     /// One frozen binding per template in the epoch's closure: the working
     /// set plus every template reachable through `spawns` lists.
     pub roster: BTreeMap<TemplateName, RosterBinding>,
-    /// Digest of the resolved template contents behind `roster` and the root
-    /// template, so a template file edit rolls the epoch digest.
-    #[serde(default)]
-    pub templates_digest: String,
     /// The root template's `delegation`, frozen so the root renders a policy
     /// sentence even when its template is not itself in the working set.
-    #[serde(default)]
     pub root_delegation: Delegation,
-    /// The product's account roster for this epoch. Bind
-    /// authority for every pinned template account; the tree only checks
-    /// membership.
-    #[serde(default, skip_serializing_if = "BindHints::is_empty")]
-    pub bind_hints: BindHints,
-    /// The canonical rendering of every `[tools.<name>]` and
-    /// `[mcp_servers.<id>]` table the closure and the root template reach,
-    /// keyed `tools.<name>` / `mcp_servers.<id>`. A child binds these, never
-    /// the live file, so editing an MCP command mid-epoch changes nothing in
-    /// a running tree. Inside the digest only when non-empty, so an epoch
-    /// without optional tools keeps the encoding and digest it always had.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub tool_sections: BTreeMap<String, String>,
-}
-
-const fn default_max_attempts() -> u16 {
-    DEFAULT_TREE_ATTEMPTS as u16
-}
-
-/// The `transient_resumes` every fresh epoch records: the value every
-/// stored epoch carries, kept so the epoch's encoding and digest stay as
-/// they were.
-pub const STORED_TRANSIENT_RESUMES: u8 = 1;
-
-/// The frozen `max_agents_per_cell` ceiling and default.
-const MAX_AGENTS_PER_CELL: u16 = 8;
-
-const fn default_max_agents_per_cell() -> u16 {
-    MAX_AGENTS_PER_CELL
-}
-
-#[allow(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "serde skip_serializing_if takes a reference"
-)]
-fn is_default_max_agents_per_cell(value: &u16) -> bool {
-    *value == MAX_AGENTS_PER_CELL
 }
 
 /// Root bind frozen into a snapshot.
@@ -362,7 +248,7 @@ impl RootBind {
     }
 }
 
-/// The five configured `[orchestration]` bounds.
+/// The four configured `[orchestration]` bounds.
 /// Each is lower-only against its hard ceiling and is clamped
 /// at [`OrchestrationSnapshot::freeze`], never accepted above it. `u16` so a
 /// config can *ask* for more and be told no by the clamp rather than by the
@@ -381,8 +267,6 @@ pub struct EpochBounds {
     pub max_nodes: u16,
     /// Attempts the epoch may open.
     pub max_attempts: u16,
-    /// Agents one Code Mode cell may admit.
-    pub max_agents_per_cell: u16,
 }
 
 impl EpochBounds {
@@ -392,7 +276,6 @@ impl EpochBounds {
         max_children: DEFAULT_DIRECT_CHILDREN as u16,
         max_nodes: DEFAULT_TREE_NODES as u16,
         max_attempts: DEFAULT_TREE_ATTEMPTS as u16,
-        max_agents_per_cell: MAX_AGENTS_PER_CELL,
     };
 }
 
@@ -402,43 +285,23 @@ impl Default for EpochBounds {
     }
 }
 
-/// Everything one tree epoch freezes: the root bind, the
-/// occupancy mode, the bounds, the working set as
-/// already-resolved cards, and a digest over the template contents behind
-/// them. The tree reads nothing else — not a `ProductConfig`, not a template
+/// Everything one tree epoch freezes: the root bind, the bounds and the
+/// working set as already-resolved cards. The tree reads nothing else — not a `ProductConfig`, not a template
 /// file — so the product builds one of these (`from_product_config`) and the
 /// epoch is bind authority from then on.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RosterInput {
     /// Dormant-checkout idle delay, in seconds.
     pub workspace_idle_seconds: u16,
-    /// Soft budget over fork checkouts, in MiB.
-    pub workspace_budget_mib: u16,
-    /// Age bound for dormant child conversations, in days.
-    pub child_retention_days: u16,
-    /// Count bound for retained dormant child conversations.
-    pub child_retention_count: u16,
     /// What the session bound the root to.
     pub root: RootBind,
-    /// Whether one lease or many may write the launch checkout.
-    pub writer_mode: WriterMode,
-    /// The five bounds as written; `freeze` clamps them.
+    /// The four bounds as written; `freeze` clamps them.
     pub bounds: EpochBounds,
     /// The root's spawn menu, `[roster] working_set`.
     pub working_set: BTreeSet<TemplateName>,
     /// One resolved card per template in the closure: the working set plus
     /// every template reachable through `spawns` lists.
     pub templates: BTreeMap<TemplateName, RosterBinding>,
-    /// Digest over the resolved template contents behind `templates` and the
-    /// root template, so a template file edit rolls the epoch digest.
-    pub templates_digest: String,
-    /// The product's account roster, so the tree spells no
-    /// account name of its own.
-    pub bind_hints: BindHints,
-    /// The canonical rendering of every tool table the closure and the root
-    /// template reach, keyed `tools.<name>` / `mcp_servers.<id>`; see
-    /// [`OrchestrationSnapshot::tool_sections`].
-    pub tool_sections: BTreeMap<String, String>,
 }
 
 impl RosterInput {
@@ -449,16 +312,9 @@ impl RosterInput {
         Self {
             root: RootBind::tuple_only(tuple_id),
             workspace_idle_seconds: 600,
-            workspace_budget_mib: 4096,
-            child_retention_days: 7,
-            child_retention_count: 128,
-            writer_mode: WriterMode::SingleLease,
             bounds: EpochBounds::DEFAULT,
             working_set: BTreeSet::new(),
             templates: BTreeMap::new(),
-            templates_digest: String::new(),
-            bind_hints: BindHints::default(),
-            tool_sections: BTreeMap::new(),
         }
     }
 
@@ -475,7 +331,6 @@ impl RosterInput {
     pub fn test_working_set(tuple_id: impl Into<String>) -> Self {
         let tuple_id = tuple_id.into();
         let mut input = Self::unpinned(tuple_id.clone());
-        input.bind_hints = BindHints::from_names(&[Self::TEST_ACCOUNT], &[]);
         let parse = |name: &str| {
             TemplateName::parse(name)
                 .unwrap_or_else(|error| unreachable!("test template names are valid: {error}"))
@@ -515,91 +370,54 @@ impl OrchestrationSnapshot {
         let RosterInput {
             root,
             workspace_idle_seconds,
-            workspace_budget_mib,
-            child_retention_days,
-            child_retention_count,
-            writer_mode,
             bounds,
             working_set,
             templates,
-            templates_digest,
-            bind_hints,
-            tool_sections,
         } = input;
         let mut snapshot = Self {
             digest: String::new(),
             workspace_idle_seconds,
-            workspace_budget_mib,
-            child_retention_days,
-            child_retention_count,
             root_delegation: root.delegation,
             root_template: root.template,
             root_account: root.account,
             root_tuple: root.tuple_id,
             root_effort: root.effort,
-            writer_mode,
             max_depth: clamp_bound(bounds.max_depth, MAX_TREE_DEPTH),
             max_children: clamp_bound(bounds.max_children, MAX_DIRECT_CHILDREN as u8),
             max_nodes: clamp_bound(bounds.max_nodes, MAX_TREE_NODES as u8),
             max_attempts: bounds.max_attempts.clamp(1, MAX_TREE_ATTEMPTS as u16),
-            max_agents_per_cell: bounds.max_agents_per_cell.clamp(1, MAX_AGENTS_PER_CELL),
-            require_review_evidence: false,
-            transient_resumes: STORED_TRANSIENT_RESUMES,
             working_set,
             roster: templates,
-            templates_digest,
-            bind_hints,
-            tool_sections,
         };
         snapshot.digest = snapshot.compute_digest();
         snapshot
     }
 
-    /// Recomputes the epoch digest from the snapshot's own bind authority.
-    ///
-    /// Every frozen bound, including `max_agents_per_cell`: an epoch's bind
-    /// authority is one thing, and a ceiling that decides whether a spawn is
-    /// admitted belongs in the digest with the other four.
+    /// Recomputes the epoch digest from the snapshot's own bind authority:
+    /// every field but the digest itself.
     #[must_use]
     pub fn compute_digest(&self) -> String {
-        let mut body = serde_json::json!({
+        let body = serde_json::json!({
             "root_template": self.root_template,
             "root_account": self.root_account,
             "root_tuple": self.root_tuple,
             "root_effort": self.root_effort,
-            "writer_mode": self.writer_mode,
             "max_depth": self.max_depth,
             "max_children": self.max_children,
             "max_nodes": self.max_nodes,
             "workspace_idle_seconds": self.workspace_idle_seconds,
-            "workspace_budget_mib": self.workspace_budget_mib,
-            "child_retention_days": self.child_retention_days,
-            "child_retention_count": self.child_retention_count,
             "max_attempts": self.max_attempts,
-            "max_agents_per_cell": self.max_agents_per_cell,
-            "require_review_evidence": self.require_review_evidence,
-            "transient_resumes": self.transient_resumes,
             "working_set": self.working_set,
             "roster": self.roster,
-            "templates_digest": self.templates_digest,
             "root_delegation": self.root_delegation,
-            "bind_hints": self.bind_hints,
         });
-        if !self.tool_sections.is_empty()
-            && let Some(fields) = body.as_object_mut()
-        {
-            fields.insert(
-                "tool_sections".to_owned(),
-                serde_json::json!(self.tool_sections),
-            );
-        }
         let canonical = serde_json::to_vec(&body).unwrap_or_default();
         sha256_hex(&[&canonical])
     }
 
     /// This epoch with only the root bind moved to `account`, `tuple_id`
-    /// and `effort`: the working set, every card, the bounds, the tool
-    /// tables, the account roster and the root template all stay frozen.
+    /// and `effort`: the working set, every card, the bounds and the root
+    /// template all stay frozen.
     /// What a model rebind that stays on its tree installs.
     #[must_use]
     pub fn with_root_bind(

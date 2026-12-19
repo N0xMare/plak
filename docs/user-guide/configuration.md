@@ -54,7 +54,7 @@ refused at every level.
 | `compaction_trigger_percent` | 1 to 100 or `null` | The share of the input window at which a hosted line compacts automatically. `null` uses the agent's default threshold. |
 | `openai_compat` | endpoint, optional | The home's OpenAI-compatible Chat endpoint; see [`openai_compat`](#openai_compat). Leave the key out when the home has none. |
 | `api` | `{"full_window": bool}`, optional | `full_window: true` binds `openai`, `anthropic` and `xai-api` templates to the model's full input window instead of its long-context price threshold. `false` when left out. |
-| `orchestration` | object, optional | Tree bounds a new session freezes: `max_depth` 1 to 4 (default 1), `max_children` 1 to 64 (8), `max_nodes` 1 to 65 (32), `workspace_idle_seconds` 1 to 65535 (600) and `workspace_budget_mib` 1 to 65535 (4096). The budget is stored but not yet enforced. |
+| `orchestration` | object, optional | Tree bounds a new session freezes: `max_depth` 1 to 4 (default 1), `max_children` 1 to 64 (8), `max_nodes` 1 to 65 (32) and `workspace_idle_seconds` 1 to 65535 (600). `workspace_budget_mib` 1 to 65535 (4096) is a disk budget Home keeps but no session uses yet. |
 | `line_tools` | object, optional | MCP servers, Code Mode and external agents per template, in the shape of [`LINE_TOOLS`](#line_tools), which it replaces for this home. Owner-only: only `PUT /admin/settings` changes it. |
 
 ### Profiles

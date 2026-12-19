@@ -186,10 +186,9 @@ pub struct ProductAgentTree {
     /// The checkout the session was launched in; every copy is minted from it
     /// and every adopt lands back onto it.
     pub launch_checkout: PathBuf,
-    /// Epoch 0's frozen bind authority: root bind, bounds, working set,
-    /// and the product's account roster. Private: readers name whose epoch
-    /// they need ([`Self::caller_epoch`], [`Self::epoch_of`],
-    /// [`Self::current_epoch`]).
+    /// Epoch 0's frozen bind authority: root bind, bounds and working set.
+    /// Private: readers name whose epoch they need ([`Self::caller_epoch`],
+    /// [`Self::epoch_of`], [`Self::current_epoch`]).
     snapshot: OrchestrationSnapshot,
     /// The epochs, the fork provenance and the per-runner ancestors.
     lineage: TreeLineage,

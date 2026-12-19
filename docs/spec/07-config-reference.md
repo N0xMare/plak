@@ -51,10 +51,10 @@ A hosted settings document carries `api.full_window` and the
 `orchestration` keys `max_depth`, `max_children`, `max_nodes`,
 `workspace_idle_seconds` and `workspace_budget_mib` with the bounds and
 defaults below; Home refuses a value outside its range, and a
-new hosted session freezes them into its epoch. Each is optional, and a
-document at its defaults reads back without it. A hosted session freezes
-`workspace_budget_mib` but nothing enforces it until the runner reports
-checkout sizes. The document's optional `line_tools` table replaces the
+new hosted session freezes them into its epoch, except
+`workspace_budget_mib`, which nothing reads until the runner reports
+checkout sizes. Each is optional, and a document at its defaults reads back
+without it. The document's optional `line_tools` table replaces the
 deployment's `LINE_TOOLS` (chapter 02 §4.8) for that home.
 
 | key | type | default | constraint | meaning |
@@ -72,7 +72,7 @@ deployment's `LINE_TOOLS` (chapter 02 §4.8) for that home.
 | `orchestration.max_children` | integer | `8` | 1..=64 | Unsettled direct children of one node; a settled child frees its slot. |
 | `orchestration.max_nodes` | integer | `32` | 1..=65 | Unsettled nodes, the root included. |
 | `orchestration.workspace_idle_seconds` | integer | `600` | 1..=65535 | Idle seconds before an idle fork whose work is covered is reclaimed. |
-| `orchestration.workspace_budget_mib` | integer | `4096` | 1..=65535 | Soft fork-checkout disk budget in MiB; retains uncovered work. |
+| `orchestration.workspace_budget_mib` | integer | `4096` | 1..=65535 | Soft fork-checkout disk budget in MiB. Home keeps it; no session reads it until the runner reports checkout sizes. |
 | `max_model_rounds` | integer | `(required)` | 1..=1024 | Model rounds one turn may run; the next round must answer without tools. A turn has no wall clock, so this is what stops a runaway turn. A line keeps the value of the settings revision its tree pinned. |
 | `api.full_window` | bool | `false` | true or false | Admit direct API sessions (openai, anthropic, xai-api) under the model's full input window instead of the provider's price threshold. |
 | `compaction_enabled` | bool | `(required)` | true or false | Automatic transcript compaction when a line approaches its context bound. |

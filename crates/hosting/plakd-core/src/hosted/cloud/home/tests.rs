@@ -1631,7 +1631,6 @@ fn new_session_freezes_settings_bounds_and_refuses_a_workspace_its_runner_refuse
     document.orchestration.max_children = 16;
     document.orchestration.max_nodes = 40;
     document.orchestration.workspace_idle_seconds = 120;
-    document.orchestration.workspace_budget_mib = 512;
     let request = |id: &str| NewSession {
         request_id: id.into(),
         runner: RunnerLabel {
@@ -1691,10 +1690,9 @@ fn new_session_freezes_settings_bounds_and_refuses_a_workspace_its_runner_refuse
                 epoch.max_depth,
                 epoch.max_children,
                 epoch.max_nodes,
-                epoch.workspace_idle_seconds,
-                epoch.workspace_budget_mib
+                epoch.workspace_idle_seconds
             ),
-            (3, 16, 40, 120, 512)
+            (3, 16, 40, 120)
         );
         assert!(epoch.digest_matches());
         // A replay answers the reservation it made, whatever the runner says now.
@@ -1761,15 +1759,13 @@ fn default_settings_freeze_the_same_epoch_as_before_the_orchestration_table() {
                 epoch.max_depth,
                 epoch.max_children,
                 epoch.max_nodes,
-                epoch.workspace_idle_seconds,
-                epoch.workspace_budget_mib
+                epoch.workspace_idle_seconds
             ),
             (
                 unpinned.max_depth,
                 unpinned.max_children,
                 unpinned.max_nodes,
-                unpinned.workspace_idle_seconds,
-                unpinned.workspace_budget_mib
+                unpinned.workspace_idle_seconds
             )
         );
         Ok(())

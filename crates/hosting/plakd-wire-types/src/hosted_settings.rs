@@ -118,8 +118,8 @@ pub struct HostedOrchestrationSettings {
     /// Idle seconds before a dormant checkout is reclaimed: 1..=65535.
     #[serde(default = "default_workspace_idle_seconds")]
     pub workspace_idle_seconds: u32,
-    /// Soft fork-checkout disk budget, in MiB: 1..=65535. Frozen into the
-    /// epoch, but inert until the runner reports checkout sizes.
+    /// Soft fork-checkout disk budget, in MiB: 1..=65535. Home keeps it, but
+    /// no session reads it until the runner reports checkout sizes.
     #[serde(default = "default_workspace_budget_mib")]
     pub workspace_budget_mib: u32,
 }

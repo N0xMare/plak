@@ -3,7 +3,7 @@ use crate::topology::{
     AttemptStatus, CandidateId, Delegation, ListAgentsRequest, MessageAgentRequest,
     MessagePriority, MessagePurpose, NodeStatus, SpawnAgentRequest, SpawnWorkspace,
     StopAgentRequest, StopMode, SubmitResultRequest, TemplateName, Tier, TopologyErrorCode,
-    WaitAgentsRequest, WorkspaceMode, WorkspaceStatus, WriterMode,
+    WaitAgentsRequest, WorkspaceMode, WorkspaceStatus,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -208,11 +208,6 @@ fn every_row_vocabulary_round_trips() {
     ] {
         round_trip(&value, Value::from(wire));
     }
-    round_trip(&WriterMode::SingleLease, Value::from("single_lease"));
-    assert_eq!(
-        WriterMode::parse("single_lease"),
-        Ok(WriterMode::SingleLease)
-    );
     for (value, wire) in [
         (WorkspaceMode::Inherit, "inherit"),
         (WorkspaceMode::Snapshot, "snapshot"),

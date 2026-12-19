@@ -810,39 +810,6 @@ impl TreeAdmissionState {
     }
 }
 
-/// `[orchestration] occupancy`. `single_lease` is the only writer mode.
-///
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum WriterMode {
-    #[default]
-    /// One writer at a time, taken by lease.
-    SingleLease,
-}
-
-impl WriterMode {
-    #[must_use]
-    /// The mode's wire spelling.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::SingleLease => "single_lease",
-        }
-    }
-
-    /// Parse a writer mode.
-    ///
-    /// # Errors
-    ///
-    /// Refuses anything other than `single_lease`.
-    pub fn parse(value: &str) -> Result<Self, String> {
-        match value {
-            "single_lease" => Ok(Self::SingleLease),
-            _ => Err("occupancy must be single_lease".to_owned()),
-        }
-    }
-}
-
 /// Workspace shape recorded on the child after spawn.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

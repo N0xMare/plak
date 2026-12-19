@@ -69,7 +69,7 @@ default without a payload. A new API or native root acquires its reserved
 topology, not the source's hub.
 
 The caller's epoch owns spawn authority. A child inherits the caller's
-epoch at spawn and keeps its own card, tool tables, tier and turn bound for
+epoch at spawn and keeps its own card, tier and turn bound for
 bind and followup. Its card sets composition; omission pins FollowCatalog,
 not the parent's composition. The saved parent composition matters only for
 an untemplated bind. The root follows the current epoch for its bind, profile
@@ -84,9 +84,8 @@ validation. Startup/open settle existing carry intents under their saved
 identity without root fallback; a terminal launch does not create one.
 Nonterminal persisted children refuse carry even without a root face. The
 post-reload comparison uses effective settings and all template fields,
-including default changes and clamped bounds; compare tool tables as TOML.
-The comparison excludes only the stored digest, template digest and bind
-hints. Exact reopen continues when those are the only changes. Compare with
+including default changes and clamped bounds. The comparison excludes only
+the stored digest; exact reopen continues when it is the only change. Compare with
 the epoch the previous build actually kept. Unreadable configuration/tree
 skips apply with notice, and a cross-state import is not carried twice. After
 canonical carry creation, an incomplete publication keeps and selects the
@@ -105,8 +104,8 @@ epoch appended. Its feed fact publishes the product successor, root head and
 append and removes the pending record in one custody-fenced transaction
 (section 14.3). A tuple-only Switch moves the root binding as a line-head
 view, even with live descendants. A quiescent model rebind that appends on
-the same tree keeps its working set, cards, bounds, tool tables, account
-roster and root template, and changes only the root's account, model and
+the same tree keeps its working set, cards, bounds and root template, and
+changes only the root's account, model and
 effort. It never rereads the home roster.
 
 Profile Fork opens a separate tree seeded by the requested profile,
@@ -128,11 +127,8 @@ reservation, never a seed with a product record. Follow a predecessor's tree
 only while the product record still refers to its node; a record that owns a
 new root resolves its own tree.
 
-Freeze the set of admitted card accounts and the subset barred from native
-PTC. Both sets enter the epoch digest; changing either needs a successor
-epoch. If there are no named child references, the sets and digest bytes are
-unchanged. Product binding uses the same membership checks; per-model admission stays at the product boundary. The tree checks
-frozen membership only: it classifies by kind and keeps the full named
+Product binding admits each card's account and model at the product
+boundary. The tree classifies an account by kind and keeps the full named
 reference. It never parses provider names, admits unenrolled siblings or
 falls back. A root-only account change moves only the line binding, not
 the card roster or epoch; the root receives its own exact runtime admission.

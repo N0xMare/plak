@@ -602,12 +602,8 @@ async function topology(stub, seq, name, args) {
 async function epoch() {
     const body = {
         root_template: null, root_account: "fixture", root_tuple: "test", root_effort: null,
-        writer_mode: "single_lease", max_depth: 2, max_children: 4, max_nodes: 8,
-        workspace_idle_seconds: 600, workspace_budget_mib: 1024,
-        child_retention_days: 30, child_retention_count: 50,
-        max_attempts: 16, max_agents_per_cell: 8, require_review_evidence: false,
-        transient_resumes: 0, working_set: ["review"], templates_digest: "",
-        root_delegation: "explicit", bind_hints: { pinnable: ["fixture"] },
+        max_depth: 2, max_children: 4, max_nodes: 8, workspace_idle_seconds: 600,
+        max_attempts: 16, working_set: ["review"], root_delegation: "explicit",
         roster: { review: {
             template: "review", account: "fixture", tuple_id: "test", processing_tier: "Standard",
             description: "Review", max_tier: "read_only", may_adopt: false,
