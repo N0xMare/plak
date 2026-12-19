@@ -103,7 +103,6 @@ fn behavior(descriptor: &ResolvedModelDescriptor) -> Fallible<ProviderBehaviorCo
         replay: ReplayDisposition::Disabled,
         cache: CachePolicy::Disabled,
         tools: Vec::<ConfiguredTool>::new(),
-        hosted_tools: Vec::new(),
         tool_choice: ToolChoice::Auto,
         parallel_tools: ParallelToolDisposition::Disabled,
         output: OutputPolicy::default(),

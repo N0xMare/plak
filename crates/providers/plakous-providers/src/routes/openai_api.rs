@@ -466,7 +466,6 @@ impl OpenAiPlatformModel {
             .selected_configuration(behavior.clone())
             .map_err(|_| Build::Configuration)?
             != selected
-            || !behavior.hosted_tools.is_empty()
         {
             return Err(Build::Configuration);
         }

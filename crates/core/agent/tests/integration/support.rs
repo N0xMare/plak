@@ -22,7 +22,7 @@ use plakous_model::{
     ReplayDisposition, ResolvedModelDescriptor, ResolvedProviderAuthorityBinding,
     ResponseStateDisposition, RetentionDisposition, RouteId, RuntimeModelAuthority,
     SelectedProviderConfiguration, SequenceIdGenerator, Support, TextBlock, TextPhase, Timestamp,
-    ToolChoice, ToolDefinition, ToolExecutionDisposition,
+    ToolChoice, ToolDefinition,
 };
 use plakous_tools::WorkspacePolicy;
 use tempfile::TempDir;
@@ -215,18 +215,7 @@ pub(crate) fn provider_configuration(
         reasoning_include: ReasoningIncludeDisposition::Omit,
         replay: ReplayDisposition::Disabled,
         cache,
-        tools: tools
-            .iter()
-            .cloned()
-            .map(|definition| {
-                ConfiguredTool::new(
-                    definition,
-                    ToolExecutionDisposition::Local,
-                    plakous_model::ToolCallerDisposition::DirectOnly,
-                )
-            })
-            .collect(),
-        hosted_tools: Vec::new(),
+        tools: tools.iter().cloned().map(ConfiguredTool::new).collect(),
         tool_choice: ToolChoice::Auto,
         parallel_tools: ParallelToolDisposition::Disabled,
         output: OutputPolicy::default(),

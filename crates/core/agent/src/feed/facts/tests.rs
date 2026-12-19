@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use plakous_model::{
     Actor, CallId, CanonicalHistory, ContentBlock, ConversationItem, Digest, DigestDomain, EntryId,
-    HistorySegment, HistorySegmentKind, NamespaceId, Provenance, TextBlock, ToolCallBlock,
-    ToolCallState, ToolCallerLineage, ToolCorrelation, ToolExecutionOwner, ToolName, TurnOrigin,
+    HistorySegment, HistorySegmentKind, Provenance, TextBlock, ToolCallBlock, ToolCallState,
+    ToolCorrelation, ToolExecutionOwner, ToolName, TurnOrigin,
 };
 use uuid::Uuid;
 
@@ -381,52 +381,5 @@ fn an_in_place_rewrite_of_thousands_of_segments_is_one_bounded_fact() -> TestRes
         facts,
     );
     assert!(record.encode()?.len() < 1_024);
-    Ok(())
-}
-
-#[test]
-fn a_provider_programmatic_call_names_its_hosted_program() -> TestResult {
-    let call = ToolCallBlock::new(
-        id::<CallId>(8_101)?,
-        ToolName::new("read_file")?,
-        ToolExecutionOwner::Local,
-        ToolCallState::Requested,
-        ToolCorrelation::new(
-            Some("remote-1".to_owned()),
-            None,
-            ToolCallerLineage::provider_programmatic(
-                NamespaceId::new("code_execution")?,
-                "exec-7",
-            )?,
-        )?,
-        r#"{"path":"src/main.rs"}"#,
-    )?;
-    let turn_id = id(7_100)?;
-    let ledger = RuntimeOperationLedger::new(
-        Vec::new(),
-        vec![ledger_fixtures::read_effect_of(
-            4,
-            turn_id,
-            id(8_000)?,
-            call,
-            true,
-            true,
-        )?],
-    )?;
-    let (parent, successor) = pair(history(&[0])?, history(&[0])?, ledger, &[(4, SETTLED_HERE)])?;
-    let facts = commit_facts(&parent, &successor)?;
-    assert!(
-        facts.iter().any(|fact| matches!(
-            fact,
-            FeedFact::OperationAdvanced {
-                kind: FeedOperationKind::Effect {
-                    lineage: FeedCallerLineage::ProviderProgrammatic { kind, execution_id },
-                    ..
-                },
-                ..
-            } if kind.as_str() == "code_execution" && execution_id == "exec-7"
-        )),
-        "{facts:?}"
-    );
     Ok(())
 }

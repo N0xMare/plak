@@ -23,11 +23,10 @@ use plakous_model::{
     ProtocolId, Provenance, ReasoningEffort, ReasoningPolicy, RequestMetadata,
     ResolvedModelDescriptor, RouteId, RunId, RuntimeModelAuthority,
     SelectedProviderConfigurationId, SequenceIdGenerator, SessionId, Support, TextBlock, Timestamp,
-    ToolCallBlock, ToolCallState, ToolCallerDisposition, ToolCallerLineage, ToolChoice,
-    ToolConcurrency, ToolCorrelation, ToolDefinition, ToolEffect, ToolExecutionDisposition,
-    ToolExecutionOwner, ToolInputContract, ToolName, ToolOutputContract, ToolProjectionTargetV2,
-    ToolResultBlock, ToolResultKind, ToolResultPart, TurnId, Utf8TextContractV1,
-    ValidatedRequestPlan, ValidationMode,
+    ToolCallBlock, ToolCallState, ToolCallerLineage, ToolChoice, ToolConcurrency, ToolCorrelation,
+    ToolDefinition, ToolEffect, ToolExecutionOwner, ToolInputContract, ToolName,
+    ToolOutputContract, ToolProjectionTargetV2, ToolResultBlock, ToolResultKind, ToolResultPart,
+    TurnId, Utf8TextContractV1, ValidatedRequestPlan, ValidationMode,
 };
 use serde_json::json;
 
@@ -618,8 +617,6 @@ fn configured_tool(name: &str, description: &str, input: ToolInputContract) -> C
             ToolEffect::ReadOnly,
         )
         .unwrap(),
-        ToolExecutionDisposition::Local,
-        ToolCallerDisposition::DirectOnly,
     )
 }
 

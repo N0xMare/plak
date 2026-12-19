@@ -111,7 +111,6 @@ fn behavior() -> TestResult<ProviderBehaviorConfiguration> {
         replay: ReplayDisposition::DropUnreplayableReasoning,
         cache: CachePolicy::Disabled,
         tools: Vec::new(),
-        hosted_tools: Vec::new(),
         tool_choice: ToolChoice::None,
         parallel_tools: ParallelToolDisposition::Disabled,
         output: OutputPolicy::default(),

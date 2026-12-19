@@ -2298,15 +2298,12 @@ fn exchange_with_update() -> HistorySegment {
         entry(
             4,
             Actor::Tool,
-            ContentBlock::ToolResultUpdate(
-                crate::ToolResultUpdateBlock::new(
-                    CallId::try_from(Uuid::from_u128(1)).expect("call"),
-                    ToolExecutionOwner::Local,
-                    TextBlock::new("progress", None).expect("text"),
-                    ToolCorrelation::default(),
-                )
-                .expect("update"),
-            ),
+            ContentBlock::ToolResultUpdate(crate::ToolResultUpdateBlock::new(
+                CallId::try_from(Uuid::from_u128(1)).expect("call"),
+                ToolExecutionOwner::Local,
+                TextBlock::new("progress", None).expect("text"),
+                ToolCorrelation::default(),
+            )),
         ),
     );
     HistorySegment::new(HistorySegmentKind::ToolExchange, items).expect("exchange with update")

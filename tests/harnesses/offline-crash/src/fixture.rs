@@ -33,8 +33,8 @@ use plakous::model::{
     RuntimeModelAuthorityOperation, SEMANTIC_COMPACTION_MAX_OUTPUT_TOKENS,
     SelectedProviderConfiguration, Support, SystemIdGenerator, TextBlock, TextPhase, Timestamp,
     ToolCallBlock, ToolCallState, ToolChoice, ToolConcurrency, ToolCorrelation, ToolDefinition,
-    ToolEffect, ToolExecutionDisposition, ToolExecutionOwner, ToolInputContract, ToolName,
-    ToolOutputContract, ToolResultPart, ValidatedRequestPlan,
+    ToolEffect, ToolExecutionOwner, ToolInputContract, ToolName, ToolOutputContract,
+    ToolResultPart, ValidatedRequestPlan,
 };
 use plakous::sessions::rehearsal::{OfflineReopenInspection, OfflineReopenOutcome};
 use plakous::sessions::{

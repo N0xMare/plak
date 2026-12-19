@@ -221,11 +221,10 @@ fn registry_merge_attests_existence_only() {
 
 #[test]
 fn registry_models_refuse_malformed_tables() {
-    let edits: [fn(&mut Value); 7] = [
+    let edits: [fn(&mut Value); 6] = [
         |table| table["models"][0]["context_window"] = json!(1),
         |table| table["models"][0]["efforts"] = json!(["ultra"]),
         |table| table["models"][0]["efforts"] = json!(["low", "low"]),
-        |table| table["models"][0]["hosted_features"] = json!(["image_gen"]),
         |table| table["models"][1]["id"] = table["models"][0]["id"].clone(),
         |table| table["models"][0]["id"] = json!("claude/../x"),
         |table| {

@@ -11,7 +11,7 @@ mod wire;
 
 use plakous_model::{
     AttemptId, BranchId, CallId, CheckpointId, EntryId, FinishReason, HistorySegmentKind, LineId,
-    ModelErrorKind, NamespaceId, SessionId, ToolName, TurnId, TurnOrigin,
+    ModelErrorKind, SessionId, ToolName, TurnId, TurnOrigin,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -200,13 +200,6 @@ pub enum FeedCommandKind {
 pub enum FeedCallerLineage {
     /// The model called the tool directly.
     Direct,
-    /// A provider-hosted program called the tool.
-    ProviderProgrammatic {
-        /// The provider-neutral hosted-program kind.
-        kind: NamespaceId,
-        /// The provider execution that emitted the call.
-        execution_id: String,
-    },
     /// A local Code Cell called the tool.
     LocalProgrammatic {
         /// The owning Code Cell operation.

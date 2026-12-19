@@ -63,9 +63,6 @@ pub(super) fn lower(plan: &ValidatedRequestPlan, cx: &LowerCx<'_>) -> Result<Low
     if !request.native().entries().is_empty() {
         return Err(unsupported("native options are outside Chat V1"));
     }
-    if !request.hosted_tools().is_empty() {
-        return Err(unsupported("hosted tools are outside Chat V1"));
-    }
     if !matches!(request.output().format(), OutputFormat::Text) {
         return Err(unsupported("structured output is outside Chat V1"));
     }

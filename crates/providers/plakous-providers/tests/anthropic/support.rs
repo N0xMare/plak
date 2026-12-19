@@ -24,9 +24,8 @@ use plakous_model::{
     ReasoningSummaryDisposition, ReplayDisposition, RequestMetadata,
     ResolvedProviderAuthorityBinding, ResponseStateDisposition, RetentionDisposition, RouteId,
     RunId, SelectedProviderConfiguration, SessionId, SessionLineage, StandardIntegrationAuthority,
-    SystemClock, TextBlock, ToolCallerDisposition, ToolChoice, ToolConcurrency, ToolDefinition,
-    ToolEffect, ToolExecutionDisposition, ToolInputContract, ToolName, ToolOutputContract,
-    ToolPresentationMode, TurnId, ValidationMode,
+    SystemClock, TextBlock, ToolChoice, ToolConcurrency, ToolDefinition, ToolEffect,
+    ToolInputContract, ToolName, ToolOutputContract, ToolPresentationMode, TurnId, ValidationMode,
 };
 use plakous_providers::auth::CredentialGeneration;
 use plakous_providers::auth::api_key;
@@ -256,7 +255,6 @@ impl Shape {
                 CachePolicy::Disabled
             },
             tools: self.tools.clone(),
-            hosted_tools: Vec::new(),
             // A forced choice is per request; the configuration admits tools.
             tool_choice: if self.tools.is_empty() {
                 ToolChoice::None
@@ -372,25 +370,21 @@ pub async fn claude(
 
 /// The structured `lookup` function tool.
 pub fn lookup() -> TestResult<ConfiguredTool> {
-    Ok(ConfiguredTool::new(
-        ToolDefinition::new(
-            ToolName::new("lookup")?,
-            "1.0.0",
-            "Look up a value",
-            ToolInputContract::structured(serde_json::json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "properties": {"q": {"type": "string"}},
-                "required": ["q"],
-                "additionalProperties": false
-            }))?,
-            ToolOutputContract::portable_model_content(),
-            ToolConcurrency::Serial,
-            ToolEffect::ReadOnly,
-        )?,
-        ToolExecutionDisposition::Local,
-        ToolCallerDisposition::DirectOnly,
-    ))
+    Ok(ConfiguredTool::new(ToolDefinition::new(
+        ToolName::new("lookup")?,
+        "1.0.0",
+        "Look up a value",
+        ToolInputContract::structured(serde_json::json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {"q": {"type": "string"}},
+            "required": ["q"],
+            "additionalProperties": false
+        }))?,
+        ToolOutputContract::portable_model_content(),
+        ToolConcurrency::Serial,
+        ToolEffect::ReadOnly,
+    )?))
 }
 
 /// One user turn against `configured`, carrying its configured behavior.

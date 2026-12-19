@@ -590,8 +590,8 @@ fn the_persisted_item_reference_names_the_list_that_becomes_the_anchor() {
         (reference.to_string(), encoded.len(), golden.to_string()),
         (
             "8824bfb591859b265431cd2ee21fc5959bb3acdef792b978f0828e82085a7e17".to_owned(),
-            5468,
-            "43ebee71ffaa1c09ad789f9038e145f5fa6077e154e565ab8ddb39eb4a12c4e1".to_owned()
+            5466,
+            "ffe3b61aafda04b4fa0b866cb0eaaf8f0150f42c33df2ac1abd8737c00ebf790".to_owned()
         )
     );
 }

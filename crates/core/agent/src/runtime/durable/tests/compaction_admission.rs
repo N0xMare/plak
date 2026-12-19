@@ -45,9 +45,7 @@ fn agent_builder_default_policy_remains_read_only() -> TestResult {
 
 #[test]
 fn harness_compaction_prefix_matches_rendered_summary_request_contract() -> TestResult {
-    use plakous_model::{
-        HostedTool, InstructionBlock, InstructionSource, semantic_compaction_output_bound,
-    };
+    use plakous_model::{InstructionBlock, InstructionSource, semantic_compaction_output_bound};
 
     let registry = one_mutating_tool_registry()?;
     let configured =
@@ -67,7 +65,6 @@ fn harness_compaction_prefix_matches_rendered_summary_request_contract() -> Test
             "Keep the standing workspace rules.",
         )?],
         behavior.tools.clone(),
-        vec![HostedTool::CodeInterpreter],
         OutputPolicy::default(),
         ReasoningPolicy::Enabled {
             effort: Some(ReasoningEffort::High),
@@ -98,7 +95,6 @@ fn harness_compaction_prefix_matches_rendered_summary_request_contract() -> Test
         source.processing_tier().clone(),
         source.instructions().to_vec(),
         source.tools().to_vec(),
-        source.hosted_tools().to_vec(),
         source.output().clone(),
         source.reasoning(),
         ToolChoice::None,
@@ -153,7 +149,6 @@ fn harness_compaction_preserves_named_effort_with_room_for_the_summary() -> Test
                 selected,
                 effective,
                 plakous_model::ProcessingTierDisposition::Standard,
-                Vec::new(),
                 Vec::new(),
                 Vec::new(),
                 OutputPolicy::default(),

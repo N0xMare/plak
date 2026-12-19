@@ -1,7 +1,7 @@
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{CallId, McpServerId, NamespaceId, ToolName};
+use crate::{CallId, McpServerId, ToolName};
 
 use super::{
     AudioBlock, ContentError, DocumentBlock, ImageBlock, MAX_CANONICAL_BLOCK_BYTES,
@@ -20,11 +20,6 @@ pub enum ToolExecutionOwner {
         /// The server that owns execution.
         server: McpServerId,
     },
-    /// A tool executed by the remote inference service.
-    ProviderHosted {
-        /// A stable service-scoped tool kind.
-        provider_kind: NamespaceId,
-    },
 }
 
 /// The lifecycle state of a canonical tool call.
@@ -42,73 +37,12 @@ pub enum ToolCallState {
 }
 
 /// Closed caller lineage retained independently from execution ownership.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolCallerLineage {
     /// The model called the configured tool directly.
     #[default]
     Direct,
-    /// A provider-hosted program called the configured tool.
-    ProviderProgrammatic {
-        /// Stable provider-neutral hosted-program kind.
-        kind: NamespaceId,
-        /// Exact provider execution identity that emitted the nested call.
-        execution_id: String,
-    },
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum ToolCallerLineageWire {
-    Direct,
-    ProviderProgrammatic {
-        kind: NamespaceId,
-        execution_id: String,
-    },
-}
-
-impl<'de> Deserialize<'de> for ToolCallerLineage {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        match ToolCallerLineageWire::deserialize(deserializer)? {
-            ToolCallerLineageWire::Direct => Ok(Self::Direct),
-            ToolCallerLineageWire::ProviderProgrammatic { kind, execution_id } => {
-                Self::provider_programmatic(kind, execution_id).map_err(serde::de::Error::custom)
-            }
-        }
-    }
-}
-
-impl ToolCallerLineage {
-    /// Creates validated provider-programmatic caller lineage.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the provider execution identity is empty or oversized.
-    pub fn provider_programmatic(
-        kind: NamespaceId,
-        execution_id: impl Into<String>,
-    ) -> Result<Self, ContentError> {
-        let execution_id = execution_id.into();
-        ensure_nonempty(&execution_id, "provider programmatic execution ID")?;
-        ensure_maximum(
-            execution_id.len(),
-            "provider programmatic execution ID",
-            MAX_CORRELATION_ID_BYTES,
-        )?;
-        Ok(Self::ProviderProgrammatic { kind, execution_id })
-    }
-
-    /// Returns the hosted-program kind for provider-programmatic lineage.
-    #[must_use]
-    pub const fn provider_programmatic_kind(&self) -> Option<&NamespaceId> {
-        match self {
-            Self::Direct => None,
-            Self::ProviderProgrammatic { kind, .. } => Some(kind),
-        }
-    }
 }
 
 validated_struct! {
@@ -325,17 +259,7 @@ impl ToolCallBlock {
     }
 
     pub(crate) fn is_unparsed_client_proposal(&self) -> bool {
-        self.arguments.is_none()
-            && self.state == ToolCallState::Requested
-            && matches!(
-                self.owner,
-                ToolExecutionOwner::Local | ToolExecutionOwner::Mcp { .. }
-            )
-            && self
-                .correlation
-                .caller_lineage()
-                .provider_programmatic_kind()
-                .is_none()
+        self.arguments.is_none() && self.state == ToolCallState::Requested
     }
 
     /// Records the canonical name and owner the runtime resolved.
@@ -374,35 +298,25 @@ validated_struct! {
         correlation: ToolCorrelation,
     }
     |wire| {
-        Self::new(wire.call_id, wire.owner, wire.text, wire.correlation)
-            .map_err(serde::de::Error::custom)
+        Ok(Self::new(wire.call_id, wire.owner, wire.text, wire.correlation))
     }
 }
 
 impl ToolResultUpdateBlock {
     /// Creates one bounded text update for an existing local tool call.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the owner is not locally executed.
-    pub fn new(
+    #[must_use]
+    pub const fn new(
         call_id: CallId,
         owner: ToolExecutionOwner,
         text: TextBlock,
         correlation: ToolCorrelation,
-    ) -> Result<Self, ContentError> {
-        if !matches!(
-            owner,
-            ToolExecutionOwner::Local | ToolExecutionOwner::Mcp { .. }
-        ) {
-            return Err(ContentError::InvalidToolResultUpdateOwner);
-        }
-        Ok(Self {
+    ) -> Self {
+        Self {
             call_id,
             owner,
             text,
             correlation,
-        })
+        }
     }
 
     #[must_use]

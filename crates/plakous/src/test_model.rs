@@ -10,7 +10,7 @@ use plakous_model::{
     ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningSummaryDisposition,
     ReplayDisposition, ResolvedProviderAuthorityBinding, ResponseStateDisposition,
     RetentionDisposition, RuntimeModelAuthority, SelectedProviderConfiguration, ToolChoice,
-    ToolDefinition, ToolExecutionDisposition,
+    ToolDefinition,
 };
 use plakous_model::{
     Capability, CapabilityRequirement, CapacityCertificate, CapacityRule, ContextContract,
@@ -274,17 +274,7 @@ pub(crate) fn configured_model_for_operation(
         reasoning_include: ReasoningIncludeDisposition::Omit,
         replay: ReplayDisposition::Disabled,
         cache,
-        tools: tools
-            .into_iter()
-            .map(|definition| {
-                ConfiguredTool::new(
-                    definition,
-                    ToolExecutionDisposition::Local,
-                    plakous_model::ToolCallerDisposition::DirectOnly,
-                )
-            })
-            .collect(),
-        hosted_tools: Vec::new(),
+        tools: tools.into_iter().map(ConfiguredTool::new).collect(),
         tool_choice: ToolChoice::Auto,
         parallel_tools: ParallelToolDisposition::Disabled,
         output: OutputPolicy::default(),

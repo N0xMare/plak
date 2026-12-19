@@ -187,7 +187,6 @@ fn behavior(profile: &str, revision: &str) -> TestResult<ProviderBehaviorConfigu
         replay: ReplayDisposition::DropUnreplayableReasoning,
         cache: CachePolicy::Disabled,
         tools: Vec::new(),
-        hosted_tools: Vec::new(),
         tool_choice: ToolChoice::None,
         parallel_tools: ParallelToolDisposition::Disabled,
         output: OutputPolicy::default(),

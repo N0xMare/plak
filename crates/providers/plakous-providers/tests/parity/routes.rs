@@ -535,7 +535,6 @@ fn base_behavior_with_retention(
         replay: ReplayDisposition::StrictEncrypted,
         cache: CachePolicy::Disabled,
         tools: Vec::new(),
-        hosted_tools: Vec::new(),
         tool_choice: ToolChoice::None,
         parallel_tools: ParallelToolDisposition::Disabled,
         output: OutputPolicy::default(),

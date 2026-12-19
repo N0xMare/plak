@@ -169,13 +169,6 @@ impl ToolCallerLineageView {
     #[must_use]
     pub fn from_lineage(lineage: &ToolCallerLineage) -> Self {
         match lineage {
-            ToolCallerLineage::ProviderProgrammatic { execution_id, .. } => Self {
-                class: ToolCallerClass::ProviderProgrammatic,
-                cell_id: Some(Arc::from(execution_id.as_str())),
-                parent_call_id: None,
-                nested_ordinal: None,
-                depth: None,
-            },
             ToolCallerLineage::Direct => Self::direct(),
         }
     }

@@ -7,7 +7,7 @@ use plakous_model::{
     ProviderStorageDisposition, ReasoningEffortDisposition, ReasoningIncludeDisposition,
     ReasoningSummaryDisposition, ReplayDisposition, ResolvedModelDescriptor,
     ResolvedProviderAuthorityBinding, ResponseStateDisposition, RetentionDisposition,
-    SelectedProviderConfiguration, ToolChoice, ToolExecutionDisposition,
+    SelectedProviderConfiguration, ToolChoice,
 };
 use serde::Serialize;
 
@@ -123,20 +123,16 @@ fn validate_messages_behavior(
 ) -> Result<(&'static str, &'static str), MessagesProviderConfigurationError> {
     use plakous_model::ReasoningEffort::{High, Low, Max, Medium, XHigh};
 
-    let exact = behavior.hosted_tools.is_empty()
-        && matches!(
-            behavior.processing_tier,
-            plakous_model::ProcessingTierDisposition::Standard
-        )
-        && matches!(
-            behavior.reasoning_summary,
-            ReasoningSummaryDisposition::Omit
-        )
-        && matches!(
-            behavior.reasoning_include,
-            ReasoningIncludeDisposition::Omit
-        )
-        && matches!(behavior.replay, ReplayDisposition::StrictEncrypted)
+    let exact = matches!(
+        behavior.processing_tier,
+        plakous_model::ProcessingTierDisposition::Standard
+    ) && matches!(
+        behavior.reasoning_summary,
+        ReasoningSummaryDisposition::Omit
+    ) && matches!(
+        behavior.reasoning_include,
+        ReasoningIncludeDisposition::Omit
+    ) && matches!(behavior.replay, ReplayDisposition::StrictEncrypted)
         && matches!(
             behavior.parallel_tools,
             ParallelToolDisposition::Enabled | ParallelToolDisposition::Disabled
@@ -161,10 +157,6 @@ fn validate_messages_behavior(
             behavior.tool_choice,
             ToolChoice::Required | ToolChoice::Specific(_)
         )
-        && behavior
-            .tools
-            .iter()
-            .all(|tool| tool.execution() == ToolExecutionDisposition::Local)
         && api_version == "2023-06-01";
     if !exact {
         return Err(MessagesProviderConfigurationError::PolicyMismatch);

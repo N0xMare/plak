@@ -31,10 +31,6 @@ pub enum Capability {
     Reasoning,
     /// Model-visible tool definitions and calls.
     Tools,
-    /// Provider-hosted code execution owned entirely by the inference service.
-    HostedCodeExecution,
-    /// Provider-hosted programs that may call explicitly eligible customer tools.
-    HostedProgrammaticToolCalling,
     /// Multiple tool calls that may execute in parallel.
     ParallelTools,
     /// Schema-constrained output.
@@ -1176,24 +1172,6 @@ fn requested_capabilities(request: &ModelRequest) -> Vec<RequestedCapability> {
     if !request.tools().is_empty() {
         requested.push(RequestedCapability {
             capability: Capability::Tools,
-            requirement: CapabilityRequirement::Required,
-        });
-    }
-    if request
-        .hosted_tools()
-        .contains(&crate::HostedTool::CodeInterpreter)
-    {
-        requested.push(RequestedCapability {
-            capability: Capability::HostedCodeExecution,
-            requirement: CapabilityRequirement::Required,
-        });
-    }
-    if request
-        .hosted_tools()
-        .contains(&crate::HostedTool::ProgrammaticComposition)
-    {
-        requested.push(RequestedCapability {
-            capability: Capability::HostedProgrammaticToolCalling,
             requirement: CapabilityRequirement::Required,
         });
     }

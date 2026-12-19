@@ -102,9 +102,9 @@ pub(crate) fn exact_supported_root_inventory_is_importable() {
         ViewError, ViewRequest, WeakAgent, compile_explicit_profile,
     };
     use plakous::model::{
-        CompactionReplayBinding, CompiledToolProjectionV2, HostedTool, ImageDetailHint,
+        CompactionReplayBinding, CompiledToolProjectionV2, ImageDetailHint,
         LanguageModel, ModelDiagnostic, ModelEvent, PortableToolSchemaV2, SummarizedTurns,
-        SystemIdGenerator, ToolCallerDisposition, ToolCallerLineage, ToolResultUpdateBlock,
+        SystemIdGenerator, ToolCallerLineage, ToolResultUpdateBlock,
     };
     use plakous::profiles::neutral_coding;
     use plakous::tools::{
@@ -146,8 +146,6 @@ pub(crate) fn exact_supported_root_inventory_is_importable() {
     hold(&std::any::type_name::<EffectDecisionChoice>());
     hold(&std::any::type_name::<CancellationStatus>());
     hold(&std::any::type_name::<CapabilityRequirement>());
-    hold(&std::any::type_name::<HostedTool>());
-    hold(&std::any::type_name::<ToolCallerDisposition>());
     hold(&std::any::type_name::<ToolCallerLineage>());
     hold(&std::any::type_name::<ToolCallerClass>());
     hold(&std::any::type_name::<ToolCallerLineageView>());

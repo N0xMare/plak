@@ -416,8 +416,6 @@ pub enum ToolCallerClass {
     /// The model called the configured tool directly.
     #[default]
     Direct,
-    /// A provider-hosted program called the configured tool.
-    ProviderProgrammatic,
     /// A Plakous-local evaluator called the tool through the private driver.
     LocalProgrammatic,
 }

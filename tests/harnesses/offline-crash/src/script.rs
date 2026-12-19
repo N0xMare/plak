@@ -181,10 +181,6 @@ pub struct ScriptPlan {
     /// Seal the final provider response with managed family replay artifacts.
     #[serde(default)]
     pub seal_family_artifacts: bool,
-    /// Prepend a completed provider-hosted call/result to each final text response.
-    /// This is provider evidence, never a local tool dispatch.
-    #[serde(default)]
-    pub hosted_tool_call_final: bool,
     /// Expose the agent-tree topology tools over a real tree with a child
     /// binder, instead of the loopback effect.
     ///

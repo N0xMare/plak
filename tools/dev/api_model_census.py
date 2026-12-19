@@ -63,15 +63,6 @@ NOT_CODING_MARKERS = (
     "image",
     "video",
 )
-OPENAI_HOSTED = ("web_search", "code_execution", "tool_search")
-ANTHROPIC_HOSTED = (
-    "compaction",
-    "hosted_ptc",
-    "tool_search",
-    "web_search",
-    "web_fetch",
-    "code_execution",
-)
 ANTHROPIC_LINES = ("opus", "sonnet", "haiku", "fable")
 OPENAI_FIELDS = (
     "max_input_tokens",
@@ -80,7 +71,6 @@ OPENAI_FIELDS = (
     "price_threshold_input_tokens",
     "codex_context_window",
     "responses",
-    "hosted_features",
 )
 ANTHROPIC_FIELDS = (
     "max_input_tokens",
@@ -91,7 +81,6 @@ ANTHROPIC_FIELDS = (
     "lifecycle",
     "deprecated_at",
     "retires_at",
-    "hosted_features",
 )
 XAI_FIELDS = ("context_length", "long_context_threshold", "efforts")
 KEY_ENV = {
@@ -270,16 +259,6 @@ def parse_openai_model_page(text: str) -> dict[str, Any]:
         text,
     )
     responses = bool(responses_match and responses_match.group(1) == "Supported")
-    tools = _markdown_list(_section(text, "Supported tools"))
-    if not tools:
-        tools = _markdown_list(_section(text, "Supported features"))
-    features: list[str] = []
-    if "web_search" in tools:
-        features.append("web_search")
-    if "code_interpreter" in tools or "code_execution" in tools:
-        features.append("code_execution")
-    if "tool_search" in tools:
-        features.append("tool_search")
     return {
         "id": model_id,
         "max_input_tokens": max_input if max_input is not None else 0,
@@ -287,22 +266,8 @@ def parse_openai_model_page(text: str) -> dict[str, Any]:
         "efforts": [] if efforts is None else efforts,
         "price_threshold_input_tokens": price,
         "responses": responses,
-        "hosted_features": [name for name in OPENAI_HOSTED if name in features],
         "page": True,
     }
-
-
-def _section(text: str, heading: str) -> str:
-    match = re.search(
-        rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)",
-        text,
-        re.M | re.S,
-    )
-    return match.group(1) if match else ""
-
-
-def _markdown_list(section: str) -> list[str]:
-    return re.findall(r"^-\s+([A-Za-z0-9_]+)\s*$", section, re.M)
 
 
 def parse_model_ids(payload: Any) -> list[str]:
@@ -359,7 +324,6 @@ def zero_openai_row(model_id: str) -> dict[str, Any]:
         "price_threshold_input_tokens": None,
         "codex_context_window": None,
         "responses": False,
-        "hosted_features": [],
         "page": False,
     }
 
@@ -381,13 +345,6 @@ def parse_anthropic_model(row: dict[str, Any]) -> dict[str, Any]:
     if isinstance(types, dict):
         adaptive_row = types.get("adaptive")
         adaptive = isinstance(adaptive_row, dict) and adaptive_row.get("supported") is True
-    server = capabilities.get("server_tools") or {}
-    server_features = []
-    if isinstance(server, dict):
-        for name in ("web_search", "web_fetch", "code_execution"):
-            value = server.get(name)
-            if isinstance(value, dict) and value.get("supported") is True:
-                server_features.append(name)
     lifecycle = row.get("lifecycle") if isinstance(row.get("lifecycle"), str) else "active"
     deprecated_at = row.get("deprecated_at") if isinstance(row.get("deprecated_at"), str) else None
     retires_at = row.get("retires_at") if isinstance(row.get("retires_at"), str) else None
@@ -400,7 +357,6 @@ def parse_anthropic_model(row: dict[str, Any]) -> dict[str, Any]:
         "lifecycle": lifecycle,
         "deprecated_at": deprecated_at,
         "retires_at": retires_at,
-        "server_features": server_features,
     }
 
 
@@ -418,48 +374,6 @@ def parse_anthropic_page(payload: Any) -> tuple[list[dict[str, Any]], str | None
         if isinstance(last, str) and last:
             after = last
     return rows, after
-
-
-def feature_supported_models(text: str) -> list[str] | None:
-    """``featureMetadata.supportedModels``, or a compatibility table of ids."""
-    match = re.search(r"^featureMetadata:\n(.*?)(?:^---|\Z)", text, re.M | re.S)
-    if match:
-        listed = re.search(
-            r"^  supportedModels:\n((?:    - \S+\n)+)",
-            match.group(1),
-            re.M,
-        )
-        if listed:
-            return re.findall(r"^    - (\S+)", listed.group(1), re.M)
-    section = re.search(
-        r"^## Model compatibility\n(.*?)(?=^## |\Z)",
-        text,
-        re.M | re.S,
-    )
-    if not section:
-        return None
-    seen: list[str] = []
-    for model_id in re.findall(r"\((claude-[A-Za-z0-9.\-]+)\)", section.group(1)):
-        if model_id not in seen:
-            seen.append(model_id)
-    return seen or None
-
-
-def anthropic_doc_feature(name: str) -> str | None:
-    lowered = name.lower()
-    if "compaction" in lowered:
-        return "compaction"
-    if "programmatic" in lowered or "hosted-ptc" in lowered or "hosted_ptc" in lowered:
-        return "hosted_ptc"
-    if "tool-search" in lowered or "tool_search" in lowered:
-        return "tool_search"
-    if "web-fetch" in lowered or "web_fetch" in lowered:
-        return "web_fetch"
-    if "web-search" in lowered or "web_search" in lowered:
-        return "web_search"
-    if "code-execution" in lowered or "code_execution" in lowered:
-        return "code_execution"
-    return None
 
 
 def haiku_price_thresholds(text: str) -> dict[str, int]:
@@ -849,7 +763,6 @@ def _blank_row(provider: str, model_id: str) -> dict[str, Any]:
             "lifecycle": "active",
             "deprecated_at": None,
             "retires_at": None,
-            "hosted_features": [],
         }
     return {
         "id": model_id,
@@ -888,35 +801,12 @@ def observe_openai(
 
 def observe_anthropic(
     rows: list[dict[str, Any]],
-    feature_docs: dict[str, str],
     pricing: str | None,
 ) -> dict[str, dict[str, Any]]:
-    by_feature: dict[str, set[str]] = {name: set() for name in ANTHROPIC_HOSTED}
-    for name, text in feature_docs.items():
-        feature = anthropic_doc_feature(name)
-        if feature is None:
-            continue
-        supported = feature_supported_models(text)
-        if supported is None:
-            continue
-        by_feature[feature].update(supported)
     thresholds = haiku_price_thresholds(pricing or "")
     observed: dict[str, dict[str, Any]] = {}
     for row in rows:
         model_id = row["id"]
-        features = []
-        for name in ANTHROPIC_HOSTED:
-            documented = model_id in by_feature[name]
-            # Web search and web fetch pages point at the Models API when
-            # they publish no supportedModels list. Code execution and the
-            # others stay with the doc list: the API capability bit and the
-            # doc list disagree for Haiku 4.5 code execution, and the table
-            # follows the doc.
-            if documented:
-                features.append(name)
-            elif name in ("web_search", "web_fetch") and not by_feature[name]:
-                if name in row.get("server_features", []):
-                    features.append(name)
         observed[model_id] = {
             "id": model_id,
             "max_input_tokens": row["max_input_tokens"],
@@ -927,7 +817,6 @@ def observe_anthropic(
             "lifecycle": row["lifecycle"],
             "deprecated_at": row["deprecated_at"],
             "retires_at": row["retires_at"],
-            "hosted_features": features,
         }
     return observed
 
@@ -1270,18 +1159,8 @@ def live_anthropic(key: str) -> tuple[list[str], dict[str, dict[str, Any]]]:
             break
     else:
         raise CensusError("Anthropic model list did not finish within 8 pages")
-    docs = {
-        "compaction-on-demand": "https://platform.claude.com/docs/en/build-with-claude/compaction-on-demand",
-        "compaction-threshold": "https://platform.claude.com/docs/en/build-with-claude/compaction-threshold",
-        "programmatic-tool-calling": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/programmatic-tool-calling",
-        "tool-search": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool",
-        "web-search": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool",
-        "web-fetch": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-fetch-tool",
-        "code-execution": "https://platform.claude.com/docs/en/agents-and-tools/tool-use/code-execution-tool",
-    }
-    feature_docs = {name: fetch_doc(url) for name, url in docs.items()}
     observed = observe_anthropic(
-        rows, feature_docs, fetch_doc("https://platform.claude.com/docs/en/about-claude/pricing")
+        rows, fetch_doc("https://platform.claude.com/docs/en/about-claude/pricing")
     )
     return [row["id"] for row in rows], observed
 
@@ -1364,19 +1243,11 @@ def load_fixture(path: Path) -> dict[str, Any]:
         rows, after = parse_anthropic_page(payload)
         if after:
             raise CensusError("Anthropic fixture page is truncated (has_more)")
-        feature_docs = {}
-        docs = anthropic / "docs"
-        pricing = None
-        if docs.is_dir():
-            for page in sorted(docs.glob("*.md")):
-                text = page.read_text()
-                if "pricing" in page.stem:
-                    pricing = text
-                else:
-                    feature_docs[page.stem] = text
+        pricing_page = anthropic / "docs" / "pricing.md"
+        pricing = pricing_page.read_text() if pricing_page.is_file() else None
         bundle["anthropic"] = {
             "listed": [row["id"] for row in rows],
-            "observed": observe_anthropic(rows, feature_docs, pricing),
+            "observed": observe_anthropic(rows, pricing),
             "notes": [],
         }
     xai = path / "xai"

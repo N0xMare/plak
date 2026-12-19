@@ -15,7 +15,7 @@ use plakous::gateway::{GatewayCustody, SensitiveBytes};
 use plakous::mcp::{McpError, McpErrorKind};
 use plakous::model::{
     CapabilityRequirement, Clock, ConfiguredTool, GenerationLimits, ReasoningEffortDisposition,
-    ReasoningPolicy, SessionLineage, ToolCallerDisposition, ToolExecutionDisposition,
+    ReasoningPolicy, SessionLineage,
 };
 use plakous::openai::OpenAiPlatformModelFacts;
 use plakous::runtime::Runtime;
@@ -458,13 +458,7 @@ pub async fn configure<H: SetupHost>(
     let mut presented: Vec<ConfiguredTool> = registry
         .definitions()
         .iter()
-        .map(|definition| {
-            ConfiguredTool::new(
-                definition.clone(),
-                ToolExecutionDisposition::Local,
-                ToolCallerDisposition::DirectOnly,
-            )
-        })
+        .map(|definition| ConfiguredTool::new(definition.clone()))
         .collect();
     presented.sort_by(|left, right| left.definition().name().cmp(right.definition().name()));
     let route = Route {

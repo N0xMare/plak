@@ -13,12 +13,11 @@ use super::{
     ResolvedProviderAuthorityBinding, ResponseStateDisposition, RetentionDisposition,
     RuntimeModelAuthority, SEMANTIC_COMPACTION_MAX_OUTPUT_TOKENS, ScriptPlan, ScriptedOperation,
     SelectedProviderConfiguration, SessionRuntimeBinding, SystemIdGenerator, ToolChoice,
-    ToolConcurrency, ToolDefinition, ToolEffect, ToolExecutionDisposition, ToolInputContract,
-    ToolName, ToolOutputContract, ToolRegistration, ToolRegistryBuilder, WorkspacePolicy,
-    authority_bindings, descriptor, descriptor_over_protocol, descriptor_with_projected_input,
-    fixture_time, json, script_descriptor, scripted_agent_config,
-    scripted_runtime_binding_with_cursor_inner, scripted_tool_policy,
-    scripted_topology_runtime_binding_inner,
+    ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
+    ToolRegistration, ToolRegistryBuilder, WorkspacePolicy, authority_bindings, descriptor,
+    descriptor_over_protocol, descriptor_with_projected_input, fixture_time, json,
+    script_descriptor, scripted_agent_config, scripted_runtime_binding_with_cursor_inner,
+    scripted_tool_policy, scripted_topology_runtime_binding_inner,
 };
 
 impl ScriptedOperation {
@@ -646,16 +645,7 @@ pub(super) fn configured_model_with_tools(
     tool_mode: plakous::model::ToolPresentationMode,
     profile_effort: Option<plakous::model::ReasoningEffort>,
 ) -> HarnessResult<ConfiguredLanguageModel> {
-    let tools = tools
-        .into_iter()
-        .map(|tool| {
-            ConfiguredTool::new(
-                tool,
-                ToolExecutionDisposition::Local,
-                plakous::model::ToolCallerDisposition::DirectOnly,
-            )
-        })
-        .collect();
+    let tools = tools.into_iter().map(ConfiguredTool::new).collect();
     configured_model_with_configured_tools(
         model,
         descriptor,
@@ -677,17 +667,13 @@ pub(super) fn direct_configured_tools(
         .definitions()
         .iter()
         .map(|definition| {
-            let tool = ConfiguredTool::new(
-                definition.clone(),
-                ToolExecutionDisposition::Local,
-                plakous::model::ToolCallerDisposition::DirectOnly,
-            );
+            let tool = ConfiguredTool::new(definition.clone());
             match registry
                 .identity(definition.name())
                 .map(plakous::tools::RegisteredToolIdentity::owner)
             {
                 Some(plakous::tools::ToolOwnerClass::Mcp(server)) => {
-                    Ok(tool.with_mcp_owner(server.canonical().clone())?)
+                    Ok(tool.with_mcp_owner(server.canonical().clone()))
                 }
                 _ => Ok(tool),
             }
@@ -729,7 +715,6 @@ pub(super) fn configured_model_with_configured_tools(
         } else {
             tools
         },
-        hosted_tools: Vec::new(),
         tool_choice: if output_bound.is_some() {
             ToolChoice::None
         } else {

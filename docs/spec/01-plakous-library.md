@@ -170,8 +170,8 @@ unless identity sources are explicitly replaced together. Hosted task sets
 use `Runtime::spawn`. Tool tasks, tool deadlines and cleanup grace periods
 run on the same scoped runtime on every target. On wasm, registered tools
 and a runner backend, with a job host that routes its jobs,
-are admitted, but a job host without a runner backend, local daemons and
-hosted tools are refused at build.
+are admitted, but a job host without a runner backend and local daemons are
+refused at build.
 
 ## 3. The agent loop and turn lifecycle
 
@@ -1308,8 +1308,8 @@ An API-key listing on the exact origin with the same key attests only
 published facts. OpenAI listing metadata supplies no capacity or effort.
 Reviewed family rules and a reviewed row, not a name pattern, decide how a
 model is driven. An unenrolled id refuses with its classification reason.
-Bundled provider tables own pricing thresholds and hosted features. Hosted
-effort eligibility uses the selected Ready row, not id substrings.
+Bundled provider tables own pricing thresholds. Hosted effort eligibility
+uses the selected Ready row, not id substrings.
 
 Inline user image admission requires per-model `ImageInput` evidence. The
 provider catalogs own admitted rows and modality facts, including Codex
@@ -1428,7 +1428,7 @@ replay rechecks the same bounds, ids and duplicates as a fetched list. OpenAI
 lists ids only; its working window uses the published price threshold,
 otherwise the smaller reviewed Codex window if present, otherwise documented
 maximum input. Its reviewed
-table refuses unknown efforts or hosted features; listed but unenrolled text
+table refuses unknown efforts; listed but unenrolled text
 models need review, and noncoding ids are not coding models. Its facts digest
 binds id, profile, effort ladder and output only. Empty caller-admitted fact
 bytes preserve semantic evidence. Cache keys use fingerprints, not credentials,
@@ -2457,8 +2457,7 @@ identity before authorization. Canonical history records both names on every
 `ToolCallBlock`, read through two accessors and no other: `canonical_name()` is
 the canonical executable name and `exposed_name()` is the exact name the model
 called in the namespace it called it from (the outer namespace for a direct
-call, the nested namespace for a cell's call, the provider's own name for a
-provider-hosted call). There is no single-name `tool()` accessor, so every
+call, the nested namespace for a cell's call). There is no single-name `tool()` accessor, so every
 reader states which name it means. A name that resolves to no exposure records
 the emitted name as both, and its call is rejected before validation. Approval
 identity and topology detection bind the canonical
@@ -4237,16 +4236,17 @@ distinct from local execution and MUST never enter `ToolRuntime`. It carries its
 effect and retry, replay, context, and reconciliation evidence, and never
 inherits local executor or recovery claims from a familiar name or schema.
 
-`ToolExecutionOwner` is product-neutral: `Local` (the local runtime), `Mcp` (a
-configured tool server) or `ProviderHosted` (the inference service). A local MCP
+`ToolExecutionOwner` is product-neutral: `Local` (the local runtime) or `Mcp` (a
+configured tool server). A configured tool carries only its definition and
+optional MCP server; the model vocabulary has no provider-hosted tool, owner or
+caller, so canonical history never records a provider-hosted call. A local MCP
 call (owner `Mcp`, Section 8.5) is not provider-hosted: it runs through the
 local runtime under the ordinary mutating started row, so a crash after it
 closes the call as interrupted and never replays it (Section 5.5). Provider-hosted MCP
-and connectors stay in the stop class below. Its serialized variant names are
-part of the canonical history encoding and so of the runtime checkpoint format.
+and connectors stay in the stop class below. The owner's serialized variant
+names are part of the canonical history encoding and so of the runtime checkpoint format.
 
-Caller lineage and `ToolExecutionOwner` are independent axes. Only a
-provider-hosted server tool itself has provider-hosted execution ownership.
+Caller lineage and `ToolExecutionOwner` are independent axes.
 
 Canonical history MUST preserve the exact bounded wire-native server-tool
 artifacts, outputs and errors, containers, required siblings and provider
@@ -4370,10 +4370,9 @@ class, failure phase, that nothing was retried, and the explicit remedy. A retry
 is a new root turn and operation identity. The main exchange never resumes a
 provider pause; it fails the root turn (Section 3.3).
 
-Provider-hosted programmatic tool calling is not supported on any route.
-xAI's minimum-optimal and default presentation is Direct; its hosted
-`code_interpreter` is an optional product extension with an offline codec
-witness only, not a Plakous default or fallback.
+Provider-hosted programmatic tool calling and hosted code execution are not
+supported on any route: no request can select them. xAI's minimum-optimal and
+default presentation is Direct.
 
 **Hosted retrieval route support.** A local wrapper issues an isolated
 provider-hosted retrieval request. Each provider module owns its route
@@ -5603,8 +5602,7 @@ OutcomeUnknown with Unsafe ProviderHostedEffect and fences the session.
 "Hosted effect possible" is the per-attempt fact: a provider-hosted effect
 was observed, or the request could start one and was possibly accepted. Per
 dialect: on Messages the request enables a provider-executed tool with side
-effects or a `ProviderHosted` tool block streamed; a local `tool_use` block
-never counts. On Chat Completions nothing
+effects; a local `tool_use` block never counts. On Chat Completions nothing
 does today; OpenRouter plugins such as web search are read-only and billed, a
 cost and not an effect. On Responses the request carries hosted tools or a
 hosted item streamed. The codec that decodes the exchange stamps whether

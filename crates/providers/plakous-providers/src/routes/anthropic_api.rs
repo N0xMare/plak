@@ -569,9 +569,9 @@ async fn connect(
         ReasoningEffortDisposition::Enabled(effort) => model.efforts().contains(&effort),
         ReasoningEffortDisposition::Disabled => false,
     };
-    if !admitted_effort || !behavior.hosted_tools.is_empty() {
+    if !admitted_effort {
         return Err(AnthropicError::new(
-            "Anthropic API requires adaptive thinking at one of the model's published efforts, and local tools",
+            "Anthropic API requires adaptive thinking at one of the model's published efforts",
         ));
     }
     let OutputBoundDisposition::Enforced(maximum_output) = behavior.output_bound else {

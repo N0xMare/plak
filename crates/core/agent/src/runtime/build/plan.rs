@@ -2,9 +2,9 @@ use super::{
     AgentBuilder, AgentError, AgentErrorKind, AgentRequestPolicy, CachePolicy,
     CapabilityRequirement, CompiledProviderConfiguration, FrozenToolRegistry, GenerationLimits,
     InstructionBlock, NativeOptions, ProfileError, ReasoningEffortDisposition, ReasoningPolicy,
-    ResolvedHarnessPlan, StableRequestPrefix, ToolExecutionDisposition, ToolExposure,
-    ToolExposureMap, ToolRuntime, compile_construction_bound_plan, compiler_model_facts_from_model,
-    profile_construction_error, stable_workspace_environment_digest,
+    ResolvedHarnessPlan, StableRequestPrefix, ToolExposure, ToolExposureMap, ToolRuntime,
+    compile_construction_bound_plan, compiler_model_facts_from_model, profile_construction_error,
+    stable_workspace_environment_digest,
 };
 
 pub(in crate::runtime) fn resolve_construction_harness_plan(
@@ -144,15 +144,11 @@ pub(in crate::runtime) fn stable_prefix_from_effective_configuration(
             "effective provider behavior disagrees with the agent request policy",
         ));
     }
-    if (!exposure.definitions().is_empty()
+    if !exposure.definitions().is_empty()
         && !configured_tools
             .iter()
             .map(plakous_model::ConfiguredTool::definition)
-            .eq(exposure.definitions()))
-        || behavior
-            .tools
-            .iter()
-            .any(|tool| tool.execution() != ToolExecutionDisposition::Local)
+            .eq(exposure.definitions())
     {
         return Err(AgentError::new(
             AgentErrorKind::InvalidInput,
@@ -171,7 +167,6 @@ pub(in crate::runtime) fn stable_prefix_from_effective_configuration(
         behavior.processing_tier.clone(),
         instructions,
         configured_tools,
-        behavior.hosted_tools.clone(),
         behavior.output.clone(),
         expected_policy.reasoning(),
         behavior.tool_choice.clone(),

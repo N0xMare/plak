@@ -5,8 +5,7 @@ use super::*;
 use crate::{
     Actor, AttemptId, ContentBlock, ConversationItem, EntryId, HistorySegment, HistorySegmentKind,
     ModelOperationRoot, NamespaceId, PortableToolSchemaV2, Provenance, RunId, SemanticJsonV1,
-    SessionWorkflowRootId, TextBlock, Timestamp, ToolCallerDisposition, ToolResourceKey, TurnId,
-    WorkingProjection,
+    SessionWorkflowRootId, TextBlock, Timestamp, ToolResourceKey, TurnId, WorkingProjection,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -161,11 +160,7 @@ fn tool_definition() -> Result<ToolDefinition, Box<dyn std::error::Error>> {
 }
 
 fn configured_tool() -> Result<ConfiguredTool, Box<dyn std::error::Error>> {
-    Ok(ConfiguredTool::new(
-        tool_definition()?,
-        crate::ToolExecutionDisposition::Local,
-        ToolCallerDisposition::DirectOnly,
-    ))
+    Ok(ConfiguredTool::new(tool_definition()?))
 }
 
 fn empty_object_schema() -> Value {
@@ -298,11 +293,7 @@ fn deserialization_rechecks_request_constructor_invariants()
     assert!(serde_json::from_value::<GenerationLimits>(invalid_limits).is_err());
 
     let request = request_builder(ConversationView::default(), metadata()?)
-        .tools(vec![ConfiguredTool::new(
-            tool,
-            crate::ToolExecutionDisposition::Local,
-            ToolCallerDisposition::DirectOnly,
-        )])
+        .tools(vec![ConfiguredTool::new(tool)])
         .build()?;
     let mut obsolete_continuation = serde_json::to_value(&request)?;
     obsolete_continuation["continuation"] = serde_json::json!({
@@ -674,84 +665,6 @@ fn fixed_inputs_have_byte_stable_prefix_and_request_identity()
     let decoded: ModelRequest = serde_json::from_slice(&serde_json::to_vec(&left)?)?;
     assert_eq!(decoded.identity(), left.identity());
     assert_eq!(decoded.canonical_bytes(), left.canonical_bytes());
-    Ok(())
-}
-
-#[test]
-fn hosted_tool_and_caller_disposition_are_request_identity_and_round_trip_facts()
--> Result<(), Box<dyn std::error::Error>> {
-    let direct_tool = configured_tool()?;
-    let direct = request_builder(ConversationView::default(), metadata()?)
-        .tools(vec![direct_tool.clone()])
-        .build()?;
-    let programmatic_tool = ConfiguredTool::new(
-        direct_tool.definition().clone(),
-        direct_tool.execution(),
-        ToolCallerDisposition::ProviderProgrammaticOnly,
-    );
-    let programmatic = request_builder(ConversationView::default(), metadata()?)
-        .tools(vec![programmatic_tool])
-        .hosted_tools(vec![HostedTool::ProgrammaticComposition])
-        .build()?;
-    let both = request_builder(ConversationView::default(), metadata()?)
-        .tools(vec![ConfiguredTool::new(
-            direct_tool.definition().clone(),
-            direct_tool.execution(),
-            ToolCallerDisposition::DirectAndProviderProgrammatic,
-        )])
-        .hosted_tools(vec![HostedTool::ProgrammaticComposition])
-        .build()?;
-    let interpreter = request_builder(ConversationView::default(), metadata()?)
-        .hosted_tools(vec![HostedTool::CodeInterpreter])
-        .build()?;
-
-    assert_ne!(
-        direct.stable_prefix().identity(),
-        programmatic.stable_prefix().identity()
-    );
-    assert_ne!(
-        programmatic.stable_prefix().identity(),
-        both.stable_prefix().identity()
-    );
-    assert_ne!(direct.identity(), interpreter.identity());
-    assert_eq!(programmatic.stable_prefix().identity().version(), 6);
-    assert_eq!(
-        programmatic.tools()[0].caller(),
-        ToolCallerDisposition::ProviderProgrammaticOnly
-    );
-    assert_eq!(
-        programmatic.hosted_tools(),
-        &[HostedTool::ProgrammaticComposition]
-    );
-    let decoded: ModelRequest = serde_json::from_slice(&serde_json::to_vec(&programmatic)?)?;
-    assert_eq!(decoded, programmatic);
-
-    assert!(
-        request_builder(ConversationView::default(), metadata()?)
-            .tools(vec![direct_tool.clone()])
-            .hosted_tools(vec![HostedTool::ProgrammaticComposition])
-            .build()
-            .is_err()
-    );
-    assert!(
-        request_builder(ConversationView::default(), metadata()?)
-            .tools(vec![ConfiguredTool::new(
-                direct_tool.definition().clone(),
-                direct_tool.execution(),
-                ToolCallerDisposition::ProviderProgrammaticOnly,
-            )])
-            .build()
-            .is_err()
-    );
-    assert!(
-        request_builder(ConversationView::default(), metadata()?)
-            .hosted_tools(vec![
-                HostedTool::CodeInterpreter,
-                HostedTool::CodeInterpreter
-            ])
-            .build()
-            .is_err()
-    );
     Ok(())
 }
 

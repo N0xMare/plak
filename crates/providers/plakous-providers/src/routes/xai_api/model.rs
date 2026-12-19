@@ -591,7 +591,6 @@ impl XaiPlatformModel {
             || behavior.tool_mode != ToolPresentationMode::Direct
             || behavior.context_evidence_requirement != ContextAdmissionRequirement::AnyBounded
             || behavior.local_durability != LocalDurabilityDisposition::DurableRequired
-            || !behavior.hosted_tools.is_empty()
             || !listing::capacity_admitted(model, maximum_input.get(), output.get())
         {
             return Err(Build::Configuration);

@@ -2,8 +2,7 @@
 //!
 //! The root is still Dispatched and the provider attempt is Completed. The
 //! recorded decision alone selects the row (spec 01 §5.5): a `ToolBatch` with
-//! no batch record is `NothingStarted`, and a `Terminal` (a provider-hosted
-//! call the provider already ran included) finishes the turn.
+//! no batch record is `NothingStarted`, and a `Terminal` finishes the turn.
 
 use super::super::turn_recovery::{abandoned_turn_claim, abandoned_turn_recovery_fold};
 use super::*;
@@ -16,23 +15,17 @@ pub(in crate::runtime::durable) enum ExtraCall {
     /// Harness-dispatched call with the finish the driver requires.
     LocalRequested,
     LocalDuplicateRequested,
-    /// A call the provider already ran: a terminal answer.
-    HostedCompleted,
     OversizedResponse,
 }
 
 #[tokio::test]
 async fn root_turn_closure_for_test_keeps_the_landed_round_accept_set() -> TestResult {
     use super::super::turn_recovery::{RootClosure, root_turn_closure_for_test};
-    for extra in [
-        ExtraCall::None,
-        ExtraCall::LocalRequested,
-        ExtraCall::HostedCompleted,
-    ] {
+    for extra in [ExtraCall::None, ExtraCall::LocalRequested] {
         let cut = cut_text_turn(extra).await?;
         let closure = root_turn_closure_for_test(&cut);
         match extra {
-            ExtraCall::None | ExtraCall::HostedCompleted | ExtraCall::OversizedResponse => {
+            ExtraCall::None | ExtraCall::OversizedResponse => {
                 assert!(matches!(closure?, Some(RootClosure::Complete(_))));
             }
             ExtraCall::LocalRequested => assert!(matches!(
@@ -189,23 +182,11 @@ pub(in crate::runtime::durable) async fn cut_text_turn(
                 .ok_or("provider response missing")?
                 .clone();
             {
-                let hosted = matches!(extra, ExtraCall::HostedCompleted);
-                let (owner, state, name) = if hosted {
-                    (
-                        ToolExecutionOwner::ProviderHosted {
-                            provider_kind: NamespaceId::new("hosted.web_search")?,
-                        },
-                        ToolCallState::Completed,
-                        "web_search",
-                    )
-                } else {
-                    (ToolExecutionOwner::Local, ToolCallState::Requested, "probe")
-                };
                 let call = ToolCallBlock::new(
                     CallId::try_from(uuid::Uuid::from_u128(0xE6C_1001))?,
-                    ToolName::new(name)?,
-                    owner,
-                    state,
+                    ToolName::new("probe")?,
+                    ToolExecutionOwner::Local,
+                    ToolCallState::Requested,
                     ToolCorrelation::default(),
                     "{}",
                 )?;
@@ -352,43 +333,22 @@ async fn text_only_landed_round_keeps_its_recovery_rule() -> TestResult {
     Ok(())
 }
 
-/// A provider-hosted call the provider already ran did not ask this harness
-/// for a tool. It must not be closed as `NothingStarted`.
-#[tokio::test]
-async fn hosted_tool_call_on_a_landed_round_is_not_nothing_started() -> TestResult {
-    refuses_abandonment(&cut_text_turn(ExtraCall::HostedCompleted).await?);
-    Ok(())
-}
-
 pub(in crate::runtime::durable) async fn completed_tool_round_cut(
     mode: SessionUpdateFixtureMode,
     reopen: bool,
     completed_debt: bool,
-) -> TestResult<DriverState> {
-    completed_tool_round_cut_with_lineage(mode, reopen, completed_debt, false).await
-}
-
-pub(in crate::runtime::durable) async fn completed_tool_round_cut_with_lineage(
-    mode: SessionUpdateFixtureMode,
-    reopen: bool,
-    completed_debt: bool,
-    programmatic: bool,
 ) -> TestResult<DriverState> {
     let directory = tempfile::tempdir()?;
     let descriptor = durable_test_descriptor("test.route")?;
     let model = ArtifactModel::new(
         descriptor.clone(),
         artifact_authority(&descriptor, 1)?,
-        usize::from(programmatic),
+        0,
         0xE8C_000,
         false,
     )
     .with_tool_first();
-    let model = Arc::new(if programmatic {
-        model.with_programmatic_local_tool()?
-    } else {
-        model
-    });
+    let model = Arc::new(model);
     let (registry, _) = session_update_registry(mode)?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::recording_snapshots());

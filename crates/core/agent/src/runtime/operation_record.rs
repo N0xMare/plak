@@ -746,7 +746,6 @@ pub(super) fn collect_local_calls<'a>(
                         "model requested local dispatch with a terminal tool-call state",
                     ));
                 }
-                ToolExecutionOwner::ProviderHosted { .. } => {}
                 _ => {
                     return Err(ModelError::new(
                         ModelErrorKind::InvalidEvent,

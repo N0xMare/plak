@@ -62,8 +62,8 @@ use plakous_model::{
     LanguageModel, LocalDurabilityDisposition, ModelErrorTarget, ModelId, NativeOptions,
     ProjectedToolPresentationV2, ReasoningEffortDisposition, ReasoningPolicy, RunId,
     SelectedProviderConfigurationId, SessionId, StableRequestPrefix, Support, SystemClock,
-    SystemIdGenerator, Timestamp, ToolCallBlock, ToolEffect, ToolExecutionDisposition,
-    ToolInputContract, ToolName, WorkingProjection,
+    SystemIdGenerator, Timestamp, ToolCallBlock, ToolEffect, ToolInputContract, ToolName,
+    WorkingProjection,
 };
 use plakous_tools::{
     ExecutionEnvironment, FrozenToolExposureDescriptor, FrozenToolProjectionDescriptorV2,
@@ -581,16 +581,9 @@ impl AgentBuilder {
     pub(crate) fn executor(&self) -> Result<crate::executor::Executor, AgentError> {
         // Wasm hosts run host-executed local tools, and workspace tools on
         // a selected runner, whose job host only routes the runner's jobs;
-        // daemons and hosted tools stay native.
+        // daemons stay native.
         #[cfg(target_arch = "wasm32")]
-        if (self.job_host.is_some() && self.runner_backend.is_none())
-            || !self
-                .provider_configuration
-                .effective()
-                .behavior()
-                .hosted_tools
-                .is_empty()
-        {
+        if self.job_host.is_some() && self.runner_backend.is_none() {
             return Err(AgentError::new(
                 AgentErrorKind::InvalidInput,
                 "this host supports local tools and a selected runner's workspace only",

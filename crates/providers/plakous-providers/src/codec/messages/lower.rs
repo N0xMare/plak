@@ -16,8 +16,8 @@ use plakous_model::{
     ModelId, ModelPreparationErrorKind, OpaqueFallback, OutputFormat, PreparedCacheUse,
     ReasoningBlock, ReasoningEffort, ReasoningPolicy, ReasoningVisibility, ReplayEnvelope,
     ReplayScope, SemanticJsonV1, ToolCallBlock, ToolCallerLineage, ToolChoice, ToolCorrelation,
-    ToolExecutionDisposition, ToolExecutionOwner, ToolInputContract, ToolResultBlock,
-    ToolResultKind, ToolResultPart, ToolResultUpdateBlock, ValidatedRequestPlan,
+    ToolExecutionOwner, ToolInputContract, ToolResultBlock, ToolResultKind, ToolResultPart,
+    ToolResultUpdateBlock, ValidatedRequestPlan,
 };
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -99,14 +99,6 @@ pub(crate) fn prepare(
         return Err(unsupported(
             "structured output is outside the admitted Messages profile",
         ));
-    }
-    if !request.hosted_tools().is_empty()
-        || request
-            .tools()
-            .iter()
-            .any(|tool| tool.execution() != ToolExecutionDisposition::Local)
-    {
-        return Err(unsupported("Messages supports only stateless client tools"));
     }
     let prompt_cache = match request.cache() {
         CachePolicy::Disabled | CachePolicy::Enabled { .. } if compat.prompt_cache => true,
@@ -933,11 +925,6 @@ impl History<'_> {
         expected: &Pending,
         updates: &[&ToolResultUpdateBlock],
     ) -> Result<Block, LowerError> {
-        if matches!(result.owner(), ToolExecutionOwner::ProviderHosted { .. }) {
-            return Err(unsupported(
-                "provider-hosted results cannot be sent as client tool results",
-            ));
-        }
         if result.owner() != &expected.owner {
             return Err(invalid(
                 "tool-result execution owner does not match the assistant tool call",
@@ -1417,10 +1404,8 @@ fn tool_call(
     if !remote_ids.insert(remote_id.clone()) {
         return Err(invalid("duplicate provider tool-use ID"));
     }
-    if matches!(call.owner(), ToolExecutionOwner::ProviderHosted { .. })
-        || correlation.container_id().is_some()
-    {
-        return Err(invalid("incompatible provider-hosted Messages tool call"));
+    if correlation.container_id().is_some() {
+        return Err(invalid("Messages tool calls cannot carry a container ID"));
     }
     if !matches!(correlation.caller_lineage(), ToolCallerLineage::Direct) {
         return Err(invalid("Messages only supports direct tool callers"));

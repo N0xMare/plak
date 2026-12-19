@@ -391,7 +391,6 @@ impl ChatClient {
                 ToolChoice::Auto
             },
             tools,
-            hosted_tools: Vec::new(),
             parallel_tools: ParallelToolDisposition::Disabled,
             output: OutputPolicy::default(),
             output_bound: OutputBoundDisposition::Enforced(max_output_tokens),

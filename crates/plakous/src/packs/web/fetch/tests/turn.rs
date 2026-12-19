@@ -19,9 +19,8 @@ use plakous_model::{
     ReasoningSummaryDisposition, ReplayDisposition, ResolvedModelDescriptor,
     ResolvedProviderAuthorityBinding, ResponseStarted, ResponseStateDisposition,
     RetentionDisposition, RouteId, RuntimeModelAuthority, SelectedProviderConfiguration, Support,
-    SystemIdGenerator, TextBlock, Timestamp, ToolCallBlock, ToolCallState, ToolCallerDisposition,
-    ToolChoice, ToolCorrelation, ToolExecutionDisposition, ToolExecutionOwner,
-    ToolPresentationMode, ToolResultKind,
+    SystemIdGenerator, TextBlock, Timestamp, ToolCallBlock, ToolCallState, ToolChoice,
+    ToolCorrelation, ToolExecutionOwner, ToolPresentationMode, ToolResultKind,
 };
 use plakous_test_support::{
     ExpectedRequest, ModelScenario, ScenarioStart, ScenarioStep, ScriptedModel,
@@ -138,15 +137,8 @@ fn configuration(
         tools: definitions
             .iter()
             .cloned()
-            .map(|definition| {
-                ConfiguredTool::new(
-                    definition,
-                    ToolExecutionDisposition::Local,
-                    ToolCallerDisposition::DirectOnly,
-                )
-            })
+            .map(ConfiguredTool::new)
             .collect(),
-        hosted_tools: Vec::new(),
         tool_choice: ToolChoice::Auto,
         parallel_tools: ParallelToolDisposition::Disabled,
         output: OutputPolicy::default(),

@@ -1,10 +1,10 @@
 use super::{
     Actor, CallId, ContentBlock, ConversationItem, Digest, EntryId, FINAL_TEXT, FinishDetails,
     FinishReason, LoopbackScenario, ModelError, ModelErrorKind, ModelEvent, ModelResponse,
-    ModelStream, NamespaceId, Provenance, ResolvedModelDescriptor, ScriptErrorKind, ScriptFinish,
-    ScriptOutput, ScriptStep, ScriptStreamEvent, StreamExt, TextBlock, TextPhase, ToolCallBlock,
-    ToolCallState, ToolCorrelation, ToolExecutionOwner, ToolName, ToolResultPart, Uuid,
-    ValidatedRequestPlan, future, json, stream,
+    ModelStream, Provenance, ResolvedModelDescriptor, ScriptErrorKind, ScriptFinish, ScriptOutput,
+    ScriptStep, ScriptStreamEvent, StreamExt, TextBlock, TextPhase, ToolCallBlock, ToolCallState,
+    ToolCorrelation, ToolExecutionOwner, ToolName, ToolResultPart, Uuid, ValidatedRequestPlan,
+    future, json, stream,
 };
 
 /// The provider error one scripted fault reports.
@@ -228,7 +228,6 @@ pub(super) fn loopback_response(
             script.step(round),
             identity_namespace,
             prepared_input_tokens,
-            script.hosted_tool_call_final,
             target,
         );
     }
@@ -469,7 +468,6 @@ fn scripted_response(
     step: Option<&ScriptStep>,
     identity_namespace: u128,
     prepared_input_tokens: u64,
-    hosted_tool_call_final: bool,
     (descriptor, account): ReplayTarget<'_>,
 ) -> Result<ModelResponse, ModelError> {
     let default_step = ScriptStep::default();
@@ -493,7 +491,7 @@ fn scripted_response(
         .saturating_add(u128::from(round));
     let call_identity = (identity_namespace << 64).saturating_add(ordinal.saturating_mul(2));
     let entry_identity = call_identity.saturating_add(1);
-    let mut blocks = match &step.output {
+    let blocks = match &step.output {
         ScriptOutput::Empty => Vec::new(),
         ScriptOutput::HistoryReport => {
             let text = plan
@@ -615,12 +613,6 @@ fn scripted_response(
             })
             .collect::<Result<_, _>>()?,
     };
-    if hosted_tool_call_final
-        && matches!(step.output, ScriptOutput::Text(_) | ScriptOutput::FinalText)
-    {
-        blocks.insert(0, scripted_hosted_call(call_identity)?);
-        blocks.insert(1, scripted_hosted_result(call_identity)?);
-    }
     let output = if blocks.is_empty() {
         Vec::new()
     } else {
@@ -658,41 +650,6 @@ fn scripted_response(
         }),
         None,
         plan.digest(),
-    ))
-}
-
-fn scripted_hosted_call(identity: u128) -> Result<ContentBlock, ModelError> {
-    Ok(ContentBlock::ToolCall(
-        ToolCallBlock::new(
-            CallId::try_from(Uuid::from_u128(identity)).map_err(invalid_model_fixture)?,
-            ToolName::new("hosted_interpreter").map_err(invalid_model_fixture)?,
-            ToolExecutionOwner::ProviderHosted {
-                provider_kind: NamespaceId::new("hosted.interpreter")
-                    .map_err(invalid_model_fixture)?,
-            },
-            ToolCallState::Completed,
-            ToolCorrelation::default(),
-            "{}",
-        )
-        .map_err(invalid_model_fixture)?,
-    ))
-}
-
-fn scripted_hosted_result(identity: u128) -> Result<ContentBlock, ModelError> {
-    Ok(ContentBlock::ToolResult(
-        plakous::model::ToolResultBlock::new(
-            CallId::try_from(Uuid::from_u128(identity)).map_err(invalid_model_fixture)?,
-            ToolExecutionOwner::ProviderHosted {
-                provider_kind: NamespaceId::new("hosted.interpreter")
-                    .map_err(invalid_model_fixture)?,
-            },
-            plakous::model::ToolResultKind::Success,
-            vec![ToolResultPart::Text(
-                TextBlock::new("hosted result", None).map_err(invalid_model_fixture)?,
-            )],
-            ToolCorrelation::default(),
-        )
-        .map_err(invalid_model_fixture)?,
     ))
 }
 

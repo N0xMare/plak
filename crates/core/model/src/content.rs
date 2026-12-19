@@ -70,9 +70,6 @@ pub enum ContentError {
     /// A data URL source did not use the required `data:` scheme.
     #[error("media data URL must begin with data:")]
     InvalidDataUrl,
-    /// A nonterminal tool-result update used a provider-hosted owner.
-    #[error("tool result updates require a locally executed owner")]
-    InvalidToolResultUpdateOwner,
     /// Serialized parsed tool arguments disagreed with their exact raw form.
     #[error("parsed tool arguments do not match exact raw arguments")]
     ToolArgumentsMismatch,
@@ -248,17 +245,14 @@ impl ConversationItem {
         })
     }
 
-    /// Records the canonical name and runtime owner of each runtime-owned
-    /// tool call: `None` is Plak-local, `Some(server)` that server's MCP owner.
-    /// A provider-hosted call keeps the provider's own name and owner.
+    /// Records the canonical name and runtime owner of each tool call: `None`
+    /// is Plak-local, `Some(server)` that server's MCP owner.
     pub(crate) fn resolve_canonical_tool_calls(
         &mut self,
         resolve: &mut impl FnMut(&ToolCallBlock) -> (ToolName, Option<McpServerId>),
     ) {
         for block in &mut self.blocks {
-            if let ContentBlock::ToolCall(call) = block
-                && !matches!(call.owner(), ToolExecutionOwner::ProviderHosted { .. })
-            {
+            if let ContentBlock::ToolCall(call) = block {
                 let (canonical_name, server) = resolve(call);
                 call.resolve_runtime(
                     canonical_name,

@@ -276,15 +276,8 @@ pub(super) fn configured_test_model_with_output_bound(
                     .is_none_or(|names| names.contains(&definition.name().as_str()))
             })
             .cloned()
-            .map(|definition| {
-                ConfiguredTool::new(
-                    definition,
-                    ToolExecutionDisposition::Local,
-                    plakous_model::ToolCallerDisposition::DirectOnly,
-                )
-            })
+            .map(ConfiguredTool::new)
             .collect(),
-        hosted_tools: Vec::new(),
         tool_choice: ToolChoice::Auto,
         parallel_tools: ParallelToolDisposition::Disabled,
         output: OutputPolicy::default(),

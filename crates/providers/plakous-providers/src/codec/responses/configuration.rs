@@ -7,8 +7,7 @@ use plakous_model::{
     ProviderConfigurationError, ProviderStorageDisposition, ReasoningEffortDisposition,
     ReasoningIncludeDisposition, ReasoningSummaryDisposition, ReplayDisposition,
     ResolvedModelDescriptor, ResolvedProviderAuthorityBinding, ResponseStateDisposition,
-    RetentionDisposition, SelectedProviderConfiguration, ToolCallerDisposition, ToolChoice,
-    ToolExecutionDisposition,
+    RetentionDisposition, SelectedProviderConfiguration, ToolChoice,
 };
 use serde::Serialize;
 use thiserror::Error;
@@ -142,15 +141,6 @@ fn validate(
     }
     if !matches!(b.cache, CachePolicy::Disabled) {
         return Err(mismatch("cache"));
-    }
-    if !b.hosted_tools.is_empty() {
-        return Err(mismatch("hosted_tools"));
-    }
-    if b.tools.iter().any(|tool| {
-        tool.execution() != ToolExecutionDisposition::Local
-            || tool.caller() != ToolCallerDisposition::DirectOnly
-    }) {
-        return Err(mismatch("tool_ownership"));
     }
     if b.tools.is_empty()
         && matches!(

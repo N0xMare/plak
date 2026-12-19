@@ -25,8 +25,8 @@ use plakous::model::{
     FactProvenance, FactSource, FeatureSupport, ModelAdapterProfileId, ModelFamilyId, ModelId,
     ModelPreparationContext, ModelRequest, ModelResponse, ProtocolId, Provenance, RequestMetadata,
     ResolvedModelDescriptor, RouteId, RuntimeModelAuthority, SelectedProviderConfigurationId,
-    Support, Timestamp, ToolCallerDisposition, ToolConcurrency, ToolDefinition, ToolEffect,
-    ToolExecutionDisposition, ToolInputContract, ToolOutputContract, ValidationMode,
+    Support, Timestamp, ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract,
+    ToolOutputContract, ValidationMode,
 };
 use plakous::sessions::{
     AgentSessions, AgentSessionsErrorKind, CompactReason, CompactSessionOutcome,
@@ -1379,29 +1379,25 @@ fn declared_tools(items: &[ConversationItem]) -> TestResult<Vec<ConfiguredTool>>
     names
         .into_iter()
         .map(|(name, free_form)| {
-            Ok(ConfiguredTool::new(
-                ToolDefinition::new(
-                    name,
-                    "1.0.0",
-                    "A tool the recovered history called.",
-                    if free_form {
-                        ToolInputContract::utf8(65_536)?
-                    } else {
-                        ToolInputContract::structured(json!({
-                            "$schema": "https://json-schema.org/draft/2020-12/schema",
-                            "type": "object",
-                            "properties": {},
-                            "required": [],
-                            "additionalProperties": false
-                        }))?
-                    },
-                    ToolOutputContract::portable_model_content(),
-                    ToolConcurrency::Serial,
-                    ToolEffect::Mutating,
-                )?,
-                ToolExecutionDisposition::Local,
-                ToolCallerDisposition::DirectOnly,
-            ))
+            Ok(ConfiguredTool::new(ToolDefinition::new(
+                name,
+                "1.0.0",
+                "A tool the recovered history called.",
+                if free_form {
+                    ToolInputContract::utf8(65_536)?
+                } else {
+                    ToolInputContract::structured(json!({
+                        "$schema": "https://json-schema.org/draft/2020-12/schema",
+                        "type": "object",
+                        "properties": {},
+                        "required": [],
+                        "additionalProperties": false
+                    }))?
+                },
+                ToolOutputContract::portable_model_content(),
+                ToolConcurrency::Serial,
+                ToolEffect::Mutating,
+            )?))
         })
         .collect()
 }

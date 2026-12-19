@@ -12,10 +12,9 @@ use plakous_model::{
     MediaSource, ModelAdapterProfileId, ModelCacheAffinity, ModelErrorKind, ModelEvent, ModelId,
     ModelPreparationContext, ModelRequest, ProtocolId, Provenance, ReasoningVisibility,
     RequestMetadata, ResolvedModelDescriptor, RouteId, RunId, RuntimeModelAuthority, SessionId,
-    Support, TextBlock, Timestamp, ToolCallerDisposition, ToolChoice, ToolConcurrency,
-    ToolDefinition, ToolEffect, ToolExecutionDisposition, ToolExecutionOwner, ToolInputContract,
-    ToolName, ToolOutputContract, ToolResultBlock, ToolResultKind, ToolResultPart, TurnId,
-    Utf8TextContractV1, ValidationMode,
+    Support, TextBlock, Timestamp, ToolChoice, ToolConcurrency, ToolDefinition, ToolEffect,
+    ToolExecutionOwner, ToolInputContract, ToolName, ToolOutputContract, ToolResultBlock,
+    ToolResultKind, ToolResultPart, TurnId, Utf8TextContractV1, ValidationMode,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -241,19 +240,15 @@ fn text(value: &str) -> TestResult<ContentBlock> {
 }
 
 fn tool(name: &str, input: ToolInputContract) -> TestResult<ConfiguredTool> {
-    Ok(ConfiguredTool::new(
-        ToolDefinition::new(
-            ToolName::new(name)?,
-            "1.0.0",
-            "Look up a value",
-            input,
-            ToolOutputContract::portable_model_content(),
-            ToolConcurrency::Serial,
-            ToolEffect::ReadOnly,
-        )?,
-        ToolExecutionDisposition::Local,
-        ToolCallerDisposition::DirectOnly,
-    ))
+    Ok(ConfiguredTool::new(ToolDefinition::new(
+        ToolName::new(name)?,
+        "1.0.0",
+        "Look up a value",
+        input,
+        ToolOutputContract::portable_model_content(),
+        ToolConcurrency::Serial,
+        ToolEffect::ReadOnly,
+    )?))
 }
 
 fn lookup() -> TestResult<ConfiguredTool> {

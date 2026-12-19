@@ -28,12 +28,7 @@
       ],
       "price_threshold_input_tokens": 272000,
       "codex_context_window": 500000,
-      "responses": true,
-      "hosted_features": [
-        "web_search",
-        "code_execution",
-        "tool_search"
-      ]
+      "responses": true
     },
     {
       "id": "gpt-6.2-astra",
@@ -48,12 +43,7 @@
       ],
       "price_threshold_input_tokens": 272000,
       "codex_context_window": 272000,
-      "responses": true,
-      "hosted_features": [
-        "web_search",
-        "code_execution",
-        "tool_search"
-      ]
+      "responses": true
     },
     {
       "id": "gpt-6.3-astra",
@@ -68,12 +58,7 @@
       ],
       "price_threshold_input_tokens": 272000,
       "codex_context_window": null,
-      "responses": true,
-      "hosted_features": [
-        "web_search",
-        "code_execution",
-        "tool_search"
-      ]
+      "responses": true
     },
     {
       "id": "gpt-6-luna",
@@ -89,12 +74,7 @@
       ],
       "price_threshold_input_tokens": 272000,
       "codex_context_window": 272000,
-      "responses": true,
-      "hosted_features": [
-        "web_search",
-        "code_execution",
-        "tool_search"
-      ]
+      "responses": true
     },
     {
       "id": "gpt-6-sol",
@@ -110,12 +90,7 @@
       ],
       "price_threshold_input_tokens": 272000,
       "codex_context_window": 272000,
-      "responses": true,
-      "hosted_features": [
-        "web_search",
-        "code_execution",
-        "tool_search"
-      ]
+      "responses": true
     },
     {
       "id": "gpt-5.6-luna",
@@ -131,12 +106,7 @@
       ],
       "price_threshold_input_tokens": 272000,
       "codex_context_window": 272000,
-      "responses": true,
-      "hosted_features": [
-        "web_search",
-        "code_execution",
-        "tool_search"
-      ]
+      "responses": true
     },
     {
       "id": "gpt-5.6-sol",
@@ -152,12 +122,7 @@
       ],
       "price_threshold_input_tokens": 272000,
       "codex_context_window": 272000,
-      "responses": true,
-      "hosted_features": [
-        "web_search",
-        "code_execution",
-        "tool_search"
-      ]
+      "responses": true
     },
     {
       "id": "gpt-5.6-terra",
@@ -173,12 +138,7 @@
       ],
       "price_threshold_input_tokens": 272000,
       "codex_context_window": 272000,
-      "responses": true,
-      "hosted_features": [
-        "web_search",
-        "code_execution",
-        "tool_search"
-      ]
+      "responses": true
     },
     {
       "id": "gpt-6-astra",
@@ -193,12 +153,7 @@
       ],
       "price_threshold_input_tokens": 272000,
       "codex_context_window": 272000,
-      "responses": true,
-      "hosted_features": [
-        "web_search",
-        "code_execution",
-        "tool_search"
-      ]
+      "responses": true
     },
     {
       "id": "gpt-6.1-sol",
@@ -213,12 +168,7 @@
       ],
       "price_threshold_input_tokens": 272000,
       "codex_context_window": 500000,
-      "responses": true,
-      "hosted_features": [
-        "web_search",
-        "code_execution",
-        "tool_search"
-      ]
+      "responses": true
     },
     {
       "id": "gpt-6.1-terra",
@@ -234,12 +184,7 @@
       ],
       "price_threshold_input_tokens": 272000,
       "codex_context_window": 500000,
-      "responses": true,
-      "hosted_features": [
-        "web_search",
-        "code_execution",
-        "tool_search"
-      ]
+      "responses": true
     },
     {
       "id": "gpt-6-cyber",
@@ -248,12 +193,7 @@
       "efforts": [],
       "price_threshold_input_tokens": 272000,
       "codex_context_window": null,
-      "responses": true,
-      "hosted_features": [
-        "web_search",
-        "code_execution",
-        "tool_search"
-      ]
+      "responses": true
     },
     {
       "id": "gpt-5.5",
@@ -268,12 +208,7 @@
       ],
       "price_threshold_input_tokens": 272000,
       "codex_context_window": 272000,
-      "responses": true,
-      "hosted_features": [
-        "web_search",
-        "code_execution",
-        "tool_search"
-      ]
+      "responses": true
     },
     {
       "id": "gpt-5.4",
@@ -288,12 +223,7 @@
       ],
       "price_threshold_input_tokens": 272000,
       "codex_context_window": null,
-      "responses": true,
-      "hosted_features": [
-        "web_search",
-        "code_execution",
-        "tool_search"
-      ]
+      "responses": true
     },
     {
       "id": "gpt-4.1",
@@ -302,11 +232,7 @@
       "efforts": [],
       "price_threshold_input_tokens": null,
       "codex_context_window": null,
-      "responses": true,
-      "hosted_features": [
-        "web_search",
-        "code_execution"
-      ]
+      "responses": true
     },
     {
       "id": "gpt-4o",
@@ -315,11 +241,7 @@
       "efforts": [],
       "price_threshold_input_tokens": null,
       "codex_context_window": null,
-      "responses": true,
-      "hosted_features": [
-        "web_search",
-        "code_execution"
-      ]
+      "responses": true
     },
     {
       "id": "gpt-daybreak-blue-latest",
@@ -328,12 +250,7 @@
       "efforts": [],
       "price_threshold_input_tokens": null,
       "codex_context_window": 272000,
-      "responses": true,
-      "hosted_features": [
-        "web_search",
-        "code_execution",
-        "tool_search"
-      ]
+      "responses": true
     },
     {
       "id": "gpt-daybreak-red-latest",
@@ -342,12 +259,7 @@
       "efforts": [],
       "price_threshold_input_tokens": null,
       "codex_context_window": 372000,
-      "responses": true,
-      "hosted_features": [
-        "web_search",
-        "code_execution",
-        "tool_search"
-      ]
+      "responses": true
     },
     {
       "id": "tts-1",
@@ -356,8 +268,7 @@
       "efforts": [],
       "price_threshold_input_tokens": null,
       "codex_context_window": null,
-      "responses": false,
-      "hosted_features": []
+      "responses": false
     },
     {
       "id": "whisper-1",
@@ -366,8 +277,7 @@
       "efforts": [],
       "price_threshold_input_tokens": null,
       "codex_context_window": null,
-      "responses": false,
-      "hosted_features": []
+      "responses": false
     },
     {
       "id": "text-embedding-3-small",
@@ -376,8 +286,7 @@
       "efforts": [],
       "price_threshold_input_tokens": null,
       "codex_context_window": null,
-      "responses": false,
-      "hosted_features": []
+      "responses": false
     },
     {
       "id": "sora-2",
@@ -386,8 +295,7 @@
       "efforts": [],
       "price_threshold_input_tokens": null,
       "codex_context_window": null,
-      "responses": false,
-      "hosted_features": []
+      "responses": false
     },
     {
       "id": "gpt-image-1",
@@ -396,8 +304,7 @@
       "efforts": [],
       "price_threshold_input_tokens": null,
       "codex_context_window": null,
-      "responses": false,
-      "hosted_features": []
+      "responses": false
     },
     {
       "id": "omni-moderation-latest",
@@ -406,8 +313,7 @@
       "efforts": [],
       "price_threshold_input_tokens": null,
       "codex_context_window": null,
-      "responses": false,
-      "hosted_features": []
+      "responses": false
     },
     {
       "id": "gpt-realtime",
@@ -416,8 +322,7 @@
       "efforts": [],
       "price_threshold_input_tokens": null,
       "codex_context_window": null,
-      "responses": false,
-      "hosted_features": []
+      "responses": false
     }
   ]
 }

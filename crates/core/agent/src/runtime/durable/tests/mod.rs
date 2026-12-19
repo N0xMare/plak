@@ -198,10 +198,9 @@ use plakous_model::{
     RuntimeModelAuthorityOperation, SelectedProviderConfiguration, SequenceIdGenerator, SessionId,
     StableRequestPrefix, Support, SystemIdGenerator, TextBlock, TextDelta, Timestamp,
     ToolCallBlock, ToolCallState, ToolChoice, ToolConcurrency, ToolCorrelation, ToolDefinition,
-    ToolEffect, ToolExecutionDisposition, ToolExecutionOwner, ToolInputContract, ToolName,
-    ToolOutputContract, ToolPresentationMode, ToolResultBlock, ToolResultKind, ToolResultPart,
-    TurnId, TurnPosition, Usage, UsageUpdate, ValidatedRequestPlan, ValidationMode,
-    WorkingProjection,
+    ToolEffect, ToolExecutionOwner, ToolInputContract, ToolName, ToolOutputContract,
+    ToolPresentationMode, ToolResultBlock, ToolResultKind, ToolResultPart, TurnId, TurnPosition,
+    Usage, UsageUpdate, ValidatedRequestPlan, ValidationMode, WorkingProjection,
 };
 use plakous_tools::{
     AlwaysAllowPolicy, EffectDecisionAuditId, EffectDecisionPrompt, ExecutionEnvironment,

@@ -24,9 +24,8 @@ use plakous_model::{
     ReasoningVisibility, RequestMetadata, ResolvedModelDescriptor, ResponseStarted, RunId,
     RuntimeModelAuthority, SequenceIdGenerator, TextBlock, TextDelta, TextPhase, ToolCallBlock,
     ToolCallState, ToolChoice, ToolConcurrency, ToolCorrelation, ToolDefinition, ToolEffect,
-    ToolExecutionDisposition, ToolExecutionOwner, ToolInputContract, ToolInputDelta, ToolName,
-    ToolOutputContract, ToolResultBlock, ToolResultKind, ToolResultPart, TurnId, ValidationMode,
-    WorkingProjection,
+    ToolExecutionOwner, ToolInputContract, ToolInputDelta, ToolName, ToolOutputContract,
+    ToolResultBlock, ToolResultKind, ToolResultPart, TurnId, ValidationMode, WorkingProjection,
 };
 use plakous_tools::{
     EffectDecisionPrompt, FrozenToolRegistry, RegisteredToolId, ToolContext, ToolExecutor,
@@ -172,18 +171,7 @@ fn request(
             timestamp()?,
         ),
     )
-    .tools(
-        tools
-            .into_iter()
-            .map(|definition| {
-                ConfiguredTool::new(
-                    definition,
-                    ToolExecutionDisposition::Local,
-                    plakous_model::ToolCallerDisposition::DirectOnly,
-                )
-            })
-            .collect(),
-    )
+    .tools(tools.into_iter().map(ConfiguredTool::new).collect())
     .cache(CachePolicy::Enabled {
         requirement: CapabilityRequirement::Required,
     })
@@ -218,18 +206,7 @@ fn segmented_request(
             timestamp()?,
         ),
     )
-    .tools(
-        tools
-            .into_iter()
-            .map(|definition| {
-                ConfiguredTool::new(
-                    definition,
-                    ToolExecutionDisposition::Local,
-                    plakous_model::ToolCallerDisposition::DirectOnly,
-                )
-            })
-            .collect(),
-    )
+    .tools(tools.into_iter().map(ConfiguredTool::new).collect())
     .cache(CachePolicy::Enabled {
         requirement: CapabilityRequirement::Required,
     })

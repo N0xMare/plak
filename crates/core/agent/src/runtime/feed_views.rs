@@ -78,12 +78,6 @@ pub(crate) fn effect_view(record: &LedgerOperation) -> Result<EffectView, AgentE
 fn call_view(call: &ToolCallBlock) -> EffectView {
     let lineage = match call.correlation().caller_lineage() {
         ToolCallerLineage::Direct => FeedCallerLineage::Direct,
-        ToolCallerLineage::ProviderProgrammatic { kind, execution_id } => {
-            FeedCallerLineage::ProviderProgrammatic {
-                kind: kind.clone(),
-                execution_id: execution_id.clone(),
-            }
-        }
     };
     EffectView {
         exposed_name: call.exposed_name().clone(),

@@ -404,6 +404,10 @@ async fn the_first_of_two_concurrent_abandons_keeps_its_cause() -> TestResult {
     };
     let text = history_text(&result);
     assert!(!text.contains("the user cancelled"), "{text}");
+    assert!(
+        text.contains("while a tool was"),
+        "a started unobserved probe is a running tool: {text}"
+    );
     let report = terminal_records(&result)
         .into_iter()
         .find_map(|record| record.abandonment)
@@ -414,6 +418,7 @@ async fn the_first_of_two_concurrent_abandons_keeps_its_cause() -> TestResult {
         1,
         "exactly one terminal record"
     );
+    assert_eq!(report.claim(), crate::AbandonedTurnClaim::RunningTool);
     agent.shutdown().await?;
     Ok(())
 }

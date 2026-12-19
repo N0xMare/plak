@@ -1,8 +1,7 @@
 //! Feed record codec tests.
 
 use plakous_model::{
-    Digest, DigestDomain, FinishReason, HistorySegmentKind, LineId, ModelErrorKind, NamespaceId,
-    TurnOrigin,
+    Digest, DigestDomain, FinishReason, HistorySegmentKind, LineId, ModelErrorKind, TurnOrigin,
 };
 use uuid::Uuid;
 
@@ -101,20 +100,6 @@ fn every_shape() -> TestResult<Vec<FeedRecord>> {
                 subject: Some("src/lib.rs".to_owned()),
             },
             state: FeedOperationState::Dispatched,
-        },
-        FeedFact::OperationAdvanced {
-            operation_id: 11,
-            turn_id: Some(id(10)?),
-            kind: FeedOperationKind::Effect {
-                call_id: id(17)?,
-                exposed_name: ToolName::new("read")?,
-                lineage: FeedCallerLineage::ProviderProgrammatic {
-                    kind: NamespaceId::new("code_execution")?,
-                    execution_id: "exec-1".to_owned(),
-                },
-                subject: None,
-            },
-            state: FeedOperationState::Completed,
         },
         FeedFact::OperationAdvanced {
             operation_id: 8,
@@ -361,7 +346,7 @@ fn a_record_above_the_page_bound_does_not_encode() -> TestResult {
 
 const V1_PINS: [&str; 6] = [
     "acf564a9eefd8ba04f8044cc6b0d2b75cd2544d7c2dc38742483ccc16437264f",
-    "31bbb7168a2bba9ce80514dae9b2b5f4d01db23f7ae6e8e3643a49c8b7a53361",
+    "12a64188643b422afe807e090b6c498b85c69a87928757e0d043baa028073772",
     "1a317141c7e1329b080503a271c82d2ed34e41430eb1f044bf029f0dd0781d38",
     "0e87c69a435119875e56da75f35485a7995a9cde0ce348fccd77440ec762d19f",
     "1b1d8526a6f15faee9e7728cade9e2c1cde3098366a7fe9564fabd5b2627cc6a",

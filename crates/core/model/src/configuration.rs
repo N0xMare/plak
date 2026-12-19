@@ -22,9 +22,9 @@ mod runtime;
 pub use runtime::{ConfiguredLanguageModel, RegisteredLanguageModel};
 
 /// Selected-configuration schema revision.
-pub const SELECTED_PROVIDER_CONFIGURATION_REVISION: u32 = 5;
+pub const SELECTED_PROVIDER_CONFIGURATION_REVISION: u32 = 6;
 /// Effective-configuration compiler revision.
-pub const EFFECTIVE_PROVIDER_CONFIGURATION_COMPILER_REVISION: u32 = 6;
+pub const EFFECTIVE_PROVIDER_CONFIGURATION_COMPILER_REVISION: u32 = 7;
 /// Maximum canonical family-policy payload size.
 pub const MAX_FAMILY_POLICY_BYTES: usize = 64 * 1024;
 /// Maximum bounded provider-owned semantic evidence payload size.
@@ -555,81 +555,44 @@ pub enum ProcessingTierDisposition {
     ProviderNamed(ProviderServiceTierId),
 }
 
-/// Where a configured tool executes.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub enum ToolExecutionDisposition {
-    /// Execute through the caller-supplied local tool registry.
-    Local,
-    /// Execute through a provider-hosted tool contract.
-    ProviderHosted,
-}
-
-/// Which caller lineages may invoke one configured function tool.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub enum ToolCallerDisposition {
-    /// Only a direct model call is admitted.
-    DirectOnly,
-    /// Only a provider-hosted programmatic caller is admitted.
-    ProviderProgrammaticOnly,
-    /// Direct and provider-hosted programmatic callers are both admitted.
-    DirectAndProviderProgrammatic,
-}
-
-/// One exact exposed tool and its execution owner.
+/// One exact exposed tool, executed locally or by one configured MCP server.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfiguredTool {
     definition: ToolDefinition,
-    execution: ToolExecutionDisposition,
-    caller: ToolCallerDisposition,
-    /// The MCP server that executes a locally dispatched tool. Absent for
-    /// every other tool, so their encoding and identity omit it.
+    /// The MCP server that executes the tool. Absent for a tool the local
+    /// runtime executes, so its encoding and identity omit it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mcp_server: Option<McpServerId>,
 }
 
 impl ConfiguredTool {
-    /// Creates one configured tool.
+    /// Creates one configured tool the local runtime executes.
     #[must_use]
-    pub const fn new(
-        definition: ToolDefinition,
-        execution: ToolExecutionDisposition,
-        caller: ToolCallerDisposition,
-    ) -> Self {
+    pub const fn new(definition: ToolDefinition) -> Self {
         Self {
             definition,
-            execution,
-            caller,
             mcp_server: None,
         }
     }
 
-    /// Marks a locally dispatched tool as executed by one MCP server, so
-    /// protocols decode its calls with that owner from the first parse.
-    ///
-    /// # Errors
-    ///
-    /// Refuses a provider-hosted tool, whose owner is the provider family.
-    pub fn with_mcp_owner(mut self, server: McpServerId) -> Result<Self, ToolOwnerProjectionError> {
-        if self.execution != ToolExecutionDisposition::Local {
-            return Err(ToolOwnerProjectionError::OwnerMismatch);
-        }
+    /// Marks the tool as executed by one MCP server, so protocols decode its
+    /// calls with that owner from the first parse.
+    #[must_use]
+    pub fn with_mcp_owner(mut self, server: McpServerId) -> Self {
         self.mcp_server = Some(server);
-        Ok(self)
+        self
     }
 
-    /// Returns the runtime owner of a locally dispatched tool: its MCP
-    /// server, or the local runtime. `None` for a provider-hosted tool.
+    /// Returns the runtime owner of the tool: its MCP server, or the local
+    /// runtime.
     #[must_use]
-    pub fn local_owner(&self) -> Option<ToolExecutionOwner> {
-        match self.execution {
-            ToolExecutionDisposition::Local => Some(match &self.mcp_server {
-                Some(server) => ToolExecutionOwner::Mcp {
-                    server: server.clone(),
-                },
-                None => ToolExecutionOwner::Local,
-            }),
-            ToolExecutionDisposition::ProviderHosted => None,
+    pub fn owner(&self) -> ToolExecutionOwner {
+        match &self.mcp_server {
+            Some(server) => ToolExecutionOwner::Mcp {
+                server: server.clone(),
+            },
+            None => ToolExecutionOwner::Local,
         }
     }
 
@@ -639,24 +602,10 @@ impl ConfiguredTool {
         &self.definition
     }
 
-    /// Returns the execution owner.
-    #[must_use]
-    pub const fn execution(&self) -> ToolExecutionDisposition {
-        self.execution
-    }
-
-    /// Returns the admitted caller lineages.
-    #[must_use]
-    pub const fn caller(&self) -> ToolCallerDisposition {
-        self.caller
-    }
-
     /// Validates one exact runtime-owner projection without changing ownership.
     ///
-    /// Caller lineage is independent of execution ownership: both direct and
-    /// provider-programmatic calls may retain a Plak-local or Plak MCP owner,
-    /// while provider-hosted operations must retain family ownership. A tool
-    /// configured with an MCP owner admits only that server.
+    /// A tool configured with an MCP owner admits only that server; any other
+    /// tool admits the local runtime or an MCP owner.
     ///
     /// # Errors
     ///
@@ -665,24 +614,13 @@ impl ConfiguredTool {
         &self,
         owner: &ToolExecutionOwner,
     ) -> Result<(), ToolOwnerProjectionError> {
-        if !matches!(
-            (self.execution, owner),
-            (
-                ToolExecutionDisposition::Local,
-                ToolExecutionOwner::Local | ToolExecutionOwner::Mcp { .. },
-            ) | (
-                ToolExecutionDisposition::ProviderHosted,
-                ToolExecutionOwner::ProviderHosted { .. },
-            )
-        ) {
-            return Err(ToolOwnerProjectionError::OwnerMismatch);
+        match (&self.mcp_server, owner) {
+            (Some(configured), ToolExecutionOwner::Mcp { server }) if server == configured => {
+                Ok(())
+            }
+            (None, ToolExecutionOwner::Local | ToolExecutionOwner::Mcp { .. }) => Ok(()),
+            _ => Err(ToolOwnerProjectionError::OwnerMismatch),
         }
-        if let Some(configured) = &self.mcp_server
-            && !matches!(owner, ToolExecutionOwner::Mcp { server } if server == configured)
-        {
-            return Err(ToolOwnerProjectionError::OwnerMismatch);
-        }
-        Ok(())
     }
 }
 
@@ -692,15 +630,6 @@ pub enum ToolOwnerProjectionError {
     /// Configuration and the family projection name different execution classes.
     #[error("configured tool execution disagrees with its projected owner")]
     OwnerMismatch,
-}
-
-/// One identity-bearing provider-hosted tool selection.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-pub enum HostedTool {
-    /// Provider-hosted code that may call explicitly eligible configured tools.
-    ProgrammaticComposition,
-    /// Provider-hosted code execution without customer-tool dispatch authority.
-    CodeInterpreter,
 }
 
 /// Explicit parallel-tool behavior.
@@ -924,8 +853,6 @@ pub struct ProviderBehaviorConfiguration {
     pub cache: CachePolicy,
     /// Exact exposed tools and execution owners.
     pub tools: Vec<ConfiguredTool>,
-    /// Exact provider-hosted tools, separate from function definitions.
-    pub hosted_tools: Vec<HostedTool>,
     /// Exact model tool choice.
     pub tool_choice: ToolChoice,
     /// Exact parallel-tool behavior.
@@ -949,8 +876,8 @@ pub struct ProviderBehaviorConfiguration {
 impl ProviderBehaviorConfiguration {
     /// The common stateless shape of a route whose tools all run locally and
     /// are presented directly: standard tier, reasoning and its summary and
-    /// material off, strict encrypted replay, no prompt cache, no hosted
-    /// tools, the model choosing among `tools` one call at a time, the
+    /// material off, strict encrypted replay, no prompt cache, the model
+    /// choosing among `tools` one call at a time, the
     /// default output format, nothing stored by the provider, and durable
     /// local history. Every field stays public: set the ones a route differs
     /// in with struct update syntax.
@@ -969,7 +896,6 @@ impl ProviderBehaviorConfiguration {
             replay: ReplayDisposition::StrictEncrypted,
             cache: CachePolicy::Disabled,
             tools,
-            hosted_tools: Vec::new(),
             tool_choice: ToolChoice::Auto,
             parallel_tools: ParallelToolDisposition::Disabled,
             output: OutputPolicy::default(),
@@ -1433,19 +1359,6 @@ fn validate_behavior_shape(
     {
         return Err(ProviderConfigurationError::InvalidTools);
     }
-    let mut hosted_tools = behavior.hosted_tools.clone();
-    hosted_tools.sort_unstable();
-    if hosted_tools.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(ProviderConfigurationError::InvalidTools);
-    }
-    let programmatic_selected = hosted_tools.contains(&HostedTool::ProgrammaticComposition);
-    let has_programmatic_caller = behavior
-        .tools
-        .iter()
-        .any(|tool| !matches!(tool.caller(), ToolCallerDisposition::DirectOnly));
-    if programmatic_selected != has_programmatic_caller {
-        return Err(ProviderConfigurationError::InvalidTools);
-    }
     match &behavior.tool_choice {
         ToolChoice::None if !behavior.tools.is_empty() => {}
         ToolChoice::Specific(name) if !names.contains(name) => {
@@ -1496,12 +1409,6 @@ fn validate_resolution(
         ReasoningEffortDisposition::Enabled(_)
     ) && !supports(descriptor, Capability::Reasoning)
         || !behavior.tools.is_empty() && !supports(descriptor, Capability::Tools)
-        || behavior
-            .hosted_tools
-            .contains(&HostedTool::ProgrammaticComposition)
-            && !supports(descriptor, Capability::HostedProgrammaticToolCalling)
-        || behavior.hosted_tools.contains(&HostedTool::CodeInterpreter)
-            && !supports(descriptor, Capability::HostedCodeExecution)
         || matches!(behavior.parallel_tools, ParallelToolDisposition::Enabled)
             && !supports(descriptor, Capability::ParallelTools)
         || matches!(behavior.output.format(), OutputFormat::Structured(_))

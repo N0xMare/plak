@@ -11,9 +11,8 @@ use thiserror::Error;
 use crate::semantic_json::canonicalize_normalized_prevalidated;
 use crate::{
     ConfiguredTool, ContextAdmissionRequirement, ConversationView, Digest, DigestDomain,
-    DigestError, EffectiveProviderConfigurationId, HistoryError, HostedTool,
-    ProcessingTierDisposition, SelectedProviderConfigurationId, SemanticJsonError,
-    ToolCallerDisposition, ToolExecutionOwner, ToolName,
+    DigestError, EffectiveProviderConfigurationId, HistoryError, ProcessingTierDisposition,
+    SelectedProviderConfigurationId, SemanticJsonError, ToolExecutionOwner, ToolName,
 };
 
 mod policy;
@@ -79,9 +78,6 @@ pub enum RequestError {
     /// Too many model-facing tools were supplied.
     #[error("at most 128 tool definitions are portable")]
     TooManyTools,
-    /// Hosted-tool selection is duplicated or disagrees with configured caller dispositions.
-    #[error("provider-hosted tool selection is invalid")]
-    InvalidHostedTools,
     /// Too many native-option namespaces were supplied.
     #[error("at most 64 native-option namespaces are accepted")]
     TooManyNativeOptions,
@@ -130,7 +126,6 @@ struct StableRequestPrefixInner {
     processing_tier: ProcessingTierDisposition,
     instructions: Vec<InstructionBlock>,
     tools: Vec<ConfiguredTool>,
-    hosted_tools: Vec<HostedTool>,
     tool_projection: Option<CompiledToolProjectionV2>,
     output: OutputPolicy,
     reasoning: ReasoningPolicy,
@@ -158,7 +153,6 @@ struct StableRequestPrefixWire {
     processing_tier: ProcessingTierDisposition,
     instructions: Vec<InstructionBlock>,
     tools: Vec<ConfiguredTool>,
-    hosted_tools: Vec<HostedTool>,
     tool_projection: Option<CompiledToolProjectionV2>,
     output: OutputPolicy,
     reasoning: ReasoningPolicy,
@@ -182,7 +176,6 @@ struct StableRequestPrefixContent<'a> {
     processing_tier: &'a ProcessingTierDisposition,
     instructions: &'a [InstructionBlock],
     tools: &'a [ConfiguredTool],
-    hosted_tools: &'a [HostedTool],
     tool_projection: Option<&'a CompiledToolProjectionV2>,
     output: &'a OutputPolicy,
     reasoning: ReasoningPolicy,
@@ -208,7 +201,6 @@ impl StableRequestPrefix {
         processing_tier: ProcessingTierDisposition,
         instructions: Vec<InstructionBlock>,
         tools: Vec<ConfiguredTool>,
-        hosted_tools: Vec<HostedTool>,
         output: OutputPolicy,
         reasoning: ReasoningPolicy,
         tool_choice: ToolChoice,
@@ -223,7 +215,6 @@ impl StableRequestPrefix {
             processing_tier,
             instructions,
             tools,
-            hosted_tools,
             None,
             output,
             reasoning,
@@ -242,7 +233,6 @@ impl StableRequestPrefix {
         processing_tier: ProcessingTierDisposition,
         instructions: Vec<InstructionBlock>,
         tools: Vec<ConfiguredTool>,
-        hosted_tools: Vec<HostedTool>,
         tool_projection: Option<CompiledToolProjectionV2>,
         output: OutputPolicy,
         reasoning: ReasoningPolicy,
@@ -253,7 +243,7 @@ impl StableRequestPrefix {
         native: NativeOptions,
         resolved_harness_plan: Option<Digest>,
     ) -> Result<Self, RequestError> {
-        validate_stable_prefix(&instructions, &tools, &hosted_tools, &tool_choice, &native)?;
+        validate_stable_prefix(&instructions, &tools, &tool_choice, &native)?;
         if let Some(projection) = &tool_projection {
             if projection.validate().is_err() {
                 return Err(RequestError::InvalidToolProjection {
@@ -289,7 +279,6 @@ impl StableRequestPrefix {
             processing_tier: &processing_tier,
             instructions: &instructions,
             tools: &tools,
-            hosted_tools: &hosted_tools,
             tool_projection: tool_projection.as_ref(),
             output: &output,
             reasoning,
@@ -301,11 +290,11 @@ impl StableRequestPrefix {
             resolved_harness_plan,
         };
         let canonical_bytes = canonical_serialize(&content)?;
-        let identity = Digest::sha256(DigestDomain::StableRequestPrefix, 6, &[&canonical_bytes])?;
+        let identity = Digest::sha256(DigestDomain::StableRequestPrefix, 7, &[&canonical_bytes])?;
         content.tool_choice = None;
         let reuse_identity = Digest::sha256(
             DigestDomain::StableRequestPrefix,
-            6,
+            7,
             &[STABLE_PREFIX_REUSE_LABEL, &canonical_serialize(&content)?],
         )?;
         Ok(Self {
@@ -315,7 +304,6 @@ impl StableRequestPrefix {
                 processing_tier,
                 instructions,
                 tools,
-                hosted_tools,
                 tool_projection,
                 output,
                 reasoning,
@@ -362,12 +350,6 @@ impl StableRequestPrefix {
         &self.inner.tools
     }
 
-    /// Returns exact identity-bearing provider-hosted tool selections.
-    #[must_use]
-    pub fn hosted_tools(&self) -> &[HostedTool] {
-        &self.inner.hosted_tools
-    }
-
     /// Returns an exact precompiled V2 view when the upstream registry supplied one.
     #[must_use]
     pub fn tool_projection(&self) -> Option<&CompiledToolProjectionV2> {
@@ -390,7 +372,6 @@ impl StableRequestPrefix {
             self.processing_tier().clone(),
             self.instructions().to_vec(),
             self.tools().to_vec(),
-            self.hosted_tools().to_vec(),
             Some(projection),
             self.output().clone(),
             self.reasoning(),
@@ -454,7 +435,6 @@ impl StableRequestPrefix {
             self.processing_tier().clone(),
             self.instructions().to_vec(),
             self.tools().to_vec(),
-            self.hosted_tools().to_vec(),
             self.tool_projection().cloned(),
             self.output().clone(),
             self.reasoning(),
@@ -490,7 +470,6 @@ impl StableRequestPrefix {
             self.processing_tier().clone(),
             self.instructions().to_vec(),
             self.tools().to_vec(),
-            self.hosted_tools().to_vec(),
             self.tool_projection().cloned(),
             self.output().clone(),
             self.reasoning(),
@@ -574,7 +553,6 @@ impl StableRequestPrefix {
             ),
             (a.instructions != b.instructions, Field::Instructions),
             (a.tools != b.tools, Field::Tools),
-            (a.hosted_tools != b.hosted_tools, Field::HostedTools),
             (
                 a.tool_projection != b.tool_projection,
                 Field::ToolProjection,
@@ -615,8 +593,6 @@ pub enum StableRequestPrefixField {
     Instructions,
     /// Locally executed tool definitions.
     Tools,
-    /// Provider-hosted tools.
-    HostedTools,
     /// The compiled provider-visible tool projection.
     ToolProjection,
     /// Output intent.
@@ -639,13 +615,12 @@ pub enum StableRequestPrefixField {
 
 impl StableRequestPrefixField {
     /// Every field, in declaration order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 14] = [
         Self::SelectedProviderConfiguration,
         Self::EffectiveProviderConfiguration,
         Self::ProcessingTier,
         Self::Instructions,
         Self::Tools,
-        Self::HostedTools,
         Self::ToolProjection,
         Self::Output,
         Self::Reasoning,
@@ -666,7 +641,6 @@ impl StableRequestPrefixField {
             Self::ProcessingTier => "processing-tier",
             Self::Instructions => "instructions",
             Self::Tools => "tools",
-            Self::HostedTools => "hosted-tools",
             Self::ToolProjection => "tool-projection",
             Self::Output => "output",
             Self::Reasoning => "reasoning",
@@ -748,7 +722,6 @@ impl Serialize for StableRequestPrefix {
             processing_tier: self.processing_tier().clone(),
             instructions: self.instructions().to_vec(),
             tools: self.tools().to_vec(),
-            hosted_tools: self.hosted_tools().to_vec(),
             tool_projection: self.tool_projection().cloned(),
             output: self.output().clone(),
             reasoning: self.reasoning(),
@@ -776,7 +749,6 @@ impl<'de> Deserialize<'de> for StableRequestPrefix {
             wire.processing_tier,
             wire.instructions,
             wire.tools,
-            wire.hosted_tools,
             wire.tool_projection,
             wire.output,
             wire.reasoning,
@@ -927,7 +899,6 @@ impl ModelRequest {
             instructions: Vec::new(),
             input,
             tools: Vec::new(),
-            hosted_tools: Vec::new(),
             output: OutputPolicy::default(),
             reasoning: ReasoningPolicy::default(),
             tool_choice: ToolChoice::default(),
@@ -1049,12 +1020,6 @@ impl ModelRequest {
         self.prefix.tools()
     }
 
-    /// Returns exact identity-bearing provider-hosted tool selections.
-    #[must_use]
-    pub fn hosted_tools(&self) -> &[HostedTool] {
-        self.prefix.hosted_tools()
-    }
-
     /// Returns the exact upstream-compiled V2 provider-visible tool view.
     #[must_use]
     pub fn tool_projection(&self) -> Option<&CompiledToolProjectionV2> {
@@ -1078,8 +1043,7 @@ impl ModelRequest {
         self.tools()
             .iter()
             .find(|tool| tool.definition().name() == canonical)
-            .and_then(ConfiguredTool::local_owner)
-            .unwrap_or(ToolExecutionOwner::Local)
+            .map_or(ToolExecutionOwner::Local, ConfiguredTool::owner)
     }
 
     /// Returns output intent.
@@ -1164,7 +1128,6 @@ pub struct ModelRequestBuilder {
     instructions: Vec<InstructionBlock>,
     input: ConversationView,
     tools: Vec<ConfiguredTool>,
-    hosted_tools: Vec<HostedTool>,
     output: OutputPolicy,
     reasoning: ReasoningPolicy,
     tool_choice: ToolChoice,
@@ -1195,13 +1158,6 @@ impl ModelRequestBuilder {
     #[must_use]
     pub fn tools(mut self, tools: Vec<ConfiguredTool>) -> Self {
         self.tools = tools;
-        self
-    }
-
-    /// Sets exact identity-bearing provider-hosted tools.
-    #[must_use]
-    pub fn hosted_tools(mut self, hosted_tools: Vec<HostedTool>) -> Self {
-        self.hosted_tools = hosted_tools;
         self
     }
 
@@ -1276,7 +1232,6 @@ impl ModelRequestBuilder {
             self.processing_tier,
             self.instructions,
             self.tools,
-            self.hosted_tools,
             self.output,
             self.reasoning,
             self.tool_choice,
@@ -1293,7 +1248,6 @@ impl ModelRequestBuilder {
 fn validate_stable_prefix(
     instructions: &[InstructionBlock],
     tools: &[ConfiguredTool],
-    hosted_tools: &[HostedTool],
     tool_choice: &ToolChoice,
     native: &NativeOptions,
 ) -> Result<(), RequestError> {
@@ -1321,18 +1275,6 @@ fn validate_stable_prefix(
                 tool.definition().name().clone(),
             ));
         }
-    }
-    let mut hosted_tools = hosted_tools.to_vec();
-    hosted_tools.sort_unstable();
-    if hosted_tools.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(RequestError::InvalidHostedTools);
-    }
-    let programmatic_selected = hosted_tools.contains(&HostedTool::ProgrammaticComposition);
-    let has_programmatic_caller = tools
-        .iter()
-        .any(|tool| !matches!(tool.caller(), ToolCallerDisposition::DirectOnly));
-    if programmatic_selected != has_programmatic_caller {
-        return Err(RequestError::InvalidHostedTools);
     }
     match tool_choice {
         ToolChoice::Required if tools.is_empty() => Err(RequestError::RequiredToolWithoutTools),

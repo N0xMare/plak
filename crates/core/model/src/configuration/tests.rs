@@ -55,7 +55,6 @@ fn behavior() -> Result<ProviderBehaviorConfiguration, crate::IdentityError> {
         replay: ReplayDisposition::Disabled,
         cache: CachePolicy::Disabled,
         tools: Vec::new(),
-        hosted_tools: Vec::new(),
         tool_choice: ToolChoice::None,
         parallel_tools: ParallelToolDisposition::Disabled,
         output: OutputPolicy::default(),
@@ -280,8 +279,6 @@ fn descriptor_for(
         Capability::Reasoning,
         Capability::Tools,
         Capability::ParallelTools,
-        Capability::HostedCodeExecution,
-        Capability::HostedProgrammaticToolCalling,
         Capability::StructuredOutput,
         Capability::Caching,
     ]
@@ -476,29 +473,22 @@ fn configuration_roundtrip_is_reconstruction_complete_and_deterministic() -> Tes
     Ok(())
 }
 
-fn configured_tool(
-    description: &str,
-    execution: ToolExecutionDisposition,
-) -> Result<ConfiguredTool, Box<dyn std::error::Error>> {
-    Ok(ConfiguredTool::new(
-        ToolDefinition::new(
-            ToolName::new("lookup")?,
-            "1.0.0",
-            description,
-            ToolInputContract::structured(serde_json::json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "properties": {"query": {"type": "string"}},
-                "required": ["query"],
-                "additionalProperties": false
-            }))?,
-            ToolOutputContract::portable_model_content(),
-            ToolConcurrency::Parallel,
-            ToolEffect::ReadOnly,
-        )?,
-        execution,
-        ToolCallerDisposition::DirectOnly,
-    ))
+fn configured_tool(description: &str) -> Result<ConfiguredTool, Box<dyn std::error::Error>> {
+    Ok(ConfiguredTool::new(ToolDefinition::new(
+        ToolName::new("lookup")?,
+        "1.0.0",
+        description,
+        ToolInputContract::structured(serde_json::json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+            "additionalProperties": false
+        }))?,
+        ToolOutputContract::portable_model_content(),
+        ToolConcurrency::Parallel,
+        ToolEffect::ReadOnly,
+    )?))
 }
 
 /// A bound the product derives is identity-bearing like every other field,
@@ -642,29 +632,18 @@ fn every_behavior_field_changes_selected_and_effective_identity() -> TestResult 
     };
     variants.push(("cache", value));
     let mut value = behavior()?;
-    value.tools = vec![configured_tool(
-        "lookup definition one",
-        ToolExecutionDisposition::Local,
-    )?];
+    value.tools = vec![configured_tool("lookup definition one")?];
     variants.push(("tool_definition", value));
     let mut value = behavior()?;
-    value.tools = vec![configured_tool(
-        "lookup definition",
-        ToolExecutionDisposition::ProviderHosted,
-    )?];
+    value.tools =
+        vec![configured_tool("lookup definition")?.with_mcp_owner(McpServerId::new("lookup")?)];
     variants.push(("tool_owner", value));
     let mut value = behavior()?;
-    value.tools = vec![configured_tool(
-        "lookup definition",
-        ToolExecutionDisposition::Local,
-    )?];
+    value.tools = vec![configured_tool("lookup definition")?];
     value.tool_choice = ToolChoice::Specific(ToolName::new("lookup")?);
     variants.push(("tool_choice", value));
     let mut value = behavior()?;
-    value.tools = vec![configured_tool(
-        "lookup definition",
-        ToolExecutionDisposition::Local,
-    )?];
+    value.tools = vec![configured_tool("lookup definition")?];
     value.parallel_tools = ParallelToolDisposition::Enabled;
     variants.push(("parallel_tools", value));
     let mut value = behavior()?;
@@ -866,105 +845,28 @@ fn tool_presentation_mode_rotates_selected_and_effective_identity() -> TestResul
 }
 
 #[test]
-fn hosted_selection_and_per_tool_caller_disposition_are_exact_configuration_facts() -> TestResult {
-    let direct = behavior()?;
-    let direct_selected = SelectedProviderConfiguration::new(route()?, direct.clone())?;
-
-    let mut programmatic = behavior()?;
-    programmatic.tools = vec![ConfiguredTool::new(
-        configured_tool("lookup", ToolExecutionDisposition::Local)?
-            .definition()
-            .clone(),
-        ToolExecutionDisposition::Local,
-        ToolCallerDisposition::ProviderProgrammaticOnly,
-    )];
-    programmatic.hosted_tools = vec![HostedTool::ProgrammaticComposition];
-    programmatic.tool_choice = ToolChoice::Auto;
-    let programmatic_selected = SelectedProviderConfiguration::new(route()?, programmatic.clone())?;
-    assert_ne!(direct_selected.identity(), programmatic_selected.identity());
-
-    let mut both = programmatic.clone();
-    both.tools[0] = ConfiguredTool::new(
-        both.tools[0].definition().clone(),
-        both.tools[0].execution(),
-        ToolCallerDisposition::DirectAndProviderProgrammatic,
-    );
-    let both_selected = SelectedProviderConfiguration::new(route()?, both)?;
-    assert_ne!(programmatic_selected.identity(), both_selected.identity());
-
-    let descriptor = descriptor()?;
-    let effective = EffectiveProviderConfiguration::compile(
-        &programmatic_selected,
-        descriptor.clone(),
-        implementation()?,
-        stable_authority(&descriptor)?,
-        programmatic,
-        family_policy(b"hosted-policy")?,
-    )?;
-    assert_eq!(
-        effective.behavior().hosted_tools,
-        vec![HostedTool::ProgrammaticComposition]
-    );
-    let round_trip: EffectiveProviderConfiguration =
-        serde_json::from_slice(&serde_json::to_vec(&effective)?)?;
-    assert_eq!(round_trip, effective);
-    Ok(())
-}
-
-#[test]
-fn tool_owner_projection_matrix_is_exact_and_does_not_coerce_ownership() -> TestResult {
-    let definition = configured_tool("lookup", ToolExecutionDisposition::Local)?
-        .definition()
-        .clone();
-    let direct = ConfiguredTool::new(
-        definition.clone(),
-        ToolExecutionDisposition::Local,
-        ToolCallerDisposition::DirectOnly,
-    );
-    let programmatic = ConfiguredTool::new(
-        definition.clone(),
-        ToolExecutionDisposition::Local,
-        ToolCallerDisposition::DirectAndProviderProgrammatic,
-    );
+fn a_tool_without_an_mcp_owner_admits_local_and_mcp_projections() -> TestResult {
+    let direct = configured_tool("lookup")?;
     let mcp = ToolExecutionOwner::Mcp {
         server: McpServerId::new("plak-mcp")?,
     };
     assert_eq!(direct.validate_owner_projection(&mcp), Ok(()));
     assert_eq!(
-        programmatic.validate_owner_projection(&ToolExecutionOwner::Local),
+        direct.validate_owner_projection(&ToolExecutionOwner::Local),
         Ok(())
-    );
-    assert_eq!(programmatic.validate_owner_projection(&mcp), Ok(()));
-
-    let hosted = ConfiguredTool::new(
-        definition,
-        ToolExecutionDisposition::ProviderHosted,
-        ToolCallerDisposition::DirectOnly,
-    );
-    let family_owner = ToolExecutionOwner::ProviderHosted {
-        provider_kind: NamespaceId::new("family.hosted")?,
-    };
-    assert_eq!(hosted.validate_owner_projection(&family_owner), Ok(()));
-    assert_eq!(
-        hosted.validate_owner_projection(&ToolExecutionOwner::Local),
-        Err(ToolOwnerProjectionError::OwnerMismatch)
-    );
-    assert_eq!(
-        direct.validate_owner_projection(&family_owner),
-        Err(ToolOwnerProjectionError::OwnerMismatch)
     );
     Ok(())
 }
 
 #[test]
 fn an_mcp_owner_is_absent_from_every_other_tool_and_exact_when_present() -> TestResult {
-    let local = configured_tool("lookup", ToolExecutionDisposition::Local)?;
+    let local = configured_tool("lookup")?;
     let encoded = serde_json::to_value(&local)?;
     let keys = encoded
         .as_object()
         .map_or_default(|object| object.keys().cloned().collect::<Vec<_>>());
-    assert_eq!(keys, ["caller", "definition", "execution"]);
-    assert_eq!(local.local_owner(), Some(ToolExecutionOwner::Local));
+    assert_eq!(keys, ["definition"]);
+    assert_eq!(local.owner(), ToolExecutionOwner::Local);
 
     let mut plain_behavior = behavior()?;
     plain_behavior.tools = vec![local.clone()];
@@ -976,11 +878,11 @@ fn an_mcp_owner_is_absent_from_every_other_tool_and_exact_when_present() -> Test
     assert_eq!(decoded.effective().identity(), plain.effective().identity());
 
     let server = McpServerId::new("github")?;
-    let owned = local.clone().with_mcp_owner(server.clone())?;
+    let owned = local.clone().with_mcp_owner(server.clone());
     let mcp_owner = ToolExecutionOwner::Mcp {
         server: server.clone(),
     };
-    assert_eq!(owned.local_owner(), Some(mcp_owner.clone()));
+    assert_eq!(owned.owner(), mcp_owner);
     assert_eq!(owned.validate_owner_projection(&mcp_owner), Ok(()));
     for wrong in [
         ToolExecutionOwner::Local,
@@ -1003,78 +905,17 @@ fn an_mcp_owner_is_absent_from_every_other_tool_and_exact_when_present() -> Test
     assert!(String::from_utf8(mcp_bytes.clone())?.contains("\"mcp_server\":\"github\""));
     let decoded: CompiledProviderConfiguration = serde_json::from_slice(&mcp_bytes)?;
     assert_eq!(decoded, mcp);
-
-    let hosted = configured_tool("lookup", ToolExecutionDisposition::ProviderHosted)?;
-    assert_eq!(hosted.local_owner(), None);
-    assert_eq!(
-        hosted.with_mcp_owner(server).err(),
-        Some(ToolOwnerProjectionError::OwnerMismatch)
-    );
     Ok(())
 }
 
 #[test]
-fn hosted_configuration_fails_closed_on_shape_capability_and_compaction() -> TestResult {
-    let definition = configured_tool("lookup", ToolExecutionDisposition::Local)?
-        .definition()
-        .clone();
-    let mut missing_selection = behavior()?;
-    missing_selection.tools = vec![ConfiguredTool::new(
-        definition.clone(),
-        ToolExecutionDisposition::Local,
-        ToolCallerDisposition::ProviderProgrammaticOnly,
-    )];
-    missing_selection.tool_choice = ToolChoice::Auto;
-    assert!(SelectedProviderConfiguration::new(route()?, missing_selection).is_err());
-
-    let mut no_eligible_tool = behavior()?;
-    no_eligible_tool.tools = vec![ConfiguredTool::new(
-        definition,
-        ToolExecutionDisposition::Local,
-        ToolCallerDisposition::DirectOnly,
-    )];
-    no_eligible_tool.hosted_tools = vec![HostedTool::ProgrammaticComposition];
-    no_eligible_tool.tool_choice = ToolChoice::Auto;
-    assert!(SelectedProviderConfiguration::new(route()?, no_eligible_tool).is_err());
-
-    let mut interpreter = behavior()?;
-    interpreter.hosted_tools = vec![HostedTool::CodeInterpreter];
-    let selected = SelectedProviderConfiguration::new(route()?, interpreter.clone())?;
-    let supported = descriptor()?;
-    let mut features = supported.capabilities().features().clone();
-    features.remove(&Capability::HostedCodeExecution);
-    let unsupported = ResolvedModelDescriptor::new(
-        &StandardIntegrationAuthority::release_owned(),
-        supported.protocol().clone(),
-        supported.route().clone(),
-        supported.requested_model().clone(),
-        supported.reported_model().cloned(),
-        supported.model_family().cloned(),
-        supported.profile().clone(),
-        CapabilitySet::new(features, BTreeMap::new()),
-    );
-    assert!(matches!(
-        EffectiveProviderConfiguration::compile(
-            &selected,
-            unsupported.clone(),
-            implementation()?,
-            stable_authority(&unsupported)?,
-            interpreter,
-            family_policy(b"hosted-policy")?,
-        ),
-        Err(ProviderConfigurationError::UnsupportedBehavior)
-    ));
-
-    let mut hosted = behavior()?;
-    hosted.hosted_tools = vec![HostedTool::CodeInterpreter];
-    let compacted = compiled(hosted, b"hosted-policy")?.semantic_compaction()?;
+fn semantic_compaction_drops_every_configured_tool() -> TestResult {
+    let mut with_tool = behavior()?;
+    with_tool.tools = vec![configured_tool("lookup")?];
+    let compacted = compiled(with_tool, b"tool-policy")?.semantic_compaction()?;
     assert_eq!(
         compacted.selected().behavior().tools,
         [] as [ConfiguredTool; 0]
-    );
-    assert_eq!(
-        compacted.selected().behavior().hosted_tools,
-        [] as [HostedTool; 0]
     );
     Ok(())
 }
@@ -1140,7 +981,6 @@ fn generic_capability_mismatch_is_rejected() -> TestResult {
         cache: CachePolicy::Enabled {
             requirement: CapabilityRequirement::Required,
         },
-        hosted_tools: Vec::new(),
         ..behavior()?
     };
     let selected = SelectedProviderConfiguration::new(route()?, selected_behavior.clone())?;

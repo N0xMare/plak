@@ -81,7 +81,6 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(luna["efforts"], ["none", "low", "medium", "high", "xhigh", "max"])
         self.assertEqual(luna["price_threshold_input_tokens"], 272_000)
         self.assertTrue(luna["responses"])
-        self.assertEqual(luna["hosted_features"], ["web_search", "code_execution", "tool_search"])
 
     def test_openai_page_drops_minimal_and_keeps_api_efforts(self):
         gpt5 = census.parse_openai_model_page((FIXTURE / "openai/docs/gpt-5.md").read_text())
@@ -108,21 +107,16 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(haiku["price_threshold_input_tokens"], 100_000)
         self.assertEqual(haiku["efforts"], ["low", "medium", "high", "xhigh", "max"])
         self.assertTrue(haiku["adaptive_thinking"])
-        self.assertIn("compaction", haiku["hosted_features"])
         sonnet = bundle["anthropic"]["observed"]["claude-sonnet-5"]
-        self.assertIn("tool_search", sonnet["hosted_features"])
         self.assertIsNone(sonnet["price_threshold_input_tokens"])
         fable = bundle["anthropic"]["observed"]["claude-fable-5-2"]
         self.assertEqual(fable["max_input_tokens"], 1_000_000)
         self.assertEqual(fable["max_tokens"], 128_000)
         self.assertEqual(fable["efforts"], ["low", "medium", "high", "xhigh", "max"])
         self.assertTrue(fable["adaptive_thinking"])
-        self.assertIn("web_fetch", fable["hosted_features"])
         older = bundle["anthropic"]["observed"]["claude-haiku-4-5-20251001"]
         self.assertEqual(older["efforts"], [])
         self.assertFalse(older["adaptive_thinking"])
-        self.assertIn("code_execution", older["hosted_features"])
-        self.assertNotIn("hosted_ptc", older["hosted_features"])
 
     def test_xai_detail_doc_and_language_models_agree(self):
         bundle = census.load_fixture(FIXTURE)
@@ -231,7 +225,6 @@ class RegenerateTests(unittest.TestCase):
                 "price_threshold_input_tokens": None,
                 "codex_context_window": None,
                 "responses": True,
-                "hosted_features": [],
             },
             "gpt-6-luna": {
                 "id": "gpt-6-luna",
@@ -241,7 +234,6 @@ class RegenerateTests(unittest.TestCase):
                 "price_threshold_input_tokens": 272_000,
                 "codex_context_window": 272_000,
                 "responses": True,
-                "hosted_features": ["web_search"],
             },
         }
         listed = ["gpt-5.4-mini", "gpt-6-luna"]
@@ -279,7 +271,6 @@ class RegenerateTests(unittest.TestCase):
             "lifecycle": "active",
             "deprecated_at": None,
             "retires_at": None,
-            "hosted_features": [],
         }
         updated, _changes = census.regenerate(
             "anthropic",

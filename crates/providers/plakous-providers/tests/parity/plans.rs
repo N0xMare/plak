@@ -11,10 +11,10 @@ use std::str::FromStr as _;
 
 use plakous_model::{
     Actor, CallId, ConfiguredTool, ContentBlock, ConversationItem, EntryId, ImageBlock,
-    MediaSource, Provenance, TextBlock, ToolCallBlock, ToolCallState, ToolCallerDisposition,
-    ToolCallerLineage, ToolConcurrency, ToolCorrelation, ToolDefinition, ToolEffect,
-    ToolExecutionDisposition, ToolExecutionOwner, ToolInputContract, ToolName, ToolOutputContract,
-    ToolResultBlock, ToolResultKind, ToolResultPart, Utf8TextContractV1,
+    MediaSource, Provenance, TextBlock, ToolCallBlock, ToolCallState, ToolCallerLineage,
+    ToolConcurrency, ToolCorrelation, ToolDefinition, ToolEffect, ToolExecutionOwner,
+    ToolInputContract, ToolName, ToolOutputContract, ToolResultBlock, ToolResultKind,
+    ToolResultPart, Utf8TextContractV1,
 };
 
 use super::TestResult;
@@ -238,42 +238,34 @@ fn user(ordinal: u128, content: Vec<ContentBlock>) -> TestResult<ConversationIte
 
 /// The structured `lookup` function tool.
 pub fn lookup() -> TestResult<ConfiguredTool> {
-    Ok(ConfiguredTool::new(
-        ToolDefinition::new(
-            ToolName::new("lookup")?,
-            "1.0.0",
-            "Look up a value",
-            ToolInputContract::structured(serde_json::json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "properties": {"q": {"type": "string"}},
-                "required": ["q"],
-                "additionalProperties": false
-            }))?,
-            ToolOutputContract::portable_model_content(),
-            ToolConcurrency::Serial,
-            ToolEffect::ReadOnly,
-        )?,
-        ToolExecutionDisposition::Local,
-        ToolCallerDisposition::DirectOnly,
-    ))
+    Ok(ConfiguredTool::new(ToolDefinition::new(
+        ToolName::new("lookup")?,
+        "1.0.0",
+        "Look up a value",
+        ToolInputContract::structured(serde_json::json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {"q": {"type": "string"}},
+            "required": ["q"],
+            "additionalProperties": false
+        }))?,
+        ToolOutputContract::portable_model_content(),
+        ToolConcurrency::Serial,
+        ToolEffect::ReadOnly,
+    )?))
 }
 
 /// A free-form UTF-8 tool, the shape of Code Mode `exec`.
 pub fn utf8_tool(name: &str) -> TestResult<ConfiguredTool> {
-    Ok(ConfiguredTool::new(
-        ToolDefinition::new(
-            ToolName::new(name)?,
-            "1.0.0",
-            "Run a program",
-            ToolInputContract::Utf8(Utf8TextContractV1::new(65_536)?),
-            ToolOutputContract::portable_model_content(),
-            ToolConcurrency::Serial,
-            ToolEffect::Mutating,
-        )?,
-        ToolExecutionDisposition::Local,
-        ToolCallerDisposition::DirectOnly,
-    ))
+    Ok(ConfiguredTool::new(ToolDefinition::new(
+        ToolName::new(name)?,
+        "1.0.0",
+        "Run a program",
+        ToolInputContract::Utf8(Utf8TextContractV1::new(65_536)?),
+        ToolOutputContract::portable_model_content(),
+        ToolConcurrency::Serial,
+        ToolEffect::Mutating,
+    )?))
 }
 
 fn exec() -> TestResult<ConfiguredTool> {

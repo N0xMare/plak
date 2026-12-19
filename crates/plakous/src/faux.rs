@@ -58,9 +58,9 @@ use plakous_model::{
     ReasoningVisibility, ReplayDisposition, ResolvedModelDescriptor, ResponseStarted,
     ResponseStateDisposition, RetentionDisposition, RouteId, RuntimeModelAuthority,
     RuntimeModelAuthorityError, RuntimeModelAuthorityOperation, Support, SystemIdGenerator,
-    TextBlock, TextDelta, Timestamp, ToolCallBlock, ToolCallState, ToolCallerDisposition,
-    ToolChoice, ToolCorrelation, ToolDefinition, ToolExecutionDisposition, ToolExecutionOwner,
-    ToolInputDelta, ToolName, ToolPresentationMode, Usage, UsageUpdate, ValidatedRequestPlan,
+    TextBlock, TextDelta, Timestamp, ToolCallBlock, ToolCallState, ToolChoice, ToolCorrelation,
+    ToolDefinition, ToolExecutionOwner, ToolInputDelta, ToolName, ToolPresentationMode, Usage,
+    UsageUpdate, ValidatedRequestPlan,
 };
 use plakous_tools::{FrozenToolRegistry, WorkspacePolicy};
 
@@ -344,18 +344,7 @@ impl FauxModel {
             reasoning_include: ReasoningIncludeDisposition::Omit,
             replay: ReplayDisposition::Disabled,
             cache: CachePolicy::Disabled,
-            tools: tools
-                .iter()
-                .cloned()
-                .map(|definition| {
-                    ConfiguredTool::new(
-                        definition,
-                        ToolExecutionDisposition::Local,
-                        ToolCallerDisposition::DirectOnly,
-                    )
-                })
-                .collect(),
-            hosted_tools: Vec::new(),
+            tools: tools.iter().cloned().map(ConfiguredTool::new).collect(),
             tool_choice: ToolChoice::Auto,
             parallel_tools: ParallelToolDisposition::Disabled,
             output: OutputPolicy::default(),

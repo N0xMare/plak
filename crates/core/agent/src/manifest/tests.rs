@@ -195,7 +195,6 @@ fn provider_configuration_with_bound(
         replay: ReplayDisposition::Disabled,
         cache: CachePolicy::Disabled,
         tools: Vec::new(),
-        hosted_tools: Vec::new(),
         tool_choice: ToolChoice::Auto,
         parallel_tools: ParallelToolDisposition::Disabled,
         output: OutputPolicy::default(),
@@ -472,7 +471,6 @@ fn manifest_with_bounds(
             .behavior()
             .processing_tier
             .clone(),
-        Vec::new(),
         Vec::new(),
         Vec::new(),
         OutputPolicy::default(),
@@ -1099,7 +1097,6 @@ fn empty_request_prefix() -> TestResult<StableRequestPrefix> {
         configuration.effective().behavior().processing_tier.clone(),
         Vec::new(),
         Vec::new(),
-        Vec::new(),
         OutputPolicy::default(),
         ReasoningPolicy::Disabled,
         ToolChoice::default(),
@@ -1346,7 +1343,6 @@ fn historical_semantic_compaction_rotation_decodes_and_stays_constant_sized() ->
             configuration.selected_identity(),
             configuration.effective_identity(),
             configuration.effective().behavior().processing_tier.clone(),
-            Vec::new(),
             Vec::new(),
             Vec::new(),
             OutputPolicy::default(),

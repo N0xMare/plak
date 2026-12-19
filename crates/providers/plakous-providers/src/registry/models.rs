@@ -44,19 +44,6 @@ pub enum ModelTable {
     SuperGrok,
 }
 
-/// A provider-hosted tool a reviewed row records support for (`hosted_ptc`
-/// is hosted programmatic tool calling).
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum HostedFeature {
-    Compaction,
-    HostedPtc,
-    ToolSearch,
-    WebSearch,
-    WebFetch,
-    CodeExecution,
-}
-
 /// A published model lifecycle; `deprecated` rows carry a retirement.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -80,7 +67,6 @@ pub struct AnthropicApiRow {
     pub lifecycle: Lifecycle,
     pub deprecated_at: Option<String>,
     pub retires_at: Option<String>,
-    pub hosted_features: Vec<HostedFeature>,
 }
 
 /// An `OpenAI` API row. A row with `responses: false` is listed so the id is
@@ -97,7 +83,6 @@ pub struct OpenAiApiRow {
     /// The Codex catalog's per-model window, a working-window fallback.
     pub codex_context_window: Option<u64>,
     pub responses: bool,
-    pub hosted_features: Vec<HostedFeature>,
 }
 
 /// An xAI API row. Input and output share `context_length`; the table's

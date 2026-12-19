@@ -17,8 +17,7 @@ use crate::tools::{
 };
 use plakous_model::{
     ConfiguredTool, ContentBlock, LocalDurabilityDisposition, ModelErrorKind, ModelHttpStatus,
-    ToolCallerDisposition, ToolConcurrency, ToolDefinition, ToolEffect, ToolExecutionDisposition,
-    ToolInputContract, ToolName, ToolOutputContract,
+    ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -345,13 +344,7 @@ fn build(
         .definitions()
         .iter()
         .cloned()
-        .map(|definition| {
-            ConfiguredTool::new(
-                definition,
-                ToolExecutionDisposition::Local,
-                ToolCallerDisposition::DirectOnly,
-            )
-        })
+        .map(ConfiguredTool::new)
         .collect();
     let configured = client.configure(
         MODEL,

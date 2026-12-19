@@ -1,7 +1,7 @@
 use super::{
     Actor, AgentError, AgentErrorKind, AgentEventKind, ArtifactTransition, AttemptRetry,
     ContentBlock, ConversationItem, Driver, EventContext, HistorySegment, HistorySegmentKind,
-    HostedRoundDisposition, ModelError, ModelErrorKind, ModelErrorPhase, ModelResponse,
+    HostedRoundDisposition, ModelError, ModelErrorPhase, ModelResponse,
     OPERATION_BUDGET_WRAP_UP_NOTE, OperationId, PromptCommand, Provenance,
     RoundClassificationError, RoundClassificationInput, RoundDecision, RoundRequest, SettledRound,
     TextBlock, TurnId, TurnResult, Usage, apply_completed_model_round_occupancy, cancelled_error,
@@ -422,31 +422,6 @@ impl Driver {
             let result_entry_ids = (0..calls.len())
                 .map(|_| self.entry_id())
                 .collect::<Result<Vec<_>, _>>()?;
-            // No provider builds provider-programmatic lineage, and this build
-            // has no hosted batch to resume. Refuse rather than run such a
-            // call as a direct one.
-            if calls.iter().any(|call| {
-                call.correlation()
-                    .caller_lineage()
-                    .provider_programmatic_kind()
-                    .is_some()
-            }) {
-                let error = self.model_failure(
-                    ModelErrorKind::IncompleteResponse,
-                    "provider-programmatic tool calls are not supported",
-                    ModelErrorPhase::Terminal,
-                );
-                let decision = self.fail_turn_decision(command.turn_id, &error).await?;
-                self.record_provider_decision(
-                    command.turn_id,
-                    provider_operation,
-                    Err(&error),
-                    last_round_usage,
-                    decision,
-                )
-                .await?;
-                return Err(error);
-            }
             self.record_provider_decision(
                 command.turn_id,
                 provider_operation,

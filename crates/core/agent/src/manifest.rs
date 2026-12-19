@@ -921,7 +921,6 @@ fn validate_provider_configuration(
         || !prefix.limits().stop_sequences().is_empty()
         || prefix.context_admission_requirement() != behavior.context_evidence_requirement
         || !prefix.tools().iter().eq(configured_tools)
-        || prefix.hosted_tools() != behavior.hosted_tools
         || !matches!(
             (behavior.local_durability, durability),
             (

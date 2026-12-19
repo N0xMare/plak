@@ -1,14 +1,3 @@
-#[test]
-fn hosted_tool_call_final_dial_is_admitted() {
-    let document = serde_json::json!({"version": 1, "hosted_tool_call_final": true});
-    let plan: ScriptPlan = serde_json::from_value(document).expect("hosted final dial");
-    plan.validate().expect("valid hosted final");
-    assert_eq!(
-        serde_json::to_value(plan).unwrap()["hosted_tool_call_final"],
-        true
-    );
-}
-
 use super::*;
 
 #[test]

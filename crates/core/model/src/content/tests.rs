@@ -1,7 +1,5 @@
 use super::*;
-use crate::{
-    CallId, Digest, DigestDomain, ModelFamilyId, ModelId, NamespaceId, ProtocolId, ReplayKindId,
-};
+use crate::{CallId, Digest, DigestDomain, ModelFamilyId, ModelId, ProtocolId, ReplayKindId};
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 use uuid::Uuid;
@@ -308,7 +306,7 @@ fn tool_result_updates_and_exact_media_round_trip() -> Result<(), Box<dyn std::e
         ToolExecutionOwner::Local,
         TextBlock::new("still running", None)?,
         correlation,
-    )?;
+    );
     let decoded: ToolResultUpdateBlock = serde_json::from_slice(&serde_json::to_vec(&update)?)?;
     assert_eq!(decoded, update);
 
@@ -322,33 +320,18 @@ fn tool_result_updates_and_exact_media_round_trip() -> Result<(), Box<dyn std::e
     assert_eq!(decoded.source().as_data_url(), Some(data_url.as_str()));
     assert_eq!(decoded.detail(), Some(ImageDetailHint::Original));
     assert!(MediaSource::data_url("https://example.invalid/image").is_err());
-    assert!(
-        ToolResultUpdateBlock::new(
-            call_id,
-            ToolExecutionOwner::ProviderHosted {
-                provider_kind: NamespaceId::new("hosted")?,
-            },
-            TextBlock::new("invalid", None)?,
-            ToolCorrelation::default(),
-        )
-        .is_err()
-    );
     Ok(())
 }
 
 #[test]
 fn caller_lineage_is_closed_and_independent_from_execution_owner()
 -> Result<(), Box<dyn std::error::Error>> {
-    let programmatic = ToolCallerLineage::provider_programmatic(
-        NamespaceId::new("hosted.program")?,
-        "program-call-7",
-    )?;
     let local = ToolCallBlock::new(
         CallId::try_from(Uuid::from_u128(20))?,
         ToolName::new("local_lookup")?,
         ToolExecutionOwner::Local,
         ToolCallState::Pending,
-        ToolCorrelation::new(None, None, programmatic.clone())?,
+        ToolCorrelation::new(None, Some("container-20".into()), ToolCallerLineage::Direct)?,
         r#"{"query":"local"}"#,
     )?;
     let mcp = ToolCallBlock::new(
@@ -358,38 +341,23 @@ fn caller_lineage_is_closed_and_independent_from_execution_owner()
             server: McpServerId::new("remote-catalog")?,
         },
         ToolCallState::Pending,
-        ToolCorrelation::new(Some("remote-21".into()), None, programmatic.clone())?,
+        ToolCorrelation::new(Some("remote-21".into()), None, ToolCallerLineage::Direct)?,
         r#"{"query":"mcp"}"#,
     )?;
-    let hosted = ToolCallBlock::new(
-        CallId::try_from(Uuid::from_u128(22))?,
-        ToolName::new("hosted_interpreter")?,
-        ToolExecutionOwner::ProviderHosted {
-            provider_kind: NamespaceId::new("hosted.interpreter")?,
-        },
-        ToolCallState::Completed,
-        ToolCorrelation::new(None, Some("container-22".into()), ToolCallerLineage::Direct)?,
-        "{}",
-    )?;
 
-    assert_eq!(local.correlation().caller_lineage(), &programmatic);
-    assert_eq!(mcp.correlation().caller_lineage(), &programmatic);
     assert_eq!(
-        hosted.correlation().caller_lineage(),
+        local.correlation().caller_lineage(),
+        &ToolCallerLineage::Direct
+    );
+    assert_eq!(
+        mcp.correlation().caller_lineage(),
         &ToolCallerLineage::Direct
     );
     assert!(matches!(local.owner(), ToolExecutionOwner::Local));
     assert!(matches!(mcp.owner(), ToolExecutionOwner::Mcp { .. }));
-    assert!(matches!(
-        hosted.owner(),
-        ToolExecutionOwner::ProviderHosted { .. }
-    ));
 
     let decoded: ToolCallBlock = serde_json::from_slice(&serde_json::to_vec(&mcp)?)?;
     assert_eq!(decoded, mcp);
-    assert!(
-        ToolCallerLineage::provider_programmatic(NamespaceId::new("hosted.program")?, "").is_err()
-    );
     // The retired local-composition lineage no longer decodes.
     let retired = serde_json::json!({"local_programmatic": {
         "evaluation_operation_id": 41,
@@ -406,6 +374,19 @@ fn caller_lineage_is_closed_and_independent_from_execution_owner()
         "caller_id": "untyped"
     });
     assert!(serde_json::from_value::<ToolCorrelation>(obsolete).is_err());
+
+    // A call an older build stored with provider-programmatic lineage no
+    // longer decodes, so no driver path can be handed one.
+    let mut stored = serde_json::to_value(&local)?;
+    assert_eq!(
+        serde_json::from_value::<ToolCallBlock>(stored.clone())?,
+        local
+    );
+    assert_eq!(stored["correlation"]["caller_lineage"], "direct");
+    stored["correlation"]["caller_lineage"] = serde_json::json!({
+        "provider_programmatic": { "kind": "hosted.program", "execution_id": "exec-1" }
+    });
+    assert!(serde_json::from_value::<ToolCallBlock>(stored).is_err());
     Ok(())
 }
 

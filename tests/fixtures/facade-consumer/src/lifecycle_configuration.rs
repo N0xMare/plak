@@ -8,8 +8,7 @@ use plakous::model::{
     ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderSemanticEvidence,
     ProviderStorageDisposition, ReasoningEffortDisposition, ReasoningIncludeDisposition,
     ReasoningSummaryDisposition, ReplayDisposition, ResponseStateDisposition, RetentionDisposition,
-    ToolCallerDisposition, ToolChoice, ToolDefinition, ToolExecutionDisposition,
-    ToolPresentationMode,
+    ToolChoice, ToolDefinition, ToolPresentationMode,
 };
 
 pub(super) fn provider_configuration(
@@ -29,14 +28,9 @@ pub(super) fn provider_configuration(
             .iter()
             .cloned()
             .map(|definition| {
-                ConfiguredTool::new(
-                    definition,
-                    ToolExecutionDisposition::Local,
-                    ToolCallerDisposition::DirectOnly,
-                )
+                ConfiguredTool::new(definition)
             })
             .collect(),
-        hosted_tools: Vec::new(),
         tool_choice: ToolChoice::Auto,
         parallel_tools: ParallelToolDisposition::Disabled,
         output: OutputPolicy::default(),

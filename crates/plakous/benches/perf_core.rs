@@ -1045,7 +1045,6 @@ fn configured_model(
         cache: CachePolicy::Disabled,
         processing_tier: plakous_model::ProcessingTierDisposition::Standard,
         tools: Vec::new(),
-        hosted_tools: Vec::new(),
         tool_choice: ToolChoice::Auto,
         parallel_tools: ParallelToolDisposition::Disabled,
         output: OutputPolicy::default(),

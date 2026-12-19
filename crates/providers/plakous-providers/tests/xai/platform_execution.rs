@@ -152,7 +152,6 @@ fn selected_for(model: &str, effort: ReasoningEffort) -> TestResult<SelectedProv
             replay: ReplayDisposition::StrictEncrypted,
             cache: CachePolicy::Disabled,
             tools: Vec::new(),
-            hosted_tools: Vec::new(),
             tool_choice: ToolChoice::Auto,
             parallel_tools: ParallelToolDisposition::Disabled,
             output: OutputPolicy::default(),
@@ -570,24 +569,20 @@ async fn endpoint(
 }
 fn tool() -> TestResult<ConfiguredTool> {
     use plakous_model::{
-        ConfiguredTool, ToolCallerDisposition, ToolConcurrency, ToolDefinition, ToolEffect,
-        ToolExecutionDisposition, ToolInputContract, ToolName, ToolOutputContract,
+        ConfiguredTool, ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName,
+        ToolOutputContract,
     };
-    Ok(ConfiguredTool::new(
-        ToolDefinition::new(
-            ToolName::new("lookup")?,
-            "1.0.0",
-            "Look up a value",
-            ToolInputContract::structured(
-                serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"q":{"type":"string"}},"required":["q"],"additionalProperties":false}),
-            )?,
-            ToolOutputContract::portable_model_content(),
-            ToolConcurrency::Serial,
-            ToolEffect::ReadOnly,
+    Ok(ConfiguredTool::new(ToolDefinition::new(
+        ToolName::new("lookup")?,
+        "1.0.0",
+        "Look up a value",
+        ToolInputContract::structured(
+            serde_json::json!({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","properties":{"q":{"type":"string"}},"required":["q"],"additionalProperties":false}),
         )?,
-        ToolExecutionDisposition::Local,
-        ToolCallerDisposition::DirectOnly,
-    ))
+        ToolOutputContract::portable_model_content(),
+        ToolConcurrency::Serial,
+        ToolEffect::ReadOnly,
+    )?))
 }
 fn tool_request(
     configured: &ConfiguredLanguageModel,
@@ -852,9 +847,6 @@ async fn unsupported_behavior_refuses_before_credentials_and_reviews_never_expir
     let mut unsupported = Vec::new();
     let mut behavior = base.clone();
     behavior.reasoning_effort = ReasoningEffortDisposition::Enabled(ReasoningEffort::Ultra);
-    unsupported.push(behavior);
-    let mut behavior = base.clone();
-    behavior.hosted_tools = vec![HostedTool::CodeInterpreter];
     unsupported.push(behavior);
     let mut behavior = base.clone();
     behavior.context_evidence_requirement = ContextAdmissionRequirement::ReleaseVerifiedRequired;

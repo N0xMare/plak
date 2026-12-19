@@ -76,10 +76,11 @@ pub(super) fn classify_round(
         .iter()
         .flat_map(plakous_model::ConversationItem::blocks)
         .any(|block| matches!(block, ContentBlock::Text(text) if !text.text().trim().is_empty()));
-    let hosted_effect = response.output().iter().flat_map(plakous_model::ConversationItem::blocks).any(
-        |block| matches!(block, ContentBlock::ToolCall(call) if matches!(call.owner(), plakous_model::ToolExecutionOwner::ProviderHosted { .. }))
-            || matches!(block, ContentBlock::ToolResult(_)),
-    );
+    let hosted_effect = response
+        .output()
+        .iter()
+        .flat_map(plakous_model::ConversationItem::blocks)
+        .any(|block| matches!(block, ContentBlock::ToolResult(_)));
     if response.finish().reason() == FinishReason::Length && (!calls.is_empty() || !visible_text) {
         let mut error = ModelError::new(
             ModelErrorKind::OutputLimit,

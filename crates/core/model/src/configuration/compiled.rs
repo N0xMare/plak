@@ -81,7 +81,6 @@ impl CompiledProviderConfiguration {
             replay: ReplayDisposition::Disabled,
             cache: CachePolicy::Disabled,
             tools: Vec::new(),
-            hosted_tools: Vec::new(),
             tool_choice: ToolChoice::None,
             parallel_tools: ParallelToolDisposition::Disabled,
             output: OutputPolicy::default(),

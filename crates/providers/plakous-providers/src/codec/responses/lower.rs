@@ -8,9 +8,8 @@ use plakous_model::{
     Actor, CachePolicy, CallId, Capability, ContentBlock, ConversationItem, Digest, ImageBlock,
     ImageDetailHint, MediaSource, ModelRequest, OpaqueFallback, OutputFormat, PreparedCacheUse,
     ProcessingTierDisposition, ProjectedToolPresentationV2, ReasoningEffort, ReasoningPolicy,
-    Support, ToolCallBlock, ToolCallState, ToolCallerDisposition, ToolCallerLineage, ToolChoice,
-    ToolCorrelation, ToolExecutionDisposition, ToolExecutionOwner, ToolInputContract, ToolName,
-    ToolResultKind, ToolResultPart, sha256_bytes,
+    Support, ToolCallBlock, ToolCallState, ToolCallerLineage, ToolChoice, ToolCorrelation,
+    ToolExecutionOwner, ToolInputContract, ToolName, ToolResultKind, ToolResultPart, sha256_bytes,
 };
 use serde_json::{Map, Value, json};
 
@@ -25,13 +24,7 @@ pub(super) fn request(
     cx: &LowerCx<'_>,
     flags: ResponsesCompat,
 ) -> Result<Lowered, LowerError> {
-    if !request.limits().stop_sequences().is_empty()
-        || !request.hosted_tools().is_empty()
-        || request.tools().iter().any(|t| {
-            t.execution() != ToolExecutionDisposition::Local
-                || t.caller() != ToolCallerDisposition::DirectOnly
-        })
-    {
+    if !request.limits().stop_sequences().is_empty() {
         return Err(LowerError::unsupported(
             "unsupported Responses generation or execution policy",
         ));

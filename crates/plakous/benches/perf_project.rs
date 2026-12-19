@@ -34,8 +34,8 @@ use plakous::model::{
     ResolvedProviderAuthorityBinding, ResponseStateDisposition, RetentionDisposition, RouteId,
     RunId, RuntimeModelAuthority, SafeLimit, SelectedProviderConfiguration, SessionId,
     StableRequestPrefix, Support, TextBlock, TextPhase, Timestamp, ToolChoice, ToolConcurrency,
-    ToolDefinition, ToolEffect, ToolExecutionDisposition, ToolInputContract, ToolName,
-    ToolOutputContract, TurnId, ValidationMode, WorkingProjection, WorkingProjectionLimits,
+    ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract, TurnId,
+    ValidationMode, WorkingProjection, WorkingProjectionLimits,
 };
 use plakous::tools::{ArgumentLimits, SchemaLimits, ValidatedToolSchema};
 use plakous_model::StandardIntegrationAuthority;
@@ -691,18 +691,7 @@ impl StableFixture {
             provider_configuration.effective_identity(),
             plakous_model::ProcessingTierDisposition::Standard,
             instructions.clone(),
-            tools
-                .iter()
-                .cloned()
-                .map(|definition| {
-                    ConfiguredTool::new(
-                        definition,
-                        ToolExecutionDisposition::Local,
-                        plakous_model::ToolCallerDisposition::DirectOnly,
-                    )
-                })
-                .collect(),
-            Vec::new(),
+            tools.iter().cloned().map(ConfiguredTool::new).collect(),
             output.clone(),
             reasoning,
             tool_choice.clone(),
@@ -748,13 +737,7 @@ impl StableFixture {
             self.tools
                 .iter()
                 .cloned()
-                .map(|definition| {
-                    ConfiguredTool::new(
-                        definition,
-                        ToolExecutionDisposition::Local,
-                        plakous_model::ToolCallerDisposition::DirectOnly,
-                    )
-                })
+                .map(ConfiguredTool::new)
                 .collect(),
         )
         .output(self.output.clone())
@@ -1049,18 +1032,7 @@ fn provider_configuration(
         replay: ReplayDisposition::Disabled,
         cache,
         processing_tier: plakous_model::ProcessingTierDisposition::Standard,
-        tools: tools
-            .iter()
-            .cloned()
-            .map(|definition| {
-                ConfiguredTool::new(
-                    definition,
-                    ToolExecutionDisposition::Local,
-                    plakous_model::ToolCallerDisposition::DirectOnly,
-                )
-            })
-            .collect(),
-        hosted_tools: Vec::new(),
+        tools: tools.iter().cloned().map(ConfiguredTool::new).collect(),
         tool_choice: tool_choice.clone(),
         parallel_tools: ParallelToolDisposition::Disabled,
         output: output.clone(),

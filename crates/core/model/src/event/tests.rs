@@ -113,9 +113,6 @@ fn landing_records_canonical_names_and_owners_and_keeps_exposed_names()
         .map(ContentBlock::ToolCall)
         .map_err(Into::<Box<dyn std::error::Error>>::into)
     };
-    let hosted = ToolExecutionOwner::ProviderHosted {
-        provider_kind: crate::NamespaceId::new("hosted.search")?,
-    };
     let github = McpServerId::new("github")?;
     let mcp = ToolExecutionOwner::Mcp {
         server: github.clone(),
@@ -123,7 +120,6 @@ fn landing_records_canonical_names_and_owners_and_keeps_exposed_names()
     let response = output_response(vec![vec![
         call(1, "edit", ToolExecutionOwner::Local)?,
         call(2, "write", mcp.clone())?,
-        call(3, "web_search", hosted.clone())?,
         call(4, "mcp__github__create_issue", ToolExecutionOwner::Local)?,
     ]])?
     .with_canonical_tool_calls(|call| {
@@ -161,7 +157,6 @@ fn landing_records_canonical_names_and_owners_and_keeps_exposed_names()
                 "write".to_owned(),
                 ToolExecutionOwner::Local
             ),
-            ("web_search".to_owned(), "web_search".to_owned(), hosted),
             (
                 "canonical_mcp__github__create_issue".to_owned(),
                 "mcp__github__create_issue".to_owned(),

@@ -368,18 +368,6 @@ impl ArtifactModel {
         self
     }
 
-    pub(super) fn with_programmatic_local_tool(mut self) -> TestResult<Self> {
-        self.tool_correlation = ToolCorrelation::new(
-            Some("remote-call-local".to_owned()),
-            Some("container-1".to_owned()),
-            plakous_model::ToolCallerLineage::provider_programmatic(
-                NamespaceId::new("test.program")?,
-                "execution-1",
-            )?,
-        )?;
-        Ok(self)
-    }
-
     pub(super) fn with_second_direct_tool(mut self) -> TestResult<Self> {
         self.secondary_tool_correlation = Some(ToolCorrelation::new(
             Some("remote-call-second".to_owned()),

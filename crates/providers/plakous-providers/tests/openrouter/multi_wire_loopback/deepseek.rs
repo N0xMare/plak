@@ -1,7 +1,7 @@
 use super::*;
 use plakous_model::{
-    ConfiguredLanguageModel, ConfiguredTool, ToolCallerDisposition, ToolConcurrency,
-    ToolDefinition, ToolEffect, ToolExecutionDisposition, ToolInputContract, ToolOutputContract,
+    ConfiguredLanguageModel, ConfiguredTool, ToolConcurrency, ToolDefinition, ToolEffect,
+    ToolInputContract, ToolOutputContract,
 };
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -9,23 +9,19 @@ use std::fmt::Write as _;
 const DEEPSEEK: &str = "deepseek/deepseek-v4-flash-0731";
 
 fn lookup() -> TestResult<ConfiguredTool> {
-    Ok(ConfiguredTool::new(
-        ToolDefinition::new(
-            ToolName::new("lookup")?,
-            "1.0.0",
-            "Look up a value",
-            ToolInputContract::structured(json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object", "properties": {"q": {"type": "string"}},
-                "required": ["q"], "additionalProperties": false
-            }))?,
-            ToolOutputContract::portable_model_content(),
-            ToolConcurrency::Serial,
-            ToolEffect::ReadOnly,
-        )?,
-        ToolExecutionDisposition::Local,
-        ToolCallerDisposition::DirectOnly,
-    ))
+    Ok(ConfiguredTool::new(ToolDefinition::new(
+        ToolName::new("lookup")?,
+        "1.0.0",
+        "Look up a value",
+        ToolInputContract::structured(json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object", "properties": {"q": {"type": "string"}},
+            "required": ["q"], "additionalProperties": false
+        }))?,
+        ToolOutputContract::portable_model_content(),
+        ToolConcurrency::Serial,
+        ToolEffect::ReadOnly,
+    )?))
 }
 
 fn tool_stream(alias: &str) -> TestResult<String> {

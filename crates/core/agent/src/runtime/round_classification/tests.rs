@@ -1,8 +1,8 @@
 use super::*;
 use plakous_model::{
     Actor, CallId, ContentBlock, ConversationItem, Digest, DigestDomain, EntryId, FinishDetails,
-    McpServerId, ModelErrorPhase, NamespaceId, Provenance, ProviderState, ProviderStateKind,
-    TextBlock, ToolCallState, ToolCorrelation, ToolExecutionOwner, ToolName,
+    McpServerId, ModelErrorPhase, Provenance, ProviderState, ProviderStateKind, TextBlock,
+    ToolCallState, ToolCorrelation, ToolExecutionOwner, ToolName,
 };
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -38,12 +38,6 @@ fn call(id: u128, owner: ToolExecutionOwner, state: ToolCallState) -> TestResult
         ToolCorrelation::default(),
         "{}",
     )?)
-}
-
-fn hosted() -> TestResult<ToolExecutionOwner> {
-    Ok(ToolExecutionOwner::ProviderHosted {
-        provider_kind: NamespaceId::new("hosted.probe")?,
-    })
 }
 
 fn item(calls: Vec<ToolCallBlock>) -> TestResult<ConversationItem> {
@@ -119,10 +113,9 @@ fn round_classifier_local_calls_preserve_order_and_owners() -> TestResult {
         },
         ToolCallState::Pending,
     )?;
-    let hosted = call(3, hosted()?, ToolCallState::Completed)?;
     let response = response(
         FinishReason::ToolCalls,
-        vec![local.clone(), hosted, mcp.clone()],
+        vec![local.clone(), mcp.clone()],
         false,
     )?;
     let Ok(HostedRoundDisposition::CustomerToolsRequested(calls)) = classify(&response, false)
@@ -130,20 +123,6 @@ fn round_classifier_local_calls_preserve_order_and_owners() -> TestResult {
         return Err("local calls not classified".into());
     };
     assert_eq!(calls, vec![local, mcp]);
-    Ok(())
-}
-
-#[test]
-fn round_classifier_provider_hosted_terminal() -> TestResult {
-    let response = response(
-        FinishReason::Stop,
-        vec![call(1, hosted()?, ToolCallState::Completed)?],
-        false,
-    )?;
-    assert!(matches!(
-        classify(&response, false),
-        Ok(HostedRoundDisposition::Terminal)
-    ));
     Ok(())
 }
 
@@ -264,8 +243,8 @@ fn round_classifier_wrap_up_allows_terminal() -> TestResult {
 
 #[test]
 fn round_classifier_tool_call_finish_requires_local_calls() -> TestResult {
-    for calls in [vec![], vec![call(1, hosted()?, ToolCallState::Completed)?]] {
-        let response = response(FinishReason::ToolCalls, calls, false)?;
+    {
+        let response = response(FinishReason::ToolCalls, vec![], false)?;
         let Err(RoundClassificationError::InvalidDisposition(error)) = classify(&response, false)
         else {
             return Err("empty local-tool finish accepted".into());
@@ -366,7 +345,23 @@ fn round_classifier_empty_length_and_hosted_effects_never_replay_wrap_up() -> Te
     let plan = digest(DigestDomain::RequestPlan)?;
     for hosted_effect in [false, true] {
         let output = if hosted_effect {
-            vec![item(vec![call(1, hosted()?, ToolCallState::Completed)?])?]
+            vec![ConversationItem::new(
+                EntryId::try_from(uuid::Uuid::from_u128(100))?,
+                Actor::Tool,
+                vec![ContentBlock::ToolResult(
+                    plakous_model::ToolResultBlock::new(
+                        CallId::try_from(uuid::Uuid::from_u128(1))?,
+                        ToolExecutionOwner::Local,
+                        plakous_model::ToolResultKind::Success,
+                        vec![plakous_model::ToolResultPart::Text(TextBlock::new(
+                            "hosted result",
+                            None,
+                        )?)],
+                        ToolCorrelation::default(),
+                    )?,
+                )],
+                Provenance::ModelOutput,
+            )?]
         } else {
             vec![]
         };

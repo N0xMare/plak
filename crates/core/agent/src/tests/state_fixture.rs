@@ -89,7 +89,6 @@ fn provider_configuration() -> TestResult<CompiledProviderConfiguration> {
         replay: ReplayDisposition::Disabled,
         cache: CachePolicy::Disabled,
         tools: Vec::new(),
-        hosted_tools: Vec::new(),
         tool_choice: ToolChoice::Auto,
         parallel_tools: ParallelToolDisposition::Disabled,
         output: OutputPolicy::default(),
@@ -263,7 +262,6 @@ fn fixture_with_context(
             .behavior()
             .processing_tier
             .clone(),
-        Vec::new(),
         Vec::new(),
         Vec::new(),
         OutputPolicy::default(),
