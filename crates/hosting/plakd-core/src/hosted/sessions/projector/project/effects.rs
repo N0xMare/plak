@@ -40,19 +40,6 @@ impl TranscriptProjector<'_> {
                     state,
                 )
             }
-            FeedOperationKind::CodeCell {
-                call_id,
-                exposed_name,
-                subject,
-            } => self.effect(
-                operation_read(operation_id, kind, state),
-                turn_id,
-                &call_id.to_string(),
-                exposed_name.as_str(),
-                subject.as_deref(),
-                (None, None),
-                state,
-            ),
             FeedOperationKind::ProcessSession { .. } => self.process(operation_id, state),
             FeedOperationKind::ProviderAttempt { .. } if state == FeedOperationState::Completed => {
                 let anchor = self.seq();

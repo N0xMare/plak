@@ -102,16 +102,6 @@ fn every_shape() -> TestResult<Vec<FeedRecord>> {
             state: FeedOperationState::Dispatched,
         },
         FeedFact::OperationAdvanced {
-            operation_id: 8,
-            turn_id: Some(id(10)?),
-            kind: FeedOperationKind::CodeCell {
-                call_id: id(16)?,
-                exposed_name: ToolName::new("exec")?,
-                subject: Some("print(1)".to_owned()),
-            },
-            state: FeedOperationState::Finalized,
-        },
-        FeedFact::OperationAdvanced {
             operation_id: 10,
             turn_id: None,
             kind: FeedOperationKind::ProcessSession {
@@ -346,7 +336,7 @@ fn a_record_above_the_page_bound_does_not_encode() -> TestResult {
 
 const V1_PINS: [&str; 6] = [
     "acf564a9eefd8ba04f8044cc6b0d2b75cd2544d7c2dc38742483ccc16437264f",
-    "12a64188643b422afe807e090b6c498b85c69a87928757e0d043baa028073772",
+    "d0602d145614fd3ad44d269a8287bca2112f1d0f76abc0122fa78b7f4c8fa29f",
     "1a317141c7e1329b080503a271c82d2ed34e41430eb1f044bf029f0dd0781d38",
     "0e87c69a435119875e56da75f35485a7995a9cde0ce348fccd77440ec762d19f",
     "1b1d8526a6f15faee9e7728cade9e2c1cde3098366a7fe9564fabd5b2627cc6a",

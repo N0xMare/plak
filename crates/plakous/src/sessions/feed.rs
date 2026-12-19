@@ -914,8 +914,7 @@ impl AgentSessions {
                 }
                 read_call(source, Some(FeedOperationCall::Job(row)))
             }
-            FeedOperationKind::Effect { call_id, .. }
-            | FeedOperationKind::CodeCell { call_id, .. } => {
+            FeedOperationKind::Effect { call_id, .. } => {
                 let Some((call, result)) = history_call(source, call_id) else {
                     return Ok(FeedCallOutcome::NotRetained);
                 };

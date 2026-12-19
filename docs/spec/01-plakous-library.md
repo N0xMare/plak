@@ -4517,10 +4517,8 @@ The native agent has no programmatic-composition driver: every tool call is a
 Direct call. No epoch-43 store holds a composition operation, an interpreter
 observation or a composition marker, because composition was retired before
 the epoch-42 cut and older stores are refused in place (chapter 00), so the
-agent decodes none of them. The stored encodings keep only names that change
-at a later format cut:
-
-- `FeedOperationKind::CodeCell` and `FeedCallerLineage::LocalProgrammatic`.
+agent decodes none of them. Only the feed retains a
+`FeedCallerLineage::LocalProgrammatic` variant.
 
 Provider configuration has no tool-surface mode: every configured tool is
 presented directly. A Codex catalog row whose tool mode is `code_mode` needs

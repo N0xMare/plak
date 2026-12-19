@@ -243,15 +243,6 @@ pub enum FeedOperationKind {
         /// Its job number, once it was promoted to a job.
         job_number: Option<u32>,
     },
-    /// One Code Cell evaluation.
-    CodeCell {
-        /// The outer call identity.
-        call_id: CallId,
-        /// The tool name the model saw for the outer call.
-        exposed_name: ToolName,
-        /// The outer call's presentation subject, derived as an effect's.
-        subject: Option<String>,
-    },
     /// One compaction workflow.
     Compaction {
         /// Derived workflow identity.
@@ -662,9 +653,7 @@ impl FeedRecord {
                     operation_id.as_deref().is_none_or(valid_operation_id)
                 }
                 FeedFact::OperationAdvanced {
-                    kind:
-                        FeedOperationKind::Effect { subject, .. }
-                        | FeedOperationKind::CodeCell { subject, .. },
+                    kind: FeedOperationKind::Effect { subject, .. },
                     ..
                 } => subject.as_deref().is_none_or(valid_subject),
                 FeedFact::LineJobTerminalRecorded { generation, .. }
