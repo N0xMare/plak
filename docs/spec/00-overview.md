@@ -121,7 +121,7 @@ classes and directory policy.
 | `plakous-tools` | `crates/core/tools` | `core` | Portable tool contracts, registries, exposure and projection maps with their durable descriptors, policy, the `ToolPack` seam and its compiler, deferred tool search, prompt pins and the standard identity vocabulary; and the execution environment with its local backend (process sessions, jobs and their output, workspace files, text search and change tracking) and the runner backend client |
 | `plakous-agent` | `crates/core/agent` | `core` | The single-agent runtime: private single-owner driver, canonical history, checkpoints, tool/effect scheduling, compaction, telemetry sink. Implementation lives in the unsupported `internal` tier of the same package |
 | `plakous-image` | `crates/common/image` | `common` | The one image sniffer (re-exported by `plakous-tools`) and, under `normalize`, the one tool-result image normalizer: decode within caller-given limits, downscale by area averaging and re-encode; no runtime, and it reads no files |
-| `plakous-runner` | `crates/runtimes/runner` | `engine` | Portable `protocol` framing and wire types (chapter 01 §8.4); with `native`, the host link, runner service and retention endpoint, joined in process as a loopback for conformance. Product use is through the facade's hidden `plakous::runner` |
+| `plakous-runner` | `crates/runtimes/runner` | `engine` | Portable `protocol` framing and wire types (chapter 01 §8.4); with `native`, the host link and runner service, joined in process as a loopback for conformance. Product use is through the facade's hidden `plakous::runner` |
 | `plakous-providers` | `crates/providers/plakous-providers` | `provider` | Three wire codecs, the route registry, one dispatch loop, subscription OAuth, bounded HTTP and SSE framing, exact-route auth and portable credential gateway framing |
 | `plakous` | `crates/plakous` | `facade` | Public facade: curated re-exports, session workflows with memory and SQLite backends, reusable composition, prompts and profiles, the MCP client, file, process, and web packs, and feature closures. The only dependency a complete-workflow embedder needs, and the only L0 complete-workflow surface |
 | `plakd-wire-types` | `crates/hosting/plakd-wire-types` | `host` | The host wire shared by the hosted session, the product and its clients: session intents and observations, the typed views, the topology wire vocabulary, the presentation limits, the framed protocol and its protocol 14 dialect, and the serialized product DTOs; no settings, store, probe or mailbox authority |
@@ -163,7 +163,7 @@ feature closures.
 | `external-agents` | `plakous::external_agents`: the external cloud agent seam, the Amp Threads client and its tool pack; builds for `wasm32-unknown-unknown` |
 | `gateway-client` | The credential gateway caller (chapter 01 §7.5) through the doc-hidden, unsupported `plakous::gateway` module: the wire protocol, the relay client and the remote custodian. Implies `auth`; enables no provider and no JWT crypto. The host enables it |
 | `gateway` | `gateway-client` plus the relay server core. Enables no provider and no JWT crypto. `plakd-gateway` enables it |
-| `runner` | The native runner link, service and retention, and the wire protocol (chapter 01 §8.4), through the doc-hidden, unsupported `plakous::runner` module; native only. `plakd-runner` enables it |
+| `runner` | The native runner link and service, and the wire protocol (chapter 01 §8.4), through the doc-hidden, unsupported `plakous::runner` module; native only. `plakd-runner` enables it |
 | `runner-protocol` | Only the portable runner wire protocol, as doc-hidden `plakous::runner::protocol`, for hosts without the native link; the host enables it |
 | `store` | `plakous::sessions`: the session workflows, the feed, portable histories and the SQLite session store, file-backed or `:memory:` on native targets |
 | `sessions-sqlite` | Alias of `store` |
@@ -211,17 +211,7 @@ runner placement and root transcript rows, not subagents or tree seal
 outcomes. Home refuses to restore version 15, whose frozen binding and
 history hold encodings the runtime format cut removed (chapter 02 §2.5.1).
 
-The second exception is the runner job-retention endpoint (chapter 01
-§8.4): a runner daemon MUST serve, and the next build's daemon MUST speak,
-the retention endpoint of its own version and of the immediately previous
-version, so that jobs started by the previous build survive a planned
-upgrade within the same native runner protocol. Across native protocols it
-provides inspection, not adoption. Any change to its verbs or encodings
-bumps its version; the previous version's speaker is kept for one bump
-only. It grants no cross-build native-store reader and changes no runtime
-schema.
-
-The third exception is the credential gateway protocol (chapter 01 §7.5): a
+The second exception is the credential gateway protocol (chapter 01 §7.5): a
 gateway MUST serve, and the next build's callers MUST speak, the gateway
 protocol of its own version and of the immediately previous version, so that
 a planned upgrade of either side keeps inference and account operations
@@ -230,7 +220,7 @@ translates or fails over, and reattachment and cancellation never send
 upstream. Changes to endpoints, encodings or binding facts bump its version;
 the previous version's speaker is kept for one bump only.
 
-The fourth exception is in-place store revisions. Hosted Line objects store
+The third exception is in-place store revisions. Hosted Line objects store
 runtime sessions under the runtime rules above. The hosted Home, Tree and
 Line object stores and the object protocol (chapter 02 §4.8) carry no
 compatibility claim across hosted homes; a change that is not an additive

@@ -235,6 +235,39 @@ still compares the exact triple: until every such runner is upgraded, build
 the host with `PLAK_SOURCE_REVISION` and `PLAK_HOSTED_FLAVOR` set to those
 runners' values. `plak-runner status` prints the runner's triple.
 
+An upgrade to a build of the same runner protocol keeps every job: the
+running daemon goes on serving, and the new build reaches it. A build of
+another protocol starts a daemon of its own, and a host binds only runners
+of its own protocol, so upgrade the host and its runners together. Jobs the
+old daemon still runs end as unknown in their sessions, even if they then
+finish, and are never run again. Before such an upgrade, let jobs finish
+until `plak-runner ps` lists none.
+
+An old daemon that still holds jobs or unread results keeps running, and the
+new build's `plak-runner ps` and `status` do not see it. Each daemon writes its
+process ID to `run/s.lock` in its protocol's build directory,
+`$PLAK_HOME/runner/builds/v<protocol>-<key>/`, and leaves it there when it
+exits, so the system may since have given that ID to another process. Stop an
+old daemon only once its jobs have finished: `pgrep -P <pid>` lists the
+processes it still runs. For example, protocol 10's, signalled only if it is
+still a runner daemon:
+
+```sh
+for lock in ~/.plak/runner/builds/v10-*/run/s.lock; do
+  pid="$(cat "$lock")"
+  case "$(ps -o args= -p "$pid")" in
+    *plak-runner*serve*) kill "$pid" ;;
+  esac
+done
+```
+
+The daemon exits at once on the signal and stops none of its jobs. A job it
+still runs keeps running on its own, with no time limit, and no host can read
+its output or stop it any more. Each job leads its own process group, so stop
+one that `pgrep -P` listed with `kill -- -<job pid>`. Results no host has read are lost. The
+socket file and lock stay behind, and the next daemon of that protocol
+replaces them.
+
 Each hosted line opens its own relay channel. One uplink serves at most 128
 channels at once; `PLAK_RUNNER_EDGE_CHANNELS` sets 1 to 128, and the uplink
 declares its number to the relay. The relay admits 128 hosted legs per

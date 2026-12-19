@@ -612,6 +612,7 @@ fn unreachable(error: LinkError) -> Failure {
         LinkError::Unavailable(_)
         | LinkError::Busy(_)
         | LinkError::Refused(_)
+        | LinkError::ProtocolMismatch { .. }
         | LinkError::Closed => Failure::RunnerUnavailable,
     }
 }

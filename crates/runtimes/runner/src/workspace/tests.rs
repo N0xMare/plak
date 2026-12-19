@@ -315,7 +315,7 @@ fn list(
 }
 
 /// Added under the `workspace-directories` capability, so it is pinned apart
-/// from the protocol's own payloads, as `carry-lines` is.
+/// from the protocol's own payloads.
 #[test]
 fn directory_listing_payloads_are_pinned_separately() {
     assert_eq!(

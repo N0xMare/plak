@@ -4,7 +4,7 @@ use super::*;
 use plakous_tools::{JobStatus, JoinedProcessOutputCursor};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn retention_native_job_ack_keeps_running_and_consumes_terminal_once() {
+async fn native_job_ack_keeps_running_and_consumes_terminal_once() {
     use plakous_tools::{
         JoinedProcessCommand, JoinedProcessInputDisposition, JoinedProcessStartRequest,
         JoinedProcessTerminalMode,
@@ -146,4 +146,91 @@ async fn port(
     );
     let port = RunnerSessions::new(&backend, &environment, owner);
     (service, link, port, owner)
+}
+
+/// An exited job whose terminal its host has not read keeps the daemon from
+/// idling after the host has gone; the host's ack lets it idle.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unread_job_terminal_keeps_the_daemon_from_idling() {
+    use plakous_tools::{
+        JoinedProcessCommand, JoinedProcessInputDisposition, JoinedProcessStartRequest,
+        JoinedProcessTerminalMode,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let (service, link, port, owner) = port(root.path()).await;
+    let control =
+        OperationContext::new(CancellationToken::new()).with_class(OperationClass::EffectCall {
+            call_id: "00000000-0000-0000-0000-000000000004".parse().unwrap(),
+            attempt_id: "00000000-0000-0000-0000-000000000005".parse().unwrap(),
+        });
+    let request = JoinedProcessStartRequest::new(
+        JoinedProcessCommand::literal(test_program("cat"), Vec::<String>::new()).unwrap(),
+        ".",
+        Vec::new(),
+        true,
+        JoinedProcessTerminalMode::Pipes,
+    )
+    .unwrap();
+    let process = port.start(request, control.clone()).await.unwrap();
+    port.promote(process).await.unwrap();
+    let number = JoinedProcessSessions::job_number(process);
+    port.write_stdin(process, b"", JoinedProcessInputDisposition::Close, control)
+        .await
+        .unwrap();
+    let until = Instant::now() + Duration::from_secs(5);
+    while !matches!(port.jobs().await.unwrap()[..], [ref job] if job.status != JobStatus::Running) {
+        assert!(Instant::now() < until, "the job did not exit");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    link.sever();
+    // Every other hold ends: the severed link, its answers and the process.
+    let settled = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < settled {
+        assert!(
+            !service.is_idle(),
+            "an unread job terminal let the daemon idle"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let link = crate::Loopback::join(
+        service.clone(),
+        Bind {
+            host_id: "home".into(),
+            host_instance: "first".into(),
+            version: service.hello().version.clone(),
+            inspect: false,
+        },
+        crate::ClientWindows::default(),
+    )
+    .await
+    .unwrap();
+    let returned = plakous_tools::internal::runner::RunnerSessions::new(
+        &link.backend(),
+        &plakous_tools::internal::runner::runner_environment(
+            plakous_tools::ExecutionEnvironmentScope::Run(
+                "00000000-0000-0000-0000-000000000001".parse().unwrap(),
+            ),
+            root.path(),
+            ".",
+            plakous_tools::ExecutionEnvironmentConfig::default(),
+            link.backend(),
+        )
+        .unwrap(),
+        owner,
+    );
+    returned.acknowledge_jobs(vec![number]).await.unwrap();
+    // The runner takes frames in order: once this read is answered, it has
+    // the host's Ack of the answer above, which a sever could otherwise lose.
+    assert_eq!(returned.jobs().await.unwrap(), Vec::new());
+    link.sever();
+    let until = Instant::now() + Duration::from_secs(5);
+    while !service.is_idle() {
+        assert!(
+            Instant::now() < until,
+            "an acknowledged terminal held the daemon"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    service.shutdown().await;
 }

@@ -15,8 +15,6 @@ pub mod daemon;
 mod floors;
 #[cfg(feature = "native")]
 mod machine;
-#[cfg(all(feature = "native", unix))]
-mod retention;
 #[cfg(feature = "native")]
 mod wire;
 

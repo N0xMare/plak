@@ -2709,8 +2709,7 @@ on the runner. Official hosting uses the hidden
 `plakous::runner` seam. Native includes a private-socket daemon and the
 stdio bridge (chapter 02 Section 3.4). The independently versioned edge
 carrier wraps the same frame stream in authenticated records (chapter 04
-§2.9); its version and protocol label bind the handshake. Retention v1
-is a distinct endpoint, not native compatibility.
+§2.9); its version and protocol label bind the handshake.
 
 `jobs.ack` consumes terminal receipts on the logical job port only
 after the host commits its observation.
@@ -2803,7 +2802,9 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   runner and machine pin. An unset source revision is `unknown`. The
   runner descriptor is never `local`. The runner refuses pre-bind
   traffic other than qualification, the wrong version and an unpaired host.
-  The host refuses the wrong version before requests. Rebinding one host
+  The host refuses the wrong version before requests, with an error that
+  names both protocols and tells the operator to upgrade the older side; the
+  runner's refusal carries its own triple, so the host can say which. Rebinding one host
   instance ends its older connection and redirects pending answers to the new
   one. Inspecting bind needs no pairing and permits only Lines and Ping. A
   connection refusal settles first-sent calls and transfers as unavailable,
@@ -2811,16 +2812,13 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   could already have run, so its outcome is unknown and its claim remains.
 - Only a normal bind may query `JobTerminals` for an exact accepted owner.
   Pages strictly increase after the exclusive job cursor; a continuation names
-  the last row. Rows are bounded retention-format terminal proofs, never
-  running, unknown or only cached delegated evidence. Delegated rows require
-  fresh reads of the exact original even if a relay cached a terminal. Refuse
-  wrong owner, malformed or incomplete pages, reload or link failure, and
-  unreachable or stalled originals as unknown; collection is bounded by rows
-  and one deadline and never returns partial proof. Inspection and
-  qualification cannot read it. The read grants no adoption, transfer, lease,
-  dispatch, acknowledgement or consumption. Lines and ordinary job snapshots
-  lack original proof; OwnerFloors proves custody, not outcome. The separate
-  endpoint requires retained ownership. Bounds and codec live in
+  the last row. Rows are bounded terminal proofs of jobs this runner instance
+  ran, never running or unknown. Refuse a wrong owner or a floor reload
+  failure; collection is bounded by rows and never returns partial proof.
+  Inspection and qualification cannot read it. The read grants no adoption,
+  transfer, lease, dispatch, acknowledgement or consumption. Lines and
+  ordinary job snapshots lack terminal proof; OwnerFloors proves custody, not
+  outcome. Bounds and codec live in
   `crates/runtimes/runner/src/service/job_terminals.rs`.
 - Only a normal bind may query `OwnerFloors`: bounded distinct line IDs in,
   one ordered row per ID out, with null owner for an unseen native line. The
@@ -2828,24 +2826,8 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   post-acquisition backend even for lines without a process environment;
   failure refuses rather than using cache. The read changes no floor, lease,
   environment, registration, adoption or live/operation table and does not
-  list historical floors. Bounded retention witnesses come from fresh original
-  read-only lines queries for workers with jobs on that line, never receiver
-  cache. The bounded read-to-CAS cache is per bound host instance and only for
-  requested lines. The next transfer consumes that line's observations;
-  overflow names the host/line bound and refuses without evicting unrelated
-  pending observations. Its only use is to persist exact own intent and
-  required occupancy if the original disappears between fresh read and CAS.
-  Observed nonterminal allocations count once against the job bound before
-  adoption, never for unrelated discoveries. Terminal, consumed, positive-loss
-  and durable intent facts prune observations; durable fences prevent
-  resurrection. Only normal bind may Forget; it releases just the validated
-  unique requested lines from the caller's ephemeral cache. Unknown or
-  already-cleared lines acknowledge idempotently. It never changes durable
-  intents, floors, jobs or another host's data. Rebinding the same instance
-  clears its earlier connection's cache; a new instance clears only
-  disconnected instances' observations. Late replies cannot restore retired
-  entries. Neither query nor forget changes retention or reopen. Schemas and
-  bounds are in `crates/runtimes/runner/src/service/owner_floors.rs` and
+  list historical floors. Schemas and bounds are in
+  `crates/runtimes/runner/src/service/owner_floors.rs` and
   `crates/runtimes/runner/src/protocol/message.rs`.
 - A paired host may qualify instead of binding, with the same protocol
   version and allowlisted host. Home-local daemons do not qualify. Only
@@ -2854,8 +2836,7 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   reads use ordinary runner consent and protected paths but transient
   environments. No qualification action registers a host instance or
   environment, enters a lease, touches owner floors or operation tables,
-  adopts, recovers, or publishes Ready. Other traffic, including operator
-  control, line listing, acknowledgement, cancellation, preemption and
+  adopts, recovers, or publishes Ready. Other traffic, including line listing, acknowledgement, cancellation, preemption and
   streams, is refused; line listing can expire leases. Pairing is proved
   by the first successful workspace read. No durable record remains.
   Unpaired inspection remains Lines/Ping only. Normal bind and the full
@@ -2985,10 +2966,7 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   nor its at-most-once law.
 - **Line table.** Each current `Lines` entry reports `foreground`: true while
   an unpromoted process is live, independent of retained job snapshots.
-  Older protocol directories remain inspection-only; a line without a
-  `foreground` field reports no foreground evidence. On a protocol bump, add
-  the outgoing version's `Lines` answer to the obsolete-inspection pins if its
-  shape differs from the existing obsolete answers. `Lines` lists the lines
+  `Lines` lists the lines
   the runner holds processes for: on
   a host's connection its own lines; on an inspecting one bound under the
   runner machine's own host identity (a local `plak-runner ps`) every host's;
@@ -3068,12 +3046,16 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   daemon cannot unlink or replace the incumbent's socket; under the lock, a
   stale socket is replaceable. After its idle grace, exit only with no
   connection with active work, live service or stream, running or orphaned
-  job, or unacknowledged answer or tombstone. Idle links, including links
+  job, job terminal its host has not read, or unacknowledged answer or
+  tombstone. Idle links, including links
   awaiting bind and idle bound, qualification or inspection links, do not
   reset the idle grace or prevent exit. They close as ordinary link loss
-  when the daemon exits. Socket loss independently initiates shutdown: only a
-  missing path or changed device/inode proves it; other inspection errors
-  report once and keep serving. Retry transient accept failures without
+  when the daemon exits. Socket loss independently initiates shutdown once
+  no job runs: only a missing path or changed device/inode proves it; other
+  inspection errors report once and keep serving. A vanished socket never
+  stops a running job: the daemon, unreachable, keeps its lock and its jobs
+  until none runs, then exits with their terminals unread, so no other
+  daemon of its protocol starts meanwhile. Retry transient accept failures without
   stopping jobs. Create the
   socket directory only under an existing parent; never recreate home. On
   shutdown close connections, fence starts, cancel and boundedly drain calls,
@@ -3087,10 +3069,7 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
 - Because binds cross builds, any change to shared native payloads or
   semantics, including holder, fence, key, refusal, journal, floors or
   frame meaning, bumps `PROTOCOL_VERSION`. An independently advertised
-  capability can add a frame or a verb without a bump. `CarryLines` requires
-  advertised `carry-lines` and a matching bind protocol, checked by both
-  ends. It includes
-  unadopted retention candidates and refuses incomplete inventory.
+  capability can add a frame or a verb without a bump.
   `workspace.directories` requires advertised `workspace-directories`: a
   host sends it to no other runner, and a runner without it answers
   Unsupported. It is an ownerless, unkeyed read on a bound connection that
@@ -3122,11 +3101,9 @@ The at-most-once law depends on which process restarted.
 
 - A new runner instance or boot has no operation table and only recorded owner
   floors. While holding its exclusive native socket lock, the daemon reloads
-  its own floors, holders and retention-only roles before binding either
-  endpoint. It refuses failed reloads, not using a construction-time cache.
-  This includes same-protocol replacements.
-  Cross-protocol retention reads and compares/transfers against the original
-  worker, never foreign floor files. Outstanding effects on the old instance
+  its own floors and holders before binding. It refuses failed reloads, not
+  using a construction-time cache. This includes same-protocol replacements.
+  It never reads another protocol's floors. Outstanding effects on the old instance
   are unknown and require recovery; the process might still finish. Do not
   resend an unknown invocation; a later attempt has a new key. Transfer each
   line before its next call. Floors fence older owners; a floorless runner
@@ -3159,6 +3136,19 @@ The at-most-once law depends on which process restarted.
   number its session may take (past the host's durable job counter and every
   number the handle has seen on the line), and the runner numbers the line
   from the larger of it and its own counter.
+- **Jobs across a runner protocol upgrade.** Builds of one protocol share
+  one daemon, so a same-protocol upgrade changes no job: the running daemon
+  keeps serving, and the new build's bridge reaches it. A build of another
+  protocol starts its own daemon in its own build directory, with none of
+  the old daemon's floors, operation table or jobs; nothing crosses between
+  the two. A host of the old protocol cannot bind it; to a host of the new
+  protocol it is a restarted runner. A job the old daemon still
+  runs ends as of unknown outcome, even when the old daemon then finishes
+  it: terminal evidence must name the job's allocation, which only the old
+  daemon holds. The new daemon reports no terminal for it, answers a
+  replayed key it never saw with `NotSeen`, and the host replays no call to
+  another instance, so nothing runs twice. The old daemon keeps its jobs
+  and unread terminals under its own idle rule until its operator stops it.
 
 Every potentially effectful invocation follows one small protocol: validate ->
 authorize or approve -> commit a started row -> dispatch -> commit the result.
@@ -3201,102 +3191,6 @@ executor.
 
 Floors, socket, lock and log are scoped by protocol version; no floors
 migration crosses protocols.
-
-**Job-retention endpoint (version 1).** Native runner protocol 10 binds by
-protocol version. Separately, each daemon serves the frozen same-user,
-same-machine `builds/<protocol>/retention-v1.sock` endpoint. A build speaks
-its current and immediately previous endpoint versions; v1 has no predecessor.
-Native adoption of retained jobs works only within the same native protocol.
-For obsolete native builds the endpoint provides inspection, not adoption;
-settle their jobs and terminal receipts with the source build before upgrading.
-The closed verbs are lines, transfer, jobs snapshot/watch, read/poll, write,
-stop and ack. It never starts a process, performs workspace effects,
-looks up arbitrary effects or replays source effects. Strict JSON fixtures pin
-v1; any change to its verbs or encodings requires an endpoint-version bump.
-Frames are at most 1 MiB, data controls at most 64 KiB, and inventory pages are
-bounded by both encoded bytes and 64 rows. Poll/watch waits are at most one
-second; stop grace is at most five seconds. Neither native framing nor native
-version negotiation crosses this boundary. Discovery preserves the endpoint
-version through connection and Bind; calls and replies dispatch through that
-admitted version's codec. All tagged variants, including payload-free outcomes,
-reject unknown fields while valid v1 fixture bytes remain unchanged.
-
-The receiver derives host and instance from its authenticated native peer; the
-original trusts the same-UID retention peer's Bind and checks the exact owner
-CAS. Transfer compares the exact same-host, same-line owner tuple, or recovers
-that same destination tuple already accepted for that instance. The receiver
-syncs its intended source/destination tuple and direct-original inventory before
-CAS; the original syncs the accepted owner and irreversible retention-only role
-before replying. Its reply carries the atomic job-number floor and whether jobs
-remain. A lost reply never authorizes leapfrogging another owner. Source
-foreground work and native-only foreground reports must already be settled; the
-retention transfer refuses them rather than stopping or adopting them.
-Retention-only authority is independent of the same instance's native lease
-expiry and foreground cleanup. Native adoption of a retention-only line always
-refuses, including downgrade or reinstall of that build; finish or
-consume through a compatible retention peer instead. This rule is per host/line,
-not a ban on unrelated work.
-
-Original workers retain process handles, output cursors, wait status and hard
-caps. A new native daemon exposes one logical job port and delegates directly
-to every original, including across three or more builds. It never routes
-through a chain of intervening daemons. Stable allocation identities deduplicate
-job views; carried number floors prevent reuse. Retained running or unsettled
-jobs count once against the receiver's job_bound, including during temporary
-I/O failure. Read-only maintenance refreshes inventory without a native rebind
-or ownership transfer. There is no drainer-count cap or live-drainer eviction.
-Bare connection refusal or NotFound never proves original-worker loss. A
-different hello instance, changed observed socket inode, or a free original
-native lock after a failed connect to a missing or previously observed socket
-supplies positive evidence. A private hard link to that lock permits a
-liveness check without reading native stores.
-A known original-instance loss records unknown terminal facts, never adopts
-PIDs or silently starts replacements. Known terminal outcomes do not regress.
-Before transfer, a refused or timed-out discovery connection (or an
-endpoint that disappears during discovery) is incomplete unless the
-original build's native lock is free, or an unchanged socket is proven
-to be a stale alias of a shared legacy lock. The old protocol-keyed
-home-local layout can hard-link one native lock into several build
-directories; the busy inode alone does not identify its holder. For a
-shared-lock alias, a distinct build must answer a fresh retention inventory
-request with the same instance, and the authenticated Unix peer PID must
-match the recorded holder of the same busy lock inode before and after that
-request. The refused socket inode must not have changed, and its link must
-still name that same held lock. An unverified sibling, including a responder
-on a different lock or the same build, never proves the original is gone.
-This alias check applies only to discovery before transfer. For an already
-transferred allocation, a refused connection and a still-held shared legacy
-lock leave loss unproven in the absence of independent original-instance or
-socket-identity evidence. The receiver keeps its reference and occupancy.
-The CarryLines read
-lists lines with retained allocations in the same host namespace as
-candidates for readoption. Such a candidate is not a native owner or a
-terminal fact. The host must open the line's head store, transfer its
-exact owner and then record any terminal under that owner. Ordinary
-Lines, unbound inspection and qualification do not sweep.
-
-Job controls retain their original key, digest, replay age and original-worker
-receipt; ambiguous input is not resent. Proven answers survive a failed later
-inventory refresh. Consumption is persisted at the receiver, so a late snapshot
-cannot resurrect an acknowledged allocation. Stop attempts continue to
-other independently validated originals when one is unavailable, reporting
-unknown overall rather than suppressing healthy cleanup. Job watch ends on
-loss of the native controller's authority or closure of its consumer. Native
-reply acks are forwarded only for control IDs actually relayed to that original,
-skipping lost and empty origins. Lines remains scoped observation.
-
-A retention-enabled daemon keeps original terminals until consumption.
-Only a retention-only line may also expire them, 24 hours after its last
-original terminal, when no unsettled job remains. A native line does not
-expire them before transfer: a command can finish after the source host
-disconnects but before the successor discovers it. Once nothing is retained,
-the daemon exits under its ordinary idle grace.
-The retention clock never kills running jobs or restarts their existing caps.
-Old immutable executable snapshots remain available until
-explicit operator cleanup, not merely until host Ready or acknowledgement.
-The private owner-floor role and receiver delegation/consumption receipts are
-build-local synced JSON. They add no runtime SQLite schema, checkpoint epoch,
-product/tree schema, export-document version or state-key component.
 
 ### 8.5 Execution environment and process sessions
 

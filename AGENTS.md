@@ -73,7 +73,7 @@ are not prerequisites or authority for current behavior.
 | --- | --- |
 | Layering or compatibility | 00: [crate-set rule](docs/spec/00-overview.md#the-crate-set-rule) or [persisted versions](docs/spec/00-overview.md#persisted-versions) |
 | Library runtime, session backends, providers, auth, tools or facade | [01](docs/spec/01-plakous-library.md): §§1–5 loop and persistence; §§6–10 providers, auth, tool packs, MCP and compaction; §§11–13 observation, facade and errors; §§14–15 evidence and scope |
-| Runner wire and retention | [01](docs/spec/01-plakous-library.md): §8.4 runner and retention protocols |
+| Runner wire | [01](docs/spec/01-plakous-library.md): §8.4 runner protocol |
 | Product storage, operator surfaces, host, wire, prompts or accounts | [02](docs/spec/02-plak-product.md): §1 product shape; §§2–5 storage, operator surfaces, sessions, wire and clients; §§6–8 prompts, usage and credentials; §9 limits |
 | Agent tree or workspaces | [03](docs/spec/03-orchestration.md): §§1–4 templates, workspaces and grants; §§5–13 lifecycle and tools; §§14–16 recovery and wire; §17 limits |
 | Security and authority | [04](docs/spec/04-security-and-boundaries.md): §§1–2 trust, §§3–5 credentials, effects and redaction, §§6–9 remaining boundaries |
@@ -87,9 +87,8 @@ are not prerequisites or authority for current behavior.
   [the persisted-version rules](docs/spec/00-overview.md#persisted-versions).
   Bump the runtime epoch only when persisted runtime encoding changes.
   Read the current and previous epoch in place on non-cut bumps. Epoch 43
-  is the last declared cut; an epoch-42 or older store is refused in place
-  and its settled sessions cross by export and import. Session export,
-  runner job retention and the credential gateway support the current and
+  is the last declared cut; an epoch-42 or older store is refused in place.
+  Session export and the credential gateway support the current and
   previous version of their own formats; additive in-place store revisions
   remain supported. Running host upgrades stay within a cut; sessions cross
   a declared format cut offline.

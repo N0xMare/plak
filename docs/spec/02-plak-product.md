@@ -122,7 +122,7 @@ The runner home holds:
   private socket directory and the detached daemon's log.
 
 The daemon exits after its idle period with nothing to keep. Owner leases,
-job retention and the call journal follow chapter 01 section 8.4.
+jobs across an upgrade and the call journal follow chapter 01 section 8.4.
 
 ### 2.2 Hosted object storage
 
@@ -304,8 +304,8 @@ revision starts a fresh hosted home.
 
 Gateway and runner state follow their own version rules: the gateway
 protocol serves its own and the previous version (section 4.7), and the
-runner keys its state by runner protocol (section 2.1) with job retention
-under chapter 01 section 8.4.
+runner keys its state by runner protocol (section 2.1), and no runner state
+crosses protocols (chapter 01 section 8.4).
 
 #### 2.5.1 The portable carrier
 

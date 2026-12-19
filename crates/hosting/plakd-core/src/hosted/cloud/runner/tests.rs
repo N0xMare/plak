@@ -65,16 +65,6 @@ fn refuses_another_machine_version_or_runner() {
         (expected(None), hello(Some("machine-b"), version())),
         (expected(None), hello(None, version())),
         (
-            expected(None),
-            hello(
-                Some("machine-a"),
-                VersionTriple {
-                    protocol: version().protocol + 1,
-                    ..version()
-                },
-            ),
-        ),
-        (
             expected(Some(RunnerPin {
                 runner_id: "runner-b".into(),
                 machine_id: "machine-a".into(),
@@ -89,6 +79,51 @@ fn refuses_another_machine_version_or_runner() {
             Err(LinkError::Refused(_))
         ));
         assert!(session.hello().is_none());
+    }
+}
+
+/// A runner and a host one protocol apart, in either order, are refused at
+/// the Hello, before any frame reaches the runner, with both protocols named
+/// and the older side to upgrade.
+#[test]
+fn a_runner_of_another_protocol_is_refused_in_either_direction() {
+    let current = version().protocol;
+    for (host, runner, advice) in [
+        (
+            current,
+            current - 1,
+            "upgrade the runner to the host's release",
+        ),
+        (
+            current - 1,
+            current,
+            "upgrade the host to the runner's release",
+        ),
+    ] {
+        let mut expected = expected(None);
+        expected.version.protocol = host;
+        let mut session = HostSession::new(expected);
+        let preamble = session.take_output();
+        let bytes = hello(
+            Some("machine-a"),
+            VersionTriple {
+                protocol: runner,
+                ..version()
+            },
+        );
+        let error = session.receive(&bytes).err();
+        assert_eq!(error, Some(LinkError::ProtocolMismatch { host, runner }));
+        let message = error.map(|error| error.to_string()).unwrap_or_default();
+        assert!(
+            message.starts_with("the host refused the runner")
+                && message.contains(&format!("runner protocol {runner}"))
+                && message.contains(&format!("this host speaks {host}"))
+                && message.ends_with(advice),
+            "{message}"
+        );
+        assert!(session.hello().is_none());
+        assert!(session.take_output().is_empty(), "nothing is bound");
+        assert_eq!(preamble, vec![1]);
     }
 }
 

@@ -28,10 +28,8 @@ impl Calls {
         let id = match frame {
             HostFrame::Request(request) => &request.request_id,
             HostFrame::Lines { request_id }
-            | HostFrame::CarryLines { request_id }
             | HostFrame::OwnerFloors { request_id, .. }
-            | HostFrame::JobTerminals { request_id, .. }
-            | HostFrame::ForgetOwnerWitnesses { request_id, .. } => request_id,
+            | HostFrame::JobTerminals { request_id, .. } => request_id,
             HostFrame::TransferOwner(transfer) => {
                 lock(&self.transfers).insert(transfer.control_id.clone());
                 return;
@@ -56,7 +54,6 @@ impl Calls {
             | RunnerFrame::Lines { request_id, .. }
             | RunnerFrame::OwnerFloors { request_id, .. }
             | RunnerFrame::JobTerminals { request_id, .. }
-            | RunnerFrame::OwnerWitnessesForgotten { request_id, .. }
             | RunnerFrame::Refused {
                 request_id: Some(request_id),
                 ..

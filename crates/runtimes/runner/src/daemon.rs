@@ -55,17 +55,6 @@ impl From<io::Error> for DaemonError {
     }
 }
 
-/// The frozen job-retention endpoint a daemon serves in its build directory.
-/// Its path is longer than the native socket's, so it, not the native
-/// socket, bounds how long a runner home's path may be.
-#[must_use]
-pub fn retention_socket_path(build_directory: &Path) -> PathBuf {
-    build_directory.join(format!(
-        "retention-v{}.sock",
-        crate::protocol::retention::VERSION
-    ))
-}
-
 /// Filesystem key of one protocol version: any build of it binds the same
 /// daemon (spec 01 §8.4). Mutable daemon floors, lock, socket and log must all
 /// live beneath this same key.
@@ -80,38 +69,6 @@ pub fn protocol_key(version: &VersionTriple) -> String {
     name
 }
 
-/// Whether the home owns jobs or unconsumed terminals on old native protocols.
-/// Reads only the frozen job-retention endpoint, and never adopts a line.
-pub async fn obsolete_retained_jobs(
-    builds: &Path,
-    host: Option<&str>,
-    current_protocol: u32,
-) -> io::Result<bool> {
-    crate::retention::obsolete_jobs(
-        builds,
-        crate::retention::Inspection::Home(host),
-        current_protocol,
-    )
-    .await
-}
-
-/// Whether any host has retained jobs or unconsumed terminals on an
-/// obsolete machine runner. Uses only read-only inventory requests.
-///
-/// # Errors
-/// The endpoint or its host inventory could not be verified.
-pub async fn obsolete_machine_retained_jobs(
-    builds: &Path,
-    current_protocol: u32,
-) -> io::Result<bool> {
-    crate::retention::obsolete_jobs(
-        builds,
-        crate::retention::Inspection::Machine,
-        current_protocol,
-    )
-    .await
-}
-
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "isolated daemon-state fixtures")]
 mod triple_tests {
@@ -124,10 +81,6 @@ mod triple_tests {
         let current = VersionTriple::current("current", "debug");
         let rebuilt = VersionTriple::current("other", "release");
         assert_eq!(protocol_key(&current), protocol_key(&rebuilt));
-        assert_eq!(
-            crate::retention::NativeBuild::parse(&protocol_key(&current)).map(|b| b.protocol),
-            Some(current.protocol)
-        );
     }
 
     #[test]
@@ -157,7 +110,6 @@ mod triple_tests {
                     fence: 1,
                 },
                 holder: "same-instance".into(),
-                retention_only: false,
             };
             floors.record("same-host", &floor).unwrap();
             let socket = directory.join("run/s.sock");
@@ -187,20 +139,10 @@ mod triple_tests {
     }
 }
 
-/// Serves the native socket without the retention endpoint, for tests of
-/// one daemon in isolation.
-#[cfg(test)]
-pub(crate) async fn serve_socket(
-    service: RunnerService,
-    socket: &Path,
-    idle_grace: Duration,
-) -> Result<(), DaemonError> {
-    serve_socket_inner(service, socket, idle_grace, None).await
-}
-
 /// Serves `service` on `socket` until the runner is idle for `idle_grace`:
-/// no connection with active work, no job or orphan, no service and no unacknowledged answer
-/// (spec 01 §8.4). The socket is removed on the way out.
+/// no connection with active work, no job or orphan, no unreported job
+/// terminal, no service and no unacknowledged answer (spec 01 §8.4). The
+/// socket is removed on the way out.
 ///
 /// The daemon holds an exclusive lock on the socket's lock file beside it
 /// for its whole life, taken before the socket is touched, and writes its
@@ -208,34 +150,16 @@ pub(crate) async fn serve_socket(
 /// of the same version never unlinks or binds a live one's socket, and a
 /// socket found while holding the lock is a dead daemon's.
 ///
-/// It also serves the frozen job-retention endpoint in `build_directory`,
-/// which with its parents must already be owned and private.
-///
 /// # Errors
 ///
 /// Another daemon already holds the lock, a path is unsafe, or the socket
-/// or the endpoint cannot be prepared.
-pub async fn serve_socket_with_retention(
-    service: RunnerService,
-    socket: &Path,
-    build_directory: &Path,
-    idle_grace: Duration,
-) -> Result<(), DaemonError> {
-    serve_socket_inner(service, socket, idle_grace, Some(build_directory)).await
-}
-
-async fn serve_socket_inner(
+/// cannot be prepared.
+pub async fn serve_socket(
     service: RunnerService,
     socket: &Path,
     idle_grace: Duration,
-    retention_directory: Option<&Path>,
 ) -> Result<(), DaemonError> {
     check_socket_path(socket)?;
-    // Refused before the native socket is bound: a bound socket left behind
-    // without a listener would answer bridges with a bare refusal.
-    if let Some(directory) = retention_directory {
-        check_socket_path(&retention_socket_path(directory))?;
-    }
     let directory = socket.parent().unwrap_or_else(|| Path::new("."));
     private_directory(directory)?;
     let lock = {
@@ -265,36 +189,12 @@ async fn serve_socket_inner(
     set_mode(socket, 0o600)?;
     let endpoint = bound.identify()?;
     let owner = owner_uid(directory)?;
-    let retention = retention_endpoint(retention_directory, &service, socket).await?;
-    let mut retained = tokio::task::JoinSet::new();
     let mut connections = tokio::task::JoinSet::new();
     let mut idle_since: Option<tokio::time::Instant> = None;
     let mut reported_unknown = false;
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     let result = loop {
         tokio::select! {
-            accepted = async {
-                match &retention {
-                    Some(endpoint) => endpoint.listener.accept().await,
-                    None => std::future::pending().await,
-                }
-            }, if retention.is_some() && retained.len() < 64 => {
-                let (stream, _) = match accepted {
-                    Ok(accepted) => accepted,
-                    Err(error) if transient_accept(&error) => {
-                        tokio::time::sleep(Duration::from_millis(50)).await;
-                        continue;
-                    }
-                    Err(error) => break Err(DaemonError::Io(error)),
-                };
-                if stream.peer_cred().is_ok_and(|peer| peer.uid() == owner)
-                    && let Some(endpoint) = &retention {
-                    let service = service.clone();
-                    let origin = endpoint.origin.clone();
-                    retained.spawn(async move { crate::retention::serve(service,stream,origin).await });
-                }
-            }
-            _ = retained.join_next(), if !retained.is_empty() => {}
             accepted = listener.accept() => {
                 let stream = match accepted {
                     Ok((stream, _)) => stream,
@@ -313,7 +213,10 @@ async fn serve_socket_inner(
             _ = connections.join_next(), if !connections.is_empty() => {}
             _ = tick.tick() => {
                 match same_endpoint(socket, &endpoint) {
-                    Ok(false) if !service.retention_keeps_alive(Instant::now()) => break Ok(()),
+                    // Nobody can reach the daemon any more, but a vanished
+                    // socket never stops a running job: it exits once none
+                    // runs, leaving its unread terminals.
+                    Ok(false) if !service.runs_jobs() => break Ok(()),
                     Err(error) if !reported_unknown => {
                         use std::io::Write as _;
                         let _ = writeln!(io::stderr(), "runner endpoint could not be inspected; keeping it alive: {error}");
@@ -332,8 +235,6 @@ async fn serve_socket_inner(
     service.close_links();
     connections.abort_all();
     while connections.join_next().await.is_some() {}
-    retained.abort_all();
-    while retained.join_next().await.is_some() {}
     service.shutdown().await;
     drop(bound);
     drop(lock);
@@ -398,19 +299,6 @@ fn same_endpoint(socket: &Path, original: &std::fs::Metadata) -> io::Result<bool
         }
         Err(error) => Err(error),
     }
-}
-
-async fn retention_endpoint(
-    directory: Option<&Path>,
-    service: &RunnerService,
-    socket: &Path,
-) -> Result<Option<crate::retention::Endpoint>, DaemonError> {
-    let Some(directory) = directory else {
-        return Ok(None);
-    };
-    let endpoint = crate::retention::Endpoint::bind(directory, service).await?;
-    crate::retention::link_native_lock(directory, &socket.with_extension("lock"))?;
-    Ok(Some(endpoint))
 }
 
 fn transient_accept(error: &io::Error) -> bool {
@@ -844,6 +732,23 @@ mod tests {
         assert!(refused.to_string().contains(&long.display().to_string()));
     }
 
+    #[tokio::test]
+    async fn an_overlong_socket_is_refused_before_the_daemon_prepares_anything() {
+        let root = tempfile::tempdir().unwrap();
+        let long = root.path().join("d".repeat(120));
+        std::fs::create_dir(&long).unwrap();
+        let run = long.join("run");
+        let socket = run.join("runner.sock");
+        let Err(DaemonError::Io(refused)) =
+            serve_socket(service(root.path()), &socket, Duration::ZERO).await
+        else {
+            panic!("an overlong socket path was served");
+        };
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
+        assert!(refused.to_string().contains(&socket.display().to_string()));
+        assert!(!run.exists(), "nothing is created");
+    }
+
     /// A bound socket goes with its guard on any exit, even before its
     /// identity is read, but a socket that replaced it stays.
     #[tokio::test]
@@ -862,41 +767,6 @@ mod tests {
         let _replacement = UnixListener::bind(&socket).unwrap();
         drop(bound);
         assert!(socket.exists());
-    }
-
-    /// The retention endpoint's name is the longer one: a build directory
-    /// whose native socket fits but whose endpoint does not is refused by
-    /// name before the native socket is bound or its lock taken.
-    #[tokio::test]
-    async fn an_overlong_retention_endpoint_is_refused_before_the_native_socket() {
-        let root = tempfile::tempdir().unwrap();
-        let retention_name = retention_socket_path(Path::new("")).as_os_str().len();
-        let base = root.path().as_os_str().len() + 1;
-        let build = root
-            .path()
-            .join("b".repeat(SOCKET_PATH_LIMIT - base - 1 - retention_name));
-        let socket = build.join("run/s.sock");
-        let retention = retention_socket_path(&build);
-        assert_eq!(retention.as_os_str().len(), SOCKET_PATH_LIMIT);
-        assert!(check_socket_path(&socket).is_ok());
-        let refused = serve_socket_with_retention(
-            service(root.path()),
-            &socket,
-            &build,
-            Duration::from_secs(1),
-        )
-        .await
-        .unwrap_err();
-        let DaemonError::Io(refused) = refused else {
-            panic!("expected a path refusal, got {refused}");
-        };
-        assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
-        assert!(
-            refused
-                .to_string()
-                .contains(&retention.display().to_string())
-        );
-        assert!(!build.exists());
     }
 
     /// A socket directory another user owns is refused by name before

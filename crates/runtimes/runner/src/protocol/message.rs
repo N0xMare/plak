@@ -58,8 +58,6 @@ pub mod verbs {
 /// family only when the runner advertised it; anything else is answered
 /// [`Refusal::Unsupported`].
 pub mod capabilities {
-    /// Exact-triple inventory for job carry and recovery.
-    pub const CARRY_LINES: &str = "carry-lines";
     /// The fixed request/response workspace and process verbs.
     pub const WORKSPACE_VERBS: &str = "workspace-verbs";
     /// Process sessions and job control on the owner's line, and services
@@ -368,9 +366,6 @@ pub struct OwnerFloor {
     pub line: String,
     /// The durable accepted owner, not a new lease or adoption.
     pub owner: Option<LineOwner>,
-    /// Fresh owners of original workers with retained jobs on this line.
-    /// These are witnesses only; the receiver has not adopted them.
-    pub retained: Vec<LineOwner>,
 }
 
 /// Maximum number of explicitly named lines in one owner-floor read.
@@ -389,7 +384,7 @@ impl TryFrom<String> for BoundedId {
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
         if value.is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
-            return Err("invalid retention identity");
+            return Err("invalid job identity");
         }
         Ok(Self(value))
     }
@@ -461,11 +456,11 @@ pub struct TerminalJob {
     pub started_at_ms: u64,
     /// Display attribution, never authority.
     pub attribution: String,
-    /// Original elapsed duration; relays do not restart caps.
+    /// Elapsed duration.
     pub elapsed_ms: u64,
     /// Current outcome.
     pub status: JobStatus,
-    /// Original-worker terminal proof, not a claim that an unknown child died.
+    /// This runner saw the job end; never a claim that an unknown child died.
     pub terminal: bool,
     /// Bounded retained output tail.
     pub output: String,
@@ -528,12 +523,6 @@ pub enum HostFrame {
         /// Names the answer.
         request_id: String,
     },
-    /// Like Lines, plus original-runner recovery candidates. Only an
-    /// exact-triple bound host may send this after seeing `carry-lines`.
-    CarryLines {
-        /// Names the answer.
-        request_id: String,
-    },
     /// Reads only these durable owner floors, scoped to the normally bound host.
     /// Neither inspection nor qualification admits this request.
     OwnerFloors {
@@ -551,13 +540,6 @@ pub enum HostFrame {
         owner: LineOwner,
         /// Exclusive job-number cursor, initially zero.
         after: u32,
-    },
-    /// Releases only ephemeral read witnesses of the bound host instance.
-    ForgetOwnerWitnesses {
-        /// Names the answer; repetition is harmless.
-        request_id: String,
-        /// Exact line IDs, with the same bound as [`HostFrame::OwnerFloors`].
-        lines: Vec<String>,
     },
     /// Liveness.
     Ping {
@@ -670,7 +652,7 @@ pub enum RunnerFrame {
         /// Exactly one witness for each requested line, without side effects.
         floors: Vec<OwnerFloor>,
     },
-    /// One bounded page of original-worker terminal evidence.
+    /// One bounded page of terminal evidence of jobs this runner instance ran.
     JobTerminals {
         /// The question.
         request_id: String,
@@ -680,11 +662,6 @@ pub enum RunnerFrame {
         jobs: Vec<TerminalJob>,
         /// Last returned job number when more rows remain.
         next: Option<u32>,
-    },
-    /// Ephemeral witnesses were forgotten; durable ownership and jobs are unchanged.
-    OwnerWitnessesForgotten {
-        /// The question.
-        request_id: String,
     },
     /// The frame was refused without running anything.
     Refused {

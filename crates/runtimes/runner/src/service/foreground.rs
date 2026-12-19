@@ -51,6 +51,7 @@ impl Authority {
         !lock(&self.expiring).is_empty()
     }
 
+    #[cfg(test)]
     pub(super) fn has_reports(&self, host: &str, line: &str) -> bool {
         lock(&self.reports)
             .get(&(host.to_owned(), line.to_owned()))
@@ -76,7 +77,7 @@ impl RunnerService {
         instance: &str,
         owner: Option<LineOwner>,
         verb: RunnerVerb,
-        mut payload: Value,
+        payload: Value,
         control: OperationContext,
     ) -> ServeFuture {
         let Some(owner) = owner else {
@@ -108,20 +109,6 @@ impl RunnerService {
                 return service
                     .stop_matching_foreground(&host, &instance, &owner.line, payload)
                     .await;
-            }
-            if verb == RunnerVerb::ProcessStart {
-                service.account_retained();
-                if let Some(value) = payload.get_mut("request").and_then(Value::as_object_mut) {
-                    let floor = service.retained_number_floor(&host, &owner.line);
-                    let requested = value
-                        .get("next_number")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(1);
-                    value.insert(
-                        "next_number".into(),
-                        Value::from(requested.max(u64::from(floor))),
-                    );
-                }
             }
             service
                 .sessions(&host, &owner.line, verb, payload, control)
@@ -253,12 +240,6 @@ impl RunnerService {
     ) -> RunnerFrame {
         let gate = self.inner.foreground.gate(host, &transfer.to.line);
         let _guard = gate.lock().await;
-        if lock(&self.inner.tables).retention_only(host, &transfer.to.line) {
-            return RunnerFrame::TransferRefused {
-                control_id: transfer.control_id,
-                detail: "retention-only line: finish, consume or stop retained jobs; downgrade or reinstall cannot restore native authority".into(),
-            };
-        }
         if let Some(refusal) = lock(&self.inner.tables).transfer_refusal(
             host,
             instance,
@@ -267,9 +248,6 @@ impl RunnerService {
             &transfer.to,
         ) {
             return refusal;
-        }
-        if let Err(refusal) = self.delegate_line(host, instance, &transfer).await {
-            return *refusal;
         }
         self.expire_leases(self.lease_now());
         let current = lock(&self.inner.tables).owner(host, &transfer.to.line);

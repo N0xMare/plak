@@ -2,7 +2,7 @@
 //! environment, with the owner and op tables, the per-line process sessions
 //! and the services of this instance.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -38,7 +38,6 @@ use crate::streams::{
     Credit, INITIAL_CREDIT, Outbound, StreamEnds, Window, receive_stream, send_stream,
 };
 
-mod delegation;
 mod foreground;
 mod job_terminals;
 mod link_activity;
@@ -48,7 +47,8 @@ mod owner_floors;
 pub(crate) mod qualification;
 #[cfg(test)]
 mod quiet_workspace_tests;
-mod retention;
+#[cfg(test)]
+mod startup_tests;
 #[cfg(test)]
 mod workspace_restart_tests;
 
@@ -76,7 +76,6 @@ pub struct RunnerService {
 }
 
 struct Inner {
-    retention: retention::State,
     environment: ExecutionEnvironment,
     changes_git_enabled: bool,
     workspaces: Option<Arc<WorkspaceFactory>>,
@@ -90,7 +89,6 @@ struct Inner {
     owner_lease: Duration,
     lease_clock: Option<Arc<RunnerLeaseClock>>,
     capacity: JoinedProcessHostCapacity,
-    retained_accounted: Mutex<BTreeSet<String>>,
     tables: Mutex<Tables>,
     /// Which hosts may bind; `None` admits every host.
     hosts_allowed: Option<Arc<HostAllowlist>>,
@@ -310,7 +308,6 @@ impl RunnerService {
         }
         Ok(Self {
             inner: Arc::new(Inner {
-                retention: retention::State::default(),
                 environment,
                 changes_git_enabled: options.changes_git_enabled,
                 workspaces: options.workspaces,
@@ -322,7 +319,6 @@ impl RunnerService {
                 owner_lease: limits.owner_lease,
                 lease_clock: options.lease_clock,
                 capacity: job_capacity(usize::try_from(limits.job_bound).unwrap_or(usize::MAX)),
-                retained_accounted: Mutex::default(),
                 tables: Mutex::new(tables),
                 hosts_allowed: options.hosts,
                 probe_paths: options.probe_paths,
@@ -342,8 +338,7 @@ impl RunnerService {
         })
     }
 
-    /// This instance's native identity and base capabilities. An attached
-    /// retention endpoint additionally advertises carry inventory on links.
+    /// This instance's native identity and capabilities.
     #[must_use]
     pub fn hello(&self) -> &Hello {
         &self.inner.hello
@@ -371,11 +366,7 @@ impl RunnerService {
             written.answered(frame);
         }));
         let mut reader = FrameStream::new(reader);
-        let mut hello = self.hello().clone();
-        if self.retention_context().is_some() {
-            hello.capabilities.push(capabilities::CARRY_LINES.into());
-        }
-        let _ = sender.send(RunnerFrame::Hello(hello));
+        let _ = sender.send(RunnerFrame::Hello(self.hello().clone()));
         let bind = tokio::time::timeout(self.inner.dead, reader.next::<HostFrame>()).await;
         let bind = match bind {
             Ok(Some(Ok(HostFrame::Bind(bind)))) => bind,
@@ -480,12 +471,7 @@ impl RunnerService {
             };
             read_deadline = tokio::time::Instant::now() + self.inner.dead;
             calls.received(&frame);
-            match frame {
-                HostFrame::CarryLines { request_id } => {
-                    self.receive_carry_lines(bind, request_id, &sender);
-                }
-                _ => self.receive(host, instance, connection, frame, &sender),
-            }
+            self.receive(host, instance, connection, frame, &sender);
         }
         self.leave(host, instance, connection);
         closer.cancel();
@@ -516,12 +502,6 @@ impl RunnerService {
         // A late reconnect cannot revive authority before the idle tick runs.
         self.expire_leases(self.lease_now());
         let connection = self.inner.next_connection.fetch_add(1, Ordering::Relaxed);
-        if let Some(context) = self.retention_context() {
-            context
-                .registry
-                .observation_connected(host, instance, connection);
-            self.account_retained();
-        }
         let previous = lock(&self.inner.hosts).insert(
             (host.to_owned(), instance.to_owned()),
             Connection {
@@ -541,12 +521,6 @@ impl RunnerService {
 
     /// The connection is over: answers no longer go to it and its services end.
     fn leave(&self, host: &str, instance: &str, connection: u64) {
-        if let Some(context) = self.retention_context() {
-            context
-                .registry
-                .observation_disconnected(host, instance, connection);
-            self.account_retained();
-        }
         {
             let mut hosts = lock(&self.inner.hosts);
             let key = (host.to_owned(), instance.to_owned());
@@ -708,20 +682,45 @@ impl RunnerService {
                 }),
             });
         }
-        self.delegated_line_inventory(host, &mut lines);
         lines
     }
 
+    /// Whether a line still runs a job. A daemon whose socket is gone
+    /// stays until none does (spec 01 §8.4).
+    pub(crate) fn runs_jobs(&self) -> bool {
+        self.held_lines().iter().any(|sessions| {
+            sessions.jobs().iter().any(|job| {
+                sessions
+                    .session_for_number(job.number)
+                    .is_none_or(|id| sessions.joined_terminal_status(id).is_none())
+            })
+        })
+    }
+
+    /// Whether a line holds a job terminal its host has not read: the
+    /// daemon keeps it, so a returning host of the same protocol reads every
+    /// terminal (spec 01 §8.4).
+    fn holds_unread_job_terminals(&self) -> bool {
+        self.held_lines()
+            .iter()
+            .any(JoinedProcessSessions::has_unreported_terminal_job)
+    }
+
+    fn held_lines(&self) -> Vec<JoinedProcessSessions> {
+        lock(&self.inner.lines)
+            .values()
+            .map(|(sessions, _)| sessions.clone())
+            .collect()
+    }
+
     /// Whether the runner may exit: no active connection or stream, no job
-    /// running or orphaned on any line, and no answer or tombstone a host
-    /// has not acknowledged (spec 01 §8.4).
+    /// running or orphaned on any line, no job terminal its host has not
+    /// read, and no answer or tombstone a host has not acknowledged (spec 01
+    /// §8.4).
     #[must_use]
     pub fn is_idle(&self) -> bool {
         let now = Instant::now();
         self.expire_leases(self.lease_now());
-        if self.retention_keeps_alive(now) {
-            return false;
-        }
         self.inner.foreground.prune();
         let active_link = {
             let mut links = lock(&self.inner.links);
@@ -743,9 +742,21 @@ impl RunnerService {
                 .into_iter()
                 .any(|id| sessions.joined_terminal_status(id).is_none())
         });
+        // Read after `running`: a job that ends in between is then an
+        // unread terminal, never neither.
         !running
+            && !self.holds_unread_job_terminals()
             && !self.inner.foreground.pending()
             && !lock(&self.inner.tables).holds_unacknowledged(now)
+    }
+
+    /// Whether the runner holds a connection, an owner lease or a line for
+    /// `host`.
+    #[cfg(test)]
+    pub(crate) fn holds_host(&self, host: &str) -> bool {
+        lock(&self.inner.hosts).keys().any(|(id, _)| id == host)
+            || lock(&self.inner.leases).keys().any(|(id, _)| id == host)
+            || lock(&self.inner.lines).keys().any(|(id, _)| id == host)
     }
 
     /// Whether a line whose workspace root is at or under `workspace` has a
@@ -807,7 +818,6 @@ impl RunnerService {
                 }
             }
             HostFrame::Ack { request_id } => {
-                self.relay_acknowledgement(host, instance, &request_id);
                 self.inner
                     .foreground
                     .acknowledge(host, instance, &request_id);
@@ -835,19 +845,14 @@ impl RunnerService {
                 });
             }
             HostFrame::OwnerFloors { request_id, lines } => {
-                self.receive_owner_floors(host, instance, connection, request_id, lines, sender);
-            }
-            HostFrame::ForgetOwnerWitnesses { request_id, lines } => {
-                let _ = sender.send(
-                    self.forget_owner_witnesses(host, instance, connection, request_id, &lines),
-                );
+                let _ = sender.send(self.owner_floors(host, request_id, &lines));
             }
             HostFrame::JobTerminals {
                 request_id,
                 owner,
                 after,
             } => {
-                self.receive_job_terminals(host, instance, request_id, owner, after, sender);
+                let _ = sender.send(self.job_terminals(host, request_id, &owner, after));
             }
             HostFrame::Ping { nonce } => {
                 let _ = sender.send(RunnerFrame::Pong { nonce });
@@ -856,7 +861,7 @@ impl RunnerService {
                 let renewed = self.renew_owner_lease(host, instance, connection);
                 let _ = sender.send(RunnerFrame::OwnerLeaseRenewed { nonce, renewed });
             }
-            HostFrame::Bind(_) | HostFrame::Qualify { .. } | HostFrame::CarryLines { .. } => {
+            HostFrame::Bind(_) | HostFrame::Qualify { .. } => {
                 let _ = sender.send(refused(
                     None,
                     Refusal::Malformed {
@@ -919,9 +924,6 @@ impl RunnerService {
                     detail: "a process-session request names its owner".into(),
                 },
             ));
-            return;
-        }
-        if self.relay_jobs(host, instance, connection, &request, sender) {
             return;
         }
         let cancellation = CancellationToken::new();
@@ -1313,7 +1315,6 @@ impl RunnerService {
     /// Losing the endpoint ends the daemon, not merely a host's link lease.
     pub(crate) async fn shutdown(&self) {
         self.inner.closing.store(true, Ordering::Release);
-        self.stop_retention_maintenance();
         for (_, connection) in std::mem::take(&mut *lock(&self.inner.hosts)) {
             connection.closer.cancel();
         }

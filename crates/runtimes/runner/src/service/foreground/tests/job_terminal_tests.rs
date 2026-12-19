@@ -55,7 +55,7 @@ async fn wait_for_terminal_job(sessions: &RunnerSessions, number: u32) {
     .unwrap();
 }
 
-async fn all_terminals(service: &RunnerService, owner: &LineOwner) -> Vec<TerminalJob> {
+fn all_terminals(service: &RunnerService, owner: &LineOwner) -> Vec<TerminalJob> {
     let mut collected = Vec::new();
     let mut after = 0;
     loop {
@@ -64,9 +64,7 @@ async fn all_terminals(service: &RunnerService, owner: &LineOwner) -> Vec<Termin
             jobs,
             next,
             ..
-        } = service
-            .job_terminals("home", "before", "page".into(), owner, after)
-            .await
+        } = service.job_terminals("home", "page".into(), owner, after)
         else {
             panic!("terminal page")
         };
@@ -148,18 +146,14 @@ async fn job_terminals_pages_are_complete_original_and_leave_jobs_and_output_unc
         ..native.clone()
     };
     assert!(matches!(
-        service
-            .job_terminals("home", "before", "wrong".into(), &wrong, 0)
-            .await,
+        service.job_terminals("home", "wrong".into(), &wrong, 0),
         RunnerFrame::Refused { .. }
     ));
     assert!(matches!(
-        service
-            .job_terminals("other", "before", "other".into(), &native, 0)
-            .await,
+        service.job_terminals("other", "other".into(), &native, 0),
         RunnerFrame::Refused { .. }
     ));
-    let collected = all_terminals(&service, &native).await;
+    let collected = all_terminals(&service, &native);
     assert_eq!(
         collected.iter().map(|job| job.number).collect::<Vec<_>>(),
         (1..=count).collect::<Vec<_>>()

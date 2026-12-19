@@ -226,11 +226,10 @@ fn a_shell_that_leaves_its_group_is_still_given_up_on_at_the_deadline() {
     );
 }
 
-/// A home whose native sockets fit but whose retention endpoints do not is
-/// refused by name before a daemon is started, not left to answer a bridge
-/// with a bare refusal.
+/// A home whose daemon socket does not fit is refused by name before a
+/// daemon is started, not left to answer a bridge with a bare refusal.
 #[test]
-fn an_overlong_retention_endpoint_is_refused_before_a_daemon_starts() {
+fn an_overlong_daemon_socket_is_refused_before_a_daemon_starts() {
     // `sockaddr_un`'s path size with its NUL: a path this long is refused.
     const LIMIT: usize = if cfg!(target_os = "macos") { 104 } else { 108 };
     // Only paths are computed, so a short fixed root keeps the budget
@@ -247,15 +246,18 @@ fn an_overlong_retention_endpoint_is_refused_before_a_daemon_starts() {
         root.join("h".repeat(padding))
     };
 
-    let paths = padded(&daemon::retention_socket_path(
-        &RunnerHome::of(&probe, &version()).build_directory(),
-    ));
-    let home = RunnerHome::of(&paths, &version());
-    let retention = daemon::retention_socket_path(&home.build_directory());
-    assert_eq!(retention.as_os_str().len(), LIMIT);
-    assert!(daemon::check_socket_path(&home.run_directory().join("s.sock")).is_ok());
-    let refused = checked_socket(&home).unwrap_err();
-    assert!(refused.message().contains(&retention.display().to_string()));
+    let socket = |home: &Path| {
+        RunnerHome::of(home, &version())
+            .run_directory()
+            .join("s.sock")
+    };
+    let paths = padded(&socket(&probe));
+    let fitting = root.join("h".repeat(paths.as_os_str().len() - root.as_os_str().len() - 2));
+    assert!(checked_socket(&RunnerHome::of(&fitting, &version())).is_ok());
+    let overlong = socket(&paths);
+    assert_eq!(overlong.as_os_str().len(), LIMIT);
+    let refused = checked_socket(&RunnerHome::of(&paths, &version())).unwrap_err();
+    assert!(refused.message().contains(&overlong.display().to_string()));
 }
 
 #[test]

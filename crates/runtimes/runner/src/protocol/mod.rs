@@ -1,7 +1,6 @@
 //! Native runner protocol (spec 01 §8.4). Paired binds
 //! match the [`VersionTriple`]'s protocol version regardless of revision or
-//! flavor. Job retention uses a separate versioned endpoint
-//! ([`retention`]).
+//! flavor.
 //!
 //! A connection carries length-prefixed JSON frames ([`frame`]). The runner
 //! speaks first with its [`Hello`]; the host answers with its [`Bind`], and
@@ -18,7 +17,6 @@
 pub mod frame;
 mod message;
 mod owner;
-pub mod retention;
 
 pub use message::{
     Bind, BoundedId, Hello, HostFrame, JOB_TERMINALS_PAGE_SIZE, JobStatus, LineStatus,

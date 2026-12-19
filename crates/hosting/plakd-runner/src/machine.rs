@@ -153,14 +153,7 @@ pub async fn serve(machine: &Machine) -> Result<()> {
         },
     )
     .map_err(|error| Failure::new(format!("the runner did not start: {error}")))?;
-    match daemon::serve_socket_with_retention(
-        service,
-        &socket,
-        &home.build_directory(),
-        config.idle_exit(),
-    )
-    .await
-    {
+    match daemon::serve_socket(service, &socket, config.idle_exit()).await {
         // One daemon per user and build is enough.
         Ok(()) | Err(daemon::DaemonError::AlreadyServing(_)) => Ok(()),
         Err(error) => Err(Failure::new(error.to_string())),
@@ -279,15 +272,10 @@ fn vcs_extension(
 }
 
 /// This build's daemon socket in `home`, refused by name when the platform
-/// cannot bind or connect to it or to the build's retention endpoint.
+/// cannot bind or connect to it.
 pub fn checked_socket(home: &RunnerHome) -> Result<PathBuf> {
     let socket = home.run_directory().join("s.sock");
-    for path in [
-        &socket,
-        &daemon::retention_socket_path(&home.build_directory()),
-    ] {
-        daemon::check_socket_path(path).map_err(|error| Failure::new(error.to_string()))?;
-    }
+    daemon::check_socket_path(&socket).map_err(|error| Failure::new(error.to_string()))?;
     Ok(socket)
 }
 

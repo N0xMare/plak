@@ -22,8 +22,6 @@ pub struct Floor {
     pub owner: LineOwner,
     /// The host instance holding the line.
     pub holder: String,
-    /// Irreversible native-control ban after job-only retention transfer.
-    pub retention_only: bool,
 }
 
 /// Where a runner records accepted owners.
@@ -81,8 +79,8 @@ impl FileOwnerFloors {
                     io::ErrorKind::InvalidData,
                     format!(
                         "the runner's owner floors cannot be read ({error}); keep {} intact \
-                         and use the retained matching build to finish, consume or stop \
-                         its jobs before repairing the record without discarding owner fences",
+                         and finish or stop its jobs with the build that wrote it before \
+                         repairing the record without discarding owner fences",
                         path.display()
                     ),
                 )

@@ -92,11 +92,20 @@ impl fmt::Display for ConnectError {
             Self::Malformed(detail) => {
                 write!(formatter, "the runner's hello is malformed: {detail}")
             }
-            Self::VersionMismatch { runner } => write!(
-                formatter,
-                "the runner speaks protocol {} at {} ({})",
-                runner.protocol, runner.source_revision, runner.flavor
-            ),
+            Self::VersionMismatch { runner } => {
+                let host = crate::protocol::PROTOCOL_VERSION;
+                let (older, newer) = if runner.protocol < host {
+                    ("runner", "host")
+                } else {
+                    ("host", "runner")
+                };
+                write!(
+                    formatter,
+                    "the runner speaks runner protocol {} at {} ({}) and this host \
+                     speaks {host}; upgrade the {older} to the {newer}'s release",
+                    runner.protocol, runner.source_revision, runner.flavor
+                )
+            }
             Self::Journal(detail) => {
                 write!(
                     formatter,
@@ -146,7 +155,6 @@ enum InspectionAnswer {
 
 struct State {
     sender: Option<mpsc::UnboundedSender<HostFrame>>,
-    carry_lines: bool,
     connection: u64,
     /// Ends the current connection: a newer one, or a silent link.
     closer: CancellationToken,
@@ -341,7 +349,6 @@ impl RunnerClient {
                 next: AtomicU64::new(0),
                 state: Mutex::new(State {
                     sender: None,
-                    carry_lines: false,
                     connection: 0,
                     closer: CancellationToken::new(),
                     last_heard: tokio::time::Instant::now(),
@@ -465,20 +472,6 @@ impl RunnerClient {
     /// A failed send is `NotSent`; a lost or unanswered read is
     /// `ReadInterrupted`. A runner refusal remains `Unavailable`.
     pub async fn lines(&self) -> Result<Vec<LineStatus>, RunnerFailure> {
-        self.inspect_lines(false).await
-    }
-
-    /// Includes retained-job recovery candidates when the same build
-    /// advertises that inventory. Otherwise reads the native lines only.
-    ///
-    /// # Errors
-    ///
-    /// As for [`Self::lines`]. An incomplete retained inventory is a refusal.
-    pub async fn recovery_lines(&self) -> Result<Vec<LineStatus>, RunnerFailure> {
-        self.inspect_lines(true).await
-    }
-
-    async fn inspect_lines(&self, recovery: bool) -> Result<Vec<LineStatus>, RunnerFailure> {
         if self.inner.qualification {
             return Err(RunnerFailure::NotSent(
                 "qualification never inspects or sweeps lines".into(),
@@ -488,14 +481,8 @@ impl RunnerClient {
         let (waiter, answer) = oneshot::channel();
         {
             let mut state = lock(&self.inner.state);
-            let frame = if recovery && state.carry_lines {
-                HostFrame::CarryLines {
-                    request_id: request_id.clone(),
-                }
-            } else {
-                HostFrame::Lines {
-                    request_id: request_id.clone(),
-                }
+            let frame = HostFrame::Lines {
+                request_id: request_id.clone(),
             };
             if state
                 .sender
@@ -597,11 +584,6 @@ impl RunnerClient {
             state.closer.cancel();
             state.lose(|request| restarted || !replayable(request), restarted);
             state.instance.clone_from(&hello.instance);
-            state.carry_lines = !self.inner.bind.inspect
-                && hello
-                    .capabilities
-                    .iter()
-                    .any(|capability| capability == crate::protocol::capabilities::CARRY_LINES);
             state.connection += 1;
             state.closer = closer.clone();
             state.last_heard = tokio::time::Instant::now();
@@ -832,7 +814,7 @@ impl Inner {
                 let Some((request_id, answer, acknowledge)) = request_answer(other) else {
                     return;
                 };
-                // A late keyed answer still releases the runner's retention
+                // A late keyed answer still releases the runner's replay
                 // hold after its waiter has gone. A known read has no key.
                 let unkeyed = lock(&self.state)
                     .pending

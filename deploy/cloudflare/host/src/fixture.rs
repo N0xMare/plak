@@ -1,6 +1,7 @@
 //! The workerd tests' fake runner end: the native runner's side of the
-//! pinned carrier, so a scripted runner in JavaScript can speak v10 to a
-//! hosted object through the relay. Built only with `runner-fixture`.
+//! pinned carrier, so a scripted runner in JavaScript can speak the runner
+//! protocol to a hosted object through the relay. Built only with
+//! `runner-fixture`.
 
 use wasm_bindgen::prelude::*;
 

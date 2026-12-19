@@ -726,7 +726,7 @@ aggregate. Renew then commit, at most one bounded pressure reclaim first.
 Branch lifecycle reads don't materialize heads; idle/deleted/repeated close
 must not clone/write unrelated work. Large store benches are opt-in.
 
-### 5.4 Operator console and retained-runner evidence
+### 5.4 Operator console and runner evidence
 
 Drive real sockets/WS for exact wire version, private principal/consent,
 advisory lifecycle and handoff boundaries. Credentials/challenges stay
@@ -736,8 +736,7 @@ revision/generation binding, exact bytes, honest omissions, guard release
 and budgets. Config cuts prove old-or-new bytes, and response/sync loss
 is not no-effect. Local defaults and remote Use now preserve provenance.
 
-Retention exercises
-current/previous codecs and exact original/receiver owners, no foreground
-adoption or double capacity; actual daemon loss resolves receipts without
-inventing death or resetting lifetime. Durability owns restart and
-publication SIGKILL; wall-clock discovery remains serial.
+A job running across a runner restart ends unknown at the host and never
+runs twice. Across a runner protocol upgrade each end refuses the other
+protocol's peer before any request, and the job ends the same way once the
+host speaks the new protocol. Durability owns restart and publication SIGKILL.

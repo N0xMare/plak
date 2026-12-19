@@ -209,15 +209,6 @@ pub fn next_job_number(sessions: &crate::JoinedProcessSessions) -> u32 {
     sessions.next_job_number()
 }
 
-/// Original monotonic terminal instants, never the observer's polling time.
-#[cfg(not(target_arch = "wasm32"))]
-#[must_use]
-pub fn job_terminal_times(
-    sessions: &crate::JoinedProcessSessions,
-) -> Vec<([u8; 16], std::time::Instant)> {
-    sessions.job_terminal_times()
-}
-
 pub fn promote(
     sessions: &crate::JoinedProcessSessions,
     id: crate::JoinedProcessSessionId,
@@ -263,15 +254,6 @@ pub fn promote_reserved(
 
 pub fn consume_jobs(sessions: &crate::JoinedProcessSessions, numbers: &[u32]) {
     sessions.consume_jobs(numbers);
-}
-
-/// Account original-worker jobs once under a stable direct-worker identity.
-pub fn account_external_jobs(
-    capacity: &crate::JoinedProcessHostCapacity,
-    identity: String,
-    count: usize,
-) {
-    capacity.external_jobs(identity, count);
 }
 
 /// What a job's output tail starts with when it was cut inside its only

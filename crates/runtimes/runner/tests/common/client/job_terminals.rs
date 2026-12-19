@@ -1,4 +1,4 @@
-//! Original-worker proofs, never an observation interpreted as consumption.
+//! Job terminal pages, read without consuming them.
 use super::{InspectionAnswer, LineOwner, RunnerClient, RunnerFailure, lock};
 use crate::protocol::{JOB_TERMINALS_PAGE_SIZE, JobStatus, TerminalJob};
 

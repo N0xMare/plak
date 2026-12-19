@@ -1,47 +1,21 @@
 //! Normal-host proof reads neither transfer native ownership nor consume a job.
 use super::{RunnerFrame, RunnerService, lock, refused};
-use crate::protocol::{JOB_TERMINALS_PAGE_SIZE, JobStatus, LineOwner, Refusal, TerminalJob};
+use crate::protocol::{
+    BoundedId, JOB_TERMINALS_PAGE_SIZE, JobStatus, LineOwner, Refusal, StopReason, TerminalJob,
+};
+use plakous_tools::internal::runner::hex;
 
 const TAIL_BYTES: usize = 4096;
 
 impl RunnerService {
-    pub(super) fn receive_job_terminals(
+    pub(super) fn job_terminals(
         &self,
         host: &str,
-        instance: &str,
-        request_id: String,
-        owner: LineOwner,
-        after: u32,
-        sender: &tokio::sync::mpsc::UnboundedSender<RunnerFrame>,
-    ) {
-        let service = self.clone();
-        let host = host.to_owned();
-        let instance = instance.to_owned();
-        let sender = sender.clone();
-        tokio::spawn(async move {
-            let _ = sender.send(
-                service
-                    .job_terminals(&host, &instance, request_id, &owner, after)
-                    .await,
-            );
-        });
-    }
-
-    pub(super) async fn job_terminals(
-        &self,
-        host: &str,
-        instance: &str,
         request_id: String,
         owner: &LineOwner,
         after: u32,
     ) -> RunnerFrame {
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(4),
-            self.terminal_rows(host, instance, owner),
-        )
-        .await
-        .unwrap_or_else(|_| Err(unavailable()))
-        .map(|mut jobs| {
+        let result = self.terminal_rows(host, owner).map(|mut jobs| {
             jobs.retain(|job| job.number > after);
             let more = jobs.len() > JOB_TERMINALS_PAGE_SIZE;
             jobs.truncate(JOB_TERMINALS_PAGE_SIZE);
@@ -56,71 +30,31 @@ impl RunnerService {
         result.unwrap_or_else(|refusal| refused(Some(request_id), refusal))
     }
 
-    async fn terminal_rows(
-        &self,
-        host: &str,
-        instance: &str,
-        owner: &LineOwner,
-    ) -> Result<Vec<TerminalJob>, Refusal> {
+    fn terminal_rows(&self, host: &str, owner: &LineOwner) -> Result<Vec<TerminalJob>, Refusal> {
         self.require_terminal_owner(host, owner)?;
         let native = lock(&self.inner.lines)
             .get(&(host.into(), owner.line.clone()))
             .cloned();
-        let mut jobs = std::collections::BTreeMap::new();
+        let mut jobs = Vec::new();
         if let Some((sessions, _)) = native {
             for view in sessions.jobs() {
                 let terminal = sessions
                     .session_for_number(view.number)
                     .is_some_and(|id| sessions.joined_terminal_status(id).is_some());
                 if terminal {
-                    let job =
-                        super::retention::job(view, true).map_err(|_| Refusal::Malformed {
-                            detail: "invalid original job terminal".into(),
-                        })?;
-                    jobs.insert(job.number, job);
+                    jobs.push(job(view).ok_or_else(|| Refusal::Malformed {
+                        detail: "invalid job terminal".into(),
+                    })?);
                 }
             }
         }
-        if let Some(context) = self.retention_context() {
-            let scope = super::delegation::scope(host, instance)
-                .map_err(|detail| Refusal::Malformed { detail })?;
-            for entry in context.registry.entries(host, Some(&owner.line)) {
-                if entry.confirmed && entry.inventory.jobs.is_empty() {
-                    continue;
-                }
-                if entry.inventory.lost || super::retention::native_owner(&entry.to) != *owner {
-                    return Err(unavailable());
-                }
-                let fresh = self
-                    .refresh_retained(&scope, &entry.inventory.origin, &entry.to)
-                    .await
-                    .map_err(|_| unavailable())?;
-                for job in fresh {
-                    if job.terminal
-                        && !matches!(
-                            job.status,
-                            JobStatus::Running {} | JobStatus::OutcomeUnknown {}
-                        )
-                        && let Some(current) = jobs.insert(job.number, job.clone())
-                        && current != job
-                    {
-                        return Err(Refusal::Malformed {
-                            detail: "conflicting original job terminals".into(),
-                        });
-                    }
-                }
-            }
-        }
-        self.require_terminal_owner(host, owner)?;
-        let mut jobs: Vec<_> = jobs
-            .into_values()
-            .filter(|job| {
-                !matches!(
-                    job.status,
-                    JobStatus::Running {} | JobStatus::OutcomeUnknown {}
-                )
-            })
-            .collect();
+        jobs.sort_by_key(|job| job.number);
+        jobs.retain(|job| {
+            !matches!(
+                job.status,
+                JobStatus::Running {} | JobStatus::OutcomeUnknown {}
+            )
+        });
         for job in &mut jobs {
             if job.output.len() > TAIL_BYTES {
                 let mut start = job.output.len() - TAIL_BYTES;
@@ -153,8 +87,38 @@ impl RunnerService {
     }
 }
 
-fn unavailable() -> Refusal {
-    Refusal::Unsupported {
-        what: "original retained worker cannot prove its current terminal set".into(),
-    }
+/// The terminal row of a job this runner ended.
+fn job(view: plakous_tools::JobView) -> Option<TerminalJob> {
+    use plakous_tools::JobStopReason;
+    let status = match view.status {
+        plakous_tools::JobStatus::Running => JobStatus::Running {},
+        plakous_tools::JobStatus::Exited(code) => JobStatus::Exited { code },
+        plakous_tools::JobStatus::Stopped(reason) => JobStatus::Stopped {
+            reason: match reason {
+                JobStopReason::Model => StopReason::Model,
+                JobStopReason::User => StopReason::User,
+                JobStopReason::SessionExit => StopReason::SessionExit,
+                JobStopReason::AttemptEnded => StopReason::AttemptEnded,
+                JobStopReason::HardCap => StopReason::HardCap,
+            },
+        },
+        plakous_tools::JobStatus::Released => JobStatus::Released {},
+        plakous_tools::JobStatus::OutcomeUnknown => JobStatus::OutcomeUnknown {},
+    };
+    Some(TerminalJob {
+        session: BoundedId::try_from(hex(&view.session_id)).ok()?,
+        number: view.number,
+        command: view.command,
+        started_at_ms: view
+            .started_at
+            .seconds()
+            .saturating_mul(1000)
+            .saturating_add(u64::from(view.started_at.nanoseconds() / 1_000_000)),
+        attribution: view.owner,
+        elapsed_ms: u64::try_from(view.elapsed.as_millis()).unwrap_or(u64::MAX),
+        status,
+        terminal: true,
+        output: view.output,
+        owner_generation: view.owner_generation,
+    })
 }

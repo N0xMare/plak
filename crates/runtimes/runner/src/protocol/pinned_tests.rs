@@ -1,8 +1,7 @@
 //! The current protocol's frames, pinned. A home-local runner binds any
 //! build of its protocol version (spec 01 §8.4), so a frame that changes
 //! without a [`PROTOCOL_VERSION`] bump would meet a peer that reads it
-//! differently. Every shared frame variant, verb and capability is pinned;
-//! an exact-triple-only extension gets a separate pin.
+//! differently. Every frame variant, verb and capability is pinned.
 
 use serde_json::{Value, json};
 
@@ -14,37 +13,6 @@ use crate::protocol::{
 
 const PINNED_VERSION: u32 = 11;
 const PINNED: &str = include_str!("pinned/v11.jsonl");
-
-#[test]
-fn obsolete_runner_frames_still_decode_for_inspection() {
-    let mut frames = include_str!("pinned/obsolete-inspection.jsonl").lines();
-    let RunnerFrame::Hello(hello) =
-        crate::protocol::frame::decode(frames.next().unwrap().as_bytes()).unwrap()
-    else {
-        panic!("expected obsolete Hello");
-    };
-    assert_eq!(hello.version.protocol, 1);
-    assert_eq!(hello.machine_id, None);
-    assert!(
-        frames.clone().count() >= 2,
-        "pin both obsolete Lines shapes"
-    );
-    for frame in frames {
-        let pinned: Value = serde_json::from_str(frame).unwrap();
-        let RunnerFrame::Lines { request_id, lines } =
-            crate::protocol::frame::decode(frame.as_bytes()).unwrap()
-        else {
-            panic!("expected obsolete Lines answer");
-        };
-        assert_eq!(pinned["request_id"], request_id);
-        assert_eq!(lines.len(), 1);
-        assert_eq!(
-            lines[0].foreground,
-            pinned["lines"][0]["foreground"].as_bool().unwrap_or(false)
-        );
-        assert_eq!(pinned["lines"][0]["line"], lines[0].line);
-    }
-}
 
 fn owner() -> LineOwner {
     LineOwner {
@@ -100,10 +68,8 @@ const fn host_variant(frame: &HostFrame) -> &'static str {
         HostFrame::Ack { .. } => "ack",
         HostFrame::TransferOwner(_) => "transfer_owner",
         HostFrame::Lines { .. } => "lines",
-        HostFrame::CarryLines { .. } => "carry_lines",
         HostFrame::OwnerFloors { .. } => "owner_floors",
         HostFrame::JobTerminals { .. } => "job_terminals",
-        HostFrame::ForgetOwnerWitnesses { .. } => "forget_owner_witnesses",
         HostFrame::Ping { .. } => "ping",
         HostFrame::RenewOwnerLease { .. } => "renew_owner_lease",
         HostFrame::Stream(_) => "stream",
@@ -126,7 +92,6 @@ const fn runner_variant(frame: &RunnerFrame) -> &'static str {
         RunnerFrame::Lines { .. } => "lines",
         RunnerFrame::OwnerFloors { .. } => "owner_floors",
         RunnerFrame::JobTerminals { .. } => "job_terminals",
-        RunnerFrame::OwnerWitnessesForgotten { .. } => "owner_witnesses_forgotten",
         RunnerFrame::Refused { .. } => "refused",
         RunnerFrame::Pong { .. } => "pong",
         RunnerFrame::OwnerLeaseRenewed { .. } => "owner_lease_renewed",
@@ -245,14 +210,17 @@ fn host_frames() -> Vec<HostFrame> {
             owner: owner(),
             after: 0,
         },
-        HostFrame::ForgetOwnerWitnesses {
-            request_id: "request".into(),
-            lines: vec!["line".into(), "unknown".into()],
-        },
         HostFrame::Ping { nonce: 9 },
         HostFrame::RenewOwnerLease { nonce: 10 },
     ];
     frames.extend(classes().into_iter().map(request).map(HostFrame::Request));
+    // A read for no line, as qualification and workspace reads send.
+    frames.push(HostFrame::Request(Request {
+        owner: None,
+        replay: false,
+        age_ms: None,
+        ..request(RequestClass::BuildRead)
+    }));
     frames.extend(events().into_iter().map(stream).map(HostFrame::Stream));
     frames
 }
@@ -340,12 +308,10 @@ fn runner_frames() -> Vec<RunnerFrame> {
             floors: vec![
                 crate::protocol::OwnerFloor {
                     line: "line".into(),
-                    retained: vec![owner()],
                     owner: Some(owner()),
                 },
                 crate::protocol::OwnerFloor {
                     line: "unknown".into(),
-                    retained: Vec::new(),
                     owner: None,
                 },
             ],
@@ -355,9 +321,6 @@ fn runner_frames() -> Vec<RunnerFrame> {
             owner: owner(),
             jobs: vec![],
             next: None,
-        },
-        RunnerFrame::OwnerWitnessesForgotten {
-            request_id: "request".into(),
         },
         RunnerFrame::Pong { nonce: 11 },
         RunnerFrame::OwnerLeaseRenewed {
@@ -383,8 +346,8 @@ fn encoded() -> String {
         names.dedup();
         names.len()
     };
-    assert_eq!(named(hosts.iter().map(host_variant).collect()), 14);
-    assert_eq!(named(runners.iter().map(runner_variant).collect()), 19);
+    assert_eq!(named(hosts.iter().map(host_variant).collect()), 13);
+    assert_eq!(named(runners.iter().map(runner_variant).collect()), 18);
     assert_eq!(named(classes().iter().map(class_variant).collect()), 5);
     assert_eq!(named(events().iter().map(event_variant).collect()), 3);
     assert_eq!(named(refusals().iter().map(refusal_variant).collect()), 7);
@@ -438,16 +401,4 @@ fn a_frame_changes_only_with_a_protocol_version_bump() {
         "a frame, verb or capability changed under protocol {PROTOCOL_VERSION}: bump \
          PROTOCOL_VERSION and pin the new frames in place of the old ones. Now:\n{encoded}"
     );
-}
-
-#[test]
-fn exact_triple_carry_inventory_extension_is_pinned_separately() {
-    let frame = HostFrame::CarryLines {
-        request_id: "request".into(),
-    };
-    assert_eq!(
-        serde_json::to_value(frame).unwrap(),
-        json!({"kind":"carry_lines","request_id":"request"})
-    );
-    assert_eq!(capabilities::CARRY_LINES, "carry-lines");
 }

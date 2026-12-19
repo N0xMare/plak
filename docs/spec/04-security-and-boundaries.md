@@ -295,8 +295,9 @@ Same-UID processes and duplicated homes are outside that fence's protection.
 Transfer or lease lapse stops unpromoted work, reporting bounded evidence,
 not terminal events; promoted work survives. Reopen settles unanswered calls
 once. Transient loss within lease revokes nothing. Embedded open refuses
-daemon-held live lines including held children before recovery. Obsolete
-protocols inspect only; unknown jobs are not transferred or adopted.
+daemon-held live lines including held children before recovery. A daemon
+of another protocol is never bound, read or adopted; its jobs are unknown
+here.
 Probe before starting; ambiguous supervisor result is not permission to start.
 
 Paired qualification is same-protocol, ownerless, read-only BuildRead with
@@ -305,15 +306,6 @@ control/stream, owner registration, sweep or durable records. Unpaired
 inspection is separate. Only normal Bind admits host-scoped exact OwnerFloors
 and owner-bound JobTerminals, including floor-only cases, not adoption or
 consumption. Incomplete or mismatched proof cannot settle source jobs.
-
-Versioned retention is separate from native authority. Both peers verify
-UID and safe socket/parents; original authorizes only the exact owner CAS,
-not Bind assertions. Persist its accepted floor and irreversible
-retention-only native ban before ack. Lost ack recovers the exact intent,
-not a foreign witness. No lease expiry, restart or downgrade revokes the
-ban. Never adopt PIDs or open foreign stores. Bare refusal/missing socket
-is transient: instance/inode change or a proven-free process lock is
-required for loss. Preserve known terminal facts and immutable producers.
 
 ### 2.10 The web endpoint
 

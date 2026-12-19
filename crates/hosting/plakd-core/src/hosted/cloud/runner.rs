@@ -1,8 +1,8 @@
 //! Hosted runner channels (chapter 01 §8.4, chapter 04 §2.9). Each hosted
 //! object binds as its own host instance, `<object key>:<generation>`, of
 //! the home. The platform opens an authenticated channel to the runner
-//! through the machine's runner-link object; this module speaks runner
-//! protocol v10 over the channel's plaintext and holds no authority of its
+//! through the machine's runner-link object; this module speaks the runner
+//! protocol over the channel's plaintext and holds no authority of its
 //! own beyond the connection it binds.
 
 use std::cell::{Cell, RefCell};
@@ -146,8 +146,15 @@ pub enum LinkError {
     Unavailable(String),
     /// The runner has no free channel; nothing was sent.
     Busy(RunnerBusy),
-    /// The runner's identity or version does not match the pairing.
+    /// The runner's identity does not match the pairing.
     Refused(&'static str),
+    /// The runner speaks another runner protocol than this host.
+    ProtocolMismatch {
+        /// This host's runner protocol.
+        host: u32,
+        /// The runner's.
+        runner: u32,
+    },
     /// The channel closed.
     Closed,
     /// The answer did not arrive within its window.
@@ -160,6 +167,19 @@ impl fmt::Display for LinkError {
             Self::Unavailable(detail) => write!(f, "runner channel unavailable: {detail}"),
             Self::Busy(busy) => write!(f, "runner busy: {busy}"),
             Self::Refused(reason) => write!(f, "runner refused: {reason}"),
+            Self::ProtocolMismatch { host, runner } => {
+                let (older, newer) = if runner < host {
+                    ("runner", "host")
+                } else {
+                    ("host", "runner")
+                };
+                write!(
+                    f,
+                    "the host refused the runner: the runner speaks runner protocol \
+                     {runner} and this host speaks {host}; upgrade the {older} to the \
+                     {newer}'s release"
+                )
+            }
             Self::Closed => f.write_str("runner channel closed"),
             Self::TimedOut => f.write_str("runner answer timed out"),
         }
@@ -326,7 +346,10 @@ impl HostSession {
     fn verify(&self, hello: &Hello) -> Result<(), LinkError> {
         // Protocol binds; the runner's revision and flavor are evidence.
         if hello.version.protocol != self.expected.version.protocol {
-            return Err(LinkError::Refused("runner protocol version differs"));
+            return Err(LinkError::ProtocolMismatch {
+                host: self.expected.version.protocol,
+                runner: hello.version.protocol,
+            });
         }
         let Some(machine) = hello.machine_id.as_deref() else {
             return Err(LinkError::Refused("runner has no machine identity"));
@@ -431,7 +454,7 @@ impl Link {
             within(host, HELLO_WINDOW_MS, handshake)
                 .await
                 .map_err(|error| match error {
-                    LinkError::Refused(_) => error,
+                    LinkError::Refused(_) | LinkError::ProtocolMismatch { .. } => error,
                     _ => LinkError::Unavailable(error.to_string()),
                 })?;
         let hello = session.hello().cloned().ok_or(LinkError::Closed)?;

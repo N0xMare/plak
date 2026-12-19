@@ -216,7 +216,7 @@ fn endpoint(home: &RunnerHome) -> io::Result<EdgeEndpoint> {
     config.edge.ok_or_else(failed)?.endpoint(&config.hosts)
 }
 
-// Hello is daemon-first in v10, so start policy is carried inside TLS
+// Hello is daemon-first, so start policy is carried inside TLS
 // before the first native frame, not in the relay.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]

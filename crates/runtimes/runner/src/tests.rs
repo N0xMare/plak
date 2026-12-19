@@ -459,8 +459,7 @@ fn owner_floor_query_reloads_without_orphaning_owners_or_forgetting_live_effects
             HOST,
             &crate::floors::Floor {
                 owner: newer.clone(),
-                holder: "retained-instance".into(),
-                retention_only: true,
+                holder: "other-instance".into(),
             },
         )
         .unwrap();

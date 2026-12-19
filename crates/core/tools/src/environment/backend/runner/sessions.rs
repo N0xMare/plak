@@ -181,9 +181,7 @@ impl Mirror {
     }
 
     fn jobs(&self) -> Vec<JobView> {
-        // A retained allocation keeps its original identity when a new native
-        // peer reports it. Prefer that peer's fresh fact over the old instance's
-        // synthetic loss; never count the same original job twice.
+        // One allocation is one job: the newest instance's fact about it wins.
         let mut allocations = BTreeMap::new();
         for (_, jobs) in &self.instances {
             for job in jobs.values() {

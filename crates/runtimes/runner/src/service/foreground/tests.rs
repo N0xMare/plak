@@ -918,78 +918,138 @@ async fn socket_link(
     (service, backend, socket, serving)
 }
 
+/// A daemon serving on its socket, with one process reading stdin started
+/// through it, and the line's runner-side sessions.
+struct ReadingProcess {
+    _root: tempfile::TempDir,
+    sessions: RunnerSessions,
+    id: plakous_tools::JoinedProcessSessionId,
+    local: plakous_tools::JoinedProcessSessions,
+    socket: std::path::PathBuf,
+    serving: tokio::task::JoinHandle<Result<(), crate::daemon::DaemonError>>,
+}
+
+async fn reading_process(promoted: bool) -> ReadingProcess {
+    let root = tempfile::tempdir().unwrap();
+    let scope =
+        ExecutionEnvironmentScope::Run("00000000-0000-0000-0000-000000000001".parse().unwrap());
+    let (service, backend, socket, serving) = socket_link(root.path(), scope).await;
+    let environment = runner_environment(
+        scope,
+        root.path(),
+        ".",
+        ExecutionEnvironmentConfig::default(),
+        backend.clone(),
+    )
+    .unwrap();
+    let owner = plakous_tools::LineOwner::new(
+        "00000000-0000-0000-0000-0000000000a1".parse().unwrap(),
+        1,
+        "00000000-0000-0000-0000-0000000000b1".parse().unwrap(),
+        1,
+    );
+    let sessions = RunnerSessions::new(&backend, &environment, owner);
+    let id = sessions
+        .start(
+            JoinedProcessStartRequest::new(
+                JoinedProcessCommand::literal("/bin/sh", ["-c".to_owned(), "read line".to_owned()])
+                    .unwrap(),
+                ".",
+                Vec::new(),
+                true,
+                JoinedProcessTerminalMode::Pipes,
+            )
+            .unwrap(),
+            effect_context(1),
+        )
+        .await
+        .unwrap();
+    if promoted {
+        sessions.promote(id).await.unwrap();
+    }
+    let local = lock(&service.inner.lines)
+        .values()
+        .next()
+        .unwrap()
+        .0
+        .clone();
+    let ids = local.active_session_ids();
+    assert_eq!(ids.len(), 1);
+    assert!(local.joined_terminal_status(ids[0]).is_none());
+    ReadingProcess {
+        _root: root,
+        sessions,
+        id: ids[0],
+        local,
+        socket,
+        serving,
+    }
+}
+
+fn effect_context(call: u8) -> OperationContext {
+    OperationContext::new(plakous_model::CancellationToken::new()).with_class(
+        OperationClass::EffectCall {
+            call_id: format!("00000000-0000-0000-0000-0000000000{call:02x}")
+                .parse()
+                .unwrap(),
+            attempt_id: "00000000-0000-0000-0000-000000000002".parse().unwrap(),
+        },
+    )
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn endpoint_loss_joins_processes_started_through_its_socket() {
-    for promoted in [false, true] {
-        let root = tempfile::tempdir().unwrap();
-        let scope =
-            ExecutionEnvironmentScope::Run("00000000-0000-0000-0000-000000000001".parse().unwrap());
-        let (service, backend, socket, serving) = socket_link(root.path(), scope).await;
-        let environment = runner_environment(
-            scope,
-            root.path(),
-            ".",
-            ExecutionEnvironmentConfig::default(),
-            backend.clone(),
-        )
+    let process = reading_process(false).await;
+    std::fs::remove_file(&process.socket).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), process.serving)
+        .await
+        .unwrap()
+        .unwrap()
         .unwrap();
-        let owner = plakous_tools::LineOwner::new(
-            "00000000-0000-0000-0000-0000000000a1".parse().unwrap(),
-            1,
-            "00000000-0000-0000-0000-0000000000b1".parse().unwrap(),
-            1,
-        );
-        let sessions = RunnerSessions::new(&backend, &environment, owner);
-        let id = sessions
-            .start(
-                JoinedProcessStartRequest::new(
-                    JoinedProcessCommand::literal(
-                        "/bin/sh",
-                        ["-c".to_owned(), "read line".to_owned()],
-                    )
-                    .unwrap(),
-                    ".",
-                    Vec::new(),
-                    true,
-                    JoinedProcessTerminalMode::Pipes,
-                )
-                .unwrap(),
-                OperationContext::new(plakous_model::CancellationToken::new()).with_class(
-                    OperationClass::EffectCall {
-                        call_id: "00000000-0000-0000-0000-000000000001".parse().unwrap(),
-                        attempt_id: "00000000-0000-0000-0000-000000000002".parse().unwrap(),
-                    },
-                ),
-            )
-            .await
-            .unwrap();
-        if promoted {
-            sessions.promote(id).await.unwrap();
-        }
-        let local = lock(&service.inner.lines)
-            .values()
-            .next()
-            .unwrap()
-            .0
-            .clone();
-        let ids = local.active_session_ids();
-        assert_eq!(ids.len(), 1);
-        assert!(local.joined_terminal_status(ids[0]).is_none());
-        std::fs::remove_file(&socket).unwrap();
-        tokio::time::timeout(Duration::from_secs(10), serving)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        let ended = local.joined_terminal_status(ids[0]).is_some();
-        // A killed mutant must not leave its deliberately live process behind.
-        local.stop_foreground().unwrap();
-        local
+    let ended = process.local.joined_terminal_status(process.id).is_some();
+    // A killed mutant must not leave its deliberately live process behind.
+    process.local.stop_foreground().unwrap();
+    assert!(
+        ended,
+        "endpoint loss returned while an owned process was still live"
+    );
+}
+
+/// Nobody can reach a daemon whose socket is gone, but its running job goes
+/// on: the daemon exits only once the job has ended on its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn endpoint_loss_keeps_a_running_job_until_it_ends() {
+    let mut process = reading_process(true).await;
+    std::fs::remove_file(&process.socket).unwrap();
+    // Several half-second ticks see the socket gone.
+    let early = tokio::time::timeout(Duration::from_secs(2), &mut process.serving).await;
+    let running = process.local.joined_terminal_status(process.id).is_none();
+    if early.is_ok() || !running {
+        process
+            .local
             .stop_jobs(plakous_tools::JobStopReason::User, Duration::ZERO)
             .unwrap();
-        assert!(
-            ended,
-            "endpoint loss returned while an owned process was still live"
-        );
     }
+    assert!(early.is_err(), "the daemon left a running job: {early:?}");
+    assert!(running, "endpoint loss stopped a running job");
+    // The bound connection outlives the socket file.
+    process
+        .sessions
+        .write_stdin(
+            process.id,
+            b"",
+            plakous_tools::JoinedProcessInputDisposition::Close,
+            effect_context(3),
+        )
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(10), process.serving)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        process.local.joined_terminal_status(process.id),
+        Some(plakous_tools::JoinedProcessStatus::Exited(_))
+    ));
 }

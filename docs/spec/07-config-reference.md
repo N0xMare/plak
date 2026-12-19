@@ -154,9 +154,9 @@ bounded, in a separate process group, killed on answer or deadline; a
 foreground `serve` keeps the `PATH` it was started with. There is no shell
 key.
 `idle_exit_seconds` defaults to 300; idle requires no active connection or
-stream, live service, running or orphaned job, pending foreground cleanup,
-or unacknowledged answer or tombstone. Chapter 04 §2.9 owns the retention
-and quota rules.
+stream, live service, running or orphaned job, job terminal its host has not
+read, pending foreground cleanup, or unacknowledged answer or tombstone.
+Chapter 04 §2.9 owns the quota rules.
 
 Discover effective roots/default/copies through paired `workspace.options`.
 Discovery is read-only, bounded, sorted, deduplicated and

@@ -470,10 +470,6 @@ async fn qualification_refuses_transfer_and_all_non_read_frames_and_leaves_unpai
             request_id: "floors".into(),
             lines: vec!["line".into()],
         },
-        HostFrame::ForgetOwnerWitnesses {
-            request_id: "forget".into(),
-            lines: vec!["line".into()],
-        },
         HostFrame::Cancel {
             request_id: "read".into(),
         },
@@ -509,10 +505,6 @@ async fn qualification_refuses_transfer_and_all_non_read_frames_and_leaves_unpai
         HostFrame::Request(fixture.request(RunnerVerb::ProbeWorkspace)),
         HostFrame::OwnerFloors {
             request_id: "floors".into(),
-            lines: vec!["line".into()],
-        },
-        HostFrame::ForgetOwnerWitnesses {
-            request_id: "forget".into(),
             lines: vec!["line".into()],
         },
     ] {
@@ -616,19 +608,6 @@ async fn owner_floors_are_bounded_host_scoped_and_do_not_create_authority() {
                 &row.line == line && row.owner.as_ref() == (line == "owned").then_some(&paired)
             }))
     );
-    for request_id in ["forget", "again"] {
-        peer.send(HostFrame::ForgetOwnerWitnesses {
-            request_id: request_id.into(),
-            lines: vec!["owned".into(), "unknown".into()],
-        })
-        .await;
-        assert_eq!(
-            peer.next().await,
-            RunnerFrame::OwnerWitnessesForgotten {
-                request_id: request_id.into()
-            }
-        );
-    }
     assert_eq!(fixture.floors.load(), before);
     assert!(lock(&fixture.service.inner.lines).is_empty());
     assert!(lock(&fixture.service.inner.running).is_empty());

@@ -1308,6 +1308,321 @@ async fn a_runner_restart_leaves_outstanding_calls_unknown_and_refences_lines() 
         .unwrap();
 }
 
+/// A runner restarted over an empty build directory, while the old process
+/// keeps running the job it held and finishes it. Nothing carries that job
+/// across: the host sees it end only as unknown, the new instance reports
+/// no terminal for it, and a replay of the call that started it runs nothing
+/// (spec 01 §8.4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_running_across_a_runner_restart_ends_unknown_and_never_runs_twice() {
+    let root = tempfile::tempdir().unwrap();
+    let builds = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let old = floored(root.path(), &builds[0].path().join("owners.json"));
+    let mut loopback = Loopback::join(old.clone(), bind("instance-1"), windows())
+        .await
+        .unwrap();
+    let environment =
+        runner_environment(scope(), root.path(), ".", config(), loopback.backend()).unwrap();
+    let sessions = plakous_tools::internal::runner::RunnerSessions::new(
+        &loopback.backend(),
+        &environment,
+        owner(1, 1),
+    );
+    let script = "i=0; while [ ! -e go ] && [ \"$i\" -lt 600 ]; do sleep 0.05; i=$((i + 1)); done; \
+                  echo x >> log";
+    let job = sessions
+        .start(background(script), effect(owner(1, 1), 1))
+        .await
+        .unwrap();
+    sessions.promote(job).await.unwrap();
+    assert_eq!(
+        sessions.jobs().await.unwrap()[0].status,
+        plakous_tools::JobStatus::Running
+    );
+
+    let new = floored(root.path(), &builds[1].path().join("owners.json"));
+    loopback.restart(new.clone()).await.unwrap();
+    // The old daemon still runs the job, which now exits on its own.
+    std::fs::write(root.path().join("go"), "").unwrap();
+    let mut before = Raw::bound(&old, "instance-2").await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let read = before
+            .ask(HostFrame::JobTerminals {
+                request_id: "old".into(),
+                owner: wire_owner(),
+                after: 0,
+            })
+            .await;
+        if let RunnerFrame::JobTerminals { jobs, .. } = &read
+            && jobs.iter().any(|job| {
+                job.number == 1
+                    && job.status == plakous_runner::protocol::JobStatus::Exited { code: Some(0) }
+            })
+        {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{read:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(appended(root.path()), 1);
+
+    // The host reads it as unknown, never as the exit the old daemon saw.
+    let jobs = sessions.jobs().await.unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(
+        (jobs[0].number, jobs[0].status),
+        (1, plakous_tools::JobStatus::OutcomeUnknown)
+    );
+
+    // The new daemon has no terminal for it and never ran its start.
+    let mut after = Raw::bound(&new, "instance-1").await;
+    assert!(matches!(
+        after
+            .ask(transfer("t", Some(wire_owner()), wire_owner()))
+            .await,
+        RunnerFrame::TransferAccepted { .. }
+    ));
+    assert_eq!(
+        after
+            .ask(HostFrame::JobTerminals {
+                request_id: "new".into(),
+                owner: wire_owner(),
+                after: 0,
+            })
+            .await,
+        RunnerFrame::JobTerminals {
+            request_id: "new".into(),
+            owner: wire_owner(),
+            jobs: Vec::new(),
+            next: None,
+        }
+    );
+    let start = start_operation(&old, root.path(), script).await;
+    assert_eq!(
+        after
+            .ask(keyed(
+                "replay",
+                "00000000-0000-0000-0000-000000000001",
+                &start,
+                true
+            ))
+            .await,
+        RunnerFrame::NotSeen {
+            request_id: "replay".into()
+        }
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(appended(root.path()), 1);
+}
+
+/// A runner build of the next protocol starts its own daemon over its own
+/// build directory, while the old daemon keeps running the job it held and
+/// finishes it. A host of the old protocol cannot bind the new daemon at
+/// all; once the host speaks the new protocol too, the job is of unknown
+/// outcome to it, the new daemon reports no terminal for it, and a replay of
+/// the call that started it runs nothing (spec 01 §8.4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_running_across_a_protocol_upgrade_ends_unknown_and_never_runs_twice() {
+    let next = VersionTriple {
+        protocol: PROTOCOL_VERSION + 1,
+        ..version()
+    };
+    let root = tempfile::tempdir().unwrap();
+    let builds = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let old = floored(root.path(), &builds[0].path().join("owners.json"));
+    let host = Arc::new(Upgradable(Mutex::new(Arc::new(
+        client(&old, bind("instance-1")).await.unwrap(),
+    ))));
+    let backend =
+        Arc::new(RunnerBackend::new(old.hello().descriptor.clone(), host.clone()).unwrap());
+    let environment =
+        runner_environment(scope(), root.path(), ".", config(), backend.clone()).unwrap();
+    let sessions =
+        plakous_tools::internal::runner::RunnerSessions::new(&backend, &environment, owner(1, 1));
+    let script = "i=0; while [ ! -e go ] && [ \"$i\" -lt 600 ]; do sleep 0.05; i=$((i + 1)); done; \
+                  echo x >> log";
+    let job = sessions
+        .start(background(script), effect(owner(1, 1), 1))
+        .await
+        .unwrap();
+    sessions.promote(job).await.unwrap();
+    assert_eq!(
+        sessions.jobs().await.unwrap()[0].status,
+        plakous_tools::JobStatus::Running
+    );
+
+    // The upgraded runner build serves the next protocol; the host of the
+    // old one refuses it, and it refuses the host's bind.
+    let new = floored_at(
+        root.path(),
+        &builds[1].path().join("owners.json"),
+        next.clone(),
+    );
+    assert!(matches!(
+        client(&new, bind("instance-1")).await,
+        Err(ConnectError::VersionMismatch { runner }) if runner == next
+    ));
+    let (mut refused, _) = Raw::open(&new).await;
+    assert_eq!(
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            refused.ask(HostFrame::Bind(bind("instance-1")))
+        )
+        .await
+        .unwrap(),
+        RunnerFrame::Refused {
+            request_id: None,
+            refusal: Refusal::VersionMismatch {
+                runner: next.clone()
+            },
+        }
+    );
+
+    // The old daemon still runs the job, which now exits on its own.
+    std::fs::write(root.path().join("go"), "").unwrap();
+    let mut before = Raw::bound(&old, "instance-2").await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let read = before
+            .ask(HostFrame::JobTerminals {
+                request_id: "old".into(),
+                owner: wire_owner(),
+                after: 0,
+            })
+            .await;
+        if let RunnerFrame::JobTerminals { jobs, .. } = &read
+            && jobs.iter().any(|job| {
+                job.number == 1
+                    && job.status == plakous_runner::protocol::JobStatus::Exited { code: Some(0) }
+            })
+        {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{read:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(appended(root.path()), 1);
+
+    // The host is upgraded too and binds the new daemon. It reads the job
+    // as unknown, never as the exit the old daemon saw.
+    let upgraded = Bind {
+        version: next.clone(),
+        ..bind("instance-1")
+    };
+    *host.0.lock().unwrap() = Arc::new(client(&new, upgraded.clone()).await.unwrap());
+    let jobs = sessions.jobs().await.unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(
+        (jobs[0].number, jobs[0].status),
+        (1, plakous_tools::JobStatus::OutcomeUnknown)
+    );
+
+    // The new daemon has no terminal for it and never ran its start.
+    let (mut after, _) = Raw::open(&new).await;
+    after.send(&HostFrame::Bind(upgraded)).await;
+    assert!(matches!(
+        after
+            .ask(transfer("t", Some(wire_owner()), wire_owner()))
+            .await,
+        RunnerFrame::TransferAccepted { .. }
+    ));
+    assert_eq!(
+        after
+            .ask(HostFrame::JobTerminals {
+                request_id: "new".into(),
+                owner: wire_owner(),
+                after: 0,
+            })
+            .await,
+        RunnerFrame::JobTerminals {
+            request_id: "new".into(),
+            owner: wire_owner(),
+            jobs: Vec::new(),
+            next: None,
+        }
+    );
+    let start = start_operation(&old, root.path(), script).await;
+    assert_eq!(
+        after
+            .ask(keyed(
+                "replay",
+                "00000000-0000-0000-0000-000000000001",
+                &start,
+                true
+            ))
+            .await,
+        RunnerFrame::NotSeen {
+            request_id: "replay".into()
+        }
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(appended(root.path()), 1);
+}
+
+/// A host whose runner client is replaced when it is upgraded, over one
+/// backend and so one session mirror.
+struct Upgradable(Mutex<Arc<plakous_runner::RunnerClient>>);
+
+impl Upgradable {
+    fn current(&self) -> Arc<plakous_runner::RunnerClient> {
+        Arc::clone(&self.0.lock().unwrap())
+    }
+}
+
+impl RunnerLink for Upgradable {
+    fn call(&self, call: RunnerCall) -> RunnerCallFuture {
+        self.current().call(call)
+    }
+
+    fn open(&self, call: RunnerCall) -> RunnerOpenFuture {
+        self.current().open(call)
+    }
+}
+
+/// A host client bound to `service` as `bind`.
+async fn client(
+    service: &RunnerService,
+    bind: Bind,
+) -> Result<plakous_runner::RunnerClient, ConnectError> {
+    let (host, runner) = tokio::io::duplex(1 << 16);
+    let service = service.clone();
+    tokio::spawn(async move { service.serve_connection(runner).await });
+    plakous_runner::RunnerClient::connect(host, bind, windows())
+        .await
+        .map(|(client, _)| client)
+}
+
+fn background(script: &str) -> plakous_tools::JoinedProcessStartRequest {
+    plakous_tools::JoinedProcessStartRequest::new(
+        plakous_tools::JoinedProcessCommand::literal(
+            "/bin/sh",
+            ["-c".to_owned(), script.to_owned()],
+        )
+        .unwrap(),
+        ".",
+        Vec::new(),
+        false,
+        plakous_tools::JoinedProcessTerminalMode::Pipes,
+    )
+    .unwrap()
+}
+
+/// The operation a runner line sends to start `script` in the background.
+async fn start_operation(service: &RunnerService, root: &Path, script: &str) -> Operation {
+    let recorder = Arc::new(Recorder::default());
+    let link: Arc<dyn RunnerLink> = recorder.clone();
+    let backend = Arc::new(RunnerBackend::new(service.hello().descriptor.clone(), link).unwrap());
+    let environment = runner_environment(scope(), root, ".", config(), backend.clone()).unwrap();
+    let sessions =
+        plakous_tools::internal::runner::RunnerSessions::new(&backend, &environment, owner(1, 1));
+    let _ = sessions
+        .start(background(script), effect(owner(1, 1), 1))
+        .await;
+    let (verb, payload) = recorder.0.lock().unwrap().pop().unwrap();
+    Operation { verb, payload }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_without_a_link_is_unavailable_with_no_effect() {
     let root = tempfile::tempdir().unwrap();
@@ -2270,11 +2585,15 @@ fn not_transferred(request_id: &str) -> RunnerFrame {
 }
 
 fn floored(root: &Path, floors: &Path) -> RunnerService {
+    floored_at(root, floors, version())
+}
+
+fn floored_at(root: &Path, floors: &Path, version: VersionTriple) -> RunnerService {
     RunnerService::with_options(
         host(root),
         RunnerIdentity {
             runner_id: RunnerId::new("loopback").unwrap(),
-            version: version(),
+            version,
             boot_id: "boot-1".into(),
             binary_id: None,
         },
@@ -2586,61 +2905,64 @@ async fn idle_host_renews_from_the_advertised_lease_and_only_on_the_same_runner(
     );
 }
 
+/// A runner binds no host of another protocol, even to inspect, and holds
+/// no connection, lease or line for it; a host connects to no runner of
+/// another protocol; both name the runner's protocol, and the host's error
+/// says which side to upgrade.
 #[tokio::test(start_paused = true)]
-async fn a_peer_of_the_previous_protocol_can_only_inspect() {
-    let previous = PROTOCOL_VERSION - 1;
+async fn a_peer_of_another_protocol_is_refused_in_either_direction() {
     let root = tempfile::tempdir().unwrap();
     let service = service(root.path());
-    let mut obsolete = bind("obsolete");
-    obsolete.version.protocol = previous;
-    let (mut work, hello) = Raw::open(&service).await;
-    assert_eq!(hello.version.protocol, PROTOCOL_VERSION);
-    assert_eq!(
-        work.ask(HostFrame::Bind(obsolete.clone())).await,
-        RunnerFrame::Refused {
-            request_id: None,
-            refusal: Refusal::VersionMismatch {
-                runner: hello.version.clone()
-            },
+    for (protocol, advice) in [
+        (
+            PROTOCOL_VERSION - 1,
+            "upgrade the runner to the host's release",
+        ),
+        (
+            PROTOCOL_VERSION + 1,
+            "upgrade the host to the runner's release",
+        ),
+    ] {
+        for inspect in [false, true] {
+            let mut other = bind("other");
+            other.version.protocol = protocol;
+            other.inspect = inspect;
+            let (mut raw, hello) = Raw::open(&service).await;
+            assert_eq!(hello.version.protocol, PROTOCOL_VERSION);
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(10), raw.ask(HostFrame::Bind(other)))
+                    .await
+                    .unwrap(),
+                RunnerFrame::Refused {
+                    request_id: None,
+                    refusal: Refusal::VersionMismatch {
+                        runner: hello.version.clone()
+                    },
+                }
+            );
+            assert!(!service.holds_host("host-1"));
         }
-    );
-    obsolete.inspect = true;
-    let (mut mismatch, _) = Raw::open(&service).await;
-    assert_eq!(
-        mismatch.ask(HostFrame::Bind(obsolete.clone())).await,
-        RunnerFrame::Refused {
-            request_id: None,
-            refusal: Refusal::VersionMismatch {
-                runner: hello.version.clone()
-            },
-        }
-    );
-    let mut old_hello = hello;
-    old_hello.version.protocol = previous;
-    let (stream, _peer) = fake_runner(&old_hello).await;
-    assert!(matches!(
-        plakous_runner::RunnerClient::connect(stream, bind("current"), ClientWindows::default()).await,
-        Err(ConnectError::VersionMismatch { runner }) if runner.protocol == previous
-    ));
-    let (stream, mut peer) = fake_runner(&old_hello).await;
-    let (client, _) =
-        plakous_runner::RunnerClient::connect(stream, obsolete, ClientWindows::default())
-            .await
-            .unwrap();
-    assert!(matches!(
-        peer.next_host().await,
-        HostFrame::Bind(Bind { inspect: true, .. })
-    ));
-    let read = tokio::spawn(async move { client.lines().await });
-    let HostFrame::Lines { request_id } = peer.next_host().await else {
-        panic!("inspect lines")
-    };
-    peer.answer(&RunnerFrame::Lines {
-        request_id,
-        lines: Vec::new(),
-    })
-    .await;
-    assert_eq!(read.await.unwrap().unwrap(), []);
+        let mut runner = service.hello().clone();
+        runner.version.protocol = protocol;
+        let (stream, _peer) = fake_runner(&runner).await;
+        let refused = plakous_runner::RunnerClient::connect(
+            stream,
+            bind("current"),
+            ClientWindows::default(),
+        )
+        .await
+        .err();
+        assert!(
+            matches!(&refused, Some(ConnectError::VersionMismatch { runner }) if runner.protocol == protocol)
+        );
+        let message = refused.map_or_default(|error| error.to_string());
+        assert!(
+            message.contains(&format!("runner protocol {protocol}"))
+                && message.contains(&format!("this host speaks {PROTOCOL_VERSION}"))
+                && message.ends_with(advice),
+            "{message}"
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]
