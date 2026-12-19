@@ -242,9 +242,7 @@ pub(in crate::runtime) fn workflow_compaction_closure(
     let uncertain = |state: &DurableOperationState| {
         matches!(
             state,
-            DurableOperationState::Dispatched
-                | DurableOperationState::LocatorBound(_)
-                | DurableOperationState::OutcomeUnknown(_)
+            DurableOperationState::Dispatched | DurableOperationState::OutcomeUnknown(_)
         )
     };
     let open = |state: &DurableOperationState| {
@@ -381,9 +379,7 @@ pub(in crate::runtime) async fn publish_workflow_closure(
                 Some(DurableOperationState::ProvenNotDispatched(evidence.clone())),
                 evidence.clone(),
             ),
-            DurableOperationState::Dispatched
-            | DurableOperationState::LocatorBound(_)
-            | DurableOperationState::OutcomeUnknown(_) => (
+            DurableOperationState::Dispatched | DurableOperationState::OutcomeUnknown(_) => (
                 Some(DurableOperationState::Completed(evidence.clone())),
                 evidence.clone(),
             ),

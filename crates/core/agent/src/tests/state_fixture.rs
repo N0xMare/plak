@@ -334,14 +334,6 @@ fn fixture_with_context(
         } else {
             vec![
                 DurableOperationTransition::new(id(7_003)?, DurableOperationState::Prepared),
-                DurableOperationTransition::new(
-                    id(7_007)?,
-                    DurableOperationState::LocatorBound(component(
-                        RuntimeComponentKind::Operation,
-                        1,
-                        b"provider-locator",
-                    )?),
-                ),
                 DurableOperationTransition::new(id(7_004)?, DurableOperationState::Dispatched),
                 DurableOperationTransition::new(
                     id(7_005)?,

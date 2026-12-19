@@ -187,8 +187,7 @@ fn reported_state(state: &DurableOperationState) -> Option<FeedOperationState> {
         DurableOperationState::Prepared
         | DurableOperationState::DecisionRequired(_)
         | DurableOperationState::ContinuationRequired(_)
-        | DurableOperationState::Claimed(_)
-        | DurableOperationState::LocatorBound(_) => None,
+        | DurableOperationState::Claimed(_) => None,
     }
 }
 

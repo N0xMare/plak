@@ -346,7 +346,6 @@ pub(crate) fn working_lifecycle_for_root(
                 DurableOperationKind::Provider { .. },
                 DurableOperationState::Prepared
                 | DurableOperationState::Dispatched
-                | DurableOperationState::LocatorBound(_)
                 | DurableOperationState::OutcomeUnknown(_),
             ) => (
                 RecoveryObligationKind::ProviderAttempt,
@@ -356,7 +355,6 @@ pub(crate) fn working_lifecycle_for_root(
                 DurableOperationKind::Compaction { .. },
                 DurableOperationState::Prepared
                 | DurableOperationState::Dispatched
-                | DurableOperationState::LocatorBound(_)
                 | DurableOperationState::OutcomeUnknown(_),
             ) => (
                 RecoveryObligationKind::Compaction,
@@ -420,12 +418,6 @@ pub(crate) fn working_lifecycle_for_root(
                 return Err(AgentError::new(
                     AgentErrorKind::Internal,
                     "operation state has no certified recovery action",
-                ));
-            }
-            (_, DurableOperationState::LocatorBound(_)) => {
-                return Err(AgentError::new(
-                    AgentErrorKind::Internal,
-                    "operation kind cannot bind provider recovery locator evidence",
                 ));
             }
             (_, DurableOperationState::Claimed(_)) => {

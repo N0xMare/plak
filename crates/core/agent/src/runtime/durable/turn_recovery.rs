@@ -358,7 +358,6 @@ const fn uncertain_process_state(state: &DurableOperationState) -> bool {
         DurableOperationState::Prepared
             | DurableOperationState::Claimed(_)
             | DurableOperationState::Dispatched
-            | DurableOperationState::LocatorBound(_)
             | DurableOperationState::OutcomeUnknown(_)
     )
 }

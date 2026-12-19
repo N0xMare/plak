@@ -162,7 +162,7 @@ pub(super) fn append(
                 full = relay && matches!(provider, RootId::Turn(_));
                 AttemptPhase::Dispatched
             }
-            State::Dispatched | State::LocatorBound(_) => AttemptPhase::Bound,
+            State::Dispatched => AttemptPhase::Bound,
             _ if matches!(provider, RootId::SessionWorkflow(_)) => {
                 // Keep provisional evidence reopenable without spending the
                 // only settlement before the epoch is applied or abandoned.
@@ -201,7 +201,7 @@ pub(super) fn append(
         let body = if phase == AttemptPhase::Bound {
             if record.transitions()[index + 1..]
                 .iter()
-                .any(|t| matches!(t.state(), State::LocatorBound(_)) || t.relay_retry().is_some())
+                .any(|t| t.relay_retry().is_some())
             {
                 continue;
             }
@@ -259,7 +259,7 @@ pub(super) fn read(rows: &[AttemptPhaseRow]) -> Result<Record, AgentError> {
             request = request.or(full);
             if bound
                 .iter()
-                .any(|t| !matches!(t.state(), State::Dispatched | State::LocatorBound(_)))
+                .any(|t| !matches!(t.state(), State::Dispatched))
             {
                 return Err(corrupt());
             }
@@ -272,8 +272,6 @@ pub(super) fn read(rows: &[AttemptPhaseRow]) -> Result<Record, AgentError> {
                 }
                 transitions.truncate(1);
                 transitions.extend(bound);
-            } else if bound.len() == 1 && matches!(bound[0].state(), State::LocatorBound(_)) {
-                transitions.insert(1, bound[0].clone());
             } else {
                 return Err(corrupt());
             }

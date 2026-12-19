@@ -237,8 +237,6 @@ pub(super) fn validate_operation_transitions(
     }
     let mut checkpoints = BTreeSet::new();
     let mut dispatched = false;
-    let mut locator_before_dispatch = false;
-    let mut locator_after_dispatch = false;
     for (index, transition) in transitions.iter().enumerate() {
         let atomic_recovery_finalization = index > 0
             && transitions[index - 1].checkpoint_id == transition.checkpoint_id
@@ -294,31 +292,10 @@ pub(super) fn validate_operation_transitions(
                 }
                 expect_component(component, RuntimeComponentKind::Operation)?;
             }
-            DurableOperationState::LocatorBound(component) => {
-                let duplicate = if dispatched {
-                    std::mem::replace(&mut locator_after_dispatch, true)
-                } else {
-                    std::mem::replace(&mut locator_before_dispatch, true)
-                };
-                if duplicate {
-                    return Err(StateError::InvalidLedger);
-                }
-                expect_component(component, RuntimeComponentKind::Operation)?;
-            }
             DurableOperationState::Completed(component)
             | DurableOperationState::ProvenNotDispatched(component)
             | DurableOperationState::OutcomeUnknown(component)
             | DurableOperationState::Finalized(component) => {
-                if !dispatched
-                    && matches!(transition.state, DurableOperationState::Completed(_))
-                    && index > 0
-                    && matches!(
-                        transitions[index - 1].state,
-                        DurableOperationState::LocatorBound(_)
-                    )
-                {
-                    return Err(StateError::InvalidLedger);
-                }
                 expect_component(component, RuntimeComponentKind::Operation)?;
             }
             DurableOperationState::Dispatched => {
@@ -369,7 +346,6 @@ pub(super) fn validate_operation_transitions(
                     | OperationStateClass::ContinuationRequired
                     | OperationStateClass::Claimed
                     | OperationStateClass::Dispatched
-                    | OperationStateClass::LocatorBound
                     | OperationStateClass::ProvenNotDispatched
                     | OperationStateClass::OutcomeUnknown
             ) | (
@@ -384,14 +360,7 @@ pub(super) fn validate_operation_transitions(
                     | OperationStateClass::OutcomeUnknown
             ) | (
                 OperationStateClass::Dispatched,
-                OperationStateClass::LocatorBound
-                    | OperationStateClass::Completed
-                    | OperationStateClass::ProvenNotDispatched
-                    | OperationStateClass::OutcomeUnknown
-            ) | (
-                OperationStateClass::LocatorBound,
-                OperationStateClass::Dispatched
-                    | OperationStateClass::Completed
+                OperationStateClass::Completed
                     | OperationStateClass::ProvenNotDispatched
                     | OperationStateClass::OutcomeUnknown
             ) | (
@@ -676,7 +645,6 @@ fn recovery_action_matches(
                 record.state(),
                 DurableOperationState::Prepared
                     | DurableOperationState::Dispatched
-                    | DurableOperationState::LocatorBound(_)
                     | DurableOperationState::OutcomeUnknown(_)
             )
         }
@@ -689,7 +657,6 @@ fn recovery_action_matches(
                 DurableOperationState::Prepared
                     | DurableOperationState::Claimed(_)
                     | DurableOperationState::Dispatched
-                    | DurableOperationState::LocatorBound(_)
                     | DurableOperationState::OutcomeUnknown(_)
             )
         }

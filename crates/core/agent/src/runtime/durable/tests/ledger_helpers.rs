@@ -25,7 +25,6 @@ pub(super) fn durable_state_name(state: &DurableOperationState) -> &'static str 
         DurableOperationState::ContinuationRequired(_) => "ContinuationRequired",
         DurableOperationState::Claimed(_) => "Claimed",
         DurableOperationState::Dispatched => "Dispatched",
-        DurableOperationState::LocatorBound(_) => "LocatorBound",
         DurableOperationState::Completed(_) => "Completed",
         DurableOperationState::ProvenNotDispatched(_) => "ProvenNotDispatched",
         DurableOperationState::OutcomeUnknown(_) => "OutcomeUnknown",

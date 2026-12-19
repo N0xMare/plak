@@ -294,7 +294,6 @@ fn ledger_facts(
                 State::ContinuationRequired(_) => "continuation_required",
                 State::Claimed(_) => "claimed",
                 State::Dispatched => "dispatched",
-                State::LocatorBound(_) => "locator_bound",
                 State::Completed(_) => "completed",
                 State::ProvenNotDispatched(_) => "proven_not_dispatched",
                 State::OutcomeUnknown(_) => "outcome_unknown",

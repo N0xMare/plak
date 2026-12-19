@@ -85,7 +85,7 @@ fn phase(record: &Record, state: &State) -> Result<Option<CallPhase>, AgentError
         }
         State::ProvenNotDispatched(_) => CallPhase::Settled(CallOutcome::NotRun),
         State::OutcomeUnknown(_) => CallPhase::Settled(CallOutcome::OutcomeUnknown),
-        State::LocatorBound(_) | State::Finalized(_) => return Ok(None),
+        State::Finalized(_) => return Ok(None),
         State::ContinuationRequired(_) => return Err(corrupt()),
     }))
 }

@@ -57,7 +57,7 @@ impl Driver {
                 states,
                 [
                     DurableOperationState::Prepared,
-                    DurableOperationState::Prepared | DurableOperationState::LocatorBound(_)
+                    DurableOperationState::Prepared
                 ]
             ) || (response.is_none()
                 && error.model_dispatch_rejection().is_some_and(|proof| {

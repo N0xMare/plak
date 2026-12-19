@@ -172,7 +172,6 @@ impl Driver {
             DurableOperationState::Claimed(_)
             | DurableOperationState::DecisionRequired(_)
             | DurableOperationState::ContinuationRequired(_)
-            | DurableOperationState::LocatorBound(_)
             | DurableOperationState::OutcomeUnknown(_) => Err(AgentError::new(
                 AgentErrorKind::OutcomeUnknown,
                 "operation outcome requires exact certified recovery",
@@ -347,10 +346,7 @@ impl Driver {
         let terminal = provider_terminal_state(
             attempt,
             outcome,
-            matches!(
-                record.state(),
-                DurableOperationState::Dispatched | DurableOperationState::LocatorBound(_)
-            ),
+            matches!(record.state(), DurableOperationState::Dispatched),
             expected_provider_dispatch(record),
         )?;
         plan.transitions.push((operation_id, terminal));

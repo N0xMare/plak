@@ -32,7 +32,6 @@ pub(super) fn uncertain_evidence(
             record.state(),
             DurableOperationState::Dispatched
                 | DurableOperationState::Claimed(_)
-                | DurableOperationState::LocatorBound(_)
                 | DurableOperationState::OutcomeUnknown(_)
         )
     {

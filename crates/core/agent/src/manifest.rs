@@ -396,11 +396,6 @@ pub enum DurableOperationState {
     /// call. A crash between this checkpoint and the first paid poll is
     /// reconciled only through exact provider recovery evidence.
     Dispatched,
-    /// The latest exact provider recovery locator was durably bound.
-    ///
-    /// A later locator transition supersedes an optional prepared locator but
-    /// never implies dispatch or terminal outcome by itself.
-    LocatorBound(ReconstructiveComponent),
     /// A typed outcome is proven but not necessarily folded/finalized.
     Completed(ReconstructiveComponent),
     /// Exact evidence proves physical dispatch did not occur.
@@ -421,7 +416,6 @@ enum OperationStateClass {
     ContinuationRequired,
     Claimed,
     Dispatched,
-    LocatorBound,
     Completed,
     ProvenNotDispatched,
     OutcomeUnknown,

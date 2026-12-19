@@ -103,10 +103,7 @@ impl Driver {
             .operation(provider_operation.0)
             .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
         if operation_turn_id(provider) != Some(turn_id)
-            || !matches!(
-                provider.state(),
-                DurableOperationState::Dispatched | DurableOperationState::LocatorBound(_)
-            )
+            || !matches!(provider.state(), DurableOperationState::Dispatched)
         {
             return Err(AgentError::from_store(SessionStoreError::corrupt()));
         }

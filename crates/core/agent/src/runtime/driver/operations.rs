@@ -121,7 +121,6 @@ fn settled_turn_operations(
             | DurableOperationState::ContinuationRequired(_)
             | DurableOperationState::Claimed(_)
             | DurableOperationState::Dispatched
-            | DurableOperationState::LocatorBound(_)
             | DurableOperationState::OutcomeUnknown(_) => {
                 return Err(AgentError::new(
                     AgentErrorKind::OutcomeUnknown,

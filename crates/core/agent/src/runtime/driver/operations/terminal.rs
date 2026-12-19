@@ -529,7 +529,6 @@ impl Driver {
             | DurableOperationState::DecisionRequired(_)
             | DurableOperationState::ContinuationRequired(_)
             | DurableOperationState::Claimed(_)
-            | DurableOperationState::LocatorBound(_)
             | DurableOperationState::OutcomeUnknown(_)
             | DurableOperationState::Finalized(_) => Err(AgentError::new(
                 AgentErrorKind::Internal,

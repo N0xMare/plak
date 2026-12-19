@@ -195,7 +195,6 @@ impl DurableOperationState {
             Self::ContinuationRequired(_) => OperationStateClass::ContinuationRequired,
             Self::Claimed(_) => OperationStateClass::Claimed,
             Self::Dispatched => OperationStateClass::Dispatched,
-            Self::LocatorBound(_) => OperationStateClass::LocatorBound,
             Self::Completed(_) => OperationStateClass::Completed,
             Self::ProvenNotDispatched(_) => OperationStateClass::ProvenNotDispatched,
             Self::OutcomeUnknown(_) => OperationStateClass::OutcomeUnknown,
@@ -308,16 +307,6 @@ impl DurableOperationRecord {
                     if pending.request() != &request
             )
         }) {
-            return Err(StateError::InvalidLedger);
-        }
-        if transitions
-            .iter()
-            .any(|transition| matches!(transition.state, DurableOperationState::LocatorBound(_)))
-            && !matches!(
-                &kind,
-                DurableOperationKind::Provider { .. } | DurableOperationKind::Compaction { .. }
-            )
-        {
             return Err(StateError::InvalidLedger);
         }
         Ok(Self {
