@@ -12,9 +12,9 @@ use serde::Deserialize;
 /// The document's `format` value.
 pub const FORMAT: &str = "plak-session-export";
 /// The version the hosted Home writes and imports.
-pub const VERSION: u32 = 15;
+pub const VERSION: u32 = 16;
 /// The immediately previous version, which a reader still admits.
-pub const PREVIOUS_VERSION: u32 = 14;
+pub const PREVIOUS_VERSION: u32 = 15;
 /// The only `kind` a document carrying one session has.
 pub const PORTABLE_SESSION: &str = "portable_session";
 
@@ -70,11 +70,11 @@ mod tests {
             assert!(envelope(&text).admitted(), "{version}");
         }
         for text in [
-            r#"{"format":"plak-session-export","version":13,"kind":"portable_session"}"#,
-            r#"{"format":"plak-session-export","version":16,"kind":"portable_session"}"#,
-            r#"{"format":"plak-session-export","version":15,"kind":"host_upgrade"}"#,
-            r#"{"format":"plak-session-export","version":15}"#,
-            r#"{"format":"plak-other","version":15,"kind":"portable_session"}"#,
+            r#"{"format":"plak-session-export","version":14,"kind":"portable_session"}"#,
+            r#"{"format":"plak-session-export","version":17,"kind":"portable_session"}"#,
+            r#"{"format":"plak-session-export","version":16,"kind":"host_upgrade"}"#,
+            r#"{"format":"plak-session-export","version":16}"#,
+            r#"{"format":"plak-other","version":16,"kind":"portable_session"}"#,
         ] {
             assert!(!envelope(text).admitted(), "{text}");
         }

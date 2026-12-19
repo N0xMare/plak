@@ -572,10 +572,10 @@ const exported = cli(["export", backedUp, "-o", `${work}/backup.json`, "--json"]
 expectExit(exported, 0, "export");
 check((statSync(`${work}/backup.json`).mode & 0o777) === 0o600, "the backup file is private");
 const backupDocument = JSON.parse(readFileSync(`${work}/backup.json`, "utf8"));
-check(backupDocument.format === "plak-session-export" && backupDocument.version === 15
+check(backupDocument.format === "plak-session-export" && backupDocument.version === 16
     && backupDocument.kind === "portable_session" && backupDocument.session === backedUp
     && backupDocument.source.runner.name === "fake" && backupDocument.export.history.segments.length > 0,
-"the backup is a version 15 document of the session's root", Object.keys(backupDocument));
+"the backup is a version 16 document of the session's root", Object.keys(backupDocument));
 const again = cli(["export", backedUp, "-o", `${work}/backup.json`]);
 expectExit(again, 2, "export over an existing file");
 check(readFileSync(`${work}/backup.json`, "utf8") === JSON.stringify(backupDocument), "the backup was not replaced");
@@ -599,19 +599,27 @@ for (const [label, edit] of [
     expectExit(refusedImport, 3, "import of " + label);
     oneLine(refusedImport, label);
 }
-writeFileSync(`${work}/changed.json`, JSON.stringify({ ...backupDocument, version: 13 }), { mode: 0o600 });
+writeFileSync(`${work}/changed.json`, JSON.stringify({ ...backupDocument, version: 14 }), { mode: 0o600 });
 expectExit(cli(["import", `${work}/changed.json`]), 2, "import of an unreadable version");
+// The previous version passes the command line's envelope check; the host's
+// import route refuses to restore it.
+writeFileSync(`${work}/changed.json`, JSON.stringify({ ...backupDocument, version: 15 }), { mode: 0o600 });
+const previous = cli(["import", `${work}/changed.json`]);
+expectExit(previous, 3, "import of a version 15 document");
+oneLine(previous, "the version 15 refusal");
+check(previous.stderr.includes("version 15 documents were written before the runtime format cut, and this host cannot restore them"),
+    "the host names why a version 15 document does not restore", previous.stderr);
 
 // The owner's diagnostics.
 const diagnosed = cli(["diagnostics", "--json"]);
 expectExit(diagnosed, 0, "diagnostics");
 const diagnosis = diagnosed.lines()[0].report;
-check(diagnosis.home.wire_proto === 14 && diagnosis.home.export_version === 15 && typeof diagnosis.binary_id === "string"
+check(diagnosis.home.wire_proto === 14 && diagnosis.home.export_version === 16 && typeof diagnosis.binary_id === "string"
     && diagnosis.runners.some(row => row.name === "fake" && row.online === true)
     && diagnosis.sessions.some(row => row.session === restoredId && row.undelivered === false)
     && !diagnosis.sessions.some(row => row.session === backedUp), "diagnostics", diagnosis);
 const diagnosedText = cli(["diagnostics"]).stdout;
-check(/^protocols: wire 14 runner \d+ export 15; settings revision \d+$/m.test(diagnosedText)
+check(/^protocols: wire 14 runner \d+ export 16; settings revision \d+$/m.test(diagnosedText)
     && /^machine fake online /m.test(diagnosedText) && new RegExp(`^session ${restoredId} idle fake /work rev \\d+$`, "m").test(diagnosedText),
 "diagnostics prints the report", diagnosedText);
 

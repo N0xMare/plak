@@ -184,7 +184,7 @@ This build admits only runtime format epoch **43**. The latest release,
 | Store | Owner | Current version |
 | --- | --- | --- |
 | Runtime session store, including the change feed: a SQLite file the caller names natively, a Line object's storage when hosted | Plakous | row schema **30**, format epoch **43**, context codec **5** |
-| Session export document | hosted Home and `plak` | writes **15**; admits **15** and **14** by envelope; Home restores **15** only |
+| Session export document | hosted Home and `plak` | writes **16**; admits **16** and **15** by envelope; Home restores **16** only |
 | Hosted Home, Tree and Line stores and the object protocol (preview) | `plakd-core` | admission row per object; two-phase revisions |
 
 Bump the runtime format epoch only when persisted runtime encoding changes,
@@ -205,11 +205,11 @@ export documents of its own version and of the immediately previous version
 by their envelope (format, version and `portable_session` kind); the previous
 version is kept for one bump only. Older builds need not admit newer
 documents. Changes to the document, including history or binding encodings,
-bump the version. Version 15 is the hosted Home's: it carries the root line's
+bump the version. Version 16 is the hosted Home's: it carries the root line's
 history and named state with its seed commitment, the frozen binding,
 runner placement and root transcript rows, not subagents or tree seal
-outcomes. Home refuses to restore version 14, whose body needs a carrier
-this build does not have (chapter 02 §2.5.1).
+outcomes. Home refuses to restore version 15, whose frozen binding and
+history hold encodings the runtime format cut removed (chapter 02 §2.5.1).
 
 The second exception is the runner job-retention endpoint (chapter 01
 §8.4): a runner daemon MUST serve, and the next build's daemon MUST speak,

@@ -207,6 +207,7 @@ object runs on a Worker that writes them, an older Worker answers
 deploying a schema change.
 
 Session stores are at runtime epoch 42, the last declared format cut. A store
-written at epoch 41 or older is refused in place and never migrated: export
-its settled sessions (`plak export`) with a build that still reads it, then
-`plak import` them on the upgraded host.
+written at epoch 41 or older is refused in place and never migrated. Its
+sessions do not cross either: the upgraded host restores only version 16
+session exports (`plak import`), and builds that read the older store write
+version 15.

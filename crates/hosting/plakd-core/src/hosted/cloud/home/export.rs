@@ -111,8 +111,8 @@ impl SessionExport {
         }
         if envelope.version == PREVIOUS_VERSION {
             return Err(invalid(format!(
-                "version {PREVIOUS_VERSION} documents come from native plakd, whose sessions \
-                 this host cannot restore"
+                "version {PREVIOUS_VERSION} documents were written before the runtime format \
+                 cut, and this host cannot restore them"
             )));
         }
         let document: Self = serde_json::from_str(text)

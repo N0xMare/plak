@@ -1870,12 +1870,13 @@ fn an_exported_session_restores_through_a_seeded_creation_only_where_it_still_fi
             })
         );
 
-        // Reading: version 15 round-trips; 14 is native's; a mismatched
-        // history or a malformed commitment is refused.
+        // Reading: version 16 round-trips; 15 predates the cut and 14 is
+        // not admitted; a mismatched history or a malformed commitment is
+        // refused.
         let document = SessionExport::read(&text).unwrap();
         assert_eq!(
             (&document.source, &document.export, document.version),
-            (&source, &export, 15)
+            (&source, &export, 16)
         );
         let edited = |edit: &dyn Fn(&mut Value)| {
             let mut value: Value = serde_json::from_str(&text).unwrap();
@@ -1883,8 +1884,12 @@ fn an_exported_session_restores_through_a_seeded_creation_only_where_it_still_fi
             SessionExport::read(&value.to_string())
         };
         assert!(matches!(
+            edited(&|value| value["version"] = json!(15)),
+            Err(DocumentRefusal::Invalid(message)) if message.contains("before the runtime format cut")
+        ));
+        assert!(matches!(
             edited(&|value| value["version"] = json!(14)),
-            Err(DocumentRefusal::Invalid(message)) if message.contains("native plakd")
+            Err(DocumentRefusal::Invalid(message)) if message.contains("version 16 or 15")
         ));
         for edit in [
             &(|value: &mut Value| value["export"]["head"] = json!("other")) as &dyn Fn(&mut Value),
@@ -2144,132 +2149,23 @@ const EPOCH_41_EXPORT: &str = include_str!("fixtures/export-v15-epoch-41.json");
 /// that writes epoch 42.
 const EPOCH_42_EXPORT: &str = include_str!("fixtures/export-v15-epoch-42.json");
 
-/// A format cut crosses settled sessions by export and import: an epoch-41
-/// document reads, Home restores it as a seeded creation under the seed
-/// commitment the epoch-41 line computed, and a store of this build seeded
-/// from its history exports that history unchanged and runs a turn on it.
-#[tokio::test(flavor = "current_thread")]
-async fn an_epoch_41_export_restores_into_this_store() {
-    an_export_restores_into_this_store(EPOCH_41_EXPORT, "00000000-0000-4000-8000-000000000041")
-        .await;
-}
-
-/// The same crossing for the document the last epoch-42 build wrote.
-#[tokio::test(flavor = "current_thread")]
-async fn an_epoch_42_export_restores_into_this_store() {
-    an_export_restores_into_this_store(EPOCH_42_EXPORT, "00000000-0000-4000-8000-000000000042")
-        .await;
-}
-
-async fn an_export_restores_into_this_store(text: &str, import: &str) {
-    use super::super::tree::{HistorySeed, TreeRequest};
-    use plakous::sessions::{
-        AgentSessions, CreateSessionOutcome, CreateSessionRequest, SessionBackend, SessionLocator,
-        SessionOperationId,
-    };
-    use plakous_offline_crash_harness::script::SCRIPT_VERSION;
-    use plakous_offline_crash_harness::{BoundaryController, protocol::CrashBoundary};
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicU64;
-
-    let document = SessionExport::read(text).unwrap();
-    let head: SessionLocator = document.export.head.parse().unwrap();
-    let line: plakous::model::LineId = document.export.line.as_str().parse().unwrap();
-    let history = document.export.history.clone().into_portable().unwrap();
-    assert_eq!(
-        history.line_seed_digest(line, head).unwrap(),
-        document.export.history_digest
-    );
-
-    let db = database();
-    let home = Home::open(&db, "home-id", 0).unwrap();
-    operation(&db, &home, |tx| {
-        tx.put_settings(0, &settings(&["browser"]))?;
-        tx.apply_pairing_proof(
-            PairingChange::Pair("remote"),
-            None,
-            &PairingProof::Bound(pin()),
-        )?;
-        let restored = tx.import_session(
-            &identity("owner"),
-            import,
-            &document,
-            &WorkspaceVerdict::Unchecked,
-            TREE,
-            SESSION,
-            0,
-        )?;
-        assert_eq!(
-            restored,
-            SessionCreation::Pending {
-                tree_id: TREE.into()
-            }
-        );
-        let frame = tx.protocol().pending(&format!("tree:{TREE}"), 1)?.remove(0);
-        let TreeRequest::CreateTree(create) = serde_json::from_value(frame.body)? else {
-            panic!("expected a create");
+/// Sessions do not cross the cut that introduced version 16: a version 15
+/// document is still admitted by its envelope, so `plak` carries it, but
+/// Home refuses to restore it and says why.
+#[test]
+fn a_version_15_export_is_admitted_by_its_envelope_and_refused_for_restore() {
+    for document in [EPOCH_41_EXPORT, EPOCH_42_EXPORT] {
+        let envelope =
+            plakd_wire_types::session_export::Envelope::read(document.as_bytes()).unwrap();
+        assert_eq!(envelope.version, 15);
+        assert!(envelope.admitted());
+        let Err(DocumentRefusal::Invalid(message)) = SessionExport::read(document) else {
+            panic!("a version 15 document must not restore");
         };
         assert_eq!(
-            create.seed,
-            Some(HistorySeed {
-                source_line: document.export.line.clone(),
-                source_head: document.export.head.clone(),
-                history_digest: document.export.history_digest.clone(),
-            })
+            message,
+            "version 15 documents were written before the runtime format cut, and this host \
+             cannot restore them"
         );
-        Ok(())
-    });
-
-    let directory = tempfile::tempdir().unwrap();
-    let workspace = directory.path();
-    let sessions =
-        AgentSessions::new(SessionBackend::sqlite(workspace.join("runtime.sqlite")).unwrap())
-            .unwrap();
-    let plan = Arc::new(
-        serde_json::from_value(json!({
-            "version": SCRIPT_VERSION,
-            "steps": [{"output": {"text": "imported answer"}}],
-        }))
-        .unwrap(),
-    );
-    let binding = plakous_offline_crash_harness::scripted_runtime_binding_with_cursor(
-        workspace,
-        BoundaryController::quiet_from_evidence_path(
-            CrashBoundary::None,
-            workspace.join("evidence.jsonl"),
-        )
-        .unwrap(),
-        plan,
-        Arc::new(AtomicU64::new(1)),
-    )
-    .unwrap();
-    let CreateSessionOutcome::Created { session, .. } = sessions
-        .create(
-            CreateSessionRequest::new(SessionOperationId::new("import:export").unwrap(), binding)
-                .with_history(history.clone()),
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("not created");
-    };
-    let seeded = sessions.export_history(session.locator()).await.unwrap();
-    assert_eq!(seeded.segments(), history.segments());
-    session
-        .agent()
-        .prompt("continue after the import")
-        .await
-        .unwrap()
-        .result()
-        .await
-        .unwrap();
-    let after = sessions
-        .export_history(session.release().await.unwrap())
-        .await
-        .unwrap();
-    assert!(after.segments().len() > history.segments().len());
-    assert_eq!(
-        &after.segments()[..history.segments().len()],
-        history.segments()
-    );
+    }
 }

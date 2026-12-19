@@ -333,7 +333,7 @@ starts with no provider continuation. The carrier is never excerpted to fit
 a window; capacity for the seeded history follows chapter 01 section 10.
 
 The owner backs up and restores a session with the session export document
-(section 3.1). Home writes version 15: the format, version and kind envelope
+(section 3.1). Home writes version 16: the format, version and kind envelope
 (`crates/hosting/plakd-wire-types/src/session_export.rs`), the exporting
 home's id, the session id, its title, the root's fork source (committed head,
 settings revision, frozen profile epoch and composition, runner placement and
@@ -361,15 +361,17 @@ equals the recorded digest; a tampered history settles `seed_refused`. The
 stage is dropped when the last session restored from it is deleted.
 Importing the same document twice creates two sessions.
 
-A runtime format cut does not change the document: it carries canonical
-history segments, not runtime rows. At a cut the owner lets each session
-settle on the old build, exports it, deploys the new build and imports the
-document into the same home. A session whose turn has not settled cannot be
-exported, and the cut does not migrate one in place.
+The document carries canonical history segments, not runtime rows, so a
+runtime format cut that leaves the history and binding encodings alone does
+not change it. At such a cut the owner lets each session settle on the old
+build, exports it, deploys the new build and imports the document into the
+same home. A session whose turn has not settled cannot be exported, and the
+cut does not migrate one in place. A cut that changes those encodings bumps
+the document version, and the previous version's sessions do not cross it.
 
-Readers admit version 15 and the previous version 14 by envelope only
-(chapter 00, persisted versions). Home restores only version 15 and refuses
-a version 14 document with its reason. Sessions of a retired hosted home are
+Readers admit version 16 and the previous version 15 by envelope only
+(chapter 00, persisted versions). Home restores only version 16 and refuses
+a version 15 document with its reason. Sessions of a retired hosted home are
 not moved into a fresh one.
 
 #### 2.5.2 Session lifecycle: rename, archive, delete
