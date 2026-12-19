@@ -4022,3 +4022,35 @@ async fn a_queue_larger_than_an_attachment_is_saved_as_its_digest() {
     sockets.refreshed(&0, queue()).await.unwrap();
     assert_eq!(sent(&sockets), NOTHING);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_open_agent_id_past_128_utf16_units_is_refused_before_it_is_saved() {
+    let sockets = attached(None);
+    let open = |id, agent: &str| {
+        let open = json!({"kind": "open_agent_transcript", "body": {"agent_id": agent}});
+        intent(id, &open, &[])
+    };
+    // A ping saves the connection as a request does; the refusal saves no
+    // more than that.
+    sockets.route(&0, &ping(6), false, false).await.unwrap();
+    assert_eq!(reply(&sockets), pong(6));
+    let node = saved(&sockets)["node"].clone();
+    // Each emoji is two UTF-16 units and four bytes.
+    sockets
+        .route(&0, &open(7, &"😀".repeat(65)), false, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        reply(&sockets)["outcome"]["refused"]["refusal"],
+        "malformed"
+    );
+    assert_eq!(saved(&sockets)["node"], node);
+    assert_eq!(sockets.host().reads(), Vec::<String>::new());
+    assert_eq!(closed(&sockets), None);
+    // 128 units is within the bound: the Tree is asked for the agent.
+    sockets
+        .route(&0, &open(8, &"😀".repeat(64)), false, false)
+        .await
+        .unwrap();
+    assert_eq!(sockets.host().reads(), ["wire_agent"]);
+}

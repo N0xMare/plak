@@ -1635,7 +1635,8 @@ const DELETE_WAIT_MS: i64 = 5_000;
 const STOP_WAIT_MS: i64 = 2_000;
 const STOP_POLL_MS: u32 = 100;
 
-/// The longest call or agent id a call-detail request may name.
+/// The longest call or agent id a call-detail or open-agent request may
+/// name, in UTF-16 units.
 const MAX_CALL_ID: usize = 128;
 
 /// Where a fork source's history is.

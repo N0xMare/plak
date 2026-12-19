@@ -10,9 +10,9 @@ use plakd_wire_types::wire::{self, AttachmentId, NodeAddress, RequestRefusal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::OpenAgent;
 use super::intake::Change;
 use super::{Attached, Connection, Exchange, HomeBinding, HomeHost, HomeSockets, MAX_OUTPUT};
+use super::{MAX_CALL_ID, OpenAgent};
 use crate::hosted::cloud::home::wire::{
     self as frames, AgentRead, AgentView, AttachmentRead, LineDelta, LiveText,
 };
@@ -1142,6 +1142,12 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
         let Some(mut node) = self.root(attachment)? else {
             return Ok(());
         };
+        // The claim below is saved before the Tree knows the agent, so its
+        // id is bounded as call detail bounds one.
+        if agent.encode_utf16().count() > MAX_CALL_ID {
+            self.malformed_input()?;
+            return Ok(());
+        }
         if self
             .sockets
             .viewing(&self.connection.conn, &node.tree_id, &agent)?
