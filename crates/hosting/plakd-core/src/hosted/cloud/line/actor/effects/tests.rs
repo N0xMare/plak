@@ -68,6 +68,11 @@ fn service(root: &Path) -> RunnerService {
 
 /// The runner service, answering instruction reads when `instructions`.
 fn service_with(root: &Path, instructions: bool) -> RunnerService {
+    service_options(root, instructions, None)
+}
+
+/// The runner service, recording accepted owners in `floors` when given.
+fn service_options(root: &Path, instructions: bool, floors: Option<&Path>) -> RunnerService {
     let scope = ExecutionEnvironmentScope::Run(
         RunId::from_str("00000000-0000-0000-0000-000000000018").unwrap(),
     );
@@ -85,6 +90,10 @@ fn service_with(root: &Path, instructions: bool) -> RunnerService {
         RunnerOptions {
             machine_id: Some(MACHINE.into()),
             extension: instructions.then(|| Arc::new(Instructions) as Arc<dyn RunnerExtension>),
+            floors: floors.map(|path| {
+                Arc::new(plakous::runner::FileOwnerFloors::open(path).unwrap())
+                    as Arc<dyn plakous::runner::OwnerFloors>
+            }),
             ..RunnerOptions::default()
         },
     )
@@ -1671,6 +1680,37 @@ fn the_job_watch_stops_after_a_run_of_failed_runner_reads() {
             line::jobs::Watched::Waiting
         );
         assert_eq!(watched(&actor), [1]);
+    });
+}
+
+/// Only a runner that holds no owner for the line wakes it
+/// (`a_runner_restart_wakes_the_job_watch_at_once`). A terminal read refused
+/// for any other reason is a failed read, as an unreachable runner's is.
+#[test]
+fn a_terminal_read_refused_for_another_reason_is_a_failed_read() {
+    local(async {
+        let fixture = Fixture::new();
+        let floors = fixture.root.join("owners.json");
+        *fixture.runner.service.borrow_mut() = service_options(&fixture.root, true, Some(&floors));
+        let (actor, _) = fixture.activate();
+        actor.dispatch(&fixture.call(1, "call-1")).await.unwrap();
+        watch_one(&actor);
+        // The runner cannot read its owner floors, so it refuses the read as
+        // unsupported, not for the owner.
+        std::fs::write(&floors, b"not an owner floor document").unwrap();
+        assert_eq!(
+            actor.job_watch().await.unwrap(),
+            line::jobs::Watched::Waiting
+        );
+        let record = actor
+            .transaction(|protocol| journal::host(protocol))
+            .unwrap();
+        assert_eq!(
+            (record.watched, record.woken, record.watch_failures),
+            (vec![1], Vec::new(), 1),
+            "{:?}",
+            actor.host().reports
+        );
     });
 }
 

@@ -732,8 +732,67 @@ fn a_job_watch_beside_the_drive_leaves_the_live_session_to_it() {
     });
 }
 
+/// A job running when its runner restarts: the restarted runner holds no
+/// owner for the line, so the next alarm wakes the line at once instead of
+/// counting failed reads, and the wake turn's reopened session no longer
+/// reports the job running, since its outcome is unknown.
+#[test]
+fn a_runner_restart_wakes_the_job_watch_at_once() {
+    local(async {
+        let line = shell_line(steps(&[json!({"output": {"text": "noted"}})])).await;
+        let actor = line.activate(line.current());
+        line.submit(&actor, "cmd-2", "count once");
+        actor.drive().await;
+        // Runs until the test ends it, for at most 30 seconds.
+        let script =
+            "i=0; while [ ! -e release ] && [ \"$i\" -lt 600 ]; do sleep 0.05; i=$((i + 1)); done";
+        let number = promote_job(&line, &actor, "call-20", script).await;
+        actor.watch_jobs(vec![number]).unwrap();
+        actor.drop_session().await;
+        drop(actor);
+
+        // The old runner process keeps the job; a new one serves the line.
+        let _old = line
+            .fixture
+            .runner
+            .service
+            .replace(service(&line.fixture.root));
+        let actor = line.activate(line.current());
+        assert_eq!(
+            actor.job_watch().await.unwrap(),
+            Watched::Woke,
+            "{:?}",
+            actor.host().reports
+        );
+        let record = actor
+            .transaction(|protocol| journal::host(protocol))
+            .unwrap();
+        assert_eq!(
+            (record.watched, record.woken, record.watch_failures),
+            (Vec::new(), vec![number], 0)
+        );
+        actor.drive().await;
+        let state = actor.state().unwrap().unwrap();
+        assert!(
+            state.turn.is_none(),
+            "{state:?}: {:?}",
+            actor.host().reports
+        );
+        let record = actor
+            .transaction(|protocol| journal::host(protocol))
+            .unwrap();
+        assert_eq!(record.watched, Vec::<u32>::new(), "the job reads unknown");
+        std::fs::write(line.fixture.root.join("release"), "").unwrap();
+    });
+}
+
 /// Starts and promotes a `sleep 30` job of the actor's live session.
 async fn promote_sleeper(line: &SessionLine, actor: &LineActor<Host>, call: &str) -> u32 {
+    promote_job(line, actor, call, "sleep 30").await
+}
+
+/// Starts and promotes a `script` job of the actor's live session.
+async fn promote_job(line: &SessionLine, actor: &LineActor<Host>, call: &str, script: &str) -> u32 {
     let owner = actor
         .session
         .borrow()
@@ -746,7 +805,7 @@ async fn promote_sleeper(line: &SessionLine, actor: &LineActor<Host>, call: &str
         .environment(Arc::clone(&line_link) as Arc<dyn RunnerLink>);
     let sessions = RunnerSessions::from_link(line_link as Arc<dyn RunnerLink>, &environment, owner);
     let request = JoinedProcessStartRequest::new(
-        JoinedProcessCommand::literal("/bin/sh", ["-c".to_owned(), "sleep 30".to_owned()]).unwrap(),
+        JoinedProcessCommand::literal("/bin/sh", ["-c".to_owned(), script.to_owned()]).unwrap(),
         ".",
         Vec::new(),
         false,

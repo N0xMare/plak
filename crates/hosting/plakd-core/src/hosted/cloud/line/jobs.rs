@@ -7,8 +7,11 @@
 //! accepted (`JobTerminals`, a read that consumes nothing). A new terminal
 //! admits one host wake turn; the session reopens for it, so its jobs are
 //! read from the runner, the driver renders their notice into the turn and
-//! acknowledges them (`jobs.ack`) once that commits. No terminal backs the
-//! watch off, from 5 seconds doubling to a minute; the user's stop brings
+//! acknowledges them (`jobs.ack`) once that commits. A runner that no longer
+//! holds the owner, as after it restarted or was upgraded to another
+//! protocol, wakes the line for every watched job at once: only the
+//! reopened session can learn they are of unknown outcome. No terminal backs
+//! the watch off, from 5 seconds doubling to a minute; the user's stop brings
 //! the next read forward to now. A watch whose runner cannot be read for 20
 //! alarms in a row, or that outlives the longest a job may run, stops, as
 //! does the watch of a line that closes.
@@ -16,7 +19,7 @@
 use std::str::FromStr as _;
 
 use plakous::model::{BranchId, LineId};
-use plakous::runner::protocol::{HostFrame, LineOwner, RequestClass, RunnerFrame};
+use plakous::runner::protocol::{HostFrame, LineOwner, Refusal, RequestClass, RunnerFrame};
 use plakous::tools::runner::{RunnerCall, RunnerVerb, decode_jobs_snapshot};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -167,7 +170,7 @@ impl<H: LineHost> LineActor<H> {
         // A running turn's session reports its own jobs.
         let busy = self.state()?.is_some_and(|state| state.turn.is_some());
         let terminals = if busy {
-            Ok(Vec::new())
+            Ok(Some(Vec::new()))
         } else {
             self.job_terminals(&owner).await
         };
@@ -184,11 +187,14 @@ impl<H: LineHost> LineActor<H> {
             self.watch_jobs(Vec::new())?;
             return Ok(Watched::Idle);
         }
-        let fresh = terminals
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|number| !record.woken.contains(number))
-            .collect::<Vec<_>>();
+        let fresh = match terminals {
+            Ok(Some(numbers)) => numbers,
+            Ok(None) => record.watched.clone(),
+            Err(_) => Vec::new(),
+        }
+        .into_iter()
+        .filter(|number| !record.woken.contains(number))
+        .collect::<Vec<_>>();
         if fresh.is_empty() {
             let delay = if busy {
                 record.watch_ms.max(WATCH_FIRST_MS)
@@ -224,8 +230,13 @@ impl<H: LineHost> LineActor<H> {
     }
 
     /// Asks the runner for `owner`'s terminal jobs, over the held channel or
-    /// a one-shot one, which it closes after.
-    async fn job_terminals(&self, owner: &LineOwner) -> std::result::Result<Vec<u32>, LinkError> {
+    /// a one-shot one, which it closes after. `None` when the runner holds no
+    /// such owner: its jobs, if it ever ran them, are not this runner's to
+    /// report.
+    async fn job_terminals(
+        &self,
+        owner: &LineOwner,
+    ) -> std::result::Result<Option<Vec<u32>>, LinkError> {
         let (held, link) = self.gated_link().await?;
         let host = self.runner_host().ok_or(LinkError::Closed)?;
         let mut numbers = Vec::new();
@@ -241,9 +252,13 @@ impl<H: LineHost> LineActor<H> {
                     numbers.extend(jobs.iter().map(|job| job.number));
                     match next {
                         Some(next) if next > after => after = next,
-                        _ => break Ok(numbers),
+                        _ => break Ok(Some(numbers)),
                     }
                 }
+                Ok(RunnerFrame::Refused {
+                    refusal: Refusal::OwnerNotTransferred,
+                    ..
+                }) => break Ok(None),
                 Ok(_) => break Err(LinkError::Refused("the runner refused the terminals read")),
                 Err(error) => break Err(error),
             }

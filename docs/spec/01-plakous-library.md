@@ -3125,7 +3125,11 @@ The at-most-once law depends on which process restarted.
   host has seen: every `process.start` carries `next_number`, the lowest
   number its session may take (past the host's durable job counter and every
   number the handle has seen on the line), and the runner numbers the line
-  from the larger of it and its own counter.
+  from the larger of it and its own counter. A hosted line's job watch whose
+  terminal read finds the runner holding no owner for the line
+  (`OwnerNotTransferred`) wakes the line for every watched job at once, so
+  the wake turn's reopened session reports them; any other refusal is a
+  failed read.
 - **Jobs across a runner protocol upgrade.** Builds of one protocol share
   one daemon, so a same-protocol upgrade changes no job: the running daemon
   keeps serving, and the new build's bridge reaches it. A build of another
