@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use plakous_model::{Digest, DigestDomain, ToolName};
+use plakous_model::{Digest, DigestDomain, SemanticJsonV1, ToolName};
 use plakous_tools::McpServerName;
 use serde_json::Value;
 
@@ -134,11 +134,18 @@ pub(crate) fn listed_tool_digest(
         "inputSchema".into(),
         Value::Object(tool.input_schema.clone()),
     );
-    let mut canonical = Vec::new();
-    write_canonical(&Value::Object(document), &mut canonical);
+    // The listing's own byte bound already holds the document.
+    let canonical = SemanticJsonV1::canonical_document_bytes(Value::Object(document), usize::MAX)
+        .map_err(|error| {
+        McpError::with_source(
+            McpErrorKind::Listing,
+            format!("mcp server {server} tool definition is not canonical JSON"),
+            error,
+        )
+    })?;
     Digest::sha256(
         DigestDomain::ToolDefinition,
-        1,
+        2,
         &[
             b"plakous-mcp/listed-tool",
             server.as_str().as_bytes(),
@@ -152,37 +159,6 @@ pub(crate) fn listed_tool_digest(
             error,
         )
     })
-}
-
-/// Sorted-key compact JSON, independent of the map's insertion order.
-fn write_canonical(value: &Value, output: &mut Vec<u8>) {
-    match value {
-        Value::Object(object) => {
-            output.push(b'{');
-            let mut entries = object.iter().collect::<Vec<_>>();
-            entries.sort_by(|left, right| left.0.cmp(right.0));
-            for (index, (key, value)) in entries.into_iter().enumerate() {
-                if index > 0 {
-                    output.push(b',');
-                }
-                write_canonical(&Value::String(key.clone()), output);
-                output.push(b':');
-                write_canonical(value, output);
-            }
-            output.push(b'}');
-        }
-        Value::Array(values) => {
-            output.push(b'[');
-            for (index, value) in values.iter().enumerate() {
-                if index > 0 {
-                    output.push(b',');
-                }
-                write_canonical(value, output);
-            }
-            output.push(b']');
-        }
-        scalar => output.extend_from_slice(scalar.to_string().as_bytes()),
-    }
 }
 
 fn bounded_description(description: &str) -> String {

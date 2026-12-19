@@ -1049,6 +1049,36 @@ fn mcp_tools_stay_mutating_regardless_of_server_hints() -> TestResult {
     Ok(())
 }
 
+/// A tool's definition digest is over the workspace's canonical JSON, so two
+/// spellings of one number name one definition and two numbers do not.
+#[test]
+fn a_definition_digest_follows_the_value_not_its_spelling() -> TestResult {
+    let server = McpServerName::new("numbers")?;
+    let digest = |schema: &str| -> TestResult<Digest> {
+        let tool = super::McpTool {
+            name: "pick".to_owned(),
+            description: Some("Pick one ü".to_owned()),
+            input_schema: serde_json::from_str(schema)?,
+            annotations: None,
+        };
+        Ok(super::listing::listed_tool_digest(&server, &tool)?)
+    };
+    let whole = digest(r#"{"type":"object","maxProperties":1,"é":{}}"#)?;
+    assert_eq!(
+        whole.to_string(),
+        "2c2156fa83f01cf637ee6b48d0e8debf629567b16a6668dcf4995fb3da16d2c3"
+    );
+    assert_eq!(
+        digest(r#"{"é":{},"maxProperties":1.0,"type":"object"}"#)?,
+        whole
+    );
+    assert_ne!(
+        digest(r#"{"type":"object","maxProperties":2,"é":{}}"#)?,
+        whole
+    );
+    Ok(())
+}
+
 /// A session that expired while its tools changed is renewed and listed
 /// again before a frozen tool is checked, so the changed tool refuses
 /// without a `tools/call` instead of running on the new session.
