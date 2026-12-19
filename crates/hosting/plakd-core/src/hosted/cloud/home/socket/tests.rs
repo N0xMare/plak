@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
 
 use plakd_wire_types::HostedSettings;
 use plakd_wire_types::views::transcript::{Lane, RowKey};
@@ -26,6 +27,8 @@ use crate::hosted::cloud::sql::{Database, NativeDatabase, Sql as _};
 use crate::hosted::cloud::{Error, Result};
 
 const NOW: i64 = 1_800_000_000_000;
+/// A root turn whose read fails.
+const UNREADABLE: &str = "unreadable";
 
 /// A socket after the first, which the host numbers from 1.
 #[derive(Default)]
@@ -55,8 +58,11 @@ struct Host {
     /// Work spawned and not yet run.
     tasks: RefCell<Vec<LocalFuture<'static, ()>>>,
     presence: BTreeMap<String, bool>,
-    /// The root turn each read answers, the last one repeating.
+    /// The root turn each read answers, the last one repeating;
+    /// [`UNREADABLE`] fails the read.
     root_turns: RefCell<Vec<Option<String>>>,
+    /// Whether closing a tree for its delete leaves a delivery to it.
+    outbox_on_close: Cell<bool>,
     /// Whether a queue edit applies, or none when the line refuses it.
     edit_applies: Cell<Option<bool>>,
     edits: RefCell<Vec<(String, QueueEdit)>>,
@@ -78,6 +84,8 @@ struct Host {
     fails: RefCell<Vec<&'static str>>,
     /// Each alarm deadline asked for.
     armed: RefCell<Vec<i64>>,
+    /// How long each Tree or Line read takes, in milliseconds.
+    read_ms: Cell<i64>,
 }
 
 impl HomeHost for Host {
@@ -166,11 +174,15 @@ impl HomeHost for Host {
     fn root_turn<'a>(&'a self, _: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
         Box::pin(async {
             let mut turns = self.root_turns.borrow_mut();
-            Ok(if turns.len() > 1 {
+            let turn = if turns.len() > 1 {
                 turns.remove(0)
             } else {
                 turns.first().cloned().flatten()
-            })
+            };
+            if turn.as_deref() == Some(UNREADABLE) {
+                return Err(Error::Protocol("the root turn could not be read"));
+            }
+            Ok(turn)
         })
     }
 
@@ -189,7 +201,15 @@ impl HomeHost for Host {
 
     fn sleep(&self, ms: u32) -> LocalFuture<'_, ()> {
         self.now.set(self.now.get() + i64::from(ms));
-        Box::pin(async {})
+        // Like a timer, even a zero sleep lets other work run first.
+        let mut slept = ms > 0;
+        Box::pin(std::future::poll_fn(move |context| {
+            if std::mem::replace(&mut slept, true) {
+                return Poll::Ready(());
+            }
+            context.waker().wake_by_ref();
+            Poll::Pending
+        }))
     }
 
     fn topology<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
@@ -273,6 +293,16 @@ impl HomeHost for Host {
 
     fn close_for_delete<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<bool>> {
         Box::pin(async move {
+            if self.outbox_on_close.get() {
+                self.database.transaction(|tx| {
+                    tx.run(
+                        "INSERT INTO object_protocol_outbox VALUES(?1,1,'m','{}')",
+                        &[crate::hosted::cloud::sql::Bind::Text(&format!(
+                            "tree:{tree}"
+                        ))],
+                    )
+                })?;
+            }
             Ok(self
                 .object_read("close_for_delete", json!([tree]))?
                 .as_deref()
@@ -398,6 +428,7 @@ impl Host {
     }
 
     fn object_read(&self, operation: &str, arguments: Value) -> Result<Option<String>> {
+        self.now.set(self.now.get() + self.read_ms.get());
         self.object_reads
             .borrow_mut()
             .push((operation.to_owned(), arguments));
@@ -492,6 +523,7 @@ fn sockets(extra: Value) -> Rc<HomeSockets<Host>> {
         tasks: RefCell::new(Vec::new()),
         presence: BTreeMap::from([("away".to_owned(), false)]),
         root_turns: RefCell::new(vec![None]),
+        outbox_on_close: Cell::new(false),
         edit_applies: Cell::new(Some(true)),
         edits: RefCell::new(Vec::new()),
         tree_requests: RefCell::new(Vec::new()),
@@ -504,6 +536,7 @@ fn sockets(extra: Value) -> Rc<HomeSockets<Host>> {
         object_answers: RefCell::new(BTreeMap::new()),
         fails: RefCell::new(Vec::new()),
         armed: RefCell::new(Vec::new()),
+        read_ms: Cell::new(0),
     };
     HomeSockets::new(Rc::new(home), host, "build".to_owned())
 }
@@ -1565,6 +1598,10 @@ async fn node_requests_name_the_attached_root_and_answer_their_receipt() {
         )
         .await
         .unwrap();
+    assert_eq!(
+        reply(&sockets)["outcome"],
+        json!({"refused":{"refusal":"out_of_reach"}})
+    );
     let (kind, request) = sockets.host().tree_requests.take().pop().unwrap();
     assert_eq!(
         (kind.as_str(), &request["target"]),
@@ -1605,6 +1642,11 @@ async fn a_process_stop_answers_with_what_its_lines_said() {
             "retry_later",
             json!({"refused":{"refusal":"session_unavailable",
             "detail":"outcome unknown; read state before retrying"}}),
+        ),
+        (
+            "refused",
+            json!({"refused":{"refusal":"session_unavailable",
+            "detail":"hosted session operation refused"}}),
         ),
     ] {
         *sockets.host().stop_reply.borrow_mut() = kind.to_owned();
@@ -1647,6 +1689,10 @@ async fn a_new_session_answers_its_creation_receipt() {
 #[tokio::test(flavor = "current_thread")]
 async fn a_new_session_passes_inline_choices_and_keeps_the_placement_only_shape() {
     let sockets = attached(None);
+    *sockets.host().tree_receipt.borrow_mut() =
+        json!({"kind": "created", "tree_id": TREE, "session_id": "s1"});
+    let created = json!({"ok":{"answer":"created","session":"s1",
+        "node":{"tree_id":TREE,"agent_id":TREE},"environment":"host"}});
     let create = |extra: Value| {
         let mut op = json!({"op": "new_session", "request_id": DRAFT,
             "runner": {"name": "remote", "runner_id": "machine"}, "workspace": "/work"});
@@ -1659,6 +1705,7 @@ async fn a_new_session_passes_inline_choices_and_keeps_the_placement_only_shape(
         .route(&0, &create(json!({"profile": "main"})), false, false)
         .await
         .unwrap();
+    assert_eq!(reply(&sockets)["outcome"], created);
     // A placement-only request reaches Home exactly as before.
     assert_eq!(
         sockets.host().tree_requests.take().pop().unwrap().1,
@@ -1671,6 +1718,7 @@ async fn a_new_session_passes_inline_choices_and_keeps_the_placement_only_shape(
         .route(&0, &create(chosen), false, false)
         .await
         .unwrap();
+    assert_eq!(reply(&sockets)["outcome"], created);
     let (_, request) = sockets.host().tree_requests.take().pop().unwrap();
     assert_eq!(
         (
@@ -1694,6 +1742,8 @@ async fn a_root_process_stop_names_its_process_and_interrupt() {
         .route(&0, &intent(7, &stop, &[]), false, false)
         .await
         .unwrap();
+    let accepted = json!({"ok":{"answer":"accepted","duplicate":false}});
+    assert_eq!(reply(&sockets)["outcome"], accepted);
     assert_eq!(
         sockets.host().process_stops.take(),
         [json!({"tree_id": TREE, "agent": null, "id": "l:p1", "interrupt": true})]
@@ -1703,6 +1753,7 @@ async fn a_root_process_stop_names_its_process_and_interrupt() {
         .route(&0, &intent(8, &interrupt, &[]), false, false)
         .await
         .unwrap();
+    assert_eq!(reply(&sockets)["outcome"], accepted);
     let (kind, request) = sockets.host().tree_requests.take().pop().unwrap();
     assert_eq!(
         (kind.as_str(), &request["target"]),
@@ -2026,7 +2077,11 @@ async fn a_fork_exports_the_idle_head_and_moves_the_attachment_to_the_new_sessio
         frames[0][0]["outcome"],
         json!({"ok": {"answer": "moved", "node": {"tree_id": fork_tree, "agent_id": fork_tree}}})
     );
-    assert_eq!(frames[1][0]["attachment"], 2);
+    assert_eq!(
+        frames[1][0],
+        json!({"frame": "moved", "attachment": 2,
+            "node": {"tree_id": fork_tree, "agent_id": fork_tree}, "request_id": DRAFT})
+    );
     assert!(saved(&sockets)["node"].is_null());
     expected["account"] = json!("acct");
     assert_eq!(sockets.host().object_reads.take()[2].1, expected);
@@ -3372,4 +3427,565 @@ async fn a_due_retry_refreshes_its_socket_and_a_later_one_waits() {
     assert_eq!(tags(&sent(&sockets)), [["directory"]]);
     assert!(saved(&sockets).get("retry").is_none());
     assert_eq!(peer_sent(&sockets, later), NOTHING);
+}
+
+fn fork_intent(id: u64) -> String {
+    intent(
+        id,
+        &json!({"kind": "fork_session", "body": {"compact": false}}),
+        &[],
+    )
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_fork_whose_line_is_not_admitted_is_refused_as_an_operation() {
+    let sockets = attached(None);
+    sockets.host().answer("fork_source", Some(fork_source()));
+    // A Line that is not admitted answers with its admission instead.
+    sockets
+        .host()
+        .answer("export_history", Some(json!({"kind": "retry_later"})));
+    sockets
+        .route(&0, &fork_intent(1), false, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        reply(&sockets)["outcome"],
+        json!({"refused": {"refusal": "session_unavailable",
+            "detail": "hosted session operation refused"}})
+    );
+    assert_eq!(sockets.host().reads(), ["fork_source", "export_history"]);
+
+    let child = sockets_on_child();
+    child
+        .route(&0, &fork_intent(2), false, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        reply(&child)["outcome"]["refused"]["detail"],
+        "intent requires a root attachment"
+    );
+    assert_eq!(child.host().reads(), Vec::<String>::new());
+}
+
+fn delete_busy() -> Value {
+    json!({"refused": {"refusal": "session_lifecycle_refused", "session": "s1",
+        "reason": {"reason": "busy", "turn": true, "children": [], "children_truncated": false,
+            "processes": [], "processes_truncated": false, "state_unknown": false}}})
+}
+
+fn delete_request(id: u64) -> String {
+    request(id, &json!({"op": "delete_session", "session": "s1"}))
+}
+
+fn pending_delivery(sockets: &HomeSockets<Host>) {
+    sockets
+        .run(|home| {
+            home.object.sql().run(
+                "INSERT INTO object_protocol_outbox VALUES(?1,1,'m','{}')",
+                &[crate::hosted::cloud::sql::Bind::Text(&format!(
+                    "tree:{TREE}"
+                ))],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_delete_with_a_delivery_to_its_tree_is_busy_and_forgets_nothing() {
+    // A delivery already waiting keeps the tree open.
+    let waiting = attached(None);
+    project_listed(&waiting);
+    pending_delivery(&waiting);
+    waiting
+        .route(&0, &delete_request(1), false, false)
+        .await
+        .unwrap();
+    assert_eq!(reply(&waiting)["outcome"], delete_busy());
+    assert_eq!(waiting.host().reads(), Vec::<String>::new());
+
+    // One that arrives while the tree closes leaves the session listed and
+    // the tree unforgotten.
+    let racing = attached(None);
+    project_listed(&racing);
+    racing.host().outbox_on_close.set(true);
+    racing.host().answer("close_for_delete", Some(json!(true)));
+    racing
+        .route(&0, &delete_request(2), false, false)
+        .await
+        .unwrap();
+    assert_eq!(reply(&racing)["outcome"], delete_busy());
+    assert_eq!(racing.host().reads(), ["close_for_delete"]);
+    assert_eq!(saved(&racing)["node"]["attachment"], 2);
+    assert!(
+        racing
+            .run(|home| home.find_session("s1"))
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_delete_keeps_waiting_while_its_line_delivers() {
+    let sockets = attached(None);
+    project_listed(&sockets);
+    let host = sockets.host();
+    // Nothing was withdrawn, but the line is idle once it delivers.
+    host.edit_applies.set(None);
+    host.answers(
+        "close_for_delete",
+        vec![Some(json!(false)), Some(json!(false)), Some(json!(true))],
+    );
+    host.answer("root_line", Some(json!("line:l1")));
+    host.answer("deliver_now", Some(json!(true)));
+    sockets
+        .route(&0, &delete_request(1), false, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        sent(&sockets)[1][0]["outcome"],
+        json!({"ok": {"answer": "deleted", "session": "s1"}})
+    );
+    assert_eq!(host.now.get(), NOW + 100);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_delete_without_a_root_line_or_an_attachment_on_the_session() {
+    // A tree that will not close and names no root line stays busy.
+    let lineless = attached(None);
+    project_listed(&lineless);
+    lineless
+        .host()
+        .answer("close_for_delete", Some(json!(false)));
+    lineless.host().answer("root_line", None);
+    lineless
+        .route(&0, &delete_request(1), false, false)
+        .await
+        .unwrap();
+    assert_eq!(reply(&lineless)["outcome"], delete_busy());
+    assert_eq!(lineless.host().reads(), ["close_for_delete", "root_line"]);
+    assert!(lineless.host().edits.borrow().is_empty());
+
+    // A socket attached elsewhere deletes the session without a detach.
+    let elsewhere = sockets(
+        json!({"generation": "1", "node": {"tree_id": "other", "agent_id": "other",
+        "attachment": 3, "seq": 0, "turn": null}}),
+    );
+    project_listed(&elsewhere);
+    elsewhere
+        .host()
+        .answer("close_for_delete", Some(json!(true)));
+    elsewhere
+        .route(&0, &delete_request(2), false, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        reply(&elsewhere)["outcome"],
+        json!({"ok": {"answer": "deleted", "session": "s1"}})
+    );
+    assert_eq!(saved(&elsewhere)["node"]["tree_id"], "other");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_revoked_connection_cannot_stop_or_release_a_listed_session() {
+    for op in ["stop_session", "release_session"] {
+        let sockets = attached(None);
+        project_listed(&sockets);
+        let other = peer(&sockets, "p", json!({}));
+        admit(&sockets, &["bob"]);
+        sockets
+            .route(
+                &0,
+                &request(3, &json!({"op": op, "session": "s1"})),
+                false,
+                false,
+            )
+            .await
+            .unwrap();
+        settle(&sockets).await;
+        assert_eq!(sent(&sockets), NOTHING, "{op}");
+        assert_eq!(closed(&sockets), Some((1008, "access revoked".to_owned())));
+        assert!(sockets.host().tree_requests.borrow().is_empty(), "{op}");
+        assert!(sockets.host().process_stops.borrow().is_empty(), "{op}");
+        assert_eq!(peer_sent(&sockets, other), NOTHING, "{op}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_idle_session_is_released_and_its_attachment_detached() {
+    let sockets = attached(None);
+    project_listed(&sockets);
+    sockets
+        .route(
+            &0,
+            &request(5, &json!({"op": "release_session", "session": "s1"})),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    let frames = sent(&sockets);
+    assert_eq!(tags(&frames), [["detached"], ["response"]]);
+    assert_eq!(frames[1][0]["outcome"], json!({"ok":{"answer":"released"}}));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_idle_interrupt_resets_nothing_unless_its_withdraw_applied() {
+    let interrupt = json!({"kind": "interrupt"});
+    let refused = attached(None);
+    refused.host().edit_applies.set(Some(false));
+    refused
+        .route(&0, &intent(6, &interrupt, &[]), false, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        reply(&refused)["outcome"],
+        json!({"ok":{"answer":"accepted","duplicate":false}})
+    );
+    assert_eq!(saved(&refused)["node"]["seq"], 5);
+
+    let lineless = sockets(
+        json!({"generation": "1", "node": {"tree_id": TREE, "agent_id": TREE,
+        "attachment": 2, "seq": 5, "turn": null}}),
+    );
+    lineless
+        .route(&0, &intent(6, &interrupt, &[]), false, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        reply(&lineless)["outcome"],
+        json!({"ok":{"answer":"accepted","duplicate":false}})
+    );
+    assert!(lineless.host().edits.borrow().is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_node_interrupt_aimed_at_the_root_interrupts_its_turn() {
+    let sockets = attached(Some(TURN));
+    *sockets.host().tree_receipt.borrow_mut() = json!({"kind": "reserved"});
+    let interrupt = json!({"kind": "interrupt_topology_node", "body": {"agent_id": TREE}});
+    sockets
+        .route(&0, &intent(8, &interrupt, &[]), false, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        reply(&sockets)["outcome"],
+        json!({"ok":{"answer":"accepted","duplicate":false}})
+    );
+    let (kind, request) = sockets.host().tree_requests.take().pop().unwrap();
+    assert_eq!(
+        (kind.as_str(), &request["turn"]),
+        ("stop_session", &json!(TURN))
+    );
+    assert!(sockets.host().process_stops.borrow().is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_session_stop_answers_its_receipt_unless_the_tree_accepted_it() {
+    let stop = request(9, &json!({"op": "stop_session", "session": "s1"}));
+    for (receipt, outcome) in [
+        (
+            json!({"kind": "reserved"}),
+            json!({"ok":{"answer":"accepted","duplicate":false}}),
+        ),
+        (
+            json!({"kind": "rejected", "code": "grant_denied", "message": "no"}),
+            json!({"refused":{"refusal":"out_of_reach"}}),
+        ),
+    ] {
+        let sockets = attached(Some(TURN));
+        project_listed(&sockets);
+        running(&sockets, &[Some(TURN)]);
+        *sockets.host().tree_receipt.borrow_mut() = receipt;
+        sockets.route(&0, &stop, false, false).await.unwrap();
+        assert_eq!(reply(&sockets)["outcome"], outcome);
+        // The processes stop either way, and nothing waits for the turn.
+        assert_eq!(sockets.host().process_stops.take().len(), 1);
+        assert_eq!(sockets.host().now.get(), NOW);
+    }
+
+    // A turn that cannot be read while waiting proves nothing.
+    let sockets = attached(Some(TURN));
+    project_listed(&sockets);
+    running(&sockets, &[Some(TURN), Some(UNREADABLE), None]);
+    sockets.route(&0, &stop, false, false).await.unwrap();
+    assert_eq!(
+        reply(&sockets)["outcome"],
+        json!({"refused":{"refusal":"session_unavailable",
+            "detail":"outcome unknown; read state before retrying"}})
+    );
+    assert_eq!(sockets.host().now.get(), NOW);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_topology_too_large_for_one_frame_is_not_sent() {
+    let sockets = attached(None);
+    let mut tree = topology_tree(4);
+    tree["nodes"] = json!([{"agent_id": TREE, "label": "x".repeat(1024 * 1024)}]);
+    sockets.host().answer("topology", Some(tree));
+    sockets
+        .route(
+            &0,
+            &intent(7, &json!({"kind": "refresh_topology_tree"}), &[]),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        reply(&sockets)["outcome"],
+        json!({"ok":{"answer":"accepted","duplicate":false}})
+    );
+    let node = &saved(&sockets)["node"];
+    assert_eq!((&node["seq"], node.get("topologyRev")), (&json!(5), None));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn call_detail_bounds_the_agent_and_sends_the_target_when_the_line_fails() {
+    let sockets = attached(None);
+    project_listed(&sockets);
+    let detail = |agent: &str| {
+        json!({"kind": "request_call_detail", "body": {"call_id": "c", "session_id": "s1",
+            "agent_id": agent}})
+    };
+    sockets
+        .route(&0, &intent(7, &detail(&"a".repeat(129)), &[]), false, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        reply(&sockets)["outcome"]["refused"]["refusal"],
+        "malformed"
+    );
+    assert_eq!(sockets.host().reads(), Vec::<String>::new());
+
+    let target = json!({"kind": "line", "line": "line:l2", "preview": null});
+    sockets.host().answer("call_target", Some(target.clone()));
+    sockets
+        .route(&0, &intent(8, &detail("c1"), &[]), false, false)
+        .await
+        .unwrap();
+    let frames = sent(&sockets);
+    assert_eq!(tags(&frames), [["response"], ["event"]]);
+    assert_eq!(sockets.host().reads(), ["call_target", "call_detail"]);
+    assert_eq!(
+        frames[1][0]["observation"]["body"],
+        json!({"session_id": "s1", "call_id": "c", "agent_id": "c1", "outcome": {"unavailable":
+            {"reason": "call detail unavailable: the agent's line did not answer"}}})
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failing_platform_call_fails_the_request_after_any_answer() {
+    // Peers cannot be listed: the release is refused after its detach.
+    let release = attached(None);
+    project_listed(&release);
+    running(&release, &[None]);
+    release.host().fails.borrow_mut().push("sockets");
+    release
+        .route(
+            &0,
+            &request(5, &json!({"op": "release_session", "session": "s1"})),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    let frames = sent(&release);
+    assert_eq!(tags(&frames), [["detached"], ["response"]]);
+    assert_eq!(
+        frames[1][0]["outcome"]["refused"]["detail"],
+        "hosted session operation refused"
+    );
+    assert!(saved(&release)["node"].is_null());
+
+    // Nor for a rename's directory change, which is already committed.
+    let rename = sockets(json!({"generation": "1"}));
+    project(&rename);
+    rename.host().fails.borrow_mut().push("sockets");
+    let op = json!({"op": "rename_session", "session": "s1", "title": "named"});
+    rename
+        .route(&0, &request(3, &op), false, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        reply(&rename)["outcome"]["refused"]["detail"],
+        "hosted session operation refused"
+    );
+
+    // A bye whose close fails fails the message.
+    let bye = sockets(json!({"generation": "1"}));
+    bye.host().fails.borrow_mut().push("close");
+    let line = json!({"frame": "bye"}).to_string();
+    assert!(bye.route(&0, &line, false, false).await.is_err());
+    assert_eq!(tags(&sent(&bye)), [["bye"]]);
+
+    // A buffer that cannot be read sends nothing, its refusal neither.
+    let unbuffered = sockets(json!({"generation": "1"}));
+    unbuffered.host().fails.borrow_mut().push("buffered");
+    assert!(unbuffered.route(&0, &ping(4), false, false).await.is_err());
+    assert_eq!(sent(&unbuffered), NOTHING);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn operation_ids_match_the_old_binding_for_any_request_id() {
+    let sockets = sockets(
+        json!({"generation": "1", "conn": "00000000-0000-4000-8000-0000000000c1",
+        "node": {"tree_id": TREE, "agent_id": TREE, "attachment": 2, "seq": 5, "turn": null}}),
+    );
+    sockets
+        .route(
+            &0,
+            &intent(u64::MAX, &json!({"kind": "stop_all_topology"}), &[]),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    let (_, request) = sockets.host().tree_requests.take().pop().unwrap();
+    assert_eq!(
+        request["request_id"],
+        "2538b3ea-d8ed-55f8-7025-8313e48ee5cc"
+    );
+}
+
+/// The view a commit's refresh reads: a `baseline`, or a patch, from `seq`.
+fn committed_view(seq: u64, baseline: bool) -> Value {
+    json!({"cursor": "4", "seq": seq, "line": "l1", "baseline": baseline, "frames": []})
+}
+
+/// The Tree reads made since the last call, by operation and tree.
+fn tree_reads(host: &Host) -> Vec<(String, Value)> {
+    host.object_reads
+        .take()
+        .into_iter()
+        .map(|(operation, arguments)| (operation, arguments[0].clone()))
+        .collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn facts_delivered_together_are_read_once_by_the_first_refresh() {
+    let sockets = attached(None);
+    let host = sockets.host();
+    host.answer("wire_attach", Some(committed_view(6, false)));
+    sockets.tree_changed(TREE).unwrap();
+    let mut drain = host.tasks.take().pop().unwrap();
+    // The drain yields before it reads the Tree, so the next fact lands
+    // first and that read already holds it.
+    let pending = drain
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_pending();
+    assert!(pending && host.object_reads.borrow().is_empty());
+    sockets.tree_changed(TREE).unwrap();
+    assert!(host.tasks.borrow().is_empty(), "one drain serves both");
+    drain.await;
+    assert_eq!(tree_reads(host)[0], ("wire_attach".to_owned(), json!(TREE)));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_slow_failed_refresh_is_retried_from_when_it_failed() {
+    let sockets = attached(None);
+    let host = sockets.host();
+    // No view answers: the read fails after 900 ms.
+    host.read_ms.set(900);
+    let noted = Noted {
+        committed: true,
+        ..Noted::default()
+    };
+    assert!(!sockets.refreshed(&0, noted).await.unwrap());
+    assert_eq!(saved(&sockets)["retry"], NOW + 900 + 500);
+    assert_eq!(host.armed.take(), [NOW + 900 + 500]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_baseline_without_a_held_queue_has_the_alarm_read_it() {
+    let sockets = attached(None);
+    let host = sockets.host();
+    host.answer("wire_attach", Some(committed_view(6, true)));
+    let noted = Noted {
+        committed: true,
+        ..Noted::default()
+    };
+    assert!(sockets.refreshed(&0, noted).await.unwrap());
+    // A refresh a Tree's fact started does not read the line.
+    assert_eq!(saved(&sockets)["retry"], NOW);
+    assert_eq!(host.armed.take(), [NOW]);
+    assert_eq!(tree_reads(host), [("wire_attach".to_owned(), json!(TREE))]);
+    // The due retry reads it and sends it.
+    let mut view = queue_view(&[("q", 1, "later")]);
+    view["mark"] = json!({"generation": "1", "seq": 1});
+    host.answer("queue", Some(view));
+    sockets.refreshed(&0, Noted::default()).await.unwrap();
+    assert!(saved(&sockets).get("retry").is_none());
+    let frames = sent(&sockets);
+    let last = &frames.last().unwrap()[0];
+    assert_eq!(last["observation"]["kind"], "queue_snapshot");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_baseline_resends_the_held_queue_and_a_patch_does_not() {
+    let sockets = attached(None);
+    let host = sockets.host();
+    let mark = json!({"generation": "1", "seq": 1}).to_string();
+    let view = queue_view(&[("q", 1, "later")]).to_string();
+    let tree = format!("tree:{TREE}");
+    sockets.queue_changed(&tree, "l1", &mark, &view).unwrap();
+    let queue = Noted {
+        queue: true,
+        ..Noted::default()
+    };
+    sockets.refreshed(&0, queue).await.unwrap();
+    assert_eq!(tags(&sent(&sockets)), [["event"]]);
+    let committed = || Noted {
+        committed: true,
+        ..Noted::default()
+    };
+    host.answer("wire_attach", Some(committed_view(6, false)));
+    sockets.refreshed(&0, committed()).await.unwrap();
+    assert!(tags(&sent(&sockets)).iter().all(Vec::is_empty));
+    // A baseline replaces the client's queue too.
+    host.answer("wire_attach", Some(committed_view(7, true)));
+    sockets.refreshed(&0, committed()).await.unwrap();
+    let frames = sent(&sockets);
+    let last = &frames.last().unwrap()[0];
+    assert_eq!(last["observation"]["kind"], "queue_snapshot");
+    assert_eq!(last["seq"], 8);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_commit_refreshes_only_the_sockets_attached_to_its_tree() {
+    let sockets = attached(None);
+    let host = sockets.host();
+    let other = "00000000-0000-4000-8000-000000000021";
+    let elsewhere = peer(
+        &sockets,
+        "p",
+        json!({"node": {"tree_id": other, "agent_id": other, "attachment": 2,
+        "seq": 5, "turn": null, "line": "l2"}}),
+    );
+    host.answer("wire_attach", Some(committed_view(6, false)));
+    sockets.tree_changed(TREE).unwrap();
+    settle(&sockets).await;
+    assert_eq!(tree_reads(host), [("wire_attach".to_owned(), json!(TREE))]);
+    assert_eq!(peer_sent(&sockets, elsewhere), NOTHING);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_message_queued_while_a_refresh_fails_is_still_answered() {
+    let sockets = attached(None);
+    let host = sockets.host();
+    resave(&sockets, "helloBy", Value::Null);
+    sockets.tree_changed(TREE).unwrap();
+    let mut drain = host.tasks.take().pop().unwrap();
+    let pending = drain
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+        .is_pending();
+    assert!(pending);
+    sockets.message(&0, Some(ping(1))).await;
+    // No view answers, so the refresh fails; the drain answers the ping.
+    drain.await;
+    assert_eq!(saved(&sockets)["retry"], NOW + 500);
+    assert_eq!(sent(&sockets), [[pong(1)]]);
 }
