@@ -28,6 +28,9 @@ pub use plakous_model::redaction as preview;
 /// selected for a session by this crate.
 #[doc(hidden)]
 pub mod runner {
+    /// The skill-root read rules a local `read` and the runner's
+    /// `read_skill_slice` answer share (spec 04 §2.1).
+    pub use crate::environment::runner::skill_files;
     pub use crate::environment::runner::{
         PlacementGate, RunnerBackend, RunnerCall, RunnerCallFuture, RunnerClass, RunnerExtension,
         RunnerFailure, RunnerLink, RunnerOpenFuture, RunnerSecretResolver, RunnerServices,

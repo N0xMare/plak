@@ -2,6 +2,7 @@ use crate::packs::files::text::{
     PLAKOUS_TOOL_READ_BINARY, PLAKOUS_TOOL_READ_DESCRIPTION, PLAKOUS_TOOL_READ_OFFSET_PAST_EOF,
 };
 use plakous_model::{ToolConcurrency, ToolDefinition, ToolEffect};
+use plakous_tools::internal::runner::skill_files;
 use plakous_tools::object_schema;
 use plakous_tools::{MAX_STANDARD_TEXT_BYTES, READ_CAPABILITY_NAME};
 use plakous_tools::{StandardOutput, standard_definition};
@@ -20,7 +21,7 @@ use std::sync::Arc;
 use crate::packs::files::relative_workspace_path;
 
 mod image;
-pub(crate) mod skill_root;
+mod skill_root;
 
 #[derive(Clone)]
 pub(super) struct ReadFileTool {
@@ -275,13 +276,13 @@ async fn read_leading_lines(
     }
     let wanted_lines = start_line.saturating_sub(1).saturating_add(limit);
     if context.workspace().relative_input(&args.path).is_err()
-        && let Some(root) = skill_root::containing_root(&reader.skill_roots, &args.path)
+        && let Some(root) = skill_files::containing_root(&reader.skill_roots, &args.path)
     {
         let (bytes, complete) = match &reader.skill_runner {
             Some(runner) => {
                 skill_root::read_on_runner(context, runner, root, &args.path, wanted_lines).await?
             }
-            None => skill_root::read_leading(root, &args.path, wanted_lines)?,
+            None => skill_files::read_leading(root, &args.path, wanted_lines)?,
         };
         return Ok(ReadSource::Text(LeadingBytes {
             revision: None,

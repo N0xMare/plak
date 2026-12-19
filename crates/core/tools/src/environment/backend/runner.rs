@@ -12,6 +12,7 @@ mod service;
 mod services;
 mod sessions;
 mod sessions_wire;
+pub mod skill_files;
 mod wire;
 
 use std::future::Future;

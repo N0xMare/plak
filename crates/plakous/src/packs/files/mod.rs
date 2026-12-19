@@ -21,8 +21,6 @@ use std::sync::Arc;
 
 use edit::{EditTool, WriteTool};
 use read::ReadFileTool;
-#[doc(hidden)]
-pub use read::skill_root::SkillFileIdentity;
 
 fn relative_workspace_path(
     context: &ToolContext,
@@ -215,19 +213,6 @@ impl FilesToolPack {
     pub const fn read_only(mut self) -> Self {
         self.read_only = true;
         self
-    }
-
-    /// The runner extension's bounded, read-only user-skill file operation.
-    ///
-    /// # Errors
-    /// Refuses paths outside `root`, escaping links and non-regular files.
-    #[doc(hidden)]
-    pub fn read_skill_slice(
-        root: &Path,
-        path: &Path,
-        offset: u64,
-    ) -> Result<(Vec<u8>, bool, SkillFileIdentity), ToolRuntimeError> {
-        read::skill_root::read_slice(root, path, offset)
     }
 }
 

@@ -136,9 +136,8 @@ fn answer_node(
             .get("offset")
             .and_then(Value::as_u64)
             .ok_or(ServeFailure::Unsupported)?;
-        let (slice, complete, identity) =
-            plakous::tools::FilesToolPack::read_skill_slice(&root, &path, offset)
-                .map_err(|error| refused_skill(error.message().as_str()))?;
+        let (slice, complete, identity) = runner::skill_files::read_slice(&root, &path, offset)
+            .map_err(|error| refused_skill(error.message().as_str()))?;
         return Ok(json!({"bytes": hex(&slice), "complete": complete, "identity": identity}));
     }
     let path = path_of(question.get("path")).ok_or(ServeFailure::Unsupported)?;
