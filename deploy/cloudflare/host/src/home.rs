@@ -4,13 +4,15 @@ use std::rc::Rc;
 use base64::Engine as _;
 use js_sys::{Array, Function, Promise};
 use plakd_core::digest_parts;
-use plakd_core::home::socket::{Connection, HomeBinding, HomeHost, HomeSockets, Submitted};
+use plakd_core::home::socket::{
+    Connection, HomeBinding, HomeHost, HomeSockets, NodeRequest, ProcessStop, Submitted,
+};
 use plakd_core::home::wire;
 use plakd_core::home::{
     CloseNode, DirectoryProjection, DocumentRefusal, ForkSession, HistoryBatch, HistoryToolCall,
     Home, HomeTransaction, IngressIdentity, McpListingReport, NewSession, PairingChange,
-    PairingProof, RunnerPin, SessionExport, SettingsUpdate, StagedImageInput, StopSession,
-    SubmitSession, UsageEvent,
+    PairingProof, RunnerPin, SessionCreation, SessionExport, SessionStop, SettingsUpdate,
+    StagedImageInput, StopSession, SubmitSession, UsageEvent,
 };
 use plakd_core::line::actor::LocalFuture;
 use plakd_core::runner::workspace::WorkspaceVerdict;
@@ -355,10 +357,6 @@ impl HomeActivation {
 
     pub fn wire_queue(attachment: u64, seq: u64, items: &str) -> JsResult<String> {
         Ok(wire::queue_snapshot(attachment, seq, items)?)
-    }
-
-    pub fn wire_prompt_correlation_reset(attachment: u64, seq: u64) -> JsResult<String> {
-        Ok(wire::prompt_correlation_reset(attachment, seq)?)
     }
 
     pub fn wire_queue_edit(
@@ -713,6 +711,20 @@ extern "C" {
         request: &str,
         images: Option<String>,
     ) -> Promise;
+    /// One edit of the line's queue; its result as JSON text.
+    #[wasm_bindgen(method, js_name = editQueue)]
+    fn edit_queue(this: &HomePlatform, line: &str, edit: &str) -> Promise;
+    #[wasm_bindgen(method)]
+    fn sleep(this: &HomePlatform, ms: u32) -> Promise;
+    /// Home's receipt (JSON text) of one Tree request (JSON): `new_session`,
+    /// `stop_session`, `close_node`, `interrupt_node` or `stop_all`.
+    #[wasm_bindgen(method, js_name = treeRequest)]
+    fn tree_request(this: &HomePlatform, kind: &str, identity: &str, request: &str) -> Promise;
+    /// The wire reply kind of a process stop (JSON).
+    #[wasm_bindgen(method, js_name = stopProcesses)]
+    fn stop_processes(this: &HomePlatform, identity: &str, stop: &str) -> Promise;
+    #[wasm_bindgen(method)]
+    fn released(this: &HomePlatform, socket: &JsValue, tree: &str);
 }
 
 struct SocketHost {
@@ -767,6 +779,31 @@ impl HomeHost for SocketHost {
         self.platform.close(socket, code, reason);
     }
 
+    fn edit_queue<'a>(
+        &'a self,
+        line: &'a str,
+        edit: &'a plakd_core::line::QueueEdit,
+    ) -> LocalFuture<'a, Result<Option<bool>>> {
+        #[derive(serde::Deserialize)]
+        struct Edited {
+            kind: String,
+            #[serde(default)]
+            applied: bool,
+        }
+        Box::pin(async move {
+            let edit = serde_json::to_string(edit)?;
+            let edited: Edited = read_json(self.platform.edit_queue(line, &edit)).await?;
+            Ok((edited.kind == "edited").then_some(edited.applied))
+        })
+    }
+
+    fn sleep(&self, ms: u32) -> LocalFuture<'_, ()> {
+        let promise = self.platform.sleep(ms);
+        Box::pin(async move {
+            let _ = JsFuture::from(promise).await;
+        })
+    }
+
     fn root_turn<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
         let promise = self.platform.root_turn(tree);
         Box::pin(async move {
@@ -807,6 +844,69 @@ impl HomeBinding for SocketHost {
             let request = serde_json::to_string(request)?;
             read_json(self.platform.submit_session(&identity, &request, images)).await
         })
+    }
+
+    fn new_session<'a>(
+        &'a self,
+        identity: &'a IngressIdentity,
+        request: &'a NewSession,
+    ) -> LocalFuture<'a, Result<SessionCreation>> {
+        Box::pin(self.tree_request("new_session", identity, request))
+    }
+
+    fn stop_session<'a>(
+        &'a self,
+        identity: &'a IngressIdentity,
+        request: &'a StopSession,
+    ) -> LocalFuture<'a, Result<SessionStop>> {
+        Box::pin(self.tree_request("stop_session", identity, request))
+    }
+
+    fn node_request<'a>(
+        &'a self,
+        identity: &'a IngressIdentity,
+        kind: NodeRequest,
+        request: &'a CloseNode,
+    ) -> LocalFuture<'a, Result<SessionStop>> {
+        let kind = match kind {
+            NodeRequest::Close => "close_node",
+            NodeRequest::Interrupt => "interrupt_node",
+            NodeRequest::StopAll => "stop_all",
+        };
+        Box::pin(self.tree_request(kind, identity, request))
+    }
+
+    fn stop_processes<'a>(
+        &'a self,
+        identity: &'a IngressIdentity,
+        stop: &'a ProcessStop,
+    ) -> LocalFuture<'a, Result<String>> {
+        Box::pin(async move {
+            let identity = serde_json::to_string(identity)?;
+            let stop = serde_json::to_string(stop)?;
+            JsFuture::from(self.platform.stop_processes(&identity, &stop))
+                .await
+                .map_err(|_| Error::Protocol("the process stop failed"))?
+                .as_string()
+                .ok_or(Error::Protocol("a process stop answered no kind"))
+        })
+    }
+
+    fn released(&self, socket: &JsValue, tree: &str) {
+        self.platform.released(socket, tree);
+    }
+}
+
+impl SocketHost {
+    async fn tree_request<T: DeserializeOwned>(
+        &self,
+        kind: &str,
+        identity: &IngressIdentity,
+        request: &impl Serialize,
+    ) -> Result<T> {
+        let identity = serde_json::to_string(identity)?;
+        let request = serde_json::to_string(request)?;
+        read_json(self.platform.tree_request(kind, &identity, &request)).await
     }
 }
 

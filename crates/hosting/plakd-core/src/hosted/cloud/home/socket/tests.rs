@@ -10,12 +10,13 @@ use serde_json::{Value, json};
 
 use super::super::wire::GatewayAccount;
 use super::super::{
-    DirectoryProjection, Home, IngressIdentity, PairingChange, PairingProof, RunnerPin,
-    StagedImageInput, SubmitSession,
+    CloseNode, DirectoryProjection, Home, IngressIdentity, NewSession, PairingChange, PairingProof,
+    RunnerPin, SessionCreation, SessionStop, StagedImageInput, StopSession, SubmitSession,
 };
-use super::{Connection, HomeBinding, HomeHost, HomeSockets, Submitted};
+use super::{Connection, HomeBinding, HomeHost, HomeSockets, NodeRequest, ProcessStop, Submitted};
 use crate::hosted::cloud::Result;
 use crate::hosted::cloud::Stream;
+use crate::hosted::cloud::line::QueueEdit;
 use crate::hosted::cloud::line::actor::LocalFuture;
 use crate::hosted::cloud::sql::{Database, NativeDatabase, Sql as _};
 
@@ -31,7 +32,17 @@ struct Host {
     closed: RefCell<Option<(u16, String)>>,
     changed: RefCell<Vec<String>>,
     presence: BTreeMap<String, bool>,
-    root_turn: Option<String>,
+    /// The root turn each read answers, the last one repeating.
+    root_turns: RefCell<Vec<Option<String>>>,
+    /// Whether a queue edit applies, or none when the line refuses it.
+    edit_applies: Option<bool>,
+    edits: RefCell<Vec<(String, QueueEdit)>>,
+    /// Each Tree request as `kind` and its JSON, answered with `tree_receipt`.
+    tree_requests: RefCell<Vec<(String, Value)>>,
+    tree_receipt: RefCell<Value>,
+    process_stops: RefCell<Vec<Value>>,
+    stop_reply: RefCell<String>,
+    released: RefCell<Vec<String>>,
     /// The receipt each submission is answered with.
     receipt: RefCell<Value>,
     submitted: RefCell<Vec<(SubmitSession, Vec<StagedImageInput>)>>,
@@ -76,7 +87,32 @@ impl HomeHost for Host {
     }
 
     fn root_turn<'a>(&'a self, _: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
-        Box::pin(async { Ok(self.root_turn.clone()) })
+        Box::pin(async {
+            let mut turns = self.root_turns.borrow_mut();
+            Ok(if turns.len() > 1 {
+                turns.remove(0)
+            } else {
+                turns.first().cloned().flatten()
+            })
+        })
+    }
+
+    fn edit_queue<'a>(
+        &'a self,
+        line: &'a str,
+        edit: &'a QueueEdit,
+    ) -> LocalFuture<'a, Result<Option<bool>>> {
+        Box::pin(async move {
+            self.edits
+                .borrow_mut()
+                .push((line.to_owned(), edit.clone()));
+            Ok(self.edit_applies)
+        })
+    }
+
+    fn sleep(&self, ms: u32) -> LocalFuture<'_, ()> {
+        self.now.set(self.now.get() + i64::from(ms));
+        Box::pin(async {})
     }
 }
 
@@ -114,6 +150,62 @@ impl HomeBinding for Host {
             // The binding answers in the JSON its reservation returns.
             Ok(serde_json::from_value(self.receipt.borrow().clone())?)
         })
+    }
+
+    fn new_session<'a>(
+        &'a self,
+        _: &'a IngressIdentity,
+        request: &'a NewSession,
+    ) -> LocalFuture<'a, Result<SessionCreation>> {
+        Box::pin(async move { self.tree_request("new_session", request) })
+    }
+
+    fn stop_session<'a>(
+        &'a self,
+        _: &'a IngressIdentity,
+        request: &'a StopSession,
+    ) -> LocalFuture<'a, Result<SessionStop>> {
+        Box::pin(async move { self.tree_request("stop_session", request) })
+    }
+
+    fn node_request<'a>(
+        &'a self,
+        _: &'a IngressIdentity,
+        kind: NodeRequest,
+        request: &'a CloseNode,
+    ) -> LocalFuture<'a, Result<SessionStop>> {
+        Box::pin(async move { self.tree_request(&format!("{kind:?}"), request) })
+    }
+
+    fn stop_processes<'a>(
+        &'a self,
+        _: &'a IngressIdentity,
+        stop: &'a ProcessStop,
+    ) -> LocalFuture<'a, Result<String>> {
+        Box::pin(async move {
+            self.process_stops
+                .borrow_mut()
+                .push(serde_json::to_value(stop)?);
+            Ok(self.stop_reply.borrow().clone())
+        })
+    }
+
+    fn released(&self, (): &(), tree: &str) {
+        self.released.borrow_mut().push(tree.to_owned());
+    }
+}
+
+impl Host {
+    fn tree_request<T: serde::de::DeserializeOwned>(
+        &self,
+        kind: &str,
+        request: &impl serde::Serialize,
+    ) -> Result<T> {
+        let request = serde_json::to_value(request)?;
+        self.tree_requests
+            .borrow_mut()
+            .push((kind.to_owned(), request));
+        Ok(serde_json::from_value(self.tree_receipt.borrow().clone())?)
     }
 }
 
@@ -160,7 +252,14 @@ fn sockets(extra: Value) -> HomeSockets<Host> {
         closed: RefCell::new(None),
         changed: RefCell::new(Vec::new()),
         presence: BTreeMap::from([("away".to_owned(), false)]),
-        root_turn: None,
+        root_turns: RefCell::new(vec![None]),
+        edit_applies: Some(true),
+        edits: RefCell::new(Vec::new()),
+        tree_requests: RefCell::new(Vec::new()),
+        tree_receipt: RefCell::new(json!({"kind": "settled", "outcome": "accepted"})),
+        process_stops: RefCell::new(Vec::new()),
+        stop_reply: RefCell::new("accepted".to_owned()),
+        released: RefCell::new(Vec::new()),
         receipt: RefCell::new(json!({"kind": "settled", "outcome": "accepted"})),
         submitted: RefCell::new(Vec::new()),
     };
@@ -857,5 +956,323 @@ async fn requests_refused_on_decoding_are_answered_malformed() {
     assert_eq!(
         sent(&sockets)[0]["outcome"]["refused"],
         json!({"refusal": "malformed", "detail": "invalid process or agent id"})
+    );
+}
+
+/// Home's directory row for session `s1` of `TREE`, as a Tree projects it.
+fn project_listed(sockets: &HomeSockets<Host>) {
+    let projection = DirectoryProjection {
+        proto: 1,
+        stream: Stream {
+            src: format!("tree:{TREE}"),
+            dst: "home".into(),
+        },
+        revision: 1,
+        body: Some(json!({"session": "s1", "node": {"tree_id": TREE, "agent_id": TREE}})),
+    };
+    sockets
+        .run(|home| home.project_directory(&projection))
+        .unwrap();
+}
+
+fn running(sockets: &HomeSockets<Host>, turns: &[Option<&str>]) {
+    *sockets.host().root_turns.borrow_mut() =
+        turns.iter().map(|turn| turn.map(str::to_owned)).collect();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_session_stop_answers_stopped_once_its_turn_has_ended() {
+    let sockets = attached(Some(TURN));
+    project_listed(&sockets);
+    let stop = request(9, &json!({"op": "stop_session", "session": "s1"}));
+    // The turn is still running at the stop and at the first look.
+    running(&sockets, &[Some(TURN), Some(TURN), None]);
+    assert!(sockets.route(&(), &stop, false).await.unwrap());
+    assert_eq!(
+        sent(&sockets)[0]["outcome"],
+        json!({"ok":{"answer":"stopped","runner_pending":false}})
+    );
+    let (kind, request) = sockets.host().tree_requests.take().pop().unwrap();
+    assert_eq!(kind, "stop_session");
+    assert_eq!(
+        request,
+        json!({"request_id": "54228563-27ed-b72e-1ff9-cf6204e45456", "tree_id": TREE, "turn": TURN}),
+        "the operation id is the connection's request id, hashed"
+    );
+    assert_eq!(
+        sockets.host().process_stops.take(),
+        [json!({"tree_id": TREE, "agent": null, "id": null, "interrupt": false})]
+    );
+
+    // A turn that outlives the wait is not proof of a stop.
+    running(&sockets, &[Some(TURN)]);
+    let start = sockets.host().now.get();
+    sockets.route(&(), &stop, false).await.unwrap();
+    assert_eq!(
+        sent(&sockets)[0]["outcome"]["refused"],
+        json!({"refusal":"session_unavailable",
+            "detail":"outcome unknown; read state before retrying"})
+    );
+    assert_eq!(sockets.host().now.get() - start, 2_000);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_idle_session_stops_its_processes_and_an_unlisted_one_is_unknown() {
+    let sockets = attached(None);
+    project_listed(&sockets);
+    sockets
+        .route(
+            &(),
+            &request(3, &json!({"op": "stop_session", "session": "s1"})),
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(sent(&sockets)[0]["outcome"]["ok"]["answer"], "stopped");
+    assert!(sockets.host().tree_requests.borrow().is_empty());
+    assert_eq!(sockets.host().process_stops.take().len(), 1);
+
+    sockets
+        .route(
+            &(),
+            &request(4, &json!({"op": "stop_session", "session": "s9"})),
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        sent(&sockets)[0]["outcome"],
+        json!({"refused":{"refusal":"unknown_session"}})
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_release_detaches_every_connection_on_the_session() {
+    let sockets = attached(None);
+    project_listed(&sockets);
+    running(&sockets, &[Some(TURN)]);
+    sockets
+        .route(
+            &(),
+            &request(5, &json!({"op": "release_session", "session": "s1"})),
+            false,
+        )
+        .await
+        .unwrap();
+    let frames = sent(&sockets);
+    assert_eq!(frames[0], json!({"frame": "detached", "attachment": 2}));
+    assert_eq!(
+        frames[1]["outcome"],
+        json!({"ok":{"answer":"resident","reason":"work"}})
+    );
+    assert!(saved(&sockets)["node"].is_null());
+    assert_eq!(*sockets.host().released.borrow(), [TREE]);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_idle_interrupt_withdraws_the_unstarted_prompt() {
+    let sockets = attached(None);
+    let interrupt = json!({"kind": "interrupt"});
+    sockets
+        .route(&(), &intent(6, &interrupt, &[]), false)
+        .await
+        .unwrap();
+    let frames = sent(&sockets);
+    assert_eq!(frames[0]["outcome"]["ok"]["answer"], "accepted");
+    assert_eq!(
+        (&frames[1]["seq"], &frames[1]["observation"]["kind"]),
+        (&json!(6), &json!("prompt_correlation_reset"))
+    );
+    assert_eq!(
+        sockets.host().edits.take(),
+        [("l1".to_owned(), QueueEdit::Withdraw)]
+    );
+    assert!(sockets.host().tree_requests.borrow().is_empty());
+
+    // A running turn takes the exact-turn interrupt instead.
+    let busy = attached(Some(TURN));
+    *busy.host().tree_receipt.borrow_mut() = json!({"kind": "reserved"});
+    busy.route(&(), &intent(9, &interrupt, &[]), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        sent(&busy)[0]["outcome"],
+        json!({"ok":{"answer":"accepted","duplicate":false}})
+    );
+    assert_eq!(busy.host().tree_requests.take()[0].1["turn"], TURN);
+    assert!(
+        busy.host().process_stops.borrow().is_empty(),
+        "an interrupt leaves processes"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn node_requests_name_the_attached_root_and_answer_their_receipt() {
+    let sockets = attached(Some(TURN));
+    *sockets.host().tree_receipt.borrow_mut() =
+        json!({"kind": "rejected", "code": "grant_denied", "message": "no"});
+    let close = json!({"kind": "close_topology_node", "body": {"agent_id": "c1"}});
+    sockets
+        .route(&(), &intent(9, &close, &[]), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        sent(&sockets)[0]["outcome"],
+        json!({"refused":{"refusal":"out_of_reach"}})
+    );
+    let (kind, request) = sockets.host().tree_requests.take().pop().unwrap();
+    assert_eq!(kind, "Close");
+    assert_eq!(
+        request,
+        json!({"request_id": "54228563-27ed-b72e-1ff9-cf6204e45456", "tree_id": TREE,
+            "caller": TREE, "target": "c1"})
+    );
+    sockets
+        .route(
+            &(),
+            &intent(10, &json!({"kind": "stop_all_topology"}), &[]),
+            false,
+        )
+        .await
+        .unwrap();
+    let (kind, request) = sockets.host().tree_requests.take().pop().unwrap();
+    assert_eq!(
+        (kind.as_str(), &request["target"]),
+        ("StopAll", &json!(TREE))
+    );
+
+    let child = sockets_on_child();
+    child
+        .route(&(), &intent(9, &close, &[]), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        sent(&child)[0]["outcome"]["refused"]["detail"],
+        "intent requires a root attachment"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_process_stop_answers_with_what_its_lines_said() {
+    let sockets = attached(None);
+    let stop =
+        json!({"kind": "stop_topology_node_processes", "body": {"agent_id": "c1", "id": null}});
+    for (reply, outcome) in [
+        (
+            "accepted",
+            json!({"ok":{"answer":"accepted","duplicate":false}}),
+        ),
+        (
+            "unknown_node",
+            json!({"refused":{"refusal":"unknown_node"}}),
+        ),
+        (
+            "not_served",
+            json!({"refused":{"refusal":"unsupported",
+            "detail":"not supported by the hosted home"}}),
+        ),
+        (
+            "retry_later",
+            json!({"refused":{"refusal":"session_unavailable",
+            "detail":"outcome unknown; read state before retrying"}}),
+        ),
+    ] {
+        *sockets.host().stop_reply.borrow_mut() = reply.to_owned();
+        sockets
+            .route(&(), &intent(9, &stop, &[]), false)
+            .await
+            .unwrap();
+        assert_eq!(sent(&sockets)[0]["outcome"], outcome, "{reply}");
+    }
+    assert_eq!(
+        sockets.host().process_stops.take()[0],
+        json!({"tree_id": TREE, "agent": "c1", "id": null, "interrupt": false})
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_new_session_answers_its_creation_receipt() {
+    let sockets = attached(None);
+    *sockets.host().tree_receipt.borrow_mut() =
+        json!({"kind": "created", "tree_id": TREE, "session_id": "s1"});
+    let create = request(
+        4,
+        &json!({"op": "new_session", "request_id": DRAFT,
+        "runner": {"name": "remote", "runner_id": "machine"}, "workspace": "/work",
+        "profile": "main"}),
+    );
+    sockets.route(&(), &create, false).await.unwrap();
+    assert_eq!(
+        sent(&sockets)[0]["outcome"],
+        json!({"ok":{"answer":"created","session":"s1",
+            "node":{"tree_id":TREE,"agent_id":TREE},"environment":"host"}})
+    );
+    let (kind, request) = sockets.host().tree_requests.take().pop().unwrap();
+    assert_eq!(
+        (kind.as_str(), &request["profile"]),
+        ("new_session", &json!("main"))
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_new_session_passes_inline_choices_and_keeps_the_placement_only_shape() {
+    let sockets = attached(None);
+    let create = |extra: Value| {
+        let mut op = json!({"op": "new_session", "request_id": DRAFT,
+            "runner": {"name": "remote", "runner_id": "machine"}, "workspace": "/work"});
+        op.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        request(9, &op)
+    };
+    sockets
+        .route(&(), &create(json!({"profile": "main"})), false)
+        .await
+        .unwrap();
+    // A placement-only request reaches Home exactly as before.
+    assert_eq!(
+        sockets.host().tree_requests.take().pop().unwrap().1,
+        json!({"request_id": DRAFT, "runner": {"name": "remote", "runner_id": "machine"},
+            "workspace": "/work", "profile": "main"})
+    );
+    let chosen = json!({"accounts": [{"kind": "claude", "account": "claude/work"}],
+        "template": "coder", "model": {"account": "claude", "model": "claude-sonnet-5"}});
+    sockets.route(&(), &create(chosen), false).await.unwrap();
+    let (_, request) = sockets.host().tree_requests.take().pop().unwrap();
+    assert_eq!(
+        (
+            &request["accounts"],
+            &request["template"],
+            &request["model"]
+        ),
+        (
+            &json!([{"kind": "claude", "account": "claude/work"}]),
+            &json!("coder"),
+            &json!({"account": "claude", "model": "claude-sonnet-5"})
+        )
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_root_process_stop_names_its_process_and_interrupt() {
+    let sockets = attached(None);
+    let stop = json!({"kind": "stop_processes", "body": {"id": "l:p1", "interrupt": true}});
+    sockets
+        .route(&(), &intent(7, &stop, &[]), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        sockets.host().process_stops.take(),
+        [json!({"tree_id": TREE, "agent": null, "id": "l:p1", "interrupt": true})]
+    );
+    let interrupt = json!({"kind": "interrupt_topology_node", "body": {"agent_id": "c1"}});
+    sockets
+        .route(&(), &intent(8, &interrupt, &[]), false)
+        .await
+        .unwrap();
+    let (kind, request) = sockets.host().tree_requests.take().pop().unwrap();
+    assert_eq!(
+        (kind.as_str(), &request["target"]),
+        ("Interrupt", &json!("c1"))
     );
 }

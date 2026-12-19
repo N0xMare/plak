@@ -56,22 +56,23 @@ pub mod home {
     pub use crate::hosted::cloud::home::{
         CloseNode, DirectoryProjection, DocumentRefusal, ForkSession, HistoryBatch,
         HistoryToolCall, HistoryToolReply, Home, HomeTransaction, IngressIdentity, McpListingEntry,
-        McpListingReport, NewSession, PairingChange, PairingProof, RunnerPin, SessionExport,
-        SettingsUpdate, StagedImageInput, StopSession, StoredImage, SubmitMode, SubmitSession,
-        UsageEvent, stage_key,
+        McpListingReport, NewSession, PairingChange, PairingProof, RunnerPin, SessionCreation,
+        SessionExport, SessionStop, SettingsUpdate, StagedImageInput, StopSession, StoredImage,
+        SubmitMode, SubmitSession, UsageEvent, stage_key,
     };
 
     pub mod wire {
         pub use crate::hosted::cloud::home::wire::{
             GatewayAccount, WorkspaceProbe, call_detail, detached, dispatch, list, live, live_text,
-            moved, options, prompt_correlation_reset, queue_edit, queue_snapshot, reply,
-            request_wait, topology_snapshot, watch,
+            moved, options, queue_edit, queue_snapshot, reply, request_wait, topology_snapshot,
+            watch,
         };
     }
 
     pub mod socket {
         pub use crate::hosted::cloud::home::socket::{
-            Attached, Connection, HomeBinding, HomeHost, HomeSockets, Submitted, Watch,
+            Attached, Connection, HomeBinding, HomeHost, HomeSockets, NodeRequest, ProcessStop,
+            Submitted, Watch,
         };
     }
 }

@@ -2,8 +2,6 @@ import { objectStub } from "../adapters.mjs";
 import { binaryId } from "../binary-id.mjs";
 
 const HELLO_MS = 10_000;
-/** The reply kinds `Home.stopProcesses` answers a process stop with. */
-const STOP_REPLIES = new Set(["accepted", "unknown_node", "refused", "unknown", "not_served"]);
 const MAX_CONNECTIONS = 64;
 const MAX_TICKETS = 64;
 const MAX_QUEUED = 16;
@@ -17,6 +15,14 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 const revoked = socket => socket.close(1008, "access revoked");
 const identity = ({ principal, exp }) => ({ principal, exp });
 const encode = JSON.stringify;
+// The Home methods behind each Tree request Home's sockets route.
+const TREE_REQUESTS = {
+    new_session: (home, verified, request) => home.newSession(verified, request),
+    stop_session: (home, verified, request) => home.stopSession(verified, request),
+    close_node: (home, verified, request) => home.closeNode(verified, request),
+    interrupt_node: (home, verified, request) => home.interruptNode(verified, request),
+    stop_all: (home, verified, request) => home.stopAllTopology(verified, request),
+};
 // Lines whose latest queue view Home keeps.
 const QUEUE_LIMIT = 64;
 
@@ -104,6 +110,13 @@ export class WireSockets {
             runnerPresence: async () => encode(await home.runnerPresence()),
             optionAccounts: async () => encode(await home.optionAccounts()),
             rootTurn: tree => this.#tree(tree).rootTurn(),
+            editQueue: async (line, edit) => encode(await objectStub(env.LINE, line).editQueue(JSON.parse(edit))),
+            sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+            treeRequest: async (kind, verified, request) =>
+                encode(await TREE_REQUESTS[kind](home, JSON.parse(verified), JSON.parse(request))),
+            stopProcesses: async (verified, stop) =>
+                (await home.stopProcesses(JSON.parse(verified), JSON.parse(stop)))?.kind ?? "",
+            released: (socket, tree) => this.#releasePeers(socket, tree),
             submitSession: async (verified, request, images) => encode(await home.submitSession(
                 JSON.parse(verified), JSON.parse(request), images ?? null)),
         }, binaryId);
@@ -733,30 +746,6 @@ export class WireSockets {
                 }
                 return;
             }
-            case "create": {
-                const { id: _id, kind: _kind, ...request } = op;
-                const result = await this.home.newSession(identity(state), request);
-                reply("creation", { result });
-                return;
-            }
-            case "stop":
-            case "release": {
-                const directory = await this.home.directory(identity(state));
-                const row = directory.rows?.find(entry => entry.body?.session === op.session)?.body;
-                if (!row) { reply("unknown_session"); return; }
-                if (op.kind === "release") {
-                    const turn = await this.#tree(row.node.tree_id).rootTurn();
-                    this.#release(socket, state, row.node.tree_id);
-                    reply(turn === null ? "released" : "resident");
-                } else {
-                    const turn = await this.#tree(row.node.tree_id).rootTurn();
-                    if (turn === null) {
-                        await this.#stopProcesses(state, row.node.tree_id);
-                        reply("stopped");
-                    } else await this.#stop(state, op.id, row.node.tree_id, turn, true, reply);
-                }
-                return;
-            }
             default: break;
         }
         if (!attached || attached.attachment !== op.attachment) {
@@ -764,30 +753,6 @@ export class WireSockets {
             return;
         }
         switch (op.kind) {
-            case "interrupt_node": {
-                if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
-                if (op.target === attached.tree_id) {
-                    // The root's own turn keeps its exact-turn interrupt.
-                    if (attached.turn === null) await this.#withdraw(attached, reply, send);
-                    else await this.#stop(state, op.id, attached.tree_id, attached.turn, false, reply);
-                    break;
-                }
-                const request_id = await operationId(state.conn, op.id);
-                const result = await this.home.interruptNode(identity(state), {
-                    request_id, tree_id: attached.tree_id, caller: attached.agent_id, target: op.target,
-                });
-                reply("control", { result, stop: false, client_id: null });
-                break;
-            }
-            case "stop_all": {
-                if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
-                const request_id = await operationId(state.conn, op.id);
-                const result = await this.home.stopAllTopology(identity(state), {
-                    request_id, tree_id: attached.tree_id, caller: attached.agent_id, target: attached.agent_id,
-                });
-                reply("control", { result, stop: false, client_id: null });
-                break;
-            }
             case "topology": {
                 const tree = await this.#tree(attached.tree_id).topology();
                 if (!tree) { reply("unknown_node"); break; }
@@ -847,31 +812,6 @@ export class WireSockets {
                     op.edit.id, Boolean(result.applied)))) {
                     attached.seq = seq;
                 }
-                break;
-            }
-            case "interrupt":
-                if (attached.tree_id !== attached.agent_id) reply("unsupported");
-                else if (attached.turn === null) await this.#withdraw(attached, reply, send);
-                else await this.#stop(state, op.id, attached.tree_id, attached.turn, false, reply);
-                break;
-            case "stop_processes": {
-                if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
-                // Home resolves each named node's Line through the Tree; the
-                // Line stops its own jobs on its runner.
-                const result = await this.home.stopProcesses(identity(state), {
-                    tree_id: attached.tree_id, agent: op.agent ?? null, id: op.process ?? null,
-                    interrupt: op.interrupt === true,
-                });
-                reply(STOP_REPLIES.has(result?.kind) ? result.kind : "unknown");
-                break;
-            }
-            case "close_node": {
-                if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
-                const request_id = await operationId(state.conn, op.id);
-                const result = await this.home.closeNode(identity(state), {
-                    request_id, tree_id: attached.tree_id, caller: attached.agent_id, target: op.target,
-                });
-                reply("control", { result, stop: false, client_id: null });
                 break;
             }
             case "resync":
@@ -960,55 +900,6 @@ export class WireSockets {
         }
     }
 
-    /**
-     * An interrupt while no root turn runs withdraws the prompt the root's
-     * line has not started; the composer stops showing it as sending.
-     */
-    async #withdraw(attached, reply, send) {
-        const result = attached.line
-            ? await objectStub(this.env.LINE, attached.line).editQueue({ op: "withdraw" }).catch(() => null)
-            : null;
-        if (!reply("accepted") || result?.kind !== "edited" || !result.applied) return;
-        const seq = attached.seq + 1;
-        if (send(this.Binding.wire_prompt_correlation_reset(BigInt(attached.attachment), BigInt(seq)))) {
-            attached.seq = seq;
-        }
-    }
-
-    async #stop(state, id, tree_id, turn, stop, reply) {
-        const request_id = await operationId(state.conn, id);
-        const result = await this.home.stopSession(identity(state), { request_id, tree_id, turn });
-        if (stop) await this.#stopProcesses(state, tree_id);
-        if (stop && result.kind === "settled" && result.outcome === "accepted") {
-            // A Tree receipt proves that it queued the exact interrupt,
-            // not that the Line's turn already ended.
-            const until = Date.now() + 2_000;
-            const tree = this.#tree(tree_id);
-            try {
-                do {
-                    if (await tree.rootTurn() !== turn) { reply("stopped"); return; }
-                    await new Promise(resolve => setTimeout(resolve, 100));
-                } while (Date.now() < until);
-            } catch {
-                // Do not turn loss of the observation into proof of a stop.
-            }
-            reply("unknown");
-            return;
-        }
-        reply("control", { result, stop, client_id: null });
-    }
-
-    // A session stop also stops every process of the session, its
-    // subagents' too, running turn or not; an interrupt leaves them. A
-    // session placed on no runner has none, and its lines refuse.
-    async #stopProcesses(state, tree_id) {
-        try {
-            await this.home.stopProcesses(identity(state), { tree_id, agent: null, id: null, interrupt: false });
-        } catch {
-            // The turn's stop stands; a process left running stays listed.
-        }
-    }
-
     #detach(socket, state) {
         this.#send(socket, state, [this.Binding.wire_detached(BigInt(state.node.attachment))]);
         state.node = null;
@@ -1016,6 +907,10 @@ export class WireSockets {
 
     #release(socket, state, tree) {
         if (state.node?.tree_id === tree) this.#detach(socket, state);
+        this.#releasePeers(socket, tree);
+    }
+
+    #releasePeers(socket, tree) {
         for (const peer of this.ctx.getWebSockets()) {
             if (peer === socket || peer.deserializeAttachment()?.node?.tree_id !== tree) continue;
             const work = this.#pending(peer);
