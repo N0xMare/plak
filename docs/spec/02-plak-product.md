@@ -1311,7 +1311,8 @@ actors and is not a second runtime.
   before it writes, naming the stored revision and the oldest it reads. A
   refused Tree or Line answers every delivery fenced, lets its session be
   deleted and erases its storage on `forget`; its alarm does nothing and
-  does not re-arm. A refused Tree does not read its lines: its delete does
+  does not re-arm, except that a refused Tree whose session was deleted
+  before the deploy erases itself in its alarm. A refused Tree does not read its lines: its delete does
   not wait for an active turn, and `forget` erases only the Tree, so its
   lines' storage and any runner copies and pins stay. A refused Home serves
   nothing and writes its refusal to the Worker log.

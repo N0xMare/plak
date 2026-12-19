@@ -108,7 +108,8 @@ format cut: a line stored at an earlier revision is refused with both
 revisions named, answers every delivery fenced and is erased when its
 session is deleted, and revision 10 is a rollback barrier for builds that
 read only older ones. A tree stored below its format is refused the same
-way and erases only itself: it does not read its lines, so their storage
+way and erases only itself, on `forget` or, when its session was deleted
+before the deploy, in its alarm. It does not read its lines, so their storage
 and any runner copies and pins stay, and its delete does not wait for an
 active turn. Deploy a format cut only when no Tree or Line storage exists.
 Home

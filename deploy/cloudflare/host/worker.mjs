@@ -215,15 +215,7 @@ export class Tree extends DurableObject {
      */
     async forget() {
         const { tree, admission } = await this.#ready;
-        // A refused store does not read its lines, so it erases only itself:
-        // their storage and any runner copies and pins stay.
-        if (admission.kind === "refused") {
-            this.#ready = Promise.resolve({ admission: FORGOTTEN });
-            tree.free();
-            await this.ctx.storage.deleteAlarm();
-            await this.ctx.storage.deleteAll();
-            return FORGOTTEN;
-        }
+        if (admission.kind === "refused") return this.#eraseRefused(tree);
         if (admission.kind !== "admitted") return admission;
         await this.ctx.storage.put(FORGET, true);
         await this.#armFallback();
@@ -249,7 +241,15 @@ export class Tree extends DurableObject {
     // stream's later deliveries wait for its earlier ones.
     async alarm() {
         const { tree, admission } = await this.#ready;
-        // An unadmitted tree, refused or newer, does nothing and re-arms nothing.
+        // A refused tree whose session was deleted before the deploy holds the
+        // forget marker; a second delete finds no session, so no `forget`
+        // comes again and the alarm finishes the erase.
+        if (admission.kind === "refused" && await this.ctx.storage.get(FORGET)) {
+            await this.#eraseRefused(tree);
+            return;
+        }
+        // Any other unadmitted tree, refused or newer, does nothing and
+        // re-arms nothing.
         if (admission.kind !== "admitted") return;
         await this.#armFallback();
         let published;
@@ -331,6 +331,16 @@ export class Tree extends DurableObject {
         } catch (error) {
             console.error("tree vcs schedule:", error);
         }
+    }
+
+    // Erases a refused store. It does not read its lines, so it erases only
+    // itself: their storage and any runner copies and pins stay.
+    async #eraseRefused(tree) {
+        this.#ready = Promise.resolve({ admission: FORGOTTEN });
+        tree.free();
+        await this.ctx.storage.deleteAlarm();
+        await this.ctx.storage.deleteAll();
+        return FORGOTTEN;
     }
 
     // Erases the lines, then this object, once the runner no longer holds

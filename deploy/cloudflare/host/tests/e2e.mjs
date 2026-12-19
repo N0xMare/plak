@@ -41,6 +41,9 @@ export class Tree extends WorkerTree {
         await this.ctx.storage.setAlarm(Date.now() + ms);
     }
 
+    /** Stores the forget marker a deletion leaves. */
+    testForget() { return this.ctx.storage.put("plak:forget", true); }
+
     /** Every table row and storage key, as one comparable string. */
     async testContents() {
         const sql = this.ctx.storage.sql;
@@ -1589,6 +1592,23 @@ export const oldertree = {
         check(kept.tables > 0, "the refused tree left its line's storage", kept);
         client.socket.close(1000);
         console.log("e2e: a session whose tree is at an older format fenced, deleted and erased only its Tree");
+    },
+};
+
+// A tree stored below the format this build reads, whose session was
+// deleted before the deploy and so holds the forget marker, erases itself
+// in its alarm, since no `forget` comes again. Without the marker its alarm
+// writes nothing (`oldertree`).
+export const forgottentree = {
+    async test(_ctrl, env) {
+        const { client, tree } = await openSession(env);
+        await tree().testForget();
+        await tree().testRefuse(1, 300);
+        await tree().testReset().catch(() => { /* The reset breaks this call. */ });
+        const left = await untilErased({ tree }, 10_000);
+        check(holdsNothing(left.tree), "a marked refused tree's alarm erased its storage", left);
+        client.socket.close(1000);
+        console.log("e2e: a refused tree deleted before the deploy erased itself in its alarm");
     },
 };
 
