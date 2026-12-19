@@ -4,16 +4,16 @@ use plakous_agent::TelemetryEmitter;
 #[cfg(any(feature = "codex", feature = "grok", test))]
 use plakous_agent::{
     Clock, CredentialProviderLabel, CredentialRefreshDetail, CredentialRefreshFailureClass,
-    CredentialRefreshFailureReason, CredentialRefreshPhase, HttpStatusClass, TelemetryContext,
-    TelemetryObservation, TelemetryObservationKind,
+    CredentialRefreshPhase, HttpStatusClass, TelemetryContext, TelemetryObservation,
+    TelemetryObservationKind,
 };
 #[cfg(any(feature = "codex", feature = "grok", test))]
 use plakous_model::{SystemClock, Timestamp};
 #[cfg(any(feature = "codex", feature = "grok", test))]
 use plakous_providers::auth::oauth_orchestrator::{
     CredentialRefreshEvent as AuthRefreshEvent, CredentialRefreshFailureClass as AuthFailureClass,
-    CredentialRefreshFailureReason as AuthFailureReason, CredentialRefreshObserver,
-    CredentialRefreshPhase as AuthRefreshPhase, HttpStatusClass as AuthHttpStatusClass,
+    CredentialRefreshObserver, CredentialRefreshPhase as AuthRefreshPhase,
+    HttpStatusClass as AuthHttpStatusClass,
 };
 
 #[cfg(any(feature = "codex", feature = "grok", test))]
@@ -81,14 +81,7 @@ impl CredentialRefreshObserver for FacadeCredentialObserver {
                 generation: event.generation,
                 detail: CredentialRefreshDetail {
                     account: self.account,
-                    reason: event.detail.reason.and_then(map_failure_reason),
-                    expires_in_secs: event.detail.expires_in_secs,
-                    id_token_iat_age_secs: event.detail.id_token_iat_age_secs,
-                    id_token_exp_in_secs: event.detail.id_token_exp_in_secs,
-                    oauth_error: plakous_agent::CredentialRefreshDiagnostic::new(
-                        event.detail.oauth_error_code.as_deref(),
-                        event.detail.oauth_error_description.as_deref(),
-                    ),
+                    ..CredentialRefreshDetail::default()
                 },
             },
         ));
@@ -124,37 +117,6 @@ fn map_refresh_failure(class: AuthFailureClass) -> CredentialRefreshFailureClass
         AuthFailureClass::NotReady => CredentialRefreshFailureClass::NotReady,
         _ => CredentialRefreshFailureClass::Transport,
     }
-}
-
-#[cfg(any(feature = "codex", feature = "grok", test))]
-fn map_failure_reason(reason: AuthFailureReason) -> Option<CredentialRefreshFailureReason> {
-    Some(match reason {
-        AuthFailureReason::TokenShape => CredentialRefreshFailureReason::TokenShape,
-        AuthFailureReason::ResponseTooLarge => CredentialRefreshFailureReason::ResponseTooLarge,
-        AuthFailureReason::ExpiresIn => CredentialRefreshFailureReason::ExpiresIn,
-        AuthFailureReason::AccessTokenExpired => CredentialRefreshFailureReason::AccessTokenExpired,
-        AuthFailureReason::MissingRefreshToken => {
-            CredentialRefreshFailureReason::MissingRefreshToken
-        }
-        AuthFailureReason::IdTokenHeader => CredentialRefreshFailureReason::IdTokenHeader,
-        AuthFailureReason::IdTokenUnknownKid => CredentialRefreshFailureReason::IdTokenUnknownKid,
-        AuthFailureReason::IdTokenSigningKey => CredentialRefreshFailureReason::IdTokenSigningKey,
-        AuthFailureReason::IdTokenSignature => CredentialRefreshFailureReason::IdTokenSignature,
-        AuthFailureReason::IdTokenIss => CredentialRefreshFailureReason::IdTokenIss,
-        AuthFailureReason::IdTokenAud => CredentialRefreshFailureReason::IdTokenAud,
-        AuthFailureReason::IdTokenExp => CredentialRefreshFailureReason::IdTokenExp,
-        AuthFailureReason::IdTokenIat => CredentialRefreshFailureReason::IdTokenIat,
-        AuthFailureReason::IdTokenNbf => CredentialRefreshFailureReason::IdTokenNbf,
-        AuthFailureReason::IdTokenAzp => CredentialRefreshFailureReason::IdTokenAzp,
-        AuthFailureReason::IdTokenSub => CredentialRefreshFailureReason::IdTokenSub,
-        AuthFailureReason::IdTokenClaims => CredentialRefreshFailureReason::IdTokenClaims,
-        AuthFailureReason::SubjectMismatch => CredentialRefreshFailureReason::SubjectMismatch,
-        AuthFailureReason::SelectionChanged => CredentialRefreshFailureReason::SelectionChanged,
-        AuthFailureReason::RetiredFormat => CredentialRefreshFailureReason::RetiredFormat,
-        AuthFailureReason::StoredCredential => CredentialRefreshFailureReason::StoredCredential,
-        AuthFailureReason::ProviderRejected => CredentialRefreshFailureReason::ProviderRejected,
-        _ => return None,
-    })
 }
 
 #[cfg(any(feature = "codex", feature = "grok", test))]
@@ -203,8 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_error_body_is_filtered_before_telemetry_records_it()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn refresh_telemetry_names_the_selected_account() -> Result<(), Box<dyn std::error::Error>> {
         let sink = Arc::new(Recorded::default());
         let emitter = Arc::new(TelemetryEmitter::enabled(sink.clone()));
         for provider in [
@@ -212,9 +173,6 @@ mod tests {
             NativeProvider::Xai,
             NativeProvider::Claude,
         ] {
-            let mut detail =
-                plakous_providers::auth::oauth_orchestrator::CredentialRefreshDetail::default();
-            detail.record_oauth_error(br#"{"error":"invalid_grant","error_description":"Grant revoked sk-private-fixture refresh_token=private-fixture eyJheader.payload.signature", "access_token":"private-body-field"}"#);
             FacadeCredentialObserver {
                 account: Some(plakous_agent::CredentialAccountLabel::new("selected/work")?),
                 provider: CredentialProviderLabel::new(provider.as_str())?,
@@ -229,7 +187,6 @@ mod tests {
                 http_status: Some(400),
                 elapsed: std::time::Duration::from_secs(1),
                 generation: 7,
-                detail,
             });
         }
         let rows = sink.0.lock().map_err(|_| "recording sink poisoned")?;
@@ -249,28 +206,17 @@ mod tests {
                     .as_deref(),
                 Some("selected/work")
             );
-            assert_eq!(detail.oauth_error.code(), Some("invalid_grant"));
-            let description = detail.oauth_error.description().unwrap_or("");
-            assert!(description.starts_with("Grant revoked"));
-            assert!(!description.contains("private"));
-            assert!(!description.contains("eyJ"));
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn credential_refresh_reason_keeps_its_label_across_layers() {
-        for reason in [
-            AuthFailureReason::IdTokenExp,
-            AuthFailureReason::RetiredFormat,
-            AuthFailureReason::SubjectMismatch,
-            AuthFailureReason::ProviderRejected,
-        ] {
+            // Only the account is attributed: no reason, timing or provider
+            // error text reaches the observation.
             assert_eq!(
-                map_failure_reason(reason).map(CredentialRefreshFailureReason::as_str),
-                Some(reason.as_str())
+                CredentialRefreshDetail {
+                    account: None,
+                    ..detail
+                },
+                CredentialRefreshDetail::default()
             );
         }
+        Ok(())
     }
 
     #[test]

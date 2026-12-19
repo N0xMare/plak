@@ -2072,9 +2072,9 @@ Hosted OpenRouter usage supports cancellation and caller deadlines. Its
 optional scope covers usage reads, requiring the actual
 attempt's full generation and current exact account/source fence, not a
 display fingerprint. Observer failure does not change the usage result.
-Credential refresh telemetry carries a closed reason and unverified token
-timing only for diagnosis; identity is matched or not, never secret or id
-material. The credential types own the label and reason inventory.
+Credential refresh telemetry carries the ladder phase, a closed failure class
+and status, never token, response, secret or id material. The credential
+types own the label inventory.
 
 ### 7.4 Admission and revalidation
 

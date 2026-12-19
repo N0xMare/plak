@@ -67,9 +67,8 @@ pub(crate) use hooks::{
 };
 pub use jwks::{FetchedJwks, JwksCache, JwksResolvePolicy, parse_cache_control_max_age};
 pub use portable::{
-    CredentialRefreshDetail, CredentialRefreshEvent, CredentialRefreshFailureClass,
-    CredentialRefreshFailureReason, CredentialRefreshObserver, CredentialRefreshPhase,
-    HttpStatusClass,
+    CredentialRefreshEvent, CredentialRefreshFailureClass, CredentialRefreshObserver,
+    CredentialRefreshPhase, HttpStatusClass,
 };
 #[cfg(feature = "dispatch")]
 pub(crate) use refresh::run_claimed_refresh;
@@ -111,7 +110,6 @@ fn emit_refresh(
         transport_phase,
         elapsed: attempt.started.elapsed(),
         generation: attempt.generation,
-        detail: CredentialRefreshDetail::default(),
     };
     let _ = catch_unwind(AssertUnwindSafe(|| observer.observe(event)));
 }
