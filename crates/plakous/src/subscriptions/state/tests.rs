@@ -157,13 +157,11 @@ fn native_inference_configs_match_product_budget_without_changing_api_defaults()
     );
     assert_eq!(xai.operation_timeout(), NATIVE_INFERENCE_OPERATION_TIMEOUT);
     assert_eq!(
-        plakous_providers::routes::openai_api::StandardOpenAiHttpConfig::default()
-            .operation_timeout(),
+        plakous_providers::codec::responses::ResponsesHttpConfig::default().operation_timeout(),
         Duration::from_secs(120)
     );
     assert_eq!(
-        plakous_providers::routes::supergrok_oauth::StandardXaiHttpConfig::default()
-            .operation_timeout(),
+        plakous_providers::codec::responses::ResponsesHttpConfig::default().operation_timeout(),
         Duration::from_secs(120)
     );
     let limits = plakous_providers::transport::Limits::for_streaming_inference();

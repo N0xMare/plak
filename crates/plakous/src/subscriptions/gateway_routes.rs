@@ -424,10 +424,10 @@ impl GatewayCodexCatalog {
         account: &str,
         request_gate: Arc<TurnScopedSubscriptionRequestGate>,
     ) -> Result<(Self, CustodySlot, AccountFacts)> {
+        use plakous_providers::codec::responses::ResponsesHttpConfig;
         use plakous_providers::routes::codex_oauth::{
             CODEX_OAUTH_PROFILE as PROFILE, CodexModelResolver, CodexSubscriptionCredentialManager,
         };
-        use plakous_providers::routes::openai_api::StandardOpenAiHttpConfig;
         let (slot, facts) = accepted(gateway, account, PROFILE.id, PROFILE.notice_revision).await?;
         let transport = gateway.transport();
         let manager = CodexSubscriptionCredentialManager::gateway_custodied(
@@ -441,7 +441,7 @@ impl GatewayCodexCatalog {
         let resolver = CodexModelResolver::with_gateway(
             Arc::new(manager),
             &transport,
-            StandardOpenAiHttpConfig::default(),
+            ResponsesHttpConfig::default(),
         )?;
         let catalog = Self {
             resolver,
@@ -637,7 +637,7 @@ async fn grok_windowed(
         .resolve_model_with_gateway(
             selected.route().requested_model().as_str(),
             &gateway.transport(),
-            plakous_providers::routes::supergrok_oauth::StandardXaiHttpConfig::default(),
+            plakous_providers::codec::responses::ResponsesHttpConfig::default(),
         )
         .await?;
     grok_route(resolved, clock, request_gate, selected).await
@@ -671,7 +671,7 @@ async fn grok_windowed_shared(
         .resolve_admitted_model_with_gateway(
             selected.route().requested_model().as_str(),
             &gateway.transport(),
-            plakous_providers::routes::supergrok_oauth::StandardXaiHttpConfig::default(),
+            plakous_providers::codec::responses::ResponsesHttpConfig::default(),
         )
         .await?;
     grok_route(resolved, clock, request_gate, selected).await

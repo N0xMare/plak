@@ -390,11 +390,11 @@ async fn execute(
 
 #[tokio::test]
 async fn configured_stream_event_limit_includes_the_terminal_event() -> TestResult {
-    use plakous_providers::codec::responses::ResponsesStreamLimits;
+    use plakous_providers::codec::responses::{ResponsesHttpConfig, ResponsesStreamLimits};
     let facts = OpenAiPlatformModelFacts::Gpt56Luna;
     let effort = ReasoningEffort::Low;
     for bound in [7, 8] {
-        let http = platform::StandardOpenAiHttpConfig::new(
+        let http = ResponsesHttpConfig::new(
             std::time::Duration::from_secs(10),
             2,
             ResponsesStreamLimits::new(4096, 16384, bound)?,

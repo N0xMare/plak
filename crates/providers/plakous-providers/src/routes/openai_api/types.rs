@@ -7,6 +7,7 @@ use super::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use super::{OpenAiPlatformModel, SelectedProviderConfiguration};
+use crate::codec::responses::ResponsesHttpConfig;
 use serde::{Deserialize, Deserializer, Serialize};
 use url::Url;
 
@@ -25,9 +26,6 @@ const OPENAI_PLATFORM_MODEL_MANIFEST_REVIEWED_AT_UNIX_SECONDS: u64 = 1_794_873_6
 /// the calendar.
 pub const OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS: u64 =
     OPENAI_PLATFORM_MODEL_MANIFEST_REVIEWED_AT_UNIX_SECONDS + 90 * 86_400;
-/// The dispatch bounds of an `OpenAI` API or Codex route.
-pub type StandardOpenAiHttpConfig = crate::codec::responses::ResponsesHttpConfig;
-
 /// Failure to construct a strict shared-host `OpenAI` model.
 #[derive(Clone, Copy, Debug, Eq, Error, PartialEq)]
 #[non_exhaustive]
@@ -168,7 +166,7 @@ pub struct OpenAiPlatformModelBuilder {
     context_envelope: Option<NonZeroU64>,
     storage: PlatformStoragePolicy,
     project: PlatformProjectPolicy,
-    http: StandardOpenAiHttpConfig,
+    http: ResponsesHttpConfig,
     clock: Arc<dyn Clock>,
     /// Opaque bytes the product admitted this session under. Appended to
     /// semantic evidence; empty leaves the previous identity unchanged.
@@ -191,7 +189,7 @@ impl OpenAiPlatformModelBuilder {
             context_envelope: None,
             storage,
             project,
-            http: StandardOpenAiHttpConfig::default(),
+            http: ResponsesHttpConfig::default(),
             clock: Arc::new(SystemClock),
             admitted_facts: Vec::new(),
         }
@@ -213,7 +211,7 @@ impl OpenAiPlatformModelBuilder {
 
     /// Replaces retained transport policy facts.
     #[must_use]
-    pub const fn http_config(mut self, http: StandardOpenAiHttpConfig) -> Self {
+    pub const fn http_config(mut self, http: ResponsesHttpConfig) -> Self {
         self.http = http;
         self
     }

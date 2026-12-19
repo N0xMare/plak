@@ -12,15 +12,15 @@ use super::{
     SubscriptionResolutionEvidence, SubscriptionUsageRead, credential_refresh_observer,
     run_blocking, unix_now,
 };
+use plakous_providers::codec::responses::ResponsesHttpConfig;
 use plakous_providers::routes::supergrok_oauth::{
-    self as xai, StandardXaiHttpConfig, XaiNativeAuthError as AuthError,
-    XaiNativeAuthManager as Manager,
+    self as xai, XaiNativeAuthError as AuthError, XaiNativeAuthManager as Manager,
 };
 use plakous_providers::transport::Client;
 
-pub(super) fn xai_native_http_config() -> Result<StandardXaiHttpConfig, NativeSubscriptionError> {
-    let defaults = StandardXaiHttpConfig::default();
-    StandardXaiHttpConfig::new(
+pub(super) fn xai_native_http_config() -> Result<ResponsesHttpConfig, NativeSubscriptionError> {
+    let defaults = ResponsesHttpConfig::default();
+    ResponsesHttpConfig::new(
         super::responses_budget::NATIVE_INFERENCE_OPERATION_TIMEOUT,
         defaults.event_channel_capacity(),
         defaults.responses_limits(),

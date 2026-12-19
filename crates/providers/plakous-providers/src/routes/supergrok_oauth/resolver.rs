@@ -45,8 +45,7 @@ const FEATURE_REVISION: &str = "plak-xai-subscription-feature-matrix-v8";
 const MEASUREMENT_ID: &str = "xai-grok-responses-upper-bound";
 const MEASUREMENT_REVISION: &str = "release-2026-08-10-r3";
 
-/// Dispatch bounds of a `SuperGrok` route.
-pub type StandardXaiHttpConfig = crate::codec::responses::ResponsesHttpConfig;
+use crate::codec::responses::ResponsesHttpConfig;
 
 /// A catalog document one login read, which a host may share with its other
 /// lines of the same login. Adopted again only under the same subject,
@@ -606,7 +605,7 @@ impl XaiNativeAuthManager {
         model: &str,
         client: Client,
         transport: RouteTransport,
-        config: StandardXaiHttpConfig,
+        config: ResponsesHttpConfig,
     ) -> Result<Resolved, Error> {
         let enrolled = enrollment(model).ok_or(Error::RequestedModelNotAdmitted)?;
         let read = self.read.lock().map_err(|_| Error::CatalogUnavailable)?;
@@ -659,7 +658,7 @@ impl XaiNativeAuthManager {
         &self,
         model: &str,
         client: &Client,
-        config: StandardXaiHttpConfig,
+        config: ResponsesHttpConfig,
     ) -> Result<Resolved, Error> {
         let (account, authority) = {
             let read = self.read.lock().map_err(|_| Error::CatalogUnavailable)?;
@@ -683,7 +682,7 @@ impl XaiNativeAuthManager {
         &self,
         model: &str,
         client: Client,
-        config: StandardXaiHttpConfig,
+        config: ResponsesHttpConfig,
     ) -> Result<Resolved, Error> {
         enrollment(model).ok_or(Error::RequestedModelNotAdmitted)?;
         self.refresh_catalog().await?;
@@ -704,7 +703,7 @@ impl XaiNativeAuthManager {
         &self,
         model: &str,
         client: Client,
-        config: StandardXaiHttpConfig,
+        config: ResponsesHttpConfig,
     ) -> Result<Resolved, Error> {
         self.resolve_native(model, &client, config)
     }
@@ -714,7 +713,7 @@ impl XaiNativeAuthManager {
         &self,
         model: &str,
         transport: &RouteTransport,
-        config: StandardXaiHttpConfig,
+        config: ResponsesHttpConfig,
     ) -> Result<Resolved, Error> {
         let client = Client::relayed_route(
             transport,
@@ -733,7 +732,7 @@ impl XaiNativeAuthManager {
         &self,
         model: &str,
         transport: &RouteTransport,
-        config: StandardXaiHttpConfig,
+        config: ResponsesHttpConfig,
     ) -> Result<Resolved, Error> {
         enrollment(model).ok_or(Error::RequestedModelNotAdmitted)?;
         self.refresh_catalog().await?;
@@ -754,7 +753,7 @@ impl XaiNativeAuthManager {
         &self,
         model: &str,
         transport: &RouteTransport,
-        config: StandardXaiHttpConfig,
+        config: ResponsesHttpConfig,
     ) -> Result<Resolved, Error> {
         self.resolve_relayed(model, transport, config)
     }

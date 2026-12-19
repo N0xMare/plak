@@ -25,9 +25,7 @@ pub type XaiModel = plakous_model::ModelId;
 pub type XaiResolvedModel = plakous_model::ResolvedModelDescriptor;
 
 #[cfg(feature = "grok")]
-pub use plakous_providers::routes::supergrok_oauth::{
-    StandardXaiHttpConfig, compile_supergrok_subscription_configuration,
-};
+pub use plakous_providers::routes::supergrok_oauth::compile_supergrok_subscription_configuration;
 
 /// Configures the exact xAI Platform route over the host's v3 credential
 /// gateway, with the route's hosted web and X search port, at

@@ -12,10 +12,10 @@ use crate::auth::{
     CompatibilityDrift,
     custody::{AccountFacts, IdentityDigest},
 };
+use crate::codec::responses::ResponsesHttpConfig;
 use crate::dispatch::Client;
 pub use crate::oauth::catalog::ToolMode as CodexCatalogToolMode;
 use crate::oauth::catalog::{self, Catalog, CatalogError, Receipt, Row};
-use crate::routes::openai_api::StandardOpenAiHttpConfig;
 use crate::routes::openai_api::{
     OPENAI_RESPONSES_ADAPTER_REVISION as ADAPTER,
     ResponsesProviderConfigurationError as ConfigError,
@@ -483,7 +483,7 @@ type Resolved = (
 pub struct CodexModelResolver {
     manager: Arc<Manager>,
     client: Client,
-    config: StandardOpenAiHttpConfig,
+    config: ResponsesHttpConfig,
     transport: RouteTransport,
     retries: bool,
     read: Mutex<Option<Read>>,
@@ -608,7 +608,7 @@ impl CodexModelResolver {
     pub fn new(
         manager: Arc<Manager>,
         client: Client,
-        config: StandardOpenAiHttpConfig,
+        config: ResponsesHttpConfig,
     ) -> Result<Self, Error> {
         Ok(Self {
             manager,
@@ -624,7 +624,7 @@ impl CodexModelResolver {
     pub fn with_gateway(
         manager: Arc<Manager>,
         transport: &RouteTransport,
-        config: StandardOpenAiHttpConfig,
+        config: ResponsesHttpConfig,
     ) -> Result<Self, Error> {
         let client = Client::relayed_route(
             transport,

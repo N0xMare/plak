@@ -12,6 +12,7 @@ use crate::auth::custody::{
     CustodyStatus, ExpectedFence, IdentityDigest, KeyHeaderForm, PinQuery, RefreshRequest,
     UpstreamPin,
 };
+use crate::codec::responses::ResponsesHttpConfig;
 pub use crate::codec::responses::ResponsesProviderConfigurationError;
 use crate::codec::responses::configuration::compile_provider_configuration;
 use crate::codec::{self, responses::compat, side::SideRoute};
@@ -272,7 +273,7 @@ pub struct OpenAiPlatformConfigurationAuthority {
     account: Digest,
     authority: Digest,
     descriptor: ResolvedModelDescriptor,
-    http: StandardOpenAiHttpConfig,
+    http: ResponsesHttpConfig,
     admitted_facts: Vec<u8>,
 }
 pub type OpenAiTarget = ResolvedModelDescriptor;
@@ -284,7 +285,7 @@ impl OpenAiPlatformConfigurationAuthority {
     pub const fn project(&self) -> &PlatformProjectPolicy {
         &self.config.project
     }
-    pub const fn http_config(&self) -> StandardOpenAiHttpConfig {
+    pub const fn http_config(&self) -> ResponsesHttpConfig {
         self.http
     }
     pub fn selected_configuration(

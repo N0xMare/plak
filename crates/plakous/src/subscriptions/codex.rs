@@ -14,20 +14,18 @@ use super::{
     credential_refresh_observer, guidance, run_blocking, unix_now,
 };
 use plakous_providers::auth::{LoginReplacement, SecretString};
+use plakous_providers::codec::responses::ResponsesHttpConfig;
 use plakous_providers::oauth::{OAuthError, device::Device, loopback::Browser};
 use plakous_providers::routes::codex_oauth::{
     self as openai, CodexModelResolver, CodexSubscriptionCredentialManager as Manager,
     CodexSubscriptionLocalAdmin, NativeCodexAuthError as AuthError,
 };
-use plakous_providers::routes::openai_api::{
-    OPENAI_RESPONSES_ADAPTER_REVISION, StandardOpenAiHttpConfig,
-};
+use plakous_providers::routes::openai_api::OPENAI_RESPONSES_ADAPTER_REVISION;
 use plakous_providers::transport::Client;
 
-pub(super) fn codex_native_http_config() -> Result<StandardOpenAiHttpConfig, NativeSubscriptionError>
-{
-    let defaults = StandardOpenAiHttpConfig::default();
-    StandardOpenAiHttpConfig::new(
+pub(super) fn codex_native_http_config() -> Result<ResponsesHttpConfig, NativeSubscriptionError> {
+    let defaults = ResponsesHttpConfig::default();
+    ResponsesHttpConfig::new(
         super::responses_budget::NATIVE_INFERENCE_OPERATION_TIMEOUT,
         defaults.event_channel_capacity(),
         defaults.responses_limits(),

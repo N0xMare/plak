@@ -9,9 +9,8 @@ use std::sync::Arc;
 
 use plakous_model::Timestamp;
 use plakous_providers::auth::custody::{AccountFacts, CredentialCustodian, CustodySlot};
-use plakous_providers::routes::supergrok_oauth::{
-    StandardXaiHttpConfig, XaiCatalogSnapshot, XaiNativeAuthManager,
-};
+use plakous_providers::codec::responses::ResponsesHttpConfig;
+use plakous_providers::routes::supergrok_oauth::{XaiCatalogSnapshot, XaiNativeAuthManager};
 use plakous_providers::transport::{Client, Limits};
 
 use super::catalog_share::{Share, check_share};
@@ -101,7 +100,7 @@ impl Fixture {
             .resolve_admitted_model_with_retrieval(
                 GROK_MODEL,
                 self.client()?,
-                StandardXaiHttpConfig::default(),
+                ResponsesHttpConfig::default(),
             )
             .await?;
         assert_eq!(evidence.catalog_observed_at(), receipt.observed_at());

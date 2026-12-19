@@ -51,14 +51,14 @@ fn native_openai_and_http_construction(
     behavior: plakous::model::ProviderBehaviorConfiguration,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use plakous::openai::{
-        OpenAiPlatformConfigurationAuthority, OpenAiPlatformModel, ResponsesStreamLimits,
-        StandardOpenAiHttpConfig,
+        OpenAiPlatformConfigurationAuthority, OpenAiPlatformModel, ResponsesHttpConfig,
+        ResponsesStreamLimits,
     };
     use plakous::runtime::http::{NativeHttpTransport, RouteTransport};
     use std::time::Duration;
 
     let deadline = Duration::from_secs(10);
-    let http = StandardOpenAiHttpConfig::new(deadline, 16, ResponsesStreamLimits::default())?;
+    let http = ResponsesHttpConfig::new(deadline, 16, ResponsesStreamLimits::default())?;
     let authority: OpenAiPlatformConfigurationAuthority = builder.http_config(http).seal()?;
     let selected = authority.selected_configuration(behavior)?;
     let _model = OpenAiPlatformModel::with_exchange_observer(

@@ -3,7 +3,8 @@ pub use crate::responses_images::OpenAiImagePort;
 pub use crate::responses_retrieval::CodexRetrievalPort;
 pub use crate::responses_retrieval::OpenAiRetrievalPort;
 pub use plakous_providers::codec::responses::{
-    ResponsesProviderConfigurationError, ResponsesStreamLimitError, ResponsesStreamLimits,
+    ResponsesHttpConfig, ResponsesProviderConfigurationError, ResponsesStreamLimitError,
+    ResponsesStreamLimits,
 };
 pub use plakous_providers::hosted_retrieval::{
     CODEX_HOSTED_RETRIEVAL, OPENAI_API_HOSTED_RETRIEVAL,
@@ -27,9 +28,9 @@ pub use plakous_providers::routes::openai_api::{
     OpenAiPlatformModel, OpenAiPlatformModelBuilder, OpenAiPlatformModelFacts,
     OpenAiPlatformRouteConfig, OpenAiProjectId, OpenAiRoute, OpenAiTarget, PlatformProjectPolicy,
     PlatformStoragePolicy, RetryClass as OpenAiRetryClass, Routability,
-    StandardOpenAiHttpBuildError, StandardOpenAiHttpConfig, StaticOpenAiKeySource,
-    accept_openai_listed_models, openai_api_bundled_listing, openai_api_key_fingerprint,
-    openai_api_models, static_openai_api_key_source,
+    StandardOpenAiHttpBuildError, StaticOpenAiKeySource, accept_openai_listed_models,
+    openai_api_bundled_listing, openai_api_key_fingerprint, openai_api_models,
+    static_openai_api_key_source,
 };
 pub use plakous_providers::routes::openai_api::{OPENAI_IMAGE_MODEL, OpenAiImages};
 pub use plakous_providers::routes::openai_api::{

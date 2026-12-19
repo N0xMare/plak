@@ -11,10 +11,10 @@ use plakous_model::Timestamp;
 use plakous_providers::auth::custody::{
     AccountFacts, Consent, CredentialCustodian, CustodySlot, CustodyStatus, IdentityDigest,
 };
+use plakous_providers::codec::responses::ResponsesHttpConfig;
 use plakous_providers::routes::codex_oauth::{
     CodexCatalogSnapshot, CodexModelResolver, CodexSubscriptionCredentialManager,
 };
-use plakous_providers::routes::openai_api::StandardOpenAiHttpConfig;
 use plakous_providers::transport::{Client, Limits};
 
 use super::{
@@ -136,7 +136,7 @@ impl Fixture {
         Ok(CodexModelResolver::new(
             Arc::new(manager),
             client,
-            StandardOpenAiHttpConfig::default(),
+            ResponsesHttpConfig::default(),
         )?)
     }
 
