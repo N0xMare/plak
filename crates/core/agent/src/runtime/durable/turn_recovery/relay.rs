@@ -26,7 +26,7 @@ use crate::{
     RuntimeComponentKind, SessionStoreError,
 };
 
-pub(super) const UNCLAIMED: &[u8] = br#"["plakous-agent/relay-consumed-unclaimed-v1",null]"#;
+pub(super) use crate::runtime::operation_record::typed::RELAY_UNCLAIMED as UNCLAIMED;
 
 pub(in crate::runtime) async fn recover_relay_round(
     owner: &mut CheckpointOwner,

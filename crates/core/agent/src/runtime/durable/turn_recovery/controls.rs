@@ -8,7 +8,7 @@ use super::{
 };
 use crate::runtime::DurableActorCommandEffect;
 
-pub(super) const STEERING_NOT_APPLIED: &[u8] = b"steering-not-applied-turn-ended";
+pub(super) use crate::runtime::operation_record::typed::STEERING_NOT_APPLIED;
 
 pub(super) fn same_turn_control(
     ledger: &RuntimeOperationLedger,
@@ -89,7 +89,7 @@ pub(super) fn settle_control(
         if steering {
             STEERING_NOT_APPLIED.to_vec()
         } else {
-            b"control-not-applied-turn-ended".to_vec()
+            crate::runtime::operation_record::typed::CONTROL_NOT_APPLIED.to_vec()
         },
     )?;
     let states = match record.state() {

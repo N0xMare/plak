@@ -14,6 +14,7 @@ use super::{
 };
 use crate::runtime::continuation::{RestoredContinuationFrame, decode_restored_continuation};
 use crate::runtime::operation_record::OperationClass;
+use crate::runtime::operation_record::typed;
 
 /// Reads the one plan that abandons a working root turn.
 ///
@@ -438,14 +439,7 @@ pub(super) fn abandoned_turn_segment_with_note(
 pub(super) fn abandoned_effect_evidence() -> Result<ReconstructiveComponent, AgentError> {
     runtime_component(
         RuntimeComponentKind::Operation,
-        serde_json::to_vec(&(
-            "plakous-agent/abandoned-tool-effect-v1",
-            "the process was lost while this tool was running; the command may have \
-             run to completion and changed the workspace, its result was never \
-             observed or kept in the conversation, any workspace changes remain \
-             for review, and it is never replayed",
-        ))
-        .map_err(|_| {
+        serde_json::to_vec(&typed::ABANDONED_EFFECT).map_err(|_| {
             AgentError::new(
                 AgentErrorKind::Internal,
                 "effect abandonment evidence could not be encoded",
@@ -458,13 +452,7 @@ pub(super) fn abandoned_effect_evidence() -> Result<ReconstructiveComponent, Age
 /// teardown was never proven, so the process may still be running; this build
 /// stores no process identity it could signal.
 pub(super) fn abandoned_process_evidence() -> Result<ReconstructiveComponent, AgentError> {
-    abandonment_evidence(
-        "plakous-agent/abandoned-process-session-v1",
-        "this process session's teardown was never proven; its command may have run to \
-         completion and changed the workspace, it may still be running, its result was \
-         not kept in the conversation, any workspace changes remain for review, \
-         and it is never replayed",
-    )
+    abandonment_evidence(typed::ABANDONED_PROCESS)
 }
 
 /// The evidence a compaction and its provider attempt carry after
@@ -472,20 +460,15 @@ pub(super) fn abandoned_process_evidence() -> Result<ReconstructiveComponent, Ag
 /// one whose response was never applied changed nothing; only its billing is
 /// unknown.
 pub(super) fn abandoned_compaction_evidence() -> Result<ReconstructiveComponent, AgentError> {
-    abandonment_evidence(
-        "plakous-agent/abandoned-compaction-v1",
-        "this compaction's response was never applied; the history is unchanged, the \
-         request may have been billed, and it is never replayed",
-    )
+    abandonment_evidence(typed::ABANDONED_COMPACTION)
 }
 
 fn abandonment_evidence(
-    tag: &'static str,
-    detail: &'static str,
+    prose: (&'static str, &'static str),
 ) -> Result<ReconstructiveComponent, AgentError> {
     runtime_component(
         RuntimeComponentKind::Operation,
-        serde_json::to_vec(&(tag, detail)).map_err(|_| {
+        serde_json::to_vec(&prose).map_err(|_| {
             AgentError::new(
                 AgentErrorKind::Internal,
                 "abandonment evidence could not be encoded",
@@ -497,13 +480,7 @@ fn abandonment_evidence(
 pub(super) fn abandoned_operation_evidence() -> Result<ReconstructiveComponent, AgentError> {
     runtime_component(
         RuntimeComponentKind::Operation,
-        serde_json::to_vec(&(
-            "plakous-agent/abandoned-provider-attempt-v1",
-            "the process was lost before this attempt's outcome was observed; it may \
-             have been dispatched and billed, no response was kept, and it is never \
-             replayed",
-        ))
-        .map_err(|_| {
+        serde_json::to_vec(&typed::ABANDONED_PROVIDER).map_err(|_| {
             AgentError::new(
                 AgentErrorKind::Internal,
                 "abandonment evidence could not be encoded",
@@ -557,10 +534,7 @@ pub(super) fn finalize_not_started(
         let finalized = finalized_operation_evidence(&evidence, checkpoint_id, history_identity)?;
         (evidence, finalized)
     } else {
-        let evidence = abandonment_evidence(
-            "plakous-agent/abandoned-tool-effect-v1",
-            "this Code Cell operation was proven not dispatched and is never replayed",
-        )?;
+        let evidence = abandonment_evidence(typed::NOT_STARTED_DECISION)?;
         (evidence.clone(), evidence)
     };
     ledger

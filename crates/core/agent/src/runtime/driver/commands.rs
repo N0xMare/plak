@@ -1346,7 +1346,7 @@ impl Driver {
         );
         let applied_evidence = runtime_component(
             RuntimeComponentKind::Operation,
-            b"steering-applied".to_vec(),
+            crate::runtime::operation_record::typed::STEERING_APPLIED.to_vec(),
         )?;
         for operation in &operations {
             plan.transitions.push((

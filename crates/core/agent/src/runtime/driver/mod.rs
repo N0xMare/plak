@@ -448,7 +448,7 @@ pub(in crate::runtime) struct EffectDecisionTombstone {
     resolution: EffectDecisionResolution,
 }
 
-#[derive(serde::Deserialize, serde::Serialize)]
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub(crate) struct DurableEffectIntentEnvelope {
     pub(in crate::runtime) intent_digest: Digest,
     pub(crate) call: ToolCallBlock,
