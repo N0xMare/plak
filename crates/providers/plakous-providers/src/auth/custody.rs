@@ -286,15 +286,7 @@ impl IdentityDigest {
     /// Parses 64 lowercase hex digits.
     #[must_use]
     pub fn from_hex(value: &str) -> Option<Self> {
-        let bytes = value.as_bytes();
-        if bytes.len() != 64 {
-            return None;
-        }
-        let mut decoded = [0_u8; 32];
-        for (index, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
-            decoded[index] = (nibble(pair[0])? << 4) | nibble(pair[1])?;
-        }
-        Some(Self(decoded))
+        plakous_model::parse_hex_lower32(value).map(Self)
     }
 
     /// The digest bytes.
@@ -306,21 +298,7 @@ impl IdentityDigest {
     /// 64 lowercase hex digits.
     #[must_use]
     pub fn to_hex(&self) -> String {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        let mut encoded = String::with_capacity(64);
-        for byte in self.0 {
-            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
-            encoded.push(char::from(HEX[usize::from(byte & 0x0f)]));
-        }
-        encoded
-    }
-}
-
-const fn nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        _ => None,
+        plakous_model::hex_lower(&self.0)
     }
 }
 

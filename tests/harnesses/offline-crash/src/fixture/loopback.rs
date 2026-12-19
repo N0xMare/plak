@@ -234,66 +234,11 @@ impl LanguageModel for LoopbackModel {
             &[b"plakous-offline-crash-harness/loopback-wire-v1", &wire],
         )
         .map_err(plakous::model::PreparedCallError::from)?;
-        // Integrity digests are transport-only. Their decimal widths varied with
-        // fresh ids, making independent complete/crash runs clip differently.
-        // A fixed maximum-width encoding preserves this fake's byte upper bound.
-        let counted_tokens = if content_sensitive
-            && !is_summary_request
-            && !matches!(self.scenario, LoopbackScenario::Compaction)
-        {
-            fn normalize_digests(value: &mut serde_json::Value) {
-                match value {
-                    serde_json::Value::Object(object) => {
-                        if object.contains_key("algorithm")
-                            && object.contains_key("domain")
-                            && object.contains_key("version")
-                            && object
-                                .get("bytes")
-                                .and_then(serde_json::Value::as_array)
-                                .is_some_and(|bytes| bytes.len() == 32)
-                        {
-                            object.insert("bytes".to_owned(), serde_json::json!(vec![255; 32]));
-                        } else {
-                            for value in object.values_mut() {
-                                normalize_digests(value);
-                            }
-                        }
-                    }
-                    serde_json::Value::Array(values) => {
-                        for value in values {
-                            normalize_digests(value);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            let mut counted: serde_json::Value = serde_json::from_slice(&wire).map_err(|_| {
-                ModelPreparationError::rejected(
-                    ModelPreparationErrorKind::Projection,
-                    "loopback input counting failed",
-                )
-            })?;
-            normalize_digests(&mut counted);
-            let counted = serde_json::to_vec(&counted).map_err(|_| {
-                ModelPreparationError::rejected(
-                    ModelPreparationErrorKind::Projection,
-                    "loopback input counting failed",
-                )
-            })?;
-            u64::try_from(counted.len()).map_err(|_| {
-                ModelPreparationError::rejected(
-                    ModelPreparationErrorKind::ResourceLimit,
-                    "loopback input count is too large",
-                )
-            })?
-        } else {
-            wire_size
-        };
         let token_projection = PreparedTokenProjection::new(
             wire_digest,
             wire_size,
             Some(
-                CountObservation::new("offline-loopback-byte-counter", "exact-v1", counted_tokens)
+                CountObservation::new("offline-loopback-byte-counter", "exact-v1", wire_size)
                     .map_err(|_| {
                         ModelPreparationError::rejected(
                             ModelPreparationErrorKind::InvalidConfiguration,
@@ -307,7 +252,7 @@ impl LanguageModel for LoopbackModel {
             format!(
                 r#"{{"input":"{}"}}"#,
                 "x".repeat(
-                    usize::try_from(counted_tokens)
+                    usize::try_from(wire_size)
                         .unwrap_or(usize::MAX)
                         .saturating_mul(4)
                 )
@@ -338,7 +283,7 @@ impl LanguageModel for LoopbackModel {
             PreparedCallRecord::for_prepared(&self.descriptor, &plan, projection, &context)?;
         // This request's own complete prompt, which is what a provider
         // reports as `input_tokens` for the operation it belongs to.
-        let prepared_input_tokens = counted_tokens;
+        let prepared_input_tokens = wire_size;
         self.credential_prepared.store(true, Ordering::Release);
         Ok(PreparedModelCall::new(record, move |call_context| {
             let cancellation = call_context.cancellation().clone();

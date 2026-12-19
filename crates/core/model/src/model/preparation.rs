@@ -102,6 +102,7 @@ validated_struct! {
         session: SessionId,
         branch: BranchId,
         epoch: u64,
+        #[serde(with = "crate::digest::hex32")]
         opaque: [u8; 32],
         identity: Digest,
     }

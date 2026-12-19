@@ -931,6 +931,22 @@ fn drop_one_field(value: &mut serde_json::Value) -> bool {
     }
 }
 
+/// Empties the first one-field object nested under another, such as the
+/// claim in `{"Claimed":{"digest":...}}`, for bodies with no larger object.
+fn drop_only_nested_field(value: &mut serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(map) => map.values_mut().any(|inner| match inner {
+            serde_json::Value::Object(fields) if fields.len() == 1 => {
+                fields.clear();
+                true
+            }
+            other => drop_only_nested_field(other),
+        }),
+        serde_json::Value::Array(items) => items.iter_mut().any(drop_only_nested_field),
+        _ => false,
+    }
+}
+
 /// A relayed round retried once, settled with a response and folded.
 pub(super) fn relayed_round(
     op: u64,
@@ -1122,7 +1138,7 @@ async fn every_row_body_round_trips_exactly_and_a_missing_field_is_corrupt() -> 
             break;
         };
         let mut value: serde_json::Value = serde_json::from_slice(body)?;
-        if !drop_one_field(&mut value) {
+        if !drop_one_field(&mut value) && !drop_only_nested_field(&mut value) {
             continue;
         }
         *body = serde_json::to_vec(&value)?;

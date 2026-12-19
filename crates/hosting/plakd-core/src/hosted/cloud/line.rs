@@ -546,7 +546,9 @@ fn refuse_legacy_runtime<S: Sql>(tx: &S) -> Result<()> {
     let earlier = if stored.is_some() {
         found(
             "SELECT 'earlier' FROM store_meta WHERE format_epoch<?1",
-            &[I64(i64::from(plakous::sessions::OLDEST_RUNTIME_FORMAT_EPOCH))],
+            &[I64(i64::from(
+                plakous::sessions::OLDEST_RUNTIME_FORMAT_EPOCH,
+            ))],
         )?
     } else {
         None

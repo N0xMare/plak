@@ -53,15 +53,9 @@ fn framing_distinguishes_part_boundaries() -> Result<(), DigestError> {
 fn complete_identity_encoding_includes_domain_and_version() -> Result<(), Box<dyn std::error::Error>>
 {
     let original = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"producer"])?;
-    let mut foreign_domain = serde_json::to_value(original)?;
-    foreign_domain["domain"] = serde_json::json!("Blob");
-    let foreign_domain = serde_json::from_value::<Digest>(foreign_domain)?;
-    let mut upgraded = serde_json::to_value(original)?;
-    upgraded["version"] = serde_json::json!(2);
-    let upgraded = serde_json::from_value::<Digest>(upgraded)?;
+    let foreign_domain = Digest::from_sha256_bytes(DigestDomain::Blob, 1, *original.bytes())?;
+    let upgraded = Digest::from_sha256_bytes(DigestDomain::ModelBinding, 2, *original.bytes())?;
 
-    assert_eq!(original.bytes(), foreign_domain.bytes());
-    assert_eq!(original.bytes(), upgraded.bytes());
     assert_ne!(original.identity_bytes(), foreign_domain.identity_bytes());
     assert_ne!(original.identity_bytes(), upgraded.identity_bytes());
     Ok(())
@@ -107,11 +101,93 @@ fn hex_lower_encodes_every_nibble() {
 }
 
 #[test]
-fn deserialization_rejects_reserved_version_zero() -> Result<(), serde_json::Error> {
-    let digest = Digest::sha256(DigestDomain::Blob, 1, &[b"value"])
-        .map_err(|error| serde_json::Error::io(io::Error::other(error)))?;
-    let mut value = serde_json::to_value(digest)?;
-    value["version"] = serde_json::json!(0);
-    assert!(serde_json::from_value::<Digest>(value).is_err());
+fn serde_writes_and_reads_one_exact_string() -> Result<(), Box<dyn std::error::Error>> {
+    let digest = Digest::sha256(
+        DigestDomain::ReplayEnvelope,
+        1,
+        &[b"protocol", b"family", b"{\"opaque\":true}"],
+    )?;
+    let text = "sha-256:replay-envelope:1:0eb6819a6ea55fa9dc8f1dbc7d51bae38f68cef4e929df3b1651531fe28127b8";
+    assert_eq!(serde_json::to_string(&digest)?, format!("\"{text}\""));
+    assert_eq!(serde_json::from_value::<Digest>(text.into())?, digest);
+    let wide = Digest::from_sha256_bytes(
+        DigestDomain::EffectiveProviderConfiguration,
+        4_000_000_000,
+        [0xa0; 32],
+    )?;
+    assert_eq!(
+        serde_json::from_value::<Digest>(serde_json::to_value(wide)?)?,
+        wide
+    );
+
+    let hex = "0eb6819a6ea55fa9dc8f1dbc7d51bae38f68cef4e929df3b1651531fe28127b8";
+    let refused = [
+        // The object spelling this encoding replaced.
+        serde_json::json!({
+            "algorithm": "Sha256",
+            "domain": "ReplayEnvelope",
+            "version": 1,
+            "bytes": digest.bytes(),
+        }),
+        serde_json::json!(format!("sha-256:replay-envelope:1:{}", hex.to_uppercase())),
+        serde_json::json!(format!("sha-256:replay-envelope:1:0EB6{}", &hex[4..])),
+        serde_json::json!(format!("sha-256:replay-envelope:1:{}", &hex[1..])),
+        serde_json::json!(format!("sha-256:replay-envelope:1:{hex}0")),
+        serde_json::json!(format!("sha-256:replay-envelope:1:g{}", &hex[1..])),
+        serde_json::json!(format!("sha-256:replay-envelope:0:{hex}")),
+        serde_json::json!(format!("sha-256:replay-envelope:01:{hex}")),
+        serde_json::json!(format!("sha-256:replay-envelope:+1:{hex}")),
+        serde_json::json!(format!("sha-256:replay-envelope:4294967296:{hex}")),
+        serde_json::json!(format!("sha-256:ReplayEnvelope:1:{hex}")),
+        serde_json::json!(format!("sha-256:replay:1:{hex}")),
+        serde_json::json!(format!("Sha256:replay-envelope:1:{hex}")),
+        serde_json::json!(format!("sha-256:replay-envelope:1:{hex}:")),
+        serde_json::json!(format!("replay-envelope:1:{hex}")),
+        serde_json::json!(hex),
+    ];
+    for value in refused {
+        assert!(
+            serde_json::from_value::<Digest>(value.clone()).is_err(),
+            "{value}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn malformed_digest_errors_do_not_echo_input() {
+    let bad = "x".repeat(100_000);
+    let error = serde_json::from_value::<Digest>(serde_json::json!(bad))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        error,
+        "invalid digest, expected a digest such as sha-256:blob:1:<64 lowercase hex digits>"
+    );
+}
+
+#[test]
+fn fixed_32_byte_values_are_lowercase_hex() -> Result<(), Box<dyn std::error::Error>> {
+    let mut bytes = [0_u8; 32];
+    bytes[0] = 0xab;
+    bytes[31] = 0x01;
+    let root = crate::SessionWorkflowRootId::new(bytes)?;
+    let text = format!("\"ab{}01\"", "0".repeat(60));
+    assert_eq!(serde_json::to_string(&root)?, text);
+    assert_eq!(
+        serde_json::from_str::<crate::SessionWorkflowRootId>(&text)?,
+        root
+    );
+    for refused in [
+        text.to_uppercase(),
+        format!("\"{}\"", "0".repeat(64)),
+        serde_json::to_string(&bytes)?,
+    ] {
+        assert!(
+            serde_json::from_str::<crate::SessionWorkflowRootId>(&refused).is_err(),
+            "{refused}"
+        );
+    }
+    assert_eq!(parse_hex_lower32(&hex_lower(&[0xf0; 32])), Some([0xf0; 32]));
     Ok(())
 }

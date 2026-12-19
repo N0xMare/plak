@@ -277,6 +277,19 @@ fn decoded(text: &Value) -> Vec<u8> {
 }
 
 #[test]
+fn file_revision_digests_accept_only_the_display_spelling() {
+    let hex = "a".repeat(64);
+    let text = format!("sha256:v12:{hex}");
+    assert_eq!(DigestWire::parse(&text).unwrap().text(), text);
+    for version in ["0", "01", "+1", "", "4294967296"] {
+        assert!(DigestWire::parse(&format!("sha256:v{version}:{hex}")).is_none());
+    }
+    for first in ["A", "+", ""] {
+        assert!(DigestWire::parse(&format!("sha256:v1:{first}{}", &hex[1..])).is_none());
+    }
+}
+
+#[test]
 fn a_path_outside_the_workspace_or_in_vcs_metadata_is_refused_before_anything_is_sent() {
     let long = "a/".repeat(2048) + "b";
     for (path, refusal) in [
@@ -705,8 +718,7 @@ async fn an_answer_over_its_bounds_is_cut_or_refused() {
         json!({"path": "a", "offset": 0, "max_bytes": 2}),
     )
     .unwrap();
-    let digest =
-        json!({"algorithm": "Sha256", "domain": "Blob", "version": 1, "bytes": vec![1_u8; 32]});
+    let digest = format!("sha-256:blob:1:{}", "01".repeat(32));
     let slice = |bytes: &str, offset: u64| json!({"content": {"byte_len": 3, "digest": digest}, "offset": offset, "bytes": bytes, "next": null});
     assert_eq!(
         run(&scripted(slice("616263", 0)), &placement, &read).await,

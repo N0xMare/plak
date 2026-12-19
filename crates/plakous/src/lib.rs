@@ -557,7 +557,7 @@ pub mod model {
         ToolResultKind, ToolResultPart, ToolResultUpdateBlock, TurnId, TurnOrigin, Usage,
         UsageUpdate, Utf8TextContractV1, ValidatedRequestPlan, ValidationError, WorkingProjection,
         WorkingProjectionLimits, context_occupancy_tokens, hex_lower, now_unix_millis,
-        now_unix_secs, sha256_bytes, sha256_hex,
+        now_unix_secs, parse_hex_lower32, sha256_bytes, sha256_hex,
     };
 }
 /// External cloud agents: the provider seam, the Amp Threads API v2 client

@@ -8,7 +8,7 @@ use crate::{AgentError, AgentErrorKind};
 use plakous_model::{
     Actor, CallId, CanonicalHistory, ContentBlock, ConversationItem, Digest, DigestDomain,
     HistorySegment, HistorySegmentKind, ImageBlock, ResidentImageBudget, ToolResultPart,
-    sha256_bytes,
+    sha256_hex,
 };
 use serde::{Deserialize, Serialize};
 
@@ -76,7 +76,7 @@ pub(in crate::runtime) struct ImageSelection {
     pub kind: ImageSelectionKind,
     pub call_id: Option<CallId>,
     pub raw_bytes: Option<u64>,
-    pub sha256: Option<[u8; 32]>,
+    pub sha256: Option<String>,
     pub encoded_bytes: Option<u64>,
 }
 
@@ -99,10 +99,7 @@ impl ImageSelection {
             },
             call_id,
             raw_bytes: image.source().as_bytes().map(|bytes| bytes.len() as u64),
-            sha256: image
-                .source()
-                .as_bytes()
-                .map(|bytes| sha256_bytes(&[bytes])),
+            sha256: image.source().as_bytes().map(|bytes| sha256_hex(&[bytes])),
             encoded_bytes: image.source().encoded_image_bytes(),
         })
     }

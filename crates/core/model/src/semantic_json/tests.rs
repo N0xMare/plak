@@ -473,21 +473,27 @@ fn instance_validation_enforces_required_types_enum_and_safe_integer()
 #[test]
 fn serde_reconstruction_verifies_revision_canonical_bytes_and_digest()
 -> Result<(), Box<dyn std::error::Error>> {
-    let value = SemanticJsonV1::parse(r#"{"a":1}"#)?;
+    let value = SemanticJsonV1::parse(r#"{"a":1,"b":2}"#)?;
     let encoded = serde_json::to_string(&value)?;
     assert_eq!(serde_json::from_str::<SemanticJsonV1>(&encoded)?, value);
     let mut wire = serde_json::to_value(&value)?;
     wire["revision"] = json!(SEMANTIC_JSON_REVISION + 1);
     assert!(serde_json::from_value::<SemanticJsonV1>(wire).is_err());
 
-    for field in ["canonical", "digest"] {
+    for canonical in [r#"{"a":3,"b":2}"#, r#"{"b":2,"a":1}"#, r#"{"a":1, "b":2}"#] {
         let mut wire = serde_json::to_value(&value)?;
-        wire[field] = json!([0]);
+        wire["canonical"] = json!(canonical);
         assert!(
             serde_json::from_value::<SemanticJsonV1>(wire).is_err(),
-            "{field}"
+            "{canonical}"
         );
     }
+    let mut wire = serde_json::to_value(&value)?;
+    let mut digest = wire["digest"].as_str().ok_or("missing digest")?.to_owned();
+    let last = digest.pop();
+    digest.push(if last == Some('0') { '1' } else { '0' });
+    wire["digest"] = json!(digest);
+    assert!(serde_json::from_value::<SemanticJsonV1>(wire).is_err());
     let mut wire = serde_json::to_value(&value)?;
     wire["unknown"] = json!(true);
     assert!(serde_json::from_value::<SemanticJsonV1>(wire).is_err());

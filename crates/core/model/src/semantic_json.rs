@@ -197,7 +197,7 @@ impl Serialize for SemanticJsonV1 {
     {
         SemanticJsonWire {
             revision: SEMANTIC_JSON_REVISION,
-            canonical: self.canonical.as_ref(),
+            canonical: std::str::from_utf8(&self.canonical).map_err(serde::ser::Error::custom)?,
             digest: self.digest,
         }
         .serialize(serializer)
@@ -206,7 +206,7 @@ impl Serialize for SemanticJsonV1 {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct SemanticJsonWire<T = Vec<u8>> {
+struct SemanticJsonWire<T = String> {
     revision: u32,
     canonical: T,
     digest: Digest,
@@ -218,9 +218,8 @@ impl TryFrom<SemanticJsonWire> for SemanticJsonV1 {
         if wire.revision != SEMANTIC_JSON_REVISION {
             return Err(SemanticJsonError::Integrity);
         }
-        let raw = std::str::from_utf8(&wire.canonical).map_err(|_| SemanticJsonError::Invalid)?;
-        let value = Self::parse(raw)?;
-        if value.canonical.as_ref() != wire.canonical || value.digest != wire.digest {
+        let value = Self::parse(&wire.canonical)?;
+        if value.canonical.as_ref() != wire.canonical.as_bytes() || value.digest != wire.digest {
             return Err(SemanticJsonError::Integrity);
         }
         Ok(value)

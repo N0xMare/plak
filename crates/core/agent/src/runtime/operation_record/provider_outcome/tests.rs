@@ -158,9 +158,9 @@ fn an_incoherent_decision_is_corrupt() -> TestResult {
 #[test]
 fn one_record_per_decision_has_frozen_bytes() -> TestResult {
     const GOLDEN: [&str; 7] = [
-        "16731853b0f2b1100042b5c2081d7761d2d875ad7b980dbf450a95234e914297",
-        "379661cf92f0b49a2c8a19110d6edcf98c154fac0d49d952f62823c1d432588a",
-        "aee5a46336acf00f012eb8ced75935ebf11ff8365beb386730408449bbd60944",
+        "0c9aacd9297418d9f4eb528791c1c99a893d32d76e1ae4ebba92860c5815a762",
+        "a6d06eeab406ef75bb9026186c463e066576f88b7eced76008ab8f05bd921341",
+        "c35bf1a7074af848c05a06ff8407a7a9d1658d5453b062fc176803766d4cca50",
         "d37a799e3a336c1608f8b93905cbdd2e81f0fd2d154c0d53233248df5e113c4c",
         "d55ace338052b453bd33672f799deaebe84d7d47ce5b3e454cd0be64b0e891e6",
         "0b8c0d558fd5834e69a5c92017d09964acc0d74cf8d75f8c854ebc955bf1efea",

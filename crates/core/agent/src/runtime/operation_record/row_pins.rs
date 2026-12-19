@@ -487,7 +487,7 @@ fn the_residency_workflow_row_bytes_are_frozen() -> TestResult {
             kind: ImageSelectionKind::UserImage,
             call_id: None,
             raw_bytes: Some(75),
-            sha256: Some([0x9b; 32]),
+            sha256: Some(plakous_model::hex_lower(&[0x9b; 32])),
             encoded_bytes: Some(100),
         }],
     };

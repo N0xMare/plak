@@ -99,6 +99,10 @@ fn valid_plan_shape(plan: &ResidencyPlan) -> bool {
                     | (ImageSelectionKind::ToolResultImage, Some(_), Some(_))
             )
             || image.raw_bytes.is_some() != image.sha256.is_some()
+            || image
+                .sha256
+                .as_deref()
+                .is_some_and(|hex| plakous_model::parse_hex_lower32(hex).is_none())
         {
             return false;
         }

@@ -1,6 +1,6 @@
 === fixture tests/responses/fixtures/response_o1_surfaces.sse via openai_platform
 === events
-{"ResponseStarted":{"metadata":{"actual_model":"gpt-5.6-luna"},"plan_digest":{"algorithm":"Sha256","bytes":[4,103,39,52,31,86,255,188,243,210,4,178,192,101,41,198,191,246,30,212,162,1,223,240,144,92,196,200,236,241,15,159],"domain":"RequestPlan","version":5},"response_id":"resp_o1"}}
+{"ResponseStarted":{"metadata":{"actual_model":"gpt-5.6-luna"},"plan_digest":"sha-256:request-plan:5:9485904e360474449db7c260a1d5e92cffdcd273007fc04cf2ef0cbf97724f64","response_id":"resp_o1"}}
 {"BlockStarted":{"block":{"Text":{"phase":"Final"}},"item_id":"<uuid-1>","location":{"block_index":0,"item_index":0}}}
 {"TextDelta":{"bytes":[68,111,99,115],"location":{"block_index":0,"item_index":0}}}
 {"CitationAdded":{"citation":{"range":{"end":4,"start":0,"unit":"UnicodeScalar"},"source":{"annotation_id":"msg_o1:0:0","source_id":"https://example.test/docs","title":"Docs","uri":"https://example.test/docs"},"target":{"block_index":0,"item":"<uuid-1>"}},"item_id":"<uuid-1>","location":{"block_index":1,"item_index":0}}}

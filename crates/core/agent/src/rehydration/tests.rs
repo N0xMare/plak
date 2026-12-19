@@ -310,7 +310,7 @@ fn golden_bytes_and_manifest_digest() -> Result<(), Box<dyn std::error::Error>> 
     let digest = Digest::sha256(DigestDomain::Blob, 1, &[&bytes])?;
     assert_eq!(
         hex(digest.bytes()),
-        "31cdc644a86b71bdde1d998fc5bc2372b6dedd191121fe374a38312a2270acde"
+        "7b02dd581a91629b6b680de4829b4fa28f7e957395e8a690788161e2028b3eeb"
     );
     Ok(())
 }

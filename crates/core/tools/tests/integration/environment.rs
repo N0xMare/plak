@@ -314,20 +314,22 @@ fn descriptor_serde_is_reconstruction_complete_and_live_verification_fails_close
     changed_backend["backend"]["semantic_revision"] = serde_json::json!(u64::MAX);
     assert!(serde_json::from_value::<ExecutionEnvironmentDescriptor>(changed_backend).is_err());
 
-    let mut changed_digest = encoded.clone();
-    let first_byte = changed_digest["digest"]["bytes"][0]
-        .as_u64()
-        .ok_or("digest byte missing")?;
-    changed_digest["digest"]["bytes"][0] = serde_json::json!((first_byte + 1) % 256);
-    assert!(serde_json::from_value::<ExecutionEnvironmentDescriptor>(changed_digest).is_err());
-
-    for (field, value) in [
-        ("domain", serde_json::json!("Approval")),
-        ("version", serde_json::json!(u32::MAX)),
-        ("algorithm", serde_json::json!("Unsupported")),
+    let digest = encoded["digest"]
+        .as_str()
+        .ok_or("digest text missing")?
+        .to_owned();
+    let [algorithm, domain, version, hex] = digest.split(':').collect::<Vec<_>>()[..] else {
+        return Err("digest text is not four fields".into());
+    };
+    let flipped = if hex.ends_with('0') { "1" } else { "0" };
+    for invalid_digest in [
+        format!("{algorithm}:{domain}:{version}:{}{flipped}", &hex[..63]),
+        format!("{algorithm}:approval:{version}:{hex}"),
+        format!("{algorithm}:{domain}:{}:{hex}", u32::MAX),
+        format!("unsupported:{domain}:{version}:{hex}"),
     ] {
         let mut invalid = encoded.clone();
-        invalid["digest"][field] = value;
+        invalid["digest"] = serde_json::json!(invalid_digest);
         assert!(serde_json::from_value::<ExecutionEnvironmentDescriptor>(invalid).is_err());
     }
     let mut unknown = encoded;

@@ -3,12 +3,12 @@
 use std::fmt;
 use std::io::{self, Read};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
 /// The hash algorithm carried by a [`Digest`].
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[non_exhaustive]
 pub enum DigestAlgorithm {
     /// SHA-256.
@@ -23,107 +23,95 @@ impl DigestAlgorithm {
     }
 }
 
-/// The semantic domain whose bytes a digest identifies.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-#[non_exhaustive]
-pub enum DigestDomain {
-    /// Sensitive replay envelope identity and raw payload.
-    ReplayEnvelope,
-    /// All request-affecting inputs in a validated plan.
-    RequestPlan,
-    /// One immutable protocol, route, model, profile, and capability binding.
-    ModelBinding,
-    /// A canonical model-facing tool definition.
-    ToolDefinition,
-    /// Raw blob bytes.
-    Blob,
-    /// Framed snapshot bytes.
-    Snapshot,
-    /// Exact effect-authorization identity and policy inputs.
-    EffectAuthorization,
-    /// One immutable host-local execution environment authority binding.
-    ExecutionEnvironment,
-    /// One explicit terminal effect-reconciliation assertion.
-    EffectReconciliation,
-    /// One immutable result-carrier witness for promoted reconciliation audit.
-    EffectReconciliationCarrier,
-    /// One complete canonical provider-operation response.
-    ProviderOperation,
-    /// One immutable data-only harness profile specification.
-    HarnessProfileSpec,
-    /// One immutable compiled harness plan binding.
-    ResolvedHarnessPlan,
-    /// One closed core strategy-catalog revision.
-    HarnessStrategyCatalog,
-    /// One canonical persisted harness-plan component manifest.
-    HarnessPlanComponentManifest,
-    /// One immutable semantic canonical-history segment.
-    CanonicalHistorySegment,
-    /// Ordered immutable canonical-history segment identities.
-    CanonicalHistory,
-    /// One committed plus bounded-working model-visible projection.
-    HistoryProjection,
-    /// One ordered canonical-item prefix independent of semantic segment boundaries.
-    CanonicalItemPrefix,
-    /// One immutable provider-neutral stable request prefix.
-    StableRequestPrefix,
-    /// One exact scoped input-token measurement fact.
-    TokenMeasurement,
-    /// One exact context window and output reservation.
-    ContextBudget,
-    /// One checked whole-projection context admission.
-    ContextAdmission,
-    /// One closed whole-group context history plan or retained candidate.
-    ContextPlan,
-    /// One runtime-owned branch cache-affinity identity.
-    CacheAffinity,
-    /// One complete caller-selected provider configuration.
-    SelectedProviderConfiguration,
-    /// One complete compiled semantic provider configuration.
-    EffectiveProviderConfiguration,
-    /// One bounded provider-owned semantic evidence projection.
-    ProviderSemanticEvidence,
-    /// One stable resolved provider/account/credential-authority binding.
-    ProviderAuthorityBinding,
-    /// One model-visible prompt or tool-description string.
-    Prompt,
+// One table defines each domain and its identifier, so the digest text
+// encodes and decodes the same spelling the digest frame hashes.
+macro_rules! digest_domains {
+    ($($(#[doc = $doc:expr])* $variant:ident => $identifier:literal,)*) => {
+        /// The semantic domain whose bytes a digest identifies.
+        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+        #[non_exhaustive]
+        pub enum DigestDomain {
+            $($(#[doc = $doc])* $variant,)*
+        }
+
+        impl DigestDomain {
+            const fn identifier(self) -> &'static [u8] {
+                match self {
+                    $(Self::$variant => $identifier,)*
+                }
+            }
+
+            fn from_identifier(identifier: &[u8]) -> Option<Self> {
+                match identifier {
+                    $($identifier => Some(Self::$variant),)*
+                    _ => None,
+                }
+            }
+        }
+    };
 }
 
-impl DigestDomain {
-    const fn identifier(self) -> &'static [u8] {
-        match self {
-            Self::ReplayEnvelope => b"replay-envelope",
-            Self::RequestPlan => b"request-plan",
-            Self::ModelBinding => b"model-binding",
-            Self::ToolDefinition => b"tool-definition",
-            Self::Blob => b"blob",
-            Self::Snapshot => b"snapshot",
-            Self::EffectAuthorization => b"effect-authorization",
-            Self::ExecutionEnvironment => b"execution-environment",
-            Self::EffectReconciliation => b"effect-reconciliation",
-            Self::EffectReconciliationCarrier => b"effect-reconciliation-carrier",
-            Self::ProviderOperation => b"provider-operation",
-            Self::HarnessProfileSpec => b"harness-profile-spec",
-            Self::ResolvedHarnessPlan => b"resolved-harness-plan",
-            Self::HarnessStrategyCatalog => b"harness-strategy-catalog",
-            Self::HarnessPlanComponentManifest => b"harness-plan-component-manifest",
-            Self::CanonicalHistorySegment => b"canonical-history-segment",
-            Self::CanonicalHistory => b"canonical-history",
-            Self::HistoryProjection => b"history-projection",
-            Self::CanonicalItemPrefix => b"canonical-item-prefix",
-            Self::StableRequestPrefix => b"stable-request-prefix",
-            Self::TokenMeasurement => b"token-measurement",
-            Self::ContextBudget => b"context-budget",
-            Self::ContextAdmission => b"context-admission",
-            Self::ContextPlan => b"context-plan",
-            Self::CacheAffinity => b"cache-affinity",
-            Self::SelectedProviderConfiguration => b"selected-provider-configuration",
-            Self::EffectiveProviderConfiguration => b"effective-provider-configuration",
-            Self::ProviderSemanticEvidence => b"provider-semantic-evidence",
-            Self::ProviderAuthorityBinding => b"provider-authority-binding",
-            Self::Prompt => b"prompt",
-        }
-    }
+digest_domains! {
+    /// Sensitive replay envelope identity and raw payload.
+    ReplayEnvelope => b"replay-envelope",
+    /// All request-affecting inputs in a validated plan.
+    RequestPlan => b"request-plan",
+    /// One immutable protocol, route, model, profile, and capability binding.
+    ModelBinding => b"model-binding",
+    /// A canonical model-facing tool definition.
+    ToolDefinition => b"tool-definition",
+    /// Raw blob bytes.
+    Blob => b"blob",
+    /// Framed snapshot bytes.
+    Snapshot => b"snapshot",
+    /// Exact effect-authorization identity and policy inputs.
+    EffectAuthorization => b"effect-authorization",
+    /// One immutable host-local execution environment authority binding.
+    ExecutionEnvironment => b"execution-environment",
+    /// One explicit terminal effect-reconciliation assertion.
+    EffectReconciliation => b"effect-reconciliation",
+    /// One immutable result-carrier witness for promoted reconciliation audit.
+    EffectReconciliationCarrier => b"effect-reconciliation-carrier",
+    /// One complete canonical provider-operation response.
+    ProviderOperation => b"provider-operation",
+    /// One immutable data-only harness profile specification.
+    HarnessProfileSpec => b"harness-profile-spec",
+    /// One immutable compiled harness plan binding.
+    ResolvedHarnessPlan => b"resolved-harness-plan",
+    /// One closed core strategy-catalog revision.
+    HarnessStrategyCatalog => b"harness-strategy-catalog",
+    /// One canonical persisted harness-plan component manifest.
+    HarnessPlanComponentManifest => b"harness-plan-component-manifest",
+    /// One immutable semantic canonical-history segment.
+    CanonicalHistorySegment => b"canonical-history-segment",
+    /// Ordered immutable canonical-history segment identities.
+    CanonicalHistory => b"canonical-history",
+    /// One committed plus bounded-working model-visible projection.
+    HistoryProjection => b"history-projection",
+    /// One ordered canonical-item prefix independent of semantic segment boundaries.
+    CanonicalItemPrefix => b"canonical-item-prefix",
+    /// One immutable provider-neutral stable request prefix.
+    StableRequestPrefix => b"stable-request-prefix",
+    /// One exact scoped input-token measurement fact.
+    TokenMeasurement => b"token-measurement",
+    /// One exact context window and output reservation.
+    ContextBudget => b"context-budget",
+    /// One checked whole-projection context admission.
+    ContextAdmission => b"context-admission",
+    /// One closed whole-group context history plan or retained candidate.
+    ContextPlan => b"context-plan",
+    /// One runtime-owned branch cache-affinity identity.
+    CacheAffinity => b"cache-affinity",
+    /// One complete caller-selected provider configuration.
+    SelectedProviderConfiguration => b"selected-provider-configuration",
+    /// One complete compiled semantic provider configuration.
+    EffectiveProviderConfiguration => b"effective-provider-configuration",
+    /// One bounded provider-owned semantic evidence projection.
+    ProviderSemanticEvidence => b"provider-semantic-evidence",
+    /// One stable resolved provider/account/credential-authority binding.
+    ProviderAuthorityBinding => b"provider-authority-binding",
+    /// One model-visible prompt or tool-description string.
+    Prompt => b"prompt",
 }
 
 /// An error constructing a versioned digest.
@@ -150,21 +138,19 @@ pub enum DigestStreamError {
     LengthMismatch,
 }
 
-validated_struct! {
-    /// A complete digest identity, including algorithm, domain, and format version.
-    #[derive(Clone, Copy, Eq, Hash, PartialEq, Serialize)]
-    pub struct Digest {
-        algorithm: DigestAlgorithm,
-        domain: DigestDomain,
-        version: u32,
-        bytes: [u8; 32],
-    }
-    |wire| {
-        if wire.version == 0 {
-            return Err(serde::de::Error::custom(DigestError::ZeroVersion));
-        }
-        Ok(wire)
-    }
+/// A complete digest identity, including algorithm, domain, and format version.
+///
+/// Its serde form is one string, `<algorithm>:<domain>:<version>:<hex>`, such
+/// as `sha-256:blob:1:` followed by 64 lowercase hex digits, using the same
+/// algorithm and domain identifiers the digest frame hashes. Decoding accepts
+/// only that exact spelling: an unknown identifier, a version with a sign or
+/// leading zero, version zero, or any uppercase or short hex is refused.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+pub struct Digest {
+    algorithm: DigestAlgorithm,
+    domain: DigestDomain,
+    version: u32,
+    bytes: [u8; 32],
 }
 
 impl Digest {
@@ -337,6 +323,44 @@ pub fn hex_lower(bytes: &[u8]) -> String {
     encoded
 }
 
+/// Decodes exactly 64 lowercase hexadecimal digits, the only spelling
+/// [`hex_lower`] writes for 32 bytes. Uppercase digits are refused, so every
+/// value has one text form.
+#[must_use]
+pub fn parse_hex_lower32(text: &str) -> Option<[u8; 32]> {
+    fn nibble(digit: u8) -> Option<u8> {
+        match digit {
+            b'0'..=b'9' => Some(digit - b'0'),
+            b'a'..=b'f' => Some(digit - b'a' + 10),
+            _ => None,
+        }
+    }
+    let digits: &[u8; 64] = text.as_bytes().try_into().ok()?;
+    let mut bytes = [0_u8; 32];
+    for (byte, [high, low]) in bytes.iter_mut().zip(digits.as_chunks::<2>().0) {
+        *byte = (nibble(*high)? << 4) | nibble(*low)?;
+    }
+    Some(bytes)
+}
+
+/// Serde for a fixed 32-byte value as its [`hex_lower`] text.
+pub(crate) mod hex32 {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
+
+    pub(crate) fn serialize<S: Serializer>(
+        bytes: &[u8; 32],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&super::hex_lower(bytes))
+    }
+
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(decoder: D) -> Result<[u8; 32], D::Error> {
+        let text = String::deserialize(decoder)?;
+        super::parse_hex_lower32(&text)
+            .ok_or_else(|| D::Error::custom("expected 64 lowercase hex digits"))
+    }
+}
+
 /// SHA-256 over the exact concatenation of `parts`.
 ///
 /// This is the plain primitive: no domain separator, no version, and no length
@@ -389,6 +413,68 @@ impl fmt::Debug for Digest {
             .field("bytes", &self.bytes)
             .finish()
     }
+}
+
+impl Serialize for Digest {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let text = |identifier| std::str::from_utf8(identifier).unwrap_or_default();
+        serializer.collect_str(&format_args!(
+            "{}:{}:{}:{self}",
+            text(self.algorithm.identifier()),
+            text(self.domain.identifier()),
+            self.version,
+        ))
+    }
+}
+
+impl<'de> Deserialize<'de> for Digest {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct DigestText;
+
+        impl de::Visitor<'_> for DigestText {
+            type Value = Digest;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a digest such as sha-256:blob:1:<64 lowercase hex digits>")
+            }
+
+            fn visit_str<E: de::Error>(self, text: &str) -> Result<Digest, E> {
+                parse_digest(text).ok_or_else(|| {
+                    E::custom(format_args!(
+                        "invalid digest, expected {}",
+                        &self as &dyn de::Expected
+                    ))
+                })
+            }
+        }
+
+        deserializer.deserialize_str(DigestText)
+    }
+}
+
+fn parse_digest(text: &str) -> Option<Digest> {
+    let mut fields = text.split(':');
+    let (Some(algorithm), Some(domain), Some(version), Some(hex), None) = (
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+    ) else {
+        return None;
+    };
+    if algorithm.as_bytes() != DigestAlgorithm::Sha256.identifier()
+        || version.starts_with('0')
+        || !version.bytes().all(|digit| digit.is_ascii_digit())
+    {
+        return None;
+    }
+    Digest::from_sha256_bytes(
+        DigestDomain::from_identifier(domain.as_bytes())?,
+        version.parse().ok()?,
+        parse_hex_lower32(hex)?,
+    )
+    .ok()
 }
 
 #[cfg(test)]

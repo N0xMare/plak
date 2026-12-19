@@ -328,11 +328,8 @@ pub const SESSION_WORKFLOW_ROOT_ID_BYTES: usize = 32;
 ///
 /// Unlike a turn identity this value is not a UUID and carries no timestamp or
 /// provider meaning. Its fixed-width bytes are caller-stable across restart.
-#[derive(Clone, Copy, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(
-    try_from = "[u8; SESSION_WORKFLOW_ROOT_ID_BYTES]",
-    into = "[u8; SESSION_WORKFLOW_ROOT_ID_BYTES]"
-)]
+/// Its serde form is the 64 lowercase hex digits of those bytes.
+#[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SessionWorkflowRootId([u8; SESSION_WORKFLOW_ROOT_ID_BYTES]);
 
 impl SessionWorkflowRootId {
@@ -352,6 +349,18 @@ impl SessionWorkflowRootId {
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; SESSION_WORKFLOW_ROOT_ID_BYTES] {
         &self.0
+    }
+}
+
+impl Serialize for SessionWorkflowRootId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        crate::digest::hex32::serialize(&self.0, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for SessionWorkflowRootId {
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        Self::new(crate::digest::hex32::deserialize(decoder)?).map_err(serde::de::Error::custom)
     }
 }
 

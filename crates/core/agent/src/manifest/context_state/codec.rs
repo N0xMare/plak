@@ -2,36 +2,6 @@ use super::*;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
-// Context identities have a fixed-width byte representation independent of
-// the model's public JSON representation of a digest.
-pub(super) mod digest {
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
-    use plakous_model::{Digest, DigestDomain};
-    use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
-
-    pub(crate) fn serialize<S: Serializer>(
-        value: &Digest,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        (
-            value.domain(),
-            value.version(),
-            STANDARD.encode(value.bytes()),
-        )
-            .serialize(serializer)
-    }
-
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(decoder: D) -> Result<Digest, D::Error> {
-        let (domain, version, data) = <(DigestDomain, u32, &str)>::deserialize(decoder)?;
-        let bytes = STANDARD
-            .decode(data)
-            .map_err(D::Error::custom)?
-            .try_into()
-            .map_err(|_| D::Error::custom("invalid SHA-256 length"))?;
-        Digest::from_sha256_bytes(domain, version, bytes).map_err(D::Error::custom)
-    }
-}
-
 fn identity(
     tag: &[u8],
     revision: u32,

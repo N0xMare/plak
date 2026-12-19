@@ -19,6 +19,7 @@ use plakd_wire_types::workspace_view::{
     FilesSearchResponse, LIST_ENTRIES, LITERAL_BYTES, NODE_BYTES, NodeRequest, PAGE_BYTES,
     PATH_BYTES, ProcessesResponse, RESULT_BYTES, SEARCH_MATCHES, SessionRoute, WorkspaceReadError,
 };
+use plakous::model::{Digest, DigestDomain, parse_hex_lower32};
 use plakous::runner::protocol::{
     HostFrame, LineStatus, Operation, Refusal, Request, RequestClass, RunnerFrame, capabilities,
     verbs,
@@ -240,54 +241,39 @@ fn object(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-enum Algorithm {
-    Sha256,
-}
+/// The runner's content digest, a model digest of the blob domain. Browsers
+/// see it as `sha256:v<version>:<hex>`, which this end turns back into the
+/// runner's form.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(transparent)]
+struct DigestWire(Digest);
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-enum Domain {
-    Blob,
-}
-
-/// The runner's content digest. Browsers see it as `sha256:v<version>:<hex>`,
-/// which this end turns back into the runner's form.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-struct DigestWire {
-    algorithm: Algorithm,
-    domain: Domain,
-    version: u32,
-    bytes: [u8; 32],
+impl<'de> Deserialize<'de> for DigestWire {
+    fn deserialize<D: serde::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        let digest = Digest::deserialize(decoder)?;
+        if digest.domain() != DigestDomain::Blob {
+            return Err(serde::de::Error::custom(
+                "runner content digest is not a blob digest",
+            ));
+        }
+        Ok(Self(digest))
+    }
 }
 
 impl DigestWire {
     fn text(&self) -> String {
-        format!("sha256:v{}:{}", self.version, hex(&self.bytes))
+        format!("sha256:v{}:{}", self.0.version(), self.0)
     }
 
     fn parse(text: &str) -> Option<Self> {
         let (version, digest) = text.strip_prefix("sha256:v")?.split_once(':')?;
-        if version.is_empty()
-            || !version.bytes().all(|byte| byte.is_ascii_digit())
-            || digest.len() != 64
-        {
+        if version.starts_with('0') || !version.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
-        let mut bytes = [0; 32];
-        for (index, byte) in bytes.iter_mut().enumerate() {
-            let pair = digest.get(index * 2..index * 2 + 2)?;
-            if pair.bytes().any(|byte| byte.is_ascii_uppercase()) {
-                return None;
-            }
-            *byte = u8::from_str_radix(pair, 16).ok()?;
-        }
-        Some(Self {
-            algorithm: Algorithm::Sha256,
-            domain: Domain::Blob,
-            version: version.parse().ok()?,
-            bytes,
-        })
+        let bytes = parse_hex_lower32(digest)?;
+        Digest::from_sha256_bytes(DigestDomain::Blob, version.parse().ok()?, bytes)
+            .ok()
+            .map(Self)
     }
 }
 

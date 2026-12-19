@@ -797,7 +797,7 @@ const workFiles = {
 const fixtureDigest = bytes => {
     const out = new Array(32).fill(0);
     bytes.forEach((byte, at) => { out[at % 32] = (out[at % 32] * 31 + byte + at) & 0xff; });
-    return { algorithm: "Sha256", domain: "Blob", version: 1, bytes: out };
+    return "sha-256:blob:1:" + out.map(byte => byte.toString(16).padStart(2, "0")).join("");
 };
 const content = bytes => ({ byte_len: bytes.length, digest: fixtureDigest(bytes) });
 const REPOSITORY = { workspace: WORK, toplevel: WORK, git_dir: WORK + "/.git", common_dir: WORK + "/.git",

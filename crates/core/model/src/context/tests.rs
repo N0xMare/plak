@@ -615,8 +615,8 @@ fn the_persisted_item_reference_names_the_list_that_becomes_the_anchor() {
         (reference.to_string(), encoded.len(), golden.to_string()),
         (
             "8824bfb591859b265431cd2ee21fc5959bb3acdef792b978f0828e82085a7e17".to_owned(),
-            5434,
-            "7441ef988897645796a56e3ae4fc6898fc9fddf01fceb0d105ae61952d0296c7".to_owned()
+            3421,
+            "88f7fd1bb0b512a2c261661289a75c1419ec8ac5105bef2f49eadc2ea4907a1c".to_owned()
         )
     );
 }
@@ -651,8 +651,11 @@ fn decoded_prepared_record_refuses_measurement_instead_of_dropping_its_items() {
 
     // Every retained byte, the item reference included, is authenticated.
     let mut tampered: serde_json::Value = serde_json::from_slice(&encoded).expect("json");
-    let byte = &mut tampered["projection"]["token_projection"]["wire_input_identity"]["bytes"][0];
-    *byte = serde_json::json!((byte.as_u64().expect("digest byte") + 1) % 256);
+    let identity = &mut tampered["projection"]["token_projection"]["wire_input_identity"];
+    let mut text = identity.as_str().expect("digest text").to_owned();
+    let last = if text.ends_with('0') { "1" } else { "0" };
+    text.replace_range(text.len() - 1.., last);
+    *identity = serde_json::json!(text);
     assert!(serde_json::from_value::<PreparedCallRecord>(tampered).is_err());
 }
 
@@ -2470,15 +2473,16 @@ fn standalone_freshness_and_evidence_class_deserialization_fail_closed() {
         "expires_at": timestamp(10),
     });
     assert!(serde_json::from_value::<EvidenceFreshness>(invalid_freshness).is_err());
-    assert!(serde_json::from_str::<ContextEvidenceClass>(
-            r#"{"ReferenceClientEnvelope":{"catalog_receipt":{"algorithm":"Sha256","domain":"ContextBudget","version":1,"bytes":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]},"reference_revision":""}}"#,
-        )
-        .is_err());
+    let receipt = Digest::sha256(DigestDomain::ContextBudget, 1, &[b"catalog"]).expect("receipt");
+    let decode = |class: &str, revision: &str| {
+        serde_json::from_value::<ContextEvidenceClass>(serde_json::json!({
+            (class): {"catalog_receipt": receipt, "reference_revision": revision}
+        }))
+    };
+    assert!(decode("ReferenceClientEnvelope", "v1").is_ok());
+    assert!(decode("ReferenceClientEnvelope", "").is_err());
+    assert!(decode("ReferenceBacked", "v1").is_err());
     assert!(serde_json::from_str::<ContextEvidenceClass>(r#""Certified""#).is_err());
-    assert!(serde_json::from_str::<ContextEvidenceClass>(
-            r#"{"ReferenceBacked":{"catalog_receipt":{"algorithm":"Sha256","domain":"ContextBudget","version":1,"bytes":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]},"reference_revision":"v1"}}"#,
-        )
-        .is_err());
 
     let capacity = contract(100).capacity().clone();
     let mut mixed_wire = serde_json::to_value(capacity).expect("capacity wire");
