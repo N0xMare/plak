@@ -51,25 +51,6 @@ fn settings(principals: &[&str]) -> HostedSettings {
     .unwrap()
 }
 
-/// Undoes the tables of revisions 4 and 5, for simulating older stores.
-pub(super) fn undo_since_revision_four(sql: &impl Sql) -> Result<()> {
-    let stop = SCHEMA
-        .iter()
-        .find(|(table, _)| *table == "home_stop_session")
-        .unwrap()
-        .1;
-    for statement in [
-        "DROP TABLE home_stop_session",
-        stop,
-        "DROP TABLE home_wire_ticket",
-        "DROP TABLE home_wire_upload",
-        "DROP TABLE home_mcp_listing",
-    ] {
-        sql.run(statement, &[])?;
-    }
-    Ok(())
-}
-
 fn pin() -> RunnerPin {
     RunnerPin {
         machine: "machine".into(),
@@ -725,59 +706,37 @@ fn an_allowlisted_browser_is_not_the_admin_owner() {
     assert!(identity("owner").is_owner("owner", 2_999));
 }
 
+/// Home stays at revision 5 with no migration arm: a revision-4 store,
+/// before the MCP listings, is refused without a write.
 #[test]
-fn revision_one_home_migrates_in_place_and_keeps_existing_data() {
+fn a_home_below_revision_five_is_refused_unchanged() {
     let db = database();
     let home = Home::open(&db, "prod-home-id", 0).unwrap();
     operation(&db, &home, |tx| {
-        tx.project_directory(&DirectoryProjection {
-            proto: 1,
-            stream: Stream {
-                src: "tree:00000000-0000-4000-8000-000000000010".into(),
-                dst: "home".into(),
-            },
-            revision: 1,
-            body: Some(serde_json::json!({
-                "session": "sess-1",
-                "title": "initial",
-                "archived": false
-            })),
-        })?;
-        // Simulate a live rev-1 store before this deploy.
-        for history in [
-            "DROP VIEW sessions_v",
-            "DROP VIEW history_turns_v",
-            "DROP VIEW usage_events_v",
-            "DROP TABLE home_history_fts",
-            "DROP TABLE home_history_turn",
-        ] {
-            tx.protocol().sql().run(history, &[])?;
-        }
-        tx.protocol().sql().run("DROP TABLE home_blob", &[])?;
-        tx.protocol()
-            .sql()
-            .run("DROP TABLE home_usage_event", &[])?;
-        tx.protocol()
-            .sql()
-            .run("DROP TABLE home_session_override", &[])?;
-        undo_since_revision_four(tx.protocol().sql())?;
-        tx.protocol()
-            .sql()
-            .run("UPDATE cloud_admission SET schema_revision=?1", &[U64(1)])?;
+        let sql = tx.protocol().sql();
+        sql.run("DROP TABLE home_mcp_listing", &[])?;
+        sql.run("UPDATE cloud_admission SET schema_revision=?1", &[U64(4)])?;
         Ok(())
     });
-    let migrated = Home::open(&db, "ignored-id", 10).unwrap();
-    assert_eq!(migrated.id(), "prod-home-id");
-    assert_eq!(migrated.schema_revision(), 5);
-    operation(&db, &migrated, |tx| {
-        let rows = tx.directory()?;
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            rows[0].body.as_ref().unwrap()["session"].as_str(),
-            Some("sess-1")
-        );
-        Ok(())
-    });
+    let catalog = || {
+        db.transaction(|tx| {
+            let mut rows = Vec::new();
+            tx.visit(
+                "SELECT name, sql, (SELECT hex(schema_revision) || hex(generation) FROM cloud_admission)
+                 FROM sqlite_schema ORDER BY name",
+                &[],
+                |row| {
+                    rows.push(format!("{}|{}|{}", row.text(0)?, row.text(1).unwrap_or(""), row.text(2)?));
+                    Ok(())
+                },
+            )?;
+            Ok::<_, Error>(rows)
+        })
+        .unwrap()
+    };
+    let before = catalog();
+    assert!(Home::open(&db, "ignored-id", 10).is_err());
+    assert_eq!(catalog(), before);
 }
 
 #[test]
@@ -1123,82 +1082,6 @@ fn deleting_a_session_drops_the_rows_only_it_needed() {
         assert_eq!(rows[0].stream.src, format!("tree:{OTHER_TREE}"));
         Ok(())
     });
-}
-
-#[test]
-fn revision_three_home_migrates_to_aged_fences_and_purges_deleted_sessions() {
-    let db = database();
-    let home = Home::open(&db, "home-id", 0).unwrap();
-    operation(&db, &home, |tx| {
-        tx.put_settings(0, &settings(&["browser"]))?;
-        created_session(&tx, TREE, REQUEST, 1)?;
-        tx.put_settings(1, &settings(&["browser", "other"]))?;
-        created_session(&tx, OTHER_TREE, SESSION, 2)?;
-        tx.rename_session(SESSION, Some("kept"), 2)?;
-        let sql = tx.protocol().sql();
-        // A revision-3 store: the original control table, a settled and a
-        // pending control, and a session deleted by the revision-3 rules.
-        undo_since_revision_four(sql)?;
-        sql.run(
-            "INSERT INTO home_stop_session VALUES('settled','r','{\"kind\":\"refused\"}')",
-            &[],
-        )?;
-        sql.run(
-            "INSERT INTO home_stop_session VALUES('pending','r',NULL)",
-            &[],
-        )?;
-        sql.run(
-            "INSERT INTO home_session_override VALUES(?1,'secret title',1,0,1,3)",
-            &[Text(&format!("tree:{TREE}"))],
-        )?;
-        sql.run("UPDATE cloud_admission SET schema_revision=?1", &[U64(3)])?;
-        Ok(())
-    });
-    let now = 1_000;
-    let migrated = Home::open(&db, "ignored", now).unwrap();
-    assert_eq!(migrated.schema_revision(), 5);
-    operation(&db, &migrated, |tx| {
-        let sql = tx.protocol().sql();
-        let rows = tx.directory()?;
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].body.as_ref().unwrap()["title"], "kept");
-        assert!(!tx.owns_tree(TREE)?);
-        assert!(tx.owns_tree(OTHER_TREE)?);
-        let tree_rows = |table: &str, column: &str, key: &str| {
-            sql.optional(
-                &format!("SELECT 1 FROM {table} WHERE {column}=?1"),
-                &[Text(key)],
-                |_| Ok(()),
-            )
-        };
-        assert_eq!(tree_rows("home_new_session", "tree_id", TREE)?, None);
-        assert_eq!(
-            tree_rows("home_session_override", "tree", &format!("tree:{TREE}"))?,
-            None
-        );
-        assert!(tx.settings_at(1)?.is_none());
-        assert!(tx.settings_at(2)?.is_some());
-        tx.sweep(now + lifecycle::CONTROL_REPLAY_MS)?;
-        let kept = |id: &str| {
-            sql.optional(
-                "SELECT request_id FROM home_stop_session WHERE request_id=?1",
-                &[Text(id)],
-                |_| Ok(()),
-            )
-        };
-        assert!(kept("settled")?.is_some());
-        tx.sweep(now + lifecycle::CONTROL_REPLAY_MS + 1)?;
-        assert!(kept("settled")?.is_none());
-        assert!(kept("pending")?.is_some());
-        Ok(())
-    });
-    // The migrated catalog validates on the next activation.
-    assert_eq!(
-        Home::open(&db, "ignored", now + 1)
-            .unwrap()
-            .schema_revision(),
-        5
-    );
 }
 
 #[test]
@@ -2118,15 +2001,11 @@ fn mcp_listings_are_kept_aged_marked_degraded_and_forgotten_on_settings_save() {
         assert!(tx.mcp_listing("bulk:0", 5_000)?.is_some());
         tx.put_settings(0, &settings(&["browser"]))?;
         assert_eq!(tx.mcp_listing("bulk:0", 5_000)?, None);
-        // A revision-4 store, before the listings.
-        let sql = tx.protocol().sql();
-        sql.run("DROP TABLE home_mcp_listing", &[])?;
-        sql.run("UPDATE cloud_admission SET schema_revision=?1", &[U64(4)])?;
         Ok(())
     });
-    let migrated = Home::open(&db, "ignored", 6_000).unwrap();
-    assert_eq!(migrated.schema_revision(), 5);
-    operation(&db, &migrated, |tx| {
+    let reopened = Home::open(&db, "ignored", 6_000).unwrap();
+    assert_eq!(reopened.schema_revision(), 5);
+    operation(&db, &reopened, |tx| {
         tx.record_mcp_listing("lebop:abc", &McpListingReport::Listed { listing }, 6_000)?;
         assert!(tx.mcp_listing("lebop:abc", 6_000)?.unwrap().fresh);
         Ok(())

@@ -552,8 +552,8 @@ trial. The offline proof does not qualify any VPC deployment.
 
 ## Schema migrations
 
-`Home` durable object storage upgrades in place from any earlier revision to
-revision `5`. `Tree` storage is written at revision `2` and `Line` storage at
+`Home` durable object storage is revision `5` and keeps it in place; a Home
+at an earlier revision is refused. `Tree` storage is written at revision `2` and `Line` storage at
 revision `10` directly, at the format cut; an object stored at an earlier
 revision is refused. Each bump is **forward-only**:
 once an object activates on a newer Worker, an older Worker that reads only an

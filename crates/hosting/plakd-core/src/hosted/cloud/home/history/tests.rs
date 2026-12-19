@@ -3,10 +3,10 @@
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
-use super::super::super::sql::Bind::{Text, U64};
+use super::super::super::sql::Bind::Text;
 use super::super::super::sql::{Database, NativeDatabase};
 use super::super::super::{Result, Stream};
-use super::super::{DirectoryProjection, Home, HomeTransaction, UsageEvent};
+use super::super::{DirectoryProjection, Home, HomeTransaction};
 use super::guard::admit as admit_query;
 use super::*;
 
@@ -157,76 +157,6 @@ fn seeded() -> (NativeDatabase, Home) {
         Ok(())
     });
     (db, home)
-}
-
-#[test]
-fn revision_two_home_migrates_in_place_without_losing_data() {
-    let db = database();
-    let home = Home::open(&db, "prod-home", 0).unwrap();
-    write(&db, &home, |tx| {
-        tx.project_directory(&project("t-old", "old", "Before history", "/work", 5))?;
-        tx.record_usage(
-            &UsageEvent {
-                id: "line:turn".into(),
-                account: "openai".into(),
-                recorded_at: 1_000,
-                input_tokens: 7,
-                output_tokens: 3,
-                reasoning_tokens: 0,
-                cached_input_tokens: 0,
-                cache_write_tokens: 0,
-                model_calls: 1,
-                cost_micros: Some(42),
-            },
-            1_000,
-        )?;
-        tx.rename_session("old", Some("Renamed before history"), 6)?;
-        // A live revision-2 store before this deploy.
-        let sql = tx.protocol().sql();
-        for statement in [
-            "DROP VIEW sessions_v",
-            "DROP VIEW history_turns_v",
-            "DROP VIEW usage_events_v",
-            "DROP TABLE home_history_fts",
-            "DROP TABLE home_history_turn",
-        ] {
-            sql.run(statement, &[])?;
-        }
-        super::super::tests::undo_since_revision_four(sql)?;
-        sql.run("UPDATE cloud_admission SET schema_revision=?1", &[U64(2)])?;
-        Ok(())
-    });
-    drop(home);
-    let migrated = Home::open(&db, "ignored", 10).unwrap();
-    assert_eq!(
-        (migrated.id(), migrated.schema_revision()),
-        ("prod-home", 5)
-    );
-    let listed = ok(call(&db, &migrated, "sessions_list", json!({})));
-    assert_eq!(listed["sessions"][0]["session_id"], "old");
-    assert_eq!(listed["sessions"][0]["title"], "Renamed before history");
-    assert_eq!(listed["sessions"][0]["indexed_turns"], 0);
-    let usage = ok(query(
-        &db,
-        &migrated,
-        "SELECT input_tokens, cost_micros FROM usage_events_v",
-    ));
-    assert_eq!(usage["rows"], json!([[7, 42]]));
-    write(&db, &migrated, |tx| {
-        tx.index_history(&batch(
-            "t-old",
-            vec![entry("t", 0, HistoryRole::User, "migrated words", 1)],
-        ))
-    });
-    let found = ok(call(
-        &db,
-        &migrated,
-        "sessions_search",
-        json!({"query": "migrated"}),
-    ));
-    assert_eq!(found["matches"][0]["session_id"], "old");
-    // A reopen validates the migrated catalog, FTS5 shadow tables included.
-    assert_eq!(Home::open(&db, "ignored", 11).unwrap().schema_revision(), 5);
 }
 
 #[test]

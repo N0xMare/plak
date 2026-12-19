@@ -99,30 +99,6 @@ export class Home extends inspectable(WorkerHome) {
         return this.ctx.storage.sql.exec("SELECT count(*) AS count FROM home_wire_upload").one().count;
     }
 
-    /** Turns this store back into a live revision-2 Home: no history yet. */
-    downgradeHistory() {
-        const sql = this.ctx.storage.sql;
-        const directory = sql.exec("SELECT count(*) AS count FROM home_directory").one().count;
-        this.ctx.storage.transactionSync(() => {
-            for (const statement of ["DROP VIEW sessions_v", "DROP VIEW history_turns_v", "DROP VIEW usage_events_v",
-                "DROP TABLE home_history_fts", "DROP TABLE home_history_turn", "DROP INDEX home_stop_session_settled",
-                "ALTER TABLE home_stop_session DROP COLUMN settled_at", "DROP TABLE home_wire_ticket",
-                "DROP TABLE home_wire_upload", "DROP TABLE home_mcp_listing"]) sql.exec(statement);
-            const bytes = new ArrayBuffer(8);
-            new DataView(bytes).setBigUint64(0, 2n);
-            sql.exec("UPDATE cloud_admission SET schema_revision = ?", bytes);
-        });
-        return this.ctx.storage.put("test-directory-rows", directory);
-    }
-
-    async migratedDirectory() {
-        const before = await this.ctx.storage.get("test-directory-rows");
-        const after = this.ctx.storage.sql.exec("SELECT count(*) AS count FROM home_directory").one().count;
-        const shadow = this.ctx.storage.sql.exec(
-            "SELECT count(*) AS count FROM sqlite_schema WHERE name LIKE 'home_history_fts_%'").one().count;
-        return { before, after, shadow };
-    }
-
     historyRows(tree) {
         const sql = this.ctx.storage.sql;
         return {
@@ -1127,30 +1103,17 @@ async function historyTool(home, tool, args) {
     return JSON.parse(await home.historyTool({ tool, arguments: args }));
 }
 
-// Turn the store back into a live revision-2 Home with data; the next
-// stage's fresh activation migrates it in place.
-export const historyPrep = {
-    async test(_ctrl, env) {
-        const home = objectStub(env.HOME, "home");
-        check((await home.admission()).revision === 5n, "Home writes revision 5");
-        await home.downgradeHistory();
-    },
-};
-
-// Session history and its read-only tools against a real DO SQLite: the
-// in-place 2 -> 3 migration, FTS5, the views and the query guard.
+// Session history and its read-only tools against a real DO SQLite: FTS5,
+// the views and the query guard.
 export const history = {
     async test(_ctrl, env) {
         const home = objectStub(env.HOME, "home");
         const admission = await home.admission();
-        check(admission.kind === "admitted" && admission.revision === 5n, "revision-2 Home migrated in place");
-        const migrated = await home.migratedDirectory();
-        check(migrated.before > 0 && migrated.after === migrated.before && migrated.shadow >= 4,
-            "migration kept every directory row and built the FTS5 shadow tables: " + JSON.stringify(migrated));
-        check((await home.browserSettings(browser())).status === 200, "settings survived the migration");
+        check(admission.kind === "admitted" && admission.revision === 5n, "Home reopens at revision 5");
+        check((await home.browserSettings(browser())).status === 200, "settings survive a reopen");
         const usage = await historyTool(home, "sessions_query",
             { sql: "SELECT input_tokens, cost_micros FROM usage_events_v WHERE id = 'line-smoke:turn-1'" });
-        check(JSON.stringify(usage.ok?.rows) === "[[1200,12345]]", "usage survived and is queryable: " + JSON.stringify(usage));
+        check(JSON.stringify(usage.ok?.rows) === "[[1200,12345]]", "usage survives and is queryable: " + JSON.stringify(usage));
 
         const row = (name, title, workspace, updated) => home.projectDirectory({
             proto: 1, stream: { src: "tree:" + name, dst: "home" }, revision: updated,

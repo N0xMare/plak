@@ -35,11 +35,11 @@ pub use sessions::{
 pub use settings::{PairingChange, PairingProof, RunnerPin, SettingsUpdate};
 
 const KEY: &str = "home";
-/// Revision 2 adds session lifecycle overrides, usage events and staged
-/// image blobs; revision 3 adds the session history, its full-text index and
-/// the read-only views of `sessions_query`; revision 4 records when a control
-/// request settled, so settled replay fences age out; revision 5 keeps the
-/// lines' MCP tool listings. Earlier stores migrate in place.
+/// Revision 5 holds the session lifecycle overrides, usage events and
+/// staged image blobs, the session history with its full-text index and the
+/// read-only views of `sessions_query`, the settlement time of each control
+/// request, so settled replay fences age out, and the lines' MCP tool
+/// listings. A store at an earlier revision is refused.
 const WRITE_REVISION: u64 = 5;
 const READABLE_REVISION: u64 = 5;
 const CODEC: RevisionCodec = RevisionCodec::initial(1);
@@ -68,7 +68,7 @@ const SCHEMA: &[(&str, &str)] = &[
     (
         "home_stop_session",
         "CREATE TABLE home_stop_session(request_id TEXT PRIMARY KEY, request TEXT NOT NULL,
-         result TEXT) WITHOUT ROWID",
+         result TEXT, settled_at INTEGER) WITHOUT ROWID",
     ),
 ];
 
@@ -126,52 +126,27 @@ impl Home {
             let admission = admit_in(tx, KEY, WRITE_REVISION, READABLE_REVISION, |tx, step| {
                 Object::schema(tx, step)?;
                 match step {
-                    SchemaStep::Create(revision) => {
-                        for (_, ddl) in tables(revision)? {
+                    SchemaStep::Create(WRITE_REVISION) => {
+                        for (_, ddl) in tables() {
                             tx.run(ddl, &[])?;
                         }
-                        if revision >= 2 {
-                            for ddl in lifecycle::V2_INDEXES {
-                                tx.run(ddl, &[])?;
-                            }
+                        for ddl in lifecycle::V2_INDEXES
+                            .iter()
+                            .chain(history::V3_INDEXES)
+                            .chain(lifecycle::V4_INDEXES)
+                        {
+                            tx.run(ddl, &[])?;
                         }
-                        if revision >= 3 {
-                            migrate_to_3(tx)?;
-                        }
-                        if revision >= 4 {
-                            for ddl in lifecycle::V4_INDEXES {
-                                tx.run(ddl, &[])?;
-                            }
+                        for (_, ddl) in history::V3_VIEWS {
+                            tx.run(ddl, &[])?;
                         }
                         tx.run(
                             "INSERT INTO home_identity VALUES(1,?1)",
                             &[Text(candidate_id)],
                         )?;
                     }
-                    SchemaStep::MigrateTo(2) => {
-                        for (_, ddl) in lifecycle::V2_SCHEMA {
-                            tx.run(ddl, &[])?;
-                        }
-                        for ddl in lifecycle::V2_INDEXES {
-                            tx.run(ddl, &[])?;
-                        }
-                    }
-                    SchemaStep::MigrateTo(3) => {
-                        for (_, ddl) in history::V3_SCHEMA {
-                            tx.run(ddl, &[])?;
-                        }
-                        migrate_to_3(tx)?;
-                    }
-                    SchemaStep::MigrateTo(4) => lifecycle::migrate_to_4(tx, now)?,
-                    SchemaStep::MigrateTo(5) => {
-                        for (_, ddl) in mcp::V5_SCHEMA {
-                            tx.run(ddl, &[])?;
-                        }
-                    }
-                    SchemaStep::Validate(revision) => validate_schema(tx, revision)?,
-                    SchemaStep::MigrateTo(_) => {
-                        return Err(Error::Protocol("unsupported home schema migration"));
-                    }
+                    SchemaStep::Validate(WRITE_REVISION) => validate_schema(tx)?,
+                    _ => return Err(Error::Protocol("unsupported home store revision")),
                 }
                 Ok(())
             })?;
@@ -219,55 +194,18 @@ impl Home {
     }
 }
 
-/// Revision 3's indexes and views, after its tables.
-fn migrate_to_3(tx: &impl Sql) -> Result<()> {
-    for ddl in history::V3_INDEXES {
-        tx.run(ddl, &[])?;
-    }
-    for (_, ddl) in history::V3_VIEWS {
-        tx.run(ddl, &[])?;
-    }
-    Ok(())
-}
-
-fn tables(revision: u64) -> Result<impl Iterator<Item = &'static (&'static str, &'static str)>> {
-    if !(1..=WRITE_REVISION).contains(&revision) {
-        return Err(Error::Protocol("unsupported home schema"));
-    }
-    // Each revision's added tables, kept from that revision on.
-    let since = |added: u64, tables: &'static [(&'static str, &'static str)]| {
-        if revision >= added { tables } else { &[] }
-    };
-    let (v2, v3, v4, v5) = (
-        since(2, lifecycle::V2_SCHEMA),
-        since(3, history::V3_SCHEMA),
-        since(4, lifecycle::V4_SCHEMA),
-        since(5, mcp::V5_SCHEMA),
-    );
-    // Revision 4 altered a revision-1 table in place.
-    Ok(SCHEMA
+fn tables() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    SCHEMA
         .iter()
-        .map(move |table| match table.0 {
-            "home_stop_session" if revision >= 4 => &lifecycle::V4_STOP_SESSION,
-            _ => table,
-        })
-        .chain(v2)
-        .chain(v3)
-        .chain(v4)
-        .chain(v5))
+        .chain(lifecycle::V2_SCHEMA)
+        .chain(history::V3_SCHEMA)
+        .chain(lifecycle::V4_SCHEMA)
+        .chain(mcp::V5_SCHEMA)
 }
 
-fn views(revision: u64) -> &'static [(&'static str, &'static str)] {
-    if revision >= 3 {
-        history::V3_VIEWS
-    } else {
-        &[]
-    }
-}
-
-fn validate_schema(tx: &impl Sql, revision: u64) -> Result<()> {
-    let expected: Vec<_> = tables(revision)?.collect();
-    if !super::sql::has_schema(tx, expected.iter().copied().chain(views(revision)))? {
+fn validate_schema(tx: &impl Sql) -> Result<()> {
+    let expected: Vec<_> = tables().collect();
+    if !super::sql::has_schema(tx, expected.iter().copied().chain(history::V3_VIEWS))? {
         return Err(Error::Protocol("unexpected home schema"));
     }
     tx.visit(
@@ -279,7 +217,7 @@ fn validate_schema(tx: &impl Sql, revision: u64) -> Result<()> {
             // FTS5 keeps its index in shadow tables named after the table.
             if expected.iter().any(|(table, _)| *table == name)
                 || Object::tables().any(|table| table == name)
-                || (revision >= 3 && name.starts_with("home_history_fts_"))
+                || name.starts_with("home_history_fts_")
             {
                 Ok(())
             } else {

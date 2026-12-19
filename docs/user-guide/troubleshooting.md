@@ -203,8 +203,8 @@ The host closes a socket with code `1008` and one of these reasons:
 
 Home storage revision 5, Tree storage revision 2 and Line storage revision 10
 are forward-only: once an object runs on a Worker that writes them, an older
-Worker answers `retry_later` and refuses to open it. Tree and Line objects
-stored at an earlier revision are refused, not migrated. Roll forward. Keep a settings export (`GET /admin/settings`) before
+Worker answers `retry_later` and refuses to open it. Home, Tree and Line
+objects stored at an earlier revision are refused, not migrated. Roll forward. Keep a settings export (`GET /admin/settings`) before
 deploying a schema change.
 
 Session stores are at runtime epoch 42, the last declared format cut. A store

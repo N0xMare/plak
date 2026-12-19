@@ -128,9 +128,11 @@ job retention and the call journal follow chapter 01 section 8.4.
 
 Each object keeps its state in its own Durable Object SQLite storage. Each
 object admits through one admission row that records its schema revision and
-advances its durable generation (section 4.8). Admission migrates an older
-schema forward one revision at a time inside the admission transaction and
-never lowers a written revision. An object whose storage holds a revision
+advances its durable generation (section 4.8). Admission creates or
+validates the schema at the store's revision inside the admission
+transaction. A store that raises its revision either migrates the previous
+revision forward there or, under a declared format cut, refuses it (section
+4.8); admission never lowers a written revision. An object whose storage holds a revision
 newer than the build reads answers `retry_later` without writing. Exact
 table layouts and revision numbers are owned by the stores in
 `crates/hosting/plakd-core/src/hosted/cloud/` and

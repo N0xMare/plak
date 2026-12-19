@@ -60,14 +60,6 @@ pub(super) const V2_SCHEMA: &[(&str, &str)] = &[
 pub(super) const V2_INDEXES: &[&str] =
     &["CREATE INDEX IF NOT EXISTS home_usage_event_recorded_at ON home_usage_event(recorded_at)"];
 
-/// Revision 4's `home_stop_session`: the revision-1 table as SQLite records
-/// it after `ALTER TABLE ... ADD COLUMN settled_at`.
-pub(super) const V4_STOP_SESSION: (&str, &str) = (
-    "home_stop_session",
-    "CREATE TABLE home_stop_session(request_id TEXT PRIMARY KEY, request TEXT NOT NULL,
-         result TEXT, settled_at INTEGER) WITHOUT ROWID",
-);
-
 /// Tables schema revision 4 adds: wire upgrade tickets and image upload
 /// chunks, so a Home that hibernates between a ticket and its upgrade, or
 /// mid-upload, keeps them. Home's socket intake owns their rows and their
@@ -97,39 +89,6 @@ pub(super) const V4_INDEXES: &[&str] = &[
 /// keeps its replay fence. A retry of the same request ID within it replays
 /// the receipt; after it the row is pruned, so the registry never fills.
 pub(super) const CONTROL_REPLAY_MS: i64 = 86_400_000;
-
-/// Revision 4: settled control rows gain a settlement time (rows settled
-/// before the upgrade age from it), and sessions deleted before it lose the
-/// rows that only a live session needs.
-pub(super) fn migrate_to_4(tx: &impl Sql, now: i64) -> Result<()> {
-    tx.run(
-        "ALTER TABLE home_stop_session ADD COLUMN settled_at INTEGER",
-        &[],
-    )?;
-    for (_, ddl) in V4_SCHEMA {
-        tx.run(ddl, &[])?;
-    }
-    tx.run(
-        "UPDATE home_stop_session SET settled_at=?1 WHERE result IS NOT NULL",
-        &[I64(now)],
-    )?;
-    for ddl in V4_INDEXES {
-        tx.run(ddl, &[])?;
-    }
-    let mut deleted = Vec::new();
-    tx.visit(
-        "SELECT tree FROM home_session_override WHERE deleted<>0",
-        &[],
-        |row| {
-            deleted.push(row.text(0)?.to_owned());
-            Ok(())
-        },
-    )?;
-    for tree in deleted {
-        purge_tree(tx, &tree)?;
-    }
-    Ok(())
-}
 
 /// Forgets a deleted session's live-session rows. Its directory row becomes
 /// a tombstone at the largest revision, which hides it and refuses every
