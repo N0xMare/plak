@@ -4,7 +4,7 @@ use crate::feed::{FeedChange, FeedFact, FeedSeq};
 use crate::runtime::admission::sealed_runtime_admission;
 use crate::runtime::checkpoint::candidate::segments;
 use crate::runtime::checkpoint::io::{StoreCallError, StorePhase, capacity_store_call, store_call};
-use crate::runtime::continuation::{RestoredContinuationFrame, decode_restored_continuation};
+use crate::runtime::continuation::decode_restored_continuation;
 use crate::runtime::durable::bootstrap::prepare_durable_genesis;
 use crate::runtime::durable::turn_recovery::{
     checkpoint_requires_closed_recovery, reopen_closes_working_turn_at,
@@ -328,13 +328,8 @@ impl DurableSessionRuntime {
         if checkpoint_requires_closed_recovery(&loaded.checkpoint)
             && !reopen_closes_working_turn_at(&loaded.checkpoint, builder.decision_barrier)
         {
-            let restorable = match decode_restored_continuation(&loaded.checkpoint) {
-                Ok(RestoredContinuationFrame::EffectDecision(effect)) => {
-                    builder.clock.now() < effect.decision_expires_at
-                }
-                Ok(_) => true,
-                Err(_) => false,
-            };
+            let restorable = decode_restored_continuation(&loaded.checkpoint)
+                .is_ok_and(|frame| builder.clock.now() < frame.decision_expires_at);
             if !restorable {
                 return Ok(DurableRuntimeOpen::RecoveryRequired {
                     address,

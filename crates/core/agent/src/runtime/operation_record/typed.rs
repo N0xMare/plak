@@ -501,7 +501,7 @@ impl DurablePlaceholderEvidence {
     }
 }
 
-/// A runtime continuation request: an effect decision's or a hosted frame's.
+/// An effect decision's runtime continuation request.
 pub(in crate::runtime) fn runtime_continuation(bytes: &[u8]) -> Option<RuntimeContinuation> {
     decode_exact(bytes)
 }
@@ -794,18 +794,11 @@ impl Publication {
 }
 
 impl RuntimeContinuation {
-    /// A decision's request or a hosted frame's request and evidence.
+    /// A decision's request.
     pub(in crate::runtime) fn to_component(&self) -> Result<ReconstructiveComponent, AgentError> {
         json_component(
             self,
-            match self {
-                Self::AwaitEffectDecisionV1(_) => {
-                    "runtime continuation could not be canonically encoded"
-                }
-                Self::AwaitServerPauseV1(_) => {
-                    "hosted round continuation could not be canonically encoded"
-                }
-            },
+            "runtime continuation could not be canonically encoded",
         )
     }
 }

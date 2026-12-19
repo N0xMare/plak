@@ -104,7 +104,6 @@ async fn a_live_report_names_a_completed_tool_round() -> TestResult {
         &cut,
         *turn_id,
         crate::AbandonmentCause::ProcessLost,
-        None,
     )?;
     assert_eq!(
         report.claim(),
@@ -471,108 +470,5 @@ async fn a_cause_then_normal_completion_ends_completed_without_a_report() -> Tes
         "a completed turn carries no abandonment report"
     );
     agent.shutdown().await?;
-    Ok(())
-}
-
-/// How many transitions the head's server-pause baton has, if it has one.
-fn baton_transitions(checkpoint: &DriverState) -> Option<usize> {
-    checkpoint
-        .ledger()
-        .operations()
-        .into_iter()
-        .find(|record| {
-            matches!(
-                record.kind(),
-                DurableOperationKind::ServerPauseContinuation { .. }
-            )
-        })
-        .map(|record| record.transitions().len())
-}
-
-/// A restored turn that ended leaves the driver naming no baton: a later
-/// live turn's cancel finalizes nothing of the restored frame's and settles
-/// as any cancel does.
-#[tokio::test]
-async fn a_live_cancel_after_a_restored_turn_leaves_the_restored_baton_alone() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let descriptor = durable_test_descriptor("test.route")?;
-    let model = Arc::new(
-        ArtifactModel::new(
-            descriptor.clone(),
-            artifact_authority(&descriptor, 1)?,
-            1,
-            9_399,
-            false,
-        )
-        .with_provider_pauses([0])
-        .with_block_call_after(2),
-    );
-    let store = Arc::new(TestCreateStore::default());
-    store.block_after_promoted_hosted();
-    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
-    let builder = || durable_artifact_test_builder(Arc::clone(&workspace), Arc::clone(&model));
-    let original = sessions
-        .create("create:restored-then-live", builder())
-        .await?;
-    let _turn = original.prompt("restore then cancel later").await?;
-    let address = loop {
-        let checkpoint = original.checkpoint();
-        if store.commits_blocked.load(Ordering::Acquire)
-            && matches!(
-                checkpoint.lifecycle(),
-                RuntimeLifecycle::Working {
-                    recovery_phase: WorkingRecoveryPhase::HostedContinuation,
-                    ..
-                }
-            )
-        {
-            break DurableSessionAddress::new(
-                original.session_id(),
-                original.branch_id(),
-                checkpoint.id(),
-            );
-        }
-        tokio::task::yield_now().await;
-    };
-    original.abort_driver_for_test();
-    tokio::task::yield_now().await;
-    store.resume_commits();
-    let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
-        .open("open:restored-then-live", address, builder())
-        .await?
-    else {
-        return Err("the server pause did not restore".into());
-    };
-    let restored = tokio::time::timeout(Duration::from_secs(30), turn.result().result()).await??;
-    assert!(matches!(
-        restored.outcome(),
-        TurnResultOutcome::Completed(_)
-    ));
-    let before = baton_transitions(restored.checkpoint());
-    let live = agent.prompt("a later live turn").await?;
-    tokio::time::timeout(Duration::from_secs(30), async {
-        while model.calls.load(Ordering::Acquire) < 3 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .map_err(|_| "the live model request never started")?;
-    live.control().cancel().await?;
-    let result = tokio::time::timeout(Duration::from_secs(30), live.result()).await??;
-    let TurnResultOutcome::Cancelled(_) = result.outcome() else {
-        return Err(format!("expected a cancelled turn, got {:?}", result.outcome()).into());
-    };
-    assert!(matches!(
-        result.checkpoint().lifecycle(),
-        RuntimeLifecycle::Quiescent
-    ));
-    assert_eq!(
-        baton_transitions(result.checkpoint()),
-        before,
-        "the restored baton is untouched"
-    );
-    agent.shutdown().await?;
-    let _ = original.shutdown().await;
     Ok(())
 }

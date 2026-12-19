@@ -101,10 +101,7 @@ pub use types::{
 };
 
 const fn runtime_can_restore_phase(phase: SessionRecoveryPhase) -> bool {
-    matches!(
-        phase,
-        SessionRecoveryPhase::EffectDecision | SessionRecoveryPhase::HostedContinuation
-    )
+    matches!(phase, SessionRecoveryPhase::EffectDecision)
 }
 
 const MAX_OPERATION_ID_BYTES: usize = 128;

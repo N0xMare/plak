@@ -13,7 +13,7 @@ use plakous_model::ModelOperationRoot;
 /// predicts it does.
 pub(in crate::runtime) enum RecoveryVerdict {
     Quiescent,
-    /// A restorable effect decision, hosted server pause or tool batch.
+    /// A restorable effect decision.
     Restore(WorkingRecoveryPhase),
     /// The closure-table row this head matches, published by the open.
     Close(Box<RootClosure>),

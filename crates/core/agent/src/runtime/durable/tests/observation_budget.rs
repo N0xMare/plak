@@ -1,5 +1,5 @@
 //! Observation allowances on rounds without provider usage, and across the
-//! durable effect-decision and server-pause frames.
+//! durable effect-decision frame.
 
 use super::fence_compaction::compaction_workflow_count;
 use super::*;
@@ -59,14 +59,15 @@ async fn a_usage_less_unanchored_round_keeps_half_its_estimated_headroom() -> Te
     Ok(())
 }
 
-/// The capped observation budget a durable round derives survives a provider
-/// server pause before the round and an effect-decision frame across a
-/// reopen: the restored allowance still clips the approved tool's output.
+/// The capped observation budget a durable round derives survives an
+/// assistant continuation before the round and an effect-decision frame
+/// across a reopen: the restored allowance still clips the approved tool's
+/// output.
 #[tokio::test]
-async fn a_capped_budget_survives_a_server_pause_and_a_reopened_decision_frame() -> TestResult {
+async fn a_capped_budget_survives_a_continuation_and_a_reopened_decision_frame() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let (original_builder, model) = placeholder_fixture_pausing(
+    let (original_builder, model) = placeholder_fixture_continuing(
         Arc::clone(&workspace),
         0x0b5e_0002,
         1_000_000,
@@ -117,7 +118,7 @@ async fn a_capped_budget_survives_a_server_pause_and_a_reopened_decision_frame()
     assert_eq!(
         model.calls.load(Ordering::Acquire),
         2,
-        "the paused round and the tool round"
+        "the continuing round and the tool round"
     );
     // The reopened owner continues on the same scripted model.
     let registry = oversized_tool_registry(&[5_000])?;

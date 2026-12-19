@@ -1,7 +1,7 @@
 use super::{
     AgentError, AgentErrorKind, Arc, ArtifactTransition, BTreeSet, CommitPlan, Driver, DriverState,
-    DurableOperationKind, DurableOperationState, DurableOperationTransition, TurnId,
-    runtime_manifest_error, settled_turn_operations, working_lifecycle,
+    DurableOperationState, DurableOperationTransition, TurnId, runtime_manifest_error,
+    settled_turn_operations, working_lifecycle,
 };
 use crate::runtime::operation_record::OperationClass;
 
@@ -75,8 +75,7 @@ impl Driver {
             )
         };
         if finalize_turn {
-            let closing = required.clone();
-            required.extend(settled_turn_operations(&ledger, turn_id, &closing)?);
+            required.extend(settled_turn_operations(&ledger, turn_id)?);
         }
         let abandonment = self
             .known_turn(turn_id)
@@ -86,11 +85,7 @@ impl Driver {
                 !ledger.operations().into_iter().any(|record| {
                     record.operation_id() == operation_id.0
                         && record.turn() == Some(turn_id)
-                        && (record.class() == OperationClass::Settled
-                            || (matches!(
-                                record.kind(),
-                                DurableOperationKind::ServerPauseContinuation { .. }
-                            ) && record.class() == OperationClass::ContinuationRequired))
+                        && record.class() == OperationClass::Settled
                 })
             })
         {
@@ -110,15 +105,7 @@ impl Driver {
                 .operation(operation_id.0)
                 .and_then(|record| match record.state() {
                     DurableOperationState::Completed(evidence)
-                    | DurableOperationState::ProvenNotDispatched(evidence)
-                    | DurableOperationState::ContinuationRequired(evidence)
-                        if matches!(
-                            record.kind(),
-                            DurableOperationKind::ServerPauseContinuation { .. }
-                        ) || record.class() != OperationClass::ContinuationRequired =>
-                    {
-                        Some(evidence)
-                    }
+                    | DurableOperationState::ProvenNotDispatched(evidence) => Some(evidence),
                     _ => None,
                 })
                 .ok_or_else(|| {

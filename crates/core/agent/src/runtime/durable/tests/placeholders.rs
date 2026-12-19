@@ -110,7 +110,7 @@ pub(super) fn placeholder_fixture_producing_artifacts(
     durability: LocalDurabilityDisposition,
     candidate_calls: usize,
 ) -> TestResult<(AgentBuilder, Arc<ArtifactModel>)> {
-    placeholder_fixture_pausing(
+    placeholder_fixture_continuing(
         workspace,
         entry_base,
         ceiling,
@@ -123,8 +123,9 @@ pub(super) fn placeholder_fixture_producing_artifacts(
     )
 }
 
-/// [`placeholder_fixture`] whose model server-pauses on the named calls.
-pub(super) fn placeholder_fixture_pausing(
+/// [`placeholder_fixture`] whose model continues as the assistant on the
+/// named calls.
+pub(super) fn placeholder_fixture_continuing(
     workspace: Arc<WorkspacePolicy>,
     entry_base: u128,
     ceiling: u64,
@@ -133,7 +134,7 @@ pub(super) fn placeholder_fixture_pausing(
     facet: bool,
     durability: LocalDurabilityDisposition,
     candidate_calls: usize,
-    pauses: &[usize],
+    continuations: &[usize],
 ) -> TestResult<(AgentBuilder, Arc<ArtifactModel>)> {
     placeholder_fixture_with_descriptor(
         workspace,
@@ -143,7 +144,7 @@ pub(super) fn placeholder_fixture_pausing(
         tool_rounds,
         durability,
         candidate_calls,
-        pauses,
+        continuations,
     )
 }
 
@@ -155,7 +156,7 @@ pub(super) fn placeholder_fixture_with_descriptor(
     tool_rounds: &[usize],
     durability: LocalDurabilityDisposition,
     candidate_calls: usize,
-    pauses: &[usize],
+    continuations: &[usize],
 ) -> TestResult<(AgentBuilder, Arc<ArtifactModel>)> {
     let model = Arc::new(
         ArtifactModel::new(
@@ -165,7 +166,7 @@ pub(super) fn placeholder_fixture_with_descriptor(
             entry_base,
             false,
         )
-        .with_provider_pauses(pauses.iter().copied())
+        .with_assistant_continuations(continuations.iter().copied())
         .with_scripted_tool_calls(
             tool_rounds
                 .iter()

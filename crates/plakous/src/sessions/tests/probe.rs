@@ -78,7 +78,7 @@ pub(super) use forward_rows;
 #[derive(Clone, Copy)]
 pub(super) enum Cut {
     Observe,
-    HostedPause,
+    DecisionRequired,
     Prepared,
     Settled,
     RefuseFence,
@@ -157,14 +157,11 @@ impl RowStore for Probe {
                 matches!(
                     (self.cut, row),
                     (
-                        Cut::HostedPause,
-                        RowDelta::SetFrame {
-                            frame: Some(Frame {
-                                kind: FrameKind::ServerPause,
-                                ..
-                            }),
+                        Cut::DecisionRequired,
+                        RowDelta::Call(CallPhaseRow {
+                            phase: CallPhase::DecisionRequired,
                             ..
-                        }
+                        })
                     ) | (
                         Cut::Prepared,
                         RowDelta::Attempt(AttemptPhaseRow {

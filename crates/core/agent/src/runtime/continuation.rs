@@ -1,17 +1,12 @@
 //! Persisted continuation codecs and exact runtime reconstruction.
 
 mod decode;
-#[cfg(test)]
-pub(super) use decode::decode_await_effect_decision_continuation;
-#[cfg(test)]
-pub(super) use decode::decode_hosted_continuation;
 pub(super) use decode::decode_restored_continuation;
 mod validate;
 pub(super) use validate::previous_response;
 #[cfg(test)]
 pub(super) use validate::previous_response_metadata;
 pub(in crate::runtime) use validate::restore_frame_plan;
-use validate::validate_hosted_frame;
 mod rehydrate;
 pub(super) use rehydrate::reconstruct_persisted_tools;
 pub(super) use rehydrate::rehydrate_runtime_indexes;
@@ -21,9 +16,7 @@ pub(super) use rehydrate::terminal_record_for_command;
 
 use crate::runtime::config::{AgentConfig, RUNTIME_COMPONENT_CODEC_REVISION};
 use crate::runtime::control::{actor_command_effect, control_error_from_durable};
-use crate::runtime::operation_record::{
-    ProviderOutcome, RoundDecision, TurnBudgets, collect_local_calls, provider_outcome,
-};
+use crate::runtime::operation_record::{RoundDecision, TurnBudgets, provider_outcome};
 use crate::runtime::terminal::{
     DurableTerminalResultRecord, TerminalRecordRejection, read_terminal_result_record,
 };
@@ -39,9 +32,9 @@ use crate::{
 };
 use plakous_model::{
     Actor, AttemptId, CompiledProviderConfiguration, ConversationItem, Digest, DigestDomain,
-    EntryId, FinishReason, LanguageModel, ModelOperationRoot, ModelRequest, ModelResponse,
-    Provenance, RuntimeModelAuthority, Timestamp, ToolCallBlock, TurnId, ValidatedRequestPlan,
-    ValidationMode, WorkingProjection,
+    EntryId, LanguageModel, ModelOperationRoot, ModelRequest, ModelResponse, Provenance,
+    RuntimeModelAuthority, Timestamp, ToolCallBlock, TurnId, ValidatedRequestPlan, ValidationMode,
+    WorkingProjection,
 };
 use plakous_tools::{
     FrozenToolExposureDescriptor, FrozenToolProjectionDescriptorV2, FrozenToolRegistry,
@@ -152,71 +145,6 @@ pub(super) fn profile_construction_error(error: &ProfileError) -> AgentError {
     }
 }
 
-impl RestoredContinuationFrame {
-    pub(super) const fn root(&self) -> &ContinuationRoot {
-        match self {
-            Self::EffectDecision(frame) => &frame.root,
-            Self::ServerPause(frame) => &frame.frame.root,
-        }
-    }
-
-    pub(super) const fn config(&self) -> DurableAgentConfig {
-        match self {
-            Self::EffectDecision(frame) => frame.config,
-            Self::ServerPause(frame) => frame.frame.config,
-        }
-    }
-
-    pub(super) const fn usage(&self) -> TurnUsage {
-        match self {
-            Self::EffectDecision(frame) => frame.usage,
-            Self::ServerPause(frame) => frame.frame.usage,
-        }
-    }
-
-    pub(super) const fn budgets(&self) -> TurnBudgets {
-        match self {
-            Self::EffectDecision(frame) => frame.budgets,
-            Self::ServerPause(frame) => frame.frame.budgets,
-        }
-    }
-
-    pub(super) fn request_anchor(&self) -> Option<Digest> {
-        match self {
-            Self::EffectDecision(frame) => frame.request_anchor,
-            Self::ServerPause(frame) => frame.frame.request_anchor,
-        }
-    }
-
-    pub(super) const fn context_anchor(&self) -> Option<plakous_model::ContextAnchor> {
-        match self {
-            Self::EffectDecision(frame) => frame.context_anchor,
-            Self::ServerPause(frame) => frame.frame.context_anchor,
-        }
-    }
-
-    pub(super) const fn provider_request(&self) -> &ModelRequest {
-        match self {
-            Self::EffectDecision(frame) => &frame.provider_request,
-            Self::ServerPause(frame) => &frame.frame.provider_request,
-        }
-    }
-
-    pub(super) fn steering(&self) -> &[ContinuationSteering] {
-        match self {
-            Self::EffectDecision(frame) => &frame.steering,
-            Self::ServerPause(frame) => &frame.frame.steering,
-        }
-    }
-
-    pub(super) fn pending_decision(&self) -> Option<EffectDecisionRef> {
-        match self {
-            Self::EffectDecision(frame) => Some(frame.decision.clone()),
-            Self::ServerPause(_) => None,
-        }
-    }
-}
-
 impl From<&BindingReference> for ContinuationBindingReference {
     fn from(reference: &BindingReference) -> Self {
         Self {
@@ -261,46 +189,6 @@ impl DurableAgentConfig {
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub(in crate::runtime) enum RuntimeContinuation {
     AwaitEffectDecisionV1(Box<AwaitEffectDecisionV1>),
-    AwaitServerPauseV1(Box<AwaitServerPauseV1>),
-}
-
-#[derive(Clone, serde::Deserialize, serde::Serialize)]
-#[serde(deny_unknown_fields)]
-pub(in crate::runtime) struct AwaitServerPauseV1 {
-    pub(in crate::runtime) root: ContinuationRoot,
-    pub(in crate::runtime) config: DurableAgentConfig,
-    pub(in crate::runtime) budgets: TurnBudgets,
-    pub(in crate::runtime) tool_calls: u64,
-    pub(in crate::runtime) usage: TurnUsage,
-    pub(in crate::runtime) context_anchor: Option<plakous_model::ContextAnchor>,
-    pub(in crate::runtime) request_anchor: Option<Digest>,
-    pub(in crate::runtime) attempt_id: AttemptId,
-    pub(in crate::runtime) provider_operation: OperationId,
-    pub(in crate::runtime) provider_request: ModelRequest,
-    pub(in crate::runtime) provider_plan_digest: Digest,
-    pub(in crate::runtime) provider_response: ModelResponse,
-    pub(in crate::runtime) working: WorkingProjection,
-    pub(in crate::runtime) steering: Vec<ContinuationSteering>,
-    /// Observation bytes still available when the round paused.
-    ///
-    /// Capacity pressure is restored with the remaining allowance.
-    pub(in crate::runtime) observation_budget:
-        crate::runtime::observation::budget::ObservationBudget,
-    pub(in crate::runtime) model_admission_reference: ContinuationBindingReference,
-    pub(in crate::runtime) policy_reference: ContinuationBindingReference,
-}
-
-#[derive(Clone)]
-pub(in crate::runtime) enum RestoredContinuationFrame {
-    EffectDecision(Box<AwaitEffectDecisionV1>),
-    ServerPause(Box<RestoredHostedFrame<AwaitServerPauseV1>>),
-}
-
-#[derive(Clone)]
-pub(in crate::runtime) struct RestoredHostedFrame<T> {
-    pub(in crate::runtime) frame: T,
-    pub(in crate::runtime) continuation_operation: OperationId,
-    pub(in crate::runtime) promoted: bool,
 }
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]

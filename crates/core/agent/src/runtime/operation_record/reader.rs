@@ -18,7 +18,6 @@ use plakous_model::{
 pub(crate) enum OperationClass {
     Prepared,
     DecisionRequired,
-    ContinuationRequired,
     Claimed,
     Dispatched,
     /// It may have run; its outcome is not known.
@@ -55,7 +54,6 @@ impl DurableOperationRecord {
         match self.state() {
             DurableOperationState::Prepared => OperationClass::Prepared,
             DurableOperationState::DecisionRequired(_) => OperationClass::DecisionRequired,
-            DurableOperationState::ContinuationRequired(_) => OperationClass::ContinuationRequired,
             DurableOperationState::Claimed(_) => OperationClass::Claimed,
             DurableOperationState::Dispatched => OperationClass::Dispatched,
             DurableOperationState::OutcomeUnknown(_) => OperationClass::Unresolved,

@@ -160,17 +160,20 @@ fn round_classifier_assistant_continuation() -> TestResult {
 }
 
 #[test]
-fn round_classifier_provider_continuation_requires_state() -> TestResult {
-    let missing = response(FinishReason::ProviderContinuation, vec![], false)?;
-    let Err(RoundClassificationError::InvalidDisposition(error)) = classify(&missing, false) else {
-        return Err("missing provider state accepted".into());
-    };
-    assert_eq!(error.kind(), ModelErrorKind::IncompleteResponse);
-    let sealed = response(FinishReason::ProviderContinuation, vec![], true)?;
-    assert!(matches!(
-        classify(&sealed, false),
-        Ok(HostedRoundDisposition::ServerPaused)
-    ));
+fn round_classifier_refuses_a_provider_pause() -> TestResult {
+    for (provider_state, over_budget) in [(false, false), (true, false), (true, true)] {
+        let paused = response(FinishReason::ProviderContinuation, vec![], provider_state)?;
+        let Err(RoundClassificationError::InvalidDisposition(error)) =
+            classify(&paused, over_budget)
+        else {
+            return Err("provider pause accepted".into());
+        };
+        assert_eq!(error.kind(), ModelErrorKind::IncompleteResponse);
+        assert_eq!(
+            error.message(),
+            "this build does not resume provider pauses"
+        );
+    }
     Ok(())
 }
 
@@ -251,17 +254,10 @@ fn round_classifier_over_budget_rejects_tools_and_assistant() -> TestResult {
 }
 
 #[test]
-fn round_classifier_wrap_up_allows_terminal_and_server_pause() -> TestResult {
+fn round_classifier_wrap_up_allows_terminal() -> TestResult {
     assert!(matches!(
         classify(&response(FinishReason::Stop, vec![], false)?, true),
         Ok(HostedRoundDisposition::Terminal)
-    ));
-    assert!(matches!(
-        classify(
-            &response(FinishReason::ProviderContinuation, vec![], true)?,
-            true
-        ),
-        Ok(HostedRoundDisposition::ServerPaused)
     ));
     Ok(())
 }

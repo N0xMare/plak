@@ -5,9 +5,9 @@ mod compaction_fallback;
 
 use plakous_agent::internal as store_api;
 use plakous_agent::internal::rows::{
-    AttemptPhase, AttemptPhaseRow, Commit, Committed, FeedRows, Frame, FrameKind, Head, ItemsRead,
-    NewSession, OpenedRows, ProviderStateRow, ProviderStateWrite, PruneReceipt, PruneSession,
-    RowDelta, RowStore, RowsAt, RowsRead,
+    AttemptPhase, AttemptPhaseRow, CallPhase, CallPhaseRow, Commit, Committed, FeedRows, Head,
+    ItemsRead, NewSession, OpenedRows, ProviderStateRow, ProviderStateWrite, PruneReceipt,
+    PruneSession, RowDelta, RowStore, RowsAt, RowsRead,
 };
 use plakous_agent::internal::{
     DriverState, RuntimeDurability, RuntimeLifecycle, SessionStoreError, StoreFuture,
@@ -49,11 +49,10 @@ use plakous_model::{
     FinishDetails, FinishReason, FixedClock, GenerationLimits, LanguageModel,
     LocalDurabilityDisposition, ModelAdapterProfileId, ModelError, ModelErrorKind, ModelFamilyId,
     ModelPreparationContext, ModelPreparationError, ModelPreparationErrorKind, ModelResponse,
-    OutputBoundDisposition, PreparedCallRecord, PreparedModelCall, Provenance, ProviderState,
-    ProviderStateKind, ReasoningPolicy, ResolvedModelDescriptor, RuntimeModelAuthority,
-    RuntimeModelAuthorityOperation, Support, SystemIdGenerator, TextBlock, Timestamp,
-    ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
-    TurnId, ValidatedRequestPlan,
+    OutputBoundDisposition, PreparedCallRecord, PreparedModelCall, Provenance, ReasoningPolicy,
+    ResolvedModelDescriptor, RuntimeModelAuthority, RuntimeModelAuthorityOperation, Support,
+    SystemIdGenerator, TextBlock, Timestamp, ToolConcurrency, ToolDefinition, ToolEffect,
+    ToolInputContract, ToolName, ToolOutputContract, TurnId, ValidatedRequestPlan,
 };
 use plakous_model::{
     CountObservation, HistorySegmentKind, ModelEvent, ModelOperationRoot, ResponseStarted, Usage,
@@ -74,9 +73,6 @@ mod retention;
 fn facade_open_admits_only_runtime_restorable_working_phases() {
     assert!(runtime_can_restore_phase(
         SessionRecoveryPhase::EffectDecision
-    ));
-    assert!(runtime_can_restore_phase(
-        SessionRecoveryPhase::HostedContinuation
     ));
     for phase in [
         SessionRecoveryPhase::DispatchEvidence,
@@ -107,6 +103,24 @@ impl ToolPolicy for CustomRestorablePolicy {
 
     fn evaluate(&self, _request: ToolPolicyRequest) -> ToolPolicyFuture {
         Box::pin(async { Ok(ToolPolicyDecision::Allowed) })
+    }
+}
+
+/// Holds every call for an effect decision.
+struct DecideEveryCall;
+
+impl ToolPolicy for DecideEveryCall {
+    fn revision(&self) -> ToolPolicyRevision {
+        ToolPolicyRevision::new("test.decide-every-call", 1)
+            .expect("static decision policy revision")
+    }
+
+    fn evaluate(&self, _request: ToolPolicyRequest) -> ToolPolicyFuture {
+        Box::pin(async {
+            Ok(ToolPolicyDecision::DecisionRequired(
+                plakous_tools::EffectDecisionPrompt::new("approve the probe"),
+            ))
+        })
     }
 }
 
@@ -429,15 +443,17 @@ fn runtime_binding_with_turn_scoped_model(
     )
 }
 
-struct HostedPauseModel {
+/// Asks for one `probe` call in its first round and answers in every later
+/// one.
+struct DecisionModel {
     scripted: Arc<plakous_test_support::ScriptedModel>,
     calls: AtomicUsize,
 }
 
-fn hosted_pause_fixture_error() -> ModelError {
+fn decision_fixture_error() -> ModelError {
     ModelError::new(
         ModelErrorKind::InvalidEvent,
-        "hosted pause fixture produced invalid semantic state",
+        "decision fixture produced invalid semantic state",
     )
 }
 
@@ -488,7 +504,7 @@ fn prepare_completion(
     }))
 }
 
-impl LanguageModel for HostedPauseModel {
+impl LanguageModel for DecisionModel {
     fn revalidate_runtime_authority(
         self: Arc<Self>,
         checked_at: Timestamp,
@@ -509,42 +525,50 @@ impl LanguageModel for HostedPauseModel {
                 Box::pin(async move {
                     let call = self.calls.fetch_add(1, Ordering::AcqRel);
                     let entry_id = EntryId::try_from(Uuid::from_u128(10_000_u128.saturating_add(
-                        u128::try_from(call).map_err(|_| hosted_pause_fixture_error())?,
+                        u128::try_from(call).map_err(|_| decision_fixture_error())?,
                     )))
-                    .map_err(|_| hosted_pause_fixture_error())?;
+                    .map_err(|_| decision_fixture_error())?;
+                    let (block, finish) = if call == 0 {
+                        (
+                            ContentBlock::ToolCall(
+                                plakous_model::ToolCallBlock::new(
+                                    CallId::try_from(Uuid::from_u128(20_000))
+                                        .map_err(|_| decision_fixture_error())?,
+                                    ToolName::new("probe").map_err(|_| decision_fixture_error())?,
+                                    plakous_model::ToolExecutionOwner::Local,
+                                    plakous_model::ToolCallState::Requested,
+                                    plakous_model::ToolCorrelation::default(),
+                                    "{}",
+                                )
+                                .map_err(|_| decision_fixture_error())?,
+                            ),
+                            FinishReason::ToolCalls,
+                        )
+                    } else {
+                        (
+                            ContentBlock::Text(
+                                TextBlock::new(format!("decision response {call}"), None)
+                                    .map_err(|_| decision_fixture_error())?,
+                            ),
+                            FinishReason::Stop,
+                        )
+                    };
                     let output = ConversationItem::new(
                         entry_id,
                         Actor::Assistant,
-                        vec![ContentBlock::Text(
-                            TextBlock::new(format!("hosted pause response {call}"), None)
-                                .map_err(|_| hosted_pause_fixture_error())?,
-                        )],
+                        vec![block],
                         Provenance::ModelOutput,
                     )
-                    .map_err(|_| hosted_pause_fixture_error())?;
-                    let mut response = ModelResponse::new(
-                        vec![output.clone()],
-                        FinishDetails::new(
-                            if call == 0 {
-                                FinishReason::ProviderContinuation
-                            } else {
-                                FinishReason::Stop
-                            },
+                    .map_err(|_| decision_fixture_error())?;
+                    Ok(plakous_test_support::single_block_stream(
+                        ModelResponse::new(
+                            vec![output],
+                            FinishDetails::new(finish, None),
                             None,
+                            None,
+                            plan.digest(),
                         ),
-                        None,
-                        None,
-                        plan.digest(),
-                    );
-                    if call == 0 {
-                        let state = ProviderStateKind::new("responses")
-                            .and_then(|kind| {
-                                ProviderState::new(kind, 1, b"hosted-pause".as_slice())
-                            })
-                            .map_err(|_| hosted_pause_fixture_error())?;
-                        response = response.with_provider_state(state);
-                    }
-                    Ok(plakous_test_support::single_block_stream(response))
+                    ))
                 })
             })
     }
@@ -630,14 +654,14 @@ fn completing_runtime_binding_with_capture_and_durability(
     Ok((SessionRuntimeBinding::new(builder), prepared))
 }
 
-fn hosted_pause_runtime_binding_for(
+fn decision_runtime_binding_for(
     workspace: Arc<WorkspacePolicy>,
     descriptor: ResolvedModelDescriptor,
     account: &[u8],
-    model: Arc<HostedPauseModel>,
+    model: Arc<DecisionModel>,
 ) -> TestResult<SessionRuntimeBinding> {
     let (descriptor, authority) = scripted_authority(descriptor, account)?;
-    let registry = ToolRegistryBuilder::default().freeze();
+    let registry = one_tool_registry()?;
     let configured = crate::test_model::configured_model(
         model,
         descriptor,
@@ -648,9 +672,9 @@ fn hosted_pause_runtime_binding_for(
             NonZeroU32::new(128).ok_or("nonzero session output bound")?,
         ),
     )?;
-    Ok(SessionRuntimeBinding::new(session_builder(
-        configured, registry, workspace,
-    )?))
+    Ok(SessionRuntimeBinding::new(
+        session_builder(configured, registry, workspace)?.tool_policy(Arc::new(DecideEveryCall)),
+    ))
 }
 
 fn completing_compaction_runtime_binding_for(
@@ -2088,13 +2112,13 @@ async fn recover_effect_evidence_on_quiescent_session_returns_not_required() -> 
 }
 
 #[tokio::test]
-async fn facade_open_restores_hosted_working_turn_and_cleans_driver_registration() -> TestResult {
+async fn facade_open_restores_a_working_decision_and_cleans_driver_registration() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let descriptor = descriptor()?;
-    let account = b"hosted-working-account";
+    let account = b"decision-working-account";
     let (descriptor, authority) = scripted_authority(descriptor, account)?;
-    let model = Arc::new(HostedPauseModel {
+    let model = Arc::new(DecisionModel {
         scripted: Arc::new(
             plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
                 .with_runtime_authority(authority)
@@ -2103,15 +2127,15 @@ async fn facade_open_restores_hosted_working_turn_and_cleans_driver_registration
         calls: AtomicUsize::new(0),
     });
     let memory = memory_store()?;
-    let store = Probe::new(memory, Cut::HostedPause);
+    let store = Probe::new(memory, Cut::DecisionRequired);
     let sessions = AgentSessions::new(SessionBackend::from_store(
         store.clone(),
         RuntimeDurability::Disabled,
     ))?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
-            SessionOperationId::new("create:hosted-working")?,
-            hosted_pause_runtime_binding_for(
+            SessionOperationId::new("create:decision-working")?,
+            decision_runtime_binding_for(
                 Arc::clone(&workspace),
                 descriptor.clone(),
                 account,
@@ -2119,27 +2143,45 @@ async fn facade_open_restores_hosted_working_turn_and_cleans_driver_registration
             )?,
         ))
         .await?;
-    let original = session.agent().prompt("pause on the provider").await?;
+    let original = session.agent().prompt("ask for a decision").await?;
     let original_turn = original.id();
-    let interrupted = original.result().await?;
-    assert!(matches!(
-        interrupted.outcome(),
-        TurnResultOutcome::RecoveryRequired(error)
-            if error.kind() == AgentErrorKind::OutcomeUnknown
-    ));
-    assert_eq!(model.calls.load(Ordering::Acquire), 1);
     let working = session.locator();
-    assert!(matches!(
-        DriverState::from_rows(&store.open(working.session_id()).await?)?.lifecycle(),
-        RuntimeLifecycle::Working {
-            recovery_phase: WorkingRecoveryPhase::HostedContinuation,
-            ..
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(rows) = store.open(working.session_id()).await
+                && DriverState::from_rows(&rows).is_ok_and(|head| {
+                    matches!(
+                        head.lifecycle(),
+                        RuntimeLifecycle::Working {
+                            recovery_phase: WorkingRecoveryPhase::EffectDecision,
+                            ..
+                        }
+                    )
+                })
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
         }
-    ));
+    })
+    .await?;
+    // The cancel's commit is refused, so the head stays at the decision.
+    assert!(original.control().cancel().await.is_err());
+    let interrupted = original.result().await?;
+    assert!(
+        matches!(
+            interrupted.outcome(),
+            TurnResultOutcome::RecoveryRequired(error)
+                if error.kind() == AgentErrorKind::OutcomeUnknown
+        ),
+        "{:?}",
+        interrupted.outcome()
+    );
+    assert_eq!(model.calls.load(Ordering::Acquire), 1);
     let _ = session.release().await;
     store.resume_commits();
 
-    let open_operation = SessionOperationId::new("open:hosted-working")?;
+    let open_operation = SessionOperationId::new("open:decision-working")?;
     let OpenSessionOutcome::RestoredWorking {
         operation_id,
         session,
@@ -2148,7 +2190,7 @@ async fn facade_open_restores_hosted_working_turn_and_cleans_driver_registration
         .open(OpenSessionRequest::new(
             open_operation.clone(),
             working,
-            hosted_pause_runtime_binding_for(
+            decision_runtime_binding_for(
                 Arc::clone(&workspace),
                 descriptor.clone(),
                 account,
@@ -2157,17 +2199,20 @@ async fn facade_open_restores_hosted_working_turn_and_cleans_driver_registration
         ))
         .await?
     else {
-        return Err("supported facade did not restore hosted Working state".into());
+        return Err("supported facade did not restore the working decision".into());
     };
     assert_eq!(operation_id, open_operation);
     assert_eq!(turn.turn_id(), original_turn);
-    assert!(turn.pending_decision().is_none());
+    let decision = turn
+        .pending_decision()
+        .ok_or("the restored turn has no pending decision")?
+        .clone();
 
     let repeated = sessions
         .open(OpenSessionRequest::new(
             open_operation,
             working,
-            hosted_pause_runtime_binding_for(
+            decision_runtime_binding_for(
                 Arc::clone(&workspace),
                 descriptor.clone(),
                 account,
@@ -2184,12 +2229,12 @@ async fn facade_open_restores_hosted_working_turn_and_cleans_driver_registration
         )
     };
     assert!(repeated.as_ref().is_err_and(driver_kept));
-    let blocked_operation = SessionOperationId::new("open:hosted-working-blocked")?;
+    let blocked_operation = SessionOperationId::new("open:decision-working-blocked")?;
     let blocked = sessions
         .open(OpenSessionRequest::new(
             blocked_operation.clone(),
             working,
-            hosted_pause_runtime_binding_for(
+            decision_runtime_binding_for(
                 Arc::clone(&workspace),
                 descriptor.clone(),
                 account,
@@ -2199,6 +2244,12 @@ async fn facade_open_restores_hosted_working_turn_and_cleans_driver_registration
         .await;
     assert!(blocked.as_ref().is_err_and(driver_kept));
 
+    turn.control()
+        .allow_effect(
+            decision,
+            plakous_tools::EffectDecisionAuditId::new("test:decision-working")?,
+        )
+        .await?;
     let recovered = turn.result().result().await?;
     assert!(matches!(
         recovered.outcome(),
@@ -2210,7 +2261,7 @@ async fn facade_open_restores_hosted_working_turn_and_cleans_driver_registration
         .open(OpenSessionRequest::new(
             blocked_operation,
             quiescent,
-            hosted_pause_runtime_binding_for(workspace, descriptor, account, model)?,
+            decision_runtime_binding_for(workspace, descriptor, account, model)?,
         ))
         .await?
     else {

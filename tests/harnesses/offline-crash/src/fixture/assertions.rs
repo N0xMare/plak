@@ -186,7 +186,6 @@ fn check_prediction(
                 inspection.outcome,
                 OfflineReopenOutcome::RefusesRecoveryScope
                     | OfflineReopenOutcome::RestoresEffectDecision
-                    | OfflineReopenOutcome::RestoresHostedContinuation
             ) && report.as_ref() == Some(recovery)
         }
         Opened::Ordinary { abandoned } => {

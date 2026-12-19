@@ -999,9 +999,7 @@ async fn a_provider_programmatic_call_fails_the_turn_without_running() -> TestRe
             .iter()
             .all(|record| !matches!(
                 record.kind(),
-                DurableOperationKind::Effect { .. }
-                    | DurableOperationKind::EffectDecision { .. }
-                    | DurableOperationKind::ServerPauseContinuation { .. }
+                DurableOperationKind::Effect { .. } | DurableOperationKind::EffectDecision { .. }
             )),
         "nothing was prepared for the call"
     );

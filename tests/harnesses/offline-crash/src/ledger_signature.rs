@@ -282,7 +282,6 @@ fn ledger_facts(
                 Kind::Provider { .. } => "provider",
                 Kind::EffectDecision { .. } => "effect_decision",
                 Kind::Effect { .. } => "effect",
-                Kind::ServerPauseContinuation { .. } => "server_pause",
                 Kind::ProcessSession { .. } => "process_session",
                 Kind::Commit { .. } => "commit",
                 Kind::Compaction { .. } => "compaction",
@@ -290,7 +289,6 @@ fn ledger_facts(
             let state = match op.state() {
                 State::Prepared => "prepared",
                 State::DecisionRequired(_) => "decision_required",
-                State::ContinuationRequired(_) => "continuation_required",
                 State::Claimed(_) => "claimed",
                 State::Dispatched => "dispatched",
                 State::Completed(_) => "completed",

@@ -2,15 +2,15 @@
 
 use plakous_agent::internal::CommandId;
 use plakous_agent::internal::rows::{
-    AttemptPhase, AttemptPhaseRow, CallIntent, CallPhase, CallPhaseRow, CommandRow, Frame, JobRow,
+    AttemptPhase, AttemptPhaseRow, CallIntent, CallPhase, CallPhaseRow, CommandRow, JobRow,
     OpenRoot, OpenedRows, ProviderStateRow, RootRow, SessionState,
 };
 use plakous_agent::internal::{FeedSeq, SessionId, SessionStoreError};
 
 use super::codec::{
-    Body, Result, all, attempt_outcome, blob_at, call_kind, call_outcome, corrupt, frame_kind,
-    int_at, load_session, opt_blob_at, opt_int_at, opt_text_at, parse, parse_root, purpose,
-    text_at, uint_at, unsigned,
+    Body, Result, all, attempt_outcome, blob_at, call_kind, call_outcome, corrupt, int_at,
+    load_session, opt_blob_at, opt_int_at, opt_text_at, parse, parse_root, purpose, text_at,
+    uint_at, unsigned,
 };
 use super::reads::live_segments;
 use crate::sessions::store::sql::{Row, Sql, bind};
@@ -90,25 +90,21 @@ pub(in crate::sessions::store) fn open<C: Sql>(
         let id = session.to_string();
         let open_root = all(
             c,
-            "SELECT root_id, command_id, admitted_seq, frame_kind, frame, frame_len FROM turns
+            "SELECT root_id, command_id, admitted_seq, frame_kind FROM turns
              WHERE session_id = ?1 AND terminal_seq IS NULL",
             bind![id],
             |r| {
-                let frame = match (opt_int_at(r, 3)?, Body::Frame(&text_at(r, 0)?).read(c, &id, r, 4)?) {
-                    (Some(kind), Some(bytes)) => Some(Frame {
-                        kind: frame_kind(kind)?,
-                        bytes,
-                    }),
-                    (None, None) => None,
-                    _ => return Err(corrupt()),
-                };
+                // Only a provider server pause stored a frame, and this build
+                // does not resume one.
+                if opt_int_at(r, 3)?.is_some() {
+                    return Err(corrupt());
+                }
                 Ok((
                     RootRow {
                         root: parse_root(&text_at(r, 0)?)?,
                         command: CommandId::new(text_at(r, 1)?).map_err(|_| corrupt())?,
                         admitted: FeedSeq::new(uint_at(r, 2)?),
                     },
-                    frame,
                     text_at(r, 0)?,
                 ))
             },
@@ -117,9 +113,8 @@ pub(in crate::sessions::store) fn open<C: Sql>(
         .next();
         let open_root = match open_root {
             None => None,
-            Some((root, frame, text)) => Some(OpenRoot {
+            Some((root, text)) => Some(OpenRoot {
                 root,
-                frame,
                 calls: all(
                     c,
                     &format!(

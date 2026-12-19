@@ -30,11 +30,10 @@ use crate::runtime::checkpoint::io::DurabilityCommitTelemetry;
 use crate::runtime::checkpoint::owner::PreparedCheckpoint;
 use crate::runtime::config::{AgentConfig, AgentRequestPolicy};
 use crate::runtime::continuation::{
-    ContinuationToolSlot, DurableAgentConfig, RestoredContinuationFrame,
-    decode_restored_continuation, profile_construction_error, reconstruct_persisted_tools,
-    rehydrate_runtime_indexes, runtime_component, runtime_component_revision,
-    runtime_manifest_error, runtime_rehydration_error, runtime_revalidation_witness,
-    tool_descriptor_error,
+    AwaitEffectDecisionV1, ContinuationToolSlot, DurableAgentConfig, decode_restored_continuation,
+    profile_construction_error, reconstruct_persisted_tools, rehydrate_runtime_indexes,
+    runtime_component, runtime_component_revision, runtime_manifest_error,
+    runtime_rehydration_error, runtime_revalidation_witness, tool_descriptor_error,
 };
 use crate::runtime::control::{
     control_agent_error, event_error, run_environment, subscription_limits,
@@ -459,9 +458,7 @@ impl AgentBuilder {
     /// at an effect decision instead of restoring it there: the turn ends
     /// abandoned with `cause`, the decision never made and its effect never
     /// started (spec 01 §5.5). A new owner that does not take over the
-    /// previous owner's pending decisions uses this. A promoted server pause
-    /// (its response already in history) closes the same way, after its
-    /// model round; a pause never promoted restores.
+    /// previous owner's pending decisions uses this.
     ///
     /// The caller asserts `cause`; the open cannot tell a lost owner from a
     /// released one. `ProcessLost` only when the previous owner was lost,
@@ -753,12 +750,12 @@ impl PreparedAgent {
             .filter(|bootstrap| {
                 !local_terminal_recovery && bootstrap.checkpoint.kind() == crate::HeadKind::Working
             })
-            .map(|bootstrap| decode_restored_continuation(&bootstrap.checkpoint))
+            .map(|bootstrap| decode_restored_continuation(&bootstrap.checkpoint).map(Box::new))
             .transpose()?;
         let durable_config = DurableAgentConfig::from_config(config)?;
         if restored_frame
             .as_ref()
-            .is_some_and(|frame| frame.config() != durable_config)
+            .is_some_and(|frame| frame.config != durable_config)
         {
             return Err(AgentError::new(
                 AgentErrorKind::InvalidInput,
@@ -780,7 +777,7 @@ impl PreparedAgent {
             branch: branch_id,
             run: run_id,
             close_event: close_event_id,
-        } = construction_identities(&builder, bootstrap.as_ref(), restored_frame.as_ref())?;
+        } = construction_identities(&builder, bootstrap.as_ref(), restored_frame.as_deref())?;
         let job_owner = job_owner_for(bootstrap.as_ref(), session_id, branch_id);
         let (environment, job_sessions, job_restore) =
             attach_job_environment(&builder, bootstrap.as_ref(), agent_id, job_owner, run_id)?;
@@ -1059,7 +1056,7 @@ struct ConstructionIdentities {
 fn construction_identities(
     builder: &AgentBuilder,
     bootstrap: Option<&DurableRuntimeBootstrap>,
-    restored_frame: Option<&RestoredContinuationFrame>,
+    restored_frame: Option<&AwaitEffectDecisionV1>,
 ) -> Result<ConstructionIdentities, AgentError> {
     let agent_id = DriverInstanceId::generate(builder.clock.as_ref(), builder.ids.as_ref())
         .map_err(|error| AgentError::from_identity(&error))?;
@@ -1069,7 +1066,7 @@ fn construction_identities(
             topology.session_id,
             topology.branch_id,
             match restored_frame {
-                Some(frame) => frame.provider_request().metadata().run_id(),
+                Some(frame) => frame.provider_request.metadata().run_id(),
                 None => RunId::generate(builder.clock.as_ref(), builder.ids.as_ref())
                     .map_err(|err| AgentError::from_identity(&err))?,
             },

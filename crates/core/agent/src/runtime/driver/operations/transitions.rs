@@ -1,7 +1,7 @@
 use super::{
     AgentError, AgentErrorKind, Arc, CommitPlan, ConversationItem, Digest, Driver, DriverState,
     DurableOperationState, DurableOperationTransition, EffectDecisionResolution, HistorySegment,
-    HistorySegmentKind, ModelResponse, OperationId, ProviderOutcome, SessionStoreError, TurnId,
+    HistorySegmentKind, ModelResponse, OperationId, ProviderOutcome, TurnId,
     expected_provider_dispatch, finalized_operation_evidence, history_segment_kind,
     provider_terminal_state, runtime_manifest_error, working_lifecycle,
 };
@@ -172,7 +172,6 @@ impl Driver {
             }
             DurableOperationState::Claimed(_)
             | DurableOperationState::DecisionRequired(_)
-            | DurableOperationState::ContinuationRequired(_)
             | DurableOperationState::OutcomeUnknown(_) => Err(AgentError::new(
                 AgentErrorKind::OutcomeUnknown,
                 "operation outcome requires exact certified recovery",
@@ -306,25 +305,22 @@ impl Driver {
     }
 
     /// The decision commit of a round's provider attempt: the operation's
-    /// terminal state carrying its outcome record, plus the finalization of
-    /// the continuation baton the round ran under.
+    /// terminal state carrying its outcome record.
     pub(in crate::runtime::driver) async fn finish_provider_operation(
         &mut self,
         turn_id: TurnId,
         operation_id: OperationId,
         attempt: Result<&ModelResponse, &AgentError>,
         outcome: &ProviderOutcome,
-        continuation: Option<OperationId>,
     ) -> Result<(), AgentError> {
         let mut plan = self.commit_plan()?;
-        self.stage_provider_outcome(&mut plan, operation_id, attempt, outcome, continuation)?;
+        self.stage_provider_outcome(&mut plan, operation_id, attempt, outcome)?;
         self.publish_commit_plan(turn_id, plan).await?;
         Ok(())
     }
 
     /// Adds a round's decision to `plan`: the provider operation's terminal
-    /// state carrying `outcome`, and the finalization of the continuation
-    /// baton the round ran under. The provider itself is finalized only when
+    /// state carrying `outcome`. The provider itself is finalized only when
     /// the caller also commits the decision's consequence in `plan`.
     pub(in crate::runtime::driver) fn stage_provider_outcome(
         &self,
@@ -332,7 +328,6 @@ impl Driver {
         operation_id: OperationId,
         attempt: Result<&ModelResponse, &AgentError>,
         outcome: &ProviderOutcome,
-        continuation: Option<OperationId>,
     ) -> Result<(), AgentError> {
         let authority = self.authority.checkpoint();
         let record = authority
@@ -351,76 +346,7 @@ impl Driver {
             expected_provider_dispatch(record),
         )?;
         plan.transitions.push((operation_id, terminal));
-        if let Some(continuation) = continuation {
-            plan.finalize.insert(continuation);
-        }
         Ok(())
-    }
-
-    pub(in crate::runtime::driver) async fn finalize_hosted_continuation(
-        &mut self,
-        turn_id: TurnId,
-        continuation: Option<OperationId>,
-    ) -> Result<(), AgentError> {
-        let Some(continuation) = continuation else {
-            return Ok(());
-        };
-        let checkpoint_id = self.checkpoint_id()?;
-        let (history, ledger, context, family) = {
-            let manifest = self.authority.checkpoint();
-            let evidence = manifest
-                .ledger()
-                .operation(continuation.0)
-                .and_then(|record| match record.state() {
-                    DurableOperationState::ContinuationRequired(evidence) => Some(evidence),
-                    _ => None,
-                })
-                .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-            let finalized = finalized_operation_evidence(
-                evidence,
-                checkpoint_id,
-                manifest.canonical().history().identity(),
-            )?;
-            (
-                manifest.canonical().history().clone(),
-                manifest
-                    .ledger()
-                    .transition_operation(
-                        continuation.0,
-                        DurableOperationTransition::new(
-                            checkpoint_id,
-                            DurableOperationState::Finalized(finalized),
-                        ),
-                    )
-                    .map_err(runtime_manifest_error)?,
-                manifest.canonical().context().retained_for_exact_resume(),
-                manifest.provider_state().cloned(),
-            )
-        };
-        let lifecycle = working_lifecycle(turn_id, &ledger)?;
-        self.publish_checkpoint(checkpoint_id, lifecycle, history, ledger, context, family)
-            .await?;
-        Ok(())
-    }
-
-    /// A definite refusal ends the turn, so an open server-pause
-    /// continuation is finalized before it fails and the head settles
-    /// Quiescent with one terminal. Cancellation,
-    /// outcome-unknown, storage and binding failures keep the baton for their
-    /// own recovery.
-    pub(in crate::runtime::driver) async fn finalize_continuation_on_refusal<T>(
-        &mut self,
-        turn_id: TurnId,
-        continuation: Option<OperationId>,
-        result: Result<T, AgentError>,
-    ) -> Result<T, AgentError> {
-        if let Err(refusal) = &result
-            && definite_refusal(refusal)
-        {
-            self.finalize_hosted_continuation(turn_id, continuation)
-                .await?;
-        }
-        result
     }
 
     pub(in crate::runtime::driver) async fn finish_effect_decision_operation(
@@ -466,18 +392,4 @@ impl Driver {
             );
         }
     }
-}
-
-/// A refusal decided before dispatch, with no ambiguous effect, storage
-/// state or unavailable binding left for recovery to reconcile; a restored
-/// frame retries an unavailable binding instead.
-fn definite_refusal(error: &AgentError) -> bool {
-    error.store_error().is_none()
-        && matches!(
-            error.kind(),
-            AgentErrorKind::RequestBudget
-                | AgentErrorKind::Model
-                | AgentErrorKind::RoundLimit
-                | AgentErrorKind::InvalidInput
-        )
 }

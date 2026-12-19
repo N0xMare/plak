@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::is_accepted_root;
-use crate::session::rows::{Frame, FrameKind, OpenedRows, RootId, RowDelta};
+use crate::session::rows::{OpenedRows, RootId, RowDelta};
 use crate::{
     AgentError, AgentErrorKind, CommandId, DriverState, DurableCommandDisposition,
     DurableCommandRecord, DurableOperationKind as Kind, DurableOperationRecord as Record,
@@ -36,25 +36,6 @@ fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, AgentError> {
 
 fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, AgentError> {
     serde_json::from_slice(bytes).map_err(|_| corrupt())
-}
-
-fn frame_kind(record: &Record) -> Result<FrameKind, AgentError> {
-    match record.kind() {
-        Kind::ServerPauseContinuation { .. } => Ok(FrameKind::ServerPause),
-        _ => Err(corrupt()),
-    }
-}
-
-fn pending_frame(ledger: &RuntimeOperationLedger) -> Result<Option<&Record>, AgentError> {
-    let mut frames = ledger
-        .operations()
-        .into_iter()
-        .filter(|r| matches!(r.state(), State::ContinuationRequired(_)));
-    let frame = frames.next();
-    if frames.next().is_some() {
-        return Err(corrupt());
-    }
-    Ok(frame)
 }
 
 fn admitting_command(
@@ -182,7 +163,7 @@ pub(crate) fn operation_rows(
             continue;
         }
         match record.kind() {
-            Kind::Command { .. } | Kind::ServerPauseContinuation { .. } => {}
+            Kind::Command { .. } => {}
             Kind::Compaction { .. } => commands::metadata(
                 &mut rows,
                 record.operation_id(),
@@ -208,20 +189,6 @@ pub(crate) fn operation_rows(
                 root,
                 command: admitting_command(ledger, root)?,
             });
-        }
-    }
-    if let Some(root) = new {
-        let pending = pending_frame(ledger)?;
-        if pending != pending_frame(before)? {
-            let frame = pending
-                .map(|record| {
-                    Ok::<_, AgentError>(Frame {
-                        kind: frame_kind(record)?,
-                        bytes: encode(record)?,
-                    })
-                })
-                .transpose()?;
-            rows.push(RowDelta::SetFrame { root, frame });
         }
     }
     Ok(rows)
@@ -402,16 +369,6 @@ impl RuntimeOperationLedger {
             }
         }
         if let Some(open) = &rows.open_root {
-            if let Some(frame) = &open.frame {
-                let record: Record = decode(&frame.bytes)?;
-                if frame.kind != frame_kind(&record)?
-                    || record.root() != root
-                    || !matches!(record.state(), State::ContinuationRequired(_))
-                {
-                    return Err(corrupt());
-                }
-                records.push(record);
-            }
             for group in open.calls.chunk_by(|a, b| a.op == b.op) {
                 if group[0].root != open.root.root {
                     return Err(corrupt());

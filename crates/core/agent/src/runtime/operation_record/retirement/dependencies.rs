@@ -4,10 +4,7 @@ use super::{
     AgentError, BTreeSet, DurableOperationKind, DurableOperationRecord, ModelOperationRoot,
     RuntimeOperationLedger, TurnId, corrupt, workflow,
 };
-use crate::runtime::OperationId;
-use crate::runtime::continuation::{
-    ContinuationRoot, ContinuationSteering, ContinuationToolSlot, RuntimeContinuation,
-};
+use crate::runtime::continuation::{ContinuationToolSlot, RuntimeContinuation};
 use crate::runtime::operation_record::provider_outcome;
 
 pub(super) fn close_dependencies(
@@ -58,53 +55,20 @@ pub(super) fn record_dependencies(
     {
         pins.extend(outcome.steering.iter().map(|operation| operation.0));
     }
-    if !matches!(
-        record.kind(),
-        DurableOperationKind::ServerPauseContinuation { .. }
-            | DurableOperationKind::EffectDecision { .. }
-    ) {
+    if !matches!(record.kind(), DurableOperationKind::EffectDecision { .. }) {
         return Ok(pins);
     }
-    let frame =
+    let RuntimeContinuation::AwaitEffectDecisionV1(frame) =
         super::super::typed::runtime_continuation(record.request().bytes()).ok_or_else(corrupt)?;
-    match frame {
-        RuntimeContinuation::AwaitServerPauseV1(frame) => frame_dependencies(
-            &frame.root,
-            frame.provider_operation,
-            &frame.steering,
-            &[],
-            &mut pins,
-        ),
-        RuntimeContinuation::AwaitEffectDecisionV1(frame) => {
-            frame_dependencies(
-                &frame.root,
-                frame.provider_operation,
-                &frame.steering,
-                &frame.slots,
-                &mut pins,
-            );
-            pins.insert(frame.decision_operation.0);
-            pins.extend(
-                frame
-                    .hosted_continuation_operation
-                    .map(|operation| operation.0),
-            );
-        }
-    }
-    Ok(pins)
-}
-
-fn frame_dependencies(
-    root: &ContinuationRoot,
-    provider: OperationId,
-    steering: &[ContinuationSteering],
-    slots: &[ContinuationToolSlot],
-    pins: &mut BTreeSet<u64>,
-) {
-    pins.extend([root.operation_id.0, provider.0]);
-    pins.extend(steering.iter().map(|steer| steer.operation_id.0));
-    pins.extend(slots.iter().filter_map(|slot| match slot {
+    pins.extend([
+        frame.root.operation_id.0,
+        frame.provider_operation.0,
+        frame.decision_operation.0,
+    ]);
+    pins.extend(frame.steering.iter().map(|steer| steer.operation_id.0));
+    pins.extend(frame.slots.iter().filter_map(|slot| match slot {
         ContinuationToolSlot::Completed { operation_id, .. } => Some(operation_id.0),
         _ => None,
     }));
+    Ok(pins)
 }

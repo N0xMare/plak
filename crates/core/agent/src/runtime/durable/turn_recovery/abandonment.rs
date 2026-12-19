@@ -11,7 +11,7 @@ use super::{
     in_turn_compaction, is_accepted_root, last_root_turn, provider_outcome, replay,
     runtime_manifest_error, terminal_record_for_command,
 };
-use crate::runtime::continuation::{RestoredContinuationFrame, decode_restored_continuation};
+use crate::runtime::continuation::decode_restored_continuation;
 use crate::runtime::operation_record::OperationClass;
 use crate::runtime::operation_record::typed;
 
@@ -26,8 +26,8 @@ use crate::runtime::operation_record::typed;
 /// fold to decide which operations it can close as uncertain before accepting work.
 ///
 /// It accepts provider attempts, tool effects, joined process sessions and one
-/// compaction. A pending effect decision or hosted continuation is restored
-/// unless the caller explicitly closes the barrier.
+/// compaction. A pending effect decision is restored unless the caller
+/// explicitly closes the barrier.
 ///
 /// # Errors
 ///
@@ -38,16 +38,14 @@ pub(super) fn abandonment_evidence_fold(
     checkpoint: &DriverState,
     barrier: super::DecisionBarrier,
 ) -> Result<AbandonedTurnRecoveryFold, AgentError> {
-    abandonment_fold(checkpoint, barrier, None)
+    abandonment_fold(checkpoint, barrier)
 }
 
 /// [`abandonment_evidence_fold`] as a live cancel reads it: the same rows
-/// over the live head, with `closing` the restored hosted baton the cancel's
-/// terminal finalizes (a tool batch or a server pause, promoted or not).
+/// over the live head.
 pub(super) fn abandonment_fold(
     checkpoint: &DriverState,
     barrier: super::DecisionBarrier,
-    closing: Option<OperationId>,
 ) -> Result<AbandonedTurnRecoveryFold, AgentError> {
     let refuse = |message: &'static str| AgentError::new(AgentErrorKind::OutcomeUnknown, message);
     let RuntimeLifecycle::Working {
@@ -87,28 +85,17 @@ pub(super) fn abandonment_fold(
     let mut root_operation = None;
     // A barrier this open closes is the one decision its restorable frame
     // names; any other decision record keeps its own rule.
-    // So is a promoted server pause, whose response is already in history: its
-    // baton is finalized as a refusal finalizes it live. A tool batch, or a
-    // pause the lost owner never promoted, keeps its own rule and restores.
-    let (closed_decision, closed_continuation) = match barrier {
-        super::DecisionBarrier::Close(_) => match decode_restored_continuation(checkpoint) {
-            Ok(RestoredContinuationFrame::EffectDecision(frame)) => {
-                (Some(frame.decision_operation.0), None)
-            }
-            Ok(RestoredContinuationFrame::ServerPause(frame)) if frame.promoted => {
-                (None, Some(frame.continuation_operation.0))
-            }
-            _ => (None, None),
-        },
-        super::DecisionBarrier::Restore => (None, None),
+    let closed_decision = match barrier {
+        super::DecisionBarrier::Close(_) => decode_restored_continuation(checkpoint)
+            .ok()
+            .map(|frame| frame.decision_operation.0),
+        super::DecisionBarrier::Restore => None,
     };
-    let closed_continuation = closing.map(|baton| baton.0).or(closed_continuation);
     let facts = TurnFoldFacts {
         ledger,
         turn_id,
         root_dispatched,
         closed_decision,
-        closed_continuation,
     };
     let mut barrier_closed = false;
     for obligation in obligations {
@@ -172,10 +159,7 @@ pub(super) fn abandonment_fold(
         let operation = OperationId(record.operation_id());
         match abandonment_rows::turn_row(&facts, obligation, record, root_operation.is_none()) {
             Some(TurnRow::Root) => root_operation = Some(operation),
-            Some(TurnRow::Settled) => {
-                barrier_closed |= closed_continuation == Some(operation.0);
-                settled_operations.push(operation);
-            }
+            Some(TurnRow::Settled) => settled_operations.push(operation),
             Some(TurnRow::CompletedUnadded) => {
                 settled_operations.push(operation);
                 uncommitted_effect_operations.push(operation);
@@ -220,13 +204,7 @@ pub(super) fn abandonment_fold(
             })
     });
     let tool_round_completed = match root_operation {
-        Some(operation) => replay::closing_round_boundary(
-            ledger,
-            turn_id,
-            operation,
-            closed_continuation.map(OperationId),
-        )?
-        .is_some(),
+        Some(operation) => replay::closing_round_boundary(ledger, turn_id, operation)?.is_some(),
         None => false,
     };
     let decision_unsent = match root_operation {
@@ -238,7 +216,6 @@ pub(super) fn abandonment_fold(
             ledger.operations().into_iter().any(|record| {
                 record.operation_id() == operation.0
                     && (matches!(record.kind(), DurableOperationKind::Provider { .. })
-                        || closed_continuation == Some(operation.0)
                         || controls::same_turn_control(ledger, record, turn_id))
             })
         })
@@ -305,9 +282,6 @@ pub(super) fn abandonment_fold(
         compaction_operations,
         root,
         tool_round_completed,
-        closed_continuation: closed_continuation
-            .filter(|_| barrier_closed)
-            .map(OperationId),
         barrier_cause: match barrier {
             super::DecisionBarrier::Close(cause) if barrier_closed => Some(cause),
             _ => None,

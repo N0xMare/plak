@@ -308,7 +308,6 @@ fn row_round_trip(
                         command,
                         admitted: FeedSeq::new(2),
                     },
-                    frame: None,
                     calls: vec![],
                     attempts: vec![],
                 });
@@ -319,9 +318,6 @@ fn row_round_trip(
                 .ok_or("missing admission")?
                 .calls
                 .push(row),
-            RowDelta::SetFrame { frame, .. } => {
-                opened.open_root.as_mut().ok_or("missing admission")?.frame = frame;
-            }
             _ => return Err("unexpected operation delta".into()),
         }
     }
@@ -331,7 +327,7 @@ fn row_round_trip(
 }
 
 #[test]
-fn a_pending_frame_and_a_queued_turn_preserve_settled_and_folded_effects() -> TestResult {
+fn a_queued_turn_preserves_settled_and_folded_effects() -> TestResult {
     // Hand-built records carry bytes no writer emits.
     let _hand_built = o2::admit_hand_built_records();
     let turn = TurnId::try_from(uuid::Uuid::from_u128(101))?;
@@ -366,18 +362,6 @@ fn a_pending_frame_and_a_queued_turn_preserve_settled_and_folded_effects() -> Te
         )?);
     }
     let evidence = runtime_component(RuntimeComponentKind::Operation, b"evidence".to_vec())?;
-    operations.push(DurableOperationRecord::new(
-        3,
-        DurableOperationKind::ServerPauseContinuation {
-            turn_id: turn,
-            attempt_id: attempt,
-        },
-        evidence.clone(),
-        vec![DurableOperationTransition::new(
-            checkpoint(3)?,
-            DurableOperationState::ContinuationRequired(evidence.clone()),
-        )],
-    )?);
     for id in [4, 5] {
         let mut transitions = vec![
             DurableOperationTransition::new(checkpoint(4)?, DurableOperationState::Prepared),
@@ -428,7 +412,6 @@ fn closing_a_turn_writes_its_exact_result_and_usage_only_once() -> TestResult {
             command: CommandId::new(command.command_id())?,
             admitted: crate::feed::FeedSeq::new(2),
         },
-        frame: None,
         calls: vec![],
         attempts: vec![],
     };

@@ -958,99 +958,6 @@ async fn an_approval_suspended_turn_after_a_fresh_reopen_restores_and_completes(
     Ok(())
 }
 
-/// A provider-hosted continuation (server pause) persisted after a swap
-/// reopens and completes without replaying the paused call.
-#[tokio::test]
-async fn a_server_pause_after_a_swap_reopens_and_completes() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let registry = one_tool_registry()?;
-    let clock = SettableClock::at(10);
-    let current = Arc::new(windowed_model(
-        1,
-        9,
-        WINDOW_END,
-        1,
-        b"artifact-account",
-        86_000,
-    )?);
-    // A server pause carries the provider state its continuation resumes.
-    let mut fresh = windowed_model(25, 25, 100, 2, b"artifact-account", 86_500)?;
-    fresh.candidate_calls = 1;
-    let fresh = Arc::new(fresh.with_provider_pauses([0]));
-    let reresolver = ScriptedReresolver::new([Ok(reresolved(
-        &fresh,
-        &registry,
-        LocalDurabilityDisposition::DurableRequired,
-        100,
-    )?)]);
-    let store = Arc::new(TestCreateStore::default());
-    store.block_after_promoted_hosted();
-    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
-    let builder = |model: &Arc<ArtifactModel>| -> TestResult<AgentBuilder> {
-        durable_builder(
-            &workspace,
-            configured(
-                model,
-                &registry,
-                LocalDurabilityDisposition::DurableRequired,
-            )?,
-            registry.clone(),
-            Arc::clone(&clock),
-            None,
-        )
-    };
-    let original = sessions
-        .create(
-            "create:swap-server-pause",
-            builder(&current)?.model_reresolver(reresolver.clone(), Timestamp::new(WINDOW_END, 0)?),
-        )
-        .await?;
-    clock.set(PAST_WINDOW);
-    let _turn = original.prompt("pause after the window").await?;
-    let address = loop {
-        let checkpoint = original.checkpoint();
-        if store.commits_blocked.load(Ordering::Acquire)
-            && matches!(
-                checkpoint.lifecycle(),
-                RuntimeLifecycle::Working {
-                    recovery_phase: WorkingRecoveryPhase::HostedContinuation,
-                    ..
-                }
-            )
-        {
-            break DurableSessionAddress::new(
-                original.session_id(),
-                original.branch_id(),
-                checkpoint.id(),
-            );
-        }
-        tokio::task::yield_now().await;
-    };
-    assert_eq!(reresolver.calls(), 1);
-    assert_eq!(fresh.calls.load(Ordering::Acquire), 1);
-    original.abort_driver_for_test();
-    tokio::task::yield_now().await;
-    store.resume_commits();
-    let opened = sessions
-        .open("open:swap-server-pause", address, builder(&fresh)?)
-        .await?;
-    let reopened_as = open_label(&opened);
-    let DurableRuntimeOpen::RestoredWorking { agent, turn } = opened else {
-        return Err(format!("the server pause after a swap reopened as {reopened_as}").into());
-    };
-    let result = turn.result().result().await?;
-    assert!(
-        matches!(result.outcome(), TurnResultOutcome::Completed(_)),
-        "{:?}",
-        result.outcome()
-    );
-    assert_eq!(fresh.calls.load(Ordering::Acquire), 2);
-    assert_eq!(current.calls.load(Ordering::Acquire), 0);
-    agent.shutdown().await?;
-    Ok(())
-}
-
 /// The frame of a swapped turn is restored against its provider operation's
 /// prepared call, never against freshness timestamps, and every integrity
 /// axis that does not age is still enforced: another account, another route,
@@ -1061,7 +968,7 @@ async fn a_restored_frame_refuses_a_foreign_model_account_plan_or_operation() ->
     let swapped = swapped_decision(87_000).await?;
     let checkpoint = swapped.original.checkpoint();
     let manifest = checkpoint.as_ref();
-    let frame = decode_await_effect_decision_continuation(&checkpoint)
+    let frame = decode_restored_continuation(&checkpoint)
         .map_err(|error| format!("{:?} {}", error.kind(), error.message()))?;
     let restore =
         |configuration: &CompiledProviderConfiguration, operation: OperationId, digest: Digest| {

@@ -9,15 +9,11 @@ use crate::runtime::ArtifactTransition;
 use crate::runtime::agent::context_overflow_remedy;
 use crate::runtime::checkpoint::identity::history_segment_kind;
 use crate::runtime::compaction::request::apply_completed_model_round_occupancy;
-use crate::runtime::continuation::{
-    AwaitEffectDecisionV1, AwaitServerPauseV1, ContinuationBindingReference, ContinuationRoot,
-    ContinuationSteering, ContinuationToolSlot, DurableAgentConfig, RestoredContinuationFrame,
-    RestoredHostedFrame, RuntimeContinuation, runtime_manifest_error,
-};
+use crate::runtime::continuation::{AwaitEffectDecisionV1, ContinuationToolSlot};
 use crate::runtime::control::provider_artifact_transition;
 use crate::runtime::driver::model_cleanup::resolve_model_operation;
 use crate::runtime::driver::operations;
-use crate::runtime::driver::operations::{CommitPlan, TurnConsequence};
+use crate::runtime::driver::operations::TurnConsequence;
 use crate::runtime::driver::{Driver, RoundRequest, ToolBatchResult};
 use crate::runtime::operation_record::{
     DecidedRemedy, FailTurnShape, ProviderAttemptResult, ProviderOutcome, RoundDecision,
@@ -35,16 +31,13 @@ use crate::runtime::{
 };
 use crate::tool_runtime::PendingEffectDecision;
 use crate::{
-    AgentError, AgentErrorKind, AgentEventKind, DurableOperationKind, DurableOperationRecord,
-    DurableOperationState, DurableOperationTransition, EventContext, SessionStoreError,
-    ToolAuditIdentity,
+    AgentError, AgentErrorKind, AgentEventKind, EventContext, SessionStoreError, ToolAuditIdentity,
 };
 use futures_util::FutureExt;
 use plakous_model::{
-    Actor, AttemptId, ContentBlock, ConversationItem, Digest, HistorySegment, HistorySegmentKind,
-    ModelError, ModelErrorKind, ModelErrorPhase, ModelOperationRoot, ModelRequest, ModelResponse,
+    Actor, ContentBlock, ConversationItem, Digest, HistorySegment, HistorySegmentKind, ModelError,
+    ModelErrorKind, ModelErrorPhase, ModelOperationRoot, ModelRequest, ModelResponse,
     ModelRetryRisk, ModelRetryability, Provenance, TextBlock, TurnId, Usage, ValidatedRequestPlan,
-    WorkingProjection,
 };
 use plakous_tools::{ToolInvocation, ToolProjectionReceiptV2};
 use std::collections::BTreeSet;
@@ -124,8 +117,8 @@ enum AttemptRetry {
 
 /// How a round without customer tools continues the turn.
 enum SettledRound {
-    /// The loop resumes, holding the hosted continuation operation, if any.
-    Continue(Option<OperationId>),
+    /// The loop resumes.
+    Continue,
     Finished(Box<TurnResult>),
 }
 

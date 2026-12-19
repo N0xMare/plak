@@ -2,8 +2,8 @@ use super::{
     Actor, AgentError, AgentErrorKind, AgentEventKind, Arc, AssertUnwindSafe, BTreeSet,
     ConversationItem, Driver, DriverRestoredStartup, EventContext, FutureExt, HistorySegmentKind,
     ModelError, ModelErrorPhase, ModelOperationRoot, OperationId, Ordering, PromptCommand,
-    Provenance, QueuedSteering, RestoredContinuationFrame, RestoredEffectDecision,
-    SessionStoreError, TerminalProposal, TurnResult, actor_panic_error, remove_known_turn,
+    Provenance, QueuedSteering, RestoredEffectDecision, TerminalProposal, TurnResult,
+    actor_panic_error, remove_known_turn,
 };
 
 impl Driver {
@@ -17,14 +17,8 @@ impl Driver {
             command,
         } = restored;
         // Named before anything can stop the turn, so a cancel that wins the
-        // race with the restored frame's start still closes that frame.
-        self.restored_turn = Some((
-            command.turn_id,
-            match &frame {
-                RestoredContinuationFrame::ServerPause(frame) => Some(frame.continuation_operation),
-                RestoredContinuationFrame::EffectDecision(_) => None,
-            },
-        ));
+        // race with the restored frame's start still owes its prompt a note.
+        self.restored_turn = Some(command.turn_id);
         self.active_root = Some(command.clone());
         command.shared.start()?;
         // This process's observation view has not seen the original start.
@@ -55,7 +49,7 @@ impl Driver {
             .map(|record| OperationId(record.operation_id()))
             .collect::<BTreeSet<_>>();
         self.steering = frame
-            .steering()
+            .steering
             .iter()
             .filter(|steering| pending_steering.contains(&steering.operation_id))
             .map(|steering| QueuedSteering {
@@ -71,10 +65,10 @@ impl Driver {
         } else {
             plakous_tools::ToolPreempt::Steer
         });
-        self.turn_budgets = frame.budgets();
-        self.context_anchor = frame.context_anchor();
+        self.turn_budgets = frame.budgets;
+        self.context_anchor = frame.context_anchor;
         let descriptor = self.provider_configuration.effective().descriptor();
-        self.request_anchor = frame.request_anchor().and_then(|identity| {
+        self.request_anchor = frame.request_anchor.and_then(|identity| {
             self.authority
                 .checkpoint()
                 .canonical()
@@ -86,36 +80,28 @@ impl Driver {
                 })
                 .cloned()
         });
-        if frame.request_anchor().is_some() && self.request_anchor.is_none() {
+        if frame.request_anchor.is_some() && self.request_anchor.is_none() {
             self.context_anchor = None;
         }
         let outcome = AssertUnwindSafe(async {
             self.check_dispatch_allowed(&command)?;
-            match frame {
-                RestoredContinuationFrame::EffectDecision(frame) => {
-                    command
-                        .shared
-                        .transition(crate::state::TurnTransition::BeginTools)?;
-                    self.observation_budget = frame.observation_budget;
-                    let RestoredEffectDecision {
-                        invocation,
-                        projection_receipt,
-                        pending,
-                    } = effect
-                        .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-                    Box::pin(self.resume_restored_turn(
-                        &command,
-                        *frame,
-                        invocation,
-                        projection_receipt,
-                        pending,
-                    ))
-                    .await
-                }
-                RestoredContinuationFrame::ServerPause(frame) => {
-                    Box::pin(self.resume_hosted_server_pause(&command, *frame)).await
-                }
-            }
+            command
+                .shared
+                .transition(crate::state::TurnTransition::BeginTools)?;
+            self.observation_budget = frame.observation_budget;
+            let RestoredEffectDecision {
+                invocation,
+                projection_receipt,
+                pending,
+            } = effect;
+            Box::pin(self.resume_restored_turn(
+                &command,
+                *frame,
+                invocation,
+                projection_receipt,
+                pending,
+            ))
+            .await
         })
         .catch_unwind()
         .await;
@@ -176,7 +162,7 @@ impl Driver {
         &mut self,
         command: &PromptCommand,
     ) -> Result<TurnResult, AgentError> {
-        self.run_turn_from_state(command, true, 0, None).await
+        self.run_turn_from_state(command, true, 0).await
     }
 
     /// Appends the turn's prompt to history after any pre-prompt compaction.

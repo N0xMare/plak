@@ -41,7 +41,7 @@ use crate::{
     ControlError, DriverState, DurableCommandDisposition, DurableCommandRecord,
     DurableOperationKind, DurableOperationRecord, DurableOperationState,
     DurableOperationTransition, EffectDecisionResolution, EventContext, RuntimeComponentKind,
-    RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot, SessionStoreError, TurnUsage,
+    RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot, TurnUsage,
 };
 use plakous_model::{
     Actor, AttemptId, CanonicalHistory, ContentBlock, ContextStatusKind, ConversationItem,
@@ -94,7 +94,6 @@ pub(super) struct CommitPlan {
 fn settled_turn_operations(
     ledger: &RuntimeOperationLedger,
     turn_id: TurnId,
-    closing: &BTreeSet<OperationId>,
 ) -> Result<Vec<OperationId>, AgentError> {
     let mut operations = Vec::new();
     for record in ledger.operations() {
@@ -105,19 +104,8 @@ fn settled_turn_operations(
             DurableOperationState::Completed(_) | DurableOperationState::ProvenNotDispatched(_) => {
                 operations.push(OperationId(record.operation_id()));
             }
-            // A cancel of a restored hosted frame names that baton in
-            // `closing` and finalizes it with the evidence it already
-            // carries. A live continuation is not named, so it still refuses
-            // the commit and the turn recovers. Cancellation is not a
-            // definite refusal, so the fence does not close either first.
-            DurableOperationState::ContinuationRequired(_)
-                if matches!(
-                    record.kind(),
-                    DurableOperationKind::ServerPauseContinuation { .. }
-                ) && closing.contains(&OperationId(record.operation_id())) => {}
             DurableOperationState::Prepared
             | DurableOperationState::DecisionRequired(_)
-            | DurableOperationState::ContinuationRequired(_)
             | DurableOperationState::Claimed(_)
             | DurableOperationState::Dispatched
             | DurableOperationState::OutcomeUnknown(_) => {

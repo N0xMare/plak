@@ -7,17 +7,16 @@ use crate::runtime::compaction::residency::{
     ImageSelection, ImageSelectionKind, ImageTotals, POLICY_REVISION, ResidencyPlan,
     ResidencyTrigger,
 };
-use crate::runtime::continuation::AwaitEffectDecisionV1;
 use crate::runtime::operation_record::{
     FailTurnShape, ProviderAttemptResult, RoundDecision, provider_outcome,
 };
 use crate::runtime::terminal::{DurableTerminalOutcome, TERMINAL_RESULT_RECORD_VERSION};
-use crate::{CheckpointId, EffectDecisionRef, TurnUsage};
+use crate::{CheckpointId, TurnUsage};
 use plakous_model::{
-    Actor, BranchId, ContentBlock, ConversationItem, DigestDomain, EventId, FinishDetails,
-    FinishReason, ModelRequest, Provenance, RequestMetadata, RunId, SessionId, TextBlock,
-    Timestamp, ToolCallState, ToolCorrelation, ToolExecutionOwner, ToolName, ToolResultBlock,
-    ToolResultKind, ToolResultPart, Usage,
+    Actor, BranchId, ContentBlock, ConversationItem, DigestDomain, FinishDetails, FinishReason,
+    ModelRequest, Provenance, RequestMetadata, RunId, SessionId, TextBlock, Timestamp,
+    ToolCallState, ToolCorrelation, ToolExecutionOwner, ToolName, ToolResultBlock, ToolResultKind,
+    ToolResultPart, Usage,
 };
 use plakous_model::{AttemptId, CallId};
 use serde_json::json;
@@ -254,7 +253,6 @@ fn close_name(close: &CompactionClose) -> &'static str {
 fn continuation_name(continuation: &RuntimeContinuation) -> &'static str {
     match continuation {
         RuntimeContinuation::AwaitEffectDecisionV1(_) => "AwaitEffectDecisionV1",
-        RuntimeContinuation::AwaitServerPauseV1(_) => "AwaitServerPauseV1",
     }
 }
 
@@ -843,84 +841,23 @@ fn workflows() -> TestResult {
     Ok(())
 }
 
-/// The hosted frame's own record, and an effect decision built from its
-/// fields.
+/// The parked turn's effect-decision frame, which round-trips through its
+/// record's exact request bytes.
 fn frames(records: &[DurableOperationRecord]) -> TestResult<RuntimeContinuation> {
-    let hosted = records
+    let decision = records
         .iter()
-        .find(|record| {
-            matches!(
-                record.kind(),
-                DurableOperationKind::ServerPauseContinuation { .. }
-            )
-        })
-        .ok_or("the paused turn left no hosted frame")?;
-    let Operation::Frame(frame) = Operation::from_record(hosted)? else {
-        return Err("the hosted frame is not a frame".into());
-    };
+        .find(|record| matches!(record.kind(), DurableOperationKind::EffectDecision { .. }))
+        .ok_or("the parked turn left no effect decision")?;
+    let frame = runtime_continuation(decision.request().bytes())
+        .ok_or("the effect decision's request is not a frame")?;
     round_trip(
-        &*frame.continuation,
+        &frame,
         continuation_name,
         RuntimeContinuation::to_component,
-        |encoded| {
-            let reopened = DurableOperationRecord::new(
-                hosted.operation_id(),
-                hosted.kind().clone(),
-                encoded.clone(),
-                vec![DurableOperationTransition::new(
-                    checkpoint(0x10).map_err(|_| corrupt())?,
-                    DurableOperationState::ContinuationRequired(encoded.clone()),
-                )],
-            )
-            .map_err(|_| corrupt())?;
-            match Operation::from_record(&reopened)? {
-                Operation::Frame(frame) => Ok(*frame.continuation),
-                _ => Err(corrupt()),
-            }
-        },
+        |encoded| runtime_continuation(encoded.bytes()).ok_or_else(corrupt),
     )?;
-    assert_eq!(&frame.continuation.to_component()?, hosted.request());
-    let RuntimeContinuation::AwaitServerPauseV1(pause) = *frame.continuation else {
-        return Err("the hosted frame is not a server pause".into());
-    };
-    let pause = *pause;
-    let turn = pause.root.turn_id;
-    let call = call()?;
-    Ok(RuntimeContinuation::AwaitEffectDecisionV1(Box::new(
-        AwaitEffectDecisionV1 {
-            root: pause.root,
-            config: pause.config,
-            budgets: pause.budgets,
-            tool_calls: pause.tool_calls,
-            usage: pause.usage,
-            context_anchor: pause.context_anchor,
-            request_anchor: pause.request_anchor,
-            attempt_id: pause.attempt_id,
-            provider_operation: pause.provider_operation,
-            provider_request: pause.provider_request,
-            provider_plan_digest: pause.provider_plan_digest,
-            provider_response: pause.provider_response,
-            working: pause.working,
-            steering: pause.steering,
-            slots: Vec::new(),
-            pending_index: 0,
-            decision_operation: OperationId(8),
-            decision: EffectDecisionRef::new(
-                EventId::try_from(uuid(0x80))?,
-                turn,
-                pause.attempt_id,
-                call.call_id(),
-                digest(b"decision")?,
-            ),
-            decision_prompt: "allow the probe?".to_owned(),
-            decision_expires_at: Timestamp::new(30, 0)?,
-            dispatch_capability_minted: false,
-            hosted_continuation_operation: None,
-            observation_budget: pause.observation_budget,
-            model_admission_reference: pause.model_admission_reference,
-            policy_reference: pause.policy_reference,
-        },
-    )))
+    assert_eq!(&frame.to_component()?, decision.request());
+    Ok(frame)
 }
 
 /// Every variant of every typed payload encodes with `to_component`
@@ -928,7 +865,7 @@ fn frames(records: &[DurableOperationRecord]) -> TestResult<RuntimeContinuation>
 /// no two variants share an encoding the decoder would read as the other.
 #[tokio::test]
 async fn every_typed_variant_round_trips_through_its_exact_bytes() -> TestResult {
-    let records = crate::runtime::durable::tests::paused_turn_records()
+    let records = crate::runtime::durable::tests::decision_turn_records()
         .await
         .map_err(|error| error.to_string())?;
     let (prepared, stored) = records
@@ -940,7 +877,7 @@ async fn every_typed_variant_round_trips_through_its_exact_bytes() -> TestResult
             }
             _ => None,
         })
-        .ok_or("the paused turn left no prepared call")?;
+        .ok_or("the parked turn left no prepared call")?;
     assert_eq!(
         &AttemptRequest::Prepared(Box::new(prepared.clone())).to_component(stored.0)?,
         stored.1

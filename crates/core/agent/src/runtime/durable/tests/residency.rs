@@ -56,16 +56,14 @@ fn image_builder(
     workspace: Arc<WorkspacePolicy>,
     limit: u64,
 ) -> TestResult<(AgentBuilder, Arc<ArtifactModel>)> {
-    image_builder_pausing(workspace, limit, 0, &[])
+    image_builder_continuing(workspace, limit, &[])
 }
 
-/// [`image_builder`] whose first `candidate_calls` responses carry provider
-/// state and whose `pauses` calls answer with a server pause.
-fn image_builder_pausing(
+/// [`image_builder`] whose `continuations` calls continue as the assistant.
+fn image_builder_continuing(
     workspace: Arc<WorkspacePolicy>,
     limit: u64,
-    candidate_calls: usize,
-    pauses: &[usize],
+    continuations: &[usize],
 ) -> TestResult<(AgentBuilder, Arc<ArtifactModel>)> {
     let (builder, model) = placeholder_fixture_with_descriptor(
         workspace,
@@ -74,8 +72,8 @@ fn image_builder_pausing(
         &[],
         &[],
         LocalDurabilityDisposition::DurableRequired,
-        candidate_calls,
-        pauses,
+        0,
+        continuations,
     )?;
     Ok((builder.with_scheduled_compaction_enabled(false), model))
 }
@@ -490,40 +488,14 @@ fn png_parts(count: usize) -> Vec<crate::UserPart> {
         .collect()
 }
 
-fn assert_finalized_continuation(
-    result: &TurnResult,
-    continuation: fn(&DurableOperationKind) -> bool,
-) -> TestResult {
-    let TurnResultOutcome::Failed(error) = result.outcome() else {
-        return Err(format!("expected RequestBudget, got {:?}", result.outcome()).into());
-    };
-    assert_eq!(error.kind(), AgentErrorKind::RequestBudget, "{error:?}");
-    let checkpoint = result.checkpoint();
-    assert!(matches!(
-        checkpoint.lifecycle(),
-        RuntimeLifecycle::Quiescent
-    ));
-    let operations = checkpoint.ledger().operations();
-    let opened = operations
-        .iter()
-        .filter(|record| continuation(record.kind()))
-        .collect::<Vec<_>>();
-    assert_eq!(opened.len(), 1);
-    assert!(matches!(
-        opened[0].state(),
-        DurableOperationState::Finalized(_)
-    ));
-    Ok(())
-}
-
-/// Steering that arrives during a server pause is protected, so its images
-/// can exceed the budget with nothing removable; the refusal still closes the
-/// pause continuation and the turn instead of leaving the head Working.
+/// Steering that arrives during a continuing round is protected, so its
+/// images can exceed the budget with nothing removable; the refusal closes
+/// the turn instead of leaving the head Working.
 #[tokio::test]
-async fn server_pause_steered_images_refuse_and_finalize_the_pause() -> TestResult {
+async fn steered_images_after_a_continuing_round_refuse_and_close_the_turn() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let (builder, model) = image_builder_pausing(workspace, 1_000_000, 1, &[0])?;
+    let (builder, model) = image_builder_continuing(workspace, 1_000_000, &[0])?;
     let release = Arc::new(Notify::new());
     model.held_call.store(0, Ordering::Release);
     *lock_mutex(&model.held_call_release) = Some(Arc::clone(&release));
@@ -532,7 +504,7 @@ async fn server_pause_steered_images_refuse_and_finalize_the_pause() -> TestResu
         RuntimeDurability::Required,
     )?;
     let agent = sessions
-        .create("create:pause-steer-images", builder)
+        .create("create:continuation-steer-images", builder)
         .await?;
     let turn = agent.prompt(crate::UserInput::new(png_parts(8))).await?;
     tokio::time::timeout(Duration::from_secs(5), model.held_call_started.notified()).await?;
@@ -543,9 +515,14 @@ async fn server_pause_steered_images_refuse_and_finalize_the_pause() -> TestResu
     }
     release.notify_one();
     let result = tokio::time::timeout(Duration::from_secs(30), turn.result()).await??;
-    assert_finalized_continuation(&result, |kind| {
-        matches!(kind, DurableOperationKind::ServerPauseContinuation { .. })
-    })?;
+    let TurnResultOutcome::Failed(error) = result.outcome() else {
+        return Err(format!("expected RequestBudget, got {:?}", result.outcome()).into());
+    };
+    assert_eq!(error.kind(), AgentErrorKind::RequestBudget, "{error:?}");
+    assert!(matches!(
+        result.checkpoint().lifecycle(),
+        RuntimeLifecycle::Quiescent
+    ));
     assert_eq!(model.calls.load(Ordering::Acquire), 1);
     agent.shutdown().await?;
     Ok(())

@@ -256,7 +256,6 @@ enum Family {
     Effect,
     Process,
     Decision,
-    Frame,
 }
 
 impl Family {
@@ -268,7 +267,6 @@ impl Family {
             Self::Effect => RecoveryObligationKind::Effect,
             Self::Process => RecoveryObligationKind::ProcessSession,
             Self::Decision => RecoveryObligationKind::EffectDecision,
-            Self::Frame => RecoveryObligationKind::HostedContinuation,
         }
     }
 }
@@ -293,7 +291,6 @@ impl LifecycleView {
             DurableOperationKind::Effect { .. } => Family::Effect,
             DurableOperationKind::ProcessSession { .. } => Family::Process,
             DurableOperationKind::EffectDecision { .. } => Family::Decision,
-            DurableOperationKind::ServerPauseContinuation { .. } => Family::Frame,
             DurableOperationKind::Commit { .. } => {
                 return Err(AgentError::new(
                     AgentErrorKind::Internal,
@@ -326,11 +323,6 @@ impl LifecycleView {
             typed::Operation::Workflow(workflow) => (
                 Some(ModelOperationRoot::SessionWorkflow(workflow.workflow)),
                 Family::Compaction,
-                None,
-            ),
-            typed::Operation::Frame(frame) => (
-                Some(ModelOperationRoot::Turn(frame.turn)),
-                Family::Frame,
                 None,
             ),
             typed::Operation::Call(call) => {
@@ -460,10 +452,6 @@ fn lifecycle_from_views(
                 RecoveryObligationKind::EffectDecision,
                 RecoveryAction::RestoreEffectDecision,
             ),
-            (Family::Frame, C::ContinuationRequired) => (
-                RecoveryObligationKind::HostedContinuation,
-                RecoveryAction::RestoreServerPause,
-            ),
             (Family::Decision, C::Prepared) => (
                 RecoveryObligationKind::EffectDecision,
                 RecoveryAction::ProvenNotDispatched,
@@ -496,13 +484,6 @@ fn lifecycle_from_views(
                 if phase != WorkingRecoveryPhase::EffectReconciliation =>
             {
                 WorkingRecoveryPhase::EffectDecision
-            }
-            RecoveryAction::RestoreServerPause => {
-                if phase == WorkingRecoveryPhase::Finalization {
-                    WorkingRecoveryPhase::HostedContinuation
-                } else {
-                    phase
-                }
             }
             RecoveryAction::EffectEvidenceRequired => WorkingRecoveryPhase::EffectReconciliation,
             RecoveryAction::ProviderEvidenceRequired | RecoveryAction::ProvenNotDispatched

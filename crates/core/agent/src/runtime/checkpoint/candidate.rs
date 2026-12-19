@@ -215,7 +215,6 @@ fn advance_root(mut root: Option<OpenRoot>, rows: &[RowDelta]) -> Option<OpenRoo
                         command: command.clone(),
                         admitted: FeedSeq::ZERO,
                     },
-                    frame: None,
                     calls: Vec::new(),
                     attempts: Vec::new(),
                 });
@@ -224,7 +223,6 @@ fn advance_root(mut root: Option<OpenRoot>, rows: &[RowDelta]) -> Option<OpenRoo
             _ => {
                 if let Some(active) = root.as_mut() {
                     match delta {
-                        RowDelta::SetFrame { frame, .. } => active.frame.clone_from(frame),
                         RowDelta::Call(row) => active.calls.push(row.clone()),
                         RowDelta::Attempt(row) => {
                             if row.phase == AttemptPhase::Bound {

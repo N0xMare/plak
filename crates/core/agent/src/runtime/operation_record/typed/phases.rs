@@ -9,10 +9,10 @@ use super::{
     CompactionRequest, DECISION_OUTCOME, Digest, DurableAgentError, DurableOperationKind,
     DurableOperationRecord, DurableOperationState, EffectDecisionResolution, EntryId, FAILED,
     JOINED_PROCESS, ModelOperationRoot, ModelResponse, NOT_STARTED_DECISION,
-    ReconstructiveComponent, Relay, RuntimeContinuation, SessionWorkflowId, ToolExecutionResult,
-    TurnId, abandonment, attempt_evidence, attempt_request, command_report, compaction_close,
-    compaction_request, corrupt, decode_exact, effect_outcome, effect_report, effect_request,
-    failure_component, internal, is_prose, operation_component, relay, runtime_continuation,
+    ReconstructiveComponent, Relay, SessionWorkflowId, ToolExecutionResult, TurnId, abandonment,
+    attempt_evidence, attempt_request, command_report, compaction_close, compaction_request,
+    corrupt, decode_exact, effect_outcome, effect_report, effect_request, failure_component,
+    internal, is_prose, operation_component, relay, runtime_continuation,
     settled_workflow_component, summary_or_failure, tagged, tagged2,
 };
 use crate::CheckpointId;
@@ -28,7 +28,6 @@ pub(in crate::runtime) enum Operation {
     Call(CallOp),
     Attempt(AttemptOp),
     Workflow(WorkflowOp),
-    Frame(FrameOp),
 }
 
 #[derive(Clone)]
@@ -176,15 +175,6 @@ pub(in crate::runtime) enum WorkflowUnobserved {
     Abandoned,
 }
 
-#[derive(Clone)]
-pub(in crate::runtime) struct FrameOp {
-    pub(in crate::runtime) op: u64,
-    pub(in crate::runtime) turn: TurnId,
-    pub(in crate::runtime) attempt: AttemptId,
-    pub(in crate::runtime) continuation: Box<RuntimeContinuation>,
-    pub(in crate::runtime) closed: bool,
-}
-
 /// A flat tagged tuple `(tag, a, b, c)` whose bytes are exactly canonical.
 fn tagged3<A, B, C>(bytes: &[u8], tag: &str) -> Option<(A, B, C)>
 where
@@ -199,7 +189,6 @@ where
 fn evidence_of(state: &DurableOperationState) -> Option<&ReconstructiveComponent> {
     match state {
         DurableOperationState::Claimed(evidence)
-        | DurableOperationState::ContinuationRequired(evidence)
         | DurableOperationState::Completed(evidence)
         | DurableOperationState::ProvenNotDispatched(evidence)
         | DurableOperationState::OutcomeUnknown(evidence)
@@ -268,9 +257,8 @@ impl Operation {
                 attempt_id,
                 call_id,
             } => {
-                let continuation = runtime_continuation(record.request().bytes())
-                    .filter(|frame| matches!(frame, RuntimeContinuation::AwaitEffectDecisionV1(_)))
-                    .ok_or_else(corrupt)?;
+                let continuation =
+                    runtime_continuation(record.request().bytes()).ok_or_else(corrupt)?;
                 let intent = CallIntent::Decision {
                     attempt: *attempt_id,
                     call: *call_id,
@@ -313,10 +301,6 @@ impl Operation {
                     phases,
                 })
             }
-            DurableOperationKind::ServerPauseContinuation {
-                turn_id,
-                attempt_id,
-            } => Self::Frame(frame(record, *turn_id, *attempt_id)?),
             DurableOperationKind::Commit { .. } => return Err(corrupt()),
         })
     }
@@ -327,7 +311,6 @@ impl Operation {
             Self::Call(call) => call.op,
             Self::Attempt(attempt) => attempt.op,
             Self::Workflow(workflow) => workflow.op,
-            Self::Frame(frame) => frame.op,
         }
     }
 
@@ -364,8 +347,6 @@ impl Operation {
                 Some(WorkflowPhase::Settled { .. }) => OperationClass::Settled,
                 Some(WorkflowPhase::Closed(_)) => OperationClass::Folded,
             },
-            Self::Frame(frame) if frame.closed => OperationClass::Folded,
-            Self::Frame(_) => OperationClass::ContinuationRequired,
         }
     }
 }
@@ -592,38 +573,6 @@ fn workflow_phases(
     Ok((request, phases))
 }
 
-fn frame(
-    record: &DurableOperationRecord,
-    turn: TurnId,
-    attempt: AttemptId,
-) -> Result<FrameOp, AgentError> {
-    let continuation = runtime_continuation(record.request().bytes())
-        .filter(|frame| matches!(frame, RuntimeContinuation::AwaitServerPauseV1(_)))
-        .ok_or_else(corrupt)?;
-    let same = |evidence: &ReconstructiveComponent| evidence == record.request();
-    let closed = match record.transitions() {
-        [only] => match only.state() {
-            DurableOperationState::ContinuationRequired(evidence) if same(evidence) => false,
-            _ => return Err(corrupt()),
-        },
-        [first, last] => match (first.state(), last.state()) {
-            (
-                DurableOperationState::ContinuationRequired(open),
-                DurableOperationState::Finalized(closed),
-            ) if same(open) && same(closed) => true,
-            _ => return Err(corrupt()),
-        },
-        _ => return Err(corrupt()),
-    };
-    Ok(FrameOp {
-        op: record.operation_id(),
-        turn,
-        attempt,
-        continuation: Box::new(continuation),
-        closed,
-    })
-}
-
 impl CallUnobserved {
     /// `intent` names the family whose abandonment closure applies. Writers
     /// encode the report or the fold and choose the phase after, so only
@@ -764,27 +713,6 @@ impl Operation {
                         workflow_id: workflow.workflow,
                     },
                     workflow.request.to_component()?,
-                    transitions,
-                )
-            }
-            Self::Frame(frame) => {
-                let request = frame.continuation.to_component()?;
-                let mut transitions = vec![DurableOperationTransition::new(
-                    checkpoint(0)?,
-                    DurableOperationState::ContinuationRequired(request.clone()),
-                )];
-                if frame.closed {
-                    transitions.push(DurableOperationTransition::new(
-                        checkpoint(1)?,
-                        DurableOperationState::Finalized(request.clone()),
-                    ));
-                }
-                (
-                    DurableOperationKind::ServerPauseContinuation {
-                        turn_id: frame.turn,
-                        attempt_id: frame.attempt,
-                    },
-                    request,
                     transitions,
                 )
             }

@@ -47,11 +47,11 @@ impl PreparedAgent {
         let mut command_ledger = self.initial_command_ledger;
         let (restored, recovered_turn) = if let Some(restored) = self.restored {
             let command_id = restored.command_id;
-            let turn_id = restored.frame.root().turn_id;
+            let turn_id = restored.frame.root.turn_id;
             let (shared, result) = TurnShared::admitted(
                 turn_id,
                 restored.lifecycle,
-                restored.frame.usage(),
+                restored.frame.usage,
                 event_pipeline.clone(),
                 crate::runtime::checkpoint::storage_pause::StoragePause::new(shutdown.clone()),
                 Some(TurnTelemetry::new(
@@ -71,13 +71,13 @@ impl PreparedAgent {
             let command = PromptCommand {
                 // Restored continuations already contain the admitted input in history.
                 instruction: false,
-                max_model_rounds: restored.frame.root().max_model_rounds,
+                max_model_rounds: restored.frame.root.max_model_rounds,
                 command_id: command_id.clone(),
-                turn_id: restored.frame.root().turn_id,
+                turn_id: restored.frame.root.turn_id,
                 input: UserInput::default(),
-                follow_up: restored.frame.root().follow_up,
-                operation_id: restored.frame.root().operation_id,
-                binding: restored.frame.root().binding,
+                follow_up: restored.frame.root.follow_up,
+                operation_id: restored.frame.root.operation_id,
+                binding: restored.frame.root.binding,
                 admitted_at: self.executor.now(),
                 cancellation: shared.cancellation.clone(),
                 shared: Arc::clone(&shared),
@@ -94,7 +94,7 @@ impl PreparedAgent {
             );
             let handle = RecoveredTurnHandle {
                 turn_id: command.turn_id,
-                decision: restored.frame.pending_decision(),
+                decision: Some(restored.frame.decision.clone()),
                 result,
                 control,
                 turn: Arc::new(Mutex::new(Some(turn))),

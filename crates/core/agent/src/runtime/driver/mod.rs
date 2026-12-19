@@ -178,12 +178,9 @@ struct Driver {
     /// failed turn in it gets a note after the prompt; one that ended before
     /// its prompt was appended has nothing to annotate.
     prompt_in_history: Option<TurnId>,
-    /// The restored turn this driver is running, and the server-pause baton
-    /// it restored, from its restored admission until its terminal. A cancel
-    /// of that frame finalizes the baton. A pause opened live in this
-    /// process is not named here, so cancellation leaves it for recovery
-    /// (spec 01 §3.5, §5.5).
-    restored_turn: Option<(TurnId, Option<OperationId>)>,
+    /// The restored turn this driver is running, from its restored
+    /// admission until its terminal.
+    restored_turn: Option<TurnId>,
     /// The entry this root appended as its prompt, unknown for a resumed
     /// continuation whose prompt an earlier frame appended.
     appended_prompt: Option<EntryId>,

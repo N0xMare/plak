@@ -21,8 +21,6 @@ pub enum RecoveryObligationKind {
     EffectDecision,
     /// Tool effect.
     Effect,
-    /// Closed provider-hosted round continuation frame.
-    HostedContinuation,
     /// Direct-host process lifetime whose original owner cannot be restored.
     ProcessSession,
     /// Checkpoint commit.
@@ -42,8 +40,6 @@ pub enum RecoveryAction {
     EffectEvidenceRequired,
     /// Restore one exact still-pending pre-dispatch effect decision.
     RestoreEffectDecision,
-    /// Restore one exact provider server pause before dispatching its continuation.
-    RestoreServerPause,
     /// Terminalize only after exact non-dispatch evidence.
     ProvenNotDispatched,
     /// Fold already-proven evidence and commit a terminal checkpoint.
@@ -137,8 +133,6 @@ pub enum WorkingRecoveryPhase {
     EffectReconciliation,
     /// Restore only an exact pre-dispatch effect decision capability.
     EffectDecision,
-    /// Restore a closed provider-hosted round continuation frame.
-    HostedContinuation,
     /// Fold already proven outcomes into a terminal checkpoint.
     Finalization,
 }
@@ -192,18 +186,6 @@ pub(super) fn validate_operation_transitions(
     kind: &DurableOperationKind,
     transitions: &[DurableOperationTransition],
 ) -> Result<(), StateError> {
-    let continuation_kind = matches!(kind, DurableOperationKind::ServerPauseContinuation { .. });
-    if continuation_kind
-        && transitions.iter().any(|transition| {
-            !matches!(
-                transition.state,
-                DurableOperationState::ContinuationRequired(_)
-                    | DurableOperationState::Finalized(_)
-            )
-        })
-    {
-        return Err(StateError::InvalidLedger);
-    }
     // One transition straight to Finalized is the shape of an operation that
     // was decided and published in the same commit: an atomically finalized
     // command, and the offline compaction rung, which replaces tool-result
@@ -218,15 +200,7 @@ pub(super) fn validate_operation_transitions(
             DurableOperationKind::Command { .. } | DurableOperationKind::Compaction { .. }
         )
         && matches!(transitions[0].state, DurableOperationState::Finalized(_));
-    let continuation_starts_restorable = continuation_kind
-        && matches!(
-            transitions[0].state,
-            DurableOperationState::ContinuationRequired(_)
-        );
-    if !atomically_finalized
-        && !continuation_starts_restorable
-        && !matches!(transitions[0].state, DurableOperationState::Prepared)
-    {
+    if !atomically_finalized && !matches!(transitions[0].state, DurableOperationState::Prepared) {
         return Err(StateError::InvalidLedger);
     }
     let mut checkpoints = BTreeSet::new();
@@ -269,12 +243,6 @@ pub(super) fn validate_operation_transitions(
                 {
                     return Err(StateError::InvalidLedger);
                 }
-            }
-            DurableOperationState::ContinuationRequired(component) => {
-                if !matches!(kind, DurableOperationKind::ServerPauseContinuation { .. }) {
-                    return Err(StateError::InvalidLedger);
-                }
-                expect_component(component, RuntimeComponentKind::Operation)?;
             }
             DurableOperationState::Claimed(component) => {
                 if !matches!(kind, DurableOperationKind::Effect { .. }) {
@@ -333,15 +301,12 @@ pub(super) fn validate_operation_transitions(
             (
                 OperationStateClass::Prepared,
                 OperationStateClass::DecisionRequired
-                    | OperationStateClass::ContinuationRequired
                     | OperationStateClass::Claimed
                     | OperationStateClass::Dispatched
                     | OperationStateClass::ProvenNotDispatched
                     | OperationStateClass::OutcomeUnknown
             ) | (
-                OperationStateClass::DecisionRequired
-                    | OperationStateClass::ContinuationRequired
-                    | OperationStateClass::OutcomeUnknown,
+                OperationStateClass::DecisionRequired | OperationStateClass::OutcomeUnknown,
                 OperationStateClass::Completed | OperationStateClass::ProvenNotDispatched
             ) | (
                 OperationStateClass::Claimed,
@@ -381,26 +346,18 @@ pub(super) fn validate_operation_transitions(
                     | OperationStateClass::OutcomeUnknown,
                 OperationStateClass::Finalized
             )
-        ) || (matches!(kind, DurableOperationKind::ServerPauseContinuation { .. })
+        ) || (matches!(kind, DurableOperationKind::Command { .. })
             && matches!(
                 (pair[0].state.class(), pair[1].state.class()),
                 (
-                    OperationStateClass::ContinuationRequired,
+                    // `Dispatched` is here for the turn's own command, closed
+                    // as cancelled when its model request is abandoned. Its
+                    // record is a terminal result like any other; what it says
+                    // is that the turn stopped without an answer.
+                    OperationStateClass::Prepared | OperationStateClass::Dispatched,
                     OperationStateClass::Finalized
                 )
-            ))
-            || (matches!(kind, DurableOperationKind::Command { .. })
-                && matches!(
-                    (pair[0].state.class(), pair[1].state.class()),
-                    (
-                        // `Dispatched` is here for the turn's own command, closed
-                        // as cancelled when its model request is abandoned. Its
-                        // record is a terminal result like any other; what it says
-                        // is that the turn stopped without an answer.
-                        OperationStateClass::Prepared | OperationStateClass::Dispatched,
-                        OperationStateClass::Finalized
-                    )
-                ));
+            ));
         let enrichment = match (kind, &pair[0].state, &pair[1].state) {
             (
                 DurableOperationKind::Command {
@@ -562,13 +519,11 @@ fn recovery_phase_matches(phase: WorkingRecoveryPhase, obligation: RecoveryOblig
         (
             WorkingRecoveryPhase::DispatchEvidence,
             RecoveryAction::ProviderEvidenceRequired
-                | RecoveryAction::RestoreServerPause
                 | RecoveryAction::ProvenNotDispatched
                 | RecoveryAction::FinalizationRequired
         ) | (
             WorkingRecoveryPhase::EffectReconciliation,
             RecoveryAction::EffectEvidenceRequired
-                | RecoveryAction::RestoreServerPause
                 | RecoveryAction::ProviderEvidenceRequired
                 | RecoveryAction::ProvenNotDispatched
                 | RecoveryAction::FinalizationRequired
@@ -578,12 +533,8 @@ fn recovery_phase_matches(phase: WorkingRecoveryPhase, obligation: RecoveryOblig
         ) | (
             WorkingRecoveryPhase::EffectDecision,
             RecoveryAction::RestoreEffectDecision
-                | RecoveryAction::RestoreServerPause
                 | RecoveryAction::ProvenNotDispatched
                 | RecoveryAction::FinalizationRequired
-        ) | (
-            WorkingRecoveryPhase::HostedContinuation,
-            RecoveryAction::RestoreServerPause | RecoveryAction::FinalizationRequired
         )
     )
 }
@@ -601,15 +552,6 @@ fn recovery_action_matches(
                         if !pending.dispatch_capability_minted()
                             && pending.request() == record.request()
                 )
-        }
-        RecoveryAction::RestoreServerPause => {
-            matches!(
-                record.kind,
-                DurableOperationKind::ServerPauseContinuation { .. }
-            ) && matches!(
-                record.state(),
-                DurableOperationState::ContinuationRequired(_)
-            )
         }
         RecoveryAction::ProviderEvidenceRequired => {
             matches!(

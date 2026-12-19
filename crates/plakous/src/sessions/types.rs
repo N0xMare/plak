@@ -268,8 +268,6 @@ pub enum SessionRecoveryPhase {
     Finalization,
     /// A proven pre-dispatch effect decision can be restored exactly.
     EffectDecision,
-    /// A provider server pause can be restored exactly.
-    HostedContinuation,
 }
 
 /// Closed public recovery action.
@@ -286,8 +284,6 @@ pub enum SessionRecoveryAction {
     FinalizationRequired,
     /// Restore only the exact pre-dispatch control-plane decision capability.
     RestoreEffectDecision,
-    /// Restore one exact provider server pause before its next round.
-    RestoreServerPause,
 }
 
 /// One exact unresolved operation report.
@@ -346,7 +342,6 @@ pub(super) fn recovery_phase_report(phase: WorkingRecoveryPhase) -> SessionRecov
         WorkingRecoveryPhase::EffectReconciliation => SessionRecoveryPhase::EffectReconciliation,
         WorkingRecoveryPhase::Finalization => SessionRecoveryPhase::Finalization,
         WorkingRecoveryPhase::EffectDecision => SessionRecoveryPhase::EffectDecision,
-        WorkingRecoveryPhase::HostedContinuation => SessionRecoveryPhase::HostedContinuation,
     }
 }
 
@@ -360,7 +355,6 @@ pub(super) fn obligation_report(
         RecoveryAction::ProvenNotDispatched => SessionRecoveryAction::ProvenNotDispatched,
         RecoveryAction::FinalizationRequired => SessionRecoveryAction::FinalizationRequired,
         RecoveryAction::RestoreEffectDecision => SessionRecoveryAction::RestoreEffectDecision,
-        RecoveryAction::RestoreServerPause => SessionRecoveryAction::RestoreServerPause,
     };
     RecoveryObligationReport {
         operation_id: obligation.operation_id(),

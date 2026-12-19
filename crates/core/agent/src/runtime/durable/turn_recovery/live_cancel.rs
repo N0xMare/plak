@@ -3,9 +3,7 @@
 //!
 //! There is one claim law: the report is the recovery closure's own, read
 //! from the same fold ([`super::abandonment_fold`]) over the live head when
-//! the cancel is observed, with the restored hosted baton the cancel's
-//! terminal finalizes treated as that closure treats a baton it closes. The
-//! note is the closure's note for the same fold. The cancel does not close
+//! the cancel is observed. The note is the closure's note for the same fold. The cancel does not close
 //! the operations the fold names; the live turn settles them as any cancel
 //! does, and the report says what the turn had open.
 
@@ -13,14 +11,12 @@ use super::{
     DecisionBarrier, RootClosure, abandoned_turn_claim, abandoned_turn_note, abandonment_fold,
     abandonment_rows, closure_facts,
 };
-use crate::runtime::{
-    AbandonedTurnClaim, AbandonedTurnReport, AbandonmentCause, OperationId, TurnShared,
-};
+use crate::runtime::{AbandonedTurnClaim, AbandonedTurnReport, AbandonmentCause, TurnShared};
 use crate::{AgentError, AgentErrorKind, DriverState, RuntimeLifecycle, RuntimeWorkingRoot};
 use plakous_model::{ContentBlock, TurnId};
 
 /// The report and the history note for a cancel of `turn_id` abandoned with
-/// `cause`. `closing` is the restored hosted baton the terminal finalizes.
+/// `cause`.
 ///
 /// # Errors
 ///
@@ -30,7 +26,6 @@ pub(in crate::runtime) fn live_cancel_report(
     checkpoint: &DriverState,
     turn_id: TurnId,
     cause: AbandonmentCause,
-    closing: Option<OperationId>,
 ) -> Result<(AbandonedTurnReport, String), AgentError> {
     let active = matches!(
         checkpoint.lifecycle(),
@@ -48,7 +43,7 @@ pub(in crate::runtime) fn live_cancel_report(
             abandoned_turn_note(claim, cause).to_owned(),
         ));
     }
-    let mut fold = abandonment_fold(checkpoint, DecisionBarrier::Close(cause), closing)?;
+    let mut fold = abandonment_fold(checkpoint, DecisionBarrier::Close(cause))?;
     fold.barrier_cause = Some(cause);
     let claim = abandoned_turn_claim(&fold);
     let segment =
@@ -84,12 +79,11 @@ pub(in crate::runtime) fn observe_live_abandonment(
     shared: &TurnShared,
     command: &crate::CommandId,
     turn_id: TurnId,
-    closing: Option<OperationId>,
 ) {
     let Some(cause) = shared.abandonment_cause(command) else {
         return;
     };
-    match live_cancel_report(checkpoint, turn_id, cause, closing) {
+    match live_cancel_report(checkpoint, turn_id, cause) {
         Ok((report, note)) => shared.record_abandonment(report, note),
         Err(error) => shared.fail_abandonment(&error),
     }
@@ -102,6 +96,7 @@ pub(in crate::runtime) fn observe_live_abandonment(
 )]
 mod tests {
     use super::*;
+    use crate::runtime::OperationId;
 
     fn note_text(tail: crate::runtime::driver::TerminalPromptTail) -> String {
         let crate::runtime::driver::TerminalPromptTail::Note(item) = tail else {

@@ -1,13 +1,9 @@
 use super::{
-    Actor, AgentError, AttemptId, CompiledProviderConfiguration, ContinuationBindingReference,
-    ContinuationRoot, Digest, DriverState, DurableCommandDisposition, DurableOperationKind,
-    DurableOperationState, ModelOperationRoot, ModelRequest, ModelResponse, OperationId,
-    Provenance, ProviderOutcome, ReconstructiveComponent, RoundDecision, RuntimeLifecycle,
-    RuntimeModelAuthority, RuntimeOperationLedger, RuntimeWorkingRoot, SessionStoreError,
-    ValidatedRequestPlan, ValidationMode, WorkingProjection,
+    Actor, AgentError, CompiledProviderConfiguration, Digest, DriverState, DurableOperationKind,
+    DurableOperationState, ModelRequest, OperationId, Provenance, RuntimeModelAuthority,
+    RuntimeOperationLedger, SessionStoreError, ValidatedRequestPlan, ValidationMode,
 };
 use crate::DurableOperationRecord;
-use crate::runtime::operation_record::OperationClass;
 use crate::runtime::operation_record::ResponseProvenance;
 
 /// Rebuilds the plan a continuation frame's provider response was validated
@@ -61,115 +57,6 @@ pub(in crate::runtime) fn restore_frame_plan(
         return Err(corrupt());
     }
     Ok(plan)
-}
-
-pub(super) fn validate_hosted_frame(
-    manifest: &DriverState,
-    root: &ContinuationRoot,
-    provider_request: &ModelRequest,
-    provider_plan_digest: Digest,
-    provider_response: &ModelResponse,
-    attempt_id: AttemptId,
-    provider_operation: OperationId,
-    decision: &RoundDecision,
-    working: &WorkingProjection,
-    model_admission_reference: &ContinuationBindingReference,
-    policy_reference: &ContinuationBindingReference,
-) -> Result<bool, AgentError> {
-    let RuntimeLifecycle::Working {
-        root: RuntimeWorkingRoot::Turn { turn_id, .. },
-        ..
-    } = manifest.lifecycle()
-    else {
-        return Err(AgentError::from_store(SessionStoreError::corrupt()));
-    };
-    if root.turn_id != *turn_id
-        || provider_response.provider_state().is_none()
-        || provider_response.plan_digest() != provider_plan_digest
-        || working != &WorkingProjection::default()
-        || *model_admission_reference
-            != ContinuationBindingReference::from(manifest.binding().admission().reference())
-        || *policy_reference != ContinuationBindingReference::from(manifest.tools().policy())
-    {
-        return Err(AgentError::from_store(SessionStoreError::corrupt()));
-    }
-    let command = manifest
-        .ledger()
-        .commands()
-        .into_iter()
-        .find(|record| record.command_id() == root.command_id)
-        .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-    let root_operation = manifest
-        .ledger()
-        .operation(root.operation_id.0)
-        .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-    if command.turn_id() != Some(*turn_id)
-        || command.binding() != root.binding
-        || command.disposition() != DurableCommandDisposition::Accepted
-        || !matches!(root_operation.kind(), DurableOperationKind::Command { turn_id: Some(id) } if id == turn_id)
-        || root_operation.class() != OperationClass::Dispatched
-        || command.op() != Some(root_operation.operation_id())
-    {
-        return Err(AgentError::from_store(SessionStoreError::corrupt()));
-    }
-    let plan = restore_frame_plan(
-        manifest.provider_configuration(),
-        manifest,
-        provider_operation,
-        provider_request,
-        provider_plan_digest,
-    )?;
-    if provider_response.validate_for_commit().is_err() {
-        return Err(AgentError::from_store(SessionStoreError::corrupt()));
-    }
-    let provider = manifest
-        .ledger()
-        .operation(provider_operation.0)
-        .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-    if !matches!(provider.kind(), DurableOperationKind::Provider { root: ModelOperationRoot::Turn(id), attempt_id: candidate } if id == turn_id && *candidate == attempt_id)
-    {
-        return Err(AgentError::from_store(SessionStoreError::corrupt()));
-    }
-    // A record that does not decode is typed integrity, never "no frame".
-    let records_frame = |evidence: &ReconstructiveComponent| -> Result<bool, AgentError> {
-        Ok(ProviderOutcome::decode(evidence)?.is_some_and(|outcome| {
-            outcome.response() == Some(provider_response) && outcome.decision == *decision
-        }))
-    };
-    let mut completed_frame = false;
-    for transition in provider.transitions() {
-        if let DurableOperationState::Completed(evidence) = transition.state() {
-            completed_frame |= records_frame(evidence)?;
-        }
-    }
-    let promoted = match provider.state() {
-        DurableOperationState::Completed(evidence) if records_frame(evidence)? => false,
-        DurableOperationState::Finalized(_) if completed_frame => true,
-        _ => return Err(AgentError::from_store(SessionStoreError::corrupt())),
-    };
-    if promoted {
-        let projection = manifest.canonical().projection();
-        let committed = projection.items();
-        let start = plan.request().input().items().len();
-        let end = start
-            .checked_add(provider_response.output().len())
-            .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-        if end > committed.len()
-            || committed
-                .iter()
-                .take(start)
-                .ne(plan.request().input().items().iter())
-            || committed
-                .iter()
-                .skip(start)
-                .take(provider_response.output().len())
-                .ne(provider_response.output())
-            || manifest.provider_state() != provider_response.provider_state()
-        {
-            return Err(AgentError::from_store(SessionStoreError::corrupt()));
-        }
-    }
-    Ok(promoted)
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 
 use crate::input::UserInput;
 use crate::runtime::checkpoint::owner::{CheckpointReader, DurableBranchFacts, PreparedCheckpoint};
-use crate::runtime::continuation::RestoredContinuationFrame;
+use crate::runtime::continuation::AwaitEffectDecisionV1;
 use crate::runtime::terminal::DurableTerminalResultRecord;
 use crate::state::{TurnMachine, TurnTransition};
 use crate::tool_runtime::{PendingEffectDecision, ToolRuntime, ToolRuntimeConfig, ToolScheduler};
@@ -922,14 +922,14 @@ impl ToolExecutionResult {
 }
 
 struct RestoredStartup {
-    frame: RestoredContinuationFrame,
-    effect: Option<RestoredEffectDecision>,
+    frame: Box<AwaitEffectDecisionV1>,
+    effect: RestoredEffectDecision,
     command_id: CommandId,
     lifecycle: TurnMachine,
 }
 struct DriverRestoredStartup {
-    frame: RestoredContinuationFrame,
-    effect: Option<RestoredEffectDecision>,
+    frame: Box<AwaitEffectDecisionV1>,
+    effect: RestoredEffectDecision,
     command: PromptCommand,
 }
 struct RestoredEffectDecision {

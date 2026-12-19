@@ -407,18 +407,23 @@ fn retirement_does_not_hide_an_obsolete_malformed_continuation() -> TestResult {
             }
             Ok(DurableOperationRecord::new(
                 2,
-                DurableOperationKind::ServerPauseContinuation {
+                DurableOperationKind::EffectDecision {
                     turn_id: turn,
                     attempt_id: AttemptId::try_from(uuid::Uuid::from_u128(0x111))?,
+                    call_id: CallId::try_from(uuid::Uuid::from_u128(0x112))?,
                 },
                 record.request().clone(),
                 vec![
                     DurableOperationTransition::new(
                         checkpoint(1)?,
-                        DurableOperationState::ContinuationRequired(record.request().clone()),
+                        DurableOperationState::Prepared,
                     ),
                     DurableOperationTransition::new(
                         checkpoint(2)?,
+                        DurableOperationState::ProvenNotDispatched(record.request().clone()),
+                    ),
+                    DurableOperationTransition::new(
+                        checkpoint(3)?,
                         DurableOperationState::Finalized(record.request().clone()),
                     ),
                 ],

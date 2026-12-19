@@ -22,7 +22,6 @@ pub(super) fn durable_state_name(state: &DurableOperationState) -> &'static str 
     match state {
         DurableOperationState::Prepared => "Prepared",
         DurableOperationState::DecisionRequired(_) => "DecisionRequired",
-        DurableOperationState::ContinuationRequired(_) => "ContinuationRequired",
         DurableOperationState::Claimed(_) => "Claimed",
         DurableOperationState::Dispatched => "Dispatched",
         DurableOperationState::Completed(_) => "Completed",

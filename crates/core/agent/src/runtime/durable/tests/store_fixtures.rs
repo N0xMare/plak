@@ -111,7 +111,6 @@ fn apply(
                         command: command.clone(),
                         admitted: seq,
                     },
-                    frame: None,
                     calls: Vec::new(),
                     attempts: Vec::new(),
                 });
@@ -120,7 +119,6 @@ fn apply(
                 root_mut(rows, *root)?;
                 rows.open_root = None;
             }
-            RowDelta::SetFrame { root, frame } => root_mut(rows, *root)?.frame.clone_from(frame),
             RowDelta::Call(call) => {
                 let calls = &mut root_mut(rows, call.root)?.calls;
                 if calls
@@ -262,7 +260,6 @@ pub(super) struct TestCreateStore {
     pub(super) hang_release_on: AtomicUsize,
     pub(super) hang_shutdown: AtomicBool,
     pub(super) halt_after_checkpoint: Mutex<Option<CheckpointId>>,
-    pub(super) block_after_promoted_hosted: AtomicBool,
     pub(super) block_after_content_filter_guidance: AtomicBool,
     pub(super) commits_blocked: AtomicBool,
     pub(super) commits_halted: AtomicBool,
@@ -310,7 +307,6 @@ impl TestCreateStore {
             return true;
         }
         self.record_snapshots
-            || self.block_after_promoted_hosted.load(Ordering::Acquire)
             || self.full_after_completed_round.load(Ordering::Acquire)
             || self.fail_provider_preparation.load(Ordering::Acquire)
     }
@@ -342,11 +338,6 @@ impl TestCreateStore {
 
     pub(super) fn halt_after_checkpoint(&self, checkpoint_id: CheckpointId) {
         *lock_mutex(&self.halt_after_checkpoint) = Some(checkpoint_id);
-    }
-
-    pub(super) fn block_after_promoted_hosted(&self) {
-        self.block_after_promoted_hosted
-            .store(true, Ordering::Release);
     }
 
     pub(super) fn resume_commits(&self) {
@@ -677,25 +668,12 @@ impl RowStore for TestCreateStore {
             {
                 self.commits_halted.store(true, Ordering::Release);
             }
-            let promoted_hosted = checkpoint.as_ref().is_some_and(|checkpoint| {
-                matches!(
-                    checkpoint.lifecycle(),
-                    RuntimeLifecycle::Working {
-                        recovery_phase: WorkingRecoveryPhase::HostedContinuation,
-                        obligations,
-                        ..
-                    } if obligations.len() == 2
-                )
-            });
             if self.block_after_content_filter_guidance.load(Ordering::Acquire)
                 && state.session(request.session)?.history.iter().flat_map(HistorySegment::items).any(|item| {
                     item.actor() == Actor::User && item.provenance() == Provenance::Instruction
                         && matches!(item.blocks(), [ContentBlock::Text(text)] if text.text().starts_with("<content_filter_guidance>"))
                 })
             {
-                self.commits_blocked.store(true, Ordering::Release);
-            }
-            if self.block_after_promoted_hosted.load(Ordering::Acquire) && promoted_hosted {
                 self.commits_blocked.store(true, Ordering::Release);
             }
             if self.lose_commit_ack_on.load(Ordering::Acquire) == call {

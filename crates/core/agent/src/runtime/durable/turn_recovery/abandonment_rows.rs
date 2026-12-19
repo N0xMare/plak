@@ -7,9 +7,7 @@ use super::{
     close_as_unobserved, controls, finalize_not_started, model_round_boundary, replay,
     root_is_only_turn_operation, terminal_turn_usage, unsent_decision,
 };
-use crate::runtime::continuation::{
-    RestoredContinuationFrame, decode_restored_continuation, runtime_manifest_error,
-};
+use crate::runtime::continuation::{decode_restored_continuation, runtime_manifest_error};
 use crate::runtime::durable::{AbandonedRoot, AbandonedTurnRecoveryFold};
 use crate::runtime::operation_record::OperationClass;
 use crate::runtime::operation_record::pending_steering;
@@ -57,9 +55,6 @@ pub(super) struct TurnFoldFacts<'a> {
     /// The decision operation of the effect-decision barrier this open
     /// closes, when it closes one.
     pub(super) closed_decision: Option<u64>,
-    /// The baton of the promoted server pause this open closes, when it
-    /// closes one.
-    pub(super) closed_continuation: Option<u64>,
 }
 
 /// The row of one turn-owned obligation, or `None` when a turn cannot abandon
@@ -114,11 +109,6 @@ pub(super) fn turn_row(
         ) if relay_unclaimed(record, evidence) => Some(TurnRow::Settled),
         (Kind::EffectDecision, action, state) if facts.closed_decision == Some(id) => {
             decision_row(action, state)
-        }
-        (Kind::HostedContinuation, Action::RestoreServerPause, _)
-            if facts.closed_continuation == Some(id) =>
-        {
-            Some(TurnRow::Settled)
         }
         _ => None,
     }
@@ -300,26 +290,6 @@ pub(super) fn finalize_retained_operations(
             ledger = close_unmade_decision(&ledger, source, operation.0, checkpoint_id)?;
             continue;
         }
-        if let DurableOperationState::ContinuationRequired(evidence) = record.state() {
-            // Only the promoted pause's baton this closure closed is settled
-            // here; any other baton is restorable and never finalized by an
-            // abandonment.
-            if fold.closed_continuation != Some(*operation) {
-                return Err(AgentError::from_store(SessionStoreError::corrupt()));
-            }
-            let finalized =
-                finalized_operation_evidence(evidence, checkpoint_id, history_identity)?;
-            ledger = ledger
-                .transition_operation(
-                    operation.0,
-                    DurableOperationTransition::new(
-                        checkpoint_id,
-                        DurableOperationState::Finalized(finalized),
-                    ),
-                )
-                .map_err(runtime_manifest_error)?;
-            continue;
-        }
         if record.class() == OperationClass::Prepared {
             ledger = finalize_not_started(&ledger, record, checkpoint_id, history_identity)?;
             continue;
@@ -370,8 +340,7 @@ fn close_unmade_decision(
     operation: u64,
     checkpoint_id: CheckpointId,
 ) -> Result<RuntimeOperationLedger, AgentError> {
-    let Ok(RestoredContinuationFrame::EffectDecision(frame)) = decode_restored_continuation(source)
-    else {
+    let Ok(frame) = decode_restored_continuation(source) else {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     };
     if frame.decision_operation.0 != operation {

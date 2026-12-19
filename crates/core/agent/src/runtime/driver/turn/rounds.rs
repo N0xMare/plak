@@ -1,18 +1,13 @@
 use super::{
     Actor, AgentError, AgentErrorKind, AgentEventKind, ArtifactTransition, AttemptRetry,
-    CommitPlan, ContentBlock, ContinuationBindingReference, ContinuationRoot, ConversationItem,
-    Driver, DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, EventContext, HistorySegment, HistorySegmentKind,
+    ContentBlock, ConversationItem, Driver, EventContext, HistorySegment, HistorySegmentKind,
     HostedRoundDisposition, ModelError, ModelErrorKind, ModelErrorPhase, ModelResponse,
-    OPERATION_BUDGET_WRAP_UP_NOTE, OperationId, PromptCommand, Provenance, ProviderOutcome,
-    RoundClassificationError, RoundClassificationInput, RoundDecision, RoundRequest,
-    RuntimeContinuation, SessionStoreError, SettledRound, TextBlock, TurnId, TurnResult, Usage,
-    apply_completed_model_round_occupancy, cancelled_error, classify_round,
-    output_limit_retry_eligible, output_limit_retry_note, provider_artifact_transition,
-    resolve_model_operation, round_failure_action, runtime_manifest_error,
+    OPERATION_BUDGET_WRAP_UP_NOTE, OperationId, PromptCommand, Provenance,
+    RoundClassificationError, RoundClassificationInput, RoundDecision, RoundRequest, SettledRound,
+    TextBlock, TurnId, TurnResult, Usage, apply_completed_model_round_occupancy, cancelled_error,
+    classify_round, output_limit_retry_eligible, output_limit_retry_note,
+    provider_artifact_transition, resolve_model_operation, round_failure_action,
 };
-use crate::runtime::operation_record::OperationClass;
-use crate::runtime::operation_record::typed::AttemptEvidence;
 
 impl Driver {
     /// A `Continue` round in one commit: the provider's outcome record and the
@@ -23,132 +18,18 @@ impl Driver {
         provider_operation: OperationId,
         response: &ModelResponse,
         usage: Option<Usage>,
-        continuation_baton: Option<OperationId>,
         artifact: ArtifactTransition,
         segment: Option<HistorySegment>,
     ) -> Result<(), AgentError> {
         let outcome = self.provider_outcome(Ok(response), usage, RoundDecision::Continue)?;
         let mut plan = self.commit_plan()?;
-        self.stage_provider_outcome(
-            &mut plan,
-            provider_operation,
-            Ok(response),
-            &outcome,
-            continuation_baton,
-        )?;
+        self.stage_provider_outcome(&mut plan, provider_operation, Ok(response), &outcome)?;
         drop(outcome);
         plan.finalize.insert(provider_operation);
         plan.segments.extend(segment);
         plan.artifact = artifact;
         self.publish_commit_plan(turn_id, plan).await?;
         Ok(())
-    }
-
-    /// A hosted round's decision with its restorable frame in one commit, and
-    /// for a server pause the response's history too.
-    pub(super) async fn commit_hosted_round(
-        &mut self,
-        turn_id: TurnId,
-        provider_operation: OperationId,
-        outcome: ProviderOutcome,
-        prior_continuation: Option<OperationId>,
-        kind: DurableOperationKind,
-        continuation: RuntimeContinuation,
-        history: Option<(Option<HistorySegment>, ArtifactTransition)>,
-    ) -> Result<OperationId, AgentError> {
-        let mut plan = self.commit_plan()?;
-        let operation = self.stage_hosted_continuation(
-            &mut plan,
-            turn_id,
-            provider_operation,
-            &outcome,
-            prior_continuation,
-            kind,
-            &continuation,
-        )?;
-        drop((outcome, continuation));
-        if let Some((segment, artifact)) = history {
-            plan.finalize.insert(provider_operation);
-            plan.segments.extend(segment);
-            plan.artifact = artifact;
-        }
-        self.publish_commit_plan(turn_id, plan).await?;
-        Ok(operation)
-    }
-
-    /// Adds a hosted round's decision and its restorable frame to `plan`: the
-    /// provider's outcome record, the finalization of the frame it resumed
-    /// from, and the new continuation record.
-    pub(super) fn stage_hosted_continuation(
-        &mut self,
-        plan: &mut CommitPlan,
-        turn_id: TurnId,
-        provider_operation: OperationId,
-        provider_outcome: &ProviderOutcome,
-        prior_continuation: Option<OperationId>,
-        kind: DurableOperationKind,
-        continuation: &RuntimeContinuation,
-    ) -> Result<OperationId, AgentError> {
-        let component = continuation.to_component()?;
-        let operation = self.take_operation_id()?;
-        let authority = self.authority.checkpoint();
-        let ledger = authority.ledger();
-        let provider = ledger
-            .operation(provider_operation.0)
-            .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-        if provider.turn() != Some(turn_id) || provider.class() != OperationClass::Dispatched {
-            return Err(AgentError::from_store(SessionStoreError::corrupt()));
-        }
-        plan.transitions.push((
-            provider_operation,
-            DurableOperationState::Completed(
-                AttemptEvidence::Round(Box::new(provider_outcome.clone())).to_component()?,
-            ),
-        ));
-        if let Some(prior_continuation) = prior_continuation {
-            let prior = ledger
-                .operation(prior_continuation.0)
-                .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-            if prior.class() != OperationClass::ContinuationRequired {
-                return Err(AgentError::from_store(SessionStoreError::corrupt()));
-            }
-            plan.finalize.insert(prior_continuation);
-        }
-        let prior_continuations = ledger
-            .operations()
-            .into_iter()
-            .filter(|record| {
-                Some(OperationId(record.operation_id())) != prior_continuation
-                    && record.turn() == Some(turn_id)
-                    && matches!(
-                        record.kind(),
-                        DurableOperationKind::ServerPauseContinuation { .. }
-                    )
-                    && record.class() == OperationClass::ContinuationRequired
-            })
-            .map(|record| (record.operation_id(), record.request().clone()))
-            .collect::<Vec<_>>();
-        if prior_continuations.len() > 1 {
-            return Err(AgentError::from_store(SessionStoreError::corrupt()));
-        }
-        for (prior_operation, evidence) in prior_continuations {
-            plan.transitions.push((
-                OperationId(prior_operation),
-                DurableOperationState::Finalized(evidence),
-            ));
-        }
-        let record = DurableOperationRecord::new(
-            operation.0,
-            kind,
-            component.clone(),
-            vec![DurableOperationTransition::new(
-                plan.checkpoint_id,
-                DurableOperationState::ContinuationRequired(component),
-            )],
-        )
-        .map_err(runtime_manifest_error)?;
-        plan.appended.push(record);
-        Ok(operation)
     }
 
     /// Appends a harness note to the active turn and publishes the event that
@@ -211,7 +92,6 @@ impl Driver {
         provider_operation: Option<OperationId>,
         attempt_error: Option<&AgentError>,
         usage: Option<Usage>,
-        continuation_baton: Option<OperationId>,
         error: &AgentError,
     ) -> Result<(), AgentError> {
         let bound = error
@@ -225,7 +105,6 @@ impl Driver {
             attempt_error,
             usage,
             RoundDecision::RetryOutputLimit,
-            continuation_baton,
             note,
             HistorySegmentKind::Conversation,
         )
@@ -240,37 +119,13 @@ impl Driver {
         Ok(())
     }
 
-    pub(super) fn continuation_root(command: &PromptCommand) -> ContinuationRoot {
-        ContinuationRoot {
-            command_id: command.command_id.as_str().to_owned(),
-            turn_id: command.turn_id,
-            follow_up: command.follow_up,
-            operation_id: command.operation_id,
-            binding: command.binding,
-            max_model_rounds: command.max_model_rounds,
-        }
-    }
-
-    pub(super) fn continuation_bindings(
-        &self,
-    ) -> (ContinuationBindingReference, ContinuationBindingReference) {
-        let manifest = self.authority.checkpoint();
-        (
-            ContinuationBindingReference::from(manifest.binding().admission().reference()),
-            ContinuationBindingReference::from(manifest.tools().policy()),
-        )
-    }
-
     pub(super) async fn run_turn_from_state(
         &mut self,
         command: &PromptCommand,
         append_user: bool,
         tool_calls: usize,
-        continuation_baton: Option<OperationId>,
     ) -> Result<TurnResult, AgentError> {
-        let result = self
-            .run_turn_rounds(command, append_user, tool_calls, continuation_baton)
-            .await;
+        let result = self.run_turn_rounds(command, append_user, tool_calls).await;
         // A retained preparation of this turn's next round never outlives the
         // turn, however the turn ends.
         self.admitted_round = None;
@@ -282,7 +137,6 @@ impl Driver {
         command: &PromptCommand,
         append_user: bool,
         mut tool_calls: usize,
-        mut continuation_baton: Option<OperationId>,
     ) -> Result<TurnResult, AgentError> {
         if command.cancellation.is_cancelled() || self.shutdown.is_cancelled() {
             return Err(cancelled_error());
@@ -317,14 +171,10 @@ impl Driver {
             if !std::mem::take(&mut segment_limit_checked)
                 && let Some(refusal) = self.segment_limit_refusal(command.turn_id)
             {
-                self.finalize_hosted_continuation(command.turn_id, continuation_baton)
-                    .await?;
                 return Err(refusal);
             }
             self.reresolve_expired_model(command).await?;
-            let residency = self.require_image_residency(command).await;
-            self.finalize_continuation_on_refusal(command.turn_id, continuation_baton, residency)
-                .await?;
+            self.require_image_residency(command).await?;
             self.turn_budgets.model_rounds = self.turn_budgets.model_rounds.saturating_add(1);
             // The budget ends exploration, not the turn. One wrap-up round runs
             // with tool selection withdrawn so the user still gets an answer;
@@ -332,8 +182,6 @@ impl Driver {
             let over_budget = self.turn_budgets.over_round_cap(command.max_model_rounds);
             if over_budget {
                 if wrap_up_round_taken {
-                    self.finalize_hosted_continuation(command.turn_id, continuation_baton)
-                        .await?;
                     return Err(AgentError::new(
                         AgentErrorKind::RoundLimit,
                         "logical turn exceeded its model-operation limit",
@@ -357,9 +205,7 @@ impl Driver {
                         .map(|request| (attempt_id, RoundRequest::Fresh(Box::new(request))))
                 }),
             };
-            let (attempt_id, request) = self
-                .finalize_continuation_on_refusal(command.turn_id, continuation_baton, prepared)
-                .await?;
+            let (attempt_id, request) = prepared?;
             let operation = self.run_model(command, attempt_id, request).await;
             let last_round_usage = operation.usage;
             let usage_result = command.shared.record_model_operation(last_round_usage);
@@ -376,7 +222,6 @@ impl Driver {
                         command,
                         error,
                         over_budget,
-                        continuation_baton,
                         provider_operation,
                         attempt_error,
                         last_round_usage,
@@ -384,13 +229,11 @@ impl Driver {
                     .await?
                     {
                         AttemptRetry::ContentFilter => {
-                            continuation_baton = None;
                             if over_budget {
                                 wrap_up_round_taken = false;
                             }
                         }
-                        AttemptRetry::OutputLimit => continuation_baton = None,
-                        AttemptRetry::OverflowFold => {}
+                        AttemptRetry::OutputLimit | AttemptRetry::OverflowFold => {}
                     }
                     continue;
                 }
@@ -415,7 +258,6 @@ impl Driver {
                     Err(&error),
                     last_round_usage,
                     decision,
-                    continuation_baton,
                 )
                 .await?;
                 return Err(error);
@@ -468,14 +310,12 @@ impl Driver {
                         );
                     if !retry {
                         let decision = self.fail_turn_decision(command.turn_id, &error).await?;
-                        // Finishing the provider also finalizes the continuation baton once.
                         self.record_provider_decision(
                             command.turn_id,
                             provider_operation,
                             Err(&error),
                             last_round_usage,
                             decision,
-                            continuation_baton,
                         )
                         .await?;
                         return Err(error);
@@ -486,11 +326,9 @@ impl Driver {
                         Some(provider_operation),
                         Some(&error),
                         last_round_usage,
-                        continuation_baton,
                         &error,
                     ))
                     .await?;
-                    continuation_baton = None;
                     continue;
                 }
             };
@@ -507,7 +345,6 @@ impl Driver {
                         Err(&error),
                         last_round_usage,
                         decision,
-                        continuation_baton,
                     )
                     .await?;
                     return Err(error);
@@ -566,21 +403,14 @@ impl Driver {
                 match Box::pin(self.settle_model_round(
                     command,
                     &disposition,
-                    tool_calls,
-                    attempt_id,
                     provider_operation,
-                    &provider_plan,
                     response,
                     last_round_usage,
-                    continuation_baton,
                     segment,
                 ))
                 .await?
                 {
-                    SettledRound::Continue(baton) => {
-                        continuation_baton = baton;
-                        continue;
-                    }
+                    SettledRound::Continue => continue,
                     SettledRound::Finished(result) => return Ok(*result),
                 }
             }
@@ -615,7 +445,6 @@ impl Driver {
                     Err(&error),
                     last_round_usage,
                     decision,
-                    continuation_baton,
                 )
                 .await?;
                 return Err(error);
@@ -626,10 +455,8 @@ impl Driver {
                 Ok(&response),
                 last_round_usage,
                 RoundDecision::ToolBatch,
-                continuation_baton,
             )
             .await?;
-            continuation_baton = None;
             command
                 .shared
                 .transition(crate::state::TurnTransition::BeginTools)?;
@@ -671,17 +498,14 @@ impl Driver {
             batch.extend(execution.items);
             let mut completed_operations = execution.operations;
             completed_operations.push(provider_operation);
-            let promoted = self
-                .promote_tool_exchange_then_maybe_compact(
-                    command,
-                    attempt_id,
-                    batch,
-                    completed_operations,
-                    provider_artifact_transition(&response),
-                )
-                .await;
-            self.finalize_continuation_on_refusal(command.turn_id, continuation_baton, promoted)
-                .await?;
+            self.promote_tool_exchange_then_maybe_compact(
+                command,
+                attempt_id,
+                batch,
+                completed_operations,
+                provider_artifact_transition(&response),
+            )
+            .await?;
             let _ = self.apply_steering(command).await?;
             command.shared.begin_preparing()?;
         }

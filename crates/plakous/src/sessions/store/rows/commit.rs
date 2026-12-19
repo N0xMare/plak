@@ -17,9 +17,8 @@ use super::Meta;
 use super::admission::{admit, classify, reclaimable, usage_counts};
 use super::codec::{
     Body, Result, account, all, attempt_outcome_code, body_fits, call_kind_code, call_outcome_code,
-    contiguous, corrupt, decode_record, delta, exactly_one, exec, feed_change_code, frame_code,
-    insert_segment, insert_session, int, load_session, one, purpose_code, root_kind, root_text,
-    topology, unsigned,
+    contiguous, corrupt, decode_record, delta, exactly_one, exec, feed_change_code, insert_segment,
+    insert_session, int, load_session, one, purpose_code, root_kind, root_text, topology, unsigned,
 };
 use super::schema::require_writer_epoch;
 use crate::sessions::store::limits::encode_feed_record;
@@ -424,40 +423,12 @@ fn apply<C: Sql>(c: &C, session: &SessionRow, seq: u64, delta: &RowDelta) -> Res
             usage,
         } => {
             let root = root_text(*root);
-            Body::Frame(&root).clear(c, &id)?;
             let (terminal, len) = Body::Terminal(&root).write(c, &id, terminal)?;
             let changed = exec(
                 c,
-                "UPDATE turns SET terminal_seq = ?3, terminal = ?4, usage = ?5, frame_kind = NULL,
-                    frame = NULL, frame_len = NULL, terminal_len = ?6
+                "UPDATE turns SET terminal_seq = ?3, terminal = ?4, usage = ?5, terminal_len = ?6
                  WHERE session_id = ?1 AND root_id = ?2 AND terminal_seq IS NULL",
                 bind![id, root, seq_i, terminal, usage.as_slice(), len],
-            )?;
-            if changed != 1 {
-                return Err(SessionStoreError::Conflict);
-            }
-        }
-        RowDelta::SetFrame { root, frame } => {
-            let root = root_text(*root);
-            let body = Body::Frame(&root);
-            let (bytes, len) = if let Some(frame) = frame {
-                let (bytes, len) = body.write(c, &id, &frame.bytes)?;
-                (Some(bytes), Some(len))
-            } else {
-                body.clear(c, &id)?;
-                (None, None)
-            };
-            let changed = exec(
-                c,
-                "UPDATE turns SET frame_kind = ?3, frame = ?4, frame_len = ?5
-                 WHERE session_id = ?1 AND root_id = ?2 AND terminal_seq IS NULL",
-                bind![
-                    id,
-                    root,
-                    frame.as_ref().map(|frame| frame_code(frame.kind)),
-                    bytes,
-                    len
-                ],
             )?;
             if changed != 1 {
                 return Err(SessionStoreError::Conflict);

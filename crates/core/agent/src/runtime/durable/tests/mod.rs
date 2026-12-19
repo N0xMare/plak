@@ -124,8 +124,7 @@ use crate::runtime::compaction::request::{
 };
 use crate::runtime::config::{AgentConfig, AgentRequestPolicy};
 use crate::runtime::continuation::{
-    RestoredContinuationFrame, decode_await_effect_decision_continuation,
-    decode_hosted_continuation, previous_response_metadata, runtime_component,
+    decode_restored_continuation, previous_response_metadata, runtime_component,
     runtime_revalidation_witness, terminal_record_at_checkpoint, terminal_record_for_command,
 };
 use crate::runtime::control::run_environment;
@@ -252,36 +251,54 @@ pub(in crate::runtime) fn execution_value_fixture(
             ),
     )?)
 }
-/// The operation records a completed durable turn leaves when its first
-/// round pauses on the server: real prepared calls and a hosted frame, for
-/// tests outside this module.
-pub(in crate::runtime) async fn paused_turn_records() -> TestResult<Vec<DurableOperationRecord>> {
+/// The operation records of a durable turn parked at an effect decision: a
+/// real prepared call and a real decision frame, for tests outside this
+/// module.
+pub(in crate::runtime) async fn decision_turn_records() -> TestResult<Vec<DurableOperationRecord>> {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let descriptor = durable_test_descriptor("test.route")?;
-    let authority = artifact_authority(&descriptor, 1)?;
-    let model = Arc::new(
-        ArtifactModel::new(descriptor, authority, 2, 9_960, false).with_provider_pauses([0]),
-    );
+    let (builder, _model) = placeholder_fixture(
+        workspace,
+        9_960,
+        1_000_000,
+        &[100],
+        &[0],
+        false,
+        LocalDurabilityDisposition::DurableRequired,
+    )?;
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
     )?;
     let agent = sessions
         .create(
-            "create:paused-turn-records",
-            durable_artifact_test_builder(workspace, model),
+            "create:decision-turn-records",
+            builder.tool_policy(Arc::new(RestoreDecisionPolicy::new()?)),
         )
         .await?;
-    let result = agent.prompt("pause once").await?.result().await?;
-    let records = result
-        .checkpoint()
-        .ledger()
-        .operations()
-        .into_iter()
-        .cloned()
-        .collect();
-    agent.shutdown().await?;
+    let _turn = agent.prompt("ask for a decision").await?;
+    let records = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let checkpoint = agent.checkpoint();
+            if matches!(
+                checkpoint.lifecycle(),
+                RuntimeLifecycle::Working {
+                    recovery_phase: WorkingRecoveryPhase::EffectDecision,
+                    ..
+                }
+            ) {
+                break checkpoint
+                    .ledger()
+                    .operations()
+                    .into_iter()
+                    .cloned()
+                    .collect();
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    agent.abort_driver_for_test();
     Ok(records)
 }
 

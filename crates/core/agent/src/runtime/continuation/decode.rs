@@ -1,16 +1,16 @@
 use super::{
     AgentError, AgentErrorKind, AwaitEffectDecisionV1, ContinuationBindingReference,
     ContinuationToolSlot, DriverState, DurableCommandDisposition, DurableOperationKind,
-    DurableOperationState, FinishReason, ModelOperationRoot, OperationId, RecoveryAction,
-    RestoredContinuationFrame, RestoredHostedFrame, RoundDecision, RuntimeContinuation,
+    DurableOperationState, ModelOperationRoot, RecoveryAction, RoundDecision, RuntimeContinuation,
     RuntimeLifecycle, RuntimeWorkingRoot, SessionStoreError, WorkingProjection,
-    WorkingRecoveryPhase, collect_local_calls, provider_outcome, restore_frame_plan,
-    validate_hosted_frame,
+    WorkingRecoveryPhase, provider_outcome, restore_frame_plan,
 };
 use crate::runtime::operation_record::OperationClass;
 use crate::runtime::operation_record::typed::runtime_continuation;
 
-pub(in crate::runtime) fn decode_await_effect_decision_continuation(
+/// The pending effect decision a working checkpoint pauses at, checked
+/// against its decision record, its slots and the checkpoint's bindings.
+pub(in crate::runtime) fn decode_restored_continuation(
     manifest: &DriverState,
 ) -> Result<AwaitEffectDecisionV1, AgentError> {
     let RuntimeLifecycle::Working {
@@ -46,9 +46,7 @@ pub(in crate::runtime) fn decode_await_effect_decision_continuation(
     }
     let continuation = runtime_continuation(pending.request().bytes())
         .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-    let RuntimeContinuation::AwaitEffectDecisionV1(frame) = continuation else {
-        return Err(AgentError::from_store(SessionStoreError::corrupt()));
-    };
+    let RuntimeContinuation::AwaitEffectDecisionV1(frame) = continuation;
     let frame = *frame;
     let pending_index = usize::try_from(frame.pending_index)
         .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
@@ -174,105 +172,4 @@ pub(in crate::runtime) fn decode_await_effect_decision_continuation(
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     }
     Ok(frame)
-}
-
-pub(in crate::runtime) fn decode_restored_continuation(
-    checkpoint: &DriverState,
-) -> Result<RestoredContinuationFrame, AgentError> {
-    let RuntimeLifecycle::Working { recovery_phase, .. } = checkpoint.lifecycle() else {
-        return Err(AgentError::new(
-            AgentErrorKind::OutcomeUnknown,
-            "checkpoint is not a working continuation barrier",
-        ));
-    };
-    match recovery_phase {
-        WorkingRecoveryPhase::EffectDecision => {
-            decode_await_effect_decision_continuation(checkpoint)
-                .map(Box::new)
-                .map(RestoredContinuationFrame::EffectDecision)
-        }
-        WorkingRecoveryPhase::HostedContinuation => decode_hosted_continuation(checkpoint),
-        _ => Err(AgentError::new(
-            AgentErrorKind::OutcomeUnknown,
-            "working checkpoint has no certified continuation decoder",
-        )),
-    }
-}
-
-pub(in crate::runtime) fn decode_hosted_continuation(
-    manifest: &DriverState,
-) -> Result<RestoredContinuationFrame, AgentError> {
-    let RuntimeLifecycle::Working {
-        root: RuntimeWorkingRoot::Turn { turn_id, .. },
-        recovery_phase: WorkingRecoveryPhase::HostedContinuation,
-        obligations,
-    } = manifest.lifecycle()
-    else {
-        return Err(AgentError::new(
-            AgentErrorKind::OutcomeUnknown,
-            "checkpoint is not a hosted continuation barrier",
-        ));
-    };
-    let hosted = obligations
-        .iter()
-        .filter(|obligation| matches!(obligation.action(), RecoveryAction::RestoreServerPause))
-        .collect::<Vec<_>>();
-    if hosted.len() != 1 {
-        return Err(AgentError::from_store(SessionStoreError::corrupt()));
-    }
-    let record = manifest
-        .ledger()
-        .operation(hosted[0].operation_id())
-        .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-    let DurableOperationState::ContinuationRequired(component) = record.state() else {
-        return Err(AgentError::from_store(SessionStoreError::corrupt()));
-    };
-    if component != record.request() {
-        return Err(AgentError::from_store(SessionStoreError::corrupt()));
-    }
-    let continuation = runtime_continuation(component.bytes())
-        .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-    let operation = OperationId(record.operation_id());
-    match (hosted[0].action(), record.kind(), continuation) {
-        (
-            RecoveryAction::RestoreServerPause,
-            DurableOperationKind::ServerPauseContinuation {
-                turn_id: operation_turn,
-                attempt_id,
-            },
-            RuntimeContinuation::AwaitServerPauseV1(frame),
-        ) if operation_turn == turn_id && *attempt_id == frame.attempt_id => {
-            let promoted = validate_hosted_frame(
-                manifest,
-                &frame.root,
-                &frame.provider_request,
-                frame.provider_plan_digest,
-                &frame.provider_response,
-                frame.attempt_id,
-                frame.provider_operation,
-                &RoundDecision::Continue,
-                &frame.working,
-                &frame.model_admission_reference,
-                &frame.policy_reference,
-            )?;
-            if frame.provider_response.finish().reason() != FinishReason::ProviderContinuation
-                || !collect_local_calls(
-                    &frame.provider_response,
-                    &manifest.canonical().projection(),
-                )
-                .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?
-                .is_empty()
-            {
-                return Err(AgentError::from_store(SessionStoreError::corrupt()));
-            }
-            Ok(RestoredContinuationFrame::ServerPause(Box::new(
-                RestoredHostedFrame {
-                    frame: *frame,
-                    continuation_operation: operation,
-                    promoted,
-                },
-            )))
-        }
-        _ => Err(AgentError::from_store(SessionStoreError::corrupt())),
-    }
 }

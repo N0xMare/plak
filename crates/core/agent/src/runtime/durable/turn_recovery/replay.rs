@@ -81,7 +81,6 @@ pub(in crate::runtime) enum RoundBoundary {
 /// finalized with `ToolBatch` or `Continue`, and every other same-turn record
 /// finalized, an accepted control, or (after a tool batch) a live process
 /// session.
-/// A promoted server-pause baton this closure finalizes counts as settled.
 ///
 /// # Errors
 ///
@@ -90,7 +89,6 @@ pub(in crate::runtime) fn closing_round_boundary(
     ledger: &RuntimeOperationLedger,
     turn_id: TurnId,
     root: OperationId,
-    closing: Option<OperationId>,
 ) -> Result<Option<RoundBoundary>, AgentError> {
     let records = ledger.operations();
     if !records.iter().any(|record| {
@@ -111,7 +109,6 @@ pub(in crate::runtime) fn closing_round_boundary(
     };
     let closed = records.iter().all(|record| {
         record.operation_id() == root.0
-            || closing.is_some_and(|closing| record.operation_id() == closing.0)
             || record.is_folded()
             || controls::same_turn_control(ledger, record, turn_id)
             || (boundary == RoundBoundary::Tool

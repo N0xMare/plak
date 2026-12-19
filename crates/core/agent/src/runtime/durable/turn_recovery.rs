@@ -287,13 +287,8 @@ pub(in crate::runtime) fn model_round_boundary(
     checkpoint: &DriverState,
     fold: &AbandonedTurnRecoveryFold,
 ) -> bool {
-    replay::closing_round_boundary(
-        checkpoint.ledger(),
-        fold.turn_id,
-        fold.root_operation,
-        fold.closed_continuation,
-    )
-    .is_ok_and(|boundary| boundary == Some(replay::RoundBoundary::Model))
+    replay::closing_round_boundary(checkpoint.ledger(), fold.turn_id, fold.root_operation)
+        .is_ok_and(|boundary| boundary == Some(replay::RoundBoundary::Model))
 }
 
 /// The decided retry or overflow fold the turn's dispatched root rests on,
@@ -510,7 +505,6 @@ pub(in crate::runtime) fn recovery_required_fold(
         compaction_operations: Vec::new(),
         root: AbandonedRoot::AlreadyTerminal,
         tool_round_completed: false,
-        closed_continuation: None,
         barrier_cause: None,
     }))
 }

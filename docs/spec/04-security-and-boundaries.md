@@ -25,8 +25,8 @@ bounds without partial canonical acceptance. Responses counts terminal
 events; Chat counts wire comments. Neither capacity nor continuation
 relaxes validation/cancellation/deadline. A typed Responses
 `end_turn: false` commits the accepted intermediate round/usage and
-continues the same bounded turn; it does not grant tools or authorize
-server-pause reuse. Prepared execution revisions must match before
+continues the same bounded turn; it does not grant tools, and a provider
+pause fails the turn instead of resuming. Prepared execution revisions must match before
 preflight; this guard does not itself change exact reopen.
 
 ### 1.1 Shells are the widest boundary

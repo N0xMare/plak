@@ -4,21 +4,21 @@
 mod tests;
 
 use super::{
-    AgentBuilder, AgentError, AgentErrorKind, Arc, BindingReference, BranchId, CanonicalHistory,
-    CheckpointId, CommandId, CompiledProviderConfiguration, ContinuationToolSlot, DriverState,
-    DurableRuntimeBootstrap, FrozenToolExposureDescriptor, FrozenToolProjectionDescriptorV2,
-    HarnessPlanComponentEnvelope, LanguageModel, ModelRouteBinding, PreparedCheckpoint,
-    ProducerProvenance, ReconstructiveComponent, ResolvedHarnessPlan, RestoredContinuationFrame,
-    RestoredEffectDecision, RestoredStartup, RunId, RuntimeCanonicalState, RuntimeComponentKind,
-    RuntimeContextState, RuntimeDurability, RuntimeLifecycle, RuntimeOperationLedger,
-    RuntimeRehydration, RuntimeTopology, SessionId, SessionStoreError, StableRequestPrefix,
-    TOOL_EXPOSURE_DESCRIPTOR_CODEC_REVISION, TOOL_EXPOSURE_DESCRIPTOR_V2_CODEC_REVISION,
-    TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION, TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION, Timestamp,
-    ToolBindings, ToolInvocationRequest, ToolPresentation, ToolRuntime, WorkingProjection,
-    WorkspacePolicy, control_agent_error, live_job_config, queued_turn_machine,
-    refreshed_reopen_admission, runtime_component, runtime_component_revision,
-    runtime_manifest_error, runtime_rehydration_error, runtime_revalidation_witness,
-    stable_runtime_environment_component, tool_descriptor_error,
+    AgentBuilder, AgentError, AgentErrorKind, Arc, AwaitEffectDecisionV1, BindingReference,
+    BranchId, CanonicalHistory, CheckpointId, CommandId, CompiledProviderConfiguration,
+    ContinuationToolSlot, DriverState, DurableRuntimeBootstrap, FrozenToolExposureDescriptor,
+    FrozenToolProjectionDescriptorV2, HarnessPlanComponentEnvelope, LanguageModel,
+    ModelRouteBinding, PreparedCheckpoint, ProducerProvenance, ReconstructiveComponent,
+    ResolvedHarnessPlan, RestoredEffectDecision, RestoredStartup, RunId, RuntimeCanonicalState,
+    RuntimeComponentKind, RuntimeContextState, RuntimeDurability, RuntimeLifecycle,
+    RuntimeOperationLedger, RuntimeRehydration, RuntimeTopology, SessionId, SessionStoreError,
+    StableRequestPrefix, TOOL_EXPOSURE_DESCRIPTOR_CODEC_REVISION,
+    TOOL_EXPOSURE_DESCRIPTOR_V2_CODEC_REVISION, TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION,
+    TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION, Timestamp, ToolBindings, ToolInvocationRequest,
+    ToolPresentation, ToolRuntime, WorkingProjection, WorkspacePolicy, control_agent_error,
+    live_job_config, queued_turn_machine, refreshed_reopen_admission, runtime_component,
+    runtime_component_revision, runtime_manifest_error, runtime_rehydration_error,
+    runtime_revalidation_witness, stable_runtime_environment_component, tool_descriptor_error,
 };
 
 /// Admits a reopened checkpoint as the authority after checking that this
@@ -133,63 +133,56 @@ pub(super) fn fresh_checkpoint_authority(
     PreparedCheckpoint::new(Arc::new(checkpoint), None)
 }
 
-/// Re-arms a restored continuation frame, including a still-pending effect
-/// decision.
+/// Re-arms a restored effect decision.
 pub(super) fn restore_startup(
     builder: &AgentBuilder,
-    frame: RestoredContinuationFrame,
+    frame: Box<AwaitEffectDecisionV1>,
     run_id: RunId,
     tools: &ToolRuntime,
     tool_presentation: &ToolPresentation,
 ) -> Result<RestoredStartup, AgentError> {
-    let command_id =
-        CommandId::new(frame.root().command_id.clone()).map_err(control_agent_error)?;
-    let lifecycle = queued_turn_machine(frame.root().turn_id)?;
-    let effect = if let RestoredContinuationFrame::EffectDecision(effect_frame) = &frame {
-        if builder.clock.now() >= effect_frame.decision_expires_at {
-            return Err(AgentError::new(
-                AgentErrorKind::OutcomeUnknown,
-                "persisted effect decision expired",
-            ));
-        }
-        let pending_index = usize::try_from(effect_frame.pending_index)
-            .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
-        let Some(ContinuationToolSlot::PendingDecision { call, .. }) =
-            effect_frame.slots.get(pending_index)
-        else {
-            return Err(AgentError::from_store(SessionStoreError::corrupt()));
-        };
-        let arguments = tool_presentation
-            .registry_arguments(call)
-            .map_err(|error| AgentError::from_tool(&error))?;
-        let prepared = tool_presentation
-            .prepare(
-                ToolInvocationRequest::new(
-                    run_id,
-                    effect_frame.root.turn_id,
-                    effect_frame.attempt_id,
-                    call.call_id(),
-                    call.exposed_name().clone(),
-                    call.correlation().clone(),
-                    Arc::<str>::from(arguments),
-                ),
-                tools.environment(),
-            )
-            .map_err(|error| AgentError::from_tool(&error))?;
-        let pending = tools
-            .restore_pending_effect_decision(
-                prepared.invocation.clone(),
-                effect_frame.decision.binding_digest(),
-                plakous_tools::EffectDecisionPrompt::new(&effect_frame.decision_prompt),
-            )
-            .map_err(|error| AgentError::from_tool(&error))?;
-        Some(RestoredEffectDecision {
-            invocation: prepared.invocation,
-            projection_receipt: prepared.projection_receipt,
-            pending,
-        })
-    } else {
-        None
+    let command_id = CommandId::new(frame.root.command_id.clone()).map_err(control_agent_error)?;
+    let lifecycle = queued_turn_machine(frame.root.turn_id)?;
+    if builder.clock.now() >= frame.decision_expires_at {
+        return Err(AgentError::new(
+            AgentErrorKind::OutcomeUnknown,
+            "persisted effect decision expired",
+        ));
+    }
+    let pending_index = usize::try_from(frame.pending_index)
+        .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
+    let Some(ContinuationToolSlot::PendingDecision { call, .. }) = frame.slots.get(pending_index)
+    else {
+        return Err(AgentError::from_store(SessionStoreError::corrupt()));
+    };
+    let arguments = tool_presentation
+        .registry_arguments(call)
+        .map_err(|error| AgentError::from_tool(&error))?;
+    let prepared = tool_presentation
+        .prepare(
+            ToolInvocationRequest::new(
+                run_id,
+                frame.root.turn_id,
+                frame.attempt_id,
+                call.call_id(),
+                call.exposed_name().clone(),
+                call.correlation().clone(),
+                Arc::<str>::from(arguments),
+            ),
+            tools.environment(),
+        )
+        .map_err(|error| AgentError::from_tool(&error))?;
+    let pending = tools
+        .restore_pending_effect_decision(
+            prepared.invocation.clone(),
+            frame.decision.binding_digest(),
+            plakous_tools::EffectDecisionPrompt::new(&frame.decision_prompt),
+        )
+        .map_err(|error| AgentError::from_tool(&error))?;
+    let effect = RestoredEffectDecision {
+        invocation: prepared.invocation,
+        projection_receipt: prepared.projection_receipt,
+        pending,
     };
     Ok(RestoredStartup {
         frame,

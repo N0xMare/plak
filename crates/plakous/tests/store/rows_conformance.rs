@@ -9,10 +9,10 @@ use futures::executor::block_on;
 use plakous::sessions::test_support::{MemoryFeedLimits, MemoryStoreLimits, SqliteRowStore};
 use plakous_agent::internal::rows::{
     AttemptOutcome, AttemptPhase, AttemptPhaseRow, AttemptPurpose, CallIntent, CallKind,
-    CallOutcome, CallPhase, CallPhaseRow, CommandRow, Commit, Committed, FeedRows, Frame,
-    FrameKind, ITEM_PART_BYTES, ItemsRead, JobRow, JobWrite, MAX_NAMED_STATE_KEYS,
-    MAX_ROW_BODY_BYTES, NamedStateWrite, NewSession, ProviderStateRow, ProviderStateWrite,
-    PruneSession, RootId, RowDelta, RowStore, RowTarget, RowsAt, RowsRead, SegmentRow,
+    CallOutcome, CallPhase, CallPhaseRow, CommandRow, Commit, Committed, FeedRows, ITEM_PART_BYTES,
+    ItemsRead, JobRow, JobWrite, MAX_NAMED_STATE_KEYS, MAX_ROW_BODY_BYTES, NamedStateWrite,
+    NewSession, ProviderStateRow, ProviderStateWrite, PruneSession, RootId, RowDelta, RowStore,
+    RowTarget, RowsAt, RowsRead, SegmentRow,
 };
 use plakous_agent::internal::{
     ArchiveSession, CommandId, DeleteSession, FeedChange, FeedFact, FeedHeadKind, FeedSeq,
@@ -1077,16 +1077,12 @@ fn genesis_jobs_and_named_state_survive_reopen() -> TestResult {
 }
 
 #[test]
-fn command_progress_frame_and_latest_attempt_locator_survive_reopen() -> TestResult {
+fn command_progress_and_latest_attempt_locator_survive_reopen() -> TestResult {
     let dir = tempfile::tempdir()?;
     let store = file_store(dir.path())?;
     let genesis = seeded(&store, 0xe00)?;
     let root = turn(0xe01)?;
     let round = id(0xe02)?;
-    let frame = Frame {
-        kind: FrameKind::ServerPause,
-        bytes: vec![5],
-    };
     let mut command = CommandRow {
         command: "root".into(),
         op: Some(1),
@@ -1117,10 +1113,6 @@ fn command_progress_frame_and_latest_attempt_locator_survive_reopen() -> TestRes
             ),
             attempt(round, root, AttemptPhase::Dispatched),
             bound(1),
-            RowDelta::SetFrame {
-                root,
-                frame: Some(frame.clone()),
-            },
         ],
     )?;
     start.next_op = 3;
@@ -1138,7 +1130,6 @@ fn command_progress_frame_and_latest_attempt_locator_survive_reopen() -> TestRes
     assert_eq!(opened.session.next_op, 3);
     let working = opened.open_root.ok_or("missing continuation")?;
     assert_eq!(working.root.admitted, admitted.seq);
-    assert_eq!(working.frame, Some(frame));
     assert_eq!(working.attempts.len(), 3);
     assert_eq!(RowDelta::Attempt(working.attempts[2].clone()), bound(2));
     for (at, locator) in [(admitted.head.checkpoint, 1), (progress.head.checkpoint, 2)] {
@@ -1276,43 +1267,49 @@ fn shutdown_is_idempotent_and_fences_writes_but_preserves_reads() -> TestResult 
     Ok(())
 }
 
-/// Frame code 1 named the removed provider-programmatic tool batch; a stored
-/// frame of that kind is corrupt, never an absent or other frame.
+/// Frame code 1 named the removed provider-programmatic tool batch and code 2
+/// a provider server pause, which this build does not resume. An open root
+/// with a stored frame of either kind is corrupt, never a root without one.
 #[test]
-fn a_stored_frame_of_a_removed_kind_is_corrupt() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let store = file_store(dir.path())?;
-    let genesis = seeded(&store, 0xe40)?;
-    let root = turn(0xe43)?;
-    let mut start = commit(
-        &genesis,
-        0xe44,
-        vec![
-            admit(root, "root")?,
-            RowDelta::Command(CommandRow {
-                command: "root".into(),
-                op: Some(1),
-                record: vec![1],
-            }),
-            RowDelta::SetFrame {
-                root,
-                frame: Some(Frame {
-                    kind: FrameKind::ServerPause,
-                    bytes: vec![5],
+fn a_stored_frame_is_corrupt() -> TestResult {
+    for kind in [1, 2] {
+        let dir = tempfile::tempdir()?;
+        let store = file_store(dir.path())?;
+        let genesis = seeded(&store, 0xe40)?;
+        let root = turn(0xe43)?;
+        let mut start = commit(
+            &genesis,
+            0xe44,
+            vec![
+                admit(root, "root")?,
+                RowDelta::Command(CommandRow {
+                    command: "root".into(),
+                    op: Some(1),
+                    record: vec![1],
                 }),
-            },
-        ],
-    )?;
-    start.next_op = 2;
-    block_on(store.commit(start))?;
-    drop(store);
-    Connection::open(dir.path().join("runtime.sqlite3"))?
-        .execute_batch("UPDATE turns SET frame_kind = 1 WHERE frame_kind = 2")?;
-    let store = file_store(dir.path())?;
-    assert!(matches!(
-        block_on(store.open(genesis.session)),
-        Err(SessionStoreError::Corrupt(_))
-    ));
+            ],
+        )?;
+        start.next_op = 2;
+        block_on(store.commit(start))?;
+        drop(store);
+        let store = file_store(dir.path())?;
+        assert!(block_on(store.open(genesis.session))?.open_root.is_some());
+        drop(store);
+        let updated = Connection::open(dir.path().join("runtime.sqlite3"))?.execute(
+            "UPDATE turns SET frame_kind = ?1, frame = X'05', frame_len = 1
+             WHERE terminal_seq IS NULL",
+            [kind],
+        )?;
+        assert_eq!(updated, 1);
+        let store = file_store(dir.path())?;
+        assert!(
+            matches!(
+                block_on(store.open(genesis.session)),
+                Err(SessionStoreError::Corrupt(_))
+            ),
+            "frame kind {kind}"
+        );
+    }
     Ok(())
 }
 

@@ -34,7 +34,7 @@ fn purpose(root: RootId, provider: RootId) -> Result<AttemptPurpose, AgentError>
     }
 }
 
-// Approval and hosted frames restore the exact plan. Response attribution
+// Approval frames restore the exact plan. Response attribution
 // also needs the prepared authority, absent from the seven-field projection.
 fn needs_authority(response: &ModelResponse) -> bool {
     response.provider_state().is_some()

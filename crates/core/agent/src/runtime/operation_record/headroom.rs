@@ -1,7 +1,7 @@
 //! Reservations protect settlement from new unjournaled tool work.
 
-// Top-level work can need a decision, effect, process lifetime and hosted
-// baton. Four records conservatively cover it.
+// Top-level work can need a decision, an effect and a process lifetime
+// record; the reservation keeps a fourth as margin.
 // Transitions and delivery acknowledgements replace records rather than append.
 pub(in crate::runtime) const TOOL_REQUEST_RECORD_RESERVATION: usize = 4;
 const CHARGED_OPERATION_LIMIT: usize = 3_584;

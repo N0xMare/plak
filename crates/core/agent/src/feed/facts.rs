@@ -210,7 +210,6 @@ fn reported_state(state: &DurableOperationState) -> Option<FeedOperationState> {
         DurableOperationState::Finalized(_) => Some(FeedOperationState::Finalized),
         DurableOperationState::Prepared
         | DurableOperationState::DecisionRequired(_)
-        | DurableOperationState::ContinuationRequired(_)
         | DurableOperationState::Claimed(_) => None,
     }
 }
@@ -253,7 +252,6 @@ fn operation_kind(
         },
         DurableOperationKind::Command { .. }
         | DurableOperationKind::EffectDecision { .. }
-        | DurableOperationKind::ServerPauseContinuation { .. }
         | DurableOperationKind::Commit { .. } => return None,
     })
 }

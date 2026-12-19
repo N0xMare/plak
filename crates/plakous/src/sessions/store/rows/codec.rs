@@ -2,7 +2,7 @@
 //! row, shared by every row operation.
 
 use plakous_agent::internal::rows::{
-    AttemptOutcome, AttemptPurpose, CallKind, CallOutcome, FrameKind, Head, ITEM_PART_BYTES,
+    AttemptOutcome, AttemptPurpose, CallKind, CallOutcome, Head, ITEM_PART_BYTES,
     MAX_ROW_BODY_BYTES, RootId, SegmentRow, SessionRow, SessionState,
 };
 use plakous_agent::internal::{
@@ -91,7 +91,6 @@ const MAX_RECORD_BYTES: usize = 256 * 1024 * 1024;
 /// than one version of the same phase.
 pub(super) enum Body<'a> {
     Command(&'a str),
-    Frame(&'a str),
     Terminal(&'a str),
     Call(u64, i64),
     Attempt(&'a str, i64, i64),
@@ -101,7 +100,6 @@ impl Body<'_> {
     fn key(&self) -> (&'static str, std::borrow::Cow<'_, str>, i64, i64) {
         match *self {
             Self::Command(id) => ("command", id.into(), 0, 0),
-            Self::Frame(id) => ("frame", id.into(), 0, 0),
             Self::Terminal(id) => ("terminal", id.into(), 0, 0),
             Self::Call(op, phase) => ("call", op.to_string().into(), phase, 0),
             Self::Attempt(id, phase, seq) => ("attempt", id.into(), phase, seq),
@@ -132,7 +130,7 @@ impl Body<'_> {
                 MAX_RECORD_BYTES as u64,
             ));
         }
-        if matches!(self, Self::Command(_) | Self::Frame(_)) {
+        if matches!(self, Self::Command(_)) {
             self.clear(c, session)?;
         }
         if matches!(self, Self::Call(..) | Self::Attempt(..)) {
@@ -378,19 +376,6 @@ pub(super) fn segment_kind(kind: HistorySegmentKind) -> Result<i64> {
         HistorySegmentKind::ReasoningReplay => 4,
         HistorySegmentKind::Compaction => 5,
         _ => return Err(SessionStoreError::UnsupportedCodec),
-    })
-}
-
-pub(super) const fn frame_code(kind: FrameKind) -> i64 {
-    match kind {
-        FrameKind::ServerPause => 2,
-    }
-}
-
-pub(super) fn frame_kind(code: i64) -> Result<FrameKind> {
-    Ok(match code {
-        2 => FrameKind::ServerPause,
-        _ => return Err(corrupt()),
     })
 }
 

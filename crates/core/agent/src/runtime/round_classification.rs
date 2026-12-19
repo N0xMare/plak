@@ -24,7 +24,6 @@ pub(super) enum HostedRoundDisposition {
     Terminal,
     AssistantContinuation,
     CustomerToolsRequested(Vec<ToolCallBlock>),
-    ServerPaused,
 }
 
 impl HostedRoundDisposition {
@@ -104,7 +103,16 @@ pub(super) fn classify_round(
     }
     let disposition = if calls.is_empty() {
         match response.finish().reason() {
-            FinishReason::ProviderContinuation => HostedRoundDisposition::ServerPaused,
+            // A provider pause asks the client to resend the paused request;
+            // this build stores no frame to resume it from.
+            FinishReason::ProviderContinuation => {
+                return Err(RoundClassificationError::InvalidDisposition(
+                    ModelError::new(
+                        ModelErrorKind::IncompleteResponse,
+                        "this build does not resume provider pauses",
+                    ),
+                ));
+            }
             FinishReason::AssistantContinuation => HostedRoundDisposition::AssistantContinuation,
             _ => HostedRoundDisposition::Terminal,
         }
@@ -129,16 +137,6 @@ pub(super) fn classify_round(
             ModelError::new(
                 ModelErrorKind::InvalidEvent,
                 "model reported tool-call completion without a dispatchable local call",
-            ),
-        ));
-    }
-    if matches!(&disposition, HostedRoundDisposition::ServerPaused)
-        && response.provider_state().is_none()
-    {
-        return Err(RoundClassificationError::InvalidDisposition(
-            ModelError::new(
-                ModelErrorKind::IncompleteResponse,
-                "provider server pause omitted its continuation state",
             ),
         ));
     }

@@ -27,6 +27,84 @@ impl ToolPolicy for RestoreDecisionPolicy {
     }
 }
 
+/// A durable builder over `model` with the one `probe` tool of
+/// [`oversized_tool_registry`], every call of which waits for an effect
+/// decision.
+pub(super) fn decision_builder(
+    workspace: &Arc<WorkspacePolicy>,
+    model: &Arc<ArtifactModel>,
+) -> TestResult<AgentBuilder> {
+    let registry = oversized_tool_registry(&[100])?;
+    let configured = configured_test_model(
+        model.clone(),
+        model.descriptor.clone(),
+        model.authority.clone(),
+        &registry,
+        LocalDurabilityDisposition::DurableRequired,
+        ContextAdmissionRequirement::AnyBounded,
+    )?;
+    Ok(
+        AgentBuilder::new(configured, registry, Arc::clone(workspace))
+            .request_policy(AgentRequestPolicy::new(
+                GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
+                ReasoningPolicy::Disabled,
+            ))
+            .identity_sources(
+                Arc::new(FixedClock::new(Timestamp::new(10, 0)?)),
+                Arc::new(SystemIdGenerator),
+            )
+            .tool_policy(Arc::new(RestoreDecisionPolicy::new()?)),
+    )
+}
+
+/// Starts a turn on a new session built by `builder` and crashes its driver
+/// once the turn parks at an effect decision; returns that head and its
+/// address.
+pub(super) async fn park_at_a_decision(
+    sessions: &DurableSessionRuntime,
+    name: &str,
+    builder: AgentBuilder,
+) -> TestResult<(Arc<DriverState>, DurableSessionAddress, TurnId)> {
+    let original = sessions.create(&format!("create:{name}"), builder).await?;
+    let turn = original.prompt("ask for a decision").await?;
+    let turn_id = turn.id();
+    let parked = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let checkpoint = original.checkpoint();
+            if matches!(
+                checkpoint.lifecycle(),
+                RuntimeLifecycle::Working {
+                    recovery_phase: WorkingRecoveryPhase::EffectDecision,
+                    ..
+                }
+            ) {
+                break checkpoint;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    let address =
+        DurableSessionAddress::new(original.session_id(), original.branch_id(), parked.id());
+    original.abort_driver_for_test();
+    tokio::task::yield_now().await;
+    Ok((parked, address, turn_id))
+}
+
+/// Allows the restored turn's pending decision and waits for its result.
+pub(super) async fn allow_the_restored_decision(
+    turn: &crate::RecoveredTurnHandle,
+) -> TestResult<Arc<TurnResult>> {
+    let decision = turn
+        .pending_decision()
+        .ok_or("restored effect decision was absent")?
+        .clone();
+    turn.control()
+        .allow_effect(decision, EffectDecisionAuditId::new("test:allow-restored")?)
+        .await?;
+    Ok(tokio::time::timeout(Duration::from_secs(10), turn.result().result()).await??)
+}
+
 pub(super) fn assert_exact_terminal_result(
     result: &TurnResult,
     command_id: &CommandId,

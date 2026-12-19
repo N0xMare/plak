@@ -374,13 +374,6 @@ pub enum DurableOperationKind {
         /// Assistant source order.
         source_index: u32,
     },
-    /// One reconstruction-complete provider server-pause continuation barrier.
-    ServerPauseContinuation {
-        /// Bound root turn.
-        turn_id: TurnId,
-        /// Provider attempt whose response paused server execution.
-        attempt_id: AttemptId,
-    },
     /// One direct-host process lifetime that must remain Working until joined.
     ProcessSession {
         /// Exact admitted root turn.
@@ -413,11 +406,6 @@ pub enum DurableOperationState {
     /// and an explicit false dispatch-capability fence. It is legal only for
     /// the effect-decision operation kind.
     DecisionRequired(PendingEffectDecisionState),
-    /// One exact provider-hosted continuation frame is durably paused.
-    ///
-    /// This is a provider-round program counter, not effect authorization and
-    /// carries no local dispatch capability.
-    ContinuationRequired(ReconstructiveComponent),
     /// The exact mutating-effect dispatch claim and fence are durable.
     Claimed(ReconstructiveComponent),
     /// The durable dispatch fence was crossed and physical start was authorized.
@@ -443,7 +431,6 @@ pub enum DurableOperationState {
 enum OperationStateClass {
     Prepared,
     DecisionRequired,
-    ContinuationRequired,
     Claimed,
     Dispatched,
     Completed,

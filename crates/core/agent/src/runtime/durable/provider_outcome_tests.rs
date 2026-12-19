@@ -434,61 +434,40 @@ async fn a_restored_frame_resumes_with_the_budgets_its_decision_recorded() -> Te
         ArtifactModel::new(
             descriptor.clone(),
             artifact_authority(&descriptor, 1)?,
-            1,
+            0,
             0xA2_2000,
             false,
         )
-        .with_provider_pauses([0]),
+        .with_scripted_tool_calls([(0, "probe", "{}".to_owned())]),
     );
-    let store = Arc::new(TestCreateStore::default());
-    store.block_after_promoted_hosted();
-    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
-    let original = sessions
-        .create(
-            "create:provider-outcome-frame",
-            durable_artifact_test_builder(Arc::clone(&workspace), Arc::clone(&model)),
-        )
-        .await?;
-    let paused_turn = original.prompt("pause, then answer").await?;
-    let turn_id = paused_turn.id();
-    let parked = loop {
-        let checkpoint = original.checkpoint();
-        if store.commits_blocked.load(Ordering::Acquire)
-            && matches!(
-                checkpoint.lifecycle(),
-                RuntimeLifecycle::Working {
-                    recovery_phase: WorkingRecoveryPhase::HostedContinuation,
-                    ..
-                }
-            )
-        {
-            break checkpoint;
-        }
-        tokio::task::yield_now().await;
-    };
-    let frame_budgets = decode_hosted_continuation(&parked)?.budgets();
+    let sessions = DurableSessionRuntime::current(
+        Arc::new(TestCreateStore::default()),
+        RuntimeDurability::Required,
+    )?;
+    let (parked, address, turn_id) = park_at_a_decision(
+        &sessions,
+        "provider-outcome-frame",
+        decision_builder(&workspace, &model)?,
+    )
+    .await?;
+    let frame_budgets = decode_restored_continuation(&parked)?.budgets;
     let paused = round_outcomes(&parked, turn_id)?;
     assert_eq!(paused.len(), 1);
-    assert_eq!(paused[0].decision, RoundDecision::Continue);
+    assert_eq!(paused[0].decision, RoundDecision::ToolBatch);
     assert_eq!(paused[0].budgets, frame_budgets);
     assert_eq!(frame_budgets.model_rounds, 1);
 
-    let address =
-        DurableSessionAddress::new(original.session_id(), original.branch_id(), parked.id());
-    original.abort_driver_for_test();
-    tokio::task::yield_now().await;
-    store.resume_commits();
     let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
         .open(
             "open:provider-outcome-frame",
             address,
-            durable_artifact_test_builder(workspace, Arc::clone(&model)),
+            decision_builder(&workspace, &model)?,
         )
         .await?
     else {
-        return Err("server pause did not restore as working".into());
+        return Err("the parked decision did not restore as working".into());
     };
-    let result = turn.result().result().await?;
+    let result = allow_the_restored_decision(&turn).await?;
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     let outcomes = round_outcomes(result.checkpoint(), turn_id)?;
     assert_eq!(
@@ -496,7 +475,7 @@ async fn a_restored_frame_resumes_with_the_budgets_its_decision_recorded() -> Te
             .iter()
             .map(|outcome| (outcome.decision.clone(), outcome.budgets.model_rounds))
             .collect::<Vec<_>>(),
-        [(RoundDecision::Continue, 1), (RoundDecision::Terminal, 2)],
+        [(RoundDecision::ToolBatch, 1), (RoundDecision::Terminal, 2)],
         "the restored driver counts on from the frame's budgets"
     );
     agent.shutdown().await?;

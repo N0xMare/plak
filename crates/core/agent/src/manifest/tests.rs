@@ -738,7 +738,6 @@ fn hydration_derives_working_obligations_from_an_open_workflow() -> TestResult {
                         command,
                         admitted: FeedSeq::new(6),
                     },
-                    frame: None,
                     calls: Vec::new(),
                     attempts: Vec::new(),
                 });
@@ -807,7 +806,6 @@ fn historical_view_does_not_expose_the_live_continuation() -> TestResult {
             command: crate::CommandId::new("admit")?,
             admitted: FeedSeq::new(5),
         },
-        frame: None,
         calls: Vec::new(),
         attempts: Vec::new(),
     }));
@@ -1944,59 +1942,6 @@ fn same_checkpoint_finalization_cannot_replace_terminal_evidence() -> TestResult
 }
 
 #[test]
-fn hosted_continuations_have_no_unrecoverable_published_state() -> TestResult {
-    let turn_id = id(90_100)?;
-    let attempt_id = id(90_101)?;
-    for kind in [DurableOperationKind::ServerPauseContinuation {
-        turn_id,
-        attempt_id,
-    }] {
-        let request = component(RuntimeComponentKind::Operation, b"hosted-continuation-v1")?;
-        let restorable = DurableOperationTransition::new(
-            id(90_102)?,
-            DurableOperationState::ContinuationRequired(request.clone()),
-        );
-        let finalized = DurableOperationTransition::new(
-            id(90_103)?,
-            DurableOperationState::Finalized(request.clone()),
-        );
-        assert!(
-            DurableOperationRecord::new(
-                90_104,
-                kind.clone(),
-                request.clone(),
-                vec![restorable.clone()],
-            )
-            .is_ok()
-        );
-        assert!(
-            DurableOperationRecord::new(
-                90_105,
-                kind.clone(),
-                request.clone(),
-                vec![restorable.clone(), finalized],
-            )
-            .is_ok()
-        );
-        for forbidden in [
-            DurableOperationState::Prepared,
-            DurableOperationState::Completed(request.clone()),
-        ] {
-            assert_eq!(
-                DurableOperationRecord::new(
-                    90_106,
-                    kind.clone(),
-                    request.clone(),
-                    vec![DurableOperationTransition::new(id(90_107)?, forbidden)],
-                ),
-                Err(StateError::InvalidLedger)
-            );
-        }
-    }
-    Ok(())
-}
-
-#[test]
 fn a_provider_outcome_unknown_may_later_be_proven_not_dispatched() -> TestResult {
     assert!(
         DurableOperationRecord::new(
@@ -2315,22 +2260,28 @@ fn effect_decision_pause_is_exact_pre_dispatch_and_closed() -> TestResult {
     Ok(())
 }
 
+/// A provider server pause stored by an earlier build no longer decodes: its
+/// operation kind and its restorable state are both gone.
 #[test]
-fn hosted_lifecycle_tags_are_explicit_closed_goldens() -> TestResult {
-    let turn_id = id(0x611)?;
-    let attempt_id = id(0x612)?;
-    let kind = DurableOperationKind::ServerPauseContinuation {
-        turn_id,
-        attempt_id,
-    };
-    let wire = json(&kind)?;
-    assert!(
-        serde_json::from_slice::<serde_json::Value>(&wire)?
-            .get("ServerPauseContinuation")
-            .is_some()
+fn a_stored_server_pause_does_not_decode() -> TestResult {
+    let turn = serde_json::to_value(id::<TurnId>(0x611)?)?;
+    let attempt = serde_json::to_value(id::<AttemptId>(0x612)?)?;
+    let kind = serde_json::json!({
+        "ServerPauseContinuation": { "turn_id": turn, "attempt_id": attempt }
+    })
+    .to_string();
+    assert!(serde_json::from_str::<DurableOperationKind>(&kind).is_err());
+    let request = component(RuntimeComponentKind::Operation, b"hosted-continuation-v1")?;
+    let state = format!(
+        r#"{{"ContinuationRequired":{}}}"#,
+        serde_json::to_string(&request)?
     );
-    assert_eq!(parse::<DurableOperationKind>(&wire)?, kind);
-    assert!(parse::<DurableOperationKind>(br#""Unknown""#).is_err());
+    assert!(serde_json::from_str::<DurableOperationState>(&state).is_err());
+    // The same request in a state this build keeps still decodes.
+    let decision = serde_json::to_string(&DurableOperationState::DecisionRequired(
+        PendingEffectDecisionState::new(request)?,
+    ))?;
+    assert!(serde_json::from_str::<DurableOperationState>(&decision).is_ok());
     Ok(())
 }
 

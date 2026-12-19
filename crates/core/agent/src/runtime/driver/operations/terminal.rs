@@ -31,9 +31,6 @@ impl Driver {
         let mut plan = self.commit_plan()?;
         plan.transitions = closures;
         plan.finalize_turn = true;
-        if let Some(baton) = self.restored_baton_on_cancel(turn_id, &consequence) {
-            plan.finalize.insert(baton);
-        }
         let record = match consequence {
             TurnConsequence::Completed {
                 response,
@@ -100,48 +97,6 @@ impl Driver {
         self.publish_commit_plan(turn_id, plan).await
     }
 
-    /// The hosted baton the restored turn `turn_id` restored, while that turn
-    /// runs.
-    pub(in crate::runtime::driver) fn restored_baton_of(
-        &self,
-        turn_id: TurnId,
-    ) -> Option<OperationId> {
-        self.restored_turn
-            .and_then(|(restored, baton)| (restored == turn_id).then_some(baton))
-            .flatten()
-    }
-
-    /// The restored server-pause baton a cancel of that frame finalizes. A
-    /// pause opened live in this process is a different operation, so
-    /// cancellation leaves it open and the unresolved commit becomes
-    /// recovery.
-    fn restored_baton_on_cancel(
-        &self,
-        turn_id: TurnId,
-        consequence: &TurnConsequence<'_>,
-    ) -> Option<OperationId> {
-        let TurnConsequence::Ended(error) = consequence else {
-            return None;
-        };
-        if error.kind() != AgentErrorKind::Cancelled {
-            return None;
-        }
-        let baton = self.restored_baton_of(turn_id)?;
-        let open = self
-            .authority
-            .checkpoint()
-            .ledger()
-            .operation(baton.0)
-            .is_some_and(|record| {
-                record.class() == OperationClass::ContinuationRequired
-                    && matches!(
-                        record.kind(),
-                        DurableOperationKind::ServerPauseContinuation { .. }
-                    )
-            });
-        open.then_some(baton)
-    }
-
     /// What the terminal commit of a cancelled or failed root adds after its
     /// prompt. Canonical history only appends, so an unanswered prompt gets a
     /// harness note; a prompt that is itself the reason the turn could not be
@@ -157,10 +112,8 @@ impl Driver {
         // A restored turn's prompt is in history from its original
         // admission; its cancel owes that prompt a note even before the
         // round loop runs (spec 01 §3.4). Its other terminals keep their rule.
-        let restored_cancel = error.kind() == AgentErrorKind::Cancelled
-            && self
-                .restored_turn
-                .is_some_and(|(restored, _)| restored == turn_id);
+        let restored_cancel =
+            error.kind() == AgentErrorKind::Cancelled && self.restored_turn == Some(turn_id);
         if self.prompt_in_history != Some(turn_id) && !restored_cancel {
             return Ok(TerminalPromptTail::Unchanged);
         }
@@ -487,7 +440,6 @@ impl Driver {
             DurableOperationState::Completed(_)
             | DurableOperationState::ProvenNotDispatched(_)
             | DurableOperationState::DecisionRequired(_)
-            | DurableOperationState::ContinuationRequired(_)
             | DurableOperationState::Claimed(_)
             | DurableOperationState::OutcomeUnknown(_)
             | DurableOperationState::Finalized(_) => Err(AgentError::new(

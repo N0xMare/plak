@@ -655,8 +655,7 @@ impl Driver {
         // Only the cancel that stops the turn reads its abandonment.
         if matches!(status, CancellationStatus::Requested) {
             let checkpoint = self.authority.checkpoint();
-            let closing = self.restored_baton_of(turn_id);
-            observe_live_abandonment(checkpoint.as_ref(), &shared, &command_id, turn_id, closing);
+            observe_live_abandonment(checkpoint.as_ref(), &shared, &command_id, turn_id);
         }
         if matches!(status, CancellationStatus::Requested)
             && let Some(position) = queued_position

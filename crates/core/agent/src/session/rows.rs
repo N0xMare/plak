@@ -82,22 +82,6 @@ pub struct SessionRow {
     pub context: Vec<u8>,
 }
 
-/// A root's single restorable continuation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FrameKind {
-    /// A server pause.
-    ServerPause,
-}
-
-/// One root's continuation frame: references, not payloads.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Frame {
-    /// Continuation class.
-    pub kind: FrameKind,
-    /// Encoded frame.
-    pub bytes: Vec<u8>,
-}
-
 /// One admitted root as stored.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RootRow {
@@ -368,7 +352,7 @@ pub enum RowDelta {
         /// The admitting command.
         command: CommandId,
     },
-    /// Records an open root's one terminal and clears its frame.
+    /// Records an open root's one terminal.
     CloseRoot {
         /// The root.
         root: RootId,
@@ -376,13 +360,6 @@ pub enum RowDelta {
         terminal: Vec<u8>,
         /// Encoded root usage.
         usage: Vec<u8>,
-    },
-    /// Sets or clears an open root's continuation frame.
-    SetFrame {
-        /// The root.
-        root: RootId,
-        /// The frame, or `None` to clear it.
-        frame: Option<Frame>,
     },
     /// Appends segments at the end of the live epoch.
     AppendItems(Vec<SegmentRow>),
@@ -418,8 +395,6 @@ pub enum RowDelta {
 pub struct OpenRoot {
     /// The root.
     pub root: RootRow,
-    /// Its continuation frame.
-    pub frame: Option<Frame>,
     /// Every phase row of its calls, by operation and phase.
     pub calls: Vec<CallPhaseRow>,
     /// Every phase row of its attempts, by attempt and phase.

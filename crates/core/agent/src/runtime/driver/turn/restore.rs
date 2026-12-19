@@ -1,8 +1,8 @@
 use super::{
-    AgentError, AwaitEffectDecisionV1, AwaitServerPauseV1, ContinuationToolSlot, Digest, Driver,
-    ModelRequest, OperationId, PendingEffectDecision, PromptCommand, RestoredHostedFrame,
-    SessionStoreError, ToolAuditIdentity, ToolBatchResult, ToolInvocation, ToolProjectionReceiptV2,
-    TurnResult, ValidatedRequestPlan, history_segment_kind, provider_artifact_transition,
+    AgentError, AwaitEffectDecisionV1, ContinuationToolSlot, Digest, Driver, ModelRequest,
+    OperationId, PendingEffectDecision, PromptCommand, SessionStoreError, ToolAuditIdentity,
+    ToolBatchResult, ToolInvocation, ToolProjectionReceiptV2, TurnResult, ValidatedRequestPlan,
+    provider_artifact_transition,
 };
 use crate::runtime::driver::tools::{ToolBatchInput, ToolBatchProgress};
 
@@ -81,59 +81,20 @@ impl Driver {
         batch.extend(execution.items);
         let mut operations = execution.operations;
         operations.push(frame.provider_operation);
-        let promoted = self
-            .promote_tool_exchange_then_maybe_compact(
-                command,
-                frame.attempt_id,
-                batch,
-                operations,
-                provider_artifact_transition(&frame.provider_response),
-            )
-            .await;
-        self.finalize_continuation_on_refusal(command.turn_id, None, promoted)
-            .await?;
+        self.promote_tool_exchange_then_maybe_compact(
+            command,
+            frame.attempt_id,
+            batch,
+            operations,
+            provider_artifact_transition(&frame.provider_response),
+        )
+        .await?;
         let _ = self.apply_steering(command).await?;
         command.shared.begin_preparing()?;
         let tool_calls = usize::try_from(frame.tool_calls)
             .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?
             .saturating_add(execution.dispatched);
-        self.run_turn_from_state(command, false, tool_calls, None)
-            .await
-    }
-
-    pub(super) async fn resume_hosted_server_pause(
-        &mut self,
-        command: &PromptCommand,
-        restored: RestoredHostedFrame<AwaitServerPauseV1>,
-    ) -> Result<TurnResult, AgentError> {
-        self.check_dispatch_allowed(command)?;
-        let continuation_operation = restored.continuation_operation;
-        let promoted = restored.promoted;
-        let frame = restored.frame;
-        let plan = self.restore_frame_plan(
-            frame.provider_operation,
-            &frame.provider_request,
-            frame.provider_plan_digest,
-        )?;
-        if !promoted {
-            self.validate_provider_state_source(&plan, &frame.provider_response)?;
-            self.promote_completed_operations_with_history(
-                command.turn_id,
-                Some(history_segment_kind(frame.provider_response.output())),
-                frame.provider_response.output().iter().cloned(),
-                [frame.provider_operation],
-                provider_artifact_transition(&frame.provider_response),
-            )
-            .await?;
-        }
-        let _ = self.apply_steering(command).await?;
-        command
-            .shared
-            .transition(crate::state::TurnTransition::ContinueAfterModel)?;
-        let tool_calls = usize::try_from(frame.tool_calls)
-            .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
-        self.run_turn_from_state(command, false, tool_calls, Some(continuation_operation))
-            .await
+        self.run_turn_from_state(command, false, tool_calls).await
     }
 
     pub(super) async fn resume_restored_batch(

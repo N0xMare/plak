@@ -1,12 +1,10 @@
 use super::{
-    Actor, AgentError, AgentErrorKind, AttemptFailure, AttemptId, AttemptRetry, AwaitServerPauseV1,
-    ContentBlock, ContinuationSteering, ConversationItem, DecidedRemedy, Driver,
-    DurableAgentConfig, DurableAgentError, DurableOperationKind, FailTurnShape, HistorySegment,
+    Actor, AgentError, AgentErrorKind, AttemptFailure, AttemptRetry, ContentBlock,
+    ConversationItem, DecidedRemedy, Driver, DurableAgentError, FailTurnShape, HistorySegment,
     HistorySegmentKind, HostedRoundDisposition, ModelError, ModelErrorKind, ModelErrorPhase,
     ModelResponse, ModelRetryRisk, ModelRetryability, OperationId, PromptCommand, Provenance,
-    ProviderAttemptResult, ProviderOutcome, RoundDecision, RuntimeContinuation, SessionStoreError,
-    SettledRound, TextBlock, TurnConsequence, TurnId, Usage, ValidatedRequestPlan,
-    WorkingProjection, cancelled_error, context_overflow_remedy, history_segment_kind,
+    ProviderAttemptResult, ProviderOutcome, RoundDecision, SettledRound, TextBlock,
+    TurnConsequence, TurnId, Usage, cancelled_error, context_overflow_remedy, history_segment_kind,
     output_limit_retry_eligible, provider_artifact_transition, turn_lifecycle_error,
 };
 
@@ -19,7 +17,6 @@ impl Driver {
         &self,
         error: &AgentError,
         over_budget: bool,
-        continuation_baton: Option<OperationId>,
     ) -> AttemptFailure {
         if error.model_kind() == Some(ModelErrorKind::ContentFilteredIncomplete)
             && !error.model_context().is_some_and(|context| {
@@ -49,7 +46,6 @@ impl Driver {
         }
         if !self.turn_budgets.overflow_recovery_taken
             && !over_budget
-            && continuation_baton.is_none()
             && error.model_error().is_some_and(|error| {
                 let descriptor = self.provider_configuration.effective().descriptor();
                 error.kind() == ModelErrorKind::ContextLimit
@@ -112,17 +108,10 @@ impl Driver {
         attempt: Result<&ModelResponse, &AgentError>,
         usage: Option<Usage>,
         decision: RoundDecision,
-        continuation_baton: Option<OperationId>,
     ) -> Result<(), AgentError> {
         let outcome = self.provider_outcome(attempt, usage, decision)?;
-        Box::pin(self.finish_provider_operation(
-            turn_id,
-            provider_operation,
-            attempt,
-            &outcome,
-            continuation_baton,
-        ))
-        .await
+        Box::pin(self.finish_provider_operation(turn_id, provider_operation, attempt, &outcome))
+            .await
     }
 
     /// A retry decision in one commit (spec 01 §3.5 item 6): the failed
@@ -135,7 +124,6 @@ impl Driver {
         attempt_error: Option<&AgentError>,
         usage: Option<Usage>,
         decision: RoundDecision,
-        continuation_baton: Option<OperationId>,
         note: ConversationItem,
         kind: HistorySegmentKind,
     ) -> Result<(), AgentError> {
@@ -148,7 +136,6 @@ impl Driver {
                 provider_operation,
                 Err(attempt_error),
                 &outcome,
-                continuation_baton,
             )?;
             plan.finalize.insert(provider_operation);
         }
@@ -227,12 +214,11 @@ impl Driver {
         command: &PromptCommand,
         error: AgentError,
         over_budget: bool,
-        continuation_baton: Option<OperationId>,
         provider_operation: Option<OperationId>,
         attempt_error: Option<AgentError>,
         last_round_usage: Option<Usage>,
     ) -> Result<AttemptRetry, AgentError> {
-        let decision = self.failed_attempt_decision(&error, over_budget, continuation_baton);
+        let decision = self.failed_attempt_decision(&error, over_budget);
         let (decision, failure) = match decision {
             AttemptFailure::Retry(decision) => {
                 match decision {
@@ -267,7 +253,6 @@ impl Driver {
                     attempt_error.as_ref(),
                     last_round_usage,
                     decision,
-                    continuation_baton,
                     guidance,
                     kind,
                 ))
@@ -281,7 +266,6 @@ impl Driver {
                     provider_operation,
                     attempt_error.as_ref(),
                     last_round_usage,
-                    continuation_baton,
                     &error,
                 ))
                 .await?;
@@ -298,7 +282,6 @@ impl Driver {
                 Err(attempt_error),
                 last_round_usage,
                 decision,
-                continuation_baton,
             )
             .await?;
         }
@@ -327,80 +310,17 @@ impl Driver {
         Err(error)
     }
 
-    /// Commits a round that requested no customer tools: a server pause or a
-    /// continuing round resumes the loop; any other round ends the turn.
+    /// Commits a round that requested no customer tools: a continuing round
+    /// resumes the loop; any other round ends the turn.
     pub(super) async fn settle_model_round(
         &mut self,
         command: &PromptCommand,
         disposition: &HostedRoundDisposition,
-        tool_calls: usize,
-        attempt_id: AttemptId,
         provider_operation: OperationId,
-        provider_plan: &ValidatedRequestPlan,
         response: ModelResponse,
         last_round_usage: Option<Usage>,
-        continuation_baton: Option<OperationId>,
         segment: Option<HistorySegment>,
     ) -> Result<SettledRound, AgentError> {
-        if matches!(disposition, HostedRoundDisposition::ServerPaused) {
-            let (model_admission_reference, policy_reference) = self.continuation_bindings();
-            let continuation =
-                RuntimeContinuation::AwaitServerPauseV1(Box::new(AwaitServerPauseV1 {
-                    root: Self::continuation_root(command),
-                    config: DurableAgentConfig::from_config(self.config)?,
-                    budgets: self.turn_budgets,
-                    tool_calls: u64::try_from(tool_calls).map_err(|_| {
-                        AgentError::new(AgentErrorKind::Internal, "tool call counter overflowed")
-                    })?,
-                    usage: command.shared.usage(),
-                    context_anchor: self.context_anchor,
-                    request_anchor: self
-                        .request_anchor
-                        .as_ref()
-                        .map(plakous_model::ContextRequestAnchor::identity)
-                        .transpose()
-                        .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?,
-                    observation_budget: self.observation_budget,
-                    attempt_id,
-                    provider_operation,
-                    provider_request: provider_plan.request().clone(),
-                    provider_plan_digest: provider_plan.digest(),
-                    provider_response: response.clone(),
-                    working: WorkingProjection::default(),
-                    steering: self
-                        .steering
-                        .iter()
-                        .map(|queued| ContinuationSteering {
-                            content: queued.content.clone(),
-                            operation_id: queued.operation_id,
-                        })
-                        .collect(),
-                    model_admission_reference,
-                    policy_reference,
-                }));
-            let outcome =
-                self.provider_outcome(Ok(&response), last_round_usage, RoundDecision::Continue)?;
-            // The decision, the restorable frame and the response's
-            // history are one commit (spec 01 §3.5 item 5).
-            let continuation_operation = Box::pin(self.commit_hosted_round(
-                command.turn_id,
-                provider_operation,
-                outcome,
-                continuation_baton,
-                DurableOperationKind::ServerPauseContinuation {
-                    turn_id: command.turn_id,
-                    attempt_id,
-                },
-                continuation,
-                Some((segment, provider_artifact_transition(&response))),
-            ))
-            .await?;
-            let _ = self.apply_steering(command).await?;
-            command
-                .shared
-                .transition(crate::state::TurnTransition::ContinueAfterModel)?;
-            return Ok(SettledRound::Continue(Some(continuation_operation)));
-        }
         let continuing = disposition.continuing(!self.steering.is_empty());
         if continuing {
             // The decision and the response's history are one commit
@@ -410,7 +330,6 @@ impl Driver {
                 provider_operation,
                 &response,
                 last_round_usage,
-                continuation_baton,
                 provider_artifact_transition(&response),
                 segment,
             ))
@@ -423,7 +342,7 @@ impl Driver {
             command
                 .shared
                 .transition(crate::state::TurnTransition::ContinueAfterModel)?;
-            return Ok(SettledRound::Continue(None));
+            return Ok(SettledRound::Continue);
         }
         // The decision commit; the consequence commit follows once the
         // turn's process sessions are joined (spec 01 §3.5 item 1).
@@ -433,7 +352,6 @@ impl Driver {
             Ok(&response),
             last_round_usage,
             RoundDecision::Terminal,
-            continuation_baton,
         )
         .await?;
         Box::pin(self.cleanup_process_sessions(command.turn_id)).await?;

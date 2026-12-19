@@ -1,114 +1,9 @@
 use super::*;
 
-fn repeated_pause_model(entry_base: u128) -> TestResult<Arc<ArtifactModel>> {
-    let descriptor = durable_test_descriptor("test.route")?;
-    let authority = artifact_authority(&descriptor, 1)?;
-    Ok(Arc::new(
-        ArtifactModel::new(descriptor, authority, 2, entry_base, false)
-            .with_provider_pauses([0, 1]),
-    ))
-}
-
-fn assert_repeated_pause_result(model: &ArtifactModel, result: &TurnResult) {
-    if let TurnResultOutcome::Failed(error) = result.outcome() {
-        panic!("repeated pause failed: {}", error.message());
-    }
-    assert!(
-        matches!(result.outcome(), TurnResultOutcome::Completed(_)),
-        "unexpected repeated-pause outcome: {:?}",
-        result.outcome()
-    );
-    assert_eq!(model.calls.load(Ordering::Acquire), 3);
-    assert_eq!(model.observed().len(), 3);
-    assert!(model.observed()[0].is_none());
-    assert!(model.observed()[1].is_some());
-    assert!(model.observed()[2].is_some());
-    let pauses = result
-        .checkpoint()
-        .ledger()
-        .operations()
-        .into_iter()
-        .filter(|record| {
-            matches!(
-                record.kind(),
-                DurableOperationKind::ServerPauseContinuation { .. }
-            )
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(pauses.len(), 2);
-    assert!(
-        pauses
-            .iter()
-            .all(|record| matches!(record.state(), DurableOperationState::Finalized(_)))
-    );
-    assert!(pauses.iter().all(|record| {
-        let transitions = record.transitions();
-        transitions.len() == 2
-            && matches!(
-                transitions[0].state(),
-                DurableOperationState::ContinuationRequired(_)
-            )
-            && matches!(transitions[1].state(), DurableOperationState::Finalized(_))
-    }));
-    assert!(matches!(
-        result.checkpoint().lifecycle(),
-        RuntimeLifecycle::Quiescent
-    ));
-}
-
-#[tokio::test]
-async fn memory_driver_repeats_provider_server_pause_without_terminalizing() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let model = repeated_pause_model(9_000)?;
-    let agent = artifact_test_builder(workspace, Arc::clone(&model)).build()?;
-    let result = agent.prompt("repeat server pause").await?.result().await?;
-    assert_repeated_pause_result(model.as_ref(), &result);
-    agent.shutdown().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn durable_driver_repeats_provider_server_pause_without_terminalizing() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let model = repeated_pause_model(9_100)?;
-    let store = Arc::new(TestCreateStore::recording_snapshots());
-    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
-    let agent = sessions
-        .create(
-            "create:repeated-server-pause",
-            durable_artifact_test_builder(workspace, Arc::clone(&model)),
-        )
-        .await?;
-    let result = agent.prompt("repeat server pause").await?.result().await?;
-    assert_repeated_pause_result(model.as_ref(), &result);
-    let promoted = lock_mutex(&store.accepted_commits)
-        .iter()
-        .map(|(driver, _)| driver.clone())
-        .find(|checkpoint| {
-            matches!(checkpoint.lifecycle(), RuntimeLifecycle::Working {
-                    recovery_phase: WorkingRecoveryPhase::HostedContinuation,
-                    obligations,
-                    ..
-                } if obligations.len() == 2)
-        })
-        .ok_or("durable run omitted its promoted hosted baton")?;
-    assert!(
-        promoted
-            .open_root()
-            .is_some_and(|root| root.frame.is_some())
-    );
-    assert!(matches!(
-        decode_hosted_continuation(&promoted)?,
-        RestoredContinuationFrame::ServerPause(frame) if frame.promoted
-    ));
-    agent.shutdown().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn durable_promoted_server_pause_reopens_and_completes_without_replay() -> TestResult {
+/// A round the provider reports as paused fails the turn with a model error:
+/// this build stores no frame to resume a provider pause from. The turn
+/// settles with one terminal and the head is quiescent.
+async fn a_provider_pause_fails_the_turn(durable: bool) -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let descriptor = durable_test_descriptor("test.route")?;
@@ -117,106 +12,66 @@ async fn durable_promoted_server_pause_reopens_and_completes_without_replay() ->
             descriptor.clone(),
             artifact_authority(&descriptor, 1)?,
             1,
-            9_150,
+            9_000,
             false,
         )
         .with_provider_pauses([0]),
     );
-    let store = Arc::new(TestCreateStore::default());
-    store.block_after_promoted_hosted();
-    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
-    let original = sessions
+    let agent = if durable {
+        DurableSessionRuntime::current(
+            Arc::new(TestCreateStore::default()),
+            RuntimeDurability::Required,
+        )?
         .create(
-            "create:promoted-server-pause",
-            durable_artifact_test_builder(Arc::clone(&workspace), Arc::clone(&model)),
-        )
-        .await?;
-    let root = CommandId::new("root:promoted-server-pause")?;
-    let submission = original
-        .start(root.clone(), "interrupt after promoted server pause")
-        .await?;
-    let admission_seq = submission
-        .acknowledgement()
-        .feed_seq()
-        .ok_or("admission sequence")?;
-    let _turn = submission.into_turn().ok_or("root turn")?;
-    let address = loop {
-        let checkpoint = original.checkpoint();
-        if store.commits_blocked.load(Ordering::Acquire)
-            && matches!(
-                checkpoint.lifecycle(),
-                RuntimeLifecycle::Working {
-                    recovery_phase: WorkingRecoveryPhase::HostedContinuation,
-                    obligations,
-                    ..
-                } if obligations.len() == 2
-            )
-        {
-            break DurableSessionAddress::new(
-                original.session_id(),
-                original.branch_id(),
-                checkpoint.id(),
-            );
-        }
-        tokio::task::yield_now().await;
-    };
-    assert_eq!(model.calls.load(Ordering::Acquire), 1);
-    original.abort_driver_for_test();
-    tokio::task::yield_now().await;
-    store.resume_commits();
-    let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
-        .open(
-            "open:promoted-server-pause",
-            address,
+            "create:provider-pause",
             durable_artifact_test_builder(workspace, Arc::clone(&model)),
         )
         .await?
-    else {
-        return Err("promoted server pause did not restore as working".into());
+    } else {
+        artifact_test_builder(workspace, Arc::clone(&model)).build()?
     };
-    let result = turn.result().result().await?;
-    assert!(
-        matches!(result.outcome(), TurnResultOutcome::Completed(_)),
-        "promoted server-pause reopen failed: {:?}; calls={}; lifecycle={:?}; operations={:?}",
-        result.outcome(),
-        model.calls.load(Ordering::Acquire),
-        result.checkpoint().lifecycle(),
-        result
-            .checkpoint()
-            .ledger()
-            .operations()
-            .into_iter()
-            .map(|record| (record.operation_id(), record.kind(), record.state()))
-            .collect::<Vec<_>>()
+    let result = agent.prompt("pause on the server").await?.result().await?;
+    let TurnResultOutcome::Failed(error) = result.outcome() else {
+        return Err(format!("a provider pause did not fail: {:?}", result.outcome()).into());
+    };
+    assert_eq!(error.kind(), AgentErrorKind::Model, "{error:?}");
+    assert_eq!(error.model_kind(), Some(ModelErrorKind::IncompleteResponse));
+    assert_eq!(
+        error.message(),
+        "this build does not resume provider pauses"
     );
-    assert_eq!(model.calls.load(Ordering::Acquire), 2);
+    assert_eq!(model.calls.load(Ordering::Acquire), 1);
     assert!(matches!(
         result.checkpoint().lifecycle(),
         RuntimeLifecycle::Quiescent
     ));
-    let duplicate = agent
-        .start(root, "interrupt after promoted server pause")
-        .await?;
-    assert_eq!(
-        duplicate.acknowledgement().disposition(),
-        CommandAckDisposition::Duplicate
-    );
-    assert_eq!(
-        duplicate.acknowledgement().feed_seq(),
-        Some(admission_seq),
-        "working recovery preserves the original admission record"
+    assert!(
+        result
+            .checkpoint()
+            .ledger()
+            .operations()
+            .iter()
+            .all(|record| record.is_folded()),
+        "the failed turn leaves nothing open"
     );
     agent.shutdown().await?;
     Ok(())
 }
 
-/// An open that closes effect-decision barriers also closes a lost owner's
-/// promoted server pause (spec 01 §5.5): its response is already in history,
-/// so the baton is finalized and the turn ends abandoned after its model
-/// round, with the cause the caller asserts. Nothing is replayed and nothing
-/// says the request was cancelled.
 #[tokio::test]
-async fn a_restored_server_pause_resumes_with_the_frame_anchor() -> TestResult {
+async fn a_provider_pause_fails_the_turn_in_memory() -> TestResult {
+    a_provider_pause_fails_the_turn(false).await
+}
+
+#[tokio::test]
+async fn a_provider_pause_fails_the_durable_turn() -> TestResult {
+    a_provider_pause_fails_the_turn(true).await
+}
+
+/// A turn restored at an effect decision resumes with the context anchor
+/// its frame carries, and the frame's budget guards survive its encoding.
+#[tokio::test]
+async fn a_restored_decision_resumes_with_the_frame_anchor() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let descriptor = durable_test_descriptor("test.route")?;
@@ -224,66 +79,44 @@ async fn a_restored_server_pause_resumes_with_the_frame_anchor() -> TestResult {
         ArtifactModel::new(
             descriptor.clone(),
             artifact_authority(&descriptor, 1)?,
-            1,
+            0,
             9_160,
             false,
         )
-        .with_provider_pauses([0])
+        .with_scripted_tool_calls([(0, "probe", "{}".to_owned())])
         .with_usage_on_calls([0]),
     );
-    let store = Arc::new(TestCreateStore::default());
-    store.block_after_promoted_hosted();
-    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
-    let original = sessions
-        .create(
-            "create:anchored-server-pause",
-            durable_artifact_test_builder(Arc::clone(&workspace), Arc::clone(&model)),
-        )
-        .await?;
-    let _turn = original.prompt("pause with an anchor").await?;
-    let parked = loop {
-        let checkpoint = original.checkpoint();
-        if store.commits_blocked.load(Ordering::Acquire)
-            && matches!(
-                checkpoint.lifecycle(),
-                RuntimeLifecycle::Working {
-                    recovery_phase: WorkingRecoveryPhase::HostedContinuation,
-                    obligations,
-                    ..
-                } if obligations.len() == 2
-            )
-        {
-            break checkpoint;
-        }
-        tokio::task::yield_now().await;
-    };
-    let restored_frame = decode_hosted_continuation(&parked)?;
+    let sessions = DurableSessionRuntime::current(
+        Arc::new(TestCreateStore::default()),
+        RuntimeDurability::Required,
+    )?;
+    let (parked, address, _turn) = park_at_a_decision(
+        &sessions,
+        "anchored-decision",
+        decision_builder(&workspace, &model)?,
+    )
+    .await?;
+    let frame = decode_restored_continuation(&parked)?;
     assert_eq!(
-        restored_frame.budgets(),
+        frame.budgets,
         crate::runtime::operation_record::TurnBudgets {
             model_rounds: 1,
             ..Default::default()
         }
     );
-    let RestoredContinuationFrame::ServerPause(frame) = &restored_frame else {
-        return Err("missing parked server-pause frame".into());
-    };
-    let mut spent = frame.frame.clone();
+    let mut spent = frame.clone();
     spent.budgets.overflow_recovery_taken = true;
     spent.budgets.paid_fold_spent = true;
     spent.budgets.pressure_fold_spent = true;
     let spent_budgets = spent.budgets;
     let encoded = serde_json::to_vec(
-        &crate::runtime::continuation::RuntimeContinuation::AwaitServerPauseV1(Box::new(spent)),
+        &crate::runtime::continuation::RuntimeContinuation::AwaitEffectDecisionV1(Box::new(spent)),
     )?;
-    let crate::runtime::continuation::RuntimeContinuation::AwaitServerPauseV1(decoded) =
-        serde_json::from_slice(&encoded)?
-    else {
-        return Err("server-pause guards changed frame kind".into());
-    };
+    let crate::runtime::continuation::RuntimeContinuation::AwaitEffectDecisionV1(decoded) =
+        serde_json::from_slice(&encoded)?;
     assert_eq!(decoded.budgets, spent_budgets);
-    let frame_anchor = restored_frame
-        .context_anchor()
+    let frame_anchor = frame
+        .context_anchor
         .ok_or("the parked frame must carry the round's anchor")?;
     assert_eq!(frame_anchor.provider_input_tokens(), 5);
     assert_eq!(
@@ -291,23 +124,22 @@ async fn a_restored_server_pause_resumes_with_the_frame_anchor() -> TestResult {
         Some(frame_anchor),
         "the parked checkpoint publishes the anchor its frame carries"
     );
-    let address =
-        DurableSessionAddress::new(original.session_id(), original.branch_id(), parked.id());
-    original.abort_driver_for_test();
-    tokio::task::yield_now().await;
-    store.resume_commits();
     let DurableRuntimeOpen::RestoredWorking { agent, turn } = sessions
         .open(
-            "open:anchored-server-pause",
+            "open:anchored-decision",
             address,
-            durable_artifact_test_builder(workspace, Arc::clone(&model)),
+            decision_builder(&workspace, &model)?,
         )
         .await?
     else {
-        return Err("anchored server pause did not restore as working".into());
+        return Err("the parked decision did not restore as working".into());
     };
-    let result = turn.result().result().await?;
-    assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
+    let result = allow_the_restored_decision(&turn).await?;
+    assert!(
+        matches!(result.outcome(), TurnResultOutcome::Completed(_)),
+        "{:?}",
+        result.outcome()
+    );
     assert_eq!(model.calls.load(Ordering::Acquire), 2);
     assert_eq!(
         result.checkpoint().canonical().context().occupancy_anchor(),
@@ -560,40 +392,6 @@ async fn assistant_continuation_follow_up_honors_cancellation() -> TestResult {
     assert!(matches!(result.outcome(), TurnResultOutcome::Cancelled(_)));
     assert_eq!(model.calls.load(Ordering::Acquire), 2);
     assert!(model.held_call_joined.load(Ordering::Acquire));
-    agent.shutdown().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn repeated_provider_server_pause_obeys_root_round_limit() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    // Every round pauses, the budgeted two and the wrap-up round the budget
-    // buys: a wrap-up that never answers cannot extend the turn.
-    let descriptor = durable_test_descriptor("test.route")?;
-    let authority = artifact_authority(&descriptor, 1)?;
-    let model = Arc::new(
-        ArtifactModel::new(descriptor, authority, 3, 9_200, false).with_provider_pauses([0, 1, 2]),
-    );
-    let agent = artifact_test_builder(workspace, Arc::clone(&model))
-        .config(AgentConfig::default().with_max_model_rounds(2))
-        .build()?;
-    let result = agent.prompt("bounded server pause").await?.result().await?;
-    let TurnResultOutcome::Failed(error) = result.outcome() else {
-        return Err(format!(
-            "round-limited pause turn did not fail: {:?}",
-            result.outcome()
-        )
-        .into());
-    };
-    assert_eq!(
-        error.kind(),
-        AgentErrorKind::RoundLimit,
-        "unexpected round-limit error: {error:?}"
-    );
-    // Two budgeted rounds plus the wrap-up round the budget now buys; the
-    // wrap-up pauses again instead of answering, so the turn still fails.
-    assert_eq!(model.calls.load(Ordering::Acquire), 3);
     agent.shutdown().await?;
     Ok(())
 }

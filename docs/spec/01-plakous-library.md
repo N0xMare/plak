@@ -322,8 +322,12 @@ restart dispatched work (Section 5.4).
 A completed Responses response with explicit `end_turn: false`, no local
 call and no refusal commits output and usage and continues the same root,
 without synthesizing user or tool input. Omission, null or true keeps normal
-completion, and local tools and refusals win. This is
-not a hosted server-pause baton.
+completion, and local tools and refusals win.
+
+A round that finishes with a provider pause (`provider_continuation`) fails
+the turn with an incomplete-response model error: this build does not resume
+provider pauses. An open turn whose stored row still holds a pause frame from
+an earlier build makes the whole session open fail as corrupt.
 
 When the round budget is exhausted, append a visible budget-spent instruction
 and emit its observation, then run exactly one ordinary-bounded wrap-up round
@@ -2130,7 +2134,7 @@ preserves typed neutral sources so the host need not parse diagnostics.
 
 Emit content-free ModelReresolved acceptance telemetry. The swap changes
 no history or durable binding; exact reopen works even with a parked
-effect barrier or server pause. Rebuild its plan only from the
+effect barrier. Rebuild its plan only from the
 operation's recorded prepared call and descriptor observation, not the
 current or checkpoint descriptor. Check recorded request, root, attempt,
 plan and exact stable account, authority, route/models/adapter,
@@ -4341,10 +4345,10 @@ part of the canonical history encoding and so of the runtime checkpoint format.
 Caller lineage and `ToolExecutionOwner` are independent axes. Only a
 provider-hosted server tool itself has provider-hosted execution ownership.
 
-Every hosted continuation MUST preserve the exact bounded wire-native
-server-tool artifacts, outputs and errors, containers, required siblings and
-provider order.
-Canonical history MUST NOT regenerate or reorder them, and missing or drifting
+Canonical history MUST preserve the exact bounded wire-native server-tool
+artifacts, outputs and errors, containers, required siblings and provider
+order of any hosted tool it records.
+It MUST NOT regenerate or reorder them, and missing or drifting
 lineage, fingerprint, container, tool set, version, or order MUST fail before
 the next relevant dispatch fence.
 
@@ -4460,8 +4464,8 @@ and waits for an explicit prompt or `/recover`; it never automatically
 "continues". A child becomes `recovery_required`, the host recovers it without
 replaying the call, and its parent model decides what follows. Unknown-outcome presentation names the tool, its
 class, failure phase, that nothing was retried, and the explicit remedy. A retry
-is a new root turn and operation identity. Repeated hosted pauses remain within one
-admitted root turn and exactly one terminal `TurnResult`.
+is a new root turn and operation identity. The main exchange never resumes a
+provider pause; it fails the root turn (Section 3.3).
 
 Provider-hosted programmatic tool calling is not supported on any route.
 xAI's minimum-optimal and default presentation is Direct; its hosted

@@ -189,8 +189,7 @@ pub(in crate::runtime) async fn recover_relay_round(
                     ProviderAttemptResult::Response(*response),
                 ),
                 Ok(
-                    HostedRoundDisposition::ServerPaused
-                    | HostedRoundDisposition::AssistantContinuation
+                    HostedRoundDisposition::AssistantContinuation
                     | HostedRoundDisposition::Terminal,
                 ) => (
                     RoundDecision::Continue,
