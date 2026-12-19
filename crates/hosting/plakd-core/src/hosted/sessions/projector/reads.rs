@@ -560,7 +560,7 @@ fn read_part(part: &SessionTranscriptPart) -> Option<ReadPart> {
             canonical: canonical_name.as_str().to_owned(),
             exposed: exposed_name.as_str().to_owned(),
             arguments: Some(observation.arguments_preview().to_owned()),
-            parent_call_id: lineage.parent_call_id().map(|parent| parent.to_string()),
+            parent_call_id: None,
             cell_id: lineage.cell_id().map(str::to_owned),
             subject: observation.subject().map(str::to_owned),
         }),

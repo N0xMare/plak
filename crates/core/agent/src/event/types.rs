@@ -429,14 +429,11 @@ pub enum ToolCallerClass {
 /// [`ToolCallerClass::Direct`] with every other member absent.
 ///
 /// The canonical [`plakous_model::ToolCallerLineage`] remains the authority.
-/// `parent_call_id` named the owning marker call of the retired local
-/// composition; it is always absent and stays only for its serialized shape.
 #[derive(Clone, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolCallerLineageView {
     class: ToolCallerClass,
     cell_id: Option<Arc<str>>,
-    parent_call_id: Option<CallId>,
     nested_ordinal: Option<u32>,
     depth: Option<u16>,
 }

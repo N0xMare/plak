@@ -1130,10 +1130,6 @@ fn assert_direct_lineage(lineage: &ToolCallerLineageView, label: &str) {
         "{label} named an evaluator cell"
     );
     assert!(
-        lineage.parent_call_id().is_none(),
-        "{label} named an owning marker call"
-    );
-    assert!(
         lineage.nested_ordinal().is_none(),
         "{label} carried a nested ordinal"
     );

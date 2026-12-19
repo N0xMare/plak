@@ -185,12 +185,6 @@ impl ToolCallerLineageView {
         self.cell_id.as_deref()
     }
 
-    /// Returns the retired owning marker call; always `None`.
-    #[must_use]
-    pub const fn parent_call_id(&self) -> Option<CallId> {
-        self.parent_call_id
-    }
-
     /// Returns the one-based acceptance sequence within the owning cell.
     #[must_use]
     pub const fn nested_ordinal(&self) -> Option<u32> {

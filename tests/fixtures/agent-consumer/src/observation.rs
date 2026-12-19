@@ -15,22 +15,6 @@ pub(crate) fn surface_is_nameable() {
         ToolCallerLineageView::direct().class(),
         ToolCallerClass::Direct
     );
-    assert!(ToolCallerLineageView::direct().parent_call_id().is_none());
-}
-
-/// Correlates one nested tool observation to the marker call that owns its cell.
-///
-/// Tool lifecycle events carry caller lineage at every visibility, so an
-/// external consumer groups a programmatic cell without parsing display text.
-#[allow(dead_code)]
-pub(crate) fn owning_marker_call(event: &AgentEvent) -> Option<String> {
-    let lineage = event.kind().tool_caller_lineage()?;
-    match lineage.class() {
-        ToolCallerClass::Direct => None,
-        _ => lineage
-            .parent_call_id()
-            .map(|call_id| call_id.as_uuid().to_string()),
-    }
 }
 
 /// Names the tool lifecycle variants that carry lineage.

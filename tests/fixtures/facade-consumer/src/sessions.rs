@@ -33,7 +33,6 @@ pub(crate) fn surface_is_nameable() {
                 canonical_name,
                 exposed_name,
                 observation,
-                lineage.parent_call_id(),
                 lineage.cell_id(),
             );
         }
@@ -46,7 +45,6 @@ pub(crate) fn surface_is_nameable() {
             let _ = (
                 call_id,
                 observation,
-                lineage.parent_call_id(),
                 lineage.cell_id(),
             );
         }
