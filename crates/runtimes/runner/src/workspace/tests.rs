@@ -4,7 +4,7 @@ const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
 #[test]
 fn current_workspace_payloads_are_pinned() {
-    assert_eq!(crate::protocol::PROTOCOL_VERSION, 10);
+    assert_eq!(crate::protocol::PROTOCOL_VERSION, 11);
     let mut samples = vec![
         serde_json::to_value(WorkspaceOptions {
             roots: Some(vec!["/workspace".into()]),
@@ -66,7 +66,7 @@ fn current_workspace_payloads_are_pinned() {
     ] {
         samples.push(serde_json::to_value(Err::<String, _>(refusal)).unwrap());
     }
-    let pinned = include_str!("pinned/v10.jsonl")
+    let pinned = include_str!("pinned/v11.jsonl")
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .collect::<Vec<_>>();

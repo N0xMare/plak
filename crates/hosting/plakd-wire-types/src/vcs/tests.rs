@@ -1,6 +1,6 @@
 //! Identity goldens for the runner VCS protocol: the exact bytes of one
 //! value of every call and DTO. A runner and a hosted tree built from
-//! different revisions still speak runner protocol 10 only while these bytes
+//! different revisions still speak one runner protocol only while these bytes
 //! hold, so a changed line here is a wire change, never a refactor.
 
 use std::path::Path;

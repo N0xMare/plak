@@ -1,11 +1,11 @@
-//! The process-session payloads of each runner protocol version, pinned
+//! The process-session payloads of the current runner protocol, pinned
 //! beside the protocol crate's frames: a home-local runner binds any build of
 //! its protocol version (spec 01 §8.4), so a payload that changes without a
 //! `PROTOCOL_VERSION` bump would meet a peer that reads it differently. Every
 //! session request and answer this module encodes is sampled once, the start
 //! with and without its host's process context; a change fails this test
-//! until the version is bumped and the new payloads are pinned beside the old
-//! ones. A pinned file never changes.
+//! until the version is bumped and the new payloads are pinned in place of
+//! the old ones. A pinned file never changes under its version.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -28,19 +28,10 @@ use super::{
 };
 use crate::{JobStatus, JobStopReason, JobView};
 
-/// Each protocol version's session payloads, one JSON value per line.
-const PINNED: &[(u32, &str)] = &[
-    (1, include_str!("pinned/v1.jsonl")),
-    (2, include_str!("pinned/v2.jsonl")),
-    (3, include_str!("pinned/v3.jsonl")),
-    (4, include_str!("pinned/v4.jsonl")),
-    (5, include_str!("pinned/v5.jsonl")),
-    (6, include_str!("pinned/v6.jsonl")),
-    (7, include_str!("pinned/v7.jsonl")),
-    (8, include_str!("pinned/v8.jsonl")),
-    (9, include_str!("pinned/v9.jsonl")),
-    (10, include_str!("pinned/v10.jsonl")),
-];
+/// The protocol version the pinned payloads belong to.
+const PINNED_VERSION: u32 = 11;
+/// Its session payloads, one JSON value per line.
+const PINNED: &str = include_str!("pinned/v11.jsonl");
 
 fn session() -> JoinedProcessSessionId {
     JoinedProcessSessionId([7; 16])
@@ -277,18 +268,14 @@ fn encoded() -> String {
 #[test]
 fn a_session_payload_changes_only_with_a_protocol_version_bump() {
     let encoded = encoded();
-    let Some((_, pinned)) = PINNED
-        .iter()
-        .find(|(version, _)| *version == PROTOCOL_VERSION)
-    else {
-        panic!(
-            "protocol {PROTOCOL_VERSION} has no pinned session payloads: add \
-             pinned/v{PROTOCOL_VERSION}.jsonl holding exactly:\n{encoded}"
-        );
-    };
+    assert_eq!(
+        PINNED_VERSION, PROTOCOL_VERSION,
+        "protocol {PROTOCOL_VERSION} has no pinned session payloads: replace the fixture with \
+         pinned/v{PROTOCOL_VERSION}.jsonl holding exactly:\n{encoded}"
+    );
     assert!(
-        encoded == *pinned,
+        encoded == PINNED,
         "a session payload changed under protocol {PROTOCOL_VERSION}: bump PROTOCOL_VERSION \
-         and pin the new payloads beside the old ones. Now:\n{encoded}"
+         and pin the new payloads in place of the old ones. Now:\n{encoded}"
     );
 }

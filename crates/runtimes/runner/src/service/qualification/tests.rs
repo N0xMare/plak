@@ -359,41 +359,9 @@ async fn qualification_client_uses_only_workspace_reads_and_never_registers_a_ho
 }
 
 #[tokio::test]
-async fn paired_operator_controls_are_unsupported() {
-    let fixture = Fixture::new();
-    let bind = HostFrame::Bind(Bind {
-        host_id: "paired".into(),
-        host_instance: "instance".into(),
-        version: fixture.service.hello().version.clone(),
-        inspect: false,
-    });
-    let mut peer = Peer::connect(&fixture, bind).await;
-    let mut request = fixture.request(RunnerVerb::ProbeWorkspace);
-    request.class = RequestClass::OperatorControl {
-        namespace: crate::protocol::operator::OperatorNamespace {
-            state_key: "state".to_owned().try_into().unwrap(),
-            principal: "principal".to_owned().try_into().unwrap(),
-        },
-    };
-    request.operation.verb = "operator.terminal.open".into();
-    request.digest = request.operation.digest().unwrap();
-    peer.send(HostFrame::Request(request)).await;
-    assert!(matches!(peer.next().await,
-        RunnerFrame::Refused { refusal: Refusal::Unsupported { what }, .. }
-        if what == "operator.terminal.open"
-    ));
-}
-
-#[tokio::test]
 async fn qualification_refuses_every_non_build_request_class_without_recording_it() {
     let fixture = Fixture::new();
     for class in [
-        RequestClass::OperatorControl {
-            namespace: crate::protocol::operator::OperatorNamespace {
-                state_key: "state".to_owned().try_into().unwrap(),
-                principal: "principal".to_owned().try_into().unwrap(),
-            },
-        },
         RequestClass::EffectCall {
             call_id: "call".into(),
             attempt_id: "attempt".into(),

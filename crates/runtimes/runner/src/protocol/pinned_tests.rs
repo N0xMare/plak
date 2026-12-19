@@ -12,8 +12,8 @@ use crate::protocol::{
     capabilities, verbs,
 };
 
-const PINNED_VERSION: u32 = 10;
-const PINNED: &str = include_str!("pinned/v10.jsonl");
+const PINNED_VERSION: u32 = 11;
+const PINNED: &str = include_str!("pinned/v11.jsonl");
 
 #[test]
 fn obsolete_runner_frames_still_decode_for_inspection() {
@@ -62,7 +62,6 @@ fn version() -> VersionTriple {
 /// Names each variant, so a new one fails to compile until it has a sample.
 const fn class_variant(class: &RequestClass) -> &'static str {
     match class {
-        RequestClass::OperatorControl { .. } => "operator_control",
         RequestClass::EffectCall { .. } => "effect_call",
         RequestClass::BuildRead => "build_read",
         RequestClass::ProcessObservation { .. } => "process_observation",
@@ -138,7 +137,7 @@ const fn runner_variant(frame: &RunnerFrame) -> &'static str {
 fn request(class: RequestClass) -> Request {
     Request {
         request_id: "request".into(),
-        owner: (!matches!(class, RequestClass::OperatorControl { .. })).then(owner),
+        owner: Some(owner()),
         class,
         deadline_ms: Some(1),
         digest: "digest".into(),
@@ -161,14 +160,6 @@ fn stream(event: StreamEvent) -> StreamFrame {
 
 fn classes() -> Vec<RequestClass> {
     vec![
-        RequestClass::OperatorControl {
-            namespace: crate::protocol::operator::OperatorNamespace {
-                state_key: crate::protocol::operator::OperatorId::try_from("state".to_owned())
-                    .unwrap(),
-                principal: crate::protocol::operator::OperatorId::try_from("principal".to_owned())
-                    .unwrap(),
-            },
-        },
         RequestClass::EffectCall {
             call_id: "call".into(),
             attempt_id: "attempt".into(),
@@ -394,7 +385,7 @@ fn encoded() -> String {
     };
     assert_eq!(named(hosts.iter().map(host_variant).collect()), 14);
     assert_eq!(named(runners.iter().map(runner_variant).collect()), 19);
-    assert_eq!(named(classes().iter().map(class_variant).collect()), 6);
+    assert_eq!(named(classes().iter().map(class_variant).collect()), 5);
     assert_eq!(named(events().iter().map(event_variant).collect()), 3);
     assert_eq!(named(refusals().iter().map(refusal_variant).collect()), 7);
     let mut lines: Vec<Value> = Vec::new();
@@ -417,8 +408,7 @@ fn encoded() -> String {
         verbs::JOBS_ACK,
         verbs::SERVICE_SPAWN, verbs::SERVICE_TERMINATE,
     ]}));
-    lines.push(json!({"capabilities": [capabilities::WORKSPACE_VERBS, capabilities::STREAMS, capabilities::OPERATOR_PTY]}));
-    lines.push(json!({"operator_verbs": crate::protocol::operator::VERBS}));
+    lines.push(json!({"capabilities": [capabilities::WORKSPACE_VERBS, capabilities::STREAMS]}));
     let mut text = String::new();
     for line in lines {
         text.push_str(&line.to_string());

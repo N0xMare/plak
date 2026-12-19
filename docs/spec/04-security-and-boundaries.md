@@ -247,7 +247,7 @@ not owner or job authority.
 
 The uplink never answers or generates host frames. Idle carrier probes
 use hibernation auto-response and confer no application or owner
-liveness. Runner protocol v10 separates active-link liveness from explicit
+liveness. The runner protocol separates active-link liveness from explicit
 owner renewal (chapter 01 §8.4). Link loss discards link queues and
 credits; reconnect authenticates and binds anew, using existing exact
 runner-instance and owner-fenced reconciliation. Raw streams and input
@@ -314,10 +314,6 @@ not a foreign witness. No lease expiry, restart or downgrade revokes the
 ban. Never adopt PIDs or open foreign stores. Bare refusal/missing socket
 is transient: instance/inode change or a proven-free process lock is
 required for loss. Preserve known terminal facts and immutable producers.
-
-Runner protocol 10 reserves the operator namespace but serves no operator
-terminal; a paired runner refuses those requests unexecuted (chapter 01
-§8.4).
 
 ### 2.10 The web endpoint
 

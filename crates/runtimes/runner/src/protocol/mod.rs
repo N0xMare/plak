@@ -17,7 +17,6 @@
 
 pub mod frame;
 mod message;
-pub mod operator;
 mod owner;
 pub mod retention;
 
@@ -30,7 +29,7 @@ pub use message::{
 pub use owner::LineOwner;
 
 /// The exact protocol version for native binds (spec 01 §8.4).
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
 
 /// Stable stopped-foreground receipt identity, independent of the connection
 /// and owner generation. Another call reusing the PID cannot match it.

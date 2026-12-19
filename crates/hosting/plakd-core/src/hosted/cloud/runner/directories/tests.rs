@@ -231,7 +231,7 @@ async fn a_listing_is_one_unkeyed_read_on_a_bound_connection_that_is_then_closed
 
 #[tokio::test(start_paused = true)]
 async fn a_runner_without_the_capability_is_sent_no_request() {
-    for capabilities in [&[][..], &["workspace-verbs", "streams", "operator-pty"][..]] {
+    for capabilities in [&[][..], &["workspace-verbs", "streams"][..]] {
         let runner = FakeRunner::new(capabilities, |_| panic!("no request is sent"));
         let answer = list(Some(&runner), &DirectoryQuery::default()).await;
         assert_eq!(answer, Ok(Directories::Unsupported));

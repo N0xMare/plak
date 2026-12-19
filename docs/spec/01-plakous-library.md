@@ -2692,21 +2692,17 @@ named on its execution environment at construction
 (`ExecutionEnvironment::with_line_owner`, from the job owner of Section 8.5).
 The direct local backend carries the owner, class and budget without reading
 them; they are the fence and idempotency key a runner checks once execution
-leaves the process (runner protocol v10, below). The owner a runner checks comes
+leaves the process (runner protocol v11, below). The owner a runner checks comes
 from the session's current job owner (Section 8.5), not from an owner a joined
 process service stored when it started. `LineOwner` lives in `plakous-tools`; it
 never enters `plakous-model`.
-
-**Operator controls.** Protocol 10 reserves the `OperatorControl` class and
-its namespace. The runner does not advertise operator terminals. On a paired
-bind it refuses these requests as `Unsupported` without executing them.
 
 A call whose `quiet_workspace` names a workspace is not served while a
 job or process session runs on a line
 rooted at or under it; the runner answers the extension's busy value
 instead (refresh preparation, chapter 03 Section 6.8).
 
-**Runner protocol v10.** `plakous_runner::protocol` owns native framing and
+**Runner protocol v11.** `plakous_runner::protocol` owns native framing and
 wire types; `crates/runtimes/runner/src/protocol/mod.rs` owns the version
 and bind triple. With `native`, the package serves an `ExecutionEnvironment`
 on the runner. Official hosting uses the hidden
@@ -3020,7 +3016,7 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   serializes with settlement before any next non-read. Prune gates with no
   live operation.
 - Leases are per host instance. Transfer establishes a lease deadline; an
-  explicit v10 renewal and matching reply fence renewal to the authenticated
+  explicit renewal and matching reply fence renewal to the authenticated
   current connection and exact holder instance. The host sends renewals
   only while it holds owner authority. Bind, reconnect, Ping, carrier
   keepalive, other frame traffic and merely remaining connected do not

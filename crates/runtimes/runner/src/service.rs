@@ -788,16 +788,7 @@ impl RunnerService {
         self.expire_leases(self.lease_now());
         match frame {
             HostFrame::Request(request) => {
-                if matches!(request.class, RequestClass::OperatorControl { .. }) {
-                    let _ = sender.send(refused(
-                        Some(request.request_id),
-                        crate::protocol::operator::OperatorRefusal::Unsupported {
-                            what: request.operation.verb,
-                        },
-                    ));
-                } else {
-                    self.admit(host, instance, connection, request, sender);
-                }
+                self.admit(host, instance, connection, request, sender);
             }
             HostFrame::Cancel { request_id } => {
                 let run = self.run_key(host, instance, request_id);

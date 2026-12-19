@@ -1,4 +1,4 @@
-//! The environment payloads of runner protocol 10, pinned beside the session
+//! The environment payloads of runner protocol 11, pinned beside the session
 //! and probe payloads: a home-local runner binds any build of its protocol
 //! version (spec 01 §8.4), so a payload that changes without a
 //! `PROTOCOL_VERSION` bump would meet a peer that reads it differently. Every
@@ -228,7 +228,7 @@ fn reencode(index: usize, value: Value) -> Value {
 
 #[test]
 fn current_environment_payloads_are_pinned() {
-    assert_eq!(PROTOCOL_VERSION, 10);
+    assert_eq!(PROTOCOL_VERSION, 11);
     let samples: Vec<Value> = [
         reads(),
         queries(),
@@ -245,10 +245,10 @@ fn current_environment_payloads_are_pinned() {
         .map(|value| value.to_string() + "\n")
         .collect::<String>();
     assert!(
-        encoded == include_str!("pinned/v10.jsonl"),
-        "protocol 10 environment payloads changed:\n{encoded}"
+        encoded == include_str!("pinned/v11.jsonl"),
+        "protocol 11 environment payloads changed:\n{encoded}"
     );
-    for (index, line) in include_str!("pinned/v10.jsonl").lines().enumerate() {
+    for (index, line) in include_str!("pinned/v11.jsonl").lines().enumerate() {
         let value: Value = serde_json::from_str(line).unwrap();
         assert_eq!(reencode(index, value.clone()), value, "line {index}");
     }

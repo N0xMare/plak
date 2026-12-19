@@ -12,8 +12,8 @@ use std::time::Duration;
 use plakous_model::{AttemptId, BranchId, CallId, CancellationToken, LineId, RunId};
 use plakous_runner::protocol::frame::{FrameReader, MAX_FRAME_BYTES, decode, encode};
 use plakous_runner::protocol::{
-    Bind, Hello, HostFrame, Operation, Refusal, Request, RequestClass, RunnerFrame, StreamEvent,
-    StreamFrame, TransferOwner, VersionTriple,
+    Bind, Hello, HostFrame, Operation, PROTOCOL_VERSION, Refusal, Request, RequestClass,
+    RunnerFrame, StreamEvent, StreamFrame, TransferOwner, VersionTriple,
 };
 use plakous_runner::{
     ClientWindows, ConnectError, Loopback, RunnerIdentity, RunnerLimits, RunnerService,
@@ -2587,13 +2587,14 @@ async fn idle_host_renews_from_the_advertised_lease_and_only_on_the_same_runner(
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_obsolete_v9_peer_can_only_inspect() {
+async fn a_peer_of_the_previous_protocol_can_only_inspect() {
+    let previous = PROTOCOL_VERSION - 1;
     let root = tempfile::tempdir().unwrap();
     let service = service(root.path());
     let mut obsolete = bind("obsolete");
-    obsolete.version.protocol = 9;
+    obsolete.version.protocol = previous;
     let (mut work, hello) = Raw::open(&service).await;
-    assert_eq!(hello.version.protocol, 10);
+    assert_eq!(hello.version.protocol, PROTOCOL_VERSION);
     assert_eq!(
         work.ask(HostFrame::Bind(obsolete.clone())).await,
         RunnerFrame::Refused {
@@ -2615,11 +2616,11 @@ async fn an_obsolete_v9_peer_can_only_inspect() {
         }
     );
     let mut old_hello = hello;
-    old_hello.version.protocol = 9;
+    old_hello.version.protocol = previous;
     let (stream, _peer) = fake_runner(&old_hello).await;
     assert!(matches!(
         plakous_runner::RunnerClient::connect(stream, bind("current"), ClientWindows::default()).await,
-        Err(ConnectError::VersionMismatch { runner }) if runner.protocol == 9
+        Err(ConnectError::VersionMismatch { runner }) if runner.protocol == previous
     ));
     let (stream, mut peer) = fake_runner(&old_hello).await;
     let (client, _) =

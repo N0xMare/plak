@@ -416,8 +416,8 @@ class ReleaseClosureTests(unittest.TestCase):
 
         for package, fixture in (
             ("plakous-providers", "src/gateway/protocol/pinned/v1.jsonl"),
-            ("plakous-runner", "src/protocol/pinned/v10.jsonl"),
-            ("plakous-tools", "src/environment/backend/changes/pinned/v10.jsonl"),
+            ("plakous-runner", "src/protocol/pinned/v11.jsonl"),
+            ("plakous-tools", "src/environment/backend/changes/pinned/v11.jsonl"),
             (
                 "plakous-agent",
                 "src/runtime/durable/tests/pending_decisions/base_files_descriptions.json",

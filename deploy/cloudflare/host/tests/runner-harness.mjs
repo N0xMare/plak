@@ -1,6 +1,6 @@
 // Offline runner-link tests for the hosted Line under workerd: the Line's
 // coding tools reach `FakeRunner` through the real runner-link relay object
-// over the pinned edge carrier. The fake runner speaks runner protocol v10
+// over the pinned edge carrier. The fake runner speaks runner protocol v11
 // from JavaScript: a keyed journal of effects and owner controls, owner
 // leases, instruction reads, process sessions with foreground calls and
 // promoted jobs, and their terminals. Only its carrier end is the Rust
