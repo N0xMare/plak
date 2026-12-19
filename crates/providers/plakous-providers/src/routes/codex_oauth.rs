@@ -12,7 +12,6 @@ pub use resolver::*;
 mod error;
 use super::openai_api::{OPENAI_API, usage_error};
 pub use super::openai_api::{OpenAiImages as CodexImages, OpenAiRetrieval as CodexRetrieval};
-pub use super::openai_support::CODEX_HOSTED_RETRIEVAL;
 use crate::codec::{LowerError, responses::compat};
 use crate::registry::{
     AuthSpec, Compat, HeaderList, Instructions, RecordSpec, RequestCx, ResponsesCompat, RouteHooks,

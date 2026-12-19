@@ -7,7 +7,6 @@ mod listing;
 mod ports;
 mod types;
 
-pub use super::openai_support::OPENAI_API_HOSTED_RETRIEVAL;
 use crate::auth::custody::{
     AccountFacts, CredentialCustodian, CredentialFields, CustodyError, CustodyFuture, CustodySlot,
     CustodyStatus, ExpectedFence, IdentityDigest, KeyHeaderForm, PinQuery, RefreshRequest,

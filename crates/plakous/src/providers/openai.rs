@@ -5,11 +5,13 @@ pub use crate::responses_retrieval::OpenAiRetrievalPort;
 pub use plakous_providers::codec::responses::{
     ResponsesProviderConfigurationError, ResponsesStreamLimitError, ResponsesStreamLimits,
 };
-pub use plakous_providers::routes::codex_oauth::{
-    CODEX_HOSTED_RETRIEVAL, CODEX_IMAGE_EDITS_PATH, CODEX_IMAGE_GENERATIONS_PATH,
-    CODEX_IMAGE_MODEL, OPENAI_CHATGPT_ORIGIN, OPENAI_CODEX_RESPONSES_PATH,
+pub use plakous_providers::hosted_retrieval::{
+    CODEX_HOSTED_RETRIEVAL, OPENAI_API_HOSTED_RETRIEVAL,
 };
-pub use plakous_providers::routes::openai_api::OPENAI_API_HOSTED_RETRIEVAL;
+pub use plakous_providers::routes::codex_oauth::{
+    CODEX_IMAGE_EDITS_PATH, CODEX_IMAGE_GENERATIONS_PATH, CODEX_IMAGE_MODEL, OPENAI_CHATGPT_ORIGIN,
+    OPENAI_CODEX_RESPONSES_PATH,
+};
 pub use plakous_providers::routes::openai_api::OPENAI_PLATFORM_MODEL_MANIFEST_REVIEW_DUE_AT_UNIX_SECONDS;
 #[cfg(feature = "gateway-client")]
 pub use plakous_providers::routes::openai_api::OPENAI_PLATFORM_ORIGIN;

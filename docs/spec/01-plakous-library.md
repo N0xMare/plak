@@ -4421,7 +4421,7 @@ fetch to one use, and applies the admitted lowest effort when mandatory.
 At most three `pause_turn` continuations send the paused assistant content
 back unchanged. See
 `crates/providers/plakous-providers/src/codec/side.rs` and
-`crates/providers/plakous-providers/src/routes/anthropic_hosted.rs`.
+`crates/providers/plakous-providers/src/hosted_retrieval.rs`.
 
 OpenRouter offers only web search. It uses Chat Completions even when the main
 exchange does not. It disables fallback, requires parameters, keeps the
@@ -4448,11 +4448,10 @@ refresh and grant revalidation with an inference permit. It sends no
 conversation ID header. Codex uses its isolated search endpoint with a fresh
 physical binding, credential preflight and permit; it retains output and
 sources but drops encrypted output. Request fields and port shapes live in
-`crates/providers/plakous-providers/src/codec/side.rs`; each route's support
-table lives in `crates/providers/plakous-providers/src/routes/openai_support.rs`
-and `crates/providers/plakous-providers/src/routes/xai_hosted.rs`. A future exact
-outcome locator is a read-only API-route recovery path, never replay
-permission.
+`crates/providers/plakous-providers/src/codec/side.rs`; every route's support
+table lives in `crates/providers/plakous-providers/src/hosted_retrieval.rs`. A
+future exact outcome locator is a read-only API-route recovery path, never
+replay permission.
 
 Once hosted work with side effects may have started, transport loss, malformed
 completion, container expiry, or ambiguous continuation MUST suppress automatic

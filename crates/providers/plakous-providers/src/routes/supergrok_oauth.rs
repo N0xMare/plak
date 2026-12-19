@@ -30,7 +30,6 @@ use crate::transport::Headers;
 pub use super::xai_api::{
     IMAGE_EDITS_PATH, IMAGE_GENERATIONS_PATH, WIRE_DOMAIN, XaiImages, XaiRetrieval,
 };
-pub use super::xai_hosted::SUPERGROK_HOSTED_RETRIEVAL;
 pub use usage::decode_grok_subscription_usage;
 
 /// The persisted route id.

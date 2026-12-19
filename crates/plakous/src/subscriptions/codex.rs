@@ -376,7 +376,7 @@ impl NativeVertical for Vertical {
         }
     }
     fn hosted_retrieval(&self) -> plakous_model::HostedRetrievalTable {
-        openai::CODEX_HOSTED_RETRIEVAL
+        plakous_providers::hosted_retrieval::CODEX_HOSTED_RETRIEVAL
     }
     fn maximum_output_tokens(&self, _model: &str) -> Option<u32> {
         None

@@ -103,8 +103,6 @@ pub const OPENROUTER_UPSTREAM_PINS: &[UpstreamPin] = &[
     OPENROUTER_KEY_PIN,
 ];
 
-pub use super::openrouter_support::OPENROUTER_HOSTED_RETRIEVAL;
-
 const IMAGE_MAXIMUM: Option<u64> = Some(plakous_model::CONSERVATIVE_IMAGE_MAX_TOKENS);
 
 const fn row(

@@ -1,20 +1,21 @@
 pub use crate::responses_images::XaiImagePort;
 pub use crate::responses_retrieval::XaiRetrievalPort;
+pub use plakous_providers::hosted_retrieval::{
+    SUPERGROK_HOSTED_RETRIEVAL, XAI_API_HOSTED_RETRIEVAL,
+};
 pub use plakous_providers::routes::supergrok_oauth::{
-    SUPERGROK_ALLOW_TOOL_RESULT_IMAGES, SUPERGROK_HOSTED_RETRIEVAL,
-    SUPERGROK_REFERENCE_CLIENT_VERSION, SUPERGROK_RESPONSES_ORIGIN, SUPERGROK_RESPONSES_PATH,
-    SuperGrokResponsesDialect, XaiGrokSubscriptionRoute, grok_max_output_tokens,
-    supergrok_tool_image_adapter_revision,
+    SUPERGROK_ALLOW_TOOL_RESULT_IMAGES, SUPERGROK_REFERENCE_CLIENT_VERSION,
+    SUPERGROK_RESPONSES_ORIGIN, SUPERGROK_RESPONSES_PATH, SuperGrokResponsesDialect,
+    XaiGrokSubscriptionRoute, grok_max_output_tokens, supergrok_tool_image_adapter_revision,
 };
 pub use plakous_providers::routes::xai_api::{
-    ApiKey, XAI_API_HOSTED_RETRIEVAL, XAI_IMAGE_MODEL, XAI_PLATFORM_GROK_46_CONTEXT_TOKENS,
-    XAI_PLATFORM_GROK_46_MODEL, XAI_PLATFORM_MAX_OUTPUT_TOKENS,
-    XAI_PLATFORM_REVIEW_DUE_AT_UNIX_SECONDS, XaiApiModel, XaiApiModelError, XaiApiModelStatus,
-    XaiImages, XaiListedModel, XaiPlatformApiKeyAuthority, XaiPlatformApiKeyRequest,
-    XaiPlatformBuildError, XaiPlatformKeyGeneration, XaiPlatformKeySource, XaiPlatformModel,
-    XaiRetrieval, accept_xai_listed_models, list_xai_api_models, lowest_responses_effort,
-    xai_api_bundled_listing, xai_api_key_fingerprint, xai_api_key_generation, xai_api_models,
-    xai_platform_selection, xai_platform_selection_for,
+    ApiKey, XAI_IMAGE_MODEL, XAI_PLATFORM_GROK_46_CONTEXT_TOKENS, XAI_PLATFORM_GROK_46_MODEL,
+    XAI_PLATFORM_MAX_OUTPUT_TOKENS, XAI_PLATFORM_REVIEW_DUE_AT_UNIX_SECONDS, XaiApiModel,
+    XaiApiModelError, XaiApiModelStatus, XaiImages, XaiListedModel, XaiPlatformApiKeyAuthority,
+    XaiPlatformApiKeyRequest, XaiPlatformBuildError, XaiPlatformKeyGeneration,
+    XaiPlatformKeySource, XaiPlatformModel, XaiRetrieval, accept_xai_listed_models,
+    list_xai_api_models, lowest_responses_effort, xai_api_bundled_listing, xai_api_key_fingerprint,
+    xai_api_key_generation, xai_api_models, xai_platform_selection, xai_platform_selection_for,
 };
 /// A configured xAI route model.
 pub type XaiLanguageModel = plakous_providers::seam::RouteModel;

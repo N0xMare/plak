@@ -342,7 +342,7 @@ impl NativeVertical for Vertical {
     }
 
     fn hosted_retrieval(&self) -> plakous_model::HostedRetrievalTable {
-        anthropic::CLAUDE_OAUTH_HOSTED_RETRIEVAL
+        plakous_providers::hosted_retrieval::CLAUDE_OAUTH_HOSTED_RETRIEVAL
     }
 
     fn maximum_output_tokens(&self, model: &str) -> Option<u32> {

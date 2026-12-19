@@ -175,7 +175,7 @@ impl NativeVertical for Vertical {
     }
 
     fn hosted_retrieval(&self) -> plakous_model::HostedRetrievalTable {
-        xai::SUPERGROK_HOSTED_RETRIEVAL
+        plakous_providers::hosted_retrieval::SUPERGROK_HOSTED_RETRIEVAL
     }
 
     fn maximum_output_tokens(&self, model: &str) -> Option<u32> {

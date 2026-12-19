@@ -24,9 +24,6 @@ pub mod anthropic {
         AnthropicLanguageModel, AnthropicRetrieval, CLAUDE_SONNET_5_MODEL_ID,
         list_models as list_anthropic_api_models_over,
     };
-    pub use crate::routes::anthropic_hosted::{
-        ANTHROPIC_API_HOSTED_RETRIEVAL, CLAUDE_OAUTH_HOSTED_RETRIEVAL,
-    };
     #[cfg(all(feature = "anthropic-native-auth", not(target_arch = "wasm32")))]
     pub use crate::routes::claude_oauth::ClaudeOAuthLogin;
     #[cfg(not(target_arch = "wasm32"))]
@@ -60,8 +57,8 @@ pub mod codec;
 pub mod dispatch;
 #[cfg(feature = "gateway-protocol")]
 pub mod gateway;
-/// Release-qualified retrieval tables without provider transports.
-#[cfg(feature = "hosted-retrieval")]
+/// Release-qualified retrieval tables, also without provider transports.
+#[cfg(any(feature = "hosted-retrieval", feature = "dispatch"))]
 pub mod hosted_retrieval;
 #[cfg(all(
     feature = "dispatch",
@@ -128,10 +125,10 @@ pub mod xai {
     ))]
     pub use crate::routes::supergrok_oauth::usage_probe;
     pub use crate::routes::supergrok_oauth::{
-        CREDENTIAL_HEADERS as SUPERGROK_CREDENTIAL_HEADERS, SUPERGROK_HOSTED_RETRIEVAL,
-        SUPERGROK_REFERENCE_CLIENT_VERSION, SUPERGROK_RESPONSES_DIALECT,
-        UPSTREAM_PINS as SUPERGROK_UPSTREAM_PINS, XAI_GROK_BUILD_SOURCE_REVISION,
-        XAI_GROK_COMPATIBILITY_PROFILE, XAI_RESPONSES_ADAPTER_REVISION, grok_max_output_tokens,
+        CREDENTIAL_HEADERS as SUPERGROK_CREDENTIAL_HEADERS, SUPERGROK_REFERENCE_CLIENT_VERSION,
+        SUPERGROK_RESPONSES_DIALECT, UPSTREAM_PINS as SUPERGROK_UPSTREAM_PINS,
+        XAI_GROK_BUILD_SOURCE_REVISION, XAI_GROK_COMPATIBILITY_PROFILE,
+        XAI_RESPONSES_ADAPTER_REVISION, grok_max_output_tokens,
     };
     #[cfg(feature = "xai-native-auth")]
     pub use crate::routes::supergrok_oauth::{

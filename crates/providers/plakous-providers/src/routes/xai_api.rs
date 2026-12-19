@@ -21,8 +21,6 @@ use crate::registry::{
 };
 use crate::transport::Headers;
 
-pub use super::xai_hosted::XAI_API_HOSTED_RETRIEVAL;
-
 /// The persisted route id.
 pub const ROUTE: &str = "xai.platform_api_key";
 /// The persisted protocol id.

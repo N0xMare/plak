@@ -16,18 +16,19 @@ use plakous_providers::transport::Limits;
 use plakous_providers::transport::RouteTransport;
 
 pub use crate::openrouter_retrieval::OpenRouterRetrievalPort;
+pub use plakous_providers::hosted_retrieval::OPENROUTER_HOSTED_RETRIEVAL;
 pub use plakous_providers::routes::openrouter::{
-    ApiKey, OPENROUTER_CHAT_PROTOCOL_ID, OPENROUTER_HOSTED_RETRIEVAL,
-    OPENROUTER_MESSAGES_PROTOCOL_ID, OPENROUTER_RESPONSES_PROTOCOL_ID, OpenRouterApiKeySelection,
-    OpenRouterAuthError, OpenRouterChatBuildError, OpenRouterChatDiscoveryConfig,
-    OpenRouterChatDiscoveryError, OpenRouterChatEndpointCandidate, OpenRouterChatModelEvidence,
-    OpenRouterChatProfile, OpenRouterChatReasoningAlias, OpenRouterChatReasoningReplay,
-    OpenRouterCredentialBinding, OpenRouterCredentialPurpose, OpenRouterCredentialRequest,
-    OpenRouterKeyGeneration, OpenRouterKeySource, OpenRouterKeyUsage, OpenRouterKeyUsageError,
-    OpenRouterMessagesBuildError, OpenRouterReasoningFacts, OpenRouterResponsesBuildError,
-    OpenRouterRetentionPolicy, OpenRouterRetrieval, OpenRouterRouteError,
-    OpenRouterToolChoiceModes, StaticOpenRouterKeySource, decode_openrouter_key_usage,
-    static_openrouter_api_key_source, static_openrouter_api_key_source_with_generation_binding,
+    ApiKey, OPENROUTER_CHAT_PROTOCOL_ID, OPENROUTER_MESSAGES_PROTOCOL_ID,
+    OPENROUTER_RESPONSES_PROTOCOL_ID, OpenRouterApiKeySelection, OpenRouterAuthError,
+    OpenRouterChatBuildError, OpenRouterChatDiscoveryConfig, OpenRouterChatDiscoveryError,
+    OpenRouterChatEndpointCandidate, OpenRouterChatModelEvidence, OpenRouterChatProfile,
+    OpenRouterChatReasoningAlias, OpenRouterChatReasoningReplay, OpenRouterCredentialBinding,
+    OpenRouterCredentialPurpose, OpenRouterCredentialRequest, OpenRouterKeyGeneration,
+    OpenRouterKeySource, OpenRouterKeyUsage, OpenRouterKeyUsageError, OpenRouterMessagesBuildError,
+    OpenRouterReasoningFacts, OpenRouterResponsesBuildError, OpenRouterRetentionPolicy,
+    OpenRouterRetrieval, OpenRouterRouteError, OpenRouterToolChoiceModes,
+    StaticOpenRouterKeySource, decode_openrouter_key_usage, static_openrouter_api_key_source,
+    static_openrouter_api_key_source_with_generation_binding,
 };
 
 /// A bounded OpenRouter connection owning one exact route and HTTP client.
