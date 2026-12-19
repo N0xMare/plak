@@ -106,6 +106,36 @@ pub trait HomeHost {
         line: &'a str,
         call: &'a str,
     ) -> LocalFuture<'a, Result<Option<String>>>;
+
+    /// `tree`'s fork source (JSON), or none while its root is busy.
+    fn fork_source<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>>;
+
+    /// `line`'s export reply for its committed `head`, as the line wrote it.
+    fn export_history<'a>(
+        &'a self,
+        line: &'a str,
+        head: &'a str,
+    ) -> LocalFuture<'a, Result<String>>;
+
+    /// `line`'s answer (JSON) to the paid compaction `operation`.
+    fn compact<'a>(
+        &'a self,
+        line: &'a str,
+        operation: &'a str,
+    ) -> LocalFuture<'a, Result<Option<String>>>;
+
+    /// Whether `tree` was quiet and now closes its lines for a delete.
+    fn close_for_delete<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<bool>>;
+
+    /// `tree`'s root line object, once it has one.
+    fn root_line<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>>;
+
+    /// Has `line` deliver its committed facts now; answers whether no
+    /// turn runs.
+    fn deliver_now<'a>(&'a self, line: &'a str) -> LocalFuture<'a, Result<bool>>;
+
+    /// Has the deleted `tree` erase itself and its lines.
+    fn forget<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<()>>;
 }
 
 /// Work the Home binding still does itself. Each operation goes once its
@@ -165,6 +195,16 @@ pub trait HomeBinding: HomeHost {
 
     /// Tells the other connections attached to `tree` that it was released.
     fn released(&self, socket: &Self::Socket, tree: &str);
+
+    /// Reserves and delivers a fork of an idle root.
+    fn fork<'a>(
+        &'a self,
+        identity: &'a IngressIdentity,
+        request: &'a ForkRequest,
+    ) -> LocalFuture<'a, Result<SessionCreation>>;
+
+    /// Drops the deleted `tree`'s hold on the history it was imported from.
+    fn release_import<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<()>>;
 }
 
 /// A topology request an attached root sends about one of its nodes.
@@ -200,6 +240,23 @@ pub struct Submitted {
     /// The receipt.
     #[serde(flatten)]
     pub receipt: SessionStop,
+}
+
+/// A fork of an idle root, in the encoding of [`super::ForkSession`]. The
+/// source passes through as the source's Tree wrote it.
+#[derive(Debug, Serialize)]
+pub struct ForkRequest {
+    /// Client UUID for this fork action.
+    pub request_id: String,
+    /// The source session's tree.
+    pub tree_id: String,
+    /// The account the client expects the fork to keep, if it named one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// The source root's head and frozen binding.
+    pub source: Value,
+    /// The source line's seed commitment for that head.
+    pub history_digest: String,
 }
 
 /// One socket's state, saved on the socket across hibernation. The field
@@ -816,6 +873,179 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                 self.call_detail(&node, session_id, call_id, agent_id)
                     .await?;
             }
+            Request::Delete { session } => self.delete(session).await?,
+            Request::Compact { attachment } => {
+                let Some(node) = self.root(attachment)? else {
+                    return Ok(());
+                };
+                let Some(line) = node.line() else {
+                    self.refuse(root_only())?;
+                    return Ok(());
+                };
+                // The operation is fixed by this request, so a retried
+                // request names the same single paid compaction.
+                let operation = format!("compact:{}", self.operation_id()?);
+                let answer = self.sockets.host.compact(line, &operation).await?;
+                let answer: Option<Value> =
+                    answer.map(|text| serde_json::from_str(&text)).transpose()?;
+                let id = self.request_id()?;
+                let frame = match answer
+                    .as_ref()
+                    .and_then(|answer| answer.get("kind")?.as_str())
+                {
+                    Some("accepted") => frames::ok(id, wire::Answer::Accepted { duplicate: false }),
+                    Some("busy" | "in_flight") => {
+                        frames::unavailable(id, "compaction waits for an idle session")
+                    }
+                    Some("nothing") => frames::unavailable(id, "nothing to compact yet"),
+                    _ => frames::reply_refused(id),
+                };
+                self.answer(frame?)?;
+            }
+            Request::Fork {
+                attachment,
+                client_id,
+                account,
+            } => {
+                let Some(node) = self.root(attachment)? else {
+                    return Ok(());
+                };
+                self.fork(&node, client_id, account).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Forks the attached idle `node`: its root line exports its committed
+    /// head, and the fork's line admits only a history matching that
+    /// export's commitment.
+    async fn fork(
+        &mut self,
+        node: &Attached,
+        client_id: wire::ClientDraftId,
+        account: Option<String>,
+    ) -> Result<()> {
+        const BUSY: &str = "fork waits for an idle session";
+        let sockets = self.sockets;
+        let id = self.request_id()?;
+        let Some(source) = sockets.host.fork_source(&node.tree_id).await? else {
+            self.answer(frames::unavailable(id, BUSY)?)?;
+            return Ok(());
+        };
+        // The source passes through as the Tree wrote it; only its root
+        // line and head are read.
+        let source: Value = serde_json::from_str(&source)?;
+        let head = SourceHead::deserialize(&source)?;
+        let line = format!("line:{}", head.source_line);
+        let exported = sockets
+            .host
+            .export_history(&line, &head.source_head)
+            .await?;
+        // Only the reply's verdict is read; the document passes through.
+        let exported: ExportReply = serde_json::from_str(&exported)?;
+        // A line that is not admitted answers with its admission instead.
+        if exported.refused.is_none() && exported.export.is_none() {
+            return Err(Error::Protocol(
+                "a line's export reply is neither an export nor a refusal",
+            ));
+        }
+        if exported.refused.is_some_and(|refused| refused.processes) {
+            let detail = "fork waits for the session's background processes to end";
+            self.answer(frames::unavailable(id, detail)?)?;
+            return Ok(());
+        }
+        let Some(export) = exported.export else {
+            self.answer(frames::unavailable(id, BUSY)?)?;
+            return Ok(());
+        };
+        let request = ForkRequest {
+            request_id: client_id.to_string(),
+            tree_id: node.tree_id.clone(),
+            account: account.filter(|account| !account.is_empty()),
+            source,
+            history_digest: export.history_digest,
+        };
+        let identity = self.identity();
+        match sockets.host.fork(&identity, &request).await? {
+            SessionCreation::Created { tree_id, .. } => {
+                let node_address = wire::NodeAddress {
+                    tree_id: tree_id.clone(),
+                    agent_id: tree_id.clone(),
+                };
+                if self.ok(wire::Answer::Moved { node: node_address })? {
+                    let moved = frames::moved(node.attachment, tree_id, Some(request.request_id))?;
+                    self.send(&[moved])?;
+                    self.connection.node = None;
+                }
+            }
+            result => {
+                self.answer(frames::creation(id, result)?)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Deletes the listed `session` once its tree is quiet. A root prompt
+    /// its line has not started, say while a gateway outage holds it, is
+    /// withdrawn so the session closes. A turn the line already ended may
+    /// not have reached the tree yet: its terminal waits out a failed
+    /// delivery's backoff. Either way the line delivers now, briefly.
+    async fn delete(&mut self, session: String) -> Result<()> {
+        let sockets = self.sockets;
+        let host = &sockets.host;
+        let tree = sockets.run(|home| Ok(home.find_session(&session)?.map(|(_, tree, _)| tree)))?;
+        let Some(tree) = tree else {
+            self.refuse(RequestRefusal::UnknownSession)?;
+            return Ok(());
+        };
+        if sockets.run(|home| home.has_pending_tree_outbox(&tree))? {
+            self.refuse(busy(session))?;
+            return Ok(());
+        }
+        let mut closed = host.close_for_delete(&tree).await?;
+        if !closed && let Some(line) = host.root_line(&tree).await? {
+            // A line that cannot answer leaves the session busy. Follow-ups
+            // a paused drain holds start only if the operator resumes it;
+            // deleting the session drops them.
+            let withdrawn = host.edit_queue(&line, &QueueEdit::Withdraw).await;
+            let discarded = host.edit_queue(&line, &QueueEdit::DiscardHeld).await;
+            let applied = [withdrawn, discarded]
+                .into_iter()
+                .any(|edit| matches!(edit, Ok(Some(true))));
+            let end = host.now_ms() + DELETE_WAIT_MS;
+            while !closed && host.now_ms() < end {
+                let idle = host.deliver_now(&line).await.unwrap_or(false);
+                // A turn still running keeps the session busy.
+                if !applied && !idle {
+                    break;
+                }
+                closed = host.close_for_delete(&tree).await?;
+                if !closed {
+                    host.sleep(STOP_POLL_MS).await;
+                }
+            }
+        }
+        if !closed {
+            self.refuse(busy(session))?;
+            return Ok(());
+        }
+        let now = host.now_ms();
+        match sockets.run(|home| home.delete_session(&session, now))? {
+            LifecycleResult::Deleted { tree_id, session } => {
+                // Only a committed deletion erases the Tree and its Lines;
+                // the session stays deleted if either fails.
+                let _ = host.forget(&tree_id).await;
+                let _ = host.release_import(&tree_id).await;
+                self.release(&tree)?;
+                host.directory_changed(&tree_id);
+                self.ok(wire::Answer::Deleted { session })?;
+            }
+            LifecycleResult::Busy => {
+                self.refuse(busy(session))?;
+            }
+            _ => {
+                self.refuse(RequestRefusal::UnknownSession)?;
+            }
         }
         Ok(())
     }
@@ -1325,6 +1555,9 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
     }
 }
 
+/// How long a delete waits for its root line to settle.
+const DELETE_WAIT_MS: i64 = 5_000;
+
 /// How long a session stop waits for its turn to end, and how often it looks.
 const STOP_WAIT_MS: i64 = 2_000;
 const STOP_POLL_MS: u32 = 100;
@@ -1337,6 +1570,48 @@ const MAX_CALL_ID: usize = 128;
 struct View {
     #[serde(default)]
     frames: Vec<String>,
+}
+
+/// Where a fork source's history is.
+#[derive(Deserialize)]
+struct SourceHead {
+    source_line: String,
+    source_head: String,
+}
+
+/// The verdict of a line's export reply; the rest passes through unread.
+#[derive(Deserialize)]
+struct ExportReply {
+    #[serde(default)]
+    refused: Option<ExportRefusal>,
+    #[serde(default)]
+    export: Option<ExportedHead>,
+}
+
+#[derive(Deserialize)]
+struct ExportRefusal {
+    #[serde(default)]
+    processes: bool,
+}
+
+#[derive(Deserialize)]
+struct ExportedHead {
+    history_digest: String,
+}
+
+/// The refusal of a session the operator may not end while it is busy.
+fn busy(session: String) -> RequestRefusal {
+    RequestRefusal::SessionLifecycleRefused {
+        session,
+        reason: wire::LifecycleReason::Busy {
+            turn: true,
+            children: Vec::new(),
+            children_truncated: false,
+            processes: Vec::new(),
+            processes_truncated: false,
+            state_unknown: false,
+        },
+    }
 }
 
 /// The refusal of an intent only a root attachment may send.

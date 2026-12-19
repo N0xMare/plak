@@ -54,16 +54,6 @@ pub(super) enum Action {
         node: NodeAddress,
         retained: Option<v14::RetainedRevision>,
     },
-    /// Guarded deletion of an idle session.
-    Delete { session: String },
-    /// Compact the attached line's head once it is idle.
-    Compact { attachment: AttachmentId },
-    /// Fork the attached idle root into a new session.
-    Fork {
-        attachment: AttachmentId,
-        client_id: wire::ClientDraftId,
-        account: Option<String>,
-    },
     /// Change one queued follow-up under its observed revision.
     Queue {
         attachment: AttachmentId,
@@ -131,6 +121,16 @@ pub(super) enum Request {
         session_id: String,
         call_id: String,
         agent_id: Option<String>,
+    },
+    /// Guarded deletion of an idle session.
+    Delete { session: String },
+    /// Compact the attached line's head once it is idle.
+    Compact { attachment: AttachmentId },
+    /// Fork the attached idle root into a new session.
+    Fork {
+        attachment: AttachmentId,
+        client_id: wire::ClientDraftId,
+        account: Option<String>,
     },
     /// Read the directory.
     List(DirectoryRead),
@@ -366,7 +366,7 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
         Op::ArchiveSession { session, archived } => {
             return Ok(Request::Archive { session, archived }.into());
         }
-        Op::DeleteSession { session, .. } => Action::Delete { session },
+        Op::DeleteSession { session, .. } => return Ok(Request::Delete { session }.into()),
         Op::StopSession { session } => return Ok(Request::Stop { session }.into()),
         Op::ReleaseSession { session } => return Ok(Request::Release { session }.into()),
         Op::Intent {
@@ -432,17 +432,20 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
                 agent_id,
                 id: process,
             } => return stop_processes(id, attachment, Some(agent_id), process, false),
-            SessionIntent::Compact => Action::Compact { attachment },
+            SessionIntent::Compact => return Ok(Request::Compact { attachment }.into()),
             // The fork's own compaction is a separate request once it attaches.
             SessionIntent::ForkSession {
                 account,
                 compact: false,
             } => match client_id {
-                Some(client_id) => Action::Fork {
-                    attachment,
-                    client_id,
-                    account,
-                },
+                Some(client_id) => {
+                    return Ok(Request::Fork {
+                        attachment,
+                        client_id,
+                        account,
+                    }
+                    .into());
+                }
                 None => {
                     return Ok(Request::reply(
                         malformed(id, "fork requires client_id")?,
@@ -623,33 +626,12 @@ fn not_supported(id: RequestId) -> Result<String, WireError> {
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Reply {
     Accepted,
-    Deleted {
-        session: String,
-    },
-    BusySession {
-        session: String,
-    },
     NotAttached,
-    RefusedForRole {
-        row: String,
-    },
-    CompactBusy,
-    NothingToCompact,
-    ForkBusy,
-    ForkProcesses,
-    /// A created fork; any other result answers as a `creation`.
-    Forked {
-        tree_id: String,
-    },
+    RefusedForRole { row: String },
     UnknownNode,
-    UnknownSession,
     Refused,
-    Malformed,
     DuplicatePending,
     Unsupported,
-    Creation {
-        result: SessionCreation,
-    },
 }
 
 /// Encode a binding response using the same response algebra as native.
@@ -657,43 +639,10 @@ pub fn reply(id: RequestId, reply: &str) -> Result<String, WireError> {
     let reply: Reply = wire::decode_line(reply)?;
     match reply {
         Reply::Accepted => ok(id, Answer::Accepted { duplicate: false }),
-        Reply::Deleted { session } => ok(id, Answer::Deleted { session }),
-        Reply::BusySession { session } => refused(
-            id,
-            RequestRefusal::SessionLifecycleRefused {
-                session,
-                reason: wire::LifecycleReason::Busy {
-                    turn: true,
-                    children: Vec::new(),
-                    children_truncated: false,
-                    processes: Vec::new(),
-                    processes_truncated: false,
-                    state_unknown: false,
-                },
-            },
-        ),
         Reply::NotAttached => refused(id, RequestRefusal::NotAttached),
-        Reply::CompactBusy => unavailable(id, "compaction waits for an idle session"),
-        Reply::NothingToCompact => unavailable(id, "nothing to compact yet"),
-        Reply::ForkBusy => unavailable(id, "fork waits for an idle session"),
-        Reply::ForkProcesses => unavailable(
-            id,
-            "fork waits for the session's background processes to end",
-        ),
-        Reply::Forked { tree_id } => ok(
-            id,
-            Answer::Moved {
-                node: NodeAddress {
-                    agent_id: tree_id.clone(),
-                    tree_id,
-                },
-            },
-        ),
         Reply::RefusedForRole { row } => refused(id, RequestRefusal::RefusedForRole { row }),
         Reply::UnknownNode => refused(id, RequestRefusal::UnknownNode),
-        Reply::UnknownSession => refused(id, RequestRefusal::UnknownSession),
         Reply::Refused => reply_refused(id),
-        Reply::Malformed => malformed_input(id),
         Reply::DuplicatePending => malformed(id, "request id is already in flight"),
         Reply::Unsupported => refused(
             id,
@@ -701,7 +650,6 @@ pub fn reply(id: RequestId, reply: &str) -> Result<String, WireError> {
                 detail: "intent requires a root attachment".into(),
             },
         ),
-        Reply::Creation { result } => creation(id, result),
     }
 }
 
@@ -876,7 +824,7 @@ pub(super) fn reply_refused(id: RequestId) -> Result<String, WireError> {
     unavailable(id, "hosted session operation refused")
 }
 
-fn unavailable(id: RequestId, detail: &str) -> Result<String, WireError> {
+pub(super) fn unavailable(id: RequestId, detail: &str) -> Result<String, WireError> {
     refused(
         id,
         RequestRefusal::SessionUnavailable {
@@ -940,7 +888,7 @@ mod tests {
             "routed"
         );
         assert_eq!(route(json!({"kind":"stop_all_topology"}))["kind"], "routed");
-        assert_eq!(route(json!({"kind":"compact"}))["kind"], "compact");
+        assert_eq!(route(json!({"kind":"compact"}))["kind"], "routed");
         let interrupt = route(json!({"kind":"interrupt_topology_node","body":{"agent_id":"c1"}}));
         assert_eq!(interrupt["kind"], "routed");
         let mail = route(json!({"kind":"mail_topology_node",
@@ -964,13 +912,6 @@ mod tests {
         assert_eq!(
             route(json!({"kind":"recover"}))["edit"],
             json!({"op":"recover"})
-        );
-        let outcome = |input: Value| {
-            serde_json::from_str::<Value>(&reply(5, &input.to_string()).unwrap()).unwrap()["outcome"].clone()
-        };
-        assert_eq!(
-            outcome(json!({"kind":"compact_busy"}))["refused"]["refusal"],
-            "session_unavailable"
         );
     }
 

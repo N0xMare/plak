@@ -22,6 +22,7 @@ const TREE_REQUESTS = {
     close_node: (home, verified, request) => home.closeNode(verified, request),
     interrupt_node: (home, verified, request) => home.interruptNode(verified, request),
     stop_all: (home, verified, request) => home.stopAllTopology(verified, request),
+    fork_session: (home, verified, request) => home.forkSession(verified, request),
 };
 // Lines whose latest queue view Home keeps.
 const QUEUE_LIMIT = 64;
@@ -58,14 +59,6 @@ function remember(state, id) {
         }
     }
     return true;
-}
-
-// A v14 wire id is scoped to a connection. Domain ids supplied by the
-// browser (creation/draft) already have a wider retry scope.
-async function operationId(conn, id) {
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(conn + ":" + id)));
-    const hex = [...digest.subarray(0, 16)].map(byte => byte.toString(16).padStart(2, "0")).join("");
-    return hex.replace(/^(........)(....)(....)(....)(............)$/, "$1-$2-$3-$4-$5");
 }
 
 // Whether queue view mark `a` is later than `b`.
@@ -114,13 +107,14 @@ export class WireSockets {
             sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
             call: async (binding, name, method, args) => {
                 const value = await objectStub(env[binding], name)[method](...args);
-                return value == null ? null : encode(value);
+                return value == null || typeof value === "string" ? value ?? null : encode(value);
             },
             treeRequest: async (kind, verified, request) =>
                 encode(await TREE_REQUESTS[kind](home, JSON.parse(verified), JSON.parse(request))),
             stopProcesses: async (verified, stop) =>
                 (await home.stopProcesses(JSON.parse(verified), JSON.parse(stop)))?.kind ?? "",
             released: (socket, tree) => this.#releasePeers(socket, tree),
+            releaseImport: tree => home.releaseImport(tree),
             submitSession: async (verified, request, images) => encode(await home.submitSession(
                 JSON.parse(verified), JSON.parse(request), images ?? null)),
         }, binaryId);
@@ -677,58 +671,6 @@ export class WireSockets {
         const send = (...frames) => this.#send(socket, state, frames);
         const attached = state.node;
         switch (op.kind) {
-            case "delete": {
-                const tree_id = this.activation.find_session_tree(op.session);
-                if (!tree_id) { reply("unknown_session"); return; }
-                if (this.activation.has_pending_tree_outbox(tree_id)) {
-                    reply("busy_session", { session: op.session });
-                    return;
-                }
-                const tree = this.#tree(tree_id);
-                let closed = typeof tree.closeForDelete === "function"
-                    ? await tree.closeForDelete()
-                    : (await tree.rootTurn()) === null;
-                // A root prompt its line has not started, say while a
-                // gateway outage holds it, is withdrawn so the session closes.
-                // A turn the line already ended may not have reached the
-                // tree yet: its terminal waits out a failed delivery's
-                // backoff. Either way the line delivers now, briefly.
-                if (!closed && typeof tree.rootLine === "function") {
-                    const line = await tree.rootLine();
-                    const stub = line ? objectStub(this.env.LINE, line) : null;
-                    // A line that cannot answer leaves the session busy.
-                    const withdrawn = stub ? await stub.editQueue({ op: "withdraw" }).catch(() => null) : null;
-                    // Follow-ups a paused drain holds start only if the
-                    // operator resumes it; deleting the session drops them.
-                    const discarded = stub ? await stub.editQueue({ op: "discard_held" }).catch(() => null) : null;
-                    const applied = [withdrawn, discarded].some(edit => edit?.kind === "edited" && edit.applied);
-                    for (const end = Date.now() + 5_000; stub && !closed && Date.now() < end;) {
-                        const idle = (await stub.deliverNow().catch(() => null))?.idle === true;
-                        // A turn still running keeps the session busy.
-                        if (!applied && !idle) break;
-                        closed = await tree.closeForDelete();
-                        if (!closed) await new Promise(resolve => setTimeout(resolve, 100));
-                    }
-                }
-                if (!closed) {
-                    reply("busy_session", { session: op.session });
-                    return;
-                }
-                const res = JSON.parse(this.activation.delete_session(op.session, BigInt(Date.now())));
-                if (res.kind === "deleted") {
-                    // Only a committed deletion erases the Tree and its Lines.
-                    try { await tree.forget(); } catch { /* The session stays deleted; storage is kept. */ }
-                    await this.home.releaseImport(res.tree_id).catch(() => {});
-                    this.#release(socket, state, tree_id);
-                    this.home.notifyDirectory(res.tree_id);
-                    reply("deleted", { session: res.session });
-                } else if (res.kind === "busy") {
-                    reply("busy_session", { session: op.session });
-                } else {
-                    reply("unknown_session");
-                }
-                return;
-            }
             case "attach": {
                 if (!this.activation.owns_tree(op.node.tree_id)) { reply("unknown_node"); return; }
                 const node = { ...op.node, attachment: state.next++, cursor: null, seq: 0, turn: null,
@@ -757,39 +699,6 @@ export class WireSockets {
             return;
         }
         switch (op.kind) {
-            case "fork": {
-                if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
-                // The root line exports its committed head; the fork's line
-                // admits only a history matching that export's commitment.
-                const source = await this.#tree(attached.tree_id).forkSource();
-                if (!source) { reply("fork_busy"); break; }
-                const exported = JSON.parse(await objectStub(this.env.LINE, "line:" + source.source_line)
-                    .exportHistory(source.source_head));
-                if (exported?.refused?.processes === true) { reply("fork_processes"); break; }
-                if (!exported?.export) { reply("fork_busy"); break; }
-                const result = await this.home.forkSession(identity(state), {
-                    request_id: op.client_id, tree_id: attached.tree_id, source,
-                    history_digest: exported.export.history_digest, ...(op.account ? { account: op.account } : {}),
-                });
-                if (result?.kind !== "created") { reply("creation", { result }); break; }
-                if (reply("forked", { tree_id: result.tree_id })) {
-                    send(this.Binding.wire_moved(BigInt(attached.attachment), result.tree_id, op.client_id));
-                    state.node = null;
-                }
-                break;
-            }
-            case "compact": {
-                if (attached.tree_id !== attached.agent_id || !attached.line) { reply("unsupported"); break; }
-                // The operation is fixed by this request, so a retried
-                // request names the same single paid compaction.
-                const operation = "compact:" + await operationId(state.conn, op.id);
-                const result = await objectStub(this.env.LINE, attached.line).compact(operation);
-                if (result?.kind === "accepted") reply("accepted");
-                else if (result?.kind === "busy" || result?.kind === "in_flight") reply("compact_busy");
-                else if (result?.kind === "nothing") reply("nothing_to_compact");
-                else reply("refused");
-                break;
-            }
             case "queue": {
                 if (attached.tree_id !== attached.agent_id || !attached.line) { reply("unsupported"); break; }
                 const result = await objectStub(this.env.LINE, attached.line).editQueue(op.edit);
@@ -858,11 +767,6 @@ export class WireSockets {
     #detach(socket, state) {
         this.#send(socket, state, [this.Binding.wire_detached(BigInt(state.node.attachment))]);
         state.node = null;
-    }
-
-    #release(socket, state, tree) {
-        if (state.node?.tree_id === tree) this.#detach(socket, state);
-        this.#releasePeers(socket, tree);
     }
 
     #releasePeers(socket, tree) {

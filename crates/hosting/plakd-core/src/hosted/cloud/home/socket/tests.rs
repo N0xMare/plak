@@ -14,7 +14,10 @@ use super::super::{
     CloseNode, DirectoryProjection, Home, IngressIdentity, NewSession, PairingChange, PairingProof,
     RunnerPin, SessionCreation, SessionStop, StagedImageInput, StopSession, SubmitSession,
 };
-use super::{Connection, HomeBinding, HomeHost, HomeSockets, NodeRequest, ProcessStop, Submitted};
+use super::{
+    Connection, ForkRequest, HomeBinding, HomeHost, HomeSockets, NodeRequest, ProcessStop,
+    Submitted,
+};
 use crate::hosted::cloud::Stream;
 use crate::hosted::cloud::line::QueueEdit;
 use crate::hosted::cloud::line::actor::LocalFuture;
@@ -36,7 +39,7 @@ struct Host {
     /// The root turn each read answers, the last one repeating.
     root_turns: RefCell<Vec<Option<String>>>,
     /// Whether a queue edit applies, or none when the line refuses it.
-    edit_applies: Option<bool>,
+    edit_applies: Cell<Option<bool>>,
     edits: RefCell<Vec<(String, QueueEdit)>>,
     /// Each Tree request as `kind` and its JSON, answered with `tree_receipt`.
     tree_requests: RefCell<Vec<(String, Value)>>,
@@ -49,8 +52,9 @@ struct Host {
     submitted: RefCell<Vec<(SubmitSession, Vec<StagedImageInput>)>>,
     /// Each Tree or Line read, as its operation and arguments.
     object_reads: RefCell<Vec<(String, Value)>>,
-    /// What each operation answers; an operation without one fails.
-    object_answers: RefCell<BTreeMap<String, Option<Value>>>,
+    /// What each operation answers in turn, the last one repeating; an
+    /// operation without one fails.
+    object_answers: RefCell<BTreeMap<String, Vec<Option<Value>>>>,
 }
 
 impl HomeHost for Host {
@@ -111,7 +115,7 @@ impl HomeHost for Host {
             self.edits
                 .borrow_mut()
                 .push((line.to_owned(), edit.clone()));
-            Ok(self.edit_applies)
+            Ok(self.edit_applies.get())
         })
     }
 
@@ -149,6 +153,56 @@ impl HomeHost for Host {
         call: &'a str,
     ) -> LocalFuture<'a, Result<Option<String>>> {
         Box::pin(async move { self.object_read("call_detail", json!([line, call])) })
+    }
+
+    fn fork_source<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
+        Box::pin(async move { self.object_read("fork_source", json!([tree])) })
+    }
+
+    fn export_history<'a>(
+        &'a self,
+        line: &'a str,
+        head: &'a str,
+    ) -> LocalFuture<'a, Result<String>> {
+        Box::pin(async move {
+            Ok(self
+                .object_read("export_history", json!([line, head]))?
+                .unwrap())
+        })
+    }
+
+    fn compact<'a>(
+        &'a self,
+        line: &'a str,
+        operation: &'a str,
+    ) -> LocalFuture<'a, Result<Option<String>>> {
+        Box::pin(async move { self.object_read("compact", json!([line, operation])) })
+    }
+
+    fn close_for_delete<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<bool>> {
+        Box::pin(async move {
+            Ok(self
+                .object_read("close_for_delete", json!([tree]))?
+                .as_deref()
+                == Some("true"))
+        })
+    }
+
+    fn root_line<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
+        Box::pin(async move {
+            let line = self.object_read("root_line", json!([tree]))?;
+            Ok(line.map(|line| serde_json::from_str(&line).unwrap()))
+        })
+    }
+
+    fn deliver_now<'a>(&'a self, line: &'a str) -> LocalFuture<'a, Result<bool>> {
+        Box::pin(async move {
+            Ok(self.object_read("deliver_now", json!([line]))?.as_deref() == Some("true"))
+        })
+    }
+
+    fn forget<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<()>> {
+        Box::pin(async move { self.object_read("forget", json!([tree])).map(drop) })
     }
 }
 
@@ -229,6 +283,22 @@ impl HomeBinding for Host {
     fn released(&self, (): &(), tree: &str) {
         self.released.borrow_mut().push(tree.to_owned());
     }
+
+    fn fork<'a>(
+        &'a self,
+        identity: &'a IngressIdentity,
+        request: &'a ForkRequest,
+    ) -> LocalFuture<'a, Result<SessionCreation>> {
+        Box::pin(async move {
+            assert_eq!(identity.principal, "ada");
+            let created = self.object_read("fork_session", serde_json::to_value(request)?)?;
+            Ok(serde_json::from_str(&created.unwrap())?)
+        })
+    }
+
+    fn release_import<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<()>> {
+        Box::pin(async move { self.object_read("release_import", json!([tree])).map(drop) })
+    }
 }
 
 impl Host {
@@ -236,16 +306,34 @@ impl Host {
         self.object_reads
             .borrow_mut()
             .push((operation.to_owned(), arguments));
-        match self.object_answers.borrow().get(operation) {
-            Some(answer) => Ok(answer.as_ref().map(Value::to_string)),
-            None => Err(Error::Protocol("the object did not answer")),
-        }
+        let mut answers = self.object_answers.borrow_mut();
+        let Some(answers) = answers.get_mut(operation) else {
+            return Err(Error::Protocol("the object did not answer"));
+        };
+        let answer = if answers.len() > 1 {
+            answers.remove(0)
+        } else {
+            answers[0].clone()
+        };
+        Ok(answer.as_ref().map(Value::to_string))
     }
 
     fn answer(&self, operation: &str, answer: Option<Value>) {
+        self.answers(operation, vec![answer]);
+    }
+
+    fn answers(&self, operation: &str, answers: Vec<Option<Value>>) {
         self.object_answers
             .borrow_mut()
-            .insert(operation.to_owned(), answer);
+            .insert(operation.to_owned(), answers);
+    }
+
+    fn reads(&self) -> Vec<String> {
+        self.object_reads
+            .take()
+            .into_iter()
+            .map(|(operation, _)| operation)
+            .collect()
     }
 
     fn tree_request<T: serde::de::DeserializeOwned>(
@@ -305,7 +393,7 @@ fn sockets(extra: Value) -> HomeSockets<Host> {
         changed: RefCell::new(Vec::new()),
         presence: BTreeMap::from([("away".to_owned(), false)]),
         root_turns: RefCell::new(vec![None]),
-        edit_applies: Some(true),
+        edit_applies: Cell::new(Some(true)),
         edits: RefCell::new(Vec::new()),
         tree_requests: RefCell::new(Vec::new()),
         tree_receipt: RefCell::new(json!({"kind": "settled", "outcome": "accepted"})),
@@ -487,8 +575,9 @@ async fn attachment_requests_name_the_attached_node_and_keep_its_other_fields() 
 #[tokio::test(flavor = "current_thread")]
 async fn bye_closes_and_requests_the_binding_routes_are_left_to_it() {
     let sockets = sockets(json!({"generation": "1"}));
-    let delete = request(1, &json!({"op": "delete_session", "session": "s1"}));
-    assert!(!sockets.route(&(), &delete, false).await.unwrap());
+    let node = json!({"tree_id": TREE, "agent_id": TREE});
+    let attach = request(1, &json!({"op": "attach", "node": node}));
+    assert!(!sockets.route(&(), &attach, false).await.unwrap());
     assert_eq!(sent(&sockets), Vec::<Value>::new());
     let ping = request(2, &json!({"op": "ping"}));
     assert!(sockets.route(&(), &ping, false).await.unwrap());
@@ -1498,4 +1587,243 @@ async fn call_detail_answers_then_sends_what_the_tree_and_line_hold() {
         json!({"refused":{"refusal":"unknown_session"}})
     );
     assert_eq!(sockets.host().object_reads.take(), []);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn compaction_names_one_operation_per_request_and_answers_the_lines_verdict() {
+    let sockets = attached(None);
+    let compact = |id| intent(id, &json!({"kind": "compact"}), &[]);
+    let mut outcomes = Vec::new();
+    for (id, kind) in [
+        (9, "accepted"),
+        (10, "busy"),
+        (11, "in_flight"),
+        (12, "nothing"),
+        (13, "x"),
+    ] {
+        sockets
+            .host()
+            .answer("compact", Some(json!({"kind": kind})));
+        assert!(sockets.route(&(), &compact(id), false).await.unwrap());
+        outcomes.push(sent(&sockets).remove(0)["outcome"].clone());
+    }
+    assert_eq!(
+        outcomes[0],
+        json!({"ok": {"answer": "accepted", "duplicate": false}})
+    );
+    let unavailable =
+        |detail: &str| json!({"refused": {"refusal": "session_unavailable", "detail": detail}});
+    assert_eq!(
+        outcomes[1],
+        unavailable("compaction waits for an idle session")
+    );
+    assert_eq!(outcomes[2], outcomes[1]);
+    assert_eq!(outcomes[3], unavailable("nothing to compact yet"));
+    assert!(outcomes[4]["refused"].is_object(), "{}", outcomes[4]);
+    // The operation is the request's id on this connection, as the binding
+    // computed it: the first 16 bytes of SHA-256("c:9") as a UUID.
+    let (_, arguments) = sockets.host().object_reads.take().remove(0);
+    assert_eq!(
+        arguments,
+        json!(["l1", "compact:54228563-27ed-b72e-1ff9-cf6204e45456"])
+    );
+
+    // Only a root with a line compacts.
+    let child = sockets_on_child();
+    assert!(child.route(&(), &compact(9), false).await.unwrap());
+    assert_eq!(
+        sent(&child)[0]["outcome"]["refused"]["refusal"],
+        "unsupported"
+    );
+    let lineless = self::sockets(json!({"generation": "1", "node": {"tree_id": TREE,
+        "agent_id": TREE, "attachment": 2, "seq": 0, "turn": null}}));
+    assert!(lineless.route(&(), &compact(9), false).await.unwrap());
+    assert_eq!(
+        sent(&lineless)[0]["outcome"]["refused"]["refusal"],
+        "unsupported"
+    );
+    assert_eq!(lineless.host().reads(), Vec::<String>::new());
+}
+
+fn fork_source() -> Value {
+    // The rest of a source is the Tree's, and passes through unread.
+    json!({"source_line": "00000000-0000-4000-8000-0000000000a1", "source_head": "h7",
+        "settings_revision": 1, "profile": {"opaque": true}})
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_fork_exports_the_idle_head_and_moves_the_attachment_to_the_new_session() {
+    let sockets = attached(None);
+    let fork = |id, account: Option<&str>| {
+        let mut body = json!({"compact": false});
+        if let Some(account) = account {
+            body["account"] = json!(account);
+        }
+        intent(id, &json!({"kind": "fork_session", "body": body}), &[])
+    };
+    let outcome = |sockets: &HomeSockets<Host>| sent(sockets).remove(0)["outcome"].clone();
+
+    // A busy root has no fork source.
+    sockets.host().answer("fork_source", None);
+    assert!(sockets.route(&(), &fork(1, None), false).await.unwrap());
+    assert_eq!(
+        outcome(&sockets),
+        json!({"refused": {"refusal": "session_unavailable",
+            "detail": "fork waits for an idle session"}})
+    );
+
+    sockets.host().answer("fork_source", Some(fork_source()));
+    sockets.host().answer(
+        "export_history",
+        Some(json!({"refused": {"processes": true, "reason": "busy"}})),
+    );
+    assert!(sockets.route(&(), &fork(2, None), false).await.unwrap());
+    assert_eq!(
+        outcome(&sockets)["refused"]["detail"],
+        "fork waits for the session's background processes to end"
+    );
+    sockets
+        .host()
+        .answer("export_history", Some(json!({"refused": {"reason": "x"}})));
+    assert!(sockets.route(&(), &fork(3, None), false).await.unwrap());
+    assert_eq!(
+        outcome(&sockets)["refused"]["detail"],
+        "fork waits for an idle session"
+    );
+
+    // Only the export's digest is read; the rest of the document is not.
+    sockets.host().answer(
+        "export_history",
+        Some(json!({"export": {"history_digest": "d1", "version": 99, "anything": [1]}})),
+    );
+    sockets
+        .host()
+        .answer("fork_session", Some(json!({"kind": "pending"})));
+    sockets.host().object_reads.take();
+    assert!(sockets.route(&(), &fork(4, Some("")), false).await.unwrap());
+    assert_eq!(
+        outcome(&sockets)["refused"]["refusal"],
+        "session_unavailable"
+    );
+    let reads = sockets.host().object_reads.take();
+    assert_eq!(
+        reads[1],
+        (
+            "export_history".to_owned(),
+            json!(["line:00000000-0000-4000-8000-0000000000a1", "h7"])
+        )
+    );
+    let mut expected = json!({"request_id": DRAFT, "tree_id": TREE, "source": fork_source(),
+        "history_digest": "d1"});
+    assert_eq!(reads[2], ("fork_session".to_owned(), expected.clone()));
+
+    let fork_tree = "00000000-0000-4000-8000-000000000021";
+    sockets.host().answer(
+        "fork_session",
+        Some(json!({"kind": "created", "tree_id": fork_tree, "session_id": "s2"})),
+    );
+    assert!(
+        sockets
+            .route(&(), &fork(5, Some("acct")), false)
+            .await
+            .unwrap()
+    );
+    let frames = sent(&sockets);
+    assert_eq!(
+        frames[0]["outcome"],
+        json!({"ok": {"answer": "moved", "node": {"tree_id": fork_tree, "agent_id": fork_tree}}})
+    );
+    assert_eq!(frames[1]["attachment"], 2);
+    assert!(saved(&sockets)["node"].is_null());
+    expected["account"] = json!("acct");
+    assert_eq!(sockets.host().object_reads.take()[2].1, expected);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_delete_waits_for_a_quiet_tree_then_releases_and_forgets_it() {
+    let busy = json!({"refused": {"refusal": "session_lifecycle_refused", "session": "s1",
+        "reason": {"reason": "busy", "turn": true, "children": [], "children_truncated": false,
+            "processes": [], "processes_truncated": false, "state_unknown": false}}});
+    let delete = |id| request(id, &json!({"op": "delete_session", "session": "s1"}));
+    let sockets = attached(None);
+    let host = sockets.host();
+    assert!(sockets.route(&(), &delete(1), false).await.unwrap());
+    assert_eq!(
+        sent(&sockets)[0]["outcome"],
+        json!({"refused": {"refusal": "unknown_session"}})
+    );
+    project_listed(&sockets);
+
+    // A running turn its line cannot withdraw keeps the session busy.
+    host.edit_applies.set(None);
+    host.answer("close_for_delete", Some(json!(false)));
+    host.answer("root_line", Some(json!("line:l1")));
+    host.answer("deliver_now", Some(json!(false)));
+    assert!(sockets.route(&(), &delete(2), false).await.unwrap());
+    assert_eq!(sent(&sockets)[0]["outcome"], busy);
+    assert_eq!(
+        host.reads(),
+        ["close_for_delete", "root_line", "deliver_now"]
+    );
+    let edits: Vec<_> = host
+        .edits
+        .take()
+        .into_iter()
+        .map(|(line, edit)| (line, serde_json::to_value(edit).unwrap()["op"].clone()))
+        .collect();
+    assert_eq!(
+        edits,
+        [
+            ("line:l1".to_owned(), json!("withdraw")),
+            ("line:l1".to_owned(), json!("discard_held"))
+        ]
+    );
+
+    // A withdrawn prompt lets the line settle; the delete looks every
+    // 100 ms for five seconds, then gives up.
+    host.edit_applies.set(Some(true));
+    assert!(sockets.route(&(), &delete(3), false).await.unwrap());
+    assert_eq!(sent(&sockets)[0]["outcome"], busy);
+    let reads = host.reads();
+    assert_eq!(
+        reads
+            .iter()
+            .filter(|read| *read == "close_for_delete")
+            .count(),
+        51
+    );
+    assert_eq!(host.now.get(), NOW + 5_000);
+
+    // Once the tree closes, the session is deleted even when the tree
+    // cannot be told to forget it or the import hold to drop.
+    host.answers(
+        "close_for_delete",
+        vec![Some(json!(false)), Some(json!(true))],
+    );
+    assert!(sockets.route(&(), &delete(4), false).await.unwrap());
+    let frames = sent(&sockets);
+    assert_eq!(frames[0], json!({"frame": "detached", "attachment": 2}));
+    assert_eq!(
+        frames[1]["outcome"],
+        json!({"ok": {"answer": "deleted", "session": "s1"}})
+    );
+    assert_eq!(
+        host.reads(),
+        [
+            "close_for_delete",
+            "root_line",
+            "deliver_now",
+            "close_for_delete",
+            "forget",
+            "release_import"
+        ]
+    );
+    assert!(saved(&sockets)["node"].is_null());
+    assert_eq!(host.released.take(), [TREE]);
+    assert_eq!(host.changed.take(), [TREE]);
+    assert!(sockets.route(&(), &delete(5), false).await.unwrap());
+    assert_eq!(
+        sent(&sockets)[0]["outcome"],
+        json!({"refused": {"refusal": "unknown_session"}})
+    );
 }

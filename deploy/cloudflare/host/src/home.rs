@@ -5,7 +5,8 @@ use base64::Engine as _;
 use js_sys::{Array, Function, Promise};
 use plakd_core::digest_parts;
 use plakd_core::home::socket::{
-    Connection, HomeBinding, HomeHost, HomeSockets, NodeRequest, ProcessStop, Submitted,
+    Connection, ForkRequest, HomeBinding, HomeHost, HomeSockets, NodeRequest, ProcessStop,
+    Submitted,
 };
 use plakd_core::home::wire;
 use plakd_core::home::{
@@ -343,14 +344,6 @@ impl HomeActivation {
         Ok(wire::request_wait(attachment, seq, slots)?)
     }
 
-    pub fn wire_moved(
-        attachment: u64,
-        tree: String,
-        request_id: Option<String>,
-    ) -> JsResult<String> {
-        Ok(wire::moved(attachment, tree, request_id)?)
-    }
-
     pub fn wire_detached(attachment: u64) -> JsResult<String> {
         Ok(wire::detached(attachment)?)
     }
@@ -374,10 +367,6 @@ impl HomeActivation {
             seq,
             serde_json::from_str(tree)?,
         )?)
-    }
-
-    pub fn delete_session(&self, session: &str, now: i64) -> JsResult<String> {
-        encode(&self.run(|home| home.delete_session(session, now))?)
     }
 
     /// Prunes aged control replay fences and staged blobs.
@@ -433,10 +422,6 @@ impl HomeActivation {
 
     pub fn find_session_tree(&self, session: &str) -> JsResult<Option<String>> {
         Ok(self.run(|home| Ok(home.find_session(session)?.map(|(_, tree_id, _)| tree_id)))?)
-    }
-
-    pub fn has_pending_tree_outbox(&self, tree_id: &str) -> JsResult<bool> {
-        Ok(self.run(|home| home.has_pending_tree_outbox(tree_id))?)
     }
 
     pub fn record_usage(&self, event: &str, now: i64) -> JsResult<bool> {
@@ -715,12 +700,13 @@ extern "C" {
     fn edit_queue(this: &HomePlatform, line: &str, edit: &str) -> Promise;
     #[wasm_bindgen(method)]
     fn sleep(this: &HomePlatform, ms: u32) -> Promise;
-    /// What `method` of the object `name` in `binding` answered for `args`,
-    /// as JSON text, or null.
+    /// What `method` of the object `name` in `binding` answered for `args`:
+    /// text as it is, null, or anything else as JSON text.
     #[wasm_bindgen(method)]
     fn call(this: &HomePlatform, binding: &str, name: &str, method: &str, args: Array) -> Promise;
     /// Home's receipt (JSON text) of one Tree request (JSON): `new_session`,
-    /// `stop_session`, `close_node`, `interrupt_node` or `stop_all`.
+    /// `stop_session`, `close_node`, `interrupt_node`, `stop_all` or
+    /// `fork_session`.
     #[wasm_bindgen(method, js_name = treeRequest)]
     fn tree_request(this: &HomePlatform, kind: &str, identity: &str, request: &str) -> Promise;
     /// The wire reply kind of a process stop (JSON).
@@ -728,6 +714,8 @@ extern "C" {
     fn stop_processes(this: &HomePlatform, identity: &str, stop: &str) -> Promise;
     #[wasm_bindgen(method)]
     fn released(this: &HomePlatform, socket: &JsValue, tree: &str);
+    #[wasm_bindgen(method, js_name = releaseImport)]
+    fn release_import(this: &HomePlatform, tree: &str) -> Promise;
 }
 
 struct SocketHost {
@@ -839,6 +827,58 @@ impl HomeHost for SocketHost {
         Box::pin(self.call("LINE", line, "callDetail", &[call.into()]))
     }
 
+    fn fork_source<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
+        Box::pin(self.call("TREE", &format!("tree:{tree}"), "forkSource", &[]))
+    }
+
+    fn export_history<'a>(
+        &'a self,
+        line: &'a str,
+        head: &'a str,
+    ) -> LocalFuture<'a, Result<String>> {
+        let exported = self.call("LINE", line, "exportHistory", &[head.into()]);
+        Box::pin(async move {
+            exported
+                .await?
+                .ok_or(Error::Protocol("a line exported nothing"))
+        })
+    }
+
+    fn compact<'a>(
+        &'a self,
+        line: &'a str,
+        operation: &'a str,
+    ) -> LocalFuture<'a, Result<Option<String>>> {
+        Box::pin(self.call("LINE", line, "compact", &[operation.into()]))
+    }
+
+    fn close_for_delete<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<bool>> {
+        let closed = self.call("TREE", &format!("tree:{tree}"), "closeForDelete", &[]);
+        Box::pin(async move { Ok(closed.await?.as_deref() == Some("true")) })
+    }
+
+    fn root_line<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
+        Box::pin(self.call("TREE", &format!("tree:{tree}"), "rootLine", &[]))
+    }
+
+    fn deliver_now<'a>(&'a self, line: &'a str) -> LocalFuture<'a, Result<bool>> {
+        #[derive(serde::Deserialize)]
+        struct Delivered {
+            #[serde(default)]
+            idle: bool,
+        }
+        let delivered = self.call("LINE", line, "deliverNow", &[]);
+        Box::pin(async move {
+            let delivered = delivered.await?.unwrap_or_default();
+            Ok(serde_json::from_str::<Delivered>(&delivered).is_ok_and(|delivered| delivered.idle))
+        })
+    }
+
+    fn forget<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<()>> {
+        let forgotten = self.call("TREE", &format!("tree:{tree}"), "forget", &[]);
+        Box::pin(async move { forgotten.await.map(drop) })
+    }
+
     fn root_turn<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
         let promise = self.platform.root_turn(tree);
         Box::pin(async move {
@@ -929,6 +969,24 @@ impl HomeBinding for SocketHost {
 
     fn released(&self, socket: &JsValue, tree: &str) {
         self.platform.released(socket, tree);
+    }
+
+    fn fork<'a>(
+        &'a self,
+        identity: &'a IngressIdentity,
+        request: &'a ForkRequest,
+    ) -> LocalFuture<'a, Result<SessionCreation>> {
+        Box::pin(self.tree_request("fork_session", identity, request))
+    }
+
+    fn release_import<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<()>> {
+        let released = JsFuture::from(self.platform.release_import(tree));
+        Box::pin(async move {
+            released
+                .await
+                .map(drop)
+                .map_err(|_| Error::Protocol("the import hold could not be dropped"))
+        })
     }
 }
 
