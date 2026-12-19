@@ -2,14 +2,8 @@
 //! line's processes (spec 01 §5.1, §5.7).
 //!
 //! Every branch belongs to exactly one line, named in its checkpoint
-//! topology. A line starts with the branch that creates it (a genesis or an
-//! ordinary fork; its id is that branch's id) at generation 1. A continuing
-//! rebind moves the head to its target within the same session and adds one
-//! to the generation in the same commit, so the earlier branch's head is
-//! stale.
-
-use super::{CheckpointId, SessionRef};
-use plakous_model::{BranchId, LineId, SessionId};
+//! topology. A line starts with the branch that creates it (its id is that
+//! branch's id) at generation 1.
 
 /// Longest accepted provenance text of an imported line.
 pub const MAX_LINE_PROVENANCE_BYTES: usize = 256;
@@ -19,15 +13,6 @@ pub const MAX_LINE_PROVENANCE_BYTES: usize = 256;
 pub enum LineOrigin {
     /// A new session that continues no other line.
     Created,
-    /// An ordinary or recompiling fork of another line's branch.
-    Forked {
-        /// The source branch's line.
-        line: LineId,
-        /// The source branch.
-        source: SessionRef,
-        /// The exact source checkpoint.
-        checkpoint: CheckpointId,
-    },
     /// A history carried in from another store (an import); the text is
     /// provenance only and names nothing this store can resolve.
     Imported {
@@ -53,15 +38,6 @@ impl LineOrigin {
     pub fn encode(&self) -> Option<String> {
         match self {
             Self::Created => None,
-            Self::Forked {
-                line,
-                source,
-                checkpoint,
-            } => Some(format!(
-                "fork:{line}:{}:{}:{checkpoint}",
-                source.session_id(),
-                source.branch_id()
-            )),
             Self::Imported { provenance } => Some(format!("import:{provenance}")),
         }
     }
@@ -72,22 +48,6 @@ impl LineOrigin {
         let Some(text) = text else {
             return Some(Self::Created);
         };
-        if let Some(provenance) = text.strip_prefix("import:") {
-            return Self::imported(provenance);
-        }
-        let mut parts = text.strip_prefix("fork:")?.split(':');
-        let line = parts.next()?.parse::<LineId>().ok()?;
-        let session = parts.next()?.parse::<SessionId>().ok()?;
-        let branch = parts.next()?.parse::<BranchId>().ok()?;
-        let checkpoint = parts.next()?.parse::<CheckpointId>().ok()?;
-        if parts.next().is_some() {
-            return None;
-        }
-        let origin = Self::Forked {
-            line,
-            source: SessionRef::new(session, branch),
-            checkpoint,
-        };
-        (origin.encode().as_deref() == Some(text)).then_some(origin)
+        Self::imported(text.strip_prefix("import:")?)
     }
 }

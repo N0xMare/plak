@@ -7,18 +7,17 @@ use plakous::model::{
     BranchId, CallId, CheckpointId, FinishReason, HistorySegmentKind, SessionId,
     SessionWorkflowRootId, ToolName, TurnId, TurnOrigin,
 };
+use plakous::sessions::AgentSessions;
 use plakous::sessions::feed::{
-    FeedBranchTransition, FeedCallerLineage, FeedCancelCause, FeedChange, FeedCommandKind,
-    FeedCompactPass, FeedCompactReason, FeedFact, FeedHeader, FeedLocator, FeedOperationKind,
-    FeedOperationState, FeedRecord, FeedSeq, FeedTurnOutcome, FeedWorkflowKind,
-    FeedWorkflowOutcome,
+    FeedCallerLineage, FeedCancelCause, FeedChange, FeedCommandKind, FeedCompactPass,
+    FeedCompactReason, FeedFact, FeedHeader, FeedLocator, FeedOperationKind, FeedOperationState,
+    FeedRecord, FeedSeq, FeedTurnOutcome, FeedWorkflowKind, FeedWorkflowOutcome,
 };
-use plakous::sessions::{AgentSessions, SessionLocator};
 use proptest::prelude::*;
 
 use super::project::{NOT_RETAINED_ROW, ProjectError, ProjectedAbandonment, Projection};
 use super::reads::{CallRead, CallTarget, JobEnd, ResultRead, TerminalRead};
-use super::views::{Anchored, Counters, Delivery, LineageStep, PauseCause};
+use super::views::{Counters, Delivery, LineageStep, PauseCause, SessionUsage};
 use super::*;
 use crate::hosted::sessions::{NoticeScope, TranscriptRow};
 
@@ -1004,7 +1003,6 @@ proptest! {
         let again = project(all.views.clone(), &feed.intents, &feed.records, &feed.reads).unwrap();
         prop_assert_eq!(&again.views, &all.views);
         prop_assert!(again.writes.is_empty());
-        prop_assert!(again.writes.successors.is_empty());
 
         let mut ids = BTreeSet::new();
         for row in all.views.rows.values() {
@@ -1015,186 +1013,6 @@ proptest! {
         prop_assert_eq!(all.views.state.counters.tool_calls, ids.len() as u64);
         assert_rows_are_fixed_points(&all.views);
     }
-
-    #[test]
-    fn a_successor_rebuild_equals_its_independently_projected_prefix_and_branch(
-        before in prop::collection::vec(step(), 1..5),
-        after in prop::collection::vec(step(), 0..4),
-        rebind in any::<bool>(),
-        source_moves in any::<bool>(),
-        fork_of_fork in any::<bool>(),
-    ) {
-        let mut feed = feed_of(&before);
-        let mut source_initial = SessionViews::empty();
-        if fork_of_fork {
-            let ancestor = feed.branch;
-            append_test_branch(&mut feed, "plak:fork:ancestor");
-            source_initial = SessionViews::empty_with_lineage(vec![
-                LineageStep { branch_id: ancestor, from_seq: 0 },
-                LineageStep { branch_id: feed.branch, from_seq: feed.seq },
-            ]);
-            feed.intents = ProductIntents {
-                submissions: feed.intents.submissions.clone(),
-                notices: feed.intents.notices.iter().filter(|notice| notice.anchor < feed.seq).cloned().collect(),
-                ..ProductIntents::default()
-            };
-        }
-        let source = SessionLocator::new(feed.session, feed.branch, feed.head);
-        let operation_id = if rebind { "plak:rebind:1" } else { "plak:fork:1" }.to_owned();
-        let transition = if rebind { FeedBranchTransition::Rebind } else { FeedBranchTransition::Fork };
-        let target_locator = push_branch(&mut feed, rebind, &operation_id, 9);
-        let (target_branch, target) = (target_locator.branch_id, target_locator.checkpoint_id);
-        let branched_at = feed.seq;
-        // Delayed source publication must not leak later source work into
-        // the seed; the alternative arm continues on the target branch.
-        if !source_moves {
-            feed.branch = target_branch;
-            feed.head = target;
-        }
-        for step in &after {
-            apply_step(&mut feed, step);
-        }
-        let source_prefix = project(
-            source_initial.clone(), &feed.intents,
-            &feed.records.iter().filter(|record| record.header().seq.get() < branched_at).cloned().collect::<Vec<_>>(),
-            &feed.reads,
-        ).unwrap().views;
-        let source_run = project(source_prefix.clone(), &feed.intents, &feed.records, &feed.reads).unwrap();
-        prop_assert_eq!(source_run.writes.successors.len(), 1);
-        let successor = &source_run.writes.successors[0];
-        prop_assert_eq!(successor.operation_id.as_deref(), Some(operation_id.as_str()));
-        prop_assert_eq!(successor.transition, transition);
-        prop_assert_eq!(successor.published_seq, FeedSeq::new(branched_at));
-        prop_assert_eq!(successor.target, target_locator);
-        prop_assert!(source_run.views.state.workflows[&operation_id].settled.is_some());
-        let mut lineage = source_initial.state.lineage.clone();
-        if lineage.is_empty() {
-            lineage.push(LineageStep { branch_id: source.branch_id(), from_seq: 0 });
-        }
-        lineage.push(LineageStep { branch_id: target_branch, from_seq: branched_at });
-        let initial = SessionViews::empty_with_lineage(lineage);
-        let target_intents = ProductIntents {
-            submissions: feed.intents.submissions.clone(),
-            notices: feed.intents.notices.iter().filter(|notice| notice.anchor < branched_at).cloned().collect(),
-            ..ProductIntents::default()
-        };
-        let prefix = project(
-            initial.clone(),
-            &target_intents,
-            &feed.records.iter().filter(|record| record.header().seq.get() <= branched_at).cloned().collect::<Vec<_>>(),
-            &feed.reads,
-        ).unwrap().views;
-        prop_assert_eq!(prefix.cursor, FeedSeq::new(branched_at));
-        prop_assert_eq!(prefix.state.head, Some(target_locator));
-        let eligible = source_prefix.state.retained_from.is_none()
-            && !matches!(&source_prefix.state.pause, Some(Anchored { value: Some(PauseCause::CompactionNotApplied { .. }), .. }));
-        prop_assert_eq!(successor.seed.is_some(), eligible);
-        if let Some(seed) = &successor.seed {
-            prop_assert_eq!(seed, &prefix);
-        }
-        let continued = project(
-            prefix.clone(),
-            &target_intents,
-            &feed.records,
-            &feed.reads,
-        )
-        .unwrap()
-        .views;
-        let rebuilt = project(
-            initial.clone(),
-            &target_intents,
-            &feed.records,
-            &feed.reads,
-        )
-        .unwrap()
-        .views;
-        prop_assert_eq!(&rebuilt, &continued);
-        // The source applies nothing of the successor's branch.
-        if !source_moves {
-            let source_rows = source_prefix.rows;
-            prop_assert_eq!(&source_run.views.rows, &source_rows);
-        }
-    }
-}
-
-/// Pushes a published fork or rebind of the current head; the feed stays on
-/// its source branch.
-fn push_branch(feed: &mut Feed, rebind: bool, operation: &str, workflow: u8) -> FeedLocator {
-    let source = SessionLocator::new(feed.session, feed.branch, feed.head);
-    let target = FeedLocator {
-        session_id: feed.session,
-        branch_id: id(feed.fresh()),
-        checkpoint_id: id(feed.fresh()),
-    };
-    let workflow_id = SessionWorkflowRootId::new([workflow; 32]).unwrap();
-    let kind = if rebind {
-        FeedWorkflowKind::Rebind
-    } else {
-        FeedWorkflowKind::Fork
-    };
-    let operation_id = Some(operation.to_owned());
-    feed.push(
-        target.branch_id,
-        &serde_json::json!({"branched": {
-            "source": {
-                "session_id": source.session_id().to_string(),
-                "branch_id": source.branch_id().to_string(),
-                "checkpoint_id": source.checkpoint_id().to_string(),
-            },
-            "target": target.checkpoint_id.to_string(),
-            "revision": 4,
-            "transition": if rebind { "rebind" } else { "fork" },
-            "line": "00000000-0000-4000-8000-00000000c0de",
-            "new_head": rebind,
-            "generation": if rebind { 2 } else { 1 },
-        }}),
-        target.checkpoint_id,
-        vec![
-            FeedFact::WorkflowAdmitted {
-                workflow_id,
-                operation_id: operation_id.clone(),
-                kind,
-            },
-            FeedFact::WorkflowSettled {
-                workflow_id,
-                operation_id,
-                kind,
-                outcome: FeedWorkflowOutcome::Published { target },
-            },
-        ],
-        Reads::default(),
-    );
-    target
-}
-
-/// Forks the current head and continues on the fork.
-fn append_test_branch(feed: &mut Feed, operation: &str) {
-    let target = push_branch(feed, false, operation, 8);
-    feed.branch = target.branch_id;
-    feed.head = target.checkpoint_id;
-}
-
-#[test]
-fn successor_with_a_read_requiring_branch_fact_falls_back_without_sticking_source() {
-    let mut feed = Feed::new();
-    append_test_branch(&mut feed, "plak:fork:read-required");
-    let branch = feed.records.pop().unwrap();
-    let mut facts = branch.facts().to_vec();
-    facts.push(FeedFact::HistoryAppended {
-        turn_id: None,
-        segment: HistorySegmentKind::Conversation,
-        first_ordinal: 0,
-        count: 1,
-        first_entry: id(700),
-        last_entry: id(700),
-        tool_results: Vec::new(),
-    });
-    feed.records
-        .push(FeedRecord::from_store(*branch.header(), facts));
-    let source = project_all(&feed);
-    assert_eq!(source.views.cursor, FeedSeq::new(feed.seq));
-    assert_eq!(source.writes.successors.len(), 1);
-    assert!(source.writes.successors[0].seed.is_none());
 }
 
 fn single_turn(end: End, submitted: bool, steer: bool) -> (Feed, SessionViews) {

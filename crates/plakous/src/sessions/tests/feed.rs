@@ -45,7 +45,6 @@ fn checkpoint_of(record: &FeedRecord) -> TestResult<CheckpointId> {
     match record.header().change {
         FeedChange::Created { genesis, .. } => Ok(genesis),
         FeedChange::Advanced { checkpoint, .. } => Ok(checkpoint),
-        FeedChange::Branched { target, .. } => Ok(target),
         _ => Err("the record names no published checkpoint".into()),
     }
 }

@@ -570,20 +570,19 @@ pub(crate) async fn change_feed_replaces_receipt_reconciliation_in_supported_inv
     use plakous::agent::{AgentEvent, CommandAck, TurnResult};
     use plakous::model::SessionId;
     use plakous::sessions::feed::{
-        FeedBranchTransition, FeedCall, FeedCallOutcome, FeedCallRequest, FeedCallTarget,
-        FeedCallerLineage, FeedCancelCause, FeedChange, FeedCommandKind, FeedCompactReason,
-        FeedContextLimit, FeedCursor, FeedFact, FeedHeadKind, FeedHeader, FeedItemsOutcome,
-        FeedItemsRequest, FeedJobTerminal, FeedLocator, FeedOperationKind, FeedOperationState,
-        FeedPage, FeedPageRequest, FeedRecord, FeedSeq, FeedSubscription, FeedTerminal,
-        FeedTerminalOutcome, FeedTerminalRequest, FeedTurnOutcome, FeedWorkflowKind,
-        FeedWorkflowOutcome, MAX_FEED_ITEMS, MAX_FEED_PAGE_BYTES, MAX_FEED_PAGE_RECORDS,
+        FeedCall, FeedCallOutcome, FeedCallRequest, FeedCallTarget, FeedCallerLineage,
+        FeedCancelCause, FeedChange, FeedCommandKind, FeedCompactReason, FeedContextLimit,
+        FeedCursor, FeedFact, FeedHeadKind, FeedHeader, FeedItemsOutcome, FeedItemsRequest,
+        FeedJobTerminal, FeedLocator, FeedOperationKind, FeedOperationState, FeedPage,
+        FeedPageRequest, FeedRecord, FeedSeq, FeedSubscription, FeedTerminal, FeedTerminalOutcome,
+        FeedTerminalRequest, FeedTurnOutcome, FeedWorkflowKind, FeedWorkflowOutcome,
+        MAX_FEED_ITEMS, MAX_FEED_PAGE_BYTES, MAX_FEED_PAGE_RECORDS,
     };
     use plakous::sessions::{
         AgentSessions, AgentSessionsErrorKind, CompactSessionOutcome, SessionBackend,
     };
 
     fn hold<T: ?Sized>(_: &T) {}
-    hold(&std::any::type_name::<FeedBranchTransition>());
     hold(&std::any::type_name::<FeedCall>());
     hold(&std::any::type_name::<FeedCallOutcome>());
     hold(&std::any::type_name::<FeedCallRequest>());

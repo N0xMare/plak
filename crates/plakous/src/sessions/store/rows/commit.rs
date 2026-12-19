@@ -7,8 +7,8 @@ use plakous_agent::internal::rows::{
     SessionState,
 };
 use plakous_agent::internal::{
-    BranchRevision, FeedBranchTransition, FeedChange, FeedFact, FeedHeader, FeedRecord, FeedSeq,
-    FeedTail, RuntimeDurability, SessionId, SessionRevision, SessionStoreError, StoreAdmission,
+    BranchRevision, FeedChange, FeedFact, FeedHeader, FeedRecord, FeedSeq, FeedTail,
+    RuntimeDurability, SessionId, SessionRevision, SessionStoreError, StoreAdmission,
     StoreCapacityBound, StoreInvalidReason, StoreReclaimMode,
 };
 use plakous_model::{CheckpointId, LineId};
@@ -18,7 +18,7 @@ use super::admission::{admit, classify, reclaimable, usage_counts};
 use super::codec::{
     Body, Result, account, all, attempt_outcome_code, body_fits, call_kind_code, call_outcome_code,
     contiguous, corrupt, decode_record, delta, exactly_one, exec, feed_change_code, insert_segment,
-    insert_session, int, load_session, one, purpose_code, root_kind, root_text, topology, unsigned,
+    insert_session, int, load_session, one, purpose_code, root_kind, root_text, topology,
 };
 use super::schema::require_writer_epoch;
 use crate::sessions::store::limits::encode_feed_record;
@@ -38,11 +38,11 @@ pub(super) fn receipt_of<C: Sql>(
     session: SessionId,
     checkpoint: CheckpointId,
 ) -> Result<Option<(FeedRecord, Committed)>> {
-    let Some((bytes, revision)) = one(
+    let Some(bytes) = one(
         c,
-        "SELECT record, head_revision FROM feed WHERE session_id = ?1 AND checkpoint_id = ?2",
+        "SELECT record FROM feed WHERE session_id = ?1 AND checkpoint_id = ?2",
         bind![session.to_string(), checkpoint.to_string()],
-        |row| Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?)),
+        |row| row.get::<_, Vec<u8>>(0),
     )?
     else {
         return Ok(None);
@@ -63,14 +63,6 @@ pub(super) fn receipt_of<C: Sql>(
         } => Head {
             revision,
             checkpoint,
-        },
-        FeedChange::Branched {
-            target,
-            transition: FeedBranchTransition::Rebind,
-            ..
-        } => Head {
-            revision: BranchRevision::from_store(unsigned(revision)?),
-            checkpoint: target,
         },
         _ => return Err(corrupt()),
     };
@@ -320,9 +312,7 @@ fn commit_once<C: Sql>(c: &mut C, meta: &Meta, request: &Commit) -> Result<Commi
             c,
             "UPDATE sessions SET revision = revision + 1, head = ?3, feed_tail = feed_tail + 1,
                 next_op = max(next_op, ?5)
-             WHERE session_id = ?1 AND state = 1 AND revision = ?2 AND head = ?4
-               AND NOT EXISTS (SELECT 1 FROM sessions n WHERE n.line_id = sessions.line_id
-                   AND n.line_generation > sessions.line_generation)",
+             WHERE session_id = ?1 AND state = 1 AND revision = ?2 AND head = ?4",
             bind![
                 request.session.to_string(),
                 int(request.expected.revision.get())?,

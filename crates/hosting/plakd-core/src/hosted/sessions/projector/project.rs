@@ -8,9 +8,9 @@ use plakd_wire_types::views::transcript::{ProcessNotice, ProcessOutcome};
 #[cfg(test)]
 use plakous::sessions::feed::FeedSeq;
 use plakous::sessions::feed::{
-    FeedBranchTransition, FeedCallerLineage, FeedCancelCause, FeedChange, FeedCommandKind,
-    FeedFact, FeedHeadKind, FeedLocator, FeedOperationKind, FeedOperationState, FeedRecord,
-    FeedTurnOutcome, FeedWorkflowKind, FeedWorkflowOutcome,
+    FeedCallerLineage, FeedCancelCause, FeedChange, FeedCommandKind, FeedFact, FeedHeadKind,
+    FeedLocator, FeedOperationKind, FeedOperationState, FeedRecord, FeedTurnOutcome,
+    FeedWorkflowKind, FeedWorkflowOutcome,
 };
 
 use super::compaction_call_id;
@@ -40,7 +40,7 @@ mod turns;
 mod workflows;
 mod writes;
 
-use super::{Successor, ViewWrites};
+use super::ViewWrites;
 pub use nested::apply_nested;
 use writes::{bound_transcript, counted_notices, put_row};
 
@@ -138,9 +138,7 @@ pub fn project(
             abandonments: &mut abandonments,
             resolved_calls: Vec::new(),
         };
-        if let Some(successor) = projector.apply()? {
-            projector.writes.successors.push(successor);
-        }
+        projector.apply()?;
         // A record can name the same call in both its canonical history and
         // operation facts. Retire tombstones only after all those facts ran.
         for call_id in projector.resolved_calls {
@@ -235,11 +233,11 @@ impl<'a> TranscriptProjector<'a> {
         self.record.header().committed_at_ms
     }
 
-    fn apply(&mut self) -> Result<Option<Successor>, ProjectError> {
+    fn apply(&mut self) -> Result<(), ProjectError> {
         let header = *self.record.header();
         if matches!(header.change, FeedChange::Archived { .. }) {
             self.views.state.archived = true;
-            return Ok(None);
+            return Ok(());
         }
         if self.views.state.applies_own(&header) {
             if self.views.state.lineage.is_empty() {
@@ -249,15 +247,8 @@ impl<'a> TranscriptProjector<'a> {
                 });
             }
             self.apply_own()?;
-            return Ok(None);
         }
-        let ours = self.views.state.branch_at(header.seq.get());
-        match header.change {
-            FeedChange::Branched {
-                source, transition, ..
-            } if Some(source.branch_id) == ours => self.publish_successor(transition).map(Some),
-            _ => Ok(None),
-        }
+        Ok(())
     }
 
     /// A record on this session's branch: its change and every fact.

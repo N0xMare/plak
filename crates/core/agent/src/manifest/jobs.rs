@@ -131,8 +131,7 @@ pub struct JobRow {
     pub command: String,
     /// UTC start time.
     pub started_at: Timestamp,
-    /// The line head that owns the process: the promoting owner, or the head
-    /// a rebind handed the row to.
+    /// The line head that promoted the process and owns it.
     pub owner: JobOwner,
     /// Allocation-local process identity; never an OS PID.
     pub session_id: ProcessSessionId,
@@ -179,7 +178,7 @@ impl JobRow {
             || self.command.is_empty()
             || self.command.len() > 1024
             || self.command.contains('\0')
-            || self.owner.generation == 0
+            || self.owner.generation != 1
         {
             return Err(StateError::InvalidText { field: "job row" });
         }
@@ -298,20 +297,6 @@ impl JobLedger {
         Self::new(self.next_id.max(next_id), rows)
     }
 
-    /// Hands every row to `owner`, the head a rebind publishes: running rows
-    /// and pending notices continue under the target, never the source.
-    #[must_use]
-    pub fn handed_off(&self, owner: JobOwner) -> Self {
-        let mut rows = self.rows.clone();
-        for row in &mut rows {
-            row.owner = owner;
-        }
-        Self {
-            next_id: self.next_id,
-            rows,
-        }
-    }
-
     /// Folds line job terminals into rows that lack terminal evidence and
     /// match the terminal's process identity. Already durable evidence is
     /// never replaced.
@@ -329,26 +314,6 @@ impl JobLedger {
             }
         }
         Self::new(self.next_id, rows)
-    }
-
-    /// Seeds a new line's branch: the job numbers and the pending notices of
-    /// jobs with terminal evidence, under `owner`; running processes stay
-    /// with the source's line.
-    #[must_use]
-    pub fn forked(&self, owner: JobOwner) -> Self {
-        let rows = self
-            .rows
-            .iter()
-            .filter(|row| row.terminal.is_some())
-            .map(|row| JobRow {
-                owner,
-                ..row.clone()
-            })
-            .collect();
-        Self {
-            next_id: self.next_id,
-            rows,
-        }
     }
 
     /// Seeds a cleared branch without carrying pending notices.
@@ -477,5 +442,26 @@ mod tests {
             }),
         };
         assert_eq!(row.view().status, JobStatus::OutcomeUnknown);
+    }
+
+    #[test]
+    fn job_row_requires_generation_one() {
+        for generation in [0, 2] {
+            let mut owner = fixture_job_owner();
+            owner.generation = generation;
+            let row = JobRow {
+                number: 1,
+                command: "sleep".into(),
+                started_at: Timestamp::new(1, 0).expect("timestamp"),
+                owner,
+                session_id: ProcessSessionId::new([1; 16]).expect("session"),
+                owner_generation: ProcessSessionOwnerGeneration::new(1).expect("generation"),
+                terminal: None,
+            };
+            assert!(
+                JobLedger::new(2, vec![row]).is_err(),
+                "generation {generation}"
+            );
+        }
     }
 }

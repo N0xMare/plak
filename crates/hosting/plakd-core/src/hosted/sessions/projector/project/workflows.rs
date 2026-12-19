@@ -1,79 +1,10 @@
 use super::{
-    Anchored, FeedBranchTransition, FeedChange, FeedFact, FeedLocator, FeedWorkflowKind,
-    FeedWorkflowOutcome, LineageStep, NoticeScope, PauseCause, ProjectError, RowKey, Successor,
-    TranscriptProjector, TranscriptRow, WorkflowCompletion, WorkflowSettlement, compact_pass_label,
-    compact_terminal_subject, project, tool_row, workflow_hex,
+    FeedWorkflowKind, FeedWorkflowOutcome, NoticeScope, RowKey, TranscriptProjector, TranscriptRow,
+    WorkflowCompletion, WorkflowSettlement, compact_pass_label, compact_terminal_subject, tool_row,
+    workflow_hex,
 };
 
 impl TranscriptProjector<'_> {
-    /// A `Branched` record whose source is this session's branch: the source
-    /// settles its request, and the successor starts from a copy of these
-    /// views with the record applied on its own branch.
-    pub(super) fn publish_successor(
-        &mut self,
-        transition: FeedBranchTransition,
-    ) -> Result<Successor, ProjectError> {
-        let header = *self.record.header();
-        let FeedChange::Branched { target, .. } = header.change else {
-            unreachable!("only a branch record publishes a successor")
-        };
-        let mut operation_id = None;
-        for fact in self.record.facts() {
-            if let FeedFact::WorkflowAdmitted { .. } | FeedFact::WorkflowSettled { .. } = fact {
-                self.apply_fact(fact)?;
-            }
-            if let FeedFact::WorkflowSettled {
-                operation_id: Some(id),
-                ..
-            } = fact
-            {
-                operation_id = Some(id.clone());
-            }
-        }
-        // Retention seeds and intent-only pause joins are not a complete
-        // fact-derived prefix for the successor's independently owned intents.
-        let can_seed = self.views.state.retained_from.is_none()
-            && !matches!(
-                &self.views.state.pause,
-                Some(Anchored {
-                    value: Some(PauseCause::CompactionNotApplied { .. }),
-                    ..
-                })
-            );
-        let seed = if can_seed {
-            let mut inherited = self.views.clone();
-            // The source's turns stay on the source's ledger.
-            inherited.state.usage = super::super::SessionUsage::default();
-            inherited.state.last_turn = None;
-            inherited.state.lineage.push(LineageStep {
-                branch_id: header.branch_id,
-                from_seq: header.seq.get(),
-            });
-            project(
-                inherited,
-                self.intents,
-                std::slice::from_ref(self.record),
-                self.reads,
-            )
-            .ok()
-            .map(|run| run.views)
-        } else {
-            None
-        };
-        Ok(Successor {
-            operation_id,
-            transition,
-            target: FeedLocator {
-                session_id: header.session_id,
-                branch_id: header.branch_id,
-                checkpoint_id: target,
-            },
-            published_seq: header.seq,
-            created_at_unix: header.committed_at_ms / 1_000,
-            seed,
-        })
-    }
-
     fn compact_row(&mut self, workflow_id: &[u8]) -> RowKey {
         let hex = workflow_hex(workflow_id);
         if let Some(key) = self.views.state.compactions.get(&hex) {
@@ -133,7 +64,6 @@ impl TranscriptProjector<'_> {
             },
             FeedWorkflowOutcome::NoEligibleRange => WorkflowSettlement::NoEligibleRange,
             FeedWorkflowOutcome::Abandoned { .. } => WorkflowSettlement::Abandoned,
-            FeedWorkflowOutcome::Published { target } => WorkflowSettlement::Published { target },
             _ => WorkflowSettlement::Failed,
         };
         let key = operation_id.map_or_else(|| hex.clone(), str::to_owned);

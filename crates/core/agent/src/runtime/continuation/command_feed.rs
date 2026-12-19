@@ -96,9 +96,6 @@ async fn feed_ancestry(
                         parent,
                         ..
                     } if published == checkpoint => parent,
-                    FeedChange::Branched { target, source, .. } if target == checkpoint => {
-                        source.checkpoint_id
-                    }
                     FeedChange::Created {
                         genesis: published, ..
                     } if published == checkpoint => return Ok(()),

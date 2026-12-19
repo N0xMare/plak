@@ -418,8 +418,7 @@ withdraws every other unconsumed batch of the session with its mail unread
 (section 4.2).
 
 The creation intent owns id, workspace, title, lineage and construction.
-Branch facts and their requests create successors. The record's node is
-written once. The root profile is frozen in the tree's genesis epoch.
+The record's node is written once. The root profile is frozen in the tree's genesis epoch.
 Freeze root tools once, at first runtime
 create for the exact template tuple, and copy them to successors without
 rewriting. The runner identity copy is display only. Lifecycle flags and
@@ -453,14 +452,6 @@ that join. Acceptance consumes the exact revision. Rejection unlocks it; an
 edit creates a new drainable revision. Only an unresolved submission locks
 an item. Decisions use the join; writes use raw state. Permanently bind a
 submission id to kind, exact bytes, time, revision and target.
-
-**Successors.** The source cursor transaction joins a rebind or fork's
-branch fact and publishes binding, notices and successor intents together.
-Seed exact target views at the branch unless retention or a refused seed
-needs a rebuild; never overwrite an existing cursor or take later source
-work. Replay never rewinds a projected target. A refused page publishes
-nothing. A deleted target with a retained identity settles without
-resurrection.
 
 **Row provenance.** Each persisted field has exactly one source: (a) a feed
 record including its commit stamp, (b) a bounded checkpoint read, (c) an

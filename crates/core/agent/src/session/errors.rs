@@ -15,18 +15,6 @@ pub enum StoreInvalidReason {
     #[serde(rename = "disabled durability requires an in-memory session store")]
     #[error("disabled durability requires an in-memory session store")]
     DisabledDurabilityRequiresMemoryStore,
-    /// Fork checkpoint semantics.
-    #[serde(rename = "fork checkpoint semantics")]
-    #[error("fork checkpoint semantics")]
-    ForkCheckpointSemantics,
-    /// Fork semantic request digest domain.
-    #[serde(rename = "fork semantic request digest domain")]
-    #[error("fork semantic request digest domain")]
-    ForkRequestDigestDomain,
-    /// Fork source is not quiescent.
-    #[serde(rename = "fork source is not quiescent")]
-    #[error("fork source is not quiescent")]
-    ForkSourceNotQuiescent,
     /// Genesis checkpoint topology.
     #[serde(rename = "genesis checkpoint topology")]
     #[error("genesis checkpoint topology")]
@@ -35,14 +23,6 @@ pub enum StoreInvalidReason {
     #[serde(rename = "invalid typed branch context transition")]
     #[error("invalid typed branch context transition")]
     InvalidBranchContextTransition,
-    /// Ordinary fork changed source semantics.
-    #[serde(rename = "ordinary fork changed source semantics")]
-    #[error("ordinary fork changed source semantics")]
-    OrdinaryForkChangedSemantics,
-    /// Rebind did not change a bound configuration fact.
-    #[serde(rename = "rebind did not change a bound configuration fact")]
-    #[error("rebind did not change a bound configuration fact")]
-    RebindConfigurationUnchanged,
     /// Session is not archived.
     #[serde(rename = "session is not archived")]
     #[error("session is not archived")]
@@ -108,7 +88,7 @@ pub enum StoreCapacityBound {
 pub enum StoreAdmission {
     /// Begins new work: a root turn, a prompt, a prepare record, the first
     /// fence of an operation out of `Prepared` (later transitions of an
-    /// operation that crossed it are settlement), a session creation or fork.
+    /// operation that crossed it are settlement), or a session creation.
     #[default]
     Ordinary,
     /// Records the outcome of already-dispatched work or publishes a turn's
@@ -373,11 +353,6 @@ pub enum SessionStoreError {
     /// A newer or renewed fence value superseded the supplied token.
     #[error("session branch fence is superseded")]
     FenceSuperseded,
-    /// The branch is not its line's head at its generation: a rebind or
-    /// carry moved the head on, so the branch is read-only. Nothing was
-    /// written; continue on the head or fork the branch.
-    #[error("session branch is not its line's head")]
-    NotLineHead,
     /// Another process holds the native row store's process lock. Nothing
     /// was opened or written; close the other process and retry.
     #[error("session store is owned by another process")]

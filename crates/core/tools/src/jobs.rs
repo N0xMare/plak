@@ -127,10 +127,8 @@ pub struct JobView {
 
 /// Owner of one line's process service: the line head that holds it.
 ///
-/// A line's head moves only forward, so `(generation, fence)` orders every
-/// owner of one line: a rebind advances `generation` and hands the service to
-/// the new head; a same-branch reopen keeps `generation` and takes a higher
-/// `fence`.
+/// A line has one head, at generation 1, so `fence` alone orders its owners:
+/// a reopen of the head takes a higher `fence`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JobOwner {
     /// The agent line that owns the processes.
@@ -146,17 +144,15 @@ pub struct JobOwner {
 }
 
 impl JobOwner {
-    /// Whether `self` may take a service `previous` holds: the same line, and
-    /// either a later generation (a line hand-off) or the same head branch
-    /// under an equal or later fence (a same-branch reopen).
+    /// Whether `self` may take a service `previous` holds: the same line,
+    /// generation and head branch under an equal or later fence (a reopen).
     #[must_use]
     pub fn succeeds(&self, previous: &Self) -> bool {
         self.line == previous.line
-            && (self.generation > previous.generation
-                || (self.generation == previous.generation
-                    && self.session_id == previous.session_id
-                    && self.branch_id == previous.branch_id
-                    && self.fence >= previous.fence))
+            && self.generation == previous.generation
+            && self.session_id == previous.session_id
+            && self.branch_id == previous.branch_id
+            && self.fence >= previous.fence
     }
 }
 
@@ -164,12 +160,12 @@ impl JobOwner {
 /// privately owns its service, and its jobs stop when it drops.
 ///
 /// A host holds each line's service as a [`JoinedSessionsPort`] and admits
-/// only a [`JobOwner::succeeds`] owner: the line's next head or the same head
-/// on a reopen. Two local ports retain the live in-process service; if either
-/// port is a runner port, the fresh port replaces it so operations use the
-/// current owner's exact runner scope and backend kind. Runner jobs remain
-/// on the runner. It must stop foreground sessions before returning authority,
-/// and must never hand a service to another line or to an older owner.
+/// only a [`JobOwner::succeeds`] owner: the same head on a reopen. Two local
+/// ports retain the live in-process service; if either port is a runner port,
+/// the fresh port replaces it so operations use the current owner's exact
+/// runner scope and backend kind. Runner jobs remain on the runner. It must
+/// stop foreground sessions before returning authority, and must never hand a
+/// service to another line or to an older owner.
 pub trait JobHost: Send + Sync {
     /// Reads only the service owned by this exact line.
     fn service(&self, line: LineId) -> Option<JoinedSessionsPort>;
@@ -198,10 +194,11 @@ pub trait JobHost: Send + Sync {
 /// An in-memory [`JobHost`] keyed by agent line.
 ///
 /// Installing one on every agent of a line gives an embedder process
-/// continuity across a rebind: local-to-local attaches retain the source's
-/// live service, running jobs included. If either port is a runner port, the
-/// target takes its fresh port instead. Registry entries live as long as this
-/// value; replaced ports drop when their remaining runtime handles drop.
+/// continuity across a reopen: local-to-local attaches retain the previous
+/// owner's live service, running jobs included. If either port is a runner
+/// port, the reopened head takes its fresh port instead. Registry entries live
+/// as long as this value; replaced ports drop when their remaining runtime
+/// handles drop.
 #[derive(Default)]
 pub struct LocalJobHost {
     services: std::sync::Mutex<std::collections::HashMap<LineId, (JobOwner, JoinedSessionsPort)>>,
@@ -295,8 +292,8 @@ mod tests {
         }
     }
 
-    /// Only the same line's next generation, or the same head under an equal
-    /// or higher fence, succeeds a holder; never another line.
+    /// Only the same head under an equal or higher fence succeeds a holder;
+    /// never another line, generation or branch.
     #[test]
     fn only_the_same_lines_later_owner_succeeds() {
         const LINE: &str = "00000000-0000-0000-0000-00000000000a";
@@ -304,7 +301,7 @@ mod tests {
         const HEAD: &str = "00000000-0000-0000-0000-00000000000c";
         const NEXT: &str = "00000000-0000-0000-0000-00000000000d";
         let holder = owner(LINE, 2, HEAD, 3);
-        assert!(owner(LINE, 3, NEXT, 1).succeeds(&holder));
+        assert!(!owner(LINE, 3, HEAD, 9).succeeds(&holder));
         assert!(owner(LINE, 2, HEAD, 3).succeeds(&holder));
         assert!(owner(LINE, 2, HEAD, 4).succeeds(&holder));
         assert!(!owner(LINE, 2, HEAD, 2).succeeds(&holder));

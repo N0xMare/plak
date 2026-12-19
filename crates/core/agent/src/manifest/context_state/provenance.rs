@@ -39,15 +39,6 @@ impl RuntimeContextTransition {
         validate_digest(self.source_affinity, DigestDomain::CacheAffinity)?;
         validate_digest(self.target_affinity, DigestDomain::CacheAffinity)?;
         match self.kind {
-            RuntimeContextTransitionKind::OrdinaryFork | RuntimeContextTransitionKind::Rebind => {
-                if self.source_affinity == self.target_affinity
-                    || self.target_epoch != 0
-                    || (self.source_session == self.target_session
-                        && self.source_branch == self.target_branch)
-                {
-                    return Err(StateError::InvalidContextTransition);
-                }
-            }
             RuntimeContextTransitionKind::SuccessfulCompaction => {
                 if self.source_session != self.target_session
                     || self.source_branch != self.target_branch

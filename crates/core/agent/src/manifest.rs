@@ -415,9 +415,8 @@ pub struct RuntimeTopology {
     pub fork: Option<ForkLineage>,
     /// The agent line this branch belongs to, fixed for the branch's life.
     pub line: LineId,
-    /// The line generation at which this branch became its line's head.
-    /// It is 1 for a branch that started its line and increases by one with
-    /// every head advance; fixed for the branch's life.
+    /// The line generation of this branch. A line has one head, the branch
+    /// that started it, so this is always 1.
     pub line_generation: u64,
 }
 

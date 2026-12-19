@@ -72,7 +72,7 @@ pub struct SessionRow {
     pub origin: LineOrigin,
     /// The commit compare-and-swap pair.
     pub head: Head,
-    /// Topology revision that archive and fork advance.
+    /// Topology revision that archive advances.
     pub topology: SessionRevision,
     /// Retained feed window.
     pub feed: FeedTail,

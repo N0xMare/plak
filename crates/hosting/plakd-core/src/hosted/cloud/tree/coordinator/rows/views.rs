@@ -105,13 +105,7 @@ pub(in super::super) fn save_views(
 ) -> Result<()> {
     let expected = writes.expected_cursor;
     let state = &views.state;
-    if !writes.successors.is_empty()
-        || if nested {
-            views.cursor != expected
-        } else {
-            views.cursor <= expected
-        }
-    {
+    if (nested && views.cursor != expected) || (!nested && views.cursor <= expected) {
         return Err(TreeStoreError::corrupt("invalid line projection frontier"));
     }
     let session = Text(id);

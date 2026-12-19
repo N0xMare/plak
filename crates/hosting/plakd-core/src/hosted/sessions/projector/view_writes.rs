@@ -1,26 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use plakous::sessions::feed::{FeedBranchTransition, FeedLocator, FeedSeq};
+use plakous::sessions::feed::FeedSeq;
 
-use super::{RowKey, SessionViews};
-
-/// A fork or rebind successor published by a `Branched` record.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Successor {
-    /// The fork or rebind request's operation id, from the record's
-    /// `WorkflowSettled`.
-    pub operation_id: Option<String>,
-    /// Fork or rebind.
-    pub transition: FeedBranchTransition,
-    /// The published branch and checkpoint.
-    pub target: FeedLocator,
-    /// The sequence anchoring inherited notices.
-    pub published_seq: FeedSeq,
-    /// The branch commit's timestamp, not the projector's clock.
-    pub created_at_unix: u64,
-    /// Exact target views at the branch record, for atomic publication.
-    pub seed: Option<SessionViews>,
-}
+use super::RowKey;
+#[cfg(test)]
+use super::SessionViews;
 
 /// Keys touched by a page. The new values and cursor live only in `Projection.views`.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -35,8 +19,6 @@ pub struct ViewWrites {
     pub open_turns: BTreeSet<String>,
     /// Process keys to upsert or, when absent, delete.
     pub processes: BTreeSet<u64>,
-    /// Successor records to publish under this cursor CAS.
-    pub successors: Vec<Successor>,
 }
 
 impl ViewWrites {
@@ -49,7 +31,6 @@ impl ViewWrites {
             calls: BTreeSet::new(),
             open_turns: BTreeSet::new(),
             processes: BTreeSet::new(),
-            successors: Vec::new(),
         }
     }
 
@@ -76,7 +57,6 @@ impl ViewWrites {
             && self.calls.is_empty()
             && self.open_turns.is_empty()
             && self.processes.is_empty()
-            && self.successors.is_empty()
     }
 }
 

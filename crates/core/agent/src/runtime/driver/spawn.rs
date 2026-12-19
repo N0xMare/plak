@@ -143,8 +143,8 @@ impl PreparedAgent {
         } else {
             crate::runtime::JobReleaseMode::default()
         }));
-        // Only a nonempty root genesis is a seed; fork/rebind successors have
-        // a parent checkpoint and must not gain seed-only occupancy scheduling.
+        // Only a genesis has no parent checkpoint, and any nonempty genesis,
+        // a fork's included, is a seed.
         let seed_compaction_pending = checkpoint_owner
             .checkpoint()
             .topology()

@@ -98,16 +98,6 @@ pub enum FeedHeadKind {
     Working,
 }
 
-/// How a new branch was published.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum FeedBranchTransition {
-    /// An ordinary or recompiling fork.
-    Fork,
-    /// A rebind onto a new binding.
-    Rebind,
-}
-
 /// The authority change one record's mutation made.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -122,9 +112,7 @@ pub enum FeedChange {
         revision: BranchRevision,
         /// The genesis branch's line.
         line: LineId,
-        /// Its line generation: 1 for a new line; above 1 when the genesis
-        /// became the next head of an existing line (a same-store carry), so
-        /// the line's previous head is now read-only.
+        /// Its line generation, always 1: every session starts a new line.
         generation: u64,
     },
     /// A commit advanced the branch head.
@@ -138,26 +126,6 @@ pub enum FeedChange {
         revision: BranchRevision,
         /// The new head's kind.
         head: FeedHeadKind,
-    },
-    /// A fork, recompiling fork or rebind published this record's branch.
-    Branched {
-        /// The source head, in the same session.
-        source: FeedLocator,
-        /// The target branch's genesis checkpoint.
-        target: CheckpointId,
-        /// The session topology revision after publication.
-        #[serde(with = "session_revision")]
-        revision: SessionRevision,
-        /// Fork or rebind.
-        transition: FeedBranchTransition,
-        /// The target branch's line.
-        line: LineId,
-        /// True when the target became the new head of the source's line (a
-        /// rebind), so the source is now read-only; false when the target
-        /// started a new line (a fork).
-        new_head: bool,
-        /// The target's line generation.
-        generation: u64,
     },
     /// The driver released this branch. The feed retains its original tag.
     LeaseReleased {
@@ -438,11 +406,6 @@ pub enum FeedWorkflowOutcome {
         /// Exact evidence proves its summary request was never sent.
         summary_unsent: bool,
     },
-    /// A fork or rebind published its target.
-    Published {
-        /// The published target.
-        target: FeedLocator,
-    },
 }
 
 /// Why a compaction workflow was admitted.
@@ -466,10 +429,6 @@ pub enum FeedWorkflowKind {
         /// Why it was admitted.
         reason: FeedCompactReason,
     },
-    /// A fork.
-    Fork,
-    /// A rebind.
-    Rebind,
 }
 
 /// One neutral statement about what a mutation made durable.
@@ -697,7 +656,12 @@ impl FeedRecord {
 
     /// Whether every field is one this build's writer could have produced.
     fn within_writer_bounds(&self) -> bool {
+        let change_ok = match &self.header.change {
+            FeedChange::Created { generation, .. } => *generation == 1,
+            _ => true,
+        };
         self.header.seq.get() >= 1
+            && change_ok
             && self.facts.iter().all(|fact| match fact {
                 FeedFact::SessionCreated { operation_id, .. } => valid_operation_id(operation_id),
                 FeedFact::WorkflowAdmitted { operation_id, .. }
@@ -710,6 +674,8 @@ impl FeedRecord {
                         | FeedOperationKind::CodeCell { subject, .. },
                     ..
                 } => subject.as_deref().is_none_or(valid_subject),
+                FeedFact::LineJobTerminalRecorded { generation, .. }
+                | FeedFact::LineJobTerminalsConsumed { generation, .. } => *generation == 1,
                 _ => true,
             })
     }

@@ -138,12 +138,12 @@ pub mod internal {
     };
     pub(crate) use crate::event::{EventContext, EventHub, EventHubLimits, EventPipeline};
     pub use crate::feed::{
-        FeedBranchTransition, FeedCallerLineage, FeedCancelCause, FeedChange, FeedCodecError,
-        FeedCommandKind, FeedCompactPass, FeedCompactReason, FeedContextLimit, FeedFact,
-        FeedHeadKind, FeedHeader, FeedLocator, FeedOperationKind, FeedOperationState, FeedRecord,
-        FeedSeq, FeedTail, FeedTurnOutcome, FeedWorkflowKind, FeedWorkflowOutcome,
-        MAX_FEED_BYTES_PER_SESSION, MAX_FEED_PAGE_BYTES, MAX_FEED_RECORD_BYTES,
-        MAX_FEED_RECORDS_PER_SESSION, MAX_FEED_TRIM_BATCH,
+        FeedCallerLineage, FeedCancelCause, FeedChange, FeedCodecError, FeedCommandKind,
+        FeedCompactPass, FeedCompactReason, FeedContextLimit, FeedFact, FeedHeadKind, FeedHeader,
+        FeedLocator, FeedOperationKind, FeedOperationState, FeedRecord, FeedSeq, FeedTail,
+        FeedTurnOutcome, FeedWorkflowKind, FeedWorkflowOutcome, MAX_FEED_BYTES_PER_SESSION,
+        MAX_FEED_PAGE_BYTES, MAX_FEED_RECORD_BYTES, MAX_FEED_RECORDS_PER_SESSION,
+        MAX_FEED_TRIM_BATCH,
     };
     pub use crate::input::{
         MAX_USER_IMAGE_BYTES, MAX_USER_IMAGES, MAX_USER_MESSAGE_BYTES, UserInput, UserPart,

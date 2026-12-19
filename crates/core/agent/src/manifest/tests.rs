@@ -1765,10 +1765,32 @@ fn a_round_tripped_records_absent_field_shape_is_frozen() -> TestResult {
 }
 
 #[test]
-fn removed_runtime_context_transition_tags_are_refused() {
-    for tag in [b"3", b"4"] {
+fn removed_runtime_context_transition_tags_are_refused() -> TestResult {
+    assert_eq!(
+        parse::<RuntimeContextTransitionKind>(br#""SuccessfulCompaction""#)?,
+        RuntimeContextTransitionKind::SuccessfulCompaction
+    );
+    for tag in [&b"3"[..], b"4", br#""OrdinaryFork""#, br#""Rebind""#] {
         assert!(parse::<RuntimeContextTransitionKind>(tag).is_err());
     }
+    Ok(())
+}
+
+#[test]
+fn a_line_generation_other_than_one_is_refused() -> TestResult {
+    let topology = quiescent("topology")?.topology();
+    assert_eq!(topology.validate(), Ok(topology));
+    for line_generation in [0, 2] {
+        assert_eq!(
+            RuntimeTopology {
+                line_generation,
+                ..topology
+            }
+            .validate(),
+            Err(StateError::InvalidTopology)
+        );
+    }
+    Ok(())
 }
 
 fn job_row(number: u32) -> TestResult<JobRow> {

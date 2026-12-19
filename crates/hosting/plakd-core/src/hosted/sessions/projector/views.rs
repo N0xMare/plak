@@ -56,11 +56,6 @@ pub enum WorkflowSettlement {
     Failed,
     /// A closure commit settled it.
     Abandoned,
-    /// A fork or rebind published its target.
-    Published {
-        /// The target.
-        target: FeedLocator,
-    },
 }
 
 /// Why the queue is paused, from facts.
@@ -200,15 +195,14 @@ pub struct ProcessTrack {
     pub reported: bool,
 }
 
-/// One branch the session follows, from the record sequence that published
-/// it. A successor follows its source's branch below the `Branched` record.
+/// One branch the session follows, from the record sequence it starts at.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LineageStep {
     /// The branch.
     pub branch_id: plakous::model::BranchId,
-    /// The `Branched` record that published it; 0 for the session's own
-    /// first branch.
+    /// The record sequence it starts at; 0 for the session's own first
+    /// branch.
     pub from_seq: u64,
 }
 
@@ -461,8 +455,8 @@ impl SessionViews {
         }
     }
 
-    /// The empty views of a fork or rebind successor, to rebuild it from its
-    /// branch lineage.
+    /// The empty views of a fork successor, to rebuild it from its branch
+    /// lineage.
     #[cfg(test)]
     #[must_use]
     pub fn empty_with_lineage(lineage: Vec<LineageStep>) -> Self {

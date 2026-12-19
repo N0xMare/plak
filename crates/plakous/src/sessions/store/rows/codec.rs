@@ -452,7 +452,6 @@ pub(super) fn feed_change_code(change: &FeedChange) -> Result<i64> {
     Ok(match change {
         FeedChange::Created { .. } => 1,
         FeedChange::Advanced { .. } => 2,
-        FeedChange::Branched { .. } => 3,
         FeedChange::LeaseReleased { .. } => 4,
         FeedChange::Pruned { .. } => 5,
         FeedChange::LineJobTerminals { .. } => 6,

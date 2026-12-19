@@ -1,6 +1,6 @@
 //! The row store port: one transaction per method over plain rows.
 //!
-//! `create`, `commit` and `fork` are idempotent on the deterministic
+//! `create` and `commit` are idempotent on the deterministic
 //! [`CheckpointId`] they carry: a retry returns the first receipt. Every
 //! write checks the store's writer generation first, so a handle from an
 //! earlier open is refused with `FenceSuperseded`.
@@ -66,7 +66,7 @@ pub struct Commit {
     pub facts: Vec<FeedFact>,
 }
 
-/// The receipt of an accepted create, commit or fork.
+/// The receipt of an accepted create or commit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Committed {
     /// The session whose head moved.

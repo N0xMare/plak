@@ -94,8 +94,6 @@ pub enum SessionStoreOrigin {
     IdentityConflict,
     /// Revision or writer authority was refused.
     Ownership,
-    /// The branch is not its line's head: it is read-only history.
-    NotLineHead,
     /// A retention bound refused the write; deleting sessions frees it.
     Capacity(SessionStoreCapacity),
     /// Physical storage is exhausted, not a logical retention bound.
@@ -213,7 +211,6 @@ pub const fn session_store_origin(error: SessionStoreError) -> SessionStoreOrigi
         SessionStoreError::Conflict
         | SessionStoreError::FenceSuperseded
         | SessionStoreError::StoreOwned => SessionStoreOrigin::Ownership,
-        SessionStoreError::NotLineHead => SessionStoreOrigin::NotLineHead,
         SessionStoreError::Capacity(capacity) => SessionStoreOrigin::Capacity(capacity),
         SessionStoreError::StorageFull => SessionStoreOrigin::StorageFull,
         SessionStoreError::BackendBusy => SessionStoreOrigin::Busy,

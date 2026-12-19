@@ -17,9 +17,9 @@ multi-agent topology.
 **L0 is exactly four crates** — `plakous-model`, `plakous-tools`,
 `plakous-agent`, and the `plakous` facade — **and L0 has no topology.** One
 `Agent` drives one branch of exactly one **agent line** and at most one active
-root turn. A line is durable single-agent lineage: its current head branch is
-the only branch that commits; a same-store carry moves the head onto a new
-branch of the same line, and a fork starts a new line. A line has no nodes, parents or children, and no Plakous L0 file counts
+root turn. A line is durable single-agent lineage: one session's branch,
+the only branch that commits; a fork starts a new line in a new session. A
+line has no nodes, parents or children, and no Plakous L0 file counts
 topology names. Consumers may build many
 Plakous agents and compose them, but each agent stays an isolated single-agent
 runtime, and multi-agent composition does not enter L0 without a change to this

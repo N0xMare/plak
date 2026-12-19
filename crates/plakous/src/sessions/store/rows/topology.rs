@@ -180,7 +180,7 @@ pub(in crate::sessions::store) fn delete<C: Sql>(
     Ok(receipt)
 }
 
-/// Branched records carry a topology revision, not the head revision.
+/// Archived records carry a topology revision, not the head revision.
 fn revision_at<C: Sql>(c: &C, session: SessionId, below: u64) -> Result<BranchRevision> {
     let revision = one(
         c,

@@ -258,30 +258,14 @@ fn every_shape() -> TestResult<Vec<FeedRecord>> {
             kind: compact,
             outcome: FeedWorkflowOutcome::NoEligibleRange,
         },
-        FeedFact::WorkflowSettled {
-            workflow_id,
-            operation_id: Some("fork:one".to_owned()),
-            kind: FeedWorkflowKind::Fork,
-            outcome: FeedWorkflowOutcome::Published {
-                target: locator(22)?,
-            },
-        },
-        FeedFact::WorkflowSettled {
-            workflow_id,
-            operation_id: Some("rebind:one".to_owned()),
-            kind: FeedWorkflowKind::Rebind,
-            outcome: FeedWorkflowOutcome::Published {
-                target: locator(22)?,
-            },
-        },
         FeedFact::LineJobTerminalRecorded {
             line: LineId::try_from(Uuid::from_u128(30))?,
-            generation: 2,
+            generation: 1,
             job: 7,
         },
         FeedFact::LineJobTerminalsConsumed {
             line: LineId::try_from(Uuid::from_u128(30))?,
-            generation: 2,
+            generation: 1,
             jobs: vec![7, 9],
         },
     ];
@@ -298,15 +282,6 @@ fn every_shape() -> TestResult<Vec<FeedRecord>> {
             revision: BranchRevision::from_store(1),
             head: FeedHeadKind::Working,
         },
-        FeedChange::Branched {
-            source: locator(21)?,
-            target: id(22)?,
-            revision: SessionRevision::from_store(1),
-            transition: FeedBranchTransition::Rebind,
-            line: LineId::try_from(Uuid::from_u128(30))?,
-            new_head: true,
-            generation: 2,
-        },
         FeedChange::LineJobTerminals { head: id(22)? },
         FeedChange::LeaseReleased {
             head: id(21)?,
@@ -320,9 +295,10 @@ fn every_shape() -> TestResult<Vec<FeedRecord>> {
             revision: SessionRevision::from_store(2),
         },
     ];
+    // The sequences are part of the pinned bytes.
     changes
         .into_iter()
-        .zip(1..)
+        .zip([1, 2, 4, 5, 6, 7])
         .map(|(change, seq)| {
             Ok(FeedRecord::from_store(
                 FeedHeader {
@@ -383,10 +359,9 @@ fn a_record_above_the_page_bound_does_not_encode() -> TestResult {
     Ok(())
 }
 
-const V1_PINS: [&str; 7] = [
+const V1_PINS: [&str; 6] = [
     "acf564a9eefd8ba04f8044cc6b0d2b75cd2544d7c2dc38742483ccc16437264f",
-    "e2de9dc183a6c95a0b6f9bdd013588ea61b202c1c1f8062fd0e82218acab05b5",
-    "63134aa97d484d4b4605bd0d617d1f61eb6fb403507a2d2d005962bc9f6bae6e",
+    "31bbb7168a2bba9ce80514dae9b2b5f4d01db23f7ae6e8e3643a49c8b7a53361",
     "1a317141c7e1329b080503a271c82d2ed34e41430eb1f044bf029f0dd0781d38",
     "0e87c69a435119875e56da75f35485a7995a9cde0ce348fccd77440ec762d19f",
     "1b1d8526a6f15faee9e7728cade9e2c1cde3098366a7fe9564fabd5b2627cc6a",
@@ -433,6 +408,14 @@ fn decoding_refuses_fields_no_writer_produces() -> TestResult {
         ("\"seq\":2", "\"seq\":0"),
         ("\"src/lib.rs\"", "\"src/\\nlib.rs\""),
         ("\"create:one\"", "\"create one\""),
+        ("{\"compact\":{\"reason\":\"endpoint\"}}", "\"fork\""),
+        ("{\"compact\":{\"reason\":\"endpoint\"}}", "\"rebind\""),
+        (
+            "\"no_eligible_range\"",
+            "{\"published\":{\"target\":{\"session_id\":\"00000000-0000-0000-0000-000000000001\",\
+             \"branch_id\":\"00000000-0000-0000-0000-000000000002\",\
+             \"checkpoint_id\":\"00000000-0000-0000-0000-000000000016\"}}}",
+        ),
     ] {
         let forged = text.replacen(from, to, 1);
         assert_ne!(forged, text, "{from}");
@@ -447,5 +430,39 @@ fn decoding_refuses_fields_no_writer_produces() -> TestResult {
         FeedRecord::decode(long.as_bytes()),
         Err(FeedCodecError::Malformed)
     );
+    for generation in [0, 2] {
+        let created = String::from_utf8(every_shape()?[0].encode()?)?;
+        let forged_created = created.replacen(
+            "\"generation\":1",
+            &format!("\"generation\":{generation}"),
+            1,
+        );
+        assert_ne!(forged_created, created, "created generation {generation}");
+        assert_eq!(
+            FeedRecord::decode(forged_created.as_bytes()),
+            Err(FeedCodecError::Malformed),
+            "created generation {generation}"
+        );
+
+        let recorded_from = "\"generation\":1,\"job\":7";
+        let recorded_to = format!("\"generation\":{generation},\"job\":7");
+        let forged_recorded = text.replacen(recorded_from, &recorded_to, 1);
+        assert_ne!(forged_recorded, text, "recorded generation {generation}");
+        assert_eq!(
+            FeedRecord::decode(forged_recorded.as_bytes()),
+            Err(FeedCodecError::Malformed),
+            "recorded generation {generation}"
+        );
+
+        let consumed_from = "\"generation\":1,\"jobs\":[7,9]";
+        let consumed_to = format!("\"generation\":{generation},\"jobs\":[7,9]");
+        let forged_consumed = text.replacen(consumed_from, &consumed_to, 1);
+        assert_ne!(forged_consumed, text, "consumed generation {generation}");
+        assert_eq!(
+            FeedRecord::decode(forged_consumed.as_bytes()),
+            Err(FeedCodecError::Malformed),
+            "consumed generation {generation}"
+        );
+    }
     Ok(())
 }

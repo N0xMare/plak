@@ -22,10 +22,6 @@ use super::*;
 /// Closed runtime-owned context transition represented by the typed context state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RuntimeContextTransitionKind {
-    /// A safe ordinary branch fork with unchanged binding semantics.
-    OrdinaryFork,
-    /// A safe explicit rebind onto a newly validated target binding.
-    Rebind,
     /// One successfully published semantic compaction on the same branch.
     SuccessfulCompaction,
 }

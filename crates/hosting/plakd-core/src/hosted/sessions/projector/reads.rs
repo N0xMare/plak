@@ -248,7 +248,6 @@ pub fn record_checkpoint(record: &FeedRecord) -> Option<CheckpointId> {
     match record.header().change {
         FeedChange::Created { genesis, .. } => Some(genesis),
         FeedChange::Advanced { checkpoint, .. } => Some(checkpoint),
-        FeedChange::Branched { target, .. } => Some(target),
         _ => None,
     }
 }

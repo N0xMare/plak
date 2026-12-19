@@ -30,10 +30,10 @@ use super::{
 use notify::FeedChanges;
 pub(super) use notify::{FeedNotifier, NotifyingStore};
 pub use plakous_agent::internal::{
-    FeedBranchTransition, FeedCallerLineage, FeedCancelCause, FeedChange, FeedCommandKind,
-    FeedCompactPass, FeedCompactReason, FeedContextLimit, FeedFact, FeedHeadKind, FeedHeader,
-    FeedLocator, FeedOperationKind, FeedOperationState, FeedRecord, FeedSeq, FeedTurnOutcome,
-    FeedWorkflowKind, FeedWorkflowOutcome, MAX_FEED_PAGE_BYTES, MAX_FEED_RECORDS_PER_SESSION,
+    FeedCallerLineage, FeedCancelCause, FeedChange, FeedCommandKind, FeedCompactPass,
+    FeedCompactReason, FeedContextLimit, FeedFact, FeedHeadKind, FeedHeader, FeedLocator,
+    FeedOperationKind, FeedOperationState, FeedRecord, FeedSeq, FeedTurnOutcome, FeedWorkflowKind,
+    FeedWorkflowOutcome, MAX_FEED_PAGE_BYTES, MAX_FEED_RECORDS_PER_SESSION,
 };
 
 /// Most records one [`AgentSessions::feed_page`] read returns.
@@ -405,13 +405,6 @@ pub(super) fn publication(record: &FeedRecord) -> Option<CheckpointId> {
     match record.header().change {
         FeedChange::Created { genesis, .. } => Some(genesis),
         FeedChange::Advanced { checkpoint, .. } => Some(checkpoint),
-        // A fork record in the source feed advertises the target's genesis,
-        // not a checkpoint of the source session.
-        FeedChange::Branched {
-            target,
-            transition: FeedBranchTransition::Rebind,
-            ..
-        } => Some(target),
         _ => None,
     }
 }
@@ -618,18 +611,17 @@ impl AgentSessions {
         Ok(None)
     }
 
-    // A rebind changes the branch in place. Only its publishing feed header
-    // can authenticate a historical checkpoint's branch. A steer has no call
-    // phase rows; its acceptance must likewise precede the requested read.
+    // A steer has no call phase rows. Its acceptance must precede the
+    // feed header that published the requested checkpoint on this branch.
     async fn check_publication(
         &self,
         locator: SessionLocator,
-        steer: Option<u64>,
+        steer: u64,
     ) -> Result<(), AgentSessionsError> {
-        let mut accepted = steer.is_none();
+        let mut accepted = false;
         let valid = self.find_in_feed(locator.session_id, |record| {
             accepted |= record.facts().iter().any(|fact| matches!(fact,
-                FeedFact::CommandAccepted { operation_id, kind: FeedCommandKind::Steer, .. } if *operation_id == steer));
+                FeedFact::CommandAccepted { operation_id, kind: FeedCommandKind::Steer, .. } if *operation_id == Some(steer)));
             (publication(record) == Some(locator.checkpoint_id))
                 .then_some(record.header().branch_id == locator.branch_id && accepted)
         }).await?;
@@ -651,12 +643,10 @@ impl AgentSessions {
             if state.id() == locator.checkpoint_id {
                 return Ok(Some(state));
             }
-            // The attached branch is the session's head. A line that never
-            // rebound holds only this branch's checkpoints, so an earlier one
-            // needs its items, not another decode of the head.
-            if state.topology().line_generation == 1 {
-                return self.state_at(locator, &state).await;
-            }
+            // The attached branch is the session's head and holds only this
+            // branch's checkpoints, so an earlier one needs its items, not
+            // another decode of the head.
+            return self.state_at(locator, &state).await;
         }
         let rows = self
             .store
@@ -664,12 +654,7 @@ impl AgentSessions {
             .await
             .map_err(store_error)?;
         let head = rows.session.head.checkpoint;
-        if head != locator.checkpoint_id
-            && (rows.session.line_generation > 1
-                || rows.session.topology != plakous_agent::internal::SessionRevision::INITIAL)
-        {
-            self.check_publication(locator, None).await?;
-        } else if rows.session.branch != locator.branch_id {
+        if rows.session.branch != locator.branch_id {
             return Err(not_held("the feed checkpoint belongs to another branch"));
         }
         let state = DriverState::from_rows(&rows).map_err(|error| runtime_error(&error))?;
@@ -792,7 +777,7 @@ impl AgentSessions {
                     let command = checkpoint_operation_call(&source, op)
                         .map_err(|error| runtime_error(&error))?;
                     if matches!(command, Some(FeedOperationCall::Steer(_))) {
-                        self.check_publication(locator, Some(op)).await?;
+                        self.check_publication(locator, op).await?;
                         command
                     } else {
                         return self.published_call(locator, &source, op).await;

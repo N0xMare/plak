@@ -10,7 +10,7 @@ mod project;
 pub(crate) mod reads;
 mod view_writes;
 mod views;
-pub use view_writes::{Successor, ViewWrites};
+pub use view_writes::ViewWrites;
 
 #[cfg(test)]
 mod tests;
@@ -28,9 +28,7 @@ pub use reads::{
     ProjectorReads, ReadActor, ReadCache, ReadItem, ReadPart, ReadRequest, ReadValue, load_reads,
     plan_reads, record_checkpoint,
 };
-pub use views::{
-    Lane, LastRootOutcome, LastRootTurn, RowKey, SessionUsage, SessionViewState, SessionViews,
-};
+pub use views::{Lane, LastRootOutcome, LastRootTurn, RowKey, SessionViewState, SessionViews};
 
 pub(crate) const ROOT_LOSS_RESUME_PREFIX: &str = "plak:resume-loss:root:";
 

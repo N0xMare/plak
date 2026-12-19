@@ -719,8 +719,6 @@ impl DurableSessionStoreError {
             SessionStoreError::Conflict | SessionStoreError::RunningJobs => Self::Conflict,
             SessionStoreError::StoreOwned => Self::StoreOwned,
             SessionStoreError::FenceSuperseded => Self::FenceSuperseded,
-            // The host-only diagnostic adds no durable error tag or epoch cut.
-            SessionStoreError::NotLineHead => Self::NotLineHead,
             SessionStoreError::Archived => Self::Archived,
             SessionStoreError::Capacity(capacity) => Self::Capacity {
                 bound: capacity.bound,
@@ -751,7 +749,6 @@ impl DurableSessionStoreError {
             Self::Conflict => SessionStoreError::Conflict,
             Self::StoreOwned => SessionStoreError::StoreOwned,
             Self::FenceSuperseded => SessionStoreError::FenceSuperseded,
-            Self::NotLineHead => SessionStoreError::NotLineHead,
             Self::Archived => SessionStoreError::Archived,
             Self::Capacity {
                 bound,
@@ -1149,7 +1146,6 @@ pub(in crate::runtime) enum DurableSessionStoreError {
     Conflict,
     StoreOwned,
     FenceSuperseded,
-    NotLineHead,
     Archived,
     Capacity {
         bound: StoreCapacityBound,

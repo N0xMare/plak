@@ -233,14 +233,6 @@ impl AgentError {
         self.inner.store_error == Some(SessionStoreError::StorageFull)
     }
 
-    /// Returns whether the store refused the originating commit because its
-    /// branch is no longer its line's head: a rebind or carry moved the line
-    /// on, the branch is read-only and its owner is fenced.
-    #[must_use]
-    pub fn is_not_line_head(&self) -> bool {
-        self.inner.store_error == Some(SessionStoreError::NotLineHead)
-    }
-
     pub(crate) fn store_error(&self) -> Option<SessionStoreError> {
         self.inner.store_error
     }

@@ -531,12 +531,9 @@ next writer generation, which fences commits from an earlier handle. Within
 the process the driver is the only writer of its branch; other handles read
 immutable projections.
 
-Every branch fixes one line and its head generation. New-line genesis,
-seeded or empty, starts at generation one. A carry moves the line head to the
-next generation atomically with its job and pending-notice transfer
-(Section 5.7). A predecessor stays readable, exportable
-and forkable; opening it for work refuses `StaleLocator` naming the current
-head.
+Every session starts a new line at generation one, seeded or empty, and
+its one branch stays that line's head: nothing moves a line head to another
+session.
 
 A commit is atomic: the rows of one commit point (Section 3.5), the snapshot
 when it ends a turn, and its one feed record (Section 5.11) survive or roll
@@ -754,8 +751,7 @@ another. The source stays unchanged and writable. The seeded session starts a
 new line at generation one with no job rows or pending notices;
 `SessionRuntimeBinding::with_job_counter` continues the source's job
 numbering. Section 5.10 decides which provider replay the seeded history
-keeps. Retry the create with the same operation id to reconcile. Branch rows
-an earlier in-place fork wrote stay readable.
+keeps. Retry the create with the same operation id to reconcile.
 
 ### 5.7 Binding changes
 
@@ -766,13 +762,9 @@ encrypted reasoning; omit unbound reasoning and refuse protected opaque
 material without a portable projection. Never retag ciphertext or turn it
 into plain text.
 
-A same-store carry (Section 5.10) moves the line head (Section 5.1) and
-transfers every job and pending notice to the new generation; the
-predecessor becomes read-only.
-Running durable job rows require a target `JobHost`; otherwise carry refuses
-`UnsettledProcesses`. A source without a `JobHost` stops its jobs and records
-terminals before transfer. An attached source prevents the move. Chapter 03,
-Section 5.3 owns child follow-up eligibility after a binding change.
+Jobs and pending notices stay with the source session; the fork starts with
+none (Section 5.6). Chapter 03, Section 5.3 owns child follow-up eligibility
+after a binding change.
 
 ### 5.8 Branch authority
 
@@ -822,17 +814,13 @@ import preflight uses the actual binding. Strip replay from external text
 regardless of claimed binding unless requesting the same-binding offline
 validation path. Refusal falls back to stripping without dispatch and
 retains a transient redaction-safe reason; Messages gives category, not
-value. Product authentication is separate. Seed occupancy scheduling applies
-only to nonempty root genesis, not fork/rebind/clear.
+value. Product authentication is separate. Every nonempty genesis, a fork's
+included, is scheduled for seed occupancy: with no provider usage anchor yet,
+its first turn measures the seeded history on the destination route.
 
-Same-store carry advances the source line across sessions under Section 5.1,
-transferring the ledger and terminal evidence exactly once. Take source
-head, verify it is Quiescent at commit, and refuse an attached source. An owned head refuses Ownership; unfinished
-heads refuse InvalidInput (fork source is not quiescent); running jobs need JobHost (Section 5.7).
-Retry returns the same create receipt. Head lookup uses branch membership
-without loading its checkpoint. A superseded or ended source starts a new
-line with canonical carry provenance; imported provenance is bounded
-single-line text, not a resolvable reference.
+A seeded create starts a new line (Section 5.1); a retry returns the same
+create receipt. Its origin is `Created`, or `Imported` when the caller names
+provenance: bounded single-line text, not a resolvable reference.
 
 A seeded genesis starts empty ledger, usage and continuation: history is
 not replayed, executed or billed. Keep replay only on matching account and
@@ -868,8 +856,7 @@ incomplete pairs, with no rendering or execution.
 The header binds session, sequence, branch, commit timestamp and change;
 wall time is observational only. Change kinds, fact fields and feed bounds
 are defined in `crates/core/agent/src/feed.rs`; its `wire.rs` owns the codec.
-Created includes seeded genesis; Branched
-publishes the target and source identity; bulk release records once per
+Created includes seeded genesis; bulk release records once per
 released branch; archive names the initial branch and covers all branches.
 No-op prune and exact release replay append nothing.
 
@@ -898,11 +885,10 @@ or epoch change, not a re-pin.
 
 Derive facts purely from parent/successor semantic delta plus removed line
 terminals. Decision commit publishes only provider advancement; the
-consequence publishes the terminal, including on recovery. A branch
-publication admits and settles its workflow together. A definite answer
-without commit produces no fact. Compact unavailable before admission
+consequence publishes the terminal, including on recovery. A definite
+answer without commit produces no fact. Compact unavailable before admission
 means no dispatch or commit; lost reply or unproved admission is unknown.
-Fork/rebind/clear unknown stays unknown; read-only status unavailability
+A fork's unknown outcome stays unknown; read-only status unavailability
 does not speak for admission. Compact Busy and StaleLocator are typed
 pre-admission refusals; other InvalidInput alone does not prove non-admission.
 An admitted workflow settles only by commit, including a lost owner's next
@@ -3995,9 +3981,9 @@ only notification/deadline waiting stays async.
 The hosted session's process-lifetime state roots retain one shared registry for
 root and child runtimes, keyed by agent line, and show each service's rows under
 its current head branch. Native and API construction both attach through
-`JobHost`; all slices share the host's running bound. An attach by the line's
-next head or the same head reopened stops foreground sessions before handing the
-existing service to the replacement owner. It never transfers a service to
+`JobHost`; all slices share the host's running bound. An attach by the same
+head reopened stops foreground sessions before handing the existing service to
+the replacement owner. It never transfers a service to
 another line or an older owner. Only an explicit same-branch transfer may keep
 jobs alive across an owner change: recovery, authority refresh, child recovery,
 and recovery after promotion. Direct attachment release is terminal: close
@@ -4035,8 +4021,7 @@ process-exit abandonment closes admission and starts bounded stops, without a
 second driver stop pass. Only same-branch recovery/authority-refresh callers and
 live-attempt child retirement (interrupted, RecoveryRequired recycle, a child
 recovery) select Transfer through `OpenedSession::release_for_transfer`. A new
-same-branch owner, or the line's next head, reopens admission when it binds the
-retained service. Transfer needs a `JobHost` to retain the service: without one
+same-branch owner reopens admission when it binds the retained service. Transfer needs a `JobHost` to retain the service: without one
 the release is Terminal (Section 5.7). Admission closure and stop snapshots are
 scoped to the exact owning agent, so late cleanup from a released owner cannot
 close or stop its replacement's jobs.
@@ -4125,21 +4110,21 @@ canonical commit. Consumed jobs never wake an await as a fresh terminal;
 keeping their ownership evidence does not move the terminal generation back.
 
 All publication paths preserve `jobs`: normal/terminal/history commits,
-compaction and re-fold, abandonment/recovery and branch seeding. A
-line-continuing carry hands every row and `next_id` to the line's next head;
-a fork and clear copy only `next_id`.
+compaction and re-fold, abandonment/recovery and branch seeding. A seeded new
+session starts with no job rows, and `SessionRuntimeBinding::with_job_counter`
+copies only `next_id` when continuing a source's job numbering.
 
 **Jobs belong to the agent line.** `JobOwner { line, generation, session_id,
 branch_id, fence }` names the line head that owns a process service: the
 line, the head branch's line generation, the head branch and its open counter
-(0 for an ephemeral agent). Job rows record the owner that promoted them, or
-the head a rebind or carry handed them to. `(generation, fence)` orders every
-owner of one line: `JobOwner::succeeds` admits the line's next head (a higher
-generation) or the same head under an equal or higher fence. A `JobHost` keys
+(0 for an ephemeral agent). Job rows record the owner that promoted them. A
+line has one head, at generation 1, so `JobOwner::succeeds` orders a line's
+owners only by fence within that generation: it admits the same head under an
+equal or higher fence. A `JobHost` keys
 services by line (`JobHost::service(line)`, `service_at(session, branch)` for
 a host that knows a branch) and transfers a line's service only to an owner
 that succeeds its holder; an older owner's attach is refused
-(`ExecutionBackendError::stale_job_owner`). So the line's next head takes the
+(`ExecutionBackendError::stale_job_owner`). So the reopened head takes the
 live service, running jobs included, and the predecessor's late cleanup, which
 is scoped to its own `DriverInstanceId`, cannot close or stop the successor's
 jobs. `plakous::tools::LocalJobHost` is the in-memory implementation an
@@ -4809,7 +4794,7 @@ model or a declared same-served model; otherwise admission keeps the
 whole-wire bound. `ContextStatus::occupancy_tokens()` exposes the anchored
 occupancy estimate; hard admission and headroom keep the one-byte-per-token
 bound. Checkpointed anchors survive open only on a matching binding;
-successful compaction, fork and rebind clear them.
+successful compaction and a fork clear them.
 
 One `CompactionVerdict` serves both fences. Schedule on measured overflow,
 anchored occupancy at or above the trigger, or admitted headroom at or below
@@ -5253,9 +5238,8 @@ native response-head deadline without importing the provider client.
 `Ownership` and may retry once the owner closes; diagnostic text never proves
 ownership loss.
 
-Sections 5.6 and 5.7 own fork, head advance and same-store carry, including ownership,
-quiescence, running-job refusals and job transfer. A new line retains terminal
-job rows and numbers under its new owner, not running rows.
+Section 5.6 owns fork, including quiescence and the job numbering a new line
+continues; a new line holds no job rows.
 
 A job owner binds line, generation, session, branch and fence. Services can
 be found by line or by session and branch; transfer needs a succeeding owner.

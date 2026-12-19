@@ -34,7 +34,7 @@ CREATE TABLE sessions (
   created_ns      INTEGER NOT NULL CHECK (created_ns BETWEEN 0 AND 999999999),
   branch_id       TEXT NOT NULL,
   line_id         TEXT NOT NULL,
-  line_generation INTEGER NOT NULL CHECK (line_generation >= 1),
+  line_generation INTEGER NOT NULL CHECK (line_generation = 1),
   origin          TEXT CHECK (origin IS NULL OR length(origin) BETWEEN 1 AND 512),
   revision        INTEGER NOT NULL CHECK (revision >= 0),
   topology_rev    INTEGER NOT NULL CHECK (topology_rev >= 0),
@@ -158,12 +158,12 @@ CREATE TABLE provider_state (
 CREATE TABLE feed (
   session_id    TEXT NOT NULL REFERENCES sessions(session_id),
   seq           INTEGER NOT NULL CHECK (seq >= 1),
-  change        INTEGER NOT NULL CHECK (change BETWEEN 1 AND 7),
+  change        INTEGER NOT NULL CHECK (change IN (1, 2, 4, 5, 6, 7)),
   checkpoint_id TEXT,
   head_revision INTEGER NOT NULL CHECK (head_revision >= 0),
   history_epoch INTEGER NOT NULL CHECK (history_epoch >= 0),
   record        BLOB NOT NULL,
-  CHECK (change = 3 OR (change IN (1, 2)) = (checkpoint_id IS NOT NULL)),
+  CHECK ((change IN (1, 2)) = (checkpoint_id IS NOT NULL)),
   PRIMARY KEY (session_id, seq)
 ) STRICT, WITHOUT ROWID;
 CREATE UNIQUE INDEX feed_checkpoint ON feed(session_id, checkpoint_id)

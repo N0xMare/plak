@@ -418,10 +418,6 @@ pub(super) fn store_origin_error(origin: SessionStoreOrigin) -> AgentSessionsErr
             AgentSessionsErrorKind::Ownership,
             "ownership: the session head or store writer changed, or another owner holds the store",
         ),
-        SessionStoreOrigin::NotLineHead => (
-            AgentSessionsErrorKind::NotLineHead,
-            "the branch is not its line's head and is read-only; continue on the head or fork it",
-        ),
         SessionStoreOrigin::Busy => (AgentSessionsErrorKind::StorageBusy, "storage busy"),
         SessionStoreOrigin::Unavailable => (
             AgentSessionsErrorKind::StorageUnavailable,
