@@ -36,7 +36,7 @@ if [ "$profile" = wasm-release ]; then
 fi
 cp "$host/worker.mjs" "$host/adapters.mjs" "$host/gateway.mjs" "$bundle/"
 mkdir -p "$bundle/src"
-cp "$host/src/ingress.mjs" "$host/src/access.mjs" "$host/src/home.mjs" "$host/src/wire.mjs" "$bundle/src/"
+cp "$host/src/ingress.mjs" "$host/src/access.mjs" "$host/src/home.mjs" "$bundle/src/"
 python3 - "$bundle" <<'PY'
 import hashlib
 import pathlib
@@ -45,7 +45,7 @@ import sys
 bundle = pathlib.Path(sys.argv[1])
 digest = hashlib.sha256()
 for name in ("plakd_cloudflare_bg.wasm", "plakd_cloudflare.js", "worker.mjs", "adapters.mjs",
-             "gateway.mjs", "src/ingress.mjs", "src/access.mjs", "src/home.mjs", "src/wire.mjs"):
+             "gateway.mjs", "src/ingress.mjs", "src/access.mjs", "src/home.mjs"):
     image = (bundle / name).read_bytes()
     digest.update(len(image).to_bytes(8, "big"))
     digest.update(image)

@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::OpenAgent;
-use super::{Attached, Exchange, HomeBinding, HomeHost, HomeSockets, MAX_OUTPUT};
+use super::intake::Change;
+use super::{Attached, Connection, Exchange, HomeBinding, HomeHost, HomeSockets, MAX_OUTPUT};
 use crate::hosted::cloud::home::wire::{
     self as frames, AgentRead, AgentView, AttachmentRead, LineDelta, LiveText,
 };
@@ -229,12 +230,51 @@ struct Chunk {
 
 impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     /// Keeps a line's live batch (`deltas`, JSON) of `revision`, unless a
-    /// later one is held. Answers the Line: `applied`, `unchanged`,
-    /// `refused`, or `snapshot_required` for a batch too large to send.
+    /// later one is held, and refreshes the sockets on `tree`. Answers the
+    /// Line: `applied`, `unchanged`, `refused`, or `snapshot_required` for
+    /// a batch too large to send.
     ///
     /// # Errors
-    /// Fails when `deltas` is not a JSON array.
-    pub fn project_deltas(
+    /// Fails when `deltas` is not a JSON array or the sockets cannot be
+    /// listed.
+    pub fn deltas_changed(
+        &self,
+        tree: &str,
+        line: &str,
+        revision: u64,
+        deltas: &str,
+    ) -> Result<&'static str> {
+        let kind = self.project_deltas(tree, line, revision, deltas)?;
+        if matches!(kind, "applied" | "snapshot_required") {
+            self.notice(tree.get("tree:".len()..).unwrap_or_default(), Change::Live)?;
+        }
+        Ok(kind)
+    }
+
+    /// Keeps a root line's queue `view` (JSON) at `mark` (JSON) unless a
+    /// later one is held, and refreshes the sockets on `tree`. Answers the
+    /// Line: `applied` when it was kept, `unchanged` when not, or `refused`
+    /// for a mark or view it cannot read.
+    ///
+    /// # Errors
+    /// Fails when the sockets cannot be listed.
+    pub fn queue_changed(
+        &self,
+        tree: &str,
+        line: &str,
+        mark: &str,
+        view: &str,
+    ) -> Result<&'static str> {
+        let kind = self.keep_queue(tree, line, mark, view);
+        if kind == "applied" {
+            self.notice(tree.get("tree:".len()..).unwrap_or_default(), Change::Queue)?;
+        }
+        Ok(kind)
+    }
+
+    /// Keeps a line's live batch (`deltas`, JSON) of `revision` unless a
+    /// later one is held; answers as [`Self::deltas_changed`].
+    pub(super) fn project_deltas(
         &self,
         tree: &str,
         line: &str,
@@ -378,11 +418,8 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     }
 
     /// Keeps a root line's queue `view` (JSON) at `mark` (JSON) unless a
-    /// later one is held. Answers the Line: `applied` when it was kept,
-    /// `unchanged` when not, or `refused` for a mark or view it cannot
-    /// read.
-    #[must_use]
-    pub fn queue_changed(&self, tree: &str, line: &str, mark: &str, view: &str) -> &'static str {
+    /// later one is held; answers as [`Self::queue_changed`].
+    fn keep_queue(&self, tree: &str, line: &str, mark: &str, view: &str) -> &'static str {
         let (Some(mark), Ok(view)) = (Mark::read(mark), serde_json::from_str::<QueueView>(view))
         else {
             return "refused";
@@ -437,16 +474,18 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
         });
     }
 
-    /// Refreshes `socket` for the changes `noted` since its last refresh.
-    /// Answers false when there was nothing to do or the refresh failed,
-    /// and its retry is armed.
+    /// Refreshes `socket`, whose `connection` is as saved, for the
+    /// changes `noted` since its last refresh. Answers false when there was
+    /// nothing to do or the refresh failed, and its retry is armed.
     ///
     /// # Errors
     /// Fails when the connection cannot be saved or retried.
-    pub async fn refresh(&self, socket: &H::Socket, mut noted: Noted) -> Result<bool> {
-        let Some(mut connection) = self.connection(socket)? else {
-            return Ok(false);
-        };
+    pub(super) async fn refresh(
+        &self,
+        socket: &H::Socket,
+        connection: &mut Connection,
+        mut noted: Noted,
+    ) -> Result<bool> {
         let generation = self.home.generation().to_string();
         let now = self.host.now_ms();
         let woke = connection.checked.as_deref() != Some(generation.as_str());
@@ -460,7 +499,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
         let mut exchange = Exchange {
             sockets: self,
             socket,
-            connection: &mut connection,
+            connection,
             id: None,
             answered: false,
         };
@@ -475,7 +514,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
             connection.retry = Some(self.host.now_ms() + REFRESH_RETRY_MS);
             false
         };
-        self.save(socket, &connection)?;
+        self.save(socket, connection)?;
         if let Some(retry) = connection.retry {
             self.host.arm(retry).await?;
         }

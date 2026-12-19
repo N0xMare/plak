@@ -1,5 +1,6 @@
-//! Protocol 14 at the hosted Home boundary. The binding routes these actions
-//! and carries encoded frames; it does not parse client protocol JSON.
+//! Protocol 14 at the hosted Home boundary: the requests Home decodes from
+//! client frames and the frames it encodes. `socket` routes the requests;
+//! the host only carries the encoded text.
 
 mod directory;
 mod viewport;
@@ -206,20 +207,6 @@ fn expected_hello() -> wire::HandshakeRefusal {
     wire::HandshakeRefusal::Malformed {
         detail: "expected hello".to_owned(),
     }
-}
-
-/// Preserve the full u64 request identity across the JS boundary.
-#[derive(Serialize)]
-pub struct Dispatch {
-    id: Option<String>,
-}
-
-/// The request id of one admitted WebSocket text message.
-pub fn dispatch(line: &str) -> Result<Dispatch, WireError> {
-    let (id, _) = request(line)?;
-    Ok(Dispatch {
-        id: id.map(|id| id.to_string()),
-    })
 }
 
 /// Decode one admitted WebSocket text message exactly as a v14 frame.
@@ -797,14 +784,6 @@ fn answer(id: RequestId, answer: v14::AnswerV14) -> Result<String, WireError> {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
-
-    #[test]
-    fn dispatch_preserves_full_request_id() {
-        let line = json!({"frame":"request","id":u64::MAX,
-            "op":{"op":"attach","node":{"tree_id":"tree","agent_id":"tree"}}});
-        let action = serde_json::to_value(dispatch(&line.to_string()).unwrap()).unwrap();
-        assert_eq!(action["id"], u64::MAX.to_string());
-    }
 
     #[test]
     fn queue_frames_carry_stable_ids_and_revisions() {

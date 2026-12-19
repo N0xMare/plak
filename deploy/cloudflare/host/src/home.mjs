@@ -7,7 +7,6 @@ import wasm from "../plakd_cloudflare_bg.wasm";
 import { binaryId } from "../binary-id.mjs";
 import { RedeliveryFailures, objectStub, openRunnerLeg, redeliveryDelay, socketHost, sqlHost } from "../adapters.mjs";
 import { readGatewayAccount, readGatewayAccounts, readGatewayStatus } from "../gateway.mjs";
-import { WireSockets } from "./wire.mjs";
 
 const DECODER = new TextDecoder("utf-8", { fatal: true });
 
@@ -65,6 +64,65 @@ const PRESENCE_MS = 2_000;
 const ACCOUNTS_MS = 2_000;
 const REVISION = /^(0|[1-9][0-9]{0,19})$/;
 const principalSet = principals => JSON.stringify([...new Set(principals)].sort());
+// The Home methods behind each Tree request Home's sockets route.
+const TREE_REQUESTS = {
+    new_session: (home, verified, request) => home.newSession(verified, request),
+    stop_session: (home, verified, request) => home.stopSession(verified, request),
+    close_node: (home, verified, request) => home.closeNode(verified, request),
+    interrupt_node: (home, verified, request) => home.interruptNode(verified, request),
+    stop_all: (home, verified, request) => home.stopAllTopology(verified, request),
+    fork_session: (home, verified, request) => home.forkSession(verified, request),
+};
+
+// Retained revisions and row keys cross JS unchanged, even above 2^53.
+function decodeWide(json) {
+    return JSON.parse(json, (_, value, context) =>
+        typeof value === "number" && !Number.isSafeInteger(value)
+            ? JSON.rawJSON(context.source) : value);
+}
+
+/**
+ * The platform under Home's sockets: socket state, sends and closes, the
+ * accepted upgrade, the alarm, and calls to Home, Tree and Line objects.
+ * `upgraded` receives the client end of each socket accepted.
+ */
+function wirePlatform(ctx, env, home, arm, upgraded) {
+    const encode = JSON.stringify;
+    return {
+        attachment: socket => {
+            const state = socket.deserializeAttachment();
+            return state == null ? undefined : encode(state);
+        },
+        save: (socket, connection) => socket.serializeAttachment(JSON.parse(connection)),
+        buffered: socket => socket.readyState === WebSocket.OPEN ? socket.bufferedAmount ?? 0 : undefined,
+        send: (socket, frames) => { for (const frame of frames) socket.send(frame); },
+        close: (socket, code, reason) => socket.close(code, reason),
+        accept: tag => {
+            const [client, server] = Object.values(new WebSocketPair());
+            ctx.acceptWebSocket(server, [tag]);
+            upgraded(client);
+            return server;
+        },
+        randomId: () => crypto.randomUUID(),
+        keep: work => ctx.waitUntil(work),
+        runnerPresence: async () => encode(await home.runnerPresence()),
+        optionAccounts: async () => encode(await home.optionAccounts()),
+        sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+        sockets: () => ctx.getWebSockets(),
+        arm: at => arm(BigInt(at)),
+        call: async (binding, name, method, args) => {
+            const value = await objectStub(env[binding], name)[method](...args);
+            return value == null || typeof value === "string" ? value ?? null : encode(value);
+        },
+        treeRequest: async (kind, verified, request) =>
+            encode(await TREE_REQUESTS[kind](home, JSON.parse(verified), JSON.parse(request))),
+        stopProcesses: async (verified, stop) =>
+            (await home.stopProcesses(JSON.parse(verified), JSON.parse(stop)))?.kind ?? "",
+        releaseImport: tree => home.releaseImport(tree),
+        submitSession: async (verified, request, images) => encode(await home.submitSession(
+            JSON.parse(verified), JSON.parse(request), images ?? null)),
+    };
+}
 
 function settingsReply(snapshot) {
     return Response.json({ revision: snapshot.revision, document: snapshot.document },
@@ -212,6 +270,7 @@ export class Home extends DurableObject {
     #ready;
     #activation;
     #wire;
+    #upgraded;
     #lineOwners = new Map();
     #catalogs = new SharedCatalogs();
     #failures;
@@ -228,8 +287,12 @@ export class Home extends DurableObject {
                 result.supportedRevision = BigInt(result.supportedRevision);
             } else {
                 result.generation = BigInt(result.generation);
-                this.#wire = new WireSockets(ctx, env, this, this.#activation, result.generation, HomeActivation,
-                    deadline => this.#arm(BigInt(deadline)));
+                this.#wire = this.#activation.sockets(wirePlatform(ctx, env, this,
+                    deadline => this.#arm(deadline), client => { this.#upgraded = client; }), binaryId);
+                // Protocol Ping requests retain their v14 request id. This
+                // separate transport keepalive is answered without waking
+                // the object.
+                ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
                 this.#recheckSocketAllowlist();
                 await this.#publishAlarm();
             }
@@ -247,16 +310,20 @@ export class Home extends DurableObject {
     async openWire(identity) {
         const admission = await this.#ready;
         if (admission.kind !== "admitted") return admission;
-        return this.#wire.open(identity);
+        return JSON.parse(this.#wire.open(JSON.stringify(identity)));
     }
 
     async fetch(request) {
         const admission = await this.#ready;
         if (admission.kind !== "admitted") return response(503);
         return this.ctx.blockConcurrencyWhile(async () => {
-            const upgrade = await this.#wire.fetch(request, deadline => this.#arm(BigInt(deadline)));
-            if (upgrade.status === 101) await this.#publishAlarm();
-            return upgrade;
+            const status = await this.#wire.upgrade(new URL(request.url).pathname, request.method,
+                request.headers.get("upgrade") ?? undefined);
+            if (status !== 101) return response(status);
+            const webSocket = this.#upgraded;
+            this.#upgraded = undefined;
+            await this.#publishAlarm();
+            return new Response(null, { status, webSocket });
         });
     }
 
@@ -323,7 +390,7 @@ export class Home extends DurableObject {
                 const result = JSON.parse(this.#activation.put_settings(operation.expectedRevision, document, true));
                 if (result.kind === "stale") return response(412);
                 if (result.kind === "invalid") return invalidSettings(result.reason);
-                this.#wire?.settingsChanged();
+                this.#wire?.settings_changed();
                 for (const principal of result.removed) this.closePrincipal(principal);
                 return response(204, etag(result.revision));
             }
@@ -611,10 +678,10 @@ export class Home extends DurableObject {
                 for (const key of this.#lineOwners.keys()) {
                     if (JSON.parse(key)[0] === frame.stream.src) this.#lineOwners.delete(key);
                 }
-                this.#wire.forgetLive(frame.stream.src);
+                this.#wire.forget_live(frame.stream.src);
             }
             for (const line of closedLines) this.closeLiveStream(frame.stream.src, line);
-            this.#wire.refresh(frame.stream.src.slice(5), true);
+            this.#wire.tree_changed(frame.stream.src.slice(5));
         }
         return { kind };
     }
@@ -660,12 +727,13 @@ export class Home extends DurableObject {
         const owned = this.#owns(key, tree, line);
         // A closure while the check was pending also refuses.
         if (!await owned || this.#lineOwners.get(key) !== owned) return { kind: "refused" };
-        return { kind: this.#wire.deltasChanged(tree, line, revision, deltas) };
+        return { kind: this.#wire.deltas_changed(tree, line, BigInt(revision), JSON.stringify(deltas)) };
     }
 
     /** The turn and budget label `line`'s model request waits on, or null. */
     liveWait(tree, line) {
-        return this.#wire.liveWait(tree, line);
+        const wait = JSON.parse(this.#wire.live_wait(tree, line));
+        return wait && { turn: wait.turn, slots: wait.slots };
     }
 
     /**
@@ -678,13 +746,14 @@ export class Home extends DurableObject {
         if (typeof tree !== "string" || !tree.startsWith("tree:") || tree.length <= 5 || tree.length > 64
             || typeof line !== "string" || !line.startsWith("line:") || line.length <= 5 || line.length > 64
             || !Array.isArray(queue?.items)) return { kind: "refused" };
-        return { kind: this.#wire.queueChanged(tree, line, mark, queue) };
+        return { kind: this.#wire.queue_changed(tree, line, JSON.stringify(mark),
+            JSON.stringify({ items: queue.items, paused: Boolean(queue.paused) })) };
     }
 
     /** Internal hook for a closed line; a later attachment needs a fresh baseline. */
     closeLiveStream(tree, line) {
         this.#lineOwners.delete(liveKey(tree, line));
-        this.#wire.forgetLive(tree, line);
+        this.#wire.forget_live(tree, line);
     }
 
     /** W15 reads an attached line's newest batch; a missed sequence requires a snapshot. */
@@ -692,7 +761,8 @@ export class Home extends DurableObject {
         const admission = await this.#ready;
         if (admission.kind !== "admitted") return admission;
         if (!this.#allows(identity)) return { kind: "refused" };
-        return this.#wire.liveDeltas(tree, line, after);
+        const known = Number.isSafeInteger(after) && after >= 0;
+        return decodeWide(this.#wire.live_deltas(tree, line, known ? BigInt(after) : undefined));
     }
 
     async #gatewayStatusResponse(refreshDue = false) {
@@ -812,11 +882,6 @@ export class Home extends DurableObject {
         } catch { /* best-effort cleanup */ }
     }
 
-    /** Broadcast a directory refresh after a Home-local session rename/archive/delete. */
-    notifyDirectory(treeId) {
-        this.#wire.refresh(treeId, true);
-    }
-
     /**
      * Read-only gateway reachability and account readiness for an
      * allowlisted browser principal. The deployment's gateway key stays here;
@@ -907,7 +972,7 @@ export class Home extends DurableObject {
         if (result.kind === "stale") return response(412);
         if (result.kind === "invalid") return invalidSettings(result.reason);
         if (result.kind === "refused") return invalidSettings("only the owner may change line_tools");
-        this.#wire?.settingsChanged();
+        this.#wire?.settings_changed();
         return settingsReply(JSON.parse(this.#activation.settings()));
     }
 
@@ -1357,9 +1422,7 @@ export class Home extends DurableObject {
     }
 
     #publishAlarm() {
-        const { expiry, deadline: sockets } = this.#wire.deadlines();
-        const due = this.#activation.schedule_socket_expiry(expiry === undefined ? undefined : BigInt(expiry));
-        const deadline = sockets === undefined ? due : Math.min(Number(due ?? sockets), sockets);
+        const deadline = this.#wire.alarm();
         return deadline === undefined
             ? this.ctx.storage.deleteAlarm()
             : this.ctx.storage.setAlarm(Number(deadline));

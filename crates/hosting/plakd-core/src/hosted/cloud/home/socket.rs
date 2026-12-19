@@ -3,14 +3,16 @@
 //! supplies the platform's sockets, clock and storage, and its calls to
 //! the Tree and Line objects, through [`HomeHost`].
 
+mod intake;
 mod refresh;
-
-pub use refresh::{Changed, Noted};
 mod uploads;
 
+pub use intake::{Opened, Upgrade, principal_tag};
+pub use refresh::{Changed, Noted};
+
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
-use std::rc::Rc;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::{Rc, Weak};
 
 use plakd_wire_types::v14::BlobRefusal;
 use plakd_wire_types::wire::{self, AttachmentId, RequestId, RequestRefusal, WireError};
@@ -38,7 +40,7 @@ const MAX_ADMITTED: usize = 64;
 
 /// What a host platform supplies to the Home's connections: sockets,
 /// storage and the clock, and calls to the Tree and Line objects.
-pub trait HomeHost {
+pub trait HomeHost: 'static {
     /// The object's SQL database.
     type Database: Database;
     /// One accepted socket.
@@ -65,6 +67,16 @@ pub trait HomeHost {
 
     /// Closes `socket` with `code` and `reason`.
     fn close(&self, socket: &Self::Socket, code: u16, reason: &str) -> Result<()>;
+
+    /// Accepts the socket of the upgrade being answered under `tag`; the
+    /// platform answers the upgrade with its peer.
+    fn accept(&self, tag: &str) -> Result<Self::Socket>;
+
+    /// A fresh random UUID.
+    fn random_id(&self) -> String;
+
+    /// Runs `task` to its end after the current call returns.
+    fn spawn(&self, task: LocalFuture<'static, ()>);
 
     /// The turn `tree`'s root runs, if any.
     fn root_turn<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>>;
@@ -162,10 +174,6 @@ pub trait HomeHost {
 /// logic moves into this crate; a host that is not Cloudflare supplies
 /// them only until then.
 pub trait HomeBinding: HomeHost {
-    /// Sends the directory change of `tree` to the connections that watch
-    /// the directory or show `tree`.
-    fn directory_changed(&self, tree: &str) -> Result<()>;
-
     /// Each paired runner's known presence, by name; unknown is left out.
     fn runner_presence(&self) -> LocalFuture<'_, Result<BTreeMap<String, bool>>>;
 
@@ -212,9 +220,6 @@ pub trait HomeBinding: HomeHost {
         identity: &'a IngressIdentity,
         stop: &'a ProcessStop,
     ) -> LocalFuture<'a, Result<String>>;
-
-    /// Tells the other connections attached to `tree` that it was released.
-    fn released(&self, socket: &Self::Socket, tree: &str) -> Result<()>;
 
     /// Reserves and delivers a fork of an idle root.
     fn fork<'a>(
@@ -312,7 +317,14 @@ pub struct Connection {
     /// When a refresh that failed or needs a line's queue is retried.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<i64>,
-    /// State the binding still keeps for itself.
+    /// The request ids seen, as inclusive ranges in order.
+    #[serde(with = "intake::id_ranges")]
+    pub ids: Vec<[RequestId; 2]>,
+    /// Requests the rate still allows, refilling over time.
+    pub rate: f64,
+    /// When `rate` was last charged.
+    pub rate_at: i64,
+    /// Saved fields Home does not read, kept as they were.
     #[serde(flatten)]
     pub rest: Map<String, Value>,
 }
@@ -370,7 +382,7 @@ pub struct Attached {
     /// The child transcript shown on this root attachment.
     #[serde(default)]
     pub agent: Option<OpenAgent>,
-    /// State the binding still keeps for itself.
+    /// Saved fields Home does not read, kept as they were.
     #[serde(flatten)]
     pub rest: Map<String, Value>,
 }
@@ -412,22 +424,29 @@ pub struct HomeSockets<H> {
     home: Rc<Home>,
     host: H,
     binary: String,
+    /// Itself, for the work it starts that outlives a call.
+    this: Weak<Self>,
     /// Identities the current settings admit, by principal and expiry.
     admitted: RefCell<HashSet<(String, i64)>>,
     /// What Lines last sent about their live text, waits and queues.
     live: RefCell<refresh::Live>,
+    /// Each connection's pending messages and changes, by connection id,
+    /// while it drains.
+    work: RefCell<HashMap<String, intake::Work>>,
 }
 
 impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     /// Serves `home` over `host`; `binary` is the build's binary id.
-    pub fn new(home: Rc<Home>, host: H, binary: String) -> Self {
-        Self {
+    pub fn new(home: Rc<Home>, host: H, binary: String) -> Rc<Self> {
+        Rc::new_cyclic(|this| Self {
             home,
             host,
             binary,
+            this: this.clone(),
             admitted: RefCell::new(HashSet::new()),
             live: RefCell::new(refresh::Live::default()),
-        }
+            work: RefCell::new(HashMap::new()),
+        })
     }
 
     /// The host.
@@ -440,44 +459,44 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
         self.admitted.borrow_mut().clear();
     }
 
-    /// Routes one admitted text message from `socket`; `hello` when the
-    /// connection has not been welcomed, `duplicate` when a request with its
-    /// id is still in flight.
+    /// Answers `inbound` on `connection`, then saves it on `socket`.
     ///
     /// # Errors
     /// Fails, after any answer and with the connection saved, when a
     /// request without an id fails or a failed request's refusal cannot be
-    /// sent, and when the socket's connection cannot be read or saved.
-    pub async fn route(
+    /// sent, and when the connection cannot be saved.
+    async fn answer(
         &self,
         socket: &H::Socket,
-        line: &str,
-        hello: bool,
-        duplicate: bool,
+        connection: &mut Connection,
+        inbound: Inbound,
     ) -> Result<()> {
-        let Some(mut connection) = self.connection(socket)? else {
-            return Ok(());
-        };
         // The work's error comes first; the connection is saved anyway.
-        if hello {
-            let outcome = self.hello(socket, &mut connection, line);
-            return outcome.and(self.save(socket, &connection));
-        }
-        let (id, request) = frames::request(line)?;
+        let (id, request, duplicate) = match inbound {
+            Inbound::Hello(line) => {
+                let outcome = self.hello(socket, connection, &line);
+                return outcome.and(self.save(socket, connection));
+            }
+            Inbound::Request {
+                id,
+                request,
+                duplicate,
+            } => (id, request, duplicate),
+        };
         if duplicate && let Some(id) = id {
             let outcome = frames::duplicate_pending(id)
                 .map_err(Error::from)
-                .and_then(|frame| self.send(socket, &mut connection, &[frame]));
-            return outcome.map(drop).and(self.save(socket, &connection));
+                .and_then(|frame| self.send(socket, connection, &[frame]));
+            return outcome.map(drop).and(self.save(socket, connection));
         }
         let mut exchange = Exchange {
             sockets: self,
             socket,
-            connection: &mut connection,
+            connection,
             id,
             answered: false,
         };
-        let result = exchange.serve(request).await;
+        let result = exchange.serve(*request).await;
         let answered = exchange.answered;
         let outcome = match (result, id) {
             (Ok(()), _) => Ok(()),
@@ -485,11 +504,11 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
             // A connection that lost its answer rereads or recovers on reconnect.
             (Err(_), Some(id)) if !answered => frames::reply_refused(id)
                 .map_err(Error::from)
-                .and_then(|refused| self.send(socket, &mut connection, &[refused]))
+                .and_then(|refused| self.send(socket, connection, &[refused]))
                 .map(drop),
             (Err(_), Some(_)) => Ok(()),
         };
-        outcome.and(self.save(socket, &connection))
+        outcome.and(self.save(socket, connection))
     }
 
     /// Drops what a closed `socket` was uploading.
@@ -508,23 +527,8 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
         self.run(|home| home.forget_uploads(conn))
     }
 
-    /// Drops uploads left behind past their expiry.
-    ///
-    /// # Errors
-    /// Fails when they cannot be dropped.
-    pub fn sweep(&self) -> Result<()> {
-        let now = self.host.now_ms();
-        self.run(|home| home.sweep_uploads(now))
-    }
-
-    /// Closes a connection whose `hello` did not arrive in time.
-    ///
-    /// # Errors
-    /// Fails when the refusal cannot be encoded or admission cannot be read.
-    pub fn hello_timeout(&self, socket: &H::Socket) -> Result<()> {
-        let Some(mut connection) = self.connection(socket)? else {
-            return Ok(());
-        };
+    /// Refuses and closes `connection`, whose `hello` is late.
+    fn hello_timeout(&self, socket: &H::Socket, mut connection: Connection) -> Result<()> {
         let outcome = self.hello(socket, &mut connection, "");
         outcome.and(self.save(socket, &connection))
     }
@@ -598,16 +602,20 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
         Ok(true)
     }
 
+    fn allows(&self, connection: &Connection, now: i64) -> Result<bool> {
+        self.admits(&connection.principal, connection.exp, now)
+    }
+
     // Within one settings revision an admitted identity stays admitted
     // until its assertion expires, so only a miss reads SQLite.
-    fn allows(&self, connection: &Connection, now: i64) -> Result<bool> {
-        let key = (connection.principal.clone(), connection.exp);
-        if now < connection.exp.saturating_mul(1000) && self.admitted.borrow().contains(&key) {
+    fn admits(&self, principal: &str, exp: i64, now: i64) -> Result<bool> {
+        let key = (principal.to_owned(), exp);
+        if now < exp.saturating_mul(1000) && self.admitted.borrow().contains(&key) {
             return Ok(true);
         }
         let identity = IngressIdentity {
-            principal: connection.principal.clone(),
-            exp: connection.exp,
+            principal: principal.to_owned(),
+            exp,
         };
         let allowed = self.run(|home| home.allows(&identity, now))?;
         if allowed {
@@ -628,6 +636,19 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
             .database()
             .transaction(|tx| operation(self.home.bind(tx)?))
     }
+}
+
+/// What one message asks of its connection.
+enum Inbound {
+    /// The opening `hello`, as its text.
+    Hello(String),
+    /// A request, with its id if it has one; `duplicate` while another with
+    /// its id is in flight.
+    Request {
+        id: Option<RequestId>,
+        request: Box<Request>,
+        duplicate: bool,
+    },
 }
 
 /// One request being answered on one connection.
@@ -877,7 +898,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                         session,
                         title,
                     } => {
-                        self.sockets.host.directory_changed(&tree_id)?;
+                        self.sockets.tree_changed(&tree_id)?;
                         self.ok(wire::Answer::Renamed { session, title })?;
                     }
                     LifecycleResult::UnknownSession => {
@@ -903,7 +924,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                         session,
                         archived,
                     } => {
-                        self.sockets.host.directory_changed(&tree_id)?;
+                        self.sockets.tree_changed(&tree_id)?;
                         self.ok(wire::Answer::ArchiveUpdated { session, archived })?;
                     }
                     _ => {
@@ -1146,7 +1167,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                 let _ = host.forget(&tree_id).await;
                 let _ = host.release_import(&tree_id).await;
                 self.release(&tree)?;
-                host.directory_changed(&tree_id)?;
+                self.sockets.tree_changed(&tree_id)?;
                 self.ok(wire::Answer::Deleted { session })?;
             }
             LifecycleResult::Busy => {
@@ -1290,8 +1311,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
             self.send(&[frame])?;
             self.connection.node = None;
         }
-        self.sockets.host.released(self.socket, tree)?;
-        Ok(())
+        self.sockets.release_peers(&self.connection.conn, tree)
     }
 
     /// Interrupts the attached root's turn; with none running, withdraws

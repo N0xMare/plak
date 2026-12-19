@@ -859,8 +859,8 @@ authenticated `/wire` WebSocket (section 4.5). Wire values belong to
 shared envelope to its `wire` module;
 they are vocabulary, not authority. Home decodes each text message exactly
 as one protocol 14 frame (`crates/hosting/plakd-core/src/hosted/cloud/home/wire.rs`)
-and the Worker's socket code in `deploy/cloudflare/host/src/wire.mjs` carries
-the frames. The [protocol 14 contract](../protocol/14/README.md) describes
+and admits, queues and routes it in `crates/hosting/plakd-core/src/hosted/cloud/home/socket.rs`.
+The Cloudflare object carries the frames. The [protocol 14 contract](../protocol/14/README.md) describes
 newest-first history, retained replay, keyed appends, addressed repair and
 attachment loss accounting.
 
