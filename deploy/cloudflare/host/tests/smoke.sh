@@ -22,7 +22,7 @@ sh "$host/build.sh" "$bundle"
 sh "$host/local/test.sh" "$bundle"
 cp "$host/tests/smoke.mjs" "$host/tests/smoke.capnp" "$host/tests/wire-native-v14.json" "$bundle/"
 mkdir "$bundle/durable"
-for stage in initial reopen newer treeCreate treeSpawn treeMail treeWait treeInterrupt treeClose wire historyPrep history refresh wireFaults; do
+for stage in initial reopen newer treeCreate treeSpawn treeMail treeWait treeInterrupt treeClose wire historyPrep history refresh wireFaults intake; do
     workerd test -d "disk=$bundle/durable" "$bundle/smoke.capnp" "config:host:$stage"
 done
 

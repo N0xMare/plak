@@ -78,6 +78,10 @@ export class Home extends inspectable(WorkerHome) {
         }
     }
 
+    wireTickets() {
+        return this.ctx.storage.sql.exec("SELECT count(*) AS count FROM home_wire_ticket").one().count;
+    }
+
     uploadParts() {
         return this.ctx.storage.sql.exec("SELECT count(*) AS count FROM home_wire_upload").one().count;
     }
@@ -1523,3 +1527,120 @@ export const wireFaults = {
         check(!client.frames.some(frame => frame.id === 1), "nothing answered the request");
     },
 };
+
+// The wire's intake, pinned before it moved to Rust: upgrade tickets and
+// their cap, the connection cap, frames Home refuses to read, replayed and
+// reserved request ids, and the transport keepalive.
+export const intake = {
+    async test(_ctrl, env) {
+        const home = objectStub(env.HOME, "home");
+        const opened = [];
+        const open = async () => {
+            const socket = await openSocket(home);
+            opened.push(socket);
+            return socket;
+        };
+        try {
+            await intakeChecks(home, open);
+        } finally {
+            for (const socket of opened) if (socket.readyState === WebSocket.OPEN) socket.close(1000);
+        }
+    },
+};
+
+async function intakeChecks(home, open) {
+    const url = ticket => "https://home.invalid/wire/" + ticket;
+    const upgrade = { headers: { upgrade: "websocket" } };
+    const welcomed = async () => {
+        const client = wireClient(await open());
+        client.hello();
+        await client.read(frame => frame.frame === "welcome");
+        return client;
+    };
+    const quiet = () => new Promise(resolve => setTimeout(resolve, 300));
+
+    // An upgrade needs the upgrade header, and a refused upgrade spends
+    // its ticket.
+    const spent = await home.openWire(browser());
+    const plain = await home.fetch(url(spent.ticket));
+    check(plain.status === 403, `upgrade refused without its header: ${plain.status}`);
+    check((await home.fetch(url(spent.ticket), upgrade)).status === 403, "a refused upgrade spends its ticket");
+    check((await home.fetch(url(crypto.randomUUID()), upgrade)).status === 403, "an unknown ticket is refused");
+    const elsewhere = await home.openWire(browser());
+    check((await home.fetch("https://home.invalid/other/" + elsewhere.ticket, upgrade)).status === 403,
+        "only /wire/ upgrades");
+    check((await home.openWire({ ...browser(), principal: "p".repeat(321) })).kind === "refused",
+        "an overlong principal is refused a ticket");
+
+    // At most 64 tickets wait for their upgrade.
+    const waiting = await home.wireTickets();
+    const tickets = [];
+    for (let at = 0; at < 65; at++) {
+        const reply = await home.openWire(browser());
+        if (reply.kind !== "upgrade") break;
+        tickets.push(reply.ticket);
+    }
+    check(waiting > 0 && waiting + tickets.length === 64 && (await home.openWire(browser())).kind === "retry_later",
+        `the 65th waiting ticket is retry_later after ${waiting} + ${tickets.length}`);
+    for (const ticket of tickets) await home.fetch(url(ticket), { method: "POST" });
+    check((await home.openWire(browser())).kind === "upgrade", "spent tickets free their slots");
+
+    // Only text frames, and only frames Home can read.
+    const binary = wireClient(await open());
+    const binaryClosed = wireClosed(binary.socket);
+    binary.socket.send(new Uint8Array([1, 2, 3]));
+    const binaryClose = await binaryClosed;
+    check(binaryClose.code === 1003 && binaryClose.reason === "text messages only",
+        `binary frame closed ${binaryClose.code} ${binaryClose.reason}`);
+    const garbled = await welcomed();
+    const garbledClosed = wireClosed(garbled.socket);
+    garbled.socket.send("{");
+    const garbledClose = await garbledClosed;
+    check(garbledClose.code === 1008 && garbledClose.reason === "bad wire frame",
+        `unreadable frame closed ${garbledClose.code} ${garbledClose.reason}`);
+    const early = wireClient(await open());
+    const earlyClosed = wireClosed(early.socket);
+    early.req(1, { op: "ping" });
+    const earlyClose = await earlyClosed;
+    equal(early.frames, [{ frame: "refused", kind: "malformed", detail: "expected hello" }],
+        "a request before hello is refused");
+    check(earlyClose.code === 1008 && earlyClose.reason === "",
+        `request before hello closed ${earlyClose.code} ${earlyClose.reason} after ${JSON.stringify(early.frames)}`);
+
+    // The keepalive is answered outside the protocol.
+    const client = await welcomed();
+    client.socket.send("ping");
+    check(await client.read(frame => frame === "pong") === "pong", "transport ping answered pong");
+
+    // An answered id is not answered again; past nine ranges the oldest
+    // hole is reserved as seen.
+    client.req(1, { op: "ping" });
+    await client.read(frame => frame.id === 1);
+    client.req(1, { op: "ping" });
+    for (let id = 3; id <= 21; id += 2) {
+        client.req(id, { op: "ping" });
+        await client.read(frame => frame.id === id);
+    }
+    for (const id of [2, 4, 6, 1000]) client.req(id, { op: "ping" });
+    await client.read(frame => frame.id === 1000);
+    check(client.frames.some(frame => frame.id === 6) && !client.frames.some(frame => [1, 2, 4].includes(frame.id)),
+        `replayed and reserved ids go unanswered: ${JSON.stringify(client.frames)}`);
+    client.frames.length = 0;
+    client.req(5, { op: "ping" });
+    client.req(1001, { op: "ping" });
+    await client.read(frame => frame.id === 1001);
+    await quiet();
+    check(client.frames.length === 0, "a seen id inside a merged range goes unanswered");
+    for (const done of [binary, garbled, early, client]) {
+        if (done.socket.readyState === WebSocket.OPEN) done.socket.close(1000);
+    }
+    await quiet();
+
+    // At most 64 sockets are open at once.
+    const sockets = [];
+    for (let at = 0; at < 64; at++) sockets.push(await open());
+    const { ticket } = await home.openWire(browser());
+    const full = await home.fetch(url(ticket), upgrade);
+    check(full.status === 503, `the 65th socket is refused ${full.status}`);
+    for (const socket of sockets) socket.close(1000);
+}
