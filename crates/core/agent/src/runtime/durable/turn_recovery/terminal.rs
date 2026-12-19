@@ -2,14 +2,14 @@ use super::{
     AgentError, AgentErrorKind, CommandId, DriverState, DurableCommandRecord, DurableOperationKind,
     DurableOperationRecord, DurableOperationState, DurableTerminalOutcome,
     LocalTerminalRecoveryFold, ModelOperationRoot, OperationId, PendingTerminalResultRecord,
-    RecoveryAction, RecoveryObligationKind, RoundDecision, RuntimeComponentKind, RuntimeLifecycle,
+    RecoveryAction, RecoveryObligationKind, RoundDecision, RuntimeLifecycle,
     RuntimeOperationLedger, RuntimeWorkingRoot, SessionStoreError, TERMINAL_RESULT_RECORD_VERSION,
     TurnId, TurnUsage, WorkingRecoveryPhase, controls, decode_pending_terminal_record,
-    encode_pending_terminal_record, pending_steering, provider_outcome, replay,
-    require_readable_provider_records, root_turn_command, runtime_component,
-    terminal_record_for_command, terminal_siblings, uncertain_process_state,
+    pending_steering, provider_outcome, replay, require_readable_provider_records,
+    root_turn_command, terminal_record_for_command, terminal_siblings, uncertain_process_state,
 };
 use crate::runtime::operation_record::OperationClass;
+use crate::runtime::operation_record::typed::CommandReport;
 use crate::runtime::terminal::response_segment;
 use plakous_model::ModelErrorKind;
 
@@ -352,22 +352,19 @@ fn landed_terminal_recovery_fold(
     let command_id = CommandId::new(command.command_id())
         .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
     let operation = OperationId(root.operation_id());
-    let evidence = runtime_component(
-        RuntimeComponentKind::Operation,
-        encode_pending_terminal_record(PendingTerminalResultRecord {
-            remedy: match &recorded.decision {
-                RoundDecision::FailTurn(shape) => shape.remedy,
-                _ => None,
-            },
-            version: TERMINAL_RESULT_RECORD_VERSION,
-            command_id: command_id.as_str().to_owned(),
-            turn_id,
-            operation_id: operation,
-            outcome,
-            usage,
-        })
-        .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?,
-    )?;
+    let evidence = CommandReport::PendingTerminal(Box::new(PendingTerminalResultRecord {
+        remedy: match &recorded.decision {
+            RoundDecision::FailTurn(shape) => shape.remedy,
+            _ => None,
+        },
+        version: TERMINAL_RESULT_RECORD_VERSION,
+        command_id: command_id.as_str().to_owned(),
+        turn_id,
+        operation_id: operation,
+        outcome,
+        usage,
+    }))
+    .to_component(None)?;
     Ok(LocalTerminalRecoveryFold {
         synthesized: Some((operation, evidence)),
         command_id,

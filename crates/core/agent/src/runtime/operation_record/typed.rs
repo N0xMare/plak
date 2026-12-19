@@ -6,27 +6,30 @@
 //! payload types are runtime-private, so they live here until then.
 #![allow(
     dead_code,
-    reason = "readers and writers move onto these payloads in the next step"
+    reason = "the decoder runs only under test hooks (oracle O2) until readers move onto these payloads in the next step"
 )]
 
 use super::reader::OperationClass;
+use super::relay_locator_component;
 use crate::manifest::decode_exact;
 use crate::manifest::{ProcessSessionId, ProcessSessionOwnerGeneration};
+use crate::runtime::compaction::record::compaction_operation_component;
 use crate::runtime::compaction::residency::record::{ResidencyEvidence, ResidencyRequest};
 use crate::runtime::compaction::{
     DurableCompactionPublicationEvidence, DurableCompactionRequestRecord,
     DurablePlaceholderEvidence, DurablePlaceholderRequestRecord,
 };
-use crate::runtime::continuation::RuntimeContinuation;
+use crate::runtime::continuation::{RuntimeContinuation, runtime_component};
 use crate::runtime::driver::DurableEffectIntentEnvelope;
 use crate::runtime::terminal::{
     DurableAgentError, DurableTerminalResultRecord, PendingTerminalResultRecord,
+    encode_pending_terminal_record, encode_terminal_result_record,
 };
 use crate::runtime::{DurableActorCommandEffect, ToolExecutionResult};
 use crate::{
-    AgentError, DurableOperationKind, DurableOperationRecord, DurableOperationState,
-    DurableOperationTransition, EffectDecisionResolution, ReconstructiveComponent,
-    SessionStoreError, SessionWorkflowId,
+    AgentError, AgentErrorKind, DurableOperationKind, DurableOperationRecord,
+    DurableOperationState, DurableOperationTransition, EffectDecisionResolution,
+    ReconstructiveComponent, RuntimeComponentKind, SessionStoreError, SessionWorkflowId,
 };
 use plakous_model::{
     AttemptId, CallId, Digest, EntryId, ModelDispatchRetry, ModelJournalLocator,
@@ -984,3 +987,340 @@ fn frame(
         closed,
     })
 }
+
+// Encoders: the exact inverse of the decoders above, writing today's bytes.
+// Each keeps the error its writer raised when the encoding fails.
+
+fn internal(message: &'static str) -> AgentError {
+    AgentError::new(AgentErrorKind::Internal, message)
+}
+
+fn operation_component(bytes: Vec<u8>) -> Result<ReconstructiveComponent, AgentError> {
+    runtime_component(RuntimeComponentKind::Operation, bytes)
+}
+
+/// Plain JSON of `value`; `failure` names what could not be encoded.
+fn json_component(
+    value: &impl serde::Serialize,
+    failure: &'static str,
+) -> Result<ReconstructiveComponent, AgentError> {
+    operation_component(serde_json::to_vec(value).map_err(|_| internal(failure))?)
+}
+
+/// The abandonment closure `prose` records.
+fn abandonment(prose: (&'static str, &'static str)) -> Result<ReconstructiveComponent, AgentError> {
+    json_component(
+        &prose,
+        if prose == ABANDONED_EFFECT {
+            "effect abandonment evidence could not be encoded"
+        } else {
+            "abandonment evidence could not be encoded"
+        },
+    )
+}
+
+fn failure_component(error: &DurableAgentError) -> Result<ReconstructiveComponent, AgentError> {
+    json_component(
+        &(FAILED, error),
+        "operation failure could not be canonicalized",
+    )
+}
+
+fn effect_outcome(
+    result_entry: EntryId,
+    result: &Result<Box<ToolExecutionResult>, DurableAgentError>,
+) -> Result<ReconstructiveComponent, AgentError> {
+    let failure = "completed tool outcome could not be canonicalized";
+    match result {
+        Ok(execution) => {
+            json_component(&(COMPLETED_TOOL_OUTCOME, result_entry, execution), failure)
+        }
+        Err(error) => json_component(&(FAILED_TOOL_OUTCOME, result_entry, error), failure),
+    }
+}
+
+impl CommandReport {
+    /// `command` is the settled command operation as its op and request;
+    /// only the terminal's closure of a pending command records them.
+    pub(in crate::runtime) fn to_component(
+        &self,
+        command: Option<(u64, &ReconstructiveComponent)>,
+    ) -> Result<ReconstructiveComponent, AgentError> {
+        match self {
+            Self::PendingTerminal(record) => operation_component(
+                encode_pending_terminal_record(PendingTerminalResultRecord::clone(record))
+                    .map_err(|_| internal("terminal turn result could not be canonicalized"))?,
+            ),
+            Self::Terminal(record) => operation_component(
+                encode_terminal_result_record(record)
+                    .map_err(|_| internal("terminal result record could not be canonicalized"))?,
+            ),
+            Self::Control(effect) => {
+                json_component(effect, "command effect evidence could not be encoded")
+            }
+            Self::SteeringApplied => operation_component(STEERING_APPLIED.to_vec()),
+            Self::NotApplied(NotApplied::TurnEnded) => {
+                operation_component(CONTROL_NOT_APPLIED.to_vec())
+            }
+            Self::NotApplied(NotApplied::SteerUnapplied) => {
+                operation_component(STEERING_NOT_APPLIED.to_vec())
+            }
+            Self::NotApplied(NotApplied::ClosedByTerminal) => {
+                let failure = "unapplied command evidence could not be encoded";
+                let (op, request) = command.ok_or_else(|| internal(failure))?;
+                json_component(&(COMMAND_TERMINAL_CLOSURE, op, request.bytes()), failure)
+            }
+        }
+    }
+}
+
+impl CallRequest {
+    pub(in crate::runtime) fn to_component(&self) -> Result<ReconstructiveComponent, AgentError> {
+        match self {
+            Self::Read { binding, call } => json_component(
+                &(binding, call),
+                "tool operation input could not be captured",
+            ),
+            Self::Mutating(envelope) => {
+                json_component(envelope, "mutating effect intent could not be captured")
+            }
+            Self::Undispatched {
+                binding,
+                call,
+                result_entry,
+                execution,
+            } => json_component(
+                &(UNDISPATCHED_TOOL, binding, call, result_entry, execution),
+                "rejected tool outcome could not be captured",
+            ),
+            Self::Decision(continuation) => continuation.to_component(),
+            Self::Process(binding) => operation_component(binding.clone()),
+        }
+    }
+}
+
+impl CallReport {
+    /// An effect's report of the executor's `result`.
+    pub(in crate::runtime) fn effect(
+        result_entry: EntryId,
+        result: &Result<ToolExecutionResult, AgentError>,
+    ) -> Result<Self, AgentError> {
+        Ok(Self::Effect {
+            result_entry,
+            result: match result {
+                Ok(execution) => Ok(Box::new(execution.clone())),
+                Err(error) => Err(DurableAgentError::from_error(error)?),
+            },
+        })
+    }
+
+    pub(in crate::runtime) fn to_component(&self) -> Result<ReconstructiveComponent, AgentError> {
+        match self {
+            Self::Effect {
+                result_entry,
+                result,
+            } => effect_outcome(*result_entry, result),
+            Self::Decision {
+                binding,
+                resolution,
+            } => json_component(
+                &(DECISION_OUTCOME, binding, resolution),
+                "decision outcome evidence could not be canonicalized",
+            ),
+            Self::ProcessJoined {
+                turn,
+                session,
+                generation,
+            } => json_component(
+                &(JOINED_PROCESS, turn, session, generation),
+                "joined process proof could not be encoded",
+            ),
+            Self::NotStarted => abandonment(NOT_STARTED_DECISION),
+        }
+    }
+}
+
+impl CallUnobserved {
+    /// `intent` names the family whose abandonment closure applies. Writers
+    /// encode the report or the fold and choose the phase after, so only the
+    /// round trip calls this.
+    #[cfg(test)]
+    pub(in crate::runtime) fn to_component(
+        &self,
+        intent: &CallIntent,
+    ) -> Result<ReconstructiveComponent, AgentError> {
+        match (self, intent) {
+            (
+                Self::Reported {
+                    result_entry,
+                    result,
+                },
+                _,
+            ) => effect_outcome(*result_entry, result),
+            (Self::Abandoned, CallIntent::Effect { .. }) => abandonment(ABANDONED_EFFECT),
+            (Self::Abandoned, CallIntent::Process { .. }) => abandonment(ABANDONED_PROCESS),
+            (Self::Abandoned, CallIntent::Decision { .. }) => {
+                Err(internal("an effect decision has no abandonment closure"))
+            }
+        }
+    }
+}
+
+impl Fold {
+    /// A kept fold repeats `previous`; an abandoned one records the family's
+    /// `abandoned` closure.
+    pub(in crate::runtime) fn to_component(
+        self,
+        previous: Option<&ReconstructiveComponent>,
+        abandoned: (&'static str, &'static str),
+    ) -> Result<ReconstructiveComponent, AgentError> {
+        match self {
+            Self::Kept => previous
+                .cloned()
+                .ok_or_else(|| internal("a kept fold has no evidence before it")),
+            Self::Abandoned => abandonment(abandoned),
+        }
+    }
+}
+
+impl AttemptRequest {
+    /// A round's prepared call is plain JSON; a compaction's is bounded.
+    pub(in crate::runtime) fn to_component(
+        &self,
+        root: ModelOperationRoot,
+    ) -> Result<ReconstructiveComponent, AgentError> {
+        match (self, root) {
+            (Self::Prepared(prepared), ModelOperationRoot::Turn(_)) => json_component(
+                prepared,
+                "prepared provider call record could not be captured",
+            ),
+            (Self::Prepared(prepared), ModelOperationRoot::SessionWorkflow(_)) => {
+                compaction_operation_component(prepared)
+            }
+            (Self::Projection(round), _) => {
+                json_component(round, "prepared round record could not be captured")
+            }
+        }
+    }
+}
+
+impl Relay {
+    /// The dispatch transition's relay transmission; a direct dispatch has none.
+    pub(in crate::runtime) fn to_component(
+        &self,
+    ) -> Result<Option<ReconstructiveComponent>, AgentError> {
+        match self {
+            Self::Direct => Ok(None),
+            Self::Unlocated => operation_component(b"null".to_vec()).map(Some),
+            Self::Located {
+                locator,
+                budgets,
+                over_budget,
+            } => relay_locator_component(locator, *budgets, *over_budget).map(Some),
+        }
+    }
+}
+
+impl AttemptEvidence {
+    pub(in crate::runtime) fn to_component(&self) -> Result<ReconstructiveComponent, AgentError> {
+        match self {
+            Self::Round(outcome) => outcome.component(),
+            Self::Summary(response) => compaction_operation_component(response),
+            Self::Failure(error) => failure_component(error),
+            Self::RelayUnclaimed => operation_component(RELAY_UNCLAIMED.to_vec()),
+        }
+    }
+}
+
+impl AttemptUnobserved {
+    /// `root` names the family whose abandonment closure applies. Writers
+    /// encode the evidence or the fold and choose the phase after, so only
+    /// the round trip calls this.
+    #[cfg(test)]
+    pub(in crate::runtime) fn to_component(
+        &self,
+        root: ModelOperationRoot,
+    ) -> Result<ReconstructiveComponent, AgentError> {
+        match (self, root) {
+            (Self::Reported(evidence), _) => evidence.to_component(),
+            (Self::Abandoned, ModelOperationRoot::Turn(_)) => abandonment(ABANDONED_PROVIDER),
+            (Self::Abandoned, ModelOperationRoot::SessionWorkflow(_)) => {
+                abandonment(ABANDONED_COMPACTION)
+            }
+        }
+    }
+}
+
+impl CompactionRequest {
+    pub(in crate::runtime) fn to_component(&self) -> Result<ReconstructiveComponent, AgentError> {
+        match self {
+            Self::Paid(request) => compaction_operation_component(request),
+            Self::Placeholders(request) => compaction_operation_component(request),
+            Self::Residency(request) => compaction_operation_component(request),
+        }
+    }
+}
+
+/// A settled workflow's evidence, its summary or its failure; its provider
+/// attempt records the same bytes.
+pub(in crate::runtime) fn settled_workflow_component(
+    result: &Result<Box<ModelResponse>, DurableAgentError>,
+) -> Result<ReconstructiveComponent, AgentError> {
+    match result {
+        Ok(response) => compaction_operation_component(response),
+        Err(error) => failure_component(error),
+    }
+}
+
+impl WorkflowUnobserved {
+    pub(in crate::runtime) fn to_component(&self) -> Result<ReconstructiveComponent, AgentError> {
+        match self {
+            Self::Reported(error) => failure_component(error),
+            Self::Abandoned => abandonment(ABANDONED_COMPACTION),
+        }
+    }
+}
+
+impl CompactionClose {
+    pub(in crate::runtime) fn to_component(&self) -> Result<ReconstructiveComponent, AgentError> {
+        match self {
+            Self::Published(publication) => publication.to_component(),
+            Self::Summary(response) => compaction_operation_component(response),
+            Self::Failed(error) => failure_component(error),
+            Self::Abandoned => abandonment(ABANDONED_COMPACTION),
+        }
+    }
+}
+
+impl Publication {
+    pub(in crate::runtime) fn to_component(&self) -> Result<ReconstructiveComponent, AgentError> {
+        match self {
+            Self::Summary(publication) => json_component(
+                publication,
+                "compaction publication evidence could not be encoded",
+            ),
+            Self::Placeholders(publication) => compaction_operation_component(publication),
+            Self::Residency(publication) => compaction_operation_component(publication),
+        }
+    }
+}
+
+impl RuntimeContinuation {
+    /// A decision's request or a hosted frame's request and evidence.
+    pub(in crate::runtime) fn to_component(&self) -> Result<ReconstructiveComponent, AgentError> {
+        json_component(
+            self,
+            match self {
+                Self::AwaitEffectDecisionV1(_) => {
+                    "runtime continuation could not be canonically encoded"
+                }
+                Self::AwaitServerPauseV1(_) => {
+                    "hosted round continuation could not be canonically encoded"
+                }
+            },
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests;

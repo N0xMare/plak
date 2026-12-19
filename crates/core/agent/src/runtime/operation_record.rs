@@ -126,13 +126,9 @@ pub(super) fn operation_result_component<T: serde::Serialize>(
                 "operation outcome could not be canonicalized",
             )
         })?,
-        Err(error) => serde_json::to_vec(&("failed", DurableAgentError::from_error(error)?))
-            .map_err(|_| {
-                AgentError::new(
-                    AgentErrorKind::Internal,
-                    "operation failure could not be canonicalized",
-                )
-            })?,
+        Err(error) => {
+            return typed::settled_workflow_component(&Err(DurableAgentError::from_error(error)?));
+        }
     };
     runtime_component(RuntimeComponentKind::Operation, bytes)
 }
@@ -144,7 +140,7 @@ pub(super) fn provider_terminal_state(
     dispatched: bool,
     expected_provider_dispatch: Option<(Digest, AttemptId)>,
 ) -> Result<DurableOperationState, AgentError> {
-    let evidence = outcome.component()?;
+    let evidence = typed::AttemptEvidence::Round(Box::new(outcome.clone())).to_component()?;
     Ok(if !dispatched {
         DurableOperationState::ProvenNotDispatched(evidence)
     } else if let Some((prepared_call, attempt_id)) = expected_provider_dispatch
@@ -175,27 +171,12 @@ pub(super) fn provider_terminal_state(
     })
 }
 
+#[cfg(test)]
 pub(super) fn completed_tool_outcome_component(
     result: &Result<ToolExecutionResult, AgentError>,
     result_entry_id: EntryId,
 ) -> Result<ReconstructiveComponent, AgentError> {
-    let bytes = match result {
-        Ok(execution) => {
-            serde_json::to_vec(&("completed-tool-outcome-v1", result_entry_id, execution))
-        }
-        Err(error) => serde_json::to_vec(&(
-            "failed-tool-outcome-v1",
-            result_entry_id,
-            DurableAgentError::from_error(error)?,
-        )),
-    }
-    .map_err(|_| {
-        AgentError::new(
-            AgentErrorKind::Internal,
-            "completed tool outcome could not be canonicalized",
-        )
-    })?;
-    runtime_component(RuntimeComponentKind::Operation, bytes)
+    typed::CallReport::effect(result_entry_id, result)?.to_component()
 }
 
 pub(super) fn tool_operation_terminal_state(
@@ -203,7 +184,7 @@ pub(super) fn tool_operation_terminal_state(
     dispatched: bool,
     result_entry_id: EntryId,
 ) -> Result<DurableOperationState, AgentError> {
-    let evidence = completed_tool_outcome_component(result, result_entry_id)?;
+    let evidence = typed::CallReport::effect(result_entry_id, result)?.to_component()?;
     Ok(if !dispatched {
         DurableOperationState::ProvenNotDispatched(evidence)
     } else if result

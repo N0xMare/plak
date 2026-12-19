@@ -6,12 +6,13 @@ use super::{
     HostedRoundDisposition, ModelError, ModelErrorKind, ModelErrorPhase, ModelResponse,
     OPERATION_BUDGET_WRAP_UP_NOTE, OperationId, PromptCommand, Provenance, ProviderOutcome,
     RoundClassificationError, RoundClassificationInput, RoundDecision, RoundRequest,
-    RuntimeComponentKind, RuntimeContinuation, SessionStoreError, SettledRound, TextBlock, TurnId,
-    TurnResult, Usage, apply_completed_model_round_occupancy, cancelled_error, classify_round,
+    RuntimeContinuation, SessionStoreError, SettledRound, TextBlock, TurnId, TurnResult, Usage,
+    apply_completed_model_round_occupancy, cancelled_error, classify_round,
     output_limit_retry_eligible, output_limit_retry_note, provider_artifact_transition,
-    resolve_model_operation, round_failure_action, runtime_component, runtime_manifest_error,
+    resolve_model_operation, round_failure_action, runtime_manifest_error,
 };
 use crate::runtime::operation_record::OperationClass;
+use crate::runtime::operation_record::typed::AttemptEvidence;
 
 impl Driver {
     /// A `Continue` round in one commit: the provider's outcome record and the
@@ -88,13 +89,7 @@ impl Driver {
         kind: DurableOperationKind,
         continuation: &RuntimeContinuation,
     ) -> Result<OperationId, AgentError> {
-        let bytes = serde_json::to_vec(continuation).map_err(|_| {
-            AgentError::new(
-                AgentErrorKind::Internal,
-                "hosted round continuation could not be canonically encoded",
-            )
-        })?;
-        let component = runtime_component(RuntimeComponentKind::Operation, bytes)?;
+        let component = continuation.to_component()?;
         let operation = self.take_operation_id()?;
         let authority = self.authority.checkpoint();
         let ledger = authority.ledger();
@@ -106,7 +101,9 @@ impl Driver {
         }
         plan.transitions.push((
             provider_operation,
-            DurableOperationState::Completed(provider_outcome.component()?),
+            DurableOperationState::Completed(
+                AttemptEvidence::Round(Box::new(provider_outcome.clone())).to_component()?,
+            ),
         ));
         if let Some(prior_continuation) = prior_continuation {
             let prior = ledger

@@ -4,7 +4,7 @@ use crate::runtime::config::{timestamp_after, timestamp_remaining};
 use crate::runtime::continuation::{
     AwaitEffectDecisionV1, ContinuationBindingReference, ContinuationRoot, ContinuationSteering,
     ContinuationToolSlot, DurableAgentConfig, RuntimeContinuation, ToolBatchContinuation,
-    runtime_component, runtime_manifest_error,
+    runtime_manifest_error,
 };
 use crate::runtime::control::{command_binding, command_canonical_bytes, event_error};
 use crate::runtime::driver::commands::settlement_capacity_refusal;
@@ -20,7 +20,7 @@ use crate::runtime::observation::{
     normalized_tool_failure, tool_call_observation, tool_result_content_bytes,
     tool_result_observation_with_subject, validate_pending_effect_decision,
 };
-use crate::runtime::operation_record::completed_tool_outcome_component;
+use crate::runtime::operation_record::typed::{CallReport, CallRequest};
 use crate::runtime::terminal::{cancelled_error, tool_terminal_status};
 use crate::runtime::{OperationId, PromptCommand, ToolExecutionResult};
 use crate::tool_runtime::{
@@ -31,7 +31,7 @@ use crate::{
     ActorCommandEffect, ActorCommandReply, ActorControl, AgentError, AgentErrorKind,
     AgentEventKind, CommandAck, ControlError, ControlErrorKind, DurableOperationKind,
     DurableOperationState, EffectDecisionChoice, EffectDecisionRef, EffectDecisionResolution,
-    EffectDecisionStatus, EventContext, PendingEffectDecisionState, RuntimeComponentKind,
+    EffectDecisionStatus, EventContext, PendingEffectDecisionState, ReconstructiveComponent,
     ToolAuditIdentity, ToolCallerLineageView, TurnCommand, ViewError,
 };
 use plakous_model::{AttemptId, Digest, EntryId, EventId, ToolCallBlock, WorkingProjection};
@@ -203,7 +203,7 @@ impl Driver {
                 .and_then(|execution| execution.value.as_ref()),
             outcome.as_ref().ok(),
         );
-        let evidence = completed_tool_outcome_component(&exact, result_entry_id)?;
+        let evidence = CallReport::effect(result_entry_id, &exact)?.to_component()?;
         let terminal = if !dispatched {
             DurableOperationState::ProvenNotDispatched(evidence)
         } else if outcome_unknown {
@@ -390,21 +390,9 @@ impl Driver {
                 model_admission_reference,
                 policy_reference,
             }));
-        let continuation_bytes = serde_json::to_vec(&continuation).map_err(|_| {
-            AgentError::new(
-                AgentErrorKind::Internal,
-                "runtime continuation could not be canonically encoded",
-            )
-        })?;
-        self.persist_effect_decision_operation(
-            command,
-            attempt_id,
-            call,
-            operation_id,
-            binding_digest,
-            continuation_bytes,
-        )
-        .await?;
+        let request = CallRequest::Decision(Box::new(continuation)).to_component();
+        self.persist_effect_decision_operation(command, attempt_id, call, operation_id, request)
+            .await?;
         let published = match command.shared.events.publish_with(
             EventContext::call(command.turn_id, attempt_id, call.call_id()),
             |_event_id| AgentEventKind::EffectDecisionRequired {
@@ -453,8 +441,7 @@ impl Driver {
         attempt_id: AttemptId,
         call: &ToolCallBlock,
         operation_id: OperationId,
-        binding_digest: Digest,
-        continuation_bytes: Vec<u8>,
+        request: Result<ReconstructiveComponent, AgentError>,
     ) -> Result<(), AgentError> {
         self.prepare_operation_with_id(
             command.turn_id,
@@ -464,8 +451,7 @@ impl Driver {
                 attempt_id,
                 call_id: call.call_id(),
             },
-            binding_digest,
-            Some(continuation_bytes.clone()),
+            request.clone(),
             None,
         )
         .await
@@ -475,11 +461,8 @@ impl Driver {
                 format!("continuation preparation failed: {}", error.message()),
             )
         })?;
-        let decision_state = PendingEffectDecisionState::new(runtime_component(
-            RuntimeComponentKind::Operation,
-            continuation_bytes,
-        )?)
-        .map_err(runtime_manifest_error)?;
+        let decision_state =
+            PendingEffectDecisionState::new(request?).map_err(runtime_manifest_error)?;
         self.transition_operation(
             command.turn_id,
             operation_id,

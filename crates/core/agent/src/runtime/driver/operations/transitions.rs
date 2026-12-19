@@ -1,12 +1,12 @@
 use super::{
     AgentError, AgentErrorKind, Arc, CommitPlan, ConversationItem, Digest, Driver, DriverState,
     DurableOperationState, DurableOperationTransition, EffectDecisionResolution, HistorySegment,
-    HistorySegmentKind, ModelResponse, OperationId, ProviderOutcome, RuntimeComponentKind,
-    SessionStoreError, TurnId, expected_provider_dispatch, finalized_operation_evidence,
-    history_segment_kind, provider_terminal_state, runtime_component, runtime_manifest_error,
-    working_lifecycle,
+    HistorySegmentKind, ModelResponse, OperationId, ProviderOutcome, SessionStoreError, TurnId,
+    expected_provider_dispatch, finalized_operation_evidence, history_segment_kind,
+    provider_terminal_state, runtime_manifest_error, working_lifecycle,
 };
 use crate::runtime::operation_record::OperationClass;
+use crate::runtime::operation_record::typed::CallReport;
 
 impl Driver {
     pub(in crate::runtime::driver) async fn transition_operation(
@@ -431,16 +431,11 @@ impl Driver {
         resolution: EffectDecisionResolution,
         decision_recorded: bool,
     ) -> Result<(), AgentError> {
-        let evidence = runtime_component(
-            RuntimeComponentKind::Operation,
-            serde_json::to_vec(&("plakous-agent/decision-outcome-v2", binding, resolution))
-                .map_err(|_| {
-                    AgentError::new(
-                        AgentErrorKind::Internal,
-                        "decision outcome evidence could not be canonicalized",
-                    )
-                })?,
-        )?;
+        let evidence = CallReport::Decision {
+            binding,
+            resolution,
+        }
+        .to_component()?;
         let mut plan = self.commit_plan()?;
         plan.transitions.push((
             operation_id,

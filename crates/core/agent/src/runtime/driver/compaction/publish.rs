@@ -6,10 +6,10 @@ use crate::runtime::compaction::continuation::{
 };
 use crate::runtime::compaction::fold::build_compaction_success_fold;
 use crate::runtime::compaction::live::LiveCompaction;
-use crate::runtime::compaction::record::compaction_operation_component;
 use crate::runtime::compaction::{CompactionCompletionError, DurableCompactionIdentity};
 use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::driver::Driver;
+use crate::runtime::operation_record::typed::{CompactionClose, CompactionRequest, Publication};
 use crate::runtime::operation_record::{compaction_success_lifecycle, working_lifecycle};
 use crate::{
     AgentError, CheckpointId, DurableOperationKind, DurableOperationRecord, DurableOperationState,
@@ -24,11 +24,11 @@ impl Driver {
     pub(in crate::runtime::driver) fn offline_compaction_ledger(
         &mut self,
         identity: DurableCompactionIdentity,
-        request: &impl serde::Serialize,
-        evidence: &impl serde::Serialize,
+        request: &CompactionRequest,
+        evidence: Publication,
     ) -> Result<RuntimeOperationLedger, AgentError> {
-        let request = compaction_operation_component(request)?;
-        let evidence = compaction_operation_component(evidence)?;
+        let request = request.to_component()?;
+        let evidence = CompactionClose::Published(evidence).to_component()?;
         let operation = DurableOperationRecord::new(
             self.take_operation_id()?.0,
             DurableOperationKind::Compaction {

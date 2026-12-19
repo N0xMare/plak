@@ -2,7 +2,7 @@
 
 use crate::runtime::admission::validate_configuration_runtime_authority;
 use crate::runtime::compaction::request::compact_runtime_endpoint_error;
-use crate::runtime::continuation::{previous_response, runtime_component};
+use crate::runtime::continuation::previous_response;
 use crate::runtime::driver::model_cleanup::{
     ModelCleanupOutcome, agent_model_timeout, join_cancelled_model_start,
     join_cancelled_model_stream,
@@ -10,13 +10,14 @@ use crate::runtime::driver::model_cleanup::{
 use crate::runtime::driver::{Driver, ModelOperationResult, ModelStartAdmission, RoundRequest};
 use crate::runtime::observation::budget::observation_bytes_for_sent_status;
 use crate::runtime::observation::model_event_stamps_ttft;
+use crate::runtime::operation_record::typed::{AttemptRequest, Relay};
 use crate::runtime::request_slots::RequestSlot;
 use crate::runtime::terminal::{agent_terminal_status, cancelled_error};
 use crate::runtime::{OperationId, PromptCommand};
 use crate::{
     AgentError, AgentErrorKind, AgentEventKind, AgentSessionEndpointError, DurableOperationKind,
-    DurableOperationState, EventContext, RuntimeComponentKind, TelemetryContext,
-    TelemetryObservationKind, TelemetryTerminalStatus,
+    DurableOperationState, EventContext, TelemetryContext, TelemetryObservationKind,
+    TelemetryTerminalStatus,
 };
 use futures_util::StreamExt;
 use plakous_model::{
@@ -474,21 +475,14 @@ impl Driver {
             Err(_) => crate::runtime::observation::budget::ObservationBudget::new(0, None),
         };
         let prepared_record = prepared.record().clone();
-        let prepared_record_bytes = serde_json::to_vec(&prepared_record).map_err(|_| {
-            AgentError::new(
-                AgentErrorKind::Internal,
-                "prepared provider call record could not be captured",
-            )
-        })?;
+        let root = ModelOperationRoot::Turn(command.turn_id);
+        let request =
+            AttemptRequest::Prepared(Box::new(prepared_record.clone())).to_component(root);
         let prepared_operation = self
             .prepare_operation(
                 command.turn_id,
-                DurableOperationKind::Provider {
-                    root: ModelOperationRoot::Turn(command.turn_id),
-                    attempt_id,
-                },
-                prepared_record.identity(),
-                Some(prepared_record_bytes),
+                DurableOperationKind::Provider { root, attempt_id },
+                request,
                 None,
             )
             .await?;
@@ -871,12 +865,14 @@ impl Driver {
             return Err(cancelled_error());
         }
         let locator = locator.and_then(|locator| {
-            crate::runtime::operation_record::relay_locator_component(
-                &locator,
-                self.turn_budgets,
-                self.turn_budgets.over_round_cap(command.max_model_rounds),
-            )
+            Relay::Located {
+                locator: Box::new(locator),
+                budgets: self.turn_budgets,
+                over_budget: self.turn_budgets.over_round_cap(command.max_model_rounds),
+            }
+            .to_component()
             .ok()
+            .flatten()
         });
         let previous = self.operation_state(operation)?;
         let retry = match previous {
@@ -905,10 +901,7 @@ impl Driver {
             return Ok(());
         }
         let locator = match (locator, retry) {
-            (None, Some(_)) => Some(runtime_component(
-                RuntimeComponentKind::Operation,
-                b"null".to_vec(),
-            )?),
+            (None, Some(_)) => Relay::Unlocated.to_component()?,
             (locator, _) => locator,
         };
         self.transition_operation_with_relay(

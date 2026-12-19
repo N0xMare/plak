@@ -17,6 +17,7 @@ use crate::runtime::observation::{
     bounded_rejection_detail, normalized_tool_failure, rejected_tool_call_observation,
     tool_result_observation_with_subject,
 };
+use crate::runtime::operation_record::typed::{CallReport, CallRequest};
 use crate::runtime::operation_record::{
     canonical_tool_operation_binding, tool_operation_binding, tool_operation_terminal_state,
 };
@@ -374,12 +375,11 @@ impl Driver {
                     ));
                 };
                 let binding = canonical_tool_operation_binding(pending.index, invocation)?;
-                let input = serde_json::to_vec(&(binding, &pending.call)).map_err(|_| {
-                    AgentError::new(
-                        AgentErrorKind::Internal,
-                        "tool operation input could not be captured",
-                    )
-                })?;
+                let request = CallRequest::Read {
+                    binding,
+                    call: Box::new(pending.call.clone()),
+                }
+                .to_component();
                 Ok((
                     DurableOperationKind::Effect {
                         turn_id: batch.command.turn_id,
@@ -387,8 +387,7 @@ impl Driver {
                         call_id: pending.call.call_id(),
                         source_index: pending.source_index,
                     },
-                    binding,
-                    input,
+                    request,
                 ))
             })
             .collect::<Result<Vec<_>, AgentError>>()?;
@@ -487,25 +486,14 @@ impl Driver {
                         .await;
                 }
                 self.certify_mutating_effect_recovery()?;
-                let recoverable_input = serde_json::to_vec(&DurableEffectIntentEnvelope {
+                let request = CallRequest::Mutating(Box::new(DurableEffectIntentEnvelope {
                     intent_digest: intent.digest(),
                     call: call.clone(),
                     intent: effect_intent_bytes(&intent)?,
-                })
-                .map_err(|_| {
-                    AgentError::new(
-                        AgentErrorKind::Internal,
-                        "mutating effect intent could not be captured",
-                    )
-                })?;
+                }))
+                .to_component();
                 let operation_id = self
-                    .prepare_operation(
-                        command.turn_id,
-                        kind,
-                        intent.digest(),
-                        Some(recoverable_input),
-                        None,
-                    )
+                    .prepare_operation(command.turn_id, kind, request, None)
                     .await?;
                 let claimed = self
                     .claim_mutating_effect(command.turn_id, operation_id, *intent, *authorized)
@@ -589,17 +577,12 @@ impl Driver {
         let requests = mutations
             .iter()
             .map(|pending| {
-                let recoverable_input = serde_json::to_vec(&DurableEffectIntentEnvelope {
+                let request = CallRequest::Mutating(Box::new(DurableEffectIntentEnvelope {
                     intent_digest: pending.intent.digest(),
                     call: pending.call.clone(),
                     intent: effect_intent_bytes(&pending.intent)?,
-                })
-                .map_err(|_| {
-                    AgentError::new(
-                        AgentErrorKind::Internal,
-                        "mutating effect intent could not be captured",
-                    )
-                })?;
+                }))
+                .to_component();
                 Ok((
                     DurableOperationKind::Effect {
                         turn_id: command.turn_id,
@@ -607,8 +590,7 @@ impl Driver {
                         call_id: pending.call.call_id(),
                         source_index: pending.source_index,
                     },
-                    pending.intent.digest(),
-                    recoverable_input,
+                    request,
                 ))
             })
             .collect::<Result<Vec<_>, AgentError>>()?;
@@ -815,21 +797,13 @@ impl Driver {
                         authorized,
                         effect,
                     } => {
-                        let effect_binding = canonical_tool_operation_binding(index, &invocation)?;
-                        let input = serde_json::to_vec(&(effect_binding, &call)).map_err(|_| {
-                            AgentError::new(
-                                AgentErrorKind::Internal,
-                                "tool operation input could not be captured",
-                            )
-                        })?;
+                        let request = CallRequest::Read {
+                            binding: canonical_tool_operation_binding(index, &invocation)?,
+                            call: Box::new(call.clone()),
+                        }
+                        .to_component();
                         let operation_id = self
-                            .prepare_operation(
-                                command.turn_id,
-                                kind,
-                                effect_binding,
-                                Some(input),
-                                None,
-                            )
+                            .prepare_operation(command.turn_id, kind, request, None)
                             .await?;
                         progress.read_only.push(AdmittedToolCall {
                             operation_id,
@@ -853,25 +827,15 @@ impl Driver {
                         intent,
                     } => {
                         self.certify_mutating_effect_recovery()?;
-                        let input = serde_json::to_vec(&DurableEffectIntentEnvelope {
-                            intent_digest: intent.digest(),
-                            call: call.clone(),
-                            intent: effect_intent_bytes(&intent)?,
-                        })
-                        .map_err(|_| {
-                            AgentError::new(
-                                AgentErrorKind::Internal,
-                                "mutating effect intent could not be captured",
-                            )
-                        })?;
+                        let request =
+                            CallRequest::Mutating(Box::new(DurableEffectIntentEnvelope {
+                                intent_digest: intent.digest(),
+                                call: call.clone(),
+                                intent: effect_intent_bytes(&intent)?,
+                            }))
+                            .to_component();
                         let operation_id = self
-                            .prepare_operation(
-                                command.turn_id,
-                                kind,
-                                intent.digest(),
-                                Some(input),
-                                None,
-                            )
+                            .prepare_operation(command.turn_id, kind, request, None)
                             .await?;
                         let claimed = self
                             .claim_mutating_effect(
@@ -931,19 +895,13 @@ impl Driver {
             })?,
             call,
         )?;
-        let request: super::DurableUndispatchedToolRequest = (
-            "proven-not-dispatched-tool-v1".to_owned(),
+        let request = CallRequest::Undispatched {
             binding,
-            call.clone(),
-            result_entry_id,
-            execution.clone(),
-        );
-        let input = serde_json::to_vec(&request).map_err(|_| {
-            AgentError::new(
-                AgentErrorKind::Internal,
-                "rejected tool outcome could not be captured",
-            )
-        })?;
+            call: Box::new(call.clone()),
+            result_entry: result_entry_id,
+            execution: Box::new(execution.clone()),
+        }
+        .to_component();
         let operation_id = self
             .prepare_operation(
                 turn_id,
@@ -953,8 +911,7 @@ impl Driver {
                     call_id: call.call_id(),
                     source_index,
                 },
-                binding,
-                Some(input),
+                request,
                 None,
             )
             .await?;
@@ -1383,10 +1340,8 @@ impl Driver {
             .map(|execution| {
                 if execution.uncertainty.is_some() {
                     let evidence =
-                        crate::runtime::operation_record::completed_tool_outcome_component(
-                            &execution.result,
-                            execution.result_entry_id,
-                        )?;
+                        CallReport::effect(execution.result_entry_id, &execution.result)?
+                            .to_component()?;
                     return Ok((
                         execution.operation_id,
                         DurableOperationState::OutcomeUnknown(evidence),

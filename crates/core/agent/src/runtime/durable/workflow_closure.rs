@@ -25,7 +25,9 @@ use crate::runtime::compaction::{
 use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::driver::model_cleanup::ambiguous_compaction_error;
 use crate::runtime::feed_views::decode_compaction_failure_evidence;
-use crate::runtime::operation_record::{compaction_success_lifecycle, operation_result_component};
+use crate::runtime::operation_record::compaction_success_lifecycle;
+use crate::runtime::operation_record::typed::settled_workflow_component;
+use crate::runtime::terminal::DurableAgentError;
 use crate::runtime::{OperationId, PostCompactionNote};
 use crate::{
     AgentError, AgentErrorKind, DriverState, DurableOperationKind, DurableOperationState,
@@ -370,7 +372,7 @@ pub(in crate::runtime) async fn publish_workflow_closure(
             ),
         ),
     };
-    let evidence = operation_result_component::<()>(&Err(error))?;
+    let evidence = settled_workflow_component(&Err(DurableAgentError::from_error(&error)?))?;
     let mut ledger = source.ledger().clone();
     for operation in [compaction, provider] {
         let record = ledger

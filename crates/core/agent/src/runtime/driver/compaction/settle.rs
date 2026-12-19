@@ -2,13 +2,13 @@
 
 use super::{COMMITTED_PRESSURE_FOLD_CAP, CompactionAttempt, CompactionDetail, MeasuredSource};
 use crate::runtime::compaction::live::LiveCompaction;
-use crate::runtime::compaction::record::compaction_operation_component;
 use crate::runtime::compaction::{
     CompactionCompletionError, DurableCompactionIdentity, ExactCompactionRuntime,
 };
 use crate::runtime::driver::Driver;
 use crate::runtime::durable::DurableSessionAddress;
 use crate::runtime::observation::committed_compaction_summary;
+use crate::runtime::operation_record::typed::settled_workflow_component;
 use crate::{
     AgentCompactSessionOutcome, AgentError, AgentErrorKind, AgentSessionEndpointError,
     DurableOperationState,
@@ -34,7 +34,8 @@ impl Driver {
             Err(error) => (error.clone(), None),
             Ok(response) => {
                 // Losing completion evidence after payment never authorizes replay.
-                let Ok(completed) = compaction_operation_component(response) else {
+                let Ok(completed) = settled_workflow_component(&Ok(Box::new(response.clone())))
+                else {
                     return Ok(recovery(self));
                 };
                 if self

@@ -3,10 +3,10 @@
 use super::{
     AgentError, CheckpointId, DurableCommandDisposition, DurableOperationKind,
     DurableOperationRecord, DurableOperationState, DurableOperationTransition,
-    RuntimeComponentKind, RuntimeOperationLedger, SessionStoreError, TurnId, runtime_component,
-    runtime_manifest_error,
+    RuntimeOperationLedger, SessionStoreError, TurnId, runtime_manifest_error,
 };
 use crate::runtime::DurableActorCommandEffect;
+use crate::runtime::operation_record::typed::{CommandReport, NotApplied};
 
 pub(super) use crate::runtime::operation_record::typed::STEERING_NOT_APPLIED;
 
@@ -84,14 +84,12 @@ pub(super) fn settle_control(
             .and_then(crate::DurableCommandRecord::effect),
         Some(DurableActorCommandEffect::SteerQueued { .. })
     );
-    let evidence = runtime_component(
-        RuntimeComponentKind::Operation,
-        if steering {
-            STEERING_NOT_APPLIED.to_vec()
-        } else {
-            crate::runtime::operation_record::typed::CONTROL_NOT_APPLIED.to_vec()
-        },
-    )?;
+    let evidence = CommandReport::NotApplied(if steering {
+        NotApplied::SteerUnapplied
+    } else {
+        NotApplied::TurnEnded
+    })
+    .to_component(None)?;
     let states = match record.state() {
         DurableOperationState::Prepared => vec![
             DurableOperationState::ProvenNotDispatched(evidence.clone()),

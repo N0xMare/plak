@@ -5,14 +5,13 @@ use super::{
     DurableOperationKind, DurableOperationRecord, DurableOperationState,
     DurableOperationTransition, DurableTerminalOutcome, DurableTerminalResultRecord, FailTurnShape,
     ModelErrorKind, ModelOperationRoot, OperationId, PendingTerminalResultRecord, ProviderOutcome,
-    ProviderState, RoundDecision, RuntimeComponentKind, RuntimeContextState, RuntimeLifecycle,
-    RuntimeOperationLedger, TERMINAL_RESULT_RECORD_VERSION, TerminalPromptTail, TurnConsequence,
-    TurnId, TurnUsage, cancelled_error, encode_pending_terminal_record,
-    encode_terminal_result_record, failure_preserves_artifact, failure_prompt_tail,
-    finalized_operation_evidence, provider_outcome, runtime_component, runtime_manifest_error,
-    trailing_prompt, working_lifecycle_for_root,
+    ProviderState, RoundDecision, RuntimeContextState, RuntimeLifecycle, RuntimeOperationLedger,
+    TERMINAL_RESULT_RECORD_VERSION, TerminalPromptTail, TurnConsequence, TurnId, TurnUsage,
+    cancelled_error, failure_preserves_artifact, failure_prompt_tail, finalized_operation_evidence,
+    provider_outcome, runtime_manifest_error, trailing_prompt, working_lifecycle_for_root,
 };
 use crate::runtime::operation_record::OperationClass;
+use crate::runtime::operation_record::typed::{CommandReport, NotApplied};
 
 impl Driver {
     /// The consequence commit of a turn's end (spec 01 §3.5 items 1b and 2):
@@ -35,7 +34,7 @@ impl Driver {
         if let Some(baton) = self.restored_baton_on_cancel(turn_id, &consequence) {
             plan.finalize.insert(baton);
         }
-        let bytes = match consequence {
+        let record = match consequence {
             TurnConsequence::Completed {
                 response,
                 segment,
@@ -43,15 +42,15 @@ impl Driver {
             } => {
                 plan.artifact = artifact;
                 plan.segments.extend(segment);
-                crate::runtime::terminal::completed_terminal_evidence(
-                    command_id,
+                PendingTerminalResultRecord {
+                    remedy: None,
+                    version: TERMINAL_RESULT_RECORD_VERSION,
+                    command_id: command_id.as_str().to_owned(),
                     turn_id,
                     operation_id,
-                    response,
+                    outcome: DurableTerminalOutcome::Completed(response.clone()),
                     usage,
-                )?
-                .bytes()
-                .to_vec()
+                }
             }
             TurnConsequence::Ended(error) => {
                 // Pre-dispatch context admission never started a new provider
@@ -82,7 +81,7 @@ impl Driver {
                     }
                     _ => DurableTerminalOutcome::Failed(error),
                 };
-                encode_pending_terminal_record(PendingTerminalResultRecord {
+                PendingTerminalResultRecord {
                     remedy,
                     version: TERMINAL_RESULT_RECORD_VERSION,
                     command_id: command_id.as_str().to_owned(),
@@ -90,16 +89,13 @@ impl Driver {
                     operation_id,
                     outcome,
                     usage,
-                })
-                .map_err(|_| {
-                    AgentError::new(
-                        AgentErrorKind::Internal,
-                        "terminal turn failure could not be canonicalized",
-                    )
-                })?
+                }
             }
         };
-        let root = self.root_terminal_state(operation_id, bytes)?;
+        let root = self.root_terminal_state(
+            operation_id,
+            &CommandReport::PendingTerminal(Box::new(record)),
+        )?;
         plan.transitions.push((operation_id, root));
         self.publish_commit_plan(turn_id, plan).await
     }
@@ -355,24 +351,8 @@ impl Driver {
                 outcome: DurableTerminalOutcome::Cancelled(error),
                 usage,
             };
-            let evidence = runtime_component(
-                RuntimeComponentKind::Operation,
-                encode_terminal_result_record(&terminal).map_err(|_| {
-                    AgentError::new(
-                        AgentErrorKind::Internal,
-                        "queued cancellation result could not be canonicalized",
-                    )
-                })?,
-            )?;
-            let command_evidence = runtime_component(
-                RuntimeComponentKind::Operation,
-                serde_json::to_vec(&durable_effect).map_err(|_| {
-                    AgentError::new(
-                        AgentErrorKind::Internal,
-                        "queued cancellation effect could not be canonicalized",
-                    )
-                })?,
-            )?;
+            let evidence = CommandReport::Terminal(Box::new(terminal)).to_component(None)?;
+            let command_evidence = CommandReport::Control(durable_effect).to_component(None)?;
             let command_evidence =
                 finalized_operation_evidence(&command_evidence, checkpoint_id, history.identity())?;
             let command = DurableCommandRecord::new(
@@ -435,7 +415,7 @@ impl Driver {
         error: &AgentError,
         usage: TurnUsage,
     ) -> Result<Arc<DriverState>, AgentError> {
-        let bytes = encode_pending_terminal_record(PendingTerminalResultRecord {
+        let report = CommandReport::PendingTerminal(Box::new(PendingTerminalResultRecord {
             remedy: None,
             version: TERMINAL_RESULT_RECORD_VERSION,
             command_id: command_id.as_str().to_owned(),
@@ -445,14 +425,8 @@ impl Driver {
                 error,
             )?),
             usage,
-        })
-        .map_err(|_| {
-            AgentError::new(
-                AgentErrorKind::Internal,
-                "recovery-required terminal result could not be canonicalized",
-            )
-        })?;
-        let root = self.root_terminal_state(operation_id, bytes)?;
+        }));
+        let root = self.root_terminal_state(operation_id, &report)?;
         let closures = self.pending_turn_command_closures(turn_id, operation_id)?;
         let mut plan = self.commit_plan()?;
         for (control, state) in closures {
@@ -486,20 +460,8 @@ impl Driver {
                     )
             })
             .map(|record| {
-                let evidence = runtime_component(
-                    RuntimeComponentKind::Operation,
-                    serde_json::to_vec(&(
-                        "command-terminal-closure-v1",
-                        record.operation_id(),
-                        record.request().bytes(),
-                    ))
-                    .map_err(|_| {
-                        AgentError::new(
-                            AgentErrorKind::Internal,
-                            "unapplied command evidence could not be encoded",
-                        )
-                    })?,
-                )?;
+                let evidence = CommandReport::NotApplied(NotApplied::ClosedByTerminal)
+                    .to_component(Some((record.operation_id(), record.request())))?;
                 let state = if record.class() == OperationClass::Prepared {
                     DurableOperationState::ProvenNotDispatched(evidence)
                 } else {
@@ -510,13 +472,13 @@ impl Driver {
             .collect()
     }
 
-    /// The root's terminal state carrying `bytes`.
+    /// The root's terminal state carrying `report`.
     pub(super) fn root_terminal_state(
         &self,
         operation_id: OperationId,
-        bytes: Vec<u8>,
+        report: &CommandReport,
     ) -> Result<DurableOperationState, AgentError> {
-        let terminal = runtime_component(RuntimeComponentKind::Operation, bytes)?;
+        let terminal = report.to_component(None)?;
         match self.operation_state(operation_id)? {
             DurableOperationState::Prepared => {
                 Ok(DurableOperationState::ProvenNotDispatched(terminal))

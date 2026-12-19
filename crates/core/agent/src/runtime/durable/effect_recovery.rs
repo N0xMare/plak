@@ -16,7 +16,10 @@ use crate::runtime::durable::{
     DurableEffectEvidenceRecoveryRequest, DurableSessionAddress, DurableSessionRuntime,
     EffectEvidencePreparation,
 };
-use crate::runtime::operation_record::{completed_tool_outcome_component, working_lifecycle};
+#[cfg(test)]
+use crate::runtime::operation_record::completed_tool_outcome_component;
+use crate::runtime::operation_record::typed::CallReport;
+use crate::runtime::operation_record::working_lifecycle;
 use crate::runtime::terminal::finalized_operation_evidence;
 use crate::session::row_store::{RowTarget, RowsAt, RowsRead};
 use crate::session::rows::SessionState;
@@ -325,7 +328,11 @@ fn prepare_effect_evidence_publication(
     }
     let result_entry_id = effect_evidence_entry_id(identity.workflow)?;
     let execution = terminal_tool_execution(call, request)?;
-    let completed = completed_tool_outcome_component(&Ok(execution.clone()), result_entry_id)?;
+    let completed = CallReport::Effect {
+        result_entry: result_entry_id,
+        result: Ok(Box::new(execution.clone())),
+    }
+    .to_component()?;
     let item = canonicalize_tool_execution(
         result_entry_id,
         execution,

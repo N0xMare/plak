@@ -1,8 +1,9 @@
 //! Single-terminal transitions, result records and error reconstruction.
 
+#[cfg(test)]
+use crate::RuntimeComponentKind;
 use crate::manifest::DriverState;
 use crate::runtime::cleanup::error_with_cleanup_disposition;
-use crate::runtime::continuation::runtime_component;
 use crate::runtime::control::usage_error;
 use crate::runtime::{
     OperationId, PreparedTerminalLifecycle, TerminalProposal, TerminalTransitionPlan, TurnResult,
@@ -18,9 +19,9 @@ use crate::state::{
 };
 use crate::{
     AgentError, AgentErrorKind, AgentEventKind, CheckpointId, CommandId, EventContext,
-    ReconstructiveComponent, RuntimeComponentKind, SessionStoreError, TelemetryObservation,
-    TelemetryObservationKind, TelemetryTerminalStatus, ToolAuditIdentity, ToolCallObservation,
-    ToolCallerLineageView, TurnUsage,
+    ReconstructiveComponent, SessionStoreError, TelemetryObservation, TelemetryObservationKind,
+    TelemetryTerminalStatus, ToolAuditIdentity, ToolCallObservation, ToolCallerLineageView,
+    TurnUsage,
 };
 use plakous_model::{
     CancellationToken, Digest, HistoryError, HistorySegment, ModelError, ModelErrorKind,
@@ -1056,15 +1057,8 @@ pub(super) fn finalized_operation_evidence_with(
         abandonment,
         remedy: pending.remedy,
     };
-    runtime_component(
-        RuntimeComponentKind::Operation,
-        encode_terminal_result_record(&record).map_err(|_| {
-            AgentError::new(
-                AgentErrorKind::Internal,
-                "terminal result record could not be canonicalized",
-            )
-        })?,
-    )
+    crate::runtime::operation_record::typed::CommandReport::Terminal(Box::new(record))
+        .to_component(None)
 }
 
 pub(super) fn remove_known_turn(
@@ -1269,31 +1263,6 @@ pub(in crate::runtime) fn response_segment(
         return Err(oversized());
     }
     Ok(Some(segment))
-}
-
-pub(in crate::runtime) fn completed_terminal_evidence(
-    command_id: &CommandId,
-    turn_id: TurnId,
-    operation_id: OperationId,
-    response: &ModelResponse,
-    usage: TurnUsage,
-) -> Result<ReconstructiveComponent, AgentError> {
-    let bytes = encode_pending_terminal_record(PendingTerminalResultRecord {
-        remedy: None,
-        version: TERMINAL_RESULT_RECORD_VERSION,
-        command_id: command_id.as_str().to_owned(),
-        turn_id,
-        operation_id,
-        outcome: DurableTerminalOutcome::Completed(response.clone()),
-        usage,
-    })
-    .map_err(|_| {
-        AgentError::new(
-            AgentErrorKind::Internal,
-            "terminal turn result could not be canonicalized",
-        )
-    })?;
-    runtime_component(RuntimeComponentKind::Operation, bytes)
 }
 
 pub(in crate::runtime) fn completed_turn_result(

@@ -4,9 +4,7 @@ use crate::runtime::OperationId;
 use crate::runtime::admission::validate_configuration_runtime_authority;
 use crate::runtime::compaction::continuation::{is_covered_harness_note, is_user_intent};
 use crate::runtime::compaction::instruction::SUMMARY_RETRIEVAL_FOOTER;
-use crate::runtime::compaction::record::{
-    compaction_attempt_id, compaction_operation_component, compaction_uuid,
-};
+use crate::runtime::compaction::record::{compaction_attempt_id, compaction_uuid};
 use crate::runtime::compaction::request::{
     compaction_recency_ceiling, context_status_audit, harness_compaction_prefix_for_policy,
     validate_compaction_provider_configuration, validate_harness_compaction_input,
@@ -16,12 +14,13 @@ use crate::runtime::compaction::{
     DurableCompactionPublicationEvidence, DurableCompactionRequestRecord,
     NATIVE_COMPACTION_RETAINED_MESSAGE_TOKEN_BUDGET,
 };
-use crate::runtime::continuation::{runtime_component, runtime_manifest_error};
+use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::driver::model_cleanup::ambiguous_compaction_error;
 use crate::runtime::driver::turn_position::summarized_turns;
+use crate::runtime::operation_record::typed::{AttemptEvidence, CompactionClose, Publication};
 use crate::{
     AgentError, AgentErrorKind, ContextEvaluationAudit, DriverState, DurableOperationState,
-    DurableOperationTransition, RuntimeComponentKind, SemanticCompactionPublication,
+    DurableOperationTransition, SemanticCompactionPublication,
 };
 use plakous_model::{
     Actor, CanonicalHistory, Clock, CompactionBlock, CompiledProviderConfiguration, ContentBlock,
@@ -620,7 +619,7 @@ pub(super) fn fold_compaction_success(
     response: &ModelResponse,
     after: ContextEvaluationAudit,
 ) -> Result<CompactionSuccessFold, AgentError> {
-    let provider_evidence = compaction_operation_component(response)?;
+    let provider_evidence = AttemptEvidence::Summary(Box::new(response.clone())).to_component()?;
     for id in [provider, compaction] {
         match manifest
             .ledger()
@@ -699,9 +698,8 @@ pub(super) fn fold_compaction_success(
         ),
     }
     .map_err(runtime_manifest_error)?;
-    let compaction_evidence = runtime_component(
-        RuntimeComponentKind::Operation,
-        serde_json::to_vec(&DurableCompactionPublicationEvidence {
+    let compaction_evidence =
+        CompactionClose::Published(Publication::Summary(DurableCompactionPublicationEvidence {
             version: 1,
             workflow_id: identity.workflow_id,
             source_checkpoint: request.source_checkpoint,
@@ -711,14 +709,8 @@ pub(super) fn fold_compaction_success(
             after_measurement: after.measurement_identity(),
             after_status: after.status_identity(),
             after_input_tokens: after.input_tokens(),
-        })
-        .map_err(|_| {
-            AgentError::new(
-                AgentErrorKind::Internal,
-                "compaction publication evidence could not be encoded",
-            )
-        })?,
-    )?;
+        }))
+        .to_component()?;
     let mut ledger = manifest.ledger().clone();
     for (operation_id, evidence) in [
         (compaction, compaction_evidence),

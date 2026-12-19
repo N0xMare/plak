@@ -12,7 +12,7 @@ use crate::runtime::compaction::request::apply_completed_model_round_occupancy;
 use crate::runtime::continuation::{
     AwaitEffectDecisionV1, AwaitServerPauseV1, ContinuationBindingReference, ContinuationRoot,
     ContinuationSteering, ContinuationToolSlot, DurableAgentConfig, RestoredContinuationFrame,
-    RestoredHostedFrame, RuntimeContinuation, runtime_component, runtime_manifest_error,
+    RestoredHostedFrame, RuntimeContinuation, runtime_manifest_error,
 };
 use crate::runtime::control::provider_artifact_transition;
 use crate::runtime::driver::model_cleanup::resolve_model_operation;
@@ -36,8 +36,8 @@ use crate::runtime::{
 use crate::tool_runtime::PendingEffectDecision;
 use crate::{
     AgentError, AgentErrorKind, AgentEventKind, DurableOperationKind, DurableOperationRecord,
-    DurableOperationState, DurableOperationTransition, EventContext, RuntimeComponentKind,
-    SessionStoreError, ToolAuditIdentity,
+    DurableOperationState, DurableOperationTransition, EventContext, SessionStoreError,
+    ToolAuditIdentity,
 };
 use futures_util::FutureExt;
 use plakous_model::{

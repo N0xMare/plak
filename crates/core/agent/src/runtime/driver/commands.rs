@@ -2,7 +2,6 @@
 
 use crate::input::UserInput;
 use crate::runtime::compaction::CompactOrigin;
-use crate::runtime::continuation::runtime_component;
 use crate::runtime::control::{command_binding, command_canonical_bytes};
 use crate::runtime::driver::{Driver, EffectDecisionTombstone};
 use crate::runtime::durable::turn_recovery::observe_live_abandonment;
@@ -17,8 +16,7 @@ use crate::{
     ActorCommandEffect, ActorCommandReply, ActorControl, AgentError, AgentErrorKind,
     AgentEventKind, CancellationStatus, CommandAck, CommandId, ControlError, ControlErrorKind,
     DurableOperationState, EffectDecisionRef, EffectDecisionResolution, EventContext,
-    RuntimeComponentKind, SessionStoreError, SteeringStatus, StoreAdmission, TurnCommand,
-    TurnControl, TurnUsage,
+    SessionStoreError, SteeringStatus, StoreAdmission, TurnCommand, TurnControl, TurnUsage,
 };
 use plakous_model::{
     Actor, ConversationItem, Digest, HistorySegment, HistorySegmentKind, Provenance, TurnId,
@@ -1344,10 +1342,9 @@ impl Driver {
             HistorySegment::new(HistorySegmentKind::Steering, items)
                 .map_err(|_| super::notices::notice_history_error())?,
         );
-        let applied_evidence = runtime_component(
-            RuntimeComponentKind::Operation,
-            crate::runtime::operation_record::typed::STEERING_APPLIED.to_vec(),
-        )?;
+        let applied_evidence =
+            crate::runtime::operation_record::typed::CommandReport::SteeringApplied
+                .to_component(None)?;
         for operation in &operations {
             plan.transitions.push((
                 *operation,

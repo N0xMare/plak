@@ -5,11 +5,10 @@ use super::{
     DurableOperationRecord, DurableOperationState, DurableOperationTransition,
     DurableTerminalOutcome, HistorySegment, HistorySegmentKind, ModelOperationRoot, OperationId,
     PendingTerminalResultRecord, Provenance, ReconstructiveComponent, RecoveryAction,
-    RecoveryObligationKind, RuntimeComponentKind, RuntimeLifecycle, RuntimeOperationLedger,
-    RuntimeWorkingRoot, SessionStoreError, TERMINAL_RESULT_RECORD_VERSION, TextBlock,
-    TurnFoldFacts, TurnId, TurnRow, TurnUsage, abandoned_turn_entry_id, abandonment_rows, controls,
-    encode_pending_terminal_record, finalized_operation_evidence, in_turn_compaction,
-    is_accepted_root, last_root_turn, provider_outcome, replay, runtime_component,
+    RecoveryObligationKind, RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot,
+    SessionStoreError, TERMINAL_RESULT_RECORD_VERSION, TextBlock, TurnFoldFacts, TurnId, TurnRow,
+    TurnUsage, abandoned_turn_entry_id, abandonment_rows, controls, finalized_operation_evidence,
+    in_turn_compaction, is_accepted_root, last_root_turn, provider_outcome, replay,
     runtime_manifest_error, terminal_record_for_command,
 };
 use crate::runtime::continuation::{RestoredContinuationFrame, decode_restored_continuation};
@@ -437,15 +436,7 @@ pub(super) fn abandoned_turn_segment_with_note(
 /// and that its result was never observed, because both halves are true and the
 /// second does not cancel the first.
 pub(super) fn abandoned_effect_evidence() -> Result<ReconstructiveComponent, AgentError> {
-    runtime_component(
-        RuntimeComponentKind::Operation,
-        serde_json::to_vec(&typed::ABANDONED_EFFECT).map_err(|_| {
-            AgentError::new(
-                AgentErrorKind::Internal,
-                "effect abandonment evidence could not be encoded",
-            )
-        })?,
-    )
+    abandonment_evidence(typed::ABANDONED_EFFECT)
 }
 
 /// The evidence a joined process session carries after abandonment. Its
@@ -463,30 +454,16 @@ pub(super) fn abandoned_compaction_evidence() -> Result<ReconstructiveComponent,
     abandonment_evidence(typed::ABANDONED_COMPACTION)
 }
 
+/// The closure an abandoned operation of the family `prose` names records,
+/// both as its unobserved outcome and as its fold.
 fn abandonment_evidence(
     prose: (&'static str, &'static str),
 ) -> Result<ReconstructiveComponent, AgentError> {
-    runtime_component(
-        RuntimeComponentKind::Operation,
-        serde_json::to_vec(&prose).map_err(|_| {
-            AgentError::new(
-                AgentErrorKind::Internal,
-                "abandonment evidence could not be encoded",
-            )
-        })?,
-    )
+    typed::Fold::Abandoned.to_component(None, prose)
 }
 
 pub(super) fn abandoned_operation_evidence() -> Result<ReconstructiveComponent, AgentError> {
-    runtime_component(
-        RuntimeComponentKind::Operation,
-        serde_json::to_vec(&typed::ABANDONED_PROVIDER).map_err(|_| {
-            AgentError::new(
-                AgentErrorKind::Internal,
-                "abandonment evidence could not be encoded",
-            )
-        })?,
-    )
+    abandonment_evidence(typed::ABANDONED_PROVIDER)
 }
 
 pub(super) fn finalize_not_started(
@@ -500,11 +477,9 @@ pub(super) fn finalize_not_started(
     } = record.kind()
     {
         let command = root_turn_command(ledger, *turn_id)?;
-        let evidence = runtime_component(
-            RuntimeComponentKind::Operation,
-            encode_pending_terminal_record(PendingTerminalResultRecord {
-                    remedy: None,
-                    version: TERMINAL_RESULT_RECORD_VERSION,
+        let evidence = typed::CommandReport::PendingTerminal(Box::new(PendingTerminalResultRecord {
+                remedy: None,
+                version: TERMINAL_RESULT_RECORD_VERSION,
                 command_id: command.command_id().to_owned(),
                 turn_id: *turn_id,
                 operation_id: OperationId(record.operation_id()),
@@ -523,18 +498,12 @@ pub(super) fn finalize_not_started(
                     ),
                 )?),
                 usage: TurnUsage::default(),
-            })
-            .map_err(|_| {
-                AgentError::new(
-                    AgentErrorKind::Internal,
-                    "queued follow-up terminal record could not be encoded",
-                )
-            })?,
-        )?;
+            }))
+            .to_component(None)?;
         let finalized = finalized_operation_evidence(&evidence, checkpoint_id, history_identity)?;
         (evidence, finalized)
     } else {
-        let evidence = abandonment_evidence(typed::NOT_STARTED_DECISION)?;
+        let evidence = typed::CallReport::NotStarted.to_component()?;
         (evidence.clone(), evidence)
     };
     ledger

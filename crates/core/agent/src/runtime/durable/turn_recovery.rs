@@ -38,9 +38,7 @@ use crate::runtime::checkpoint::candidate::SuccessorFacts;
 use crate::runtime::checkpoint::identity::history_segment_kind;
 use crate::runtime::checkpoint::io::DurabilityCommitTelemetry;
 use crate::runtime::checkpoint::owner::{CheckpointOwner, root_closure_report};
-use crate::runtime::continuation::{
-    runtime_component, runtime_manifest_error, terminal_record_for_command,
-};
+use crate::runtime::continuation::{runtime_manifest_error, terminal_record_for_command};
 use crate::runtime::durable::{
     AbandonedRoot, AbandonedTurnRecoveryFold, LocalTerminalRecoveryFold,
 };
@@ -49,18 +47,18 @@ use crate::runtime::operation_record::{
 };
 use crate::runtime::terminal::{
     DurableAgentError, DurableTerminalOutcome, PendingTerminalResultRecord,
-    TERMINAL_RESULT_RECORD_VERSION, decode_pending_terminal_record, encode_pending_terminal_record,
-    finalized_operation_evidence,
+    TERMINAL_RESULT_RECORD_VERSION, decode_pending_terminal_record, finalized_operation_evidence,
 };
 use crate::runtime::{AbandonedTurnClaim, AbandonmentCause, OperationId};
 use crate::{
     AgentError, AgentErrorKind, CheckpointId, CommandId, DriverState, DurableCommandDisposition,
     DurableCommandRecord, DurableOperationKind, DurableOperationRecord, DurableOperationState,
     DurableOperationTransition, ReconstructiveComponent, RecoveryAction, RecoveryObligation,
-    RecoveryObligationKind, RuntimeComponentKind, RuntimeLifecycle, RuntimeOperationLedger,
-    RuntimeWorkingRoot, SessionStoreError, TelemetryContext, TelemetryEmitter, TurnUsage,
-    WorkingRecoveryPhase,
+    RecoveryObligationKind, RuntimeLifecycle, RuntimeOperationLedger, RuntimeWorkingRoot,
+    SessionStoreError, TelemetryContext, TelemetryEmitter, TurnUsage, WorkingRecoveryPhase,
 };
+#[cfg(test)]
+use crate::{RuntimeComponentKind, runtime::continuation::runtime_component};
 use plakous_model::{
     Actor, ContentBlock, ConversationItem, Digest, DigestDomain, DriverInstanceId, EntryId,
     HistorySegment, HistorySegmentKind, ModelOperationRoot, Provenance, ProviderState, RunId,
@@ -684,11 +682,10 @@ pub(in crate::runtime) async fn recover_root_turn_publication(
         // Attach the report to the one terminal, including when its outcome
         // was already delivered and only sibling work remained outstanding.
         terminal.abandonment = Some(report);
-        let evidence = runtime_component(
-            RuntimeComponentKind::Operation,
-            crate::runtime::terminal::encode_terminal_result_record(&terminal)
-                .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?,
-        )?;
+        let evidence = crate::runtime::operation_record::typed::CommandReport::Terminal(Box::new(
+            terminal.clone(),
+        ))
+        .to_component(None)?;
         let record = ledger
             .operation(terminal.operation_id.0)
             .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;

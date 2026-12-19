@@ -26,6 +26,7 @@ use crate::runtime::compaction::{
 use crate::runtime::context::pending_user_segment;
 use crate::runtime::driver::Driver;
 use crate::runtime::observation::committed_compaction_summary;
+use crate::runtime::operation_record::typed::{CompactionRequest, Publication};
 use crate::{
     AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentError, AgentEventKind,
     AgentSessionEndpointError, ContextEvaluationAudit, EventContext,
@@ -406,7 +407,11 @@ impl Driver {
             after_status: after.status_identity(),
             after_input_tokens: after.input_tokens(),
         };
-        let ledger = self.offline_compaction_ledger(identity, &request, &evidence)?;
+        let ledger = self.offline_compaction_ledger(
+            identity,
+            &CompactionRequest::Placeholders(Box::new(request)),
+            Publication::Placeholders(evidence),
+        )?;
         let published_history = with_post_compaction_note(
             successor.history,
             canonical.history(),

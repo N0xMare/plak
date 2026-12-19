@@ -1,4 +1,5 @@
 use crate::runtime::operation_record::OperationClass;
+use crate::runtime::operation_record::typed::CommandReport;
 use crate::{DriverState, ReconstructiveComponent};
 
 use super::{
@@ -17,20 +18,12 @@ impl Driver {
         &mut self,
         turn_id: TurnId,
         kind: DurableOperationKind,
-        binding: Digest,
-        recoverable_input: Option<Vec<u8>>,
+        request: Result<ReconstructiveComponent, AgentError>,
         segment: Option<HistorySegment>,
     ) -> Result<OperationId, AgentError> {
         let operation_id = self.take_operation_id()?;
-        self.prepare_operation_with_id(
-            turn_id,
-            operation_id,
-            kind,
-            binding,
-            recoverable_input,
-            segment,
-        )
-        .await
+        self.prepare_operation_with_id(turn_id, operation_id, kind, request, segment)
+            .await
     }
 
     pub(in crate::runtime::driver) async fn prepare_operation_with_id(
@@ -38,13 +31,12 @@ impl Driver {
         turn_id: TurnId,
         operation_id: OperationId,
         kind: DurableOperationKind,
-        binding: Digest,
-        recoverable_input: Option<Vec<u8>>,
+        request: Result<ReconstructiveComponent, AgentError>,
         segment: Option<HistorySegment>,
     ) -> Result<OperationId, AgentError> {
         Box::pin(self.publish_prepared_operations(
             turn_id,
-            [(operation_id, kind, binding, recoverable_input)],
+            [(operation_id, kind, request)],
             segment,
         ))
         .await?;
@@ -54,14 +46,17 @@ impl Driver {
     pub(in crate::runtime::driver) async fn prepare_effect_operations(
         &mut self,
         turn_id: TurnId,
-        requests: Vec<(DurableOperationKind, Digest, Vec<u8>)>,
+        requests: Vec<(
+            DurableOperationKind,
+            Result<ReconstructiveComponent, AgentError>,
+        )>,
     ) -> Result<Vec<OperationId>, AgentError> {
         let mut ids = Vec::with_capacity(requests.len());
         let mut records = Vec::with_capacity(requests.len());
-        for (kind, binding, input) in requests {
+        for (kind, request) in requests {
             let id = self.take_operation_id()?;
             ids.push(id);
-            records.push((id, kind, binding, Some(input)));
+            records.push((id, kind, request));
         }
         Box::pin(self.publish_prepared_operations(turn_id, records, None)).await?;
         Ok(ids)
@@ -70,8 +65,13 @@ impl Driver {
     async fn publish_prepared_operations(
         &mut self,
         turn_id: TurnId,
-        records: impl IntoIterator<Item = (OperationId, DurableOperationKind, Digest, Option<Vec<u8>>)>
-        + Send,
+        records: impl IntoIterator<
+            Item = (
+                OperationId,
+                DurableOperationKind,
+                Result<ReconstructiveComponent, AgentError>,
+            ),
+        > + Send,
         segment: Option<HistorySegment>,
     ) -> Result<(), AgentError> {
         let checkpoint_id = self.checkpoint_id()?;
@@ -92,15 +92,13 @@ impl Driver {
                 )
             })?;
         }
-        for (operation_id, kind, binding, recoverable_input) in records {
-            let request = runtime_component(
-                RuntimeComponentKind::Operation,
-                recoverable_input.unwrap_or_else(|| binding.bytes().to_vec()),
-            )?;
+        for (operation_id, kind, request) in records {
+            // The request's size bound is checked here, after its id is
+            // taken and the segment appended, as it always was.
             let record = DurableOperationRecord::new(
                 operation_id.0,
                 kind,
-                request,
+                request?,
                 vec![DurableOperationTransition::new(
                     checkpoint_id,
                     DurableOperationState::Prepared,
@@ -386,15 +384,8 @@ impl Driver {
             plan.transitions
                 .push((operation_id, DurableOperationState::Dispatched));
         }
-        let evidence = runtime_component(
-            RuntimeComponentKind::Operation,
-            serde_json::to_vec(&durable_command_effect(effect)?).map_err(|_| {
-                AgentError::new(
-                    AgentErrorKind::Internal,
-                    "command effect evidence could not be encoded",
-                )
-            })?,
-        )?;
+        let evidence =
+            CommandReport::Control(durable_command_effect(effect)?).to_component(None)?;
         plan.transitions
             .push((operation_id, DurableOperationState::Completed(evidence)));
         plan.finalize.insert(operation_id);

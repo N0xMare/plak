@@ -6,12 +6,12 @@ use crate::runtime::checkpoint::io::DurabilityCommitTelemetry;
 use crate::runtime::cleanup::{
     combine_cleanup_results, contain_cleanup_panic, error_with_cleanup_disposition,
 };
-use crate::runtime::continuation::{runtime_component, runtime_manifest_error};
+use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::driver::Driver;
+use crate::runtime::operation_record::typed::{CallReport, CallRequest};
 use crate::runtime::terminal::tool_cleanup_error;
 use crate::{
     AgentError, AgentErrorKind, DurabilityAttemptKind, DurableOperationKind, DurableOperationState,
-    RuntimeComponentKind,
 };
 use plakous_model::{Digest, DigestDomain, TurnId};
 use std::collections::BTreeSet;
@@ -322,6 +322,7 @@ impl Driver {
                     "process session identity could not be digested",
                 )
             })?;
+            let request = CallRequest::Process(binding.bytes().to_vec()).to_component();
             let operation_id = self
                 .prepare_operation(
                     turn_id,
@@ -330,8 +331,7 @@ impl Driver {
                         session_id,
                         owner_generation,
                     },
-                    binding,
-                    None,
+                    request,
                     None,
                 )
                 .await?;
@@ -367,21 +367,12 @@ impl Driver {
         }
         match state {
             DurableOperationState::Dispatched => {
-                let evidence = runtime_component(
-                    RuntimeComponentKind::Operation,
-                    serde_json::to_vec(&(
-                        "joined-process-session-v1",
-                        turn_id,
-                        session_bytes,
-                        generation,
-                    ))
-                    .map_err(|_| {
-                        AgentError::new(
-                            AgentErrorKind::Internal,
-                            "joined process proof could not be encoded",
-                        )
-                    })?,
-                )?;
+                let evidence = CallReport::ProcessJoined {
+                    turn: turn_id,
+                    session: session_bytes,
+                    generation,
+                }
+                .to_component()?;
                 self.transition_operation(
                     turn_id,
                     operation_id,

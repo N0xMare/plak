@@ -10,6 +10,7 @@ use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::driver::Driver;
 use crate::runtime::driver::compaction::MANUAL_COMPACTION_REMEDY;
 use crate::runtime::durable::DurableSessionAddress;
+use crate::runtime::operation_record::typed::{CompactionRequest, Publication};
 use crate::{
     AgentError, AgentErrorKind, AgentEventKind, CompactionEventOutcome, CompactionEventReason,
     EventContext, TelemetryObservationKind,
@@ -218,7 +219,11 @@ impl Driver {
                 )?)?,
             )
             .map_err(runtime_manifest_error)?;
-        let ledger = self.offline_compaction_ledger(identity, &request, &evidence)?;
+        let ledger = self.offline_compaction_ledger(
+            identity,
+            &CompactionRequest::Residency(Box::new(request.clone())),
+            Publication::Residency(Box::new(evidence.clone())),
+        )?;
         self.admitted_round = None;
         self.publish_compacted_history(
             identity,

@@ -1,4 +1,5 @@
 use crate::runtime::operation_record::OperationClass;
+use crate::runtime::operation_record::typed::AttemptEvidence;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use plakous_model::{
 use super::{AbandonedRoot, DecisionBarrier, RootClosure, recovery_telemetry, replay};
 use crate::runtime::checkpoint::candidate::SuccessorFacts;
 use crate::runtime::checkpoint::owner::CheckpointOwner;
-use crate::runtime::continuation::{runtime_component, runtime_manifest_error};
+use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::operation_record::{
     FailTurnShape, ProviderAttemptResult, ProviderOutcome, RoundDecision, recorded_relay_locator,
     working_lifecycle,
@@ -23,7 +24,7 @@ use crate::runtime::terminal::DurableAgentError;
 use crate::runtime::{AbandonedTurnClaim, DurableActorCommandEffect, OperationId};
 use crate::{
     AgentError, DurableOperationKind, DurableOperationState, DurableOperationTransition,
-    RuntimeComponentKind, SessionStoreError,
+    SessionStoreError,
 };
 
 pub(super) use crate::runtime::operation_record::typed::RELAY_UNCLAIMED as UNCLAIMED;
@@ -154,10 +155,9 @@ pub(in crate::runtime) async fn recover_relay_round(
             }) {
                 return Ok(false);
             }
-            DurableOperationState::ProvenNotDispatched(runtime_component(
-                RuntimeComponentKind::Operation,
-                UNCLAIMED.to_vec(),
-            )?)
+            DurableOperationState::ProvenNotDispatched(
+                AttemptEvidence::RelayUnclaimed.to_component()?,
+            )
         }
         ModelJournalRecovery::Response(response, usage) => {
             let usage = response.usage().or(usage);
@@ -232,14 +232,14 @@ pub(in crate::runtime) async fn recover_relay_round(
                 }
             };
             DurableOperationState::Completed(
-                ProviderOutcome {
+                AttemptEvidence::Round(Box::new(ProviderOutcome {
                     result,
                     usage,
                     decision,
                     budgets,
                     steering,
-                }
-                .component()?,
+                }))
+                .to_component()?,
             )
         }
         ModelJournalRecovery::Failure(mut error, usage) => {
@@ -262,14 +262,14 @@ pub(in crate::runtime) async fn recover_relay_round(
                 _ => {}
             }
             DurableOperationState::Completed(
-                ProviderOutcome {
+                AttemptEvidence::Round(Box::new(ProviderOutcome {
                     result: ProviderAttemptResult::Failure(failure),
                     usage,
                     decision,
                     budgets,
                     steering,
-                }
-                .component()?,
+                }))
+                .to_component()?,
             )
         }
     };

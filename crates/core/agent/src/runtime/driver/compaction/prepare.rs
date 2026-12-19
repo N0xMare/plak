@@ -7,7 +7,6 @@ use crate::runtime::OperationId;
 use crate::runtime::admission::validate_configuration_runtime_authority;
 use crate::runtime::compaction::fold::compact_diagnostic;
 use crate::runtime::compaction::instruction::CompactionInstruction;
-use crate::runtime::compaction::record::compaction_operation_component;
 use crate::runtime::compaction::request::{
     compact_runtime_endpoint_error, compact_runtime_endpoint_rejected, compaction_recency_ceiling,
     harness_compaction_input, harness_compaction_prefix, native_compaction_dispatch_prefix,
@@ -18,6 +17,7 @@ use crate::runtime::compaction::{
 use crate::runtime::context::pending_user_segment;
 use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::driver::Driver;
+use crate::runtime::operation_record::typed::{AttemptRequest, CompactionRequest};
 use crate::runtime::operation_record::working_lifecycle_for_root;
 use crate::{
     AgentCompactSessionOutcome, AgentError, AgentSessionEndpointError, DurableOperationKind,
@@ -312,8 +312,11 @@ impl Driver {
     ) -> Result<(OperationId, OperationId), AgentError> {
         let compaction_operation = self.take_operation_id()?;
         let provider_operation = self.take_operation_id()?;
-        let compaction_request = compaction_operation_component(request_record)?;
-        let provider_request = compaction_operation_component(prepared_record)?;
+        let root = ModelOperationRoot::SessionWorkflow(identity.workflow_id);
+        let compaction_request =
+            CompactionRequest::Paid(Box::new(request_record.clone())).to_component()?;
+        let provider_request =
+            AttemptRequest::Prepared(Box::new(prepared_record.clone())).to_component(root)?;
         let mut ledger = self.authority.checkpoint().ledger().clone();
         for record in [
             DurableOperationRecord::new(
@@ -330,7 +333,7 @@ impl Driver {
             DurableOperationRecord::new(
                 provider_operation.0,
                 DurableOperationKind::Provider {
-                    root: ModelOperationRoot::SessionWorkflow(identity.workflow_id),
+                    root,
                     attempt_id: identity.attempt_id,
                 },
                 provider_request,

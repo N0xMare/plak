@@ -29,7 +29,7 @@ use crate::runtime::operation_record::{
 use crate::runtime::terminal::{
     DurableAgentError, DurableTerminalOutcome, DurableTerminalResultRecord,
     PendingTerminalResultRecord, TERMINAL_RESULT_RECORD_VERSION, cancelled_error,
-    encode_pending_terminal_record, encode_terminal_result_record, finalized_operation_evidence,
+    finalized_operation_evidence,
 };
 use crate::runtime::{
     ArtifactTransition, DurableActorCommandEffect, DurableCommandEnvelope, OperationId,

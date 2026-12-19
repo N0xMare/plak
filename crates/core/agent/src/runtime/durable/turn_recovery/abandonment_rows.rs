@@ -8,23 +8,24 @@ use super::{
     root_is_only_turn_operation, terminal_turn_usage, unsent_decision,
 };
 use crate::runtime::continuation::{
-    RestoredContinuationFrame, decode_restored_continuation, runtime_component,
-    runtime_manifest_error,
+    RestoredContinuationFrame, decode_restored_continuation, runtime_manifest_error,
 };
 use crate::runtime::durable::{AbandonedRoot, AbandonedTurnRecoveryFold};
 use crate::runtime::operation_record::OperationClass;
 use crate::runtime::operation_record::pending_steering;
+use crate::runtime::operation_record::typed::{CallReport, CommandReport, NotApplied};
 use crate::runtime::terminal::{
     DurableAgentError, DurableTerminalOutcome, PendingTerminalResultRecord,
-    TERMINAL_RESULT_RECORD_VERSION, encode_pending_terminal_record, finalized_operation_evidence,
+    TERMINAL_RESULT_RECORD_VERSION, finalized_operation_evidence,
 };
 use crate::runtime::{AbandonedTurnClaim, AbandonmentCause, OperationId};
 use crate::{
     AgentError, AgentErrorKind, CheckpointId, DriverState, DurableOperationKind,
     DurableOperationRecord, DurableOperationState, DurableOperationTransition, RecoveryAction,
-    RecoveryObligation, RecoveryObligationKind, RuntimeComponentKind, RuntimeOperationLedger,
-    SessionStoreError,
+    RecoveryObligation, RecoveryObligationKind, RuntimeOperationLedger, SessionStoreError,
 };
+#[cfg(test)]
+use crate::{RuntimeComponentKind, runtime::continuation::runtime_component};
 use plakous_model::{Digest, HistorySegment, TurnId};
 
 /// Where one turn-owned obligation lands in an abandonment fold.
@@ -329,10 +330,10 @@ pub(super) fn finalize_retained_operations(
                     operation.0,
                     DurableOperationTransition::new(
                         checkpoint_id,
-                        DurableOperationState::Completed(runtime_component(
-                            RuntimeComponentKind::Operation,
-                            controls::STEERING_NOT_APPLIED.to_vec(),
-                        )?),
+                        DurableOperationState::Completed(
+                            CommandReport::NotApplied(NotApplied::SteerUnapplied)
+                                .to_component(None)?,
+                        ),
                     ),
                 )
                 .map_err(runtime_manifest_error)?;
@@ -374,18 +375,11 @@ fn close_unmade_decision(
     if frame.decision_operation.0 != operation {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     }
-    let outcome = serde_json::to_vec(&(
-        "plakous-agent/decision-outcome-v2",
-        frame.decision.binding_digest(),
-        crate::EffectDecisionResolution::Shutdown,
-    ))
-    .map_err(|_| {
-        AgentError::new(
-            AgentErrorKind::Internal,
-            "decision outcome evidence could not be canonicalized",
-        )
-    })?;
-    let evidence = runtime_component(RuntimeComponentKind::Operation, outcome)?;
+    let evidence = CallReport::Decision {
+        binding: frame.decision.binding_digest(),
+        resolution: crate::EffectDecisionResolution::Shutdown,
+    }
+    .to_component()?;
     ledger
         .transition_operation_many(
             operation,
@@ -437,7 +431,7 @@ fn cancel_dispatched_root(
         AgentErrorKind::Session,
         dispatched_root_cancellation(facts),
     ))?;
-    let pending = encode_pending_terminal_record(PendingTerminalResultRecord {
+    let pending = CommandReport::PendingTerminal(Box::new(PendingTerminalResultRecord {
         remedy: None,
         version: TERMINAL_RESULT_RECORD_VERSION,
         command_id: fold.command_id.as_str().to_owned(),
@@ -445,18 +439,9 @@ fn cancel_dispatched_root(
         operation_id: fold.root_operation,
         outcome: DurableTerminalOutcome::Cancelled(cancelled),
         usage: terminal_turn_usage(facts.source.ledger(), fold.turn_id)?,
-    })
-    .map_err(|_| {
-        AgentError::new(
-            AgentErrorKind::Internal,
-            "abandoned terminal record could not be encoded",
-        )
-    })?;
-    let finalized = finalized_operation_evidence(
-        &runtime_component(RuntimeComponentKind::Operation, pending)?,
-        checkpoint_id,
-        history_identity,
-    )?;
+    }))
+    .to_component(None)?;
+    let finalized = finalized_operation_evidence(&pending, checkpoint_id, history_identity)?;
     ledger
         .transition_operation(
             fold.root_operation.0,

@@ -252,6 +252,39 @@ pub(in crate::runtime) fn execution_value_fixture(
             ),
     )?)
 }
+/// The operation records a completed durable turn leaves when its first
+/// round pauses on the server: real prepared calls and a hosted frame, for
+/// tests outside this module.
+pub(in crate::runtime) async fn paused_turn_records() -> TestResult<Vec<DurableOperationRecord>> {
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let descriptor = durable_test_descriptor("test.route")?;
+    let authority = artifact_authority(&descriptor, 1)?;
+    let model = Arc::new(
+        ArtifactModel::new(descriptor, authority, 2, 9_960, false).with_provider_pauses([0]),
+    );
+    let sessions = DurableSessionRuntime::current(
+        Arc::new(TestCreateStore::default()),
+        RuntimeDurability::Required,
+    )?;
+    let agent = sessions
+        .create(
+            "create:paused-turn-records",
+            durable_artifact_test_builder(workspace, model),
+        )
+        .await?;
+    let result = agent.prompt("pause once").await?.result().await?;
+    let records = result
+        .checkpoint()
+        .ledger()
+        .operations()
+        .into_iter()
+        .cloned()
+        .collect();
+    agent.shutdown().await?;
+    Ok(records)
+}
+
 use store_fixtures::*;
 use telemetry::*;
 
