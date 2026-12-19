@@ -1077,6 +1077,12 @@ pub(super) fn check_reclaimable(path: &Path, sealed: Option<&VcsSnapshot>) -> Re
             {
                 continue;
             }
+            if crate::workspace::git_redirect_fence::is_fence_path(&relative) {
+                return Err(uncovered(&format!(
+                    "{}; workspace retained",
+                    crate::workspace::git_redirect_fence::FENCE_NOT_INSTALLED
+                )));
+            }
             if super::is_secret_git_path(name) {
                 return Err(uncovered(
                     "secret content is not covered by sealing; workspace retained",

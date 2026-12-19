@@ -13,10 +13,15 @@
 //! after profile scripts run.
 //!
 //! The git and jj shims under this module are `format!` templates (`include_str!`)
-//! rendered byte-for-byte into the copy. A test compares each render with a frozen copy.
+//! rendered byte-for-byte into the copy. Installing a shim records its digest
+//! in the copy's own administrative directory, and the runner recognizes the
+//! shim by that record, so a later build may change the templates freely.
 
 use std::ffi::OsStr;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Component, Path, PathBuf};
+
+use sha2::{Digest as _, Sha256};
 
 const FENCE_BIN: &str = ".plak/bin";
 const GIT_SHIM_NAME: &str = "git";
@@ -47,21 +52,87 @@ pub fn is_minted_jj_copy(path: &Path) -> bool {
 /// Writes `{copy}/.plak/bin/git` so process PATH can intercept basename `git`.
 pub fn install(copy: &Path) -> Result<PathBuf, String> {
     let copy = canonicalize_or_normalize(copy);
+    let body = git_fence_body(&copy);
+    publish(&copy, GIT_SHIM_NAME, &body).map_err(|error| format!("git fence shim: {error}"))
+}
+
+/// Installs `body` as the shim `name` in the canonical `copy`. The digest is
+/// recorded first, so every shim the runner installs has its record.
+fn publish(copy: &Path, name: &str, body: &str) -> std::io::Result<PathBuf> {
+    let record = record_path(copy, name)
+        .ok_or_else(|| std::io::Error::other("the copy has no directory for its fence record"))?;
+    write_atomically(&record, &record_text(Sha256::new_with_prefix(body)), 0o644)?;
     let bin = copy.join(FENCE_BIN);
-    std::fs::create_dir_all(&bin).map_err(|error| format!("git fence bin: {error}"))?;
-    let shim = bin.join(GIT_SHIM_NAME);
-    let script = git_fence_body(&copy);
-    write_executable(&shim, &script).map_err(|error| format!("git fence shim: {error}"))?;
+    std::fs::create_dir_all(&bin)?;
+    let shim = bin.join(name);
+    write_atomically(&shim, body, 0o755)?;
     Ok(shim)
 }
 
-/// Publishes an executable by writing a sibling temp file and renaming it into
-/// place.
+/// Where the runner records the digest of the shim `name` it installed in
+/// `copy`: the copy's own `.jj` directory for a JJ copy, else its Git
+/// directory. Both lie outside the checkout and are removed with the copy.
+fn record_path(copy: &Path, name: &str) -> Option<PathBuf> {
+    let admin = if is_minted_jj_copy(copy) {
+        Some(copy.join(".jj"))
+    } else {
+        git_dir_of(copy)
+    };
+    admin.map(|directory| directory.join(format!("plak-fence-{name}")))
+}
+
+/// A record's content: the lowercase hex SHA-256 of the shim and a newline.
+fn record_text(hash: Sha256) -> String {
+    format!("{}\n", crate::edge::hex_digest(&hash.finalize()))
+}
+
+/// Whether `{copy}/.plak/bin/{name}` is the shim the runner installed: its
+/// bytes match the recorded digest. A copy with no record, minted before
+/// records existed, passes only when the shim equals `current`'s render of
+/// this build, and then gets its record. Nothing else passes.
+fn shim_installed(copy: &Path, name: &str, current: impl FnOnce() -> Option<String>) -> bool {
+    let path = copy.join(FENCE_BIN).join(name);
+    if !std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+        return false;
+    }
+    let (Some(record), Some(actual)) = (record_path(copy, name), file_record_text(&path)) else {
+        return false;
+    };
+    match std::fs::read_to_string(&record) {
+        Ok(recorded) => recorded == actual,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let current =
+                current().is_some_and(|body| record_text(Sha256::new_with_prefix(body)) == actual);
+            if current {
+                // Best effort: without the record the same check runs again.
+                let _ = write_atomically(&record, &actual, 0o644);
+            }
+            current
+        }
+        Err(_) => false,
+    }
+}
+
+/// The record text for the file at `path`, read in bounded chunks.
+fn file_record_text(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0; 8192];
+    loop {
+        match file.read(&mut buffer).ok()? {
+            0 => return Some(record_text(hash)),
+            read => hash.update(&buffer[..read]),
+        }
+    }
+}
+
+/// Publishes a file by writing a sibling temp file and renaming it into place.
 ///
-/// Writing the shim path directly races any concurrent `fork`: the child
+/// Writing a shim path directly races any concurrent `fork`: the child
 /// inherits the still-open write descriptor, and its `exec` of the shim fails
 /// `ETXTBSY`. The rename target inode is never open for write, so it cannot.
-fn write_executable(path: &Path, body: &str) -> std::io::Result<()> {
+fn write_atomically(path: &Path, body: &str, mode: u32) -> std::io::Result<()> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let stamp = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let name = path
@@ -71,11 +142,7 @@ fn write_executable(path: &Path, body: &str) -> std::io::Result<()> {
         .to_owned();
     let temp = path.with_file_name(format!(".{name}.{}.{stamp}.tmp", std::process::id()));
     std::fs::write(&temp, body)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755))?;
-    }
+    std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(mode))?;
     match std::fs::rename(&temp, path) {
         Ok(()) => Ok(()),
         Err(error) => {
@@ -91,12 +158,8 @@ pub fn install_jj(copy: &Path, base: &str) -> Result<PathBuf, String> {
         return Err("jj copy base is not an exact commit identity".into());
     }
     let copy = canonicalize_or_normalize(copy);
-    let bin = copy.join(FENCE_BIN);
-    std::fs::create_dir_all(&bin).map_err(|error| format!("jj fence bin: {error}"))?;
-    let shim = bin.join(JJ_SHIM_NAME);
-    let script = jj_fence_body(&copy, base);
-    write_executable(&shim, &script).map_err(|error| format!("jj fence shim: {error}"))?;
-    Ok(shim)
+    let body = jj_fence_body(&copy, base);
+    publish(&copy, JJ_SHIM_NAME, &body).map_err(|error| format!("jj fence shim: {error}"))
 }
 
 fn git_fence_body(copy: &Path) -> String {
@@ -109,21 +172,6 @@ fn git_fence_body(copy: &Path) -> String {
     )
 }
 
-/// Exact shim bodies recognized as Plak-managed on disk when reclaiming or
-/// inspecting an occupancy copy: the current hardened shim plus the immediate
-/// predecessor (cut 9k) shim so closed predecessor copies reclaim cleanly
-/// without leaking or requiring a child reopen first. `install()` always
-/// writes the current shim.
-fn accepted_git_fence_bodies(copy: &Path) -> Vec<String> {
-    let mut bodies = vec![git_fence_body(copy)];
-    if !is_minted_jj_copy(copy)
-        && let Ok(real_git) = discover_real_git()
-    {
-        bodies.push(prev_shim_script(copy, &real_git, &own_branch(copy)));
-    }
-    bodies
-}
-
 fn jj_fence_body(copy: &Path, base: &str) -> String {
     discover_real_jj().ok().as_deref().map_or_else(
         || "#!/bin/sh\nprintf 'JJ CLI is not installed\\n' >&2\nexit 127\n".to_owned(),
@@ -131,7 +179,19 @@ fn jj_fence_body(copy: &Path, base: &str) -> String {
     )
 }
 
-/// An ignored directory is exempt only if every leaf is an exact minted fence.
+/// The refusal detail for fence content [`ignored_path_is_managed`] did not
+/// accept, such as a shim the runner did not install.
+pub const FENCE_NOT_INSTALLED: &str = "the copy's .plak/bin holds a shim or file this runner did not install; the copy must be remade";
+
+/// Whether the ignored `relative` lies in the fence directory, so refusing it
+/// names [`FENCE_NOT_INSTALLED`].
+#[must_use]
+pub fn is_fence_path(relative: &Path) -> bool {
+    relative.starts_with(FENCE_BIN)
+}
+
+/// An ignored directory is exempt only if every leaf is a shim the runner
+/// installed (see `shim_installed`); `base` renders an unrecorded JJ shim.
 /// Never follow links or exempt user content merely because it is under .plak.
 pub fn ignored_path_is_managed(copy: &Path, relative: &Path, base: Option<&str>) -> bool {
     let bin = Path::new(FENCE_BIN);
@@ -156,24 +216,17 @@ pub fn ignored_path_is_managed(copy: &Path, relative: &Path, base: Option<&str>)
     let Ok(canonical) = std::fs::canonicalize(copy) else {
         return false;
     };
-    let accepted = if relative == bin.join(GIT_SHIM_NAME) {
-        accepted_git_fence_bodies(&canonical)
+    if relative == bin.join(GIT_SHIM_NAME) {
+        shim_installed(&canonical, GIT_SHIM_NAME, || {
+            Some(git_fence_body(&canonical))
+        })
     } else if relative == bin.join(JJ_SHIM_NAME) {
-        let Some(base) = base else {
-            return false;
-        };
-        vec![jj_fence_body(&canonical, base)]
+        shim_installed(&canonical, JJ_SHIM_NAME, || {
+            base.map(|base| jj_fence_body(&canonical, base))
+        })
     } else {
-        return false;
-    };
-    let path = copy.join(relative);
-    std::fs::symlink_metadata(&path).is_ok_and(|metadata| {
-        metadata.is_file()
-            && accepted
-                .iter()
-                .any(|expected| metadata.len() == expected.len() as u64)
-    }) && std::fs::read(path)
-        .is_ok_and(|bytes| accepted.iter().any(|expected| bytes == expected.as_bytes()))
+        false
+    }
 }
 
 /// True when `{root}/.plak/bin/git` or `{root}/.plak/bin/jj` exists so the process
@@ -399,15 +452,6 @@ fn git_dir_of(copy: &Path) -> Option<PathBuf> {
 fn shim_script(allowed: &Path, real_git: &Path, own_branch: &str) -> String {
     format!(
         include_str!("git_redirect_fence/git_shim.sh"),
-        allowed = sh_single_quote(&allowed.display().to_string()),
-        real_git = sh_single_quote(&real_git.display().to_string()),
-        own_branch = sh_single_quote(own_branch),
-    )
-}
-
-fn prev_shim_script(allowed: &Path, real_git: &Path, own_branch: &str) -> String {
-    format!(
-        include_str!("git_redirect_fence/git_shim_prev.sh"),
         allowed = sh_single_quote(&allowed.display().to_string()),
         real_git = sh_single_quote(&real_git.display().to_string()),
         own_branch = sh_single_quote(own_branch),

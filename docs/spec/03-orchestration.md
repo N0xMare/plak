@@ -892,9 +892,16 @@ PATH, a JJ copy also with the discovery ceiling, and a known copy missing its
 shim is refused. A login shell reapplies
 the prefix after profile scripts, preserving base PATH, not containing
 profile execution. Discover the real binary without recursing into another
-shim; atomically install the shim. Reclamation accepts exact current and
-immediate-predecessor renders, not modified files; install only the current
-render.
+shim. Installing a shim records its SHA-256 in the copy's own administrative
+directory (its Git directory, or `.jj` for a JJ copy), outside the checkout
+and removed with the copy, then atomically installs the current render.
+Reclamation accepts a shim whose bytes match its record. A copy with no
+record passes only when its shim equals the current render, and gets its
+record then; any other content under `.plak/bin` is refused with a detail
+saying the copy must be remade, and the copy is retained. A build that stops
+accepting a shim that earlier builds installed deploys only after the
+operator confirms that no workspace root on any runner holds a copy under
+`.plak/worktrees/` or `.plak/workspaces/`.
 
 The Git fence refuses repository/worktree redirection, initialization or
 worktree creation, escaping clone and paths outside the owned copy, and

@@ -72,6 +72,15 @@ pub fn check_reclaimable(path: &Path, sealed: Option<&super::VcsSnapshot>) -> Re
         {
             continue;
         }
+        if crate::workspace::git_redirect_fence::is_fence_path(relative) {
+            return Err(VcsError::reclamation_refused(
+                ReclamationRefusal::StaticCoverage,
+                format!(
+                    "{}; workspace retained",
+                    crate::workspace::git_redirect_fence::FENCE_NOT_INSTALLED
+                ),
+            ));
+        }
         return Err(VcsError::reclamation_refused(
             ReclamationRefusal::StaticCoverage,
             "ignored content is not covered by normal sealing; workspace retained",
@@ -285,8 +294,14 @@ pub fn inspect(
                     if !crate::workspace::git_redirect_fence::ignored_path_is_managed(
                         path, relative, None,
                     ) {
+                        let what = if crate::workspace::git_redirect_fence::is_fence_path(relative)
+                        {
+                            crate::workspace::git_redirect_fence::FENCE_NOT_INSTALLED
+                        } else {
+                            "ignored files"
+                        };
                         return Err(VcsError::mint_unavailable(format!(
-                            "ignored files; worktree retained: {} ({})",
+                            "{what}; worktree retained: {} ({})",
                             path.display(),
                             relative.display()
                         )));

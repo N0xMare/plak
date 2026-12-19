@@ -371,15 +371,38 @@ fn jj_shim_refuses_repository_wide_operations() {
         .stdout,
         launch_head
     );
+    let jj_shim = Path::new(".plak/bin/jj");
     assert!(super::ignored_path_is_managed(
         &child,
-        Path::new(".plak/bin/jj"),
+        jj_shim,
         Some(base.trim())
     ));
+    // Without its record the shim passes only as this copy's current render.
+    let canonical = std::fs::canonicalize(&child).unwrap();
+    let record = super::record_path(&canonical, "jj").unwrap();
+    std::fs::remove_file(&record).unwrap();
     assert!(!super::ignored_path_is_managed(
         &child,
-        Path::new(".plak/bin/jj"),
+        jj_shim,
         Some("wrong-base")
+    ));
+    assert!(!record.exists());
+    assert!(super::ignored_path_is_managed(
+        &child,
+        jj_shim,
+        Some(base.trim())
+    ));
+    assert!(record.is_file());
+    // A shim rendered for another base is not the one the runner installed.
+    std::fs::write(
+        child.join(jj_shim),
+        super::jj_fence_body(&canonical, "wrong-base"),
+    )
+    .unwrap();
+    assert!(!super::ignored_path_is_managed(
+        &child,
+        jj_shim,
+        Some(base.trim())
     ));
 }
 
@@ -1090,25 +1113,6 @@ fn login_shell_still_hits_shim_after_path_restore() {
     );
     assert!(!denied.status.success());
     assert!(String::from_utf8_lossy(&denied.stderr).contains("git-redirect refused"));
-}
-
-#[test]
-fn shim_templates_render_the_frozen_scripts() {
-    let copy = Path::new("/occ/copy");
-    let git = Path::new("/usr/bin/git");
-    let jj = Path::new("/usr/bin/jj");
-    assert_eq!(
-        super::shim_script(copy, git, "plak/copy"),
-        include_str!("git_shim.frozen")
-    );
-    assert_eq!(
-        super::jj_shim_script(copy, jj, "abc123"),
-        include_str!("jj_shim.frozen")
-    );
-    assert_eq!(
-        super::jj_copy_git_shim(Some(git)),
-        include_str!("jj_copy_git_shim.frozen")
-    );
 }
 
 fn git_ok(cwd: &Path, args: &[&str]) {
@@ -2049,14 +2053,15 @@ fn stdin_transaction_lists_worktrees_once_and_preserves_all_updates() {
     let calls = scratch.path().join("worktree-calls");
     let wrapper = scratch.path().join("real-git");
     let real_git = super::discover_real_git().unwrap();
-    super::write_executable(&wrapper, &format!(
+    super::write_atomically(&wrapper, &format!(
         "#!/bin/sh\nif [ \"$3\" = worktree ] && [ \"$4\" = list ]; then printf x >> {}; fi\nexec {} \"$@\"\n",
         super::sh_single_quote(calls.to_str().unwrap()), super::sh_single_quote(real_git.to_str().unwrap())
-    )).unwrap();
+    ), 0o755).unwrap();
     let shim = scratch.path().join("git");
-    super::write_executable(
+    super::write_atomically(
         &shim,
         &super::shim_script(&child, &wrapper, "plak/01234567/c1"),
+        0o755,
     )
     .unwrap();
     let mut process = Command::new("/bin/sh")
@@ -2220,33 +2225,68 @@ fn detached_snapshot_owns_no_branch() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("git stash create"));
 }
 
-/// Reclamation treats the regenerated guarded shim as the managed fence.
+/// Reclamation recognizes the shim by the digest recorded when the runner
+/// installed it, not by what this build renders.
 #[test]
-fn reclamation_accepts_the_regenerated_guarded_shim() {
+fn reclamation_accepts_only_the_shim_the_runner_installed() {
+    use sha2::{Digest as _, Sha256};
+    use std::fmt::Write as _;
     let parent = git_repo();
     let child = mint_child(parent.path(), "c1");
     let exclude = parent.path().join(".git/info/exclude");
     std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
     std::fs::write(&exclude, ".plak/bin/\n").unwrap();
+    let reclaimable =
+        || crate::workspace::occupancy_vcs::maintenance::check_reclaimable(&child, None);
+    let refused_as_unrecognized = || {
+        let refusal = reclaimable().unwrap_err();
+        assert!(refusal.detail.contains("must be remade"), "{refusal:?}");
+    };
     install(&child).unwrap();
-    assert!(crate::workspace::occupancy_vcs::maintenance::check_reclaimable(&child, None).is_ok());
+    assert!(reclaimable().is_ok());
 
-    // Copies minted by the predecessor release (cut 9k) carry `git_shim_prev.sh`
-    // bytes; reclamation must still recognize them as managed without requiring
-    // a child reopen first, while rejecting any tampered bytes.
+    // The record lives in the copy's own Git directory, outside the checkout.
     let canonical = std::fs::canonicalize(&child).unwrap();
-    let prev = super::prev_shim_script(
-        &canonical,
-        &super::discover_real_git().unwrap(),
-        &super::own_branch(&canonical),
+    let record = super::record_path(&canonical, "git").unwrap();
+    assert!(
+        std::fs::canonicalize(record.parent().unwrap())
+            .unwrap()
+            .starts_with(std::fs::canonicalize(parent.path().join(".git/worktrees")).unwrap())
     );
-    std::fs::write(child.join(".plak/bin/git"), &prev).unwrap();
-    assert!(crate::workspace::occupancy_vcs::maintenance::check_reclaimable(&child, None).is_ok());
-    std::fs::write(child.join(".plak/bin/git"), format!("{prev}# tampered\n")).unwrap();
-    assert!(crate::workspace::occupancy_vcs::maintenance::check_reclaimable(&child, None).is_err());
 
-    std::fs::write(child.join(".plak/bin/git"), "#!/bin/sh\nexit 0\n").unwrap();
-    assert!(crate::workspace::occupancy_vcs::maintenance::check_reclaimable(&child, None).is_err());
+    // A shim another build rendered still reclaims while its record matches.
+    let other = "#!/bin/sh\nexec /usr/bin/false\n";
+    super::publish(&canonical, "git", other).unwrap();
+    let hex = Sha256::digest(other)
+        .iter()
+        .fold(String::new(), |mut hex, byte| {
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        });
+    assert_eq!(
+        std::fs::read_to_string(&record).unwrap(),
+        format!("{hex}\n")
+    );
+    assert!(reclaimable().is_ok());
+    std::fs::write(child.join(".plak/bin/git"), format!("{other}# tampered\n")).unwrap();
+    refused_as_unrecognized();
+
+    // A copy with no record passes only on this build's render, and then
+    // gets its record.
+    std::fs::remove_file(&record).unwrap();
+    std::fs::write(child.join(".plak/bin/git"), other).unwrap();
+    refused_as_unrecognized();
+    assert!(!record.exists());
+    let current = super::git_fence_body(&canonical);
+    std::fs::write(child.join(".plak/bin/git"), &current).unwrap();
+    assert!(reclaimable().is_ok());
+    assert!(record.is_file());
+    std::fs::write(
+        child.join(".plak/bin/git"),
+        format!("{current}# tampered\n"),
+    )
+    .unwrap();
+    refused_as_unrecognized();
 }
 
 /// Regression tests for all 5 M5 `git_shim.sh` fence bypass vectors:
