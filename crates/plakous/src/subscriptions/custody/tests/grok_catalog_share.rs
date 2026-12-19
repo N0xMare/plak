@@ -10,10 +10,7 @@ use std::sync::Arc;
 use plakous_model::Timestamp;
 use plakous_providers::auth::custody::{AccountFacts, CredentialCustodian, CustodySlot};
 use plakous_providers::transport::{Client, Limits};
-use plakous_providers::xai::{
-    StandardXaiHttpConfig, XaiCatalogSnapshot, XaiCompatibilityAcceptance, XaiNativeAuthManager,
-    XaiSubscriptionIntegrationProfile,
-};
+use plakous_providers::xai::{StandardXaiHttpConfig, XaiCatalogSnapshot, XaiNativeAuthManager};
 
 use super::catalog_share::{Share, check_share};
 use super::{GROK_MODEL, TestResult, Upstream, at_review, upstream};
@@ -75,23 +72,8 @@ impl Fixture {
 
     /// A fresh line's manager over the gateway login.
     async fn manager(&self) -> TestResult<XaiNativeAuthManager> {
-        let profile = XaiSubscriptionIntegrationProfile;
-        let acceptance = XaiCompatibilityAcceptance::accept_exact(
-            profile.id(),
-            profile.source_revision(),
-            profile.official_model_source_revision(),
-            profile.notice_revision(),
-            profile.kill_switch_revision(),
-            now()?,
-        )?;
         let custodian: Arc<dyn CredentialCustodian> = self.gateway.custodian().clone();
-        Ok(XaiNativeAuthManager::custodied(
-            custodian,
-            self.slot.clone(),
-            self.client()?,
-            acceptance,
-        )
-        .await?)
+        Ok(XaiNativeAuthManager::custodied(custodian, self.slot.clone(), self.client()?).await?)
     }
 
     async fn facts(&self) -> TestResult<AccountFacts> {

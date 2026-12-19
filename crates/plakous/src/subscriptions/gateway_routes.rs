@@ -248,17 +248,16 @@ pub fn gateway_route_selection(
 /// the facts that showed it.
 async fn accepted(
     gateway: &GatewayCustody,
-    clock: &dyn Clock,
     account: &str,
     profile: &str,
     notice: &str,
-) -> Result<(CustodySlot, Timestamp, AccountFacts)> {
+) -> Result<(CustodySlot, AccountFacts)> {
     let slot = CustodySlot::new(account).map_err(|_| GatewaySubscriptionError::Account)?;
     let facts = gateway.custodian().facts(&slot).await?;
     match &facts.profile {
         Some(shown) if shown.id == profile && shown.contract_revision == notice => {
             match shown.consent {
-                Consent::Current => Ok((slot, clock.now(), facts)),
+                Consent::Current => Ok((slot, facts)),
                 Consent::Required => Err(GatewaySubscriptionError::AcceptanceRequired),
                 Consent::Inactive => Err(GatewaySubscriptionError::ProfileInactive),
             }
@@ -315,42 +314,21 @@ pub async fn claude_with_gateway(
     lineage: plakous_model::SessionLineage,
 ) -> Result<GatewaySubscriptionRoute> {
     use plakous_providers::anthropic::{
-        ANTHROPIC_API_VERSION, ClaudeCompatibilityAcceptance, ClaudeNativeAuthManager,
-        ClaudeSubscriptionIntegrationProfile, claude_oauth_beta_header,
-        compile_messages_oauth_configuration,
+        ANTHROPIC_API_VERSION, CLAUDE_OAUTH_PROFILE as PROFILE, ClaudeNativeAuthManager,
+        claude_oauth_beta_header, compile_messages_oauth_configuration,
     };
-    let profile = ClaudeSubscriptionIntegrationProfile;
-    let (slot, accepted_at, _) = accepted(
-        gateway,
-        clock.as_ref(),
-        account,
-        profile.id(),
-        profile.notice_revision(),
-    )
-    .await?;
-    let acceptance = ClaudeCompatibilityAcceptance::accept_exact(
-        profile.id(),
-        profile.source_revision(),
-        profile.notice_revision(),
-        profile.kill_switch_revision(),
-        accepted_at,
-    )?;
+    let (slot, _) = accepted(gateway, account, PROFILE.id, PROFILE.notice_revision).await?;
     let model = selected.route().requested_model().as_str();
     // Native resolution names each resolution's side requests by a fresh
     // logical session.
     let session_id =
         plakous_model::SessionId::generate(clock.as_ref(), &plakous_model::SystemIdGenerator)
             .map_err(|error| GatewaySubscriptionError::Configuration(error.to_string()))?;
-    let (model, authority, descriptor, retrieval) = ClaudeNativeAuthManager::gateway_custodied(
-        gateway.custodian().clone(),
-        slot,
-        acceptance,
-        clock,
-    )
-    .await?
-    .with_subscription_request_gate(request_gate.clone())
-    .resolve_model_with_gateway(model, &gateway.transport(), lineage, session_id)
-    .await?;
+    let (model, authority, descriptor, retrieval) =
+        ClaudeNativeAuthManager::new(gateway.custodian().clone(), slot, clock)
+            .with_subscription_request_gate(request_gate.clone())
+            .resolve_model_with_gateway(model, &gateway.transport(), lineage, session_id)
+            .await?;
     let evidence = plakous_model::ProviderSemanticEvidence::new(
         1,
         b"plakous-anthropic/claude-oauth-semantic-evidence-v1".to_vec(),
@@ -444,30 +422,15 @@ impl GatewayCodexCatalog {
         request_gate: Arc<TurnScopedSubscriptionRequestGate>,
     ) -> Result<(Self, CustodySlot, AccountFacts)> {
         use plakous_providers::openai::{
-            CodexCompatibilityAcceptance, CodexModelResolver, CodexSubscriptionCredentialManager,
-            CodexSubscriptionIntegrationProfile, StandardOpenAiHttpConfig,
+            CODEX_OAUTH_PROFILE as PROFILE, CodexModelResolver, CodexSubscriptionCredentialManager,
+            StandardOpenAiHttpConfig,
         };
-        let profile = CodexSubscriptionIntegrationProfile;
-        let (slot, accepted_at, facts) = accepted(
-            gateway,
-            clock.as_ref(),
-            account,
-            profile.id(),
-            profile.notice_revision(),
-        )
-        .await?;
-        let acceptance = CodexCompatibilityAcceptance::accept_exact(
-            profile.id(),
-            profile.source_revision(),
-            profile.notice_revision(),
-            accepted_at,
-        )?;
+        let (slot, facts) = accepted(gateway, account, PROFILE.id, PROFILE.notice_revision).await?;
         let transport = gateway.transport();
         let manager = CodexSubscriptionCredentialManager::gateway_custodied(
             gateway.custodian().clone(),
             slot.clone(),
             &transport,
-            acceptance,
             clock.clone(),
         )
         .await?
@@ -721,31 +684,12 @@ async fn grok_manager(
     CustodySlot,
     AccountFacts,
 )> {
-    use plakous_providers::xai::{
-        XaiCompatibilityAcceptance, XaiNativeAuthManager, XaiSubscriptionIntegrationProfile,
-    };
-    let profile = XaiSubscriptionIntegrationProfile;
-    let (slot, accepted_at, facts) = accepted(
-        gateway,
-        clock.as_ref(),
-        account,
-        profile.id(),
-        profile.notice_revision(),
-    )
-    .await?;
-    let acceptance = XaiCompatibilityAcceptance::accept_exact(
-        profile.id(),
-        profile.source_revision(),
-        profile.official_model_source_revision(),
-        profile.notice_revision(),
-        profile.kill_switch_revision(),
-        accepted_at,
-    )?;
+    use plakous_providers::xai::{SUPERGROK_PROFILE as PROFILE, XaiNativeAuthManager};
+    let (slot, facts) = accepted(gateway, account, PROFILE.id, PROFILE.notice_revision).await?;
     let manager = XaiNativeAuthManager::gateway_custodied(
         gateway.custodian().clone(),
         slot.clone(),
         &gateway.transport(),
-        acceptance,
         clock,
     )
     .await?

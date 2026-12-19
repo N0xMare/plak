@@ -816,8 +816,8 @@ pub(crate) fn curated_provider_namespaces_are_nameable_without_unqualified_lanes
         StaticOpenRouterKeySource,
     };
     use plakous::xai::{
-        GrokCodingProfile, SUPERGROK_RESPONSES_ORIGIN, SuperGrokResponsesDialect,
-        XaiGrokSubscriptionRoute, XaiModel, XaiResolvedModel,
+        SUPERGROK_RESPONSES_ORIGIN, SuperGrokResponsesDialect, XaiGrokSubscriptionRoute, XaiModel,
+        XaiResolvedModel,
     };
 
     fn hold<T: ?Sized>(_: &T) {}
@@ -856,7 +856,6 @@ pub(crate) fn curated_provider_namespaces_are_nameable_without_unqualified_lanes
     hold(&std::any::type_name::<OpenRouterRetentionPolicy>());
     hold(&std::any::type_name::<OpenRouterRouteError>());
     hold(&std::any::type_name::<StaticOpenRouterKeySource>());
-    hold(&std::any::type_name::<GrokCodingProfile>());
     hold(&SUPERGROK_RESPONSES_ORIGIN);
     hold(&std::any::type_name::<SuperGrokResponsesDialect>());
     hold(&std::any::type_name::<XaiGrokSubscriptionRoute>());

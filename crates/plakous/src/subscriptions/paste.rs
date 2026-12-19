@@ -55,8 +55,6 @@ macro_rules! login_error {
             AuthError::CompatibilityDrift(reason) => Refusal::CompatibilityDrift {
                 provider: Manager::PROVIDER, reason,
             },
-            AuthError::CompatibilityNotAccepted => Refusal::AcceptanceRequired,
-            AuthError::CompatibilityInactive => Refusal::ProfileInactive,
             AuthError::Store(Store::ForeignProfile) | AuthError::StoredCredentialFormatRetired => Refusal::CredentialProfileChanged,
             AuthError::Store(Store::WrittenByNewerBuild) | AuthError::StoredCredentialWrittenByNewerBuild => Refusal::CredentialWrittenByNewerBuild,
             AuthError::Store(Store::StoreBusy) => Refusal::AccountBusy,

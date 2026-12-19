@@ -108,7 +108,7 @@ pub struct Custodian {
 
 impl Custodian {
     pub fn ready(renews: bool) -> TestResult<Arc<Self>> {
-        let profile = anthropic::ClaudeSubscriptionIntegrationProfile;
+        let profile = anthropic::CLAUDE_OAUTH_PROFILE;
         let digest =
             |label: &str| IdentityDigest::derive(b"plakous-anthropic", &[label.as_bytes()]);
         let wire_identity = [
@@ -131,8 +131,8 @@ impl Custodian {
                 account_binding: Some(digest("account")),
                 credential_authority: Some(digest("authority")),
                 profile: Some(ProfileFacts {
-                    id: profile.id().to_owned(),
-                    contract_revision: profile.notice_revision().to_owned(),
+                    id: profile.id.to_owned(),
+                    contract_revision: profile.notice_revision.to_owned(),
                     consent: Consent::Current,
                     review_expires_at_unix_ms: None,
                 }),
@@ -314,14 +314,6 @@ pub async fn claude(
     custodian: Arc<Custodian>,
     peer: &Peer,
 ) -> TestResult<ConfiguredLanguageModel> {
-    let profile = anthropic::ClaudeSubscriptionIntegrationProfile;
-    let acceptance = anthropic::ClaudeCompatibilityAcceptance::accept_exact(
-        profile.id(),
-        profile.source_revision(),
-        profile.notice_revision(),
-        profile.kill_switch_revision(),
-        SystemClock.now(),
-    )?;
     let client = peer.dialing(&["https://api.anthropic.com/"])?;
     let gate = Arc::new(InMemorySubscriptionRequestGate::new(
         SubscriptionRequestLimits::new(4, 8, 16, 1_000_000, None, 0)?,
@@ -331,9 +323,7 @@ pub async fn claude(
         custodian,
         CustodySlot::new("claude")?,
         client.clone(),
-        acceptance,
     )
-    .await?
     .with_subscription_request_gate(gate)
     .resolve_model(shape.model, client, SessionLineage::Root)
     .await?;

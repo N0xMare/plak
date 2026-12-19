@@ -5,7 +5,7 @@ use super::{
     NativeLoginMode, NativeModelSummary, NativeModelVisibility, NativeProvider,
     NativeSubscriptionError, NativeSubscriptions, PendingNativeLogin, ResolvedNativeModel,
     RuntimeModelAuthority, SelectedProviderConfiguration, SessionLineage, SubscriptionRequestClass,
-    SubscriptionRequestGate, SubscriptionResolutionEvidence, SubscriptionUsageRead, Timestamp,
+    SubscriptionRequestGate, SubscriptionResolutionEvidence, SubscriptionUsageRead,
 };
 use plakous_model::{
     ResolvedProviderAuthorityBinding, subscription_limit::SubscriptionRequestPermit,
@@ -31,50 +31,31 @@ impl Manager {
 
 impl Dialect for Manager {
     const PROVIDER: NativeProvider = NativeProvider::Claude;
-    type Acceptance = anthropic::ClaudeCompatibilityAcceptance;
-
-    fn accept(
-        notice: CompatibilityNotice,
-        at: Timestamp,
-    ) -> Result<Self::Acceptance, NativeSubscriptionError> {
-        Self::Acceptance::accept_exact(
-            notice.profile_id,
-            notice.source_revision,
-            notice.notice_revision,
-            notice.kill_switch_revision,
-            at,
-        )
-        .map_err(map_claude_error)
-    }
 
     fn local(
         subscriptions: &NativeSubscriptions,
         login: &LocalLogin,
         client: Client,
-        acceptance: Self::Acceptance,
     ) -> Result<Self, NativeSubscriptionError> {
         ClaudeNativeAuthManager::open_selected_slot(
             &login.path,
             login.slot.clone(),
             subscriptions.custody_slot(Self::PROVIDER)?,
             client,
-            acceptance,
             &subscriptions.state.claude_client_device_id()?,
         )
         .map(Self)
         .map_err(map_claude_error)
     }
 
-    async fn gateway(
+    fn gateway(
         custodian: Arc<dyn CredentialCustodian>,
         slot: CustodySlot,
         client: Client,
-        acceptance: Self::Acceptance,
-    ) -> Result<Self, NativeSubscriptionError> {
-        ClaudeNativeAuthManager::custodied(custodian, slot, client, acceptance)
-            .await
-            .map(Self)
-            .map_err(map_claude_error)
+    ) -> impl Future<Output = Result<Self, NativeSubscriptionError>> + Send {
+        std::future::ready(Ok(Self(ClaudeNativeAuthManager::custodied(
+            custodian, slot, client,
+        ))))
     }
 
     fn bind(
@@ -189,7 +170,6 @@ fn map_custody_error(error: &CustodyError) -> NativeSubscriptionError {
 pub(super) fn map_claude_error(error: AuthError) -> NativeSubscriptionError {
     use plakous_providers::auth::PrivateStoreError as Store;
     match error {
-        AuthError::CompatibilityNotAccepted => NativeSubscriptionError::AcceptanceRequired,
         AuthError::NotReady => NativeSubscriptionError::CredentialUnavailable,
         AuthError::AccountIdentityUnavailable | AuthError::InvalidStoredCredential => {
             NativeSubscriptionError::Authentication
@@ -271,7 +251,9 @@ async fn catalog(
 pub(super) struct Vertical;
 
 impl NativeVertical for Vertical {
-    compatibility_notice!(anthropic::ClaudeSubscriptionIntegrationProfile);
+    fn notice(&self) -> CompatibilityNotice {
+        compatibility_notice(Manager::PROVIDER, &anthropic::CLAUDE_OAUTH_PROFILE)
+    }
     super::online::offline_operations!(
         anthropic::ClaudeOfflineSelectedSlot,
         map_claude_error,

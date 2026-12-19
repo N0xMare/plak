@@ -22,10 +22,6 @@ pub type XaiLanguageModel = plakous_providers::seam::RouteModel;
 pub type XaiModel = plakous_model::ModelId;
 /// A resolved xAI model's descriptor.
 pub type XaiResolvedModel = plakous_model::ResolvedModelDescriptor;
-/// The `SuperGrok` compatibility profile.
-#[cfg(feature = "grok")]
-pub type GrokCodingProfile =
-    plakous_providers::routes::supergrok_oauth::XaiSubscriptionIntegrationProfile;
 
 #[cfg(feature = "grok")]
 pub use plakous_providers::routes::supergrok_oauth::{

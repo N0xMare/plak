@@ -35,7 +35,8 @@ use crate::dispatch::Client;
 use crate::dispatch::DispatchGuard;
 use crate::registry::models::{self, ClaudeOAuthRow, ModelRow, ModelTable};
 use crate::registry::{
-    AuthSpec, Compat, HeaderList, MessagesCompat, RecordSpec, RequestCx, RouteHooks, RouteSpec,
+    AuthSpec, Compat, CompatibilityProfile, HeaderList, MessagesCompat, RecordSpec, RequestCx,
+    RouteHooks, RouteSpec,
 };
 use crate::seam::{self, ConnectOptions, ConnectRequest};
 use crate::transport::{Headers, RouteTransport};
@@ -488,102 +489,23 @@ impl std::fmt::Debug for ClaudeClientDeviceId {
     }
 }
 
-/// The compiled Claude compatibility profile.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ClaudeSubscriptionIntegrationProfile;
-
-impl ClaudeSubscriptionIntegrationProfile {
-    /// The profile id.
-    #[must_use]
-    pub const fn id(self) -> &'static str {
-        CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID
-    }
-
-    /// The reviewed source revision.
-    #[must_use]
-    pub const fn source_revision(self) -> &'static str {
-        CLAUDE_OAUTH_SOURCE_REVISION
-    }
-
-    /// The notice revision a consent names.
-    #[must_use]
-    pub const fn notice_revision(self) -> &'static str {
-        CLAUDE_OAUTH_NOTICE_REVISION
-    }
-
-    /// When the pins were reviewed, in Unix seconds.
-    #[must_use]
-    pub const fn reviewed_at(self) -> u64 {
-        CLAUDE_OAUTH_REVIEWED_AT_UNIX
-    }
-
-    /// When the pins are due for review; advisory.
-    #[must_use]
-    pub const fn review_due_at(self) -> u64 {
-        SPEC.review_due_unix
-    }
-
-    /// The kill-switch revision.
-    #[must_use]
-    pub const fn kill_switch_revision(self) -> &'static str {
-        CLAUDE_OAUTH_KILL_SWITCH_REVISION
-    }
-
-    /// Whether this build's profile is killed.
-    #[must_use]
-    pub const fn is_killed(self) -> bool {
-        false
-    }
-}
-
-/// An operator's exact acceptance of this build's Claude profile.
-#[derive(Clone, Copy)]
-pub struct ClaudeCompatibilityAcceptance(());
-
-impl ClaudeCompatibilityAcceptance {
-    /// Accepts exactly this build's pinned revisions.
-    ///
-    /// # Errors
-    /// Refuses any other revision.
-    pub fn accept_exact(
-        profile_id: &str,
-        source_revision: &str,
-        notice_revision: &str,
-        kill_switch_revision: &str,
-        _accepted_at: Timestamp,
-    ) -> Result<Self, ClaudeNativeAuthError> {
-        let profile = ClaudeSubscriptionIntegrationProfile;
-        if (
-            profile_id,
-            source_revision,
-            notice_revision,
-            kill_switch_revision,
-        ) != (
-            profile.id(),
-            profile.source_revision(),
-            profile.notice_revision(),
-            profile.kill_switch_revision(),
-        ) {
-            return Err(ClaudeNativeAuthError::CompatibilityNotAccepted);
-        }
-        Ok(Self(()))
-    }
-}
-
-impl std::fmt::Debug for ClaudeCompatibilityAcceptance {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ClaudeCompatibilityAcceptance(<exact pinned revision>)")
-    }
-}
+/// The pinned facts an operator's Claude consent names.
+pub const CLAUDE_OAUTH_PROFILE: CompatibilityProfile = CompatibilityProfile {
+    id: CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
+    source_revision: CLAUDE_OAUTH_SOURCE_REVISION,
+    secondary_source_revision: None,
+    notice_revision: CLAUDE_OAUTH_NOTICE_REVISION,
+    reviewed_at: CLAUDE_OAUTH_REVIEWED_AT_UNIX,
+    review_due_at: SPEC.review_due_unix,
+    kill_switch_revision: CLAUDE_OAUTH_KILL_SWITCH_REVISION,
+    killed: false,
+};
 
 /// Why a Claude subscription operation refused. Nothing was sent upstream
 /// unless the variant says so.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ClaudeNativeAuthError {
-    /// The acceptance names another revision.
-    #[error("the Claude compatibility notice was not accepted")]
-    CompatibilityNotAccepted,
     /// The model is not enrolled or the login is not ready.
     #[error("the Claude login or model is not ready")]
     NotReady,
@@ -753,45 +675,18 @@ impl ClaudeNativeAuthManager {
         }
     }
 
-    /// A resolver over a custodied login under an exact acceptance; `client`
-    /// reaches the login's control plane (usage reads).
-    ///
-    /// # Errors
-    /// Never today; kept fallible for the hosts that call it.
+    /// A resolver over a custodied login; `client` reaches the login's
+    /// control plane (usage reads).
     #[cfg(not(target_arch = "wasm32"))]
-    #[allow(
-        clippy::unused_async,
-        clippy::unused_async_trait_impl,
-        reason = "the hosts await this constructor"
-    )]
-    pub async fn custodied(
+    #[must_use]
+    pub fn custodied(
         custodian: Arc<dyn CredentialCustodian>,
         slot: CustodySlot,
         client: Client,
-        _acceptance: ClaudeCompatibilityAcceptance,
-    ) -> Result<Self, ClaudeNativeAuthError> {
+    ) -> Self {
         let mut manager = Self::new(custodian, slot, Arc::new(plakous_model::SystemClock));
         manager.client = Some(client);
-        Ok(manager)
-    }
-
-    /// A resolver over a gateway-custodied login under an exact acceptance.
-    ///
-    /// # Errors
-    /// Never today; kept fallible for the hosts that call it.
-    #[cfg(any(target_arch = "wasm32", feature = "gateway-client"))]
-    #[allow(
-        clippy::unused_async,
-        clippy::unused_async_trait_impl,
-        reason = "the hosts await this constructor"
-    )]
-    pub async fn gateway_custodied(
-        custodian: Arc<dyn CredentialCustodian>,
-        slot: CustodySlot,
-        _acceptance: ClaudeCompatibilityAcceptance,
-        clock: Arc<dyn Clock>,
-    ) -> Result<Self, ClaudeNativeAuthError> {
-        Ok(Self::new(custodian, slot, clock))
+        manager
     }
 
     /// The custodian of the login.
@@ -908,7 +803,7 @@ impl ClaudeNativeAuthManager {
     }
 
     /// Opens this process's own Claude login: `slot` of the store at
-    /// `path`, refreshed and read over `client`, under an exact acceptance.
+    /// `path`, refreshed and read over `client`.
     ///
     /// # Errors
     /// Refuses a store that cannot be opened and an invalid device id.
@@ -918,7 +813,6 @@ impl ClaudeNativeAuthManager {
         slot: crate::auth::CredentialSlotId,
         custody: CustodySlot,
         client: Client,
-        _acceptance: ClaudeCompatibilityAcceptance,
         device: &ClaudeClientDeviceId,
     ) -> Result<Self, ClaudeNativeAuthError> {
         let profile = crate::auth::SubscriptionIntegrationProfileId::new(

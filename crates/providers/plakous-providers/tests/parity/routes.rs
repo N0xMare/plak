@@ -356,35 +356,23 @@ impl Route {
     async fn claude(self, plan: Plan, peer: &Peer) -> TestResult<ConfiguredLanguageModel> {
         use plakous_providers::anthropic;
         let slot = CustodySlot::new("claude")?;
-        let profile = anthropic::ClaudeSubscriptionIntegrationProfile;
+        let profile = anthropic::CLAUDE_OAUTH_PROFILE;
         let device = "ab".repeat(32);
         let custodian = Arc::new(FixtureCustodian::ready(
             &slot,
-            (profile.id(), profile.notice_revision()),
+            (profile.id, profile.notice_revision),
             &[
                 (anthropic::CLAUDE_ACCOUNT_UUID_IDENTITY, CLAUDE_ACCOUNT),
                 (anthropic::CLAUDE_DEVICE_ID_IDENTITY, &device),
             ],
             vec![("authorization", CLAUDE_TOKEN)],
         )?);
-        let acceptance = anthropic::ClaudeCompatibilityAcceptance::accept_exact(
-            profile.id(),
-            profile.source_revision(),
-            profile.notice_revision(),
-            profile.kill_switch_revision(),
-            self.now(),
-        )?;
         let client = peer.dialing(&["https://api.anthropic.com/"])?;
-        let (model, authority, descriptor) = anthropic::ClaudeNativeAuthManager::custodied(
-            custodian,
-            slot,
-            client.clone(),
-            acceptance,
-        )
-        .await?
-        .with_subscription_request_gate(request_gate()?)
-        .resolve_model(self.model(), client, SessionLineage::Root)
-        .await?;
+        let (model, authority, descriptor) =
+            anthropic::ClaudeNativeAuthManager::custodied(custodian, slot, client.clone())
+                .with_subscription_request_gate(request_gate()?)
+                .resolve_model(self.model(), client, SessionLineage::Root)
+                .await?;
         let route = ProviderRouteSelection::new(
             ProtocolId::new(anthropic::CLAUDE_OAUTH_PROTOCOL_ID)?,
             RouteId::new(anthropic::CLAUDE_OAUTH_ROUTE_ID)?,

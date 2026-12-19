@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use plakous_model::{Clock, Timestamp};
+use plakous_model::Clock;
 
 use super::resolver::Read;
 use super::{
@@ -17,86 +17,26 @@ use crate::auth::custody::{
 use crate::auth::subscription_limit::SubscriptionRequestGate;
 use crate::auth::{AccountBinding, CredentialGeneration, CredentialStatus};
 use crate::dispatch::Client;
+use crate::registry::CompatibilityProfile;
 use crate::routes::custodied;
 use crate::routes::custodied::Remote;
 
-const NOTICE: &str = "xai.grok.compat.notice.2026-07-31.r1";
-const KILL: &str = "xai.grok.compat.kill.2026-07-31.r1";
 /// The login's wire identity: its subject, selection epoch and authority id.
 pub(super) const SUBJECT: &str = "grok_subject";
 pub(super) const SELECTION: &str = "grok_selection_epoch";
 pub(super) const AUTHORITY: &str = "grok_authority_id";
 
-/// The credential-free facts of the built-in `SuperGrok` integration.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct XaiSubscriptionIntegrationProfile;
-
-impl XaiSubscriptionIntegrationProfile {
-    #[must_use]
-    pub const fn id(self) -> &'static str {
-        PROFILE
-    }
-    #[must_use]
-    pub const fn source_revision(self) -> &'static str {
-        SOURCE
-    }
-    #[must_use]
-    pub const fn official_model_source_revision(self) -> &'static str {
-        OFFICIAL
-    }
-    #[must_use]
-    pub const fn reviewed_at(self) -> u64 {
-        REVIEWED_UNIX
-    }
-    #[must_use]
-    pub const fn review_due_at(self) -> u64 {
-        SPEC.review_due_unix
-    }
-    #[must_use]
-    pub const fn notice_revision(self) -> &'static str {
-        NOTICE
-    }
-    #[must_use]
-    pub const fn kill_switch_revision(self) -> &'static str {
-        KILL
-    }
-    #[must_use]
-    pub const fn is_killed(self) -> bool {
-        false
-    }
-}
-
-/// A deliberate acceptance of exactly the pinned revisions.
-#[derive(Clone, Copy, Debug)]
-pub struct XaiCompatibilityAcceptance(u64);
-
-impl XaiCompatibilityAcceptance {
-    /// Accepts exactly every pinned profile, source, notice and kill revision.
-    ///
-    /// # Errors
-    /// Refuses any other revision. The time is checked when the acceptance
-    /// is used.
-    pub fn accept_exact(
-        profile: &str,
-        source: &str,
-        official: &str,
-        notice: &str,
-        kill: &str,
-        at: Timestamp,
-    ) -> Result<Self, Error> {
-        if (profile, source, official, notice, kill) != (PROFILE, SOURCE, OFFICIAL, NOTICE, KILL) {
-            return Err(Error::CompatibilityNotAccepted);
-        }
-        Ok(Self(at.seconds()))
-    }
-
-    fn check(self, clock: &dyn Clock) -> Result<(), Error> {
-        if XaiSubscriptionIntegrationProfile.is_killed() || self.0 > clock.now().seconds() {
-            return Err(Error::CompatibilityInactive);
-        }
-        Ok(())
-    }
-}
+/// The pinned facts an operator's `SuperGrok` consent names.
+pub const SUPERGROK_PROFILE: CompatibilityProfile = CompatibilityProfile {
+    id: PROFILE,
+    source_revision: SOURCE,
+    secondary_source_revision: Some(OFFICIAL),
+    notice_revision: "xai.grok.compat.notice.2026-07-31.r1",
+    reviewed_at: REVIEWED_UNIX,
+    review_due_at: SPEC.review_due_unix,
+    kill_switch_revision: "xai.grok.compat.kill.2026-07-31.r1",
+    killed: false,
+};
 
 /// Credential-free selected-slot state.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -189,10 +129,8 @@ impl XaiNativeAuthManager {
         custodian: Arc<dyn CredentialCustodian>,
         slot: CustodySlot,
         client: Client,
-        acceptance: &XaiCompatibilityAcceptance,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, Error> {
-        acceptance.check(clock.as_ref())?;
         if slot.kind() != "grok" {
             return Err(Error::NotLoggedIn);
         }
@@ -209,16 +147,16 @@ impl XaiNativeAuthManager {
     /// the route's client, relayed through the custodian's gateway.
     ///
     /// # Errors
-    /// Refuses an inactive acceptance and an unreadable custodian.
+    /// Refuses a slot that is not a `SuperGrok` login and an unreadable
+    /// custodian.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn custodied(
         custodian: Arc<dyn CredentialCustodian>,
         slot: CustodySlot,
         client: Client,
-        acceptance: XaiCompatibilityAcceptance,
     ) -> Result<Self, Error> {
         let clock = Arc::new(plakous_model::SystemClock);
-        Self::open_custodied(custodian, slot, client, &acceptance, clock).await
+        Self::open_custodied(custodian, slot, client, clock).await
     }
 
     /// Opens the login a credential custodian holds for `slot` on a hosted
@@ -231,7 +169,6 @@ impl XaiNativeAuthManager {
         custodian: Arc<dyn CredentialCustodian>,
         slot: CustodySlot,
         transport: &crate::transport::RouteTransport,
-        acceptance: XaiCompatibilityAcceptance,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, Error> {
         let client = Client::relayed_route(transport, crate::transport::Limits::default())
@@ -240,7 +177,7 @@ impl XaiNativeAuthManager {
             not(target_arch = "wasm32"),
             allow(unused_mut, reason = "the relayed client carries the gateway")
         )]
-        let mut manager = Self::open_custodied(custodian, slot, client, &acceptance, clock).await?;
+        let mut manager = Self::open_custodied(custodian, slot, client, clock).await?;
         #[cfg(target_arch = "wasm32")]
         {
             manager.transport = transport.clone();
@@ -362,8 +299,8 @@ mod native {
     };
 
     use super::{
-        Client, CredentialStatus, Error, PROFILE, XaiCompatibilityAcceptance, XaiNativeAuthManager,
-        XaiOfflineCredentialStatus, XaiSubscriptionStatus,
+        Client, CredentialStatus, Error, PROFILE, XaiNativeAuthManager, XaiOfflineCredentialStatus,
+        XaiSubscriptionStatus,
     };
     use crate::auth::custody::{CustodyError, CustodySlot, CustodyStatus};
     use crate::auth::oauth_orchestrator::CredentialRefreshObserver;
@@ -581,15 +518,13 @@ mod native {
         /// Opens one explicit private slot.
         ///
         /// # Errors
-        /// Refuses an inactive acceptance or an unsafe store path.
+        /// Refuses an unsafe store path.
         pub fn open_selected_slot(
             path: impl Into<PathBuf>,
             id: CredentialSlotId,
             client: Client,
-            acceptance: XaiCompatibilityAcceptance,
         ) -> Result<Self, Error> {
             let clock = Arc::new(plakous_model::SystemClock);
-            acceptance.check(clock.as_ref())?;
             let slot = CustodySlot::new(
                 id.as_str()
                     .strip_prefix("named-")

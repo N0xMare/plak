@@ -5,12 +5,10 @@ use plakous_providers::auth::CredentialSlotId;
 use plakous_providers::auth::custody::{CredentialCustodian, CustodySlot};
 use plakous_providers::transport::Client;
 
-use super::custody::SubscriptionGateway;
 use super::login::{NativePendingLogin, PendingCompatibilityConsent};
 use super::{
-    CompatibilityNotice, LoadedAcceptance, NativeAuthStatus, NativeLoginMode, NativeProvider,
-    NativeSubscriptionError, NativeSubscriptions, PendingNativeLogin, SubscriptionRequestGate,
-    Timestamp, run_blocking,
+    LoadedAcceptance, NativeAuthStatus, NativeLoginMode, NativeProvider, NativeSubscriptionError,
+    NativeSubscriptions, PendingNativeLogin, SubscriptionRequestGate, run_blocking,
 };
 
 pub(super) type Gate = Option<Arc<dyn SubscriptionRequestGate>>;
@@ -23,9 +21,8 @@ macro_rules! gateway_manager {
             custodian: Arc<dyn plakous_providers::auth::custody::CredentialCustodian>,
             slot: plakous_providers::auth::custody::CustodySlot,
             client: Client,
-            acceptance: Self::Acceptance,
         ) -> Result<Self, NativeSubscriptionError> {
-            Self::custodied(custodian, slot, client, acceptance)
+            Self::custodied(custodian, slot, client)
                 .await
                 .map_err($error)
         }
@@ -164,23 +161,16 @@ pub(super) use offline_operations;
 
 pub(super) trait Dialect: Sized + Send + Sync + 'static {
     const PROVIDER: NativeProvider;
-    type Acceptance;
 
-    fn accept(
-        notice: CompatibilityNotice,
-        at: Timestamp,
-    ) -> Result<Self::Acceptance, NativeSubscriptionError>;
     fn local(
         subscriptions: &NativeSubscriptions,
         login: &LocalLogin,
         client: Client,
-        acceptance: Self::Acceptance,
     ) -> Result<Self, NativeSubscriptionError>;
     fn gateway(
         custodian: Arc<dyn CredentialCustodian>,
         slot: CustodySlot,
         client: Client,
-        acceptance: Self::Acceptance,
     ) -> impl Future<Output = Result<Self, NativeSubscriptionError>> + Send;
     fn bind(
         self,
@@ -197,7 +187,6 @@ pub(super) struct Online<M> {
 }
 
 pub(super) struct LocalLogin {
-    pub(super) notice: CompatibilityNotice,
     pub(super) acceptance: LoadedAcceptance,
     pub(super) path: PathBuf,
     pub(super) slot: CredentialSlotId,
@@ -226,14 +215,12 @@ impl NativeSubscriptions {
         let Some(gateway) = &self.gateway else {
             return Ok(self.local_manager::<M>(gate, true).await?.0);
         };
-        let (notice, timestamp) = self.gateway_login_consent(gateway, M::PROVIDER).await?;
-        let acceptance = M::accept(notice, timestamp)?;
+        self.require_gateway_consent(gateway, M::PROVIDER).await?;
         let client = gateway.transport.client(auth_client()?);
         let manager = M::gateway(
             Arc::clone(&gateway.custodian),
             self.custody_slot(M::PROVIDER)?,
             client.clone(),
-            acceptance,
         )
         .await?;
         Ok(Online {
@@ -252,9 +239,6 @@ impl NativeSubscriptions {
         let login = self.prepare_local_login(M::PROVIDER, recover).await?;
         let subscriptions = self.clone();
         run_blocking(move || {
-            let at = Timestamp::new(login.acceptance.accepted_at, 0)
-                .map_err(|_| NativeSubscriptionError::Internal)?;
-            let acceptance = M::accept(login.notice, at)?;
             let client = auth_client()?;
             #[cfg(test)]
             let client = match M::PROVIDER {
@@ -271,7 +255,7 @@ impl NativeSubscriptions {
                 _ => None,
             }
             .unwrap_or(client);
-            let manager = M::local(&subscriptions, &login, client.clone(), acceptance)?;
+            let manager = M::local(&subscriptions, &login, client.clone())?;
             let online = Online {
                 manager: Arc::new(manager.bind(&subscriptions, gate)?),
                 #[cfg(feature = "codex")]
@@ -329,23 +313,10 @@ impl NativeSubscriptions {
                 .await?;
         }
         Ok(LocalLogin {
-            notice,
             acceptance,
             path,
             slot,
         })
-    }
-
-    async fn gateway_login_consent(
-        &self,
-        gateway: &SubscriptionGateway,
-        provider: NativeProvider,
-    ) -> Result<(CompatibilityNotice, Timestamp), NativeSubscriptionError> {
-        let notice = Self::notice(provider)?;
-        self.require_gateway_consent(gateway, provider).await?;
-        let timestamp =
-            Timestamp::new(self.state.now()?, 0).map_err(|_| NativeSubscriptionError::Internal)?;
-        Ok((notice, timestamp))
     }
 }
 

@@ -10,7 +10,7 @@ use super::{
     NativeModelSummary, NativeModelVisibility, NativeProvider, NativeServiceTierSummary,
     NativeSubscriptionError, NativeSubscriptions, NativeToolMode, PendingNativeLogin,
     ResolvedNativeModel, RuntimeModelAuthority, SelectedProviderConfiguration, SessionLineage,
-    SubscriptionRequestGate, SubscriptionResolutionEvidence, SubscriptionUsageRead, Timestamp,
+    SubscriptionRequestGate, SubscriptionResolutionEvidence, SubscriptionUsageRead,
     credential_refresh_observer, guidance, run_blocking, unix_now,
 };
 use plakous_providers::auth::{LoginReplacement, SecretString};
@@ -37,39 +37,23 @@ pub(super) fn codex_native_http_config() -> Result<StandardOpenAiHttpConfig, Nat
 
 impl Dialect for Manager {
     const PROVIDER: NativeProvider = NativeProvider::Codex;
-    type Acceptance = openai::CodexCompatibilityAcceptance;
-
-    fn accept(
-        notice: CompatibilityNotice,
-        at: Timestamp,
-    ) -> Result<Self::Acceptance, NativeSubscriptionError> {
-        Self::Acceptance::accept_exact(
-            notice.profile_id,
-            notice.source_revision,
-            notice.notice_revision,
-            at,
-        )
-        .map_err(map_codex_error)
-    }
 
     fn local(
         subscriptions: &NativeSubscriptions,
         login: &LocalLogin,
         client: Client,
-        acceptance: Self::Acceptance,
     ) -> Result<Self, NativeSubscriptionError> {
         #[cfg(any(test, feature = "test-support"))]
         let manager = Self::new_with_clock(
             &login.path,
             login.slot.clone(),
             client,
-            acceptance,
             subscriptions.state.clock(),
         );
         #[cfg(not(any(test, feature = "test-support")))]
         let _ = subscriptions;
         #[cfg(not(any(test, feature = "test-support")))]
-        let manager = Self::new(&login.path, login.slot.clone(), client, acceptance);
+        let manager = Self::new(&login.path, login.slot.clone(), client);
         let manager = manager.map_err(map_codex_error)?;
         #[cfg(test)]
         let manager = manager.with_fixture_endpoints_for_tests(
@@ -208,8 +192,6 @@ pub(super) fn map_codex_error(error: AuthError) -> NativeSubscriptionError {
             provider: NativeProvider::Codex,
             reason,
         },
-        AuthError::ProfileNotAccepted => NativeSubscriptionError::AcceptanceRequired,
-        AuthError::ProfileNotCurrent => NativeSubscriptionError::ProfileInactive,
         AuthError::StoreBusy => NativeSubscriptionError::AccountBusy,
         AuthError::Store => NativeSubscriptionError::UnsafeStorage,
         AuthError::WrittenByNewerBuild => NativeSubscriptionError::CredentialWrittenByNewerBuild,
@@ -399,7 +381,9 @@ impl NativeVertical for Vertical {
     fn maximum_output_tokens(&self, _model: &str) -> Option<u32> {
         None
     }
-    compatibility_notice!(openai::CodexSubscriptionIntegrationProfile);
+    fn notice(&self) -> CompatibilityNotice {
+        compatibility_notice(Manager::PROVIDER, &openai::CODEX_OAUTH_PROFILE)
+    }
     fn upstream_account_fingerprint<'a>(
         &self,
         subscriptions: &'a NativeSubscriptions,

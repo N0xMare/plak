@@ -14,30 +14,25 @@ pub(super) type NativeFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> +
 pub(super) type Operation<'a, T> = NativeFuture<'a, Result<T, NativeSubscriptionError>>;
 pub(super) type Resolution = (ResolvedNativeModel, Option<RuntimeModelAuthority>);
 
+/// The notice a consent to `profile` of `provider` names.
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-macro_rules! compatibility_notice {
-    ($profile:path $(, $secondary:ident)?) => {
-        fn notice(&self) -> CompatibilityNotice {
-            let profile = $profile;
-            CompatibilityNotice {
-                provider: Manager::PROVIDER,
-                profile_id: profile.id(),
-                source_revision: profile.source_revision(),
-                secondary_source_revision: compatibility_notice!(@secondary profile $(, $secondary)?),
-                notice_revision: profile.notice_revision(),
-                provenance: "pinned_compatibility",
-                reviewed_at: profile.reviewed_at(),
-                review_due_at: profile.review_due_at(),
-                kill_switch_revision: profile.kill_switch_revision(),
-                killed: profile.is_killed(),
-            }
-        }
-    };
-    (@secondary $profile:ident) => { None };
-    (@secondary $profile:ident, $method:ident) => { Some($profile.$method()) };
+pub(super) const fn compatibility_notice(
+    provider: NativeProvider,
+    profile: &plakous_providers::registry::CompatibilityProfile,
+) -> CompatibilityNotice {
+    CompatibilityNotice {
+        provider,
+        profile_id: profile.id,
+        source_revision: profile.source_revision,
+        secondary_source_revision: profile.secondary_source_revision,
+        notice_revision: profile.notice_revision,
+        provenance: "pinned_compatibility",
+        reviewed_at: profile.reviewed_at,
+        review_due_at: profile.review_due_at,
+        kill_switch_revision: profile.kill_switch_revision,
+        killed: profile.killed,
+    }
 }
-#[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-pub(super) use compatibility_notice;
 
 pub(super) trait NativeVertical: Sync {
     fn route_ids(&self) -> super::provider::RoutePins;

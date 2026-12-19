@@ -8,92 +8,33 @@ use crate::auth::{
     subscription_limit::SubscriptionRequestGate,
 };
 use crate::dispatch::Client;
+use crate::registry::CompatibilityProfile;
 use crate::transport::Origin;
-use plakous_model::{Clock, Timestamp};
+use plakous_model::Clock;
 use std::sync::Arc;
 
-#[derive(Clone, Copy)]
-pub struct CodexSubscriptionIntegrationProfile;
-impl CodexSubscriptionIntegrationProfile {
-    pub const fn id(self) -> &'static str {
-        PROFILE
-    }
-    pub const fn source_revision(self) -> &'static str {
-        SOURCE
-    }
-    pub const fn notice_revision(self) -> &'static str {
-        "openai.codex.compat.notice.2026-07-31.r1"
-    }
-    pub const fn reviewed_at(self) -> u64 {
-        1_797_033_600
-    }
-    pub const fn review_due_at(self) -> u64 {
-        CODEX_OAUTH.review_due_unix
-    }
-    pub const fn kill_switch_revision(self) -> &'static str {
-        "openai.codex.compat.kill.2026-07-31.r1"
-    }
-    pub const fn is_killed(self) -> bool {
-        false
-    }
-}
+/// The pinned facts an operator's Codex consent names.
+pub const CODEX_OAUTH_PROFILE: CompatibilityProfile = CompatibilityProfile {
+    id: PROFILE,
+    source_revision: SOURCE,
+    secondary_source_revision: None,
+    notice_revision: "openai.codex.compat.notice.2026-07-31.r1",
+    reviewed_at: 1_797_033_600,
+    review_due_at: CODEX_OAUTH.review_due_unix,
+    kill_switch_revision: "openai.codex.compat.kill.2026-07-31.r1",
+    killed: false,
+};
 
-pub struct CodexCompatibilityAcceptance(Timestamp);
-impl CodexCompatibilityAcceptance {
-    pub fn accept_exact(
-        profile: &str,
-        source: &str,
-        notice: &str,
-        at: Timestamp,
-    ) -> Result<Self, Error> {
-        if (profile, source, notice)
-            != (
-                PROFILE,
-                SOURCE,
-                CodexSubscriptionIntegrationProfile.notice_revision(),
-            )
-        {
-            return Err(Error::ProfileNotAccepted);
-        }
-        Ok(Self(at))
-    }
-    fn check(self, clock: &dyn Clock) -> Result<(), Error> {
-        if CodexSubscriptionIntegrationProfile.is_killed()
-            || self.0.seconds() > clock.now().seconds()
-        {
-            return Err(Error::ProfileNotCurrent);
-        }
-        Ok(())
-    }
-}
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
-fn codex_consent_checks_the_clock_and_pinned_browser_callbacks()
--> Result<(), Box<dyn std::error::Error>> {
+fn codex_login_pins_its_browser_callbacks_and_profile() {
     use crate::oauth::{
         OAuthProvider,
         codex::{Codex, PORTS, REDIRECT},
     };
-    const REVIEW: u64 = CodexSubscriptionIntegrationProfile.reviewed_at();
-    let clock = plakous_model::FixedClock::new(Timestamp::new(REVIEW + 60, 0)?);
-    let accept = |at| {
-        CodexCompatibilityAcceptance::accept_exact(
-            PROFILE,
-            SOURCE,
-            CodexSubscriptionIntegrationProfile.notice_revision(),
-            at,
-        )
-        .and_then(|acceptance| acceptance.check(&clock))
-    };
-    assert!(accept(clock.now()).is_ok());
-    assert_eq!(
-        accept(Timestamp::new(REVIEW + 86400, 0)?),
-        Err(Error::ProfileNotCurrent)
-    );
     assert_eq!(PORTS, &[1455, 1457]);
     assert_eq!(REDIRECT, "http://localhost:1455/auth/callback");
     assert_eq!(Codex.endpoints().profile, PROFILE);
-    Ok(())
 }
 
 impl From<CustodyError> for Error {
@@ -128,10 +69,9 @@ impl CodexSubscriptionCredentialManager {
         custodian: Arc<dyn CredentialCustodian>,
         slot: CustodySlot,
         client: Client,
-        acceptance: CodexCompatibilityAcceptance,
     ) -> Result<Self, Error> {
         let clock = Arc::new(plakous_model::SystemClock);
-        Self::open(custodian, slot, client, acceptance, clock).await
+        Self::open(custodian, slot, client, clock).await
     }
 
     /// Opens the login a credential custodian holds for `slot` on a hosted
@@ -141,25 +81,22 @@ impl CodexSubscriptionCredentialManager {
         custodian: Arc<dyn CredentialCustodian>,
         slot: CustodySlot,
         transport: &crate::transport::RouteTransport,
-        acceptance: CodexCompatibilityAcceptance,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, Error> {
         let client = Client::relayed_route(transport, crate::transport::Limits::default())
             .ok_or(Error::Unavailable)?;
-        Self::open(custodian, slot, client, acceptance, clock).await
+        Self::open(custodian, slot, client, clock).await
     }
 
     async fn open(
         custodian: Arc<dyn CredentialCustodian>,
         slot: CustodySlot,
         client: Client,
-        acceptance: CodexCompatibilityAcceptance,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, Error> {
         // A hosted manager holds no client: the route's own relays.
         #[cfg(target_arch = "wasm32")]
         let _ = client;
-        acceptance.check(clock.as_ref())?;
         if slot.kind() != "codex" {
             return Err(Error::Unavailable);
         }
@@ -215,8 +152,8 @@ pub use native::*;
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::{
-        Arc, CODEX_OAUTH, Client, Clock, CodexCompatibilityAcceptance,
-        CodexSubscriptionCredentialManager, CustodySlot, Error, Origin, PROFILE,
+        Arc, CODEX_OAUTH, Client, Clock, CodexSubscriptionCredentialManager, CustodySlot, Error,
+        Origin, PROFILE,
     };
     use crate::auth::custody::RefreshRequest;
     use crate::auth::{
@@ -340,18 +277,15 @@ mod native {
             path: impl Into<PathBuf>,
             slot: CredentialSlotId,
             client: Client,
-            acceptance: CodexCompatibilityAcceptance,
         ) -> Result<Self, Error> {
-            Self::new_with_clock(path, slot, client, acceptance, Arc::new(SystemClock))
+            Self::new_with_clock(path, slot, client, Arc::new(SystemClock))
         }
         pub fn new_with_clock(
             path: impl Into<PathBuf>,
             id: CredentialSlotId,
             client: Client,
-            acceptance: CodexCompatibilityAcceptance,
             clock: Arc<dyn Clock>,
         ) -> Result<Self, Error> {
-            acceptance.check(clock.as_ref())?;
             let slot = CustodySlot::new(
                 id.as_str()
                     .strip_prefix("named-")

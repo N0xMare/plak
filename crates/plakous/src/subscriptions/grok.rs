@@ -9,7 +9,7 @@ use super::{
     NativeLoginMode, NativeModelSummary, NativeModelVisibility, NativeProvider,
     NativeSubscriptionError, NativeSubscriptions, PendingNativeLogin, ResolvedNativeModel,
     RuntimeModelAuthority, SelectedProviderConfiguration, SessionLineage, SubscriptionRequestGate,
-    SubscriptionResolutionEvidence, SubscriptionUsageRead, Timestamp, credential_refresh_observer,
+    SubscriptionResolutionEvidence, SubscriptionUsageRead, credential_refresh_observer,
     run_blocking, unix_now,
 };
 use plakous_providers::routes::supergrok_oauth::{
@@ -30,34 +30,13 @@ pub(super) fn xai_native_http_config() -> Result<StandardXaiHttpConfig, NativeSu
 
 impl Dialect for Manager {
     const PROVIDER: NativeProvider = NativeProvider::Xai;
-    type Acceptance = xai::XaiCompatibilityAcceptance;
-
-    fn accept(
-        notice: CompatibilityNotice,
-        at: Timestamp,
-    ) -> Result<Self::Acceptance, NativeSubscriptionError> {
-        let secondary = notice
-            .secondary_source_revision
-            .ok_or(NativeSubscriptionError::Internal)?;
-        Self::Acceptance::accept_exact(
-            notice.profile_id,
-            notice.source_revision,
-            secondary,
-            notice.notice_revision,
-            notice.kill_switch_revision,
-            at,
-        )
-        .map_err(map_xai_error)
-    }
 
     fn local(
         _: &NativeSubscriptions,
         login: &LocalLogin,
         client: Client,
-        acceptance: Self::Acceptance,
     ) -> Result<Self, NativeSubscriptionError> {
-        Self::open_selected_slot(&login.path, login.slot.clone(), client, acceptance)
-            .map_err(map_xai_error)
+        Self::open_selected_slot(&login.path, login.slot.clone(), client).map_err(map_xai_error)
     }
 
     super::online::gateway_manager!(map_xai_error);
@@ -177,10 +156,9 @@ impl NativeVertical for Vertical {
     manager_operations!(map_xai_error, refresh_now, |status| {
         map_optional_credential_status(status.map(|value| value.status()))
     });
-    compatibility_notice!(
-        xai::XaiSubscriptionIntegrationProfile,
-        official_model_source_revision
-    );
+    fn notice(&self) -> CompatibilityNotice {
+        compatibility_notice(Manager::PROVIDER, &xai::SUPERGROK_PROFILE)
+    }
     super::online::offline_operations!(
         xai::XaiOfflineSelectedSlot,
         map_xai_error,

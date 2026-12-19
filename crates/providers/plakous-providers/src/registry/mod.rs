@@ -464,6 +464,28 @@ pub struct RouteSpec {
     pub review_due_unix: u64,
 }
 
+/// The pinned compatibility facts of one subscription login, which an
+/// operator's consent names. The facade owns the consent itself.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CompatibilityProfile {
+    /// The profile id.
+    pub id: &'static str,
+    /// The reviewed source revision.
+    pub source_revision: &'static str,
+    /// A second reviewed source, when the login joins two.
+    pub secondary_source_revision: Option<&'static str>,
+    /// The notice revision a consent names.
+    pub notice_revision: &'static str,
+    /// When the pins were reviewed, in Unix seconds.
+    pub reviewed_at: u64,
+    /// When the pins are due for review, in Unix seconds; advisory.
+    pub review_due_at: u64,
+    /// The kill-switch revision.
+    pub kill_switch_revision: &'static str,
+    /// Whether this build has disabled the profile.
+    pub killed: bool,
+}
+
 /// Every route this build carries. Each cutover adds its rows in its slot.
 pub static ROUTES: &[&RouteSpec] = &[
     // Anthropic API and Claude OAuth.

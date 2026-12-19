@@ -12,8 +12,7 @@ use plakous_providers::auth::custody::{
     AccountFacts, Consent, CredentialCustodian, CustodySlot, CustodyStatus, IdentityDigest,
 };
 use plakous_providers::openai::{
-    CodexCatalogSnapshot, CodexCompatibilityAcceptance, CodexModelResolver,
-    CodexSubscriptionCredentialManager, CodexSubscriptionIntegrationProfile,
+    CodexCatalogSnapshot, CodexModelResolver, CodexSubscriptionCredentialManager,
     StandardOpenAiHttpConfig,
 };
 use plakous_providers::transport::{Client, Limits};
@@ -123,13 +122,6 @@ impl Fixture {
 
     /// A fresh line's resolver over the gateway login.
     async fn resolver(&self) -> TestResult<CodexModelResolver> {
-        let profile = CodexSubscriptionIntegrationProfile;
-        let acceptance = CodexCompatibilityAcceptance::accept_exact(
-            profile.id(),
-            profile.source_revision(),
-            profile.notice_revision(),
-            now()?,
-        )?;
         let client = self
             .gateway
             .transport()
@@ -139,7 +131,6 @@ impl Fixture {
             custodian,
             self.slot.clone(),
             client.clone(),
-            acceptance,
         )
         .await?;
         Ok(CodexModelResolver::new(

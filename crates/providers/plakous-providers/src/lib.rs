@@ -36,12 +36,11 @@ pub mod anthropic {
     pub use crate::routes::claude_oauth::{
         CLAUDE_ACCOUNT_UUID_IDENTITY, CLAUDE_CREDENTIAL_HEADERS, CLAUDE_DEVICE_ID_IDENTITY,
         CLAUDE_OAUTH_ADAPTER_REVISION, CLAUDE_OAUTH_COMPATIBILITY_PROFILE_ID,
-        CLAUDE_OAUTH_IDENTITY, CLAUDE_OAUTH_KILL_SWITCH_REVISION, CLAUDE_OAUTH_PROTOCOL_ID,
-        CLAUDE_OAUTH_ROUTE_ID, CLAUDE_OAUTH_SOURCE_REVISION, CLAUDE_UPSTREAM_PINS,
-        ClaudeClientDeviceId, ClaudeCompatibilityAcceptance, ClaudeNativeAuthError,
-        ClaudeNativeAuthManager, ClaudeSubscriptionIntegrationProfile, claude_enrollment,
-        claude_max_output_tokens, claude_oauth_beta_header, claude_oauth_enrolled_models,
-        claude_oauth_reasoning_effort_options,
+        CLAUDE_OAUTH_IDENTITY, CLAUDE_OAUTH_KILL_SWITCH_REVISION, CLAUDE_OAUTH_PROFILE,
+        CLAUDE_OAUTH_PROTOCOL_ID, CLAUDE_OAUTH_ROUTE_ID, CLAUDE_OAUTH_SOURCE_REVISION,
+        CLAUDE_UPSTREAM_PINS, ClaudeClientDeviceId, ClaudeNativeAuthError, ClaudeNativeAuthManager,
+        claude_enrollment, claude_max_output_tokens, claude_oauth_beta_header,
+        claude_oauth_enrolled_models, claude_oauth_reasoning_effort_options,
     };
     pub use crate::routes::claude_usage::{
         decode_claude_oauth_profile, decode_claude_subscription_usage,
@@ -136,9 +135,8 @@ pub mod xai {
     };
     #[cfg(feature = "xai-native-auth")]
     pub use crate::routes::supergrok_oauth::{
-        StandardXaiHttpConfig, XaiCatalogSnapshot, XaiCompatibilityAcceptance,
-        XaiModelResolutionEvidence, XaiNativeAuthError, XaiNativeAuthManager,
-        XaiNativeCatalogReceipt, XaiSubscriptionIntegrationProfile,
+        SUPERGROK_PROFILE, StandardXaiHttpConfig, XaiCatalogSnapshot, XaiModelResolutionEvidence,
+        XaiNativeAuthError, XaiNativeAuthManager, XaiNativeCatalogReceipt,
         compile_supergrok_subscription_configuration,
     };
     pub use crate::routes::xai_api::*;
