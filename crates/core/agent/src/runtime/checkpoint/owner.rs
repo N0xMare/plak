@@ -552,9 +552,6 @@ impl CheckpointReader {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(probe);
     }
-    pub(in crate::runtime) fn interrupt_storage_wait(&self) {
-        lock_mutex(&self.state).storage_pause.cancel();
-    }
 
     pub(in crate::runtime) fn storage_unavailable(&self) -> bool {
         let state = lock_mutex(&self.state);

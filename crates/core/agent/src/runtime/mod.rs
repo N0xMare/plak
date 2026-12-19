@@ -820,7 +820,11 @@ enum DurableActorCommandEffect {
     CancelAlreadyTerminal,
     EffectDecisionAllowed,
     EffectDecisionDenied,
-    SteerQueued { position: u32 },
+    SteerQueued {
+        position: u32,
+    },
+    /// A shutdown an earlier build accepted. This build submits none, but a
+    /// retained receipt still decodes.
     Shutdown,
     Rejected,
 }

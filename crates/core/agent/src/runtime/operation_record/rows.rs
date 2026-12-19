@@ -130,8 +130,7 @@ pub(crate) fn operation_rows(
     let before = prior.ledger();
     let ledger = next.ledger();
     let old = prior.open_root().map(|open| open.root.root);
-    // A control (e.g. shutdown while idle) has a command receipt, not a
-    // turn. Only an accepted root or a session workflow gets a turns row.
+    // A control has a command receipt, not a turn. Only an accepted root or a session workflow gets a turns row.
     let new = next.lifecycle().operation_root().filter(|root| match root {
         RootId::Turn(turn) => {
             old == Some(*root)

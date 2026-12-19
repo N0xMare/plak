@@ -498,15 +498,11 @@ impl Agent {
             TurnCommand::Cancel { turn_id, .. } => self.turn_control(*turn_id),
             _ => None,
         };
-        let shutdown = matches!(command, TurnCommand::Shutdown { .. });
         let reply = crate::submit_actor_command(&self.inner.controls, command, || {
             if let Some(control) = cancelled_turn
                 && !control.shared.is_settled()
             {
                 control.shared.storage_pause.cancel();
-            }
-            if shutdown {
-                self.inner.authority.interrupt_storage_wait();
             }
         })
         .await?;
@@ -673,7 +669,7 @@ impl Agent {
     /// Stops admission, cancels active work, terminalizes queued turns, and
     /// waits for the private actor to exit. Calling this from clones is idempotent.
     /// Daemon-backed jobs transfer on ordinary release; explicit stops
-    /// and terminal shutdown commands still stop them.
+    /// still stop them.
     ///
     /// # Errors
     ///
@@ -792,23 +788,6 @@ impl Agent {
             std::time::Duration::from_millis(400),
         )
         .await
-    }
-
-    /// Submits joined shutdown under an exact caller idempotency identity.
-    ///
-    /// # Errors
-    ///
-    /// Returns a typed command classification or joined cleanup failure.
-    pub async fn shutdown_with_id(&self, command_id: CommandId) -> Result<CommandAck, AgentError> {
-        let submission = self
-            .command(TurnCommand::Shutdown { command_id })
-            .await
-            .map_err(control_agent_error)?;
-        let acknowledgement = submission.acknowledgement;
-        if acknowledgement.is_accepted() {
-            wait_for_completion(self.inner.completion.clone()).await?;
-        }
-        Ok(acknowledgement)
     }
 }
 

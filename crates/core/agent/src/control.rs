@@ -136,11 +136,6 @@ pub enum TurnCommand {
         /// Exact queued or active root.
         turn_id: TurnId,
     },
-    /// Close admission and join all runtime-owned work.
-    Shutdown {
-        /// Stable caller idempotency identity.
-        command_id: CommandId,
-    },
 }
 
 impl TurnCommand {
@@ -153,8 +148,7 @@ impl TurnCommand {
             | Self::FollowUp { command_id, .. }
             | Self::Steer { command_id, .. }
             | Self::ResolveEffectDecision { command_id, .. }
-            | Self::Cancel { command_id, .. }
-            | Self::Shutdown { command_id } => command_id,
+            | Self::Cancel { command_id, .. } => command_id,
         }
     }
 
@@ -165,7 +159,7 @@ impl TurnCommand {
             Self::FollowUp { target_turn_id, .. } => Some(*target_turn_id),
             Self::Steer { turn_id, .. } | Self::Cancel { turn_id, .. } => Some(*turn_id),
             Self::ResolveEffectDecision { reference, .. } => Some(reference.turn_id()),
-            Self::Start { .. } | Self::StartInstruction { .. } | Self::Shutdown { .. } => None,
+            Self::Start { .. } | Self::StartInstruction { .. } => None,
         }
     }
 }
@@ -179,7 +173,6 @@ impl fmt::Debug for TurnCommand {
             Self::Steer { .. } => "Steer",
             Self::ResolveEffectDecision { .. } => "ResolveEffectDecision",
             Self::Cancel { .. } => "Cancel",
-            Self::Shutdown { .. } => "Shutdown",
         });
         debug.field("command_id", self.command_id());
         if let Some(turn_id) = self.target_turn_id() {
@@ -552,6 +545,7 @@ pub(crate) enum ActorCommandEffect {
     Cancel(CancellationStatus),
     EffectDecision(EffectDecisionStatus),
     Steer(SteeringStatus),
+    /// Read back from a shutdown receipt an earlier build retained.
     Shutdown,
     Rejected,
 }

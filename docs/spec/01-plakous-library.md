@@ -4008,7 +4008,7 @@ For daemon-backed (paired runner) transports in host mode, ordinary releases
 instead transfer jobs, including a held child rebuilt
 and released after host loss. The host registry and the agent's own cleanup use
 the same daemon-owned lifetime: neither stops promoted work on a planned
-handoff. Only explicit stops, terminal shutdown commands and attempt-end cleanup
+handoff. Only explicit stops, terminal shutdown and attempt-end cleanup
 select terminal cleanup; an embedded agent stays direct and its release remains
 terminal. Selecting a runner backend alone does not select Transfer: the
 agent must also have a `JobHost`, including for an in-process loopback runner.
@@ -4019,7 +4019,7 @@ the host-upgrade process gate remains chapter 02 Section 4.6.
 The host decides release disposition. Before that decision a driver that exits
 itself (including RecoveryRequired, fatal error or panic) closes admission for
 its exact owner but leaves promoted processes running. For in-process jobs,
-`shutdown()`, explicit shutdown commands and `Drop` select Terminal;
+`shutdown()` and `Drop` select Terminal;
 process-exit abandonment closes admission and starts bounded stops, without a
 second driver stop pass. Only same-branch recovery/authority-refresh callers and
 live-attempt child retirement (interrupted, RecoveryRequired recycle, a child

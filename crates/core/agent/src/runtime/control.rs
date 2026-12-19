@@ -204,7 +204,6 @@ pub(super) fn command_canonical_bytes(command: &TurnCommand) -> Vec<u8> {
             frame(&mut canonical, b"cancel");
             frame(&mut canonical, turn_id.as_uuid().as_bytes());
         }
-        TurnCommand::Shutdown { .. } => frame(&mut canonical, b"shutdown"),
     }
     canonical
 }

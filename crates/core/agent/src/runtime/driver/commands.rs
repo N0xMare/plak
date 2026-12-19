@@ -370,10 +370,6 @@ impl Driver {
                 )
                 .await
             }
-            TurnCommand::Shutdown { .. } => {
-                self.shutdown_command(active, command_id, binding, canonical_input, target_turn_id)
-                    .await
-            }
         }
     }
 
@@ -776,77 +772,6 @@ impl Driver {
             turn: None,
             result: None,
             effect: ActorCommandEffect::Cancel(status),
-        }
-    }
-
-    /// Stops admission and cancels the runtime.
-    async fn shutdown_command(
-        &mut self,
-        active: Option<&PromptCommand>,
-        command_id: CommandId,
-        binding: Digest,
-        canonical_input: Vec<u8>,
-        target_turn_id: Option<TurnId>,
-    ) -> ActorCommandReply {
-        if !self.accepting.load(Ordering::Acquire) {
-            return self
-                .record_rejection(
-                    command_id,
-                    binding,
-                    canonical_input,
-                    None,
-                    ControlError::new(ControlErrorKind::Shutdown, "agent is shutting down"),
-                )
-                .await;
-        }
-        let (acknowledgement, command_operation) = match self
-            .record_acceptance(
-                command_id.clone(),
-                binding,
-                canonical_input,
-                active.map(|root| root.turn_id),
-                ActorCommandEffect::Shutdown,
-            )
-            .await
-        {
-            Ok(receipt) => receipt,
-            Err(error) => {
-                return self.command_persistence_failure(command_id, target_turn_id, &error);
-            }
-        };
-        let lifecycle_turn = match active {
-            Some(root) => Ok(root.turn_id),
-            None => TurnId::try_from(self.run_id.as_uuid())
-                .map_err(|error| AgentError::from_identity(&error)),
-        };
-        let lifecycle_turn = match lifecycle_turn {
-            Ok(turn_id) => turn_id,
-            Err(error) => {
-                return self.command_persistence_failure(command_id, None, &error);
-            }
-        };
-        if let Err(error) = self
-            .complete_command_operation(
-                lifecycle_turn,
-                command_operation,
-                ActorCommandEffect::Shutdown,
-            )
-            .await
-        {
-            return self.command_persistence_failure(command_id, target_turn_id, &error);
-        }
-        self.accepting.store(false, Ordering::Release);
-        *self
-            .job_release_mode
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            crate::runtime::JobReleaseMode::Terminal;
-        self.shutdown.cancel();
-        ActorCommandReply {
-            acknowledgement,
-            turn: None,
-            result: None,
-            effect: ActorCommandEffect::Shutdown,
         }
     }
 
