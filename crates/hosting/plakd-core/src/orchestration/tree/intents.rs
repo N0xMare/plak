@@ -96,9 +96,6 @@ pub struct VcsStageIntent {
     pub retries: u32,
     /// The workspace status an adopt or seal restores.
     pub resume: Option<WorkspaceStatus>,
-    /// Always empty. Review evidence was retired; stored intents still
-    /// carry the field.
-    pub evidence: Vec<String>,
     /// A seal taken for an idle reclamation reclaims again once recorded.
     pub reclaim: bool,
     /// The parked topology call an adopt, discard or refresh answers once
@@ -109,10 +106,9 @@ pub struct VcsStageIntent {
     pub mail: Option<HeldMessage>,
 }
 
-/// The re-task message a refresh holds until it settles. Unknown fields are
-/// ignored so an intent stored with the retired `send_agent_message`
-/// arguments still decodes.
+/// The re-task message a refresh holds until it settles.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HeldMessage {
     /// The re-tasked child.
     pub agent_id: String,
@@ -173,7 +169,6 @@ impl VcsStageIntent {
             dispatched: None,
             retries: 0,
             resume: None,
-            evidence: Vec::new(),
             reclaim: false,
             parked: None,
             mail: None,

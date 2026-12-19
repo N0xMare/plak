@@ -3,7 +3,7 @@ use super::{
     DEFAULT_GRANT_DEPTH, DEFAULT_TREE_NODES, MailRecord, NodePlacement, NodeRecord, NodeStatus,
     OperationRecord, OrchestrationSnapshot, PathBuf, PersistedTree, ProductAgentTree, Tier,
     TopologyError, TopologyErrorCode, TopologyGrant, TreeAdmissionState, TreeLineage,
-    WorkspaceMode, WorkspaceRecord, WorkspaceStatus, WriterMode, valid_id,
+    WorkspaceMode, WorkspaceRecord, WorkspaceStatus, valid_id,
 };
 
 impl ProductAgentTree {
@@ -14,7 +14,6 @@ impl ProductAgentTree {
         root_role: String,
         launch_checkout: PathBuf,
         selected_tuple: String,
-        writer_mode: WriterMode,
         placement: NodePlacement,
     ) -> Result<Self, TopologyError> {
         let workspace_id = root_workspace_id(&tree_id, &root_agent_id)?;
@@ -82,7 +81,6 @@ impl ProductAgentTree {
             stored_revision: 0,
             host_generation: 1,
             state: TreeAdmissionState::Live,
-            writer_mode,
             selected_tuple: selected_tuple.clone(),
             launch_checkout,
             snapshot: OrchestrationSnapshot::unpinned(selected_tuple),
@@ -110,7 +108,6 @@ impl PersistedTree {
         revision: u64,
         host_generation: u64,
         state: TreeAdmissionState,
-        writer_mode: WriterMode,
         selected_tuple: String,
         launch_checkout: PathBuf,
         snapshot: OrchestrationSnapshot,
@@ -150,7 +147,6 @@ impl PersistedTree {
             stored_revision: revision,
             host_generation,
             state,
-            writer_mode,
             selected_tuple,
             launch_checkout,
             snapshot,

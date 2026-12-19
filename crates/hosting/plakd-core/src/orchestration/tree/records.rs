@@ -117,8 +117,7 @@ pub struct AbandonedChildTurn {
 }
 
 /// One attempt of one node: the unit of status and result. A re-task opens
-/// a fresh row on the same node. Unknown fields are ignored so wait results
-/// recorded with the retired `turn_token` still decode.
+/// a fresh row on the same node.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct AttemptRecord {
     /// Immutable schema admitted when this attempt was created.
@@ -246,10 +245,6 @@ pub enum CandidateKind {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CandidateRecord {
-    /// Always `None`. Revert was retired; the stored column remains.
-    pub reverted_at: Option<String>,
-    /// Always `None`. Revert was retired; the stored column remains.
-    pub reverted_by: Option<String>,
     /// Ordinary work or a conflicted merge.
     pub kind: CandidateKind,
     /// Original work from which this conflict was produced.
@@ -297,8 +292,6 @@ pub struct CandidateRecord {
     pub merged_at: Option<String>,
     /// Exact target snapshot before the landing, pinned for provenance.
     pub target_before: Option<String>,
-    /// Always empty. Review evidence was retired; the stored column remains.
-    pub adopted_evidence: Vec<String>,
 }
 
 /// One checkout the tree is responsible for: the launch

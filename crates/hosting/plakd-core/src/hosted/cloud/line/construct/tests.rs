@@ -710,7 +710,7 @@ fn the_fullest_surface_stays_inside_its_budget() -> TestResult {
     use crate::orchestration::protocol::TopologyError;
     use crate::orchestration::tree::hosted::HostedRunners;
     use crate::orchestration::tree::{NodePlacement, ProductAgentTree};
-    use plakd_wire_types::topology::{SpawnAgentRequest, Tier, WriterMode};
+    use plakd_wire_types::topology::{SpawnAgentRequest, Tier};
     use plakous::codemode::{
         CodeMode, CodeModeCells, CodeModeTools, NestedTool, code_mode_pack, code_mode_registrations,
     };
@@ -746,7 +746,6 @@ fn the_fullest_surface_stays_inside_its_budget() -> TestResult {
         "root".to_owned(),
         std::path::PathBuf::from("/work"),
         "model".to_owned(),
-        WriterMode::SingleLease,
         NodePlacement {
             runner_id: None,
             workspace: None,

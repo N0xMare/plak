@@ -10,9 +10,8 @@ impl ProductAgentTree {
     pub const TREE_EPOCH_REBIND_PENDING_SPAWNS: &str =
         "cannot rebind while this tree epoch still has pending spawns";
 
-    /// Applies the current epoch’s writer policy and spawn bounds.
+    /// Applies the current epoch’s spawn bounds.
     pub(super) fn clamp_root_ceilings(&mut self, snapshot: &OrchestrationSnapshot) {
-        self.writer_mode = snapshot.writer_mode;
         if let Some(root_grant) = self.grants.get_mut(&self.root_agent_id) {
             root_grant.max_depth = snapshot.max_depth.clamp(1, MAX_TREE_DEPTH);
             root_grant.max_nodes = snapshot.max_nodes.clamp(1, MAX_TREE_NODES as u8);

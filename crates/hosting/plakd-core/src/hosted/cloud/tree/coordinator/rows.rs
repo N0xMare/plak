@@ -128,7 +128,7 @@ fn session(tx: &impl Sql, tree: &str, id: &str) -> Result<Option<SessionRow>> {
             sql_i64!("created_at"),
             ",",
             sql_i64!("updated_at"),
-            ",COALESCE(title_override,title),locator,composition,node_agent_id,runner_display,",
+            ",title,locator,composition,node_agent_id,runner_display,",
             sql_i64!("archived"),
             " FROM sessions WHERE id=?1 AND node_tree_id=?2"
         ),
@@ -194,29 +194,19 @@ pub(super) fn save_session(
         optional(row.title.as_deref()),
     ];
     if row.revision == 0 {
-        // The sessions CHECK predates the code-mode-* wire names.
-        let composition = match row.composition {
-            CompositionSelection::Direct => "direct",
-            CompositionSelection::FollowCatalog => "plakous-default",
-            CompositionSelection::CodeModeJs => "js-ptc",
-            CompositionSelection::CodeModePy => "py-ptc",
-        };
         let mut values = common.to_vec();
         values.extend([
             Text(&row.workspace_root),
             Text(&row.workspace_identity),
             integer(row.updated_at)?,
-            Text(composition),
-            // Written as the retired target selection's default until the
-            // format cut drops the column.
-            Text("\"native\""),
+            Text(row.composition.as_str()),
             Bind::I64(i64::from(row.archived)),
         ]);
         tx.run(
             "INSERT INTO sessions(id,revision,create_operation_id,created_at,node_tree_id,
                     node_agent_id,runner_display,locator,title,workspace_root,workspace_identity,
-                    updated_at,composition,target_selection,archived)
-                VALUES(?1,1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+                    updated_at,composition,archived)
+                VALUES(?1,1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
             &values,
         )?;
         tx.run("INSERT INTO conversation_ids VALUES(?1,'root')", &[id])?;
@@ -236,7 +226,7 @@ pub(super) fn save_session(
     values.extend([integer(row.revision)?, integer(next)?]);
     if tx.run(
         "UPDATE sessions SET locator=COALESCE(locator,?7),
-                   title=CASE WHEN title_override IS NULL THEN ?8 ELSE title END, revision=?10
+                   title=?8, revision=?10
                WHERE id=?1 AND create_operation_id=?2 AND created_at=?3 AND node_tree_id=?4
                    AND node_agent_id=?5 AND runner_display IS ?6 AND revision=?9",
         &values,

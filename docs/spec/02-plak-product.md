@@ -285,7 +285,8 @@ versioned three ways:
   phases (section 4.8): a build that introduces revision N+1 reads N and N+1
   but writes N, and a later deploy raises the write revision. Admission
   migrates older storage forward in place and never lowers a written
-  revision. A store revision that a previous build cannot read is a
+  revision; a declared format cut may instead refuse it (section 4.8).
+  A store revision that a previous build cannot read is a
   rollback barrier: once an object activates on it, rolling code back
   requires a fresh hosted home. Before deploying such a revision the owner
   keeps a copy of the settings document (`GET /admin/settings`).
@@ -962,9 +963,8 @@ frozen epoch and refuses another account. The hosted host refuses every
 `ChooseAccount` or profile-apply request as `unsupported`, and it never falls
 back to another account or route.
 
-The product session record keeps `account_choices`, the non-root account
-per kind. The hosted creation
-path writes none: its choices live in the frozen epoch. The last-root-turn
+The hosted creation path keeps its account choices in the frozen epoch;
+the product session record holds none. The last-root-turn
 view records the newest root turn on the followed lineage, which is what a
 continue on another account would read. The protocol 14 vocabulary for
 account choice is defined in `plakd-wire-types`.
@@ -1291,7 +1291,9 @@ actors and is not a second runtime.
   Already committed messages do not change revision; settle in-flight
   messages and receipts before retiring their wire revision. Storage
   admission refuses revisions newer than the build reads and never lowers a
-  written revision.
+  written revision. A declared format cut with no live Tree or Line may
+  raise their write revision in one deploy, reading no earlier revision, so
+  an object stored at an earlier one is refused.
 - **Generations and timers.** Each class uses the owning store's admission
   identity and storage revision, including for the protocol kernel's
   tables; the protocol codec revision is separate. The runner host instance

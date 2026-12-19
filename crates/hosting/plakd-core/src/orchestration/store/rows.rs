@@ -61,7 +61,6 @@ fn write_header(
     let revision = integer(tree.revision)?;
     let generation = integer(tree.host_generation)?;
     let state = variant(tree.state)?;
-    let writer = variant(tree.writer_mode)?;
     let checkout = tree.launch_checkout.to_string_lossy();
     let snapshot = json(
         tree.header_snapshot(),
@@ -78,7 +77,6 @@ fn write_header(
         revision,
         generation,
         Text(&state),
-        Text(&writer),
         Text(&tree.selected_tuple),
         Text(&checkout),
         Text(&snapshot),
@@ -88,12 +86,12 @@ fn write_header(
     let (statement, phase) = if let Some(stored) = expected {
         values.push(integer(stored)?);
         (
-            "UPDATE agent_trees SET root_agent_id=?2, revision=?3, host_generation=?4, state=?5, writer_mode=?6, selected_tuple=?7, launch_checkout=?8, snapshot_json=?9, current_epoch=?10, forked_from=?11 WHERE tree_id=?1 AND revision=?12",
+            "UPDATE agent_trees SET root_agent_id=?2, revision=?3, host_generation=?4, state=?5, selected_tuple=?6, launch_checkout=?7, snapshot_json=?8, current_epoch=?9, forked_from=?10 WHERE tree_id=?1 AND revision=?11",
             "could not update agent tree row",
         )
     } else {
         (
-            "INSERT INTO agent_trees(tree_id, root_agent_id, revision, host_generation, state, writer_mode, selected_tuple, launch_checkout, snapshot_json, current_epoch, forked_from) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+            "INSERT INTO agent_trees(tree_id, root_agent_id, revision, host_generation, state, selected_tuple, launch_checkout, snapshot_json, current_epoch, forked_from) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
             "could not insert agent tree row",
         )
     };
@@ -438,7 +436,7 @@ pub(super) fn load_tree(
                 sql_i64!("revision"),
                 ", ",
                 sql_i64!("host_generation"),
-                ", state, writer_mode, selected_tuple, launch_checkout, snapshot_json, ",
+                ", state, selected_tuple, launch_checkout, snapshot_json, ",
                 sql_i64!("current_epoch"),
                 ", forked_from FROM agent_trees WHERE tree_id=?1"
             ),
@@ -458,15 +456,13 @@ pub(super) fn load_tree(
     let revision = row.number(1)?;
     let host_generation = row.number(2)?;
     let state = row.text(3)?;
-    let writer_mode = row.text(4)?;
-    let selected_tuple = row.text(5)?;
-    let launch_checkout = row.text(6)?.into();
-    let snapshot_json = row.text(7)?;
-    let current = row.number(8)?;
-    let forked_from = row.optional(9)?;
+    let selected_tuple = row.text(4)?;
+    let launch_checkout = row.text(5)?.into();
+    let snapshot_json = row.text(6)?;
+    let current = row.number(7)?;
+    let forked_from = row.optional(8)?;
     let invalid_enum = |_| TreeStoreError::corrupt("agent tree enum value is invalid");
     let state = parse_variant(&state).map_err(invalid_enum)?;
-    let writer_mode = parse_variant(&writer_mode).map_err(invalid_enum)?;
     let snapshot = serde_json::from_str(&snapshot_json)
         .map_err(|_| TreeStoreError::corrupt("orchestration snapshot is invalid"))?;
     let nodes = load_map::<NodeRecord>(tx, tree_id)?;
@@ -501,7 +497,6 @@ pub(super) fn load_tree(
         revision,
         host_generation,
         state,
-        writer_mode,
         selected_tuple,
         launch_checkout,
         snapshot,

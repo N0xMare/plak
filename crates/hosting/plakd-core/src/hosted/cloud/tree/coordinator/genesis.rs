@@ -125,7 +125,6 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             "root".to_owned(),
             runner.workspace_cwd.clone(),
             epoch.root_tuple.clone(),
-            epoch.writer_mode,
             placement,
         ) {
             Ok(tree) => tree,

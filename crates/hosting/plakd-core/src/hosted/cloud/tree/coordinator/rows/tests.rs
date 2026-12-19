@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use plakd_wire_types::topology::WriterMode;
 use plakous::sessions::{AgentSessions, SessionLocator, SessionOperationId, feed::FeedSeq};
 
 use crate::hosted::binding::CompositionSelection;
@@ -11,8 +10,10 @@ use crate::hosted::product::{CommandEffect, EffectOutcome, line_object};
 use crate::hosted::sessions::SessionNode;
 use crate::hosted::sessions::projector::{Lane, RowKey, Submission, SubmissionKind, ViewWrites};
 use crate::orchestration::epoch::OrchestrationSnapshot;
+use crate::orchestration::protocol::{AttemptId, AttemptStatus};
 use crate::orchestration::tree::{
-    AgentCommand, AgentCommandKind, NodeLineId, NodePlacement, PersistedTree,
+    AgentCommand, AgentCommandKind, AttemptFailure, AttemptRecord, BlockedReason, NodeLineId,
+    NodePlacement, PersistedTree, SubmitNudgeBudget, UsageRow,
 };
 
 use super::*;
@@ -121,7 +122,6 @@ fn fixture(path: &Path) -> (ProductAgentTree, SessionRow, Submission, String) {
         "fixture".to_owned(),
         path.to_path_buf(),
         "initial".to_owned(),
-        WriterMode::SingleLease,
         NodePlacement {
             runner_id: None,
             workspace: None,
@@ -146,7 +146,6 @@ fn fixture(path: &Path) -> (ProductAgentTree, SessionRow, Submission, String) {
         root.revision,
         root.host_generation,
         root.state,
-        root.writer_mode,
         root.selected_tuple.clone(),
         root.launch_checkout.clone(),
         root.header_snapshot().clone(),
@@ -377,6 +376,77 @@ async fn coordinator_store_replays_ordered_root_and_child_effects_after_reset() 
         reopened.product_intents(ROOT).unwrap().submissions,
         [submission]
     );
+}
+
+#[tokio::test]
+async fn a_reopened_store_reads_each_attempt_column_into_its_own_field() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("coordinator.sqlite3");
+    let (tree, row, _, _) = fixture(directory.path());
+    let attempt = AttemptRecord {
+        output_schema_json: "{\"type\":\"object\"}".to_owned(),
+        schema_digest: "schema-digest".to_owned(),
+        attempt_id: AttemptId::new(CHILD, 2),
+        agent_id: CHILD.to_owned(),
+        retry_of: Some(AttemptId::new(CHILD, 1)),
+        request_key: None,
+        spawn_identity: None,
+        started_at: 100,
+        ended_at: Some(200),
+        blocked: Some(BlockedReason {
+            quota: "requests".to_owned(),
+            account: "openai-api".to_owned(),
+            resets_at: Some(300),
+        }),
+        failure: Some(AttemptFailure {
+            kind: "line_refused".to_owned(),
+            message: "the child's line refused the turn".to_owned(),
+        }),
+        usage: UsageRow {
+            elapsed_ms: 11,
+            turns: 12,
+            tool_calls: 13,
+            input_tokens: 14,
+            output_tokens: 15,
+        },
+        status: AttemptStatus::Failed,
+        turn_id: Some("turn-7".to_owned()),
+        applied_terminal_read_seqs: [4, 9].into(),
+        output_json: None,
+        submit_harness_nudge: SubmitNudgeBudget::spent(1).unwrap(),
+        candidate_id: None,
+    };
+    let mut tree = PersistedTree::from_rows(
+        tree.tree_id.clone(),
+        tree.root_agent_id.clone(),
+        tree.revision,
+        tree.host_generation,
+        tree.state,
+        tree.selected_tuple.clone(),
+        tree.launch_checkout.clone(),
+        tree.header_snapshot().clone(),
+        tree.nodes().clone(),
+        tree.grants().clone(),
+        BTreeMap::from([(attempt.attempt_id.clone(), attempt.clone())]),
+        BTreeMap::new(),
+        tree.workspaces().clone(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+    )
+    .rows()
+    .clone();
+    tree.stored_revision = 0;
+    let (store, _) = open(&path);
+    save(&store, &tree, |tx| save_session(tx, &tree, &row)).unwrap();
+    drop(store);
+
+    let (reopened, _) = open(&path);
+    let loaded = reopened.load(ROOT).unwrap().unwrap().into_rows();
+    let reloaded = &loaded.attempts()[&attempt.attempt_id];
+    let failure = reloaded.failure.as_ref().unwrap();
+    assert_eq!(failure.kind, "line_refused");
+    assert_eq!(failure.message, "the child's line refused the turn");
+    assert_eq!(reloaded, &attempt);
 }
 
 #[tokio::test]

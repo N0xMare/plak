@@ -16,7 +16,7 @@ use super::rows::{load_tree, write_tree};
 use super::schema::{PRODUCT_OBJECTS, TREE_OBJECTS};
 
 const APP: &str = "plakd.tree";
-const FORMAT: u64 = 1;
+const FORMAT: u64 = 2;
 const IDENTITY: &str = "CREATE TABLE coordinator_tree(singleton INTEGER PRIMARY KEY CHECK(singleton=1),tree_id TEXT NOT NULL,deleted TEXT NOT NULL CHECK(deleted IN('no','yes')))";
 
 /// A tree store in its coordinator's Durable Object SQLite database.

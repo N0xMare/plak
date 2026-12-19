@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use super::super::{AttemptRecord, NodePlacement, NodeRecord};
 use super::*;
 use crate::orchestration::epoch::{OrchestrationSnapshot, RosterInput};
-use crate::orchestration::protocol::{TemplateName, WriterMode};
+use crate::orchestration::protocol::TemplateName;
 
 const ROOT: &str = "root";
 
@@ -19,7 +19,6 @@ fn tree() -> ProductAgentTree {
         "root".to_owned(),
         PathBuf::from("/work"),
         "model".to_owned(),
-        WriterMode::SingleLease,
         NodePlacement {
             runner_id: None,
             workspace: None,

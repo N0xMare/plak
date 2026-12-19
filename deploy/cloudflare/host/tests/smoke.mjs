@@ -310,8 +310,9 @@ function check(condition, message) {
 // Line is at revision 9 (runner, steer, queue and compaction tables, then the
 // queue drain pause and host-instruction turns, then per-verb runner calls and
 // the job watch, then journaled claim evidence and the job watch's bounds, then
-// runner calls kept in parts, then topology receipts that name their turn).
-const storeOffset = name => (name === "LINE" ? 8n : name === "HOME" ? 4n : 0n);
+// runner calls kept in parts, then topology receipts that name their turn);
+// Tree is at revision 2, written directly at the format cut.
+const storeOffset = name => (name === "LINE" ? 8n : name === "HOME" ? 4n : 1n);
 
 async function admitted(env, generation, baseRevision, baseStage) {
     for (const [name, key, rpc] of cases) {

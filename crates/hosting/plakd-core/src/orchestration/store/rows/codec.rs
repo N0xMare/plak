@@ -208,8 +208,6 @@ impl Row for AttemptRecord {
         "attempt_id" => Text(attempt.attempt_id.as_str()),
         "agent_id" => Text(&attempt.agent_id),
         "status" => Text(&variant(attempt.status)?),
-        // Retired submit token; the column stays for stored rows.
-        "turn_token": int => I64(1),
         "turn_id" => optional(attempt.turn_id.as_deref()),
         "submit_harness_nudge": int => I64(attempt.submit_harness_nudge.rounds().into()),
         "candidate_id" => optional(attempt.candidate_id.as_ref().map(CandidateId::as_str)),
@@ -243,47 +241,47 @@ impl Row for AttemptRecord {
     }
 
     fn read(row: &Fields<'_, impl Sql>) -> Result<(AttemptId, Self), TreeStoreError> {
-        let blocked = match (row.optional(11)?, row.optional(12)?) {
+        let blocked = match (row.optional(10)?, row.optional(11)?) {
             (Some(quota), Some(account)) => Some(BlockedReason {
                 quota,
                 account,
-                resets_at: row.optional_number(13)?,
+                resets_at: row.optional_number(12)?,
             }),
             _ => None,
         };
         let attempt = Self {
-            output_schema_json: row.text(22)?,
-            schema_digest: row.text(23)?,
-            applied_terminal_read_seqs: row.json(24)?,
+            output_schema_json: row.text(21)?,
+            schema_digest: row.text(22)?,
+            applied_terminal_read_seqs: row.json(23)?,
             attempt_id: AttemptId::from_persisted(row.text(0)?),
             agent_id: row.text(1)?,
             status: row.variant(2)?,
-            turn_id: row.optional(4)?,
+            turn_id: row.optional(3)?,
             output_json: None,
-            submit_harness_nudge: SubmitNudgeBudget::spent(row.number(5)?)
+            submit_harness_nudge: SubmitNudgeBudget::spent(row.number(4)?)
                 .ok_or_else(|| row.invalid())?,
-            candidate_id: row.optional(6)?.map(CandidateId::from_persisted),
-            retry_of: row.optional(7)?.map(AttemptId::from_persisted),
-            request_key: row.optional(8)?,
+            candidate_id: row.optional(5)?.map(CandidateId::from_persisted),
+            retry_of: row.optional(6)?.map(AttemptId::from_persisted),
+            request_key: row.optional(7)?,
             spawn_identity: row
-                .optional(21)?
+                .optional(20)?
                 .as_deref()
                 .map(serde_json::from_str)
                 .transpose()
                 .map_err(|_| row.invalid())?,
-            started_at: row.number(9)?,
-            ended_at: row.optional_number(10)?,
+            started_at: row.number(8)?,
+            ended_at: row.optional_number(9)?,
             blocked,
             failure: row
-                .optional(14)?
-                .zip(row.optional(15)?)
+                .optional(13)?
+                .zip(row.optional(14)?)
                 .map(|(kind, message)| AttemptFailure { kind, message }),
             usage: UsageRow {
-                elapsed_ms: row.number(16)?,
-                turns: row.number(17)?,
-                tool_calls: row.number(18)?,
-                input_tokens: row.number(19)?,
-                output_tokens: row.number(20)?,
+                elapsed_ms: row.number(15)?,
+                turns: row.number(16)?,
+                tool_calls: row.number(17)?,
+                input_tokens: row.number(18)?,
+                output_tokens: row.number(19)?,
             },
         };
         Ok((attempt.attempt_id.clone(), attempt))
@@ -306,7 +304,6 @@ impl Row for CandidateRecord {
         "change_id" => optional(candidate.change_id.as_deref()),
         "sealed_at": int => integer(candidate.sealed_at)?,
         "adopted_by" => optional(candidate.adopted_by.as_deref()),
-        "adopted_evidence" => Text(&json(&candidate.adopted_evidence, "candidate evidence could not be encoded")?),
         "merged_at" => optional(candidate.merged_at.as_deref()),
         "target_before" => optional(candidate.target_before.as_deref()),
         "kind" => Text(&variant(candidate.kind)?),
@@ -315,20 +312,16 @@ impl Row for CandidateRecord {
         "conflict_paths" => Text(&json(&candidate.conflict_paths, "candidate conflicts could not be encoded")?),
         "resolves" => optional(candidate.resolves.as_ref().map(CandidateId::as_str)),
         "adopted_via" => optional(candidate.adopted_via.as_ref().map(CandidateId::as_str)),
-        "reverted_at" => optional(candidate.reverted_at.as_deref()),
-        "reverted_by" => optional(candidate.reverted_by.as_deref()),
     }
 
     fn read(row: &Fields<'_, impl Sql>) -> Result<(CandidateId, Self), TreeStoreError> {
         let candidate = Self {
-            kind: row.variant(15)?,
-            source_candidate_id: row.optional(16)?.map(CandidateId::from_persisted),
-            conflict_target: row.optional(17)?,
-            conflict_paths: row.json(18)?,
-            resolves: row.optional(19)?.map(CandidateId::from_persisted),
-            adopted_via: row.optional(20)?.map(CandidateId::from_persisted),
-            reverted_at: row.optional(21)?,
-            reverted_by: row.optional(22)?,
+            kind: row.variant(14)?,
+            source_candidate_id: row.optional(15)?.map(CandidateId::from_persisted),
+            conflict_target: row.optional(16)?,
+            conflict_paths: row.json(17)?,
+            resolves: row.optional(18)?.map(CandidateId::from_persisted),
+            adopted_via: row.optional(19)?.map(CandidateId::from_persisted),
             candidate_id: CandidateId::from_persisted(row.text(0)?),
             workspace_id: row.text(1)?,
             producing_agent_id: row.text(2)?,
@@ -341,9 +334,8 @@ impl Row for CandidateRecord {
             change_id: row.optional(9)?,
             sealed_at: row.number(10)?,
             adopted_by: row.optional(11)?,
-            merged_at: row.optional(13)?,
-            target_before: row.optional(14)?,
-            adopted_evidence: serde_json::from_str(&row.text(12)?).unwrap_or_default(),
+            merged_at: row.optional(12)?,
+            target_before: row.optional(13)?,
         };
         Ok((candidate.candidate_id.clone(), candidate))
     }

@@ -24,7 +24,7 @@ use crate::orchestration::protocol::{
     AttemptId, AttemptStatus, CandidateId, DEFAULT_DIRECT_CHILDREN, DEFAULT_GRANT_DEPTH,
     DEFAULT_TREE_NODES, MAX_DESCRIPTION_PROMPT_SCHEMA_BYTES, MessagePriority, MessagePurpose,
     NodeStatus, SpawnAgentRequest, SpawnWorkspace, TemplateName, Tier, TopologyErrorCode,
-    TopologyGrant, WorkspaceMode, WorkspaceStatus, WriterMode,
+    TopologyGrant, WorkspaceMode, WorkspaceStatus,
 };
 
 pub use crate::orchestration::protocol::{TopologyError, TreeAdmissionState};
@@ -70,9 +70,8 @@ impl AbandonedChildTurn {
 
 /// Immutable admitted request identity for keyed spawn replay. Repository heads,
 /// followups, and candidate retirement cannot change what the key admitted.
-/// Unknown fields are ignored so identities stored with the retired candidate
-/// `inputs` list still decode.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SpawnIdentity {
     caller_id: String,
     template: TemplateName,
@@ -81,7 +80,7 @@ pub struct SpawnIdentity {
     schema_digest: String,
     #[serde(default, skip_serializing_if = "SpawnWorkspace::is_inherit")]
     workspace: SpawnWorkspace,
-    #[serde(default, alias = "runner", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     machine: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     workspace_path: Option<String>,
@@ -182,8 +181,6 @@ pub struct ProductAgentTree {
     pub host_generation: u64,
     /// Whether the tree admits new work.
     pub state: TreeAdmissionState,
-    /// Whether one lease or many may write the launch checkout.
-    pub writer_mode: WriterMode,
     /// The root's own model.
     pub selected_tuple: String,
     /// The checkout the session was launched in; every copy is minted from it

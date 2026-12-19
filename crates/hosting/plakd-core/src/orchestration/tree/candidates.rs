@@ -180,8 +180,6 @@ impl ProductAgentTree {
                 self.candidates.insert(
                     candidate_id.clone(),
                     CandidateRecord {
-                        reverted_at: None,
-                        reverted_by: None,
                         kind: CandidateKind::Work,
                         source_candidate_id: None,
                         conflict_target: None,
@@ -202,7 +200,6 @@ impl ProductAgentTree {
                         adopted_by: None,
                         merged_at: None,
                         target_before: None,
-                        adopted_evidence: Vec::new(),
                     },
                 );
                 if let Some(attempt) = self.attempts.get_mut(&attempt_id) {
