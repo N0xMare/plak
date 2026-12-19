@@ -139,10 +139,20 @@ mod triple_tests {
     }
 }
 
+/// How long a stop signal lets the daemon's cleanup run: it stops the jobs,
+/// so a service manager's stop timeout is respected even when a configured
+/// cleanup duration is longer (spec 01 §8.4).
+pub const STOP_CLEANUP_BOUND: Duration = Duration::from_secs(15);
+
 /// Serves `service` on `socket` until the runner is idle for `idle_grace`:
 /// no connection with active work, no job or orphan, no unreported job
 /// terminal, no service and no unacknowledged answer (spec 01 §8.4). The
 /// socket is removed on the way out.
+///
+/// Each value on `stop` is one stop signal. The first ends serving at once
+/// and runs the same cleanup, which stops every job, bounded by
+/// [`STOP_CLEANUP_BOUND`]; a second ends the cleanup without waiting. A
+/// closed `stop` never stops the daemon.
 ///
 /// The daemon holds an exclusive lock on the socket's lock file beside it
 /// for its whole life, taken before the socket is touched, and writes its
@@ -158,6 +168,7 @@ pub async fn serve_socket(
     service: RunnerService,
     socket: &Path,
     idle_grace: Duration,
+    mut stop: tokio::sync::mpsc::Receiver<()>,
 ) -> Result<(), DaemonError> {
     check_socket_path(socket)?;
     let directory = socket.parent().unwrap_or_else(|| Path::new("."));
@@ -193,8 +204,13 @@ pub async fn serve_socket(
     let mut idle_since: Option<tokio::time::Instant> = None;
     let mut reported_unknown = false;
     let mut tick = tokio::time::interval(Duration::from_millis(500));
+    let mut signalled = false;
     let result = loop {
         tokio::select! {
+            Some(()) = stop.recv() => {
+                signalled = true;
+                break Ok(());
+            }
             accepted = listener.accept() => {
                 let stream = match accepted {
                     Ok((stream, _)) => stream,
@@ -232,10 +248,28 @@ pub async fn serve_socket(
             }
         }
     };
-    service.close_links();
-    connections.abort_all();
-    while connections.join_next().await.is_some() {}
-    service.shutdown().await;
+    let cleanup = async {
+        service.close_links();
+        connections.abort_all();
+        while connections.join_next().await.is_some() {}
+        service.shutdown().await;
+    };
+    if signalled {
+        use std::io::Write as _;
+        tokio::select! {
+            cleaned = tokio::time::timeout(STOP_CLEANUP_BOUND, cleanup) => {
+                if cleaned.is_err() {
+                    let bound = STOP_CLEANUP_BOUND.as_secs();
+                    let _ = writeln!(io::stderr(), "runner stop: the cleanup outlived its {bound} s bound");
+                }
+            }
+            Some(()) = stop.recv() => {
+                let _ = writeln!(io::stderr(), "runner stop: a second signal ended the cleanup");
+            }
+        }
+    } else {
+        cleanup.await;
+    }
     drop(bound);
     drop(lock);
     result
@@ -483,6 +517,11 @@ fn owner_uid(directory: &Path) -> io::Result<u32> {
 mod tests {
     use super::*;
 
+    /// A stop channel no signal ever reaches.
+    fn unstopped() -> tokio::sync::mpsc::Receiver<()> {
+        tokio::sync::mpsc::channel(1).1
+    }
+
     fn service(root: &Path) -> RunnerService {
         RunnerService::new(
             plakous_tools::ExecutionEnvironment::host(
@@ -502,6 +541,134 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    /// Starts and promotes a job that runs `prelude`, records its process
+    /// group's leader and sleeps; returns that leader.
+    async fn sleeping_job(
+        port: &plakous_tools::internal::runner::RunnerSessions,
+        root: &Path,
+        prelude: &str,
+    ) -> rustix::process::Pid {
+        use plakous_tools::{
+            JoinedProcessCommand, JoinedProcessStartRequest, JoinedProcessTerminalMode,
+            OperationClass, OperationContext,
+        };
+        let leader = root.join("job.pid");
+        let script = format!(
+            "{prelude} echo $$ > '{}.new'; mv '{0}.new' '{0}'; exec sleep 300",
+            leader.display()
+        );
+        let request = JoinedProcessStartRequest::new(
+            JoinedProcessCommand::literal(
+                crate::service::test_program("sh"),
+                ["-c".to_owned(), script],
+            )
+            .unwrap(),
+            ".",
+            Vec::new(),
+            true,
+            JoinedProcessTerminalMode::Pipes,
+        )
+        .unwrap();
+        let control = OperationContext::new(plakous_model::CancellationToken::new()).with_class(
+            OperationClass::EffectCall {
+                call_id: "00000000-0000-0000-0000-000000000006".parse().unwrap(),
+                attempt_id: "00000000-0000-0000-0000-000000000007".parse().unwrap(),
+            },
+        );
+        let process = port.start(request, control).await.unwrap();
+        port.promote(process).await.unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(pid) = std::fs::read_to_string(&leader) {
+                return rustix::process::Pid::from_raw(pid.trim().parse().unwrap()).unwrap();
+            }
+            assert!(Instant::now() < until, "the job did not start");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    fn group_alive(leader: rustix::process::Pid) -> bool {
+        rustix::process::test_kill_process_group(leader).is_ok()
+    }
+
+    async fn bound(socket: &Path) {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !socket.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    /// A stop signal ends a daemon whose job runs: the job's process group
+    /// is gone, the socket is removed and the next daemon takes the lock at
+    /// once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stop_signal_stops_the_jobs_and_frees_the_socket_and_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let (runner, _link, port, _) =
+            crate::service::native_job_ack_tests::port(root.path()).await;
+        let socket = root.path().join("run/runner.sock");
+        let (signals, stop) = tokio::sync::mpsc::channel(2);
+        let serving = tokio::spawn({
+            let socket = socket.clone();
+            async move { serve_socket(runner, &socket, Duration::from_secs(300), stop).await }
+        });
+        bound(&socket).await;
+        let leader = sleeping_job(&port, root.path(), "").await;
+        assert!(group_alive(leader));
+        signals.send(()).await.unwrap();
+        tokio::time::timeout(STOP_CLEANUP_BOUND, serving)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(!group_alive(leader), "the job outlived its daemon");
+        assert!(!socket.exists());
+
+        let (signals, stop) = tokio::sync::mpsc::channel(2);
+        let next = tokio::spawn({
+            let socket = socket.clone();
+            let runner = service(root.path());
+            async move { serve_socket(runner, &socket, Duration::from_secs(300), stop).await }
+        });
+        bound(&socket).await;
+        signals.send(()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), next)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
+    /// A second stop signal ends the cleanup without waiting for a job that
+    /// ignores SIGTERM, which the first one would wait out until SIGKILL.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_second_stop_signal_ends_the_cleanup_at_once() {
+        let root = tempfile::tempdir().unwrap();
+        let (runner, _link, port, _) =
+            crate::service::native_job_ack_tests::port(root.path()).await;
+        let socket = root.path().join("run/runner.sock");
+        let (signals, stop) = tokio::sync::mpsc::channel(2);
+        let serving = tokio::spawn({
+            let socket = socket.clone();
+            async move { serve_socket(runner, &socket, Duration::from_secs(300), stop).await }
+        });
+        bound(&socket).await;
+        let leader = sleeping_job(&port, root.path(), "trap '' TERM;").await;
+        signals.send(()).await.unwrap();
+        signals.send(()).await.unwrap();
+        tokio::time::timeout(Duration::from_millis(500), serving)
+            .await
+            .unwrap_or_else(|_| panic!("the second signal waited for the cleanup"))
+            .unwrap()
+            .unwrap();
+        assert!(group_alive(leader), "the cleanup was not cut short");
+        assert!(!socket.exists());
+        let _ = rustix::process::kill_process_group(leader, rustix::process::Signal::KILL);
     }
 
     #[test]
@@ -529,7 +696,12 @@ mod tests {
         }
         let root = tempfile::tempdir().unwrap();
         let socket = root.path().join("run/runner.sock");
-        let serving = serve_socket(service(root.path()), &socket, Duration::from_secs(300));
+        let serving = serve_socket(
+            service(root.path()),
+            &socket,
+            Duration::from_secs(300),
+            unstopped(),
+        );
         tokio::pin!(serving);
         tokio::select! {
             result = &mut serving => panic!("daemon ended before binding: {result:?}"),
@@ -581,7 +753,7 @@ mod tests {
         let version = runner.hello().version.clone();
         let serving = tokio::spawn({
             let socket = socket.clone();
-            async move { serve_socket(runner, &socket, grace).await }
+            async move { serve_socket(runner, &socket, grace, unstopped()).await }
         });
         while !socket.exists() {
             assert!(!serving.is_finished());
@@ -653,7 +825,12 @@ mod tests {
         for replacement in [false, true] {
             let root = tempfile::tempdir().unwrap();
             let socket = root.path().join("run/runner.sock");
-            let serving = serve_socket(service(root.path()), &socket, Duration::from_secs(300));
+            let serving = serve_socket(
+                service(root.path()),
+                &socket,
+                Duration::from_secs(300),
+                unstopped(),
+            );
             tokio::pin!(serving);
             tokio::select! {
                 biased;
@@ -701,7 +878,7 @@ mod tests {
             },
         )
         .unwrap();
-        let acquire = serve_socket(service, &socket, Duration::from_secs(1));
+        let acquire = serve_socket(service, &socket, Duration::from_secs(1), unstopped());
         tokio::pin!(acquire);
         tokio::select! {
             biased;
@@ -740,7 +917,7 @@ mod tests {
         let run = long.join("run");
         let socket = run.join("runner.sock");
         let Err(DaemonError::Io(refused)) =
-            serve_socket(service(root.path()), &socket, Duration::ZERO).await
+            serve_socket(service(root.path()), &socket, Duration::ZERO, unstopped()).await
         else {
             panic!("an overlong socket path was served");
         };
@@ -805,6 +982,7 @@ mod tests {
             service,
             &theirs.join("plak-runner-test.sock"),
             Duration::ZERO,
+            unstopped(),
         )
         .await
         else {

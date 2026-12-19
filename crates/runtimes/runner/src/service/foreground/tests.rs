@@ -879,7 +879,13 @@ async fn socket_link(
     let serving = {
         let (service, socket) = (service.clone(), socket.clone());
         tokio::spawn(async move {
-            crate::daemon::serve_socket(service, &socket, Duration::from_secs(300)).await
+            crate::daemon::serve_socket(
+                service,
+                &socket,
+                Duration::from_secs(300),
+                tokio::sync::mpsc::channel(1).1,
+            )
+            .await
         })
     };
     // The socket file appears at bind(), before listen(); retry until the

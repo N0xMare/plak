@@ -13,7 +13,7 @@ Cloudflare Access, so pairing answers `501` and runner presence reads unknown.
 
 | Verb | What it does |
 | --- | --- |
-| `serve` | Runs this machine's runner daemon in the foreground until it is idle. |
+| `serve` | Runs this machine's runner daemon in the foreground until it is idle, or until SIGTERM or Ctrl-C stops it and its jobs. |
 | `connect --edge` | Runs the outbound edge uplink to the relay, reconnecting with backoff. It starts the daemon when an authenticated host asks to bind. |
 | `connect --stdio` | Bridges standard input and output to the daemon, starting it detached when none answers. |
 | `allow <host_id> [--edge-key KEY]` | Adds a host's home ID to this runner's allowlist in `runner.toml`, and with `--edge-key` pins that host's edge public key. |
@@ -135,6 +135,9 @@ On Linux, under a systemd user service, the daemon it starts on demand runs as
 a separate transient service (systemd 254 or newer), so restarting the uplink
 does not stop the daemon or its jobs. Under launchd on macOS, set
 `AbandonProcessGroup` to true or supervise `plak-runner serve` separately.
+SIGTERM or Ctrl-C stops the daemon and every job it runs, within 15 seconds;
+a second signal, sent once the first has arrived, ends that cleanup at once. Hosts then report those jobs as of
+unknown outcome.
 
 ### 4. Pair
 
@@ -261,7 +264,8 @@ for lock in ~/.plak/runner/builds/v10-*/run/s.lock; do
 done
 ```
 
-The daemon exits at once on the signal and stops none of its jobs. A job it
+A daemon built before the daemon handled the stop signal, as every protocol
+10 daemon was, exits at once on it and stops none of its jobs. A job it
 still runs keeps running on its own, with no time limit, and no host can read
 its output or stop it any more. Each job leads its own process group, so stop
 one that `pgrep -P` listed with `kill -- -<job pid>`. Results no host has read are lost. The

@@ -3050,7 +3050,16 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   socket directory only under an existing parent; never recreate home. On
   shutdown close connections, fence starts, cancel and boundedly drain calls,
   then resnapshot cleanup. Remove only its own socket. Host link loss alone does
-  not stop the daemon or promoted jobs. The stdio bridge connects or starts once
+  not stop the daemon or promoted jobs. SIGTERM or SIGINT stops serving at
+  once and runs that shutdown, which stops every job (SIGTERM to its process
+  group, SIGKILL after 1 second), removes the socket and releases the lock.
+  A signal bounds the shutdown at 15 seconds
+  (`plakous::runner::daemon::STOP_CLEANUP_BOUND`), even when a configured
+  cleanup duration is longer, so a service manager's stop timeout holds; a
+  second signal delivered after the first ends it at once. A job stopped so leaves no terminal: to its
+  host it is a job of an earlier instance, of unknown outcome. The uplink's
+  transient systemd unit uses `KillMode=mixed`, so a unit stop signals only
+  the daemon. The stdio bridge connects or starts once
   and waits for listen; flush every daemon answer even if host input ended. Bind
   refusal reaches the host before failed calls return, then the bridge exits
   without waiting for stdin. Serve, connect and ps refuse overlong paths before

@@ -42,7 +42,7 @@ mod foreground;
 mod job_terminals;
 mod link_activity;
 #[cfg(test)]
-mod native_job_ack_tests;
+pub(crate) mod native_job_ack_tests;
 pub(crate) mod qualification;
 #[cfg(test)]
 mod quiet_workspace_tests;
@@ -54,7 +54,7 @@ mod workspace_restart_tests;
 /// A test program found on `PATH`, as the host backend resolves a bare
 /// name, since a literal joined command must name an absolute executable.
 #[cfg(test)]
-fn test_program(name: &str) -> PathBuf {
+pub(crate) fn test_program(name: &str) -> PathBuf {
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
         .map(|directory| directory.join(name))
         .find(|candidate| candidate.is_file())

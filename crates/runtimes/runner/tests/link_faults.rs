@@ -171,9 +171,14 @@ async fn run_daemon(directory: &Path, lease: Duration) {
         },
     )
     .unwrap();
-    daemon::serve_socket(service, &socket(directory), Duration::from_secs(600))
-        .await
-        .unwrap();
+    daemon::serve_socket(
+        service,
+        &socket(directory),
+        Duration::from_secs(600),
+        tokio::sync::mpsc::channel(1).1,
+    )
+    .await
+    .unwrap();
 }
 
 async fn run_host(directory: &Path) {

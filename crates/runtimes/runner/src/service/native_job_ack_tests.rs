@@ -85,7 +85,7 @@ async fn native_job_ack_keeps_running_and_consumes_terminal_once() {
     );
 }
 
-async fn port(
+pub(crate) async fn port(
     root: &Path,
 ) -> (
     RunnerService,

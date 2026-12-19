@@ -36,7 +36,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Serve this machine's runner daemon in the foreground until it is idle.
+    /// Serve this machine's runner daemon in the foreground until it is idle
+    /// or SIGTERM or Ctrl-C stops it and its jobs.
     Serve,
     /// Bridge to the daemon (`--stdio`, what a host's ssh runs) or run the
     /// outbound edge uplink (`--edge`).
@@ -136,7 +137,13 @@ fn run(command: Command) -> plakd_runner::Result<()> {
             plakd_runner::Failure::new(format!("the runner runtime did not start: {error}"))
         })?;
     match command {
-        Command::Serve => runtime.block_on(machine::serve(&machine)),
+        Command::Serve => {
+            let served = runtime.block_on(machine::serve(&machine));
+            // A stop's cleanup cut short at its bound may leave a job stop
+            // in a blocking task; the daemon exits without it.
+            runtime.shutdown_background();
+            served
+        }
         Command::Connect { edge: true, .. } => {
             runtime.block_on(plakd_runner::edge::uplink(&machine))
         }

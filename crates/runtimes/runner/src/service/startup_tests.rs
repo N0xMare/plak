@@ -86,7 +86,12 @@ async fn a_daemon_reloads_owner_floors_recorded_before_it_took_the_lock() {
         owner: owner(3),
         holder: "destination".into(),
     };
-    let serving = crate::daemon::serve_socket(service.clone(), &socket, Duration::from_secs(300));
+    let serving = crate::daemon::serve_socket(
+        service.clone(),
+        &socket,
+        Duration::from_secs(300),
+        mpsc::channel(1).1,
+    );
     tokio::pin!(serving);
     tokio::select! {
         biased;
@@ -144,7 +149,7 @@ async fn unreadable_owner_floors_refuse_to_serve() {
         }
         let socket = root.path().join("run/runner.sock");
         assert!(matches!(
-            crate::daemon::serve_socket(service, &socket, Duration::ZERO).await,
+            crate::daemon::serve_socket(service, &socket, Duration::ZERO, mpsc::channel(1).1).await,
             Err(crate::daemon::DaemonError::Io(_))
         ));
         assert!(!socket.exists());

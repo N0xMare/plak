@@ -73,8 +73,10 @@ impl Machine {
     }
 }
 
-/// `runner serve`: the daemon, in the foreground, until it is idle.
+/// `runner serve`: the daemon, in the foreground, until it is idle or a
+/// SIGTERM or Ctrl-C stops it and its jobs.
 pub async fn serve(machine: &Machine) -> Result<()> {
+    let stop = stop_signals()?;
     let home = machine.runner_home();
     // Before anything is written for the daemon: a path the platform cannot
     // bind leaves nothing behind.
@@ -153,11 +155,36 @@ pub async fn serve(machine: &Machine) -> Result<()> {
         },
     )
     .map_err(|error| Failure::new(format!("the runner did not start: {error}")))?;
-    match daemon::serve_socket(service, &socket, config.idle_exit()).await {
+    match daemon::serve_socket(service, &socket, config.idle_exit(), stop).await {
         // One daemon per user and build is enough.
         Ok(()) | Err(daemon::DaemonError::AlreadyServing(_)) => Ok(()),
         Err(error) => Err(Failure::new(error.to_string())),
     }
+}
+
+/// One value per SIGTERM or SIGINT, from the moment the daemon starts, so a
+/// stop sent while it prepares is not lost.
+fn stop_signals() -> Result<tokio::sync::mpsc::Receiver<()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let handler = |kind| {
+        signal(kind).map_err(|error| Failure::new(format!("the runner signal handler: {error}")))
+    };
+    let mut terminate = handler(SignalKind::terminate())?;
+    let mut interrupt = handler(SignalKind::interrupt())?;
+    let (signals, stop) = tokio::sync::mpsc::channel(2);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                Some(()) = terminate.recv() => {}
+                Some(()) = interrupt.recv() => {}
+                else => return,
+            }
+            if signals.send(()).await.is_err() {
+                return;
+            }
+        }
+    });
+    Ok(stop)
 }
 
 fn host_allowlist(home: RunnerHome) -> Arc<dyn Fn(&str) -> bool + Send + Sync> {
@@ -446,6 +473,9 @@ fn managed_edge_command(
             "--user",
             "--collect",
             "--property=Type=exec",
+            // A stop signals the daemon alone, which stops its jobs; the
+            // rest of the unit is killed only at the manager's timeout.
+            "--property=KillMode=mixed",
             "--expand-environment=no",
             "--unit",
         ])
