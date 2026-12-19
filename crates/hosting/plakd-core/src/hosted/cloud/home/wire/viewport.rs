@@ -45,8 +45,8 @@ pub enum LineDelta {
 /// Text before it is assigned to a v14 presentation row.
 #[derive(Deserialize, Serialize)]
 pub struct LiveText {
-    turn: String,
-    text: String,
+    pub(in crate::hosted::cloud::home) turn: String,
+    pub(in crate::hosted::cloud::home) text: String,
 }
 
 // Native provisional rows also use the upper half of the key space, away
@@ -363,14 +363,14 @@ struct AgentMark {
 }
 
 /// One refresh of an open agent transcript on the root attachment.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct AgentRead {
-    attachment: AttachmentId,
-    generation: String,
-    seq: u64,
+    pub(in crate::hosted::cloud::home) attachment: AttachmentId,
+    pub(in crate::hosted::cloud::home) generation: String,
+    pub(in crate::hosted::cloud::home) seq: u64,
     /// The mark the last view returned, as it returned it; `None` asks for
     /// a baseline: a fresh open or a resync.
-    mark: Option<String>,
+    pub(in crate::hosted::cloud::home) mark: Option<String>,
 }
 
 impl AgentRead {
@@ -397,12 +397,12 @@ impl AgentRead {
 }
 
 /// Frames for an open agent transcript and what the socket keeps after them.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 pub struct AgentView {
-    seq: u64,
+    pub(in crate::hosted::cloud::home) seq: u64,
     /// Opaque to the socket, so row keys above 2^53 survive JavaScript.
-    mark: String,
-    frames: Vec<String>,
+    pub(in crate::hosted::cloud::home) mark: String,
+    pub(in crate::hosted::cloud::home) frames: Vec<String>,
 }
 
 impl Viewport<'_> {

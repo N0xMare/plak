@@ -5,7 +5,8 @@ use base64::Engine as _;
 use js_sys::{Array, Function, Promise};
 use plakd_core::digest_parts;
 use plakd_core::home::socket::{
-    ForkRequest, HomeBinding, HomeHost, HomeSockets, NodeRequest, ProcessStop, Submitted,
+    Changed, ForkRequest, HomeBinding, HomeHost, HomeSockets, NodeRequest, Noted, ProcessStop,
+    Submitted,
 };
 use plakd_core::home::wire;
 use plakd_core::home::{
@@ -307,67 +308,14 @@ impl HomeActivation {
         encode(&self.run(|home| home.directory())?)
     }
 
-    /// The request id and the binding's action for one message; `hello`
-    /// and the requests Home routes itself are `routed`.
+    /// The request id of one message, `null` for `hello` and frames
+    /// without one.
     pub fn wire_input(&self, line: &str, hello: bool) -> JsResult<String> {
         self.admitted()?;
         if hello {
-            return encode(&json!({"id": null, "kind": "routed"}));
+            return encode(&json!({"id": null}));
         }
         encode(&wire::dispatch(line)?)
-    }
-
-    pub fn wire_reply(id: u64, reply: &str) -> JsResult<String> {
-        Ok(wire::reply(id, reply)?)
-    }
-
-    pub fn wire_watch(&self, watch: &str) -> JsResult<String> {
-        Ok(wire::watch(
-            self.run(|home| home.directory())?,
-            &serde_json::from_str(watch)?,
-        )?)
-    }
-
-    pub fn wire_live(attachment: u64, seq: u64, deltas: &str) -> JsResult<String> {
-        encode(&wire::live(attachment, seq, serde_json::from_str(deltas)?)?)
-    }
-
-    pub fn wire_live_text(attachment: u64, seq: u64, offset: u64, delta: &str) -> JsResult<String> {
-        Ok(wire::live_text(
-            attachment,
-            seq,
-            offset,
-            serde_json::from_str(delta)?,
-        )?)
-    }
-
-    pub fn wire_request_wait(attachment: u64, seq: u64, slots: Option<String>) -> JsResult<String> {
-        Ok(wire::request_wait(attachment, seq, slots)?)
-    }
-
-    pub fn wire_detached(attachment: u64) -> JsResult<String> {
-        Ok(wire::detached(attachment)?)
-    }
-
-    pub fn wire_queue(attachment: u64, seq: u64, items: &str) -> JsResult<String> {
-        Ok(wire::queue_snapshot(attachment, seq, items)?)
-    }
-
-    pub fn wire_queue_edit(
-        attachment: u64,
-        seq: u64,
-        id: String,
-        applied: bool,
-    ) -> JsResult<String> {
-        Ok(wire::queue_edit(attachment, seq, id, applied)?)
-    }
-
-    pub fn wire_topology(attachment: u64, seq: u64, tree: &str) -> JsResult<String> {
-        Ok(wire::topology_snapshot(
-            attachment,
-            seq,
-            serde_json::from_str(tree)?,
-        )?)
     }
 
     /// Prunes aged control replay fences and staged blobs.
@@ -701,6 +649,12 @@ extern "C" {
     fn edit_queue(this: &HomePlatform, line: &str, edit: &str) -> Promise;
     #[wasm_bindgen(method)]
     fn sleep(this: &HomePlatform, ms: u32) -> Promise;
+    /// The object's open sockets.
+    #[wasm_bindgen(method, catch)]
+    fn sockets(this: &HomePlatform) -> JsCall<Array>;
+    /// Has the object's alarm run by `at`, Unix milliseconds.
+    #[wasm_bindgen(method)]
+    fn arm(this: &HomePlatform, at: f64) -> Promise;
     /// What `method` of the object `name` in `binding` answered for `args`:
     /// text as it is, null, or anything else as JSON text.
     #[wasm_bindgen(method)]
@@ -808,6 +762,42 @@ impl HomeHost for SocketHost {
 
     fn topology<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
         Box::pin(self.call("TREE", &format!("tree:{tree}"), "topology", &[]))
+    }
+
+    fn wire_agent<'a>(
+        &'a self,
+        tree: &'a str,
+        agent: &'a str,
+        read: &'a str,
+    ) -> LocalFuture<'a, Result<Option<String>>> {
+        let args = [agent.into(), read.into()];
+        Box::pin(self.call("TREE", &format!("tree:{tree}"), "wireAgent", &args))
+    }
+
+    fn queue<'a>(&'a self, line: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
+        Box::pin(self.call("LINE", line, "queue", &[]))
+    }
+
+    fn sockets(&self) -> Result<Vec<JsValue>> {
+        let sockets = self
+            .platform
+            .sockets()
+            .map_err(|_| Error::Protocol("the object's sockets could not be read"))?;
+        Ok(sockets.iter().collect())
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "an alarm deadline in Unix milliseconds is below 2^53"
+    )]
+    fn arm(&self, at_ms: i64) -> LocalFuture<'_, Result<()>> {
+        let armed = JsFuture::from(self.platform.arm(at_ms as f64));
+        Box::pin(async move {
+            armed
+                .await
+                .map(drop)
+                .map_err(|_| Error::Protocol("the alarm could not be set"))
+        })
     }
 
     fn wire_attach<'a>(
@@ -1054,11 +1044,82 @@ pub struct HomeWire(Rc<HomeSockets<SocketHost>>);
 #[wasm_bindgen]
 impl HomeWire {
     /// Routes one admitted message from `socket`; `hello` before the
-    /// connection is welcomed. Answers false for a request the binding
-    /// still routes itself.
-    pub async fn route(&self, socket: JsValue, line: String, hello: bool) -> JsResult<bool> {
+    /// connection is welcomed, `duplicate` while a request with its id is
+    /// in flight.
+    pub async fn route(
+        &self,
+        socket: JsValue,
+        line: String,
+        hello: bool,
+        duplicate: bool,
+    ) -> JsResult<()> {
         let sockets = self.0.clone();
-        Ok(sockets.route(&socket, &line, hello).await?)
+        Ok(sockets.route(&socket, &line, hello, duplicate).await?)
+    }
+
+    /// Refreshes `socket` for what changed since its last refresh: its
+    /// node's commits, `live` text, its `queue`, the directory (`changed`,
+    /// with the one `tree` that changed, if one did) or a `released` tree.
+    /// Answers whether it did anything.
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "each flag is a change the binding noted for this socket"
+    )]
+    pub async fn refresh(
+        &self,
+        socket: JsValue,
+        node: bool,
+        live: bool,
+        queue: bool,
+        changed: bool,
+        tree: Option<String>,
+        released: bool,
+    ) -> JsResult<bool> {
+        let sockets = self.0.clone();
+        let noted = Noted {
+            committed: node,
+            live,
+            queue,
+            changed: changed.then(|| tree.map_or(Changed::Many, Changed::Tree)),
+            released,
+        };
+        Ok(sockets.refresh(&socket, noted).await?)
+    }
+
+    /// Keeps a line's live batch (`deltas`, JSON) of `revision`; answers
+    /// the Line's reply kind.
+    pub fn project_deltas(
+        &self,
+        tree: &str,
+        line: &str,
+        revision: u64,
+        deltas: &str,
+    ) -> JsResult<String> {
+        Ok(self
+            .0
+            .project_deltas(tree, line, revision, deltas)?
+            .to_owned())
+    }
+
+    /// What `line` of `tree` streamed past `after` (JSON).
+    pub fn live_deltas(&self, tree: &str, line: &str, after: Option<u64>) -> String {
+        self.0.live_deltas(tree, line, after)
+    }
+
+    /// The model request wait of `line` of `tree` (JSON), or `null`.
+    pub fn live_wait(&self, tree: &str, line: &str) -> String {
+        self.0.live_wait(tree, line)
+    }
+
+    /// Keeps a root line's queue `view` (JSON) at `mark` (JSON); answers
+    /// the Line's reply kind.
+    pub fn queue_changed(&self, tree: &str, line: &str, mark: &str, view: &str) -> String {
+        self.0.queue_changed(tree, line, mark, view).to_owned()
+    }
+
+    /// Forgets what a closed `line` of `tree`, or the closed tree, sent.
+    pub fn forget_live(&self, tree: &str, line: Option<String>) {
+        self.0.forget_live(tree, line.as_deref());
     }
 
     /// Drops what a closed `socket` was uploading.

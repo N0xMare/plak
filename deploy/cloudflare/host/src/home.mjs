@@ -7,7 +7,7 @@ import wasm from "../plakd_cloudflare_bg.wasm";
 import { binaryId } from "../binary-id.mjs";
 import { RedeliveryFailures, objectStub, openRunnerLeg, redeliveryDelay, socketHost, sqlHost } from "../adapters.mjs";
 import { readGatewayAccount, readGatewayAccounts, readGatewayStatus } from "../gateway.mjs";
-import { WireSockets, validMark } from "./wire.mjs";
+import { WireSockets } from "./wire.mjs";
 
 const DECODER = new TextDecoder("utf-8", { fatal: true });
 
@@ -51,8 +51,6 @@ const IMPORT_CHUNK = 128 * 1024;
 const IMPORT_BYTES = 32 * 1024 * 1024;
 // Keys one storage get, put or delete may name.
 const STORAGE_KEYS = 128;
-const LIVE_BATCH_BYTES = 64 * 1024;
-const LIVE_STREAM_LIMIT = 64;
 const LINE_OWNER_LIMIT = 256;
 const ENCODER = new TextEncoder();
 const RETRY_MS = 2_000;
@@ -214,8 +212,6 @@ export class Home extends DurableObject {
     #ready;
     #activation;
     #wire;
-    #liveDeltas = new Map();
-    #liveWaits = new Map();
     #lineOwners = new Map();
     #catalogs = new SharedCatalogs();
     #failures;
@@ -612,15 +608,10 @@ export class Home extends DurableObject {
         const kind = JSON.parse(this.#activation.project_directory(encoded));
         if (kind === "applied") {
             if (frame.body === null || frame.body?.status === "closed") {
-                for (const live of [this.#liveDeltas, this.#liveWaits]) {
-                    for (const [key, held] of live) {
-                        if (held.tree === frame.stream.src) live.delete(key);
-                    }
-                }
                 for (const key of this.#lineOwners.keys()) {
                     if (JSON.parse(key)[0] === frame.stream.src) this.#lineOwners.delete(key);
                 }
-                this.#wire.forgetQueues(frame.stream.src);
+                this.#wire.forgetLive(frame.stream.src);
             }
             for (const line of closedLines) this.closeLiveStream(frame.stream.src, line);
             this.#wire.refresh(frame.stream.src.slice(5), true);
@@ -669,63 +660,12 @@ export class Home extends DurableObject {
         const owned = this.#owns(key, tree, line);
         // A closure while the check was pending also refuses.
         if (!await owned || this.#lineOwners.get(key) !== owned) return { kind: "refused" };
-        const [chunk] = deltas;
-        if (deltas.length === 1 && (chunk?.kind === "queued" || chunk?.kind === "started")) {
-            return { kind: this.#requestWait(tree, key, revision, chunk) };
-        }
-        const previous = this.#liveDeltas.get(key);
-        if (previous && revision <= previous.revision) return { kind: "unchanged" };
-        this.#liveDeltas.delete(key);
-        if (this.#liveDeltas.size >= LIVE_STREAM_LIMIT) {
-            this.#liveDeltas.delete(this.#liveDeltas.keys().next().value);
-        }
-        const oversized = ENCODER.encode(JSON.stringify(deltas)).byteLength > LIVE_BATCH_BYTES;
-        let prefix;
-        if (!oversized && deltas.length === 1 && chunk?.kind === "text"
-            && typeof chunk.text === "string" && typeof chunk.turn === "string" && chunk.turn.length <= 128) {
-            const prior = previous?.prefix;
-            const size = ENCODER.encode(chunk.text).byteLength;
-            // A Line numbers each model response's text as its own segment,
-            // so a later round's text starts a new live row instead of
-            // extending committed prose; a settled segment is committed or
-            // about to be. An unnumbered chunk is a Line that predates
-            // segments: a commit absorbs the text it sent before it.
-            const segment = Number.isSafeInteger(chunk.segment) ? chunk.segment : null;
-            const settled = chunk.settled === true;
-            prefix = prior?.turn === chunk.turn && prior.segment === segment && revision === previous.revision + 1
-                && prior.bytes + size <= LIVE_BATCH_BYTES
-                ? { start: prior.start, turn: chunk.turn, segment, settled, text: prior.text + chunk.text,
-                    bytes: prior.bytes + size }
-                : { start: revision, turn: chunk.turn, segment, settled, text: chunk.text, bytes: size };
-        }
-        this.#liveDeltas.set(key, { tree, revision, deltas: oversized ? null : deltas, prefix });
-        this.#wire.refresh(tree.slice(5), false, true);
-        return { kind: oversized ? "snapshot_required" : "applied" };
-    }
-
-    /**
-     * Whether a Line's turn waits for a slot in its account's request
-     * budget (`queued`, with the budget's label) or went on (`started`).
-     * Latest-wins per line, in a revision sequence apart from its text.
-     */
-    #requestWait(tree, key, revision, { kind, turn, slots }) {
-        if (typeof turn !== "string" || turn.length > 128
-            || (kind === "queued" && (typeof slots !== "string" || slots.length > 128))) return "refused";
-        const previous = this.#liveWaits.get(key);
-        if (previous && revision <= previous.revision) return "unchanged";
-        this.#liveWaits.delete(key);
-        if (this.#liveWaits.size >= LIVE_STREAM_LIMIT) {
-            this.#liveWaits.delete(this.#liveWaits.keys().next().value);
-        }
-        this.#liveWaits.set(key, { tree, revision, turn, slots: kind === "queued" ? slots : null });
-        this.#wire.refresh(tree.slice(5), false, true);
-        return "applied";
+        return { kind: this.#wire.deltasChanged(tree, line, revision, deltas) };
     }
 
     /** The turn and budget label `line`'s model request waits on, or null. */
     liveWait(tree, line) {
-        const wait = this.#liveWaits.get(liveKey(tree, line));
-        return wait && wait.slots !== null ? { turn: wait.turn, slots: wait.slots } : null;
+        return this.#wire.liveWait(tree, line);
     }
 
     /**
@@ -737,17 +677,14 @@ export class Home extends DurableObject {
         if (admission.kind !== "admitted") return admission;
         if (typeof tree !== "string" || !tree.startsWith("tree:") || tree.length <= 5 || tree.length > 64
             || typeof line !== "string" || !line.startsWith("line:") || line.length <= 5 || line.length > 64
-            || !validMark(mark) || !Array.isArray(queue?.items)) return { kind: "refused" };
-        const key = JSON.stringify({ items: queue.items, paused: Boolean(queue.paused) });
-        return { kind: this.#wire.queueChanged(tree, line, mark, key) ? "applied" : "unchanged" };
+            || !Array.isArray(queue?.items)) return { kind: "refused" };
+        return { kind: this.#wire.queueChanged(tree, line, mark, queue) };
     }
 
     /** Internal hook for a closed line; a later attachment needs a fresh baseline. */
     closeLiveStream(tree, line) {
-        this.#liveDeltas.delete(liveKey(tree, line));
-        this.#liveWaits.delete(liveKey(tree, line));
         this.#lineOwners.delete(liveKey(tree, line));
-        this.#wire.forgetQueues(tree, line);
+        this.#wire.forgetLive(tree, line);
     }
 
     /** W15 reads an attached line's newest batch; a missed sequence requires a snapshot. */
@@ -755,17 +692,7 @@ export class Home extends DurableObject {
         const admission = await this.#ready;
         if (admission.kind !== "admitted") return admission;
         if (!this.#allows(identity)) return { kind: "refused" };
-        const latest = this.#liveDeltas.get(liveKey(tree, line));
-        if (!Number.isSafeInteger(after) || after < 0 || !latest) {
-            return { kind: "snapshot_required" };
-        }
-        if (latest.revision <= after) return { kind: "unchanged" };
-        // A gap may still have a bounded raw-text segment to re-seed against
-        // the committed baseline.
-        if (latest.revision > after + 1 || latest.deltas === null) {
-            return { kind: "snapshot_required", revision: latest.revision, prefix: latest.prefix };
-        }
-        return { kind: "deltas", revision: latest.revision, deltas: latest.deltas, prefix: latest.prefix };
+        return this.#wire.liveDeltas(tree, line, after);
     }
 
     async #gatewayStatusResponse(refreshDue = false) {

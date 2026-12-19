@@ -8,7 +8,7 @@ use crate::hosted::cloud::line::QueueEdit;
 use plakd_wire_types::v14;
 use plakd_wire_types::views::transcript::TranscriptScope;
 use plakd_wire_types::{SessionIntent, wire};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use wire::{AttachmentId, NodeAddress, RequestId, RequestRefusal, WireError};
 
 use super::{
@@ -19,7 +19,9 @@ use super::{
 pub(super) use directory::DirectoryWatch;
 pub use directory::{DirectoryRead, GatewayAccount, list, options, watch};
 pub(crate) use viewport::draft_accepted;
-pub(in crate::hosted::cloud) use viewport::{AgentCursor, HistoryRead, Viewport};
+pub(in crate::hosted::cloud) use viewport::{
+    AgentCursor, HistoryRead, LineDelta, LiveText, Viewport,
+};
 pub use viewport::{
     AgentRead, AgentView, AttachmentRead, AttachmentView, call_detail, live, live_text,
     prompt_correlation_reset, queue_edit, queue_snapshot, request_wait, topology_snapshot,
@@ -43,12 +45,8 @@ pub(super) struct ImageMeta {
     pub(super) media_type: String,
 }
 
-/// Transport action after decoding a protocol-14 frame.
-#[derive(Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub(super) enum Action {
-    /// A request Home routes itself; the binding passes the frame on.
-    Routed,
+/// A decoded request, routed by [`super::socket::HomeSockets`].
+pub(super) enum Request {
     /// Begin or resume an attachment against the owning Tree.
     Attach {
         node: NodeAddress,
@@ -59,8 +57,7 @@ pub(super) enum Action {
         attachment: AttachmentId,
         edit: QueueEdit,
     },
-    /// The existing client can explicitly request a replacement baseline,
-    /// of the root or of the agent transcript it has open.
+    /// Replace the baseline of the root, or of the open child transcript.
     Resync {
         attachment: AttachmentId,
         agent: Option<String>,
@@ -70,10 +67,6 @@ pub(super) enum Action {
         attachment: AttachmentId,
         agent: String,
     },
-}
-
-/// A request Home routes itself, by [`super::socket::HomeSockets`].
-pub(super) enum Request {
     /// Answer `text` at once, after refusing the blobs it discards.
     Reply { text: String, discard: Vec<String> },
     /// One uploaded binary chunk belonging to a forthcoming intent.
@@ -175,37 +168,9 @@ pub(super) enum Request {
 }
 
 impl Request {
-    fn reply(text: String, discard: Vec<String>) -> Step {
-        Step::Here(Self::Reply { text, discard })
+    fn reply(text: String, discard: Vec<String>) -> Self {
+        Self::Reply { text, discard }
     }
-}
-
-/// Who routes a decoded request.
-pub(super) enum Step {
-    /// Home, in Rust.
-    Here(Request),
-    /// The binding, from the action it is given.
-    Binding(Action),
-}
-
-impl From<Action> for Step {
-    fn from(action: Action) -> Self {
-        Self::Binding(action)
-    }
-}
-
-impl From<Request> for Step {
-    fn from(request: Request) -> Self {
-        Self::Here(request)
-    }
-}
-
-/// Preserve the full u64 request identity across the JS boundary.
-#[derive(Serialize)]
-pub struct Dispatch {
-    id: Option<String>,
-    #[serde(flatten)]
-    action: Action,
 }
 
 /// Admits the first protocol frame: the `welcome` frame, or the `refused`
@@ -243,52 +208,53 @@ fn expected_hello() -> wire::HandshakeRefusal {
     }
 }
 
-/// The request id of one admitted message and, for a request the binding
-/// still routes, its action; the requests Home routes are `routed`.
+/// Preserve the full u64 request identity across the JS boundary.
+#[derive(Serialize)]
+pub struct Dispatch {
+    id: Option<String>,
+}
+
+/// The request id of one admitted WebSocket text message.
 pub fn dispatch(line: &str) -> Result<Dispatch, WireError> {
-    let (id, step) = request(line)?;
+    let (id, _) = request(line)?;
     Ok(Dispatch {
         id: id.map(|id| id.to_string()),
-        action: match step {
-            Step::Here(_) => Action::Routed,
-            Step::Binding(action) => action,
-        },
     })
 }
 
 /// Decode one admitted WebSocket text message exactly as a v14 frame.
-pub(super) fn request(line: &str) -> Result<(Option<RequestId>, Step), WireError> {
+pub(super) fn request(line: &str) -> Result<(Option<RequestId>, Request), WireError> {
     use v14::{ClientFrame, ClientFrameV14, Op, OpV14};
     let (id, op) = match wire::decode_line::<ClientFrame>(line)? {
         ClientFrame::Draft(ClientFrameV14::Request { id, op }) => (id, *op),
         ClientFrame::Shared(frame) => {
-            let step = match frame.into_inner() {
-                wire::ClientFrame::Bye => Step::Here(Request::Close {
+            let request = match frame.into_inner() {
+                wire::ClientFrame::Bye => Request::Close {
                     text: text(&Frame::Bye)?,
                     code: 1000,
-                }),
-                wire::ClientFrame::Blob(blob) => Step::Here(Request::Blob(Chunk {
+                },
+                wire::ClientFrame::Blob(blob) => Request::Blob(Chunk {
                     blob: blob.id,
                     offset: blob.offset,
                     data: blob.data,
                     last: blob.last,
-                })),
+                }),
                 _ => return Err(WireError::Malformed("expected request".into())),
             };
-            return Ok((None, step));
+            return Ok((None, request));
         }
     };
-    let step = match op {
+    let request = match op {
         Op::Draft(OpV14::Attach { node, retained }) => {
             if crate::hosted::sessions::SessionNode::parse(&node.tree_id, &node.agent_id).is_err() {
                 let text = refused(id, RequestRefusal::UnknownNode)?;
                 return Ok((Some(id), Request::reply(text, Vec::new())));
             }
-            Action::Attach { node, retained }
+            Request::Attach { node, retained }
         }
         Op::Draft(OpV14::OlderHistory { attachment, cursor }) => {
             let read = HistoryRead::Older { cursor };
-            return Ok((Some(id), Request::History { attachment, read }.into()));
+            return Ok((Some(id), Request::History { attachment, read }));
         }
         Op::Draft(OpV14::ReadTranscriptRow {
             attachment,
@@ -296,21 +262,21 @@ pub(super) fn request(line: &str) -> Result<(Option<RequestId>, Step), WireError
             offset,
         }) => {
             let read = HistoryRead::Row { row, offset };
-            return Ok((Some(id), Request::History { attachment, read }.into()));
+            return Ok((Some(id), Request::History { attachment, read }));
         }
         Op::Draft(OpV14::AttachmentStatus { attachment }) => {
-            return Ok((Some(id), Request::Status { attachment }.into()));
+            return Ok((Some(id), Request::Status { attachment }));
         }
         Op::Shared(op) => return Ok((Some(id), operation(id, op.into_inner())?)),
     };
-    Ok((Some(id), step.into()))
+    Ok((Some(id), request))
 }
 
-fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
+fn operation(id: RequestId, op: wire::Op) -> Result<Request, WireError> {
     use wire::Op;
     Ok(match op {
         Op::Ping => return Ok(Request::reply(ok(id, Answer::Pong)?, Vec::new())),
-        Op::Detach { attachment } => return Ok(Request::Detach { attachment }.into()),
+        Op::Detach { attachment } => return Ok(Request::Detach { attachment }),
         Op::ListSessions {
             runner,
             workspace,
@@ -320,13 +286,12 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
                 runner,
                 workspace,
                 include_archived,
-            })
-            .into());
+            }));
         }
         Op::WatchSessions { include_archived } => {
-            return Ok(Request::Watch { include_archived }.into());
+            return Ok(Request::Watch { include_archived });
         }
-        Op::UnwatchSessions { attachment } => return Ok(Request::Unwatch { attachment }.into()),
+        Op::UnwatchSessions { attachment } => return Ok(Request::Unwatch { attachment }),
         Op::NewSession {
             profile: Some(_),
             template: Some(_),
@@ -357,19 +322,18 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
                 template,
                 model,
                 accounts,
-            })
-            .into());
+            }));
         }
-        Op::SessionOptions { workspace } => return Ok(Request::Options { workspace }.into()),
+        Op::SessionOptions { workspace } => return Ok(Request::Options { workspace }),
         Op::RenameSession { session, title } => {
-            return Ok(Request::Rename { session, title }.into());
+            return Ok(Request::Rename { session, title });
         }
         Op::ArchiveSession { session, archived } => {
-            return Ok(Request::Archive { session, archived }.into());
+            return Ok(Request::Archive { session, archived });
         }
-        Op::DeleteSession { session, .. } => return Ok(Request::Delete { session }.into()),
-        Op::StopSession { session } => return Ok(Request::Stop { session }.into()),
-        Op::ReleaseSession { session } => return Ok(Request::Release { session }.into()),
+        Op::DeleteSession { session, .. } => return Ok(Request::Delete { session }),
+        Op::StopSession { session } => return Ok(Request::Stop { session }),
+        Op::ReleaseSession { session } => return Ok(Request::Release { session }),
         Op::Intent {
             intent,
             attachment,
@@ -392,24 +356,22 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
             SessionIntent::Steer(draft) => {
                 return submit(id, attachment, client_id, SubmitMode::Steer, draft, blobs);
             }
-            SessionIntent::Interrupt => return Ok(Request::Interrupt { attachment }.into()),
+            SessionIntent::Interrupt => return Ok(Request::Interrupt { attachment }),
             SessionIntent::CloseTopologyNode { agent_id } => {
                 return Ok(Request::CloseNode {
                     attachment,
                     target: agent_id,
-                }
-                .into());
+                });
             }
             SessionIntent::InterruptTopologyNode { agent_id } => {
                 return Ok(Request::InterruptNode {
                     attachment,
                     target: agent_id,
-                }
-                .into());
+                });
             }
-            SessionIntent::StopAllTopology => return Ok(Request::StopAll { attachment }.into()),
+            SessionIntent::StopAllTopology => return Ok(Request::StopAll { attachment }),
             SessionIntent::RefreshTopologyTree | SessionIntent::OpenTopologyNavigator => {
-                return Ok(Request::Topology { attachment }.into());
+                return Ok(Request::Topology { attachment });
             }
             SessionIntent::MailTopologyNode {
                 agent_id,
@@ -422,8 +384,7 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
                     text: message,
                     urgent,
                     client_id,
-                }
-                .into());
+                });
             }
             SessionIntent::StopProcesses {
                 id: process,
@@ -433,7 +394,7 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
                 agent_id,
                 id: process,
             } => return stop_processes(id, attachment, Some(agent_id), process, false),
-            SessionIntent::Compact => return Ok(Request::Compact { attachment }.into()),
+            SessionIntent::Compact => return Ok(Request::Compact { attachment }),
             // The fork's own compaction is a separate request once it attaches.
             SessionIntent::ForkSession {
                 account,
@@ -444,8 +405,7 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
                         attachment,
                         client_id,
                         account,
-                    }
-                    .into());
+                    });
                 }
                 None => {
                     return Ok(Request::reply(
@@ -454,15 +414,15 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
                     ));
                 }
             },
-            SessionIntent::EditQueued { id, revision, text } => Action::Queue {
+            SessionIntent::EditQueued { id, revision, text } => Request::Queue {
                 attachment,
                 edit: QueueEdit::Edit { id, revision, text },
             },
-            SessionIntent::DeleteQueued { id, revision } => Action::Queue {
+            SessionIntent::DeleteQueued { id, revision } => Request::Queue {
                 attachment,
                 edit: QueueEdit::Delete { id, revision },
             },
-            SessionIntent::SendQueuedNow { id, revision } => Action::Queue {
+            SessionIntent::SendQueuedNow { id, revision } => Request::Queue {
                 attachment,
                 edit: QueueEdit::SendNow { id, revision },
             },
@@ -470,7 +430,7 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
                 id,
                 revision,
                 new_index,
-            } => Action::Queue {
+            } => Request::Queue {
                 attachment,
                 edit: QueueEdit::Move {
                     id,
@@ -478,16 +438,16 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
                     new_index,
                 },
             },
-            SessionIntent::ResumeQueueDrain => Action::Queue {
+            SessionIntent::ResumeQueueDrain => Request::Queue {
                 attachment,
                 edit: QueueEdit::Resume,
             },
-            SessionIntent::Recover => Action::Queue {
+            SessionIntent::Recover => Request::Queue {
                 attachment,
                 edit: QueueEdit::Recover,
             },
-            SessionIntent::Quit => return Ok(Request::Quit { attachment }.into()),
-            SessionIntent::ResyncTranscript { scope } => Action::Resync {
+            SessionIntent::Quit => return Ok(Request::Quit { attachment }),
+            SessionIntent::ResyncTranscript { scope } => Request::Resync {
                 attachment,
                 agent: match scope {
                     TranscriptScope::Root => None,
@@ -504,21 +464,19 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
                     session_id,
                     call_id,
                     agent_id,
-                }
-                .into());
+                });
             }
-            SessionIntent::OpenAgentTranscript { agent_id } => Action::OpenAgent {
+            SessionIntent::OpenAgentTranscript { agent_id } => Request::OpenAgent {
                 attachment,
                 agent: agent_id,
             },
             SessionIntent::CloseAgentTranscript => {
-                return Ok(Request::CloseAgent { attachment }.into());
+                return Ok(Request::CloseAgent { attachment });
             }
             _ => return Ok(Request::reply(not_supported(id)?, blobs)),
         },
         _ => return Ok(Request::reply(not_supported(id)?, Vec::new())),
-    }
-    .into())
+    })
 }
 
 /// A process is `<line>:p<number>` and an agent an exact agent id; anything
@@ -529,7 +487,7 @@ fn stop_processes(
     agent: Option<String>,
     process: Option<String>,
     interrupt: bool,
-) -> Result<Step, WireError> {
+) -> Result<Request, WireError> {
     if agent
         .as_ref()
         .is_some_and(|agent| agent.is_empty() || agent.len() > 128)
@@ -545,8 +503,7 @@ fn stop_processes(
         agent,
         process,
         interrupt,
-    }
-    .into())
+    })
 }
 
 fn submit(
@@ -556,7 +513,7 @@ fn submit(
     mode: SubmitMode,
     draft: plakd_wire_types::Draft,
     blobs: Vec<String>,
-) -> Result<Step, WireError> {
+) -> Result<Request, WireError> {
     let Some(client_id) = client_id else {
         let text = malformed(id, "submission requires client_id")?;
         return Ok(Request::reply(text, blobs));
@@ -604,8 +561,7 @@ fn submit(
         },
         blobs,
         images,
-    }
-    .into())
+    })
 }
 
 /// Encode a `blob_refused` host frame when a staged upload chunk fails validation or bounds.
@@ -623,35 +579,9 @@ fn not_supported(id: RequestId) -> Result<String, WireError> {
 }
 
 /// Internal binding responses whose types are unchanged from native.
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-enum Reply {
-    Accepted,
-    NotAttached,
-    RefusedForRole { row: String },
-    UnknownNode,
-    Refused,
-    DuplicatePending,
-    Unsupported,
-}
-
-/// Encode a binding response using the same response algebra as native.
-pub fn reply(id: RequestId, reply: &str) -> Result<String, WireError> {
-    let reply: Reply = wire::decode_line(reply)?;
-    match reply {
-        Reply::Accepted => ok(id, Answer::Accepted { duplicate: false }),
-        Reply::NotAttached => refused(id, RequestRefusal::NotAttached),
-        Reply::RefusedForRole { row } => refused(id, RequestRefusal::RefusedForRole { row }),
-        Reply::UnknownNode => refused(id, RequestRefusal::UnknownNode),
-        Reply::Refused => reply_refused(id),
-        Reply::DuplicatePending => malformed(id, "request id is already in flight"),
-        Reply::Unsupported => refused(
-            id,
-            RequestRefusal::Unsupported {
-                detail: "intent requires a root attachment".into(),
-            },
-        ),
-    }
+/// The refusal of a request whose id is still in flight.
+pub(super) fn duplicate_pending(id: RequestId) -> Result<String, WireError> {
+    malformed(id, "request id is already in flight")
 }
 
 /// The answer to a creation receipt, of a new session or a fork.
@@ -874,84 +804,6 @@ mod tests {
             "op":{"op":"attach","node":{"tree_id":"tree","agent_id":"tree"}}});
         let action = serde_json::to_value(dispatch(&line.to_string()).unwrap()).unwrap();
         assert_eq!(action["id"], u64::MAX.to_string());
-    }
-
-    #[test]
-    fn topology_compact_and_queue_intents_route_instead_of_unsupported() {
-        let route = |intent: Value| {
-            let line = json!({"frame":"request","id":9,
-                "op":{"op":"intent","attachment":2,"intent":intent,"blobs":[],
-                    "client_id":"00000000-0000-4000-8000-000000000009"}});
-            serde_json::to_value(dispatch(&line.to_string()).unwrap()).unwrap()
-        };
-        assert_eq!(
-            route(json!({"kind":"refresh_topology_tree"}))["kind"],
-            "routed"
-        );
-        assert_eq!(route(json!({"kind":"stop_all_topology"}))["kind"], "routed");
-        assert_eq!(route(json!({"kind":"compact"}))["kind"], "routed");
-        let interrupt = route(json!({"kind":"interrupt_topology_node","body":{"agent_id":"c1"}}));
-        assert_eq!(interrupt["kind"], "routed");
-        let mail = route(json!({"kind":"mail_topology_node",
-            "body":{"agent_id":"c1","message":"look","urgent":true}}));
-        assert_eq!(mail["kind"], "routed");
-        let moved =
-            route(json!({"kind":"move_queued","body":{"id":"q","revision":3,"new_index":0}}));
-        assert_eq!(
-            moved["edit"],
-            json!({"op":"move","id":"q","revision":3,"new_index":0})
-        );
-        let edit = route(json!({"kind":"edit_queued","body":{"id":"q","revision":2,"text":"t"}}));
-        assert_eq!(
-            edit["edit"],
-            json!({"op":"edit","id":"q","revision":2,"text":"t"})
-        );
-        assert_eq!(
-            route(json!({"kind":"resume_queue_drain"}))["edit"],
-            json!({"op":"resume"})
-        );
-        assert_eq!(
-            route(json!({"kind":"recover"}))["edit"],
-            json!({"op":"recover"})
-        );
-    }
-
-    #[test]
-    fn call_detail_and_agent_transcript_intents_route_on_the_root_attachment() {
-        let route = |intent: Value| {
-            let line = json!({"frame":"request","id":9,
-                "op":{"op":"intent","attachment":2,"intent":intent,"blobs":[]}});
-            serde_json::to_value(dispatch(&line.to_string()).unwrap()).unwrap()
-        };
-        assert_eq!(
-            route(json!({"kind":"request_call_detail",
-                "body":{"session_id":"s","call_id":"c","agent_id":"a1"}})),
-            json!({"id":"9","kind":"routed"})
-        );
-        assert_eq!(
-            route(json!({"kind":"open_agent_transcript","body":{"agent_id":"a1"}})),
-            json!({"id":"9","kind":"open_agent","attachment":2,"agent":"a1"})
-        );
-        assert_eq!(
-            route(json!({"kind":"close_agent_transcript"})),
-            json!({"id":"9","kind":"routed"})
-        );
-        assert_eq!(
-            route(json!({"kind":"resync_transcript","body":{"scope":{"agent":"a1"}}}))["agent"],
-            "a1"
-        );
-        assert_eq!(
-            route(json!({"kind":"resync_transcript","body":{"scope":"root"}}))["agent"],
-            Value::Null
-        );
-        let refused: Value = serde_json::from_str(
-            &reply(7, r#"{"kind":"refused_for_role","row":"transcript"}"#).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(
-            refused["outcome"],
-            json!({"refused":{"refusal":"refused_for_role","row":"transcript"}})
-        );
     }
 
     #[test]

@@ -3,6 +3,9 @@
 //! supplies the platform's sockets, clock and storage, and its calls to
 //! the Tree and Line objects, through [`HomeHost`].
 
+mod refresh;
+
+pub use refresh::{Changed, Noted};
 mod uploads;
 
 use std::cell::RefCell;
@@ -10,16 +13,12 @@ use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
 use plakd_wire_types::v14::BlobRefusal;
-use plakd_wire_types::views::TreeView;
 use plakd_wire_types::wire::{self, AttachmentId, RequestId, RequestRefusal, WireError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::lifecycle::LifecycleResult;
-use super::wire::{
-    self as frames, AttachmentRead, DirectoryWatch, GatewayAccount, HistoryRead, ImageMeta,
-    Request, Step,
-};
+use super::wire::{self as frames, DirectoryWatch, GatewayAccount, ImageMeta, Request};
 use super::{
     CloseNode, Home, HomeTransaction, IngressIdentity, NewSession, SessionCreation, SessionStop,
     StagedImageInput, StopSession, SubmitMode, SubmitSession,
@@ -102,6 +101,24 @@ pub trait HomeHost {
         agent: Option<&'a str>,
         call: &'a str,
     ) -> LocalFuture<'a, Result<Option<String>>>;
+
+    /// `tree`'s answer (JSON) to `read` (JSON) of its child `agent`'s
+    /// transcript, or none when the child is gone.
+    fn wire_agent<'a>(
+        &'a self,
+        tree: &'a str,
+        agent: &'a str,
+        read: &'a str,
+    ) -> LocalFuture<'a, Result<Option<String>>>;
+
+    /// `line`'s queue with the mark it was read at (JSON), or none.
+    fn queue<'a>(&'a self, line: &'a str) -> LocalFuture<'a, Result<Option<String>>>;
+
+    /// The object's open sockets.
+    fn sockets(&self) -> Result<Vec<Self::Socket>>;
+
+    /// Has the object's alarm run no later than `at_ms`, Unix milliseconds.
+    fn arm(&self, at_ms: i64) -> LocalFuture<'_, Result<()>>;
 
     /// What `line`'s committed history holds for `call` (JSON), or none.
     fn call_detail<'a>(
@@ -288,6 +305,13 @@ pub struct Connection {
     pub output_bytes: f64,
     /// When `output_bytes` was last charged.
     pub output_at: i64,
+    /// The Home generation this connection was last refreshed in; another
+    /// one means Home woke since, and the client needs everything again.
+    #[serde(default)]
+    pub checked: Option<String>,
+    /// When a refresh that failed or needs a line's queue is retried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry: Option<i64>,
     /// State the binding still keeps for itself.
     #[serde(flatten)]
     pub rest: Map<String, Value>,
@@ -309,16 +333,62 @@ pub struct Attached {
     /// Baselines sent on this attachment.
     #[serde(default)]
     pub baselines: u64,
+    /// The committed cursor the client holds.
+    #[serde(default)]
+    pub cursor: Option<String>,
+    /// The latest root turn that ended, as the client was shown it.
+    #[serde(default)]
+    pub terminal: Option<String>,
+    /// The node's line object, once the Tree named it.
+    #[serde(default)]
+    pub line: Option<String>,
+    /// The live revision the client was shown.
+    #[serde(default)]
+    pub live: u64,
+    /// The client's live row length in bytes; none until a seed starts one.
+    #[serde(default, rename = "liveBytes")]
+    pub live_bytes: Option<u64>,
+    /// The live revision that started the segment the live row shows.
+    #[serde(default, rename = "liveStart")]
+    pub live_start: Option<u64>,
+    /// The bytes of that segment the client was sent.
+    #[serde(default, rename = "liveOffset")]
+    pub live_offset: u64,
+    /// The account budget the turn's model request was shown waiting on.
+    #[serde(default)]
+    pub waiting: Option<String>,
+    /// The queue view the client was last sent.
+    #[serde(default)]
+    pub queue: Option<String>,
+    /// The tree revision the client was last sent, once it asked for one.
+    #[serde(
+        default,
+        rename = "topologyRev",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub topology_rev: Option<u64>,
+    /// The child transcript shown on this root attachment.
+    #[serde(default)]
+    pub agent: Option<OpenAgent>,
     /// State the binding still keeps for itself.
     #[serde(flatten)]
     pub rest: Map<String, Value>,
 }
 
+/// A child transcript open on a root attachment.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+pub struct OpenAgent {
+    /// The child.
+    pub id: String,
+    /// What the last view of it returned, opaque here; none before one.
+    pub mark: Option<String>,
+}
+
 impl Attached {
-    /// The attached node's line, once Home read it.
+    /// The attached node's line, once the Tree named it.
     #[must_use]
     pub fn line(&self) -> Option<&str> {
-        self.rest.get("line").and_then(Value::as_str)
+        self.line.as_deref()
     }
 
     fn root(&self) -> bool {
@@ -344,6 +414,8 @@ pub struct HomeSockets<H> {
     binary: String,
     /// Identities the current settings admit, by principal and expiry.
     admitted: RefCell<HashSet<(String, i64)>>,
+    /// What Lines last sent about their live text, waits and queues.
+    live: RefCell<refresh::Live>,
 }
 
 impl<H: HomeHost + HomeBinding> HomeSockets<H> {
@@ -354,6 +426,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
             host,
             binary,
             admitted: RefCell::new(HashSet::new()),
+            live: RefCell::new(refresh::Live::default()),
         }
     }
 
@@ -368,26 +441,35 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     }
 
     /// Routes one admitted text message from `socket`; `hello` when the
-    /// connection has not been welcomed. Answers false for a request the
-    /// binding still routes itself.
+    /// connection has not been welcomed, `duplicate` when a request with its
+    /// id is still in flight.
     ///
     /// # Errors
     /// Fails, after any answer and with the connection saved, when a
     /// request without an id fails or a failed request's refusal cannot be
     /// sent, and when the socket's connection cannot be read or saved.
-    pub async fn route(&self, socket: &H::Socket, line: &str, hello: bool) -> Result<bool> {
+    pub async fn route(
+        &self,
+        socket: &H::Socket,
+        line: &str,
+        hello: bool,
+        duplicate: bool,
+    ) -> Result<()> {
         let Some(mut connection) = self.connection(socket)? else {
-            return Ok(true);
+            return Ok(());
         };
+        // The work's error comes first; the connection is saved anyway.
         if hello {
-            // The work's error comes first; the connection is saved anyway.
             let outcome = self.hello(socket, &mut connection, line);
-            return outcome.and(self.save(socket, &connection)).map(|()| true);
+            return outcome.and(self.save(socket, &connection));
         }
-        let (id, step) = frames::request(line)?;
-        let Step::Here(request) = step else {
-            return Ok(false);
-        };
+        let (id, request) = frames::request(line)?;
+        if duplicate && let Some(id) = id {
+            let outcome = frames::duplicate_pending(id)
+                .map_err(Error::from)
+                .and_then(|frame| self.send(socket, &mut connection, &[frame]));
+            return outcome.map(drop).and(self.save(socket, &connection));
+        }
         let mut exchange = Exchange {
             sockets: self,
             socket,
@@ -398,17 +480,16 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
         let result = exchange.serve(request).await;
         let answered = exchange.answered;
         let outcome = match (result, id) {
-            (Ok(()), _) => Ok(true),
+            (Ok(()), _) => Ok(()),
             (Err(error), None) => Err(error),
             // A connection that lost its answer rereads or recovers on reconnect.
             (Err(_), Some(id)) if !answered => frames::reply_refused(id)
                 .map_err(Error::from)
                 .and_then(|refused| self.send(socket, &mut connection, &[refused]))
-                .map(|_| true),
-            (Err(_), Some(_)) => Ok(true),
+                .map(drop),
+            (Err(_), Some(_)) => Ok(()),
         };
-        let saved = self.save(socket, &connection);
-        outcome.and_then(|routed| saved.map(|()| routed))
+        outcome.and(self.save(socket, &connection))
     }
 
     /// Drops what a closed `socket` was uploading.
@@ -746,7 +827,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
             }
             Request::CloseAgent { attachment } => {
                 if let Some(node) = self.attached(attachment, &[])? {
-                    node.rest.insert("agent".to_owned(), Value::Null);
+                    node.agent = None;
                     self.ok(wire::Answer::Accepted { duplicate: false })?;
                 }
             }
@@ -837,8 +918,14 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                     self.send(&status)?;
                 }
             }
+            Request::Attach { node, retained } => self.attach(node, retained).await?,
+            Request::Queue { attachment, edit } => self.edit_queue(attachment, edit).await?,
+            Request::Resync { attachment, agent } => self.resync(attachment, agent).await?,
+            Request::OpenAgent { attachment, agent } => {
+                self.open_agent(attachment, agent).await?;
+            }
             Request::Topology { attachment } => {
-                let Some(node) = self.attached(attachment, &[])?.cloned() else {
+                let Some(mut node) = self.attached(attachment, &[])?.cloned() else {
                     return Ok(());
                 };
                 let Some(tree) = self.sockets.host.topology(&node.tree_id).await? else {
@@ -846,16 +933,19 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                     return Ok(());
                 };
                 if self.ok(wire::Answer::Accepted { duplicate: false })? {
-                    self.publish_topology(&tree)?;
+                    let sent = self.send_topology(&mut node, &tree, true);
+                    self.connection.node = Some(node);
+                    sent?;
                 }
             }
             Request::History { attachment, read } => {
                 let Some(node) = self.attached(attachment, &[])?.cloned() else {
                     return Ok(());
                 };
-                let id = self.request_id()?.to_string();
-                let read = self.read(&node, Some(id), Some(read));
-                match self.view(&node, &read).await? {
+                let mut request = self.read(&node);
+                request.id = Some(self.request_id()?.to_string());
+                request.history = Some(read);
+                match self.view(&node, &request).await? {
                     Some(view) => {
                         self.send(&view.frames)?;
                     }
@@ -1065,63 +1155,6 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
             _ => {
                 self.refuse(RequestRefusal::UnknownSession)?;
             }
-        }
-        Ok(())
-    }
-
-    /// A read of `node`'s transcript from what the client was last sent.
-    fn read(
-        &self,
-        node: &Attached,
-        id: Option<String>,
-        history: Option<HistoryRead>,
-    ) -> AttachmentRead {
-        let text = |key: &str| {
-            node.rest
-                .get(key)
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        };
-        AttachmentRead {
-            attachment: node.attachment,
-            generation: self.connection.generation.clone().unwrap_or_default(),
-            id,
-            retained: None,
-            cursor: text("cursor"),
-            turn: node.turn.clone(),
-            terminal: text("terminal"),
-            seq: node.seq,
-            history,
-            seed: None,
-        }
-    }
-
-    /// The Tree's view for `read` of `node`, or none when the node is gone.
-    async fn view(&self, node: &Attached, read: &AttachmentRead) -> Result<Option<View>> {
-        let read = serde_json::to_string(read)?;
-        let view = self
-            .sockets
-            .host
-            .wire_attach(&node.tree_id, &node.agent_id, &read)
-            .await?;
-        Ok(view.map(|view| serde_json::from_str(&view)).transpose()?)
-    }
-
-    /// Sends the committed `tree` (JSON) on the attachment, unless it is
-    /// too large to send.
-    fn publish_topology(&mut self, tree: &str) -> Result<()> {
-        let tree: TreeView = serde_json::from_str(tree)?;
-        let Some(node) = self.connection.node.as_ref() else {
-            return Ok(());
-        };
-        let (seq, revision) = (node.seq + 1, tree.revision);
-        let frame = frames::topology_snapshot(node.attachment, seq, tree)?;
-        if frame.len() as u64 > MAX_OUTPUT / 2 || !self.send(&[frame])? {
-            return Ok(());
-        }
-        if let Some(node) = self.connection.node.as_mut() {
-            node.seq = seq;
-            node.rest.insert("topologyRev".to_owned(), revision.into());
         }
         Ok(())
     }
@@ -1583,13 +1616,6 @@ const STOP_POLL_MS: u32 = 100;
 
 /// The longest call or agent id a call-detail request may name.
 const MAX_CALL_ID: usize = 128;
-
-/// The part of a Tree's transcript view a history read sends.
-#[derive(Deserialize)]
-struct View {
-    #[serde(default)]
-    frames: Vec<String>,
-}
 
 /// Where a fork source's history is.
 #[derive(Deserialize)]

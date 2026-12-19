@@ -1,0 +1,1221 @@
+//! Keeping an attached client current: the committed view, live text, the
+//! queue, topology, an open child transcript and the model request's wait,
+//! each sent when it changes. Lines send Home their live text, waits and
+//! queue views; Home keeps the latest of each here, in memory, so a
+//! refresh reads no other object for them.
+
+use plakd_wire_types::v14;
+use plakd_wire_types::views::TreeView;
+use plakd_wire_types::wire::{self, AttachmentId, NodeAddress, RequestRefusal};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::OpenAgent;
+use super::{Attached, Exchange, HomeBinding, HomeHost, HomeSockets, MAX_OUTPUT};
+use crate::hosted::cloud::home::wire::{
+    self as frames, AgentRead, AgentView, AttachmentRead, LineDelta, LiveText,
+};
+
+use crate::hosted::cloud::line::{QueueEdit, QueueView};
+use crate::hosted::cloud::{Error, Result};
+
+/// The directory sessions that changed since a socket's last refresh.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Changed {
+    /// Only the session of this tree.
+    Tree(String),
+    /// Several, so the whole directory is sent.
+    Many,
+}
+
+/// The changes noted for a socket since its last refresh.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Noted {
+    /// Its attached tree committed.
+    pub committed: bool,
+    /// Its attached line's live text or waits changed.
+    pub live: bool,
+    /// Its attached root line's queue changed.
+    pub queue: bool,
+    /// The directory sessions that changed.
+    pub changed: Option<Changed>,
+    /// Another socket released its attached tree.
+    pub released: bool,
+}
+
+/// Lines whose live text, and whose waits, Home keeps.
+const LIVE_STREAM_LIMIT: usize = 64;
+/// The most bytes of one line's live batch or accumulated segment.
+const LIVE_BATCH_BYTES: usize = 64 * 1024;
+/// Root lines whose latest queue view Home keeps.
+const QUEUE_LIMIT: usize = 64;
+/// How long a refresh that failed waits before it is tried again.
+const REFRESH_RETRY_MS: i64 = 500;
+
+/// Entries kept oldest first, the oldest dropped past a limit.
+struct Recent<K, V>(Vec<(K, V)>);
+
+impl<K: PartialEq, V> Default for Recent<K, V> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<K: PartialEq, V> Recent<K, V> {
+    fn get(&self, key: &K) -> Option<&V> {
+        self.0
+            .iter()
+            .find(|(held, _)| held == key)
+            .map(|(_, value)| value)
+    }
+
+    fn remove(&mut self, key: &K) {
+        self.0.retain(|(held, _)| held != key);
+    }
+
+    /// Keeps `value` as the newest entry, first dropping the oldest one at
+    /// `limit`.
+    fn insert(&mut self, key: K, value: V, limit: usize) {
+        self.remove(&key);
+        if self.0.len() >= limit {
+            self.0.remove(0);
+        }
+        self.0.push((key, value));
+    }
+}
+
+/// What Lines last sent Home about the lines it shows.
+#[derive(Default)]
+pub(super) struct Live {
+    /// Each line's newest live batch, by tree and line.
+    streams: Recent<(String, String), Stream>,
+    /// Each line's newest model request wait, by tree and line.
+    waits: Recent<(String, String), Wait>,
+    /// Each root line's newest queue view, by line.
+    queues: Recent<String, Queue>,
+}
+
+struct Stream {
+    revision: u64,
+    /// The batch; none for one too large to send.
+    batch: Option<Batch>,
+    prefix: Option<Prefix>,
+}
+
+/// A line's live batch: keyed observations a client applies, or chunks it
+/// cannot, such as live text, which a client takes from a baseline.
+#[derive(Clone, Serialize)]
+#[serde(untagged)]
+enum Batch {
+    Keyed(Vec<v14::Observation>),
+    Other(Vec<Value>),
+}
+
+/// The live text segment a line is streaming, accumulated across batches.
+#[derive(Clone)]
+struct Prefix {
+    /// The live revision that started it.
+    start: u64,
+    turn: String,
+    segment: Option<i64>,
+    settled: bool,
+    text: String,
+}
+
+struct Wait {
+    revision: u64,
+    turn: String,
+    /// The budget the request waits on; none once it started.
+    slots: Option<String>,
+}
+
+struct Queue {
+    tree: String,
+    mark: Mark,
+    key: String,
+}
+
+/// Orders a line's queue views: its generation, then its sequence.
+#[derive(Clone, Deserialize)]
+struct Mark {
+    generation: String,
+    seq: u64,
+}
+
+impl Mark {
+    fn read(mark: &str) -> Option<Self> {
+        let mark: Self = serde_json::from_str(mark).ok()?;
+        let digits = !mark.generation.is_empty()
+            && mark.generation.len() <= 20
+            && mark.generation.bytes().all(|byte| byte.is_ascii_digit());
+        (digits && mark.seq > 0 && mark.seq <= MAX_SAFE).then_some(mark)
+    }
+
+    fn later_than(&self, held: Option<&Self>) -> bool {
+        let Some(held) = held else {
+            return true;
+        };
+        let generation = |mark: &Self| mark.generation.parse::<u128>().unwrap_or_default();
+        (generation(self), self.seq) > (generation(held), held.seq)
+    }
+}
+
+/// The largest integer JavaScript holds exactly.
+const MAX_SAFE: u64 = (1 << 53) - 1;
+
+/// What a line's live state holds past the revision a client was shown.
+enum Observed {
+    Unchanged,
+    /// The client needs a baseline; a prefix lets it reseed its live row.
+    Snapshot {
+        revision: Option<u64>,
+        prefix: Option<Prefix>,
+    },
+    Deltas {
+        revision: u64,
+        batch: Batch,
+        prefix: Option<Prefix>,
+    },
+}
+
+impl Observed {
+    fn prefix(&self) -> Option<&Prefix> {
+        match self {
+            Self::Snapshot { prefix, .. } | Self::Deltas { prefix, .. } => prefix.as_ref(),
+            Self::Unchanged => None,
+        }
+    }
+
+    fn revision(&self) -> u64 {
+        match self {
+            Self::Snapshot { revision, .. } => revision.unwrap_or_default(),
+            Self::Deltas { revision, .. } => *revision,
+            Self::Unchanged => 0,
+        }
+    }
+}
+
+/// A Tree's transcript view; a view missing a part keeps it unset.
+#[derive(Deserialize)]
+pub(super) struct View {
+    #[serde(default)]
+    cursor: Option<String>,
+    #[serde(default)]
+    seq: Option<u64>,
+    #[serde(default)]
+    line: Option<String>,
+    #[serde(default)]
+    turn: Option<String>,
+    #[serde(default)]
+    terminal: Option<String>,
+    #[serde(default)]
+    baseline: bool,
+    #[serde(default)]
+    live_bytes: Option<u64>,
+    #[serde(default)]
+    pub(super) frames: Vec<String>,
+}
+
+/// One live text chunk as a Line sends it.
+#[derive(Deserialize)]
+struct Chunk {
+    kind: Option<String>,
+    turn: Option<Value>,
+    text: Option<Value>,
+    segment: Option<Value>,
+    settled: Option<Value>,
+    slots: Option<Value>,
+}
+
+impl<H: HomeHost + HomeBinding> HomeSockets<H> {
+    /// Keeps a line's live batch (`deltas`, JSON) of `revision`, unless a
+    /// later one is held. Answers the Line: `applied`, `unchanged`,
+    /// `refused`, or `snapshot_required` for a batch too large to send.
+    ///
+    /// # Errors
+    /// Fails when `deltas` is not a JSON array.
+    pub fn project_deltas(
+        &self,
+        tree: &str,
+        line: &str,
+        revision: u64,
+        deltas: &str,
+    ) -> Result<&'static str> {
+        let chunks: Vec<Value> = serde_json::from_str(deltas)?;
+        let key = (tree.to_owned(), line.to_owned());
+        let mut kept = self.live.borrow_mut();
+        let first = chunks
+            .first()
+            .and_then(|chunk| Chunk::deserialize(chunk).ok());
+        if chunks.len() == 1
+            && let Some(chunk) = &first
+            && matches!(chunk.kind.as_deref(), Some("queued" | "started"))
+        {
+            let turn = chunk.turn.as_ref().and_then(Value::as_str);
+            let slots = chunk.slots.as_ref().and_then(Value::as_str);
+            let queued = chunk.kind.as_deref() == Some("queued");
+            let (Some(turn), true) = (
+                turn.filter(|turn| utf16_len(turn) <= 128),
+                !queued || slots.is_some_and(|slots| utf16_len(slots) <= 128),
+            ) else {
+                return Ok("refused");
+            };
+            if kept
+                .waits
+                .get(&key)
+                .is_some_and(|held| revision <= held.revision)
+            {
+                return Ok("unchanged");
+            }
+            let wait = Wait {
+                revision,
+                turn: turn.to_owned(),
+                slots: slots.filter(|_| queued).map(str::to_owned),
+            };
+            kept.waits.insert(key, wait, LIVE_STREAM_LIMIT);
+            return Ok("applied");
+        }
+        let previous = kept.streams.get(&key);
+        if previous.is_some_and(|held| revision <= held.revision) {
+            return Ok("unchanged");
+        }
+        let oversized = deltas.len() > LIVE_BATCH_BYTES;
+        let text = first.as_ref().filter(|chunk| {
+            !oversized && chunks.len() == 1 && chunk.kind.as_deref() == Some("text")
+        });
+        let prefix = text.and_then(|chunk| {
+            let text = chunk.text.as_ref()?.as_str()?;
+            let turn = chunk.turn.as_ref()?.as_str()?;
+            if utf16_len(turn) > 128 {
+                return None;
+            }
+            // A Line numbers each model response's text as its own
+            // segment, so a later round's text starts a new live row
+            // instead of extending committed prose; a settled segment is
+            // committed or about to be. An unnumbered chunk is a Line that
+            // predates segments: a commit absorbs the text it sent before.
+            let segment = chunk.segment.as_ref().and_then(safe_integer);
+            let settled = chunk.settled.as_ref() == Some(&Value::Bool(true));
+            let prior = previous.and_then(|held| Some((held.revision, held.prefix.as_ref()?)));
+            Some(match prior {
+                Some((held, prior))
+                    if prior.turn == turn
+                        && prior.segment == segment
+                        && revision == held + 1
+                        && prior.text.len() + text.len() <= LIVE_BATCH_BYTES =>
+                {
+                    Prefix {
+                        start: prior.start,
+                        turn: turn.to_owned(),
+                        segment,
+                        settled,
+                        text: prior.text.clone() + text,
+                    }
+                }
+                _ => Prefix {
+                    start: revision,
+                    turn: turn.to_owned(),
+                    segment,
+                    settled,
+                    text: text.to_owned(),
+                },
+            })
+        });
+        let stream = Stream {
+            revision,
+            batch: (!oversized)
+                .then(|| serde_json::from_str(deltas).map_or(Batch::Other(chunks), Batch::Keyed)),
+            prefix,
+        };
+        kept.streams.insert(key, stream, LIVE_STREAM_LIMIT);
+        Ok(if oversized {
+            "snapshot_required"
+        } else {
+            "applied"
+        })
+    }
+
+    /// What `line` of `tree` streamed past revision `after` (JSON):
+    /// `unchanged`, its `deltas` with their revision, or
+    /// `snapshot_required` with the revision and the segment to reseed
+    /// from, when known.
+    #[must_use]
+    pub fn live_deltas(&self, tree: &str, line: &str, after: Option<u64>) -> String {
+        // A client without a cursor needs a snapshot.
+        let after = after.filter(|after| *after <= MAX_SAFE);
+        let observed = self.observed(tree, after.and(Some(line)), after.unwrap_or_default());
+        let mut read = match &observed {
+            Observed::Unchanged => return json!({"kind": "unchanged"}).to_string(),
+            Observed::Snapshot { .. } => json!({"kind": "snapshot_required"}),
+            Observed::Deltas { batch, .. } => json!({"kind": "deltas", "deltas": batch}),
+        };
+        if let Observed::Snapshot {
+            revision: Some(revision),
+            ..
+        }
+        | Observed::Deltas { revision, .. } = &observed
+        {
+            read["revision"] = json!(revision);
+        }
+        if let Some(prefix) = observed.prefix() {
+            read["prefix"] = json!({"start": prefix.start, "turn": prefix.turn,
+                "segment": prefix.segment, "settled": prefix.settled, "text": prefix.text,
+                "bytes": prefix.text.len()});
+        }
+        read.to_string()
+    }
+
+    /// The turn and budget `line` of `tree` waits on for a model request
+    /// (JSON), or `null`.
+    #[must_use]
+    pub fn live_wait(&self, tree: &str, line: &str) -> String {
+        let kept = self.live.borrow();
+        let wait = kept.waits.get(&(tree.to_owned(), line.to_owned()));
+        match wait.and_then(|wait| Some((&wait.turn, wait.slots.as_ref()?))) {
+            Some((turn, slots)) => json!({"turn": turn, "slots": slots}).to_string(),
+            None => "null".to_owned(),
+        }
+    }
+
+    /// Keeps a root line's queue `view` (JSON) at `mark` (JSON) unless a
+    /// later one is held. Answers the Line: `applied` when it was kept,
+    /// `unchanged` when not, or `refused` for a mark or view it cannot
+    /// read.
+    #[must_use]
+    pub fn queue_changed(&self, tree: &str, line: &str, mark: &str, view: &str) -> &'static str {
+        let (Some(mark), Ok(view)) = (Mark::read(mark), serde_json::from_str::<QueueView>(view))
+        else {
+            return "refused";
+        };
+        let Ok(key) = serde_json::to_string(&view) else {
+            return "refused";
+        };
+        if self.remember_queue(tree, line, mark, key) {
+            "applied"
+        } else {
+            "unchanged"
+        }
+    }
+
+    fn remember_queue(&self, tree: &str, line: &str, mark: Mark, key: String) -> bool {
+        let mut kept = self.live.borrow_mut();
+        let line = line.to_owned();
+        if !mark.later_than(kept.queues.get(&line).map(|held| &held.mark)) {
+            return false;
+        }
+        kept.queues.remove(&line);
+        // A view too large for its frame is not kept; clients keep theirs.
+        if key.len() as u64 > MAX_OUTPUT / 2 {
+            return false;
+        }
+        let queue = Queue {
+            tree: tree.to_owned(),
+            mark,
+            key,
+        };
+        kept.queues.insert(line, queue, QUEUE_LIMIT);
+        true
+    }
+
+    /// Forgets what a closed `line` of `tree`, or the whole closed tree,
+    /// sent.
+    pub fn forget_live(&self, tree: &str, line: Option<&str>) {
+        let mut kept = self.live.borrow_mut();
+        let ours = |held_tree: &str, held_line: &str| {
+            held_tree == tree && line.is_none_or(|line| line == held_line)
+        };
+        kept.streams
+            .0
+            .retain(|((held_tree, held_line), _)| !ours(held_tree, held_line));
+        kept.waits
+            .0
+            .retain(|((held_tree, held_line), _)| !ours(held_tree, held_line));
+        // A line's queue goes with the line whatever tree held it.
+        kept.queues.0.retain(|(held_line, held)| match line {
+            Some(line) => held_line != line,
+            None => held.tree != tree,
+        });
+    }
+
+    /// Refreshes `socket` for the changes `noted` since its last refresh.
+    /// Answers false when there was nothing to do or the refresh failed,
+    /// and its retry is armed.
+    ///
+    /// # Errors
+    /// Fails when the connection cannot be saved or retried.
+    pub async fn refresh(&self, socket: &H::Socket, mut noted: Noted) -> Result<bool> {
+        let Some(mut connection) = self.connection(socket)? else {
+            return Ok(false);
+        };
+        let generation = self.home.generation().to_string();
+        let now = self.host.now_ms();
+        let woke = connection.checked.as_deref() != Some(generation.as_str());
+        let retry = connection.retry.is_some_and(|retry| retry <= now);
+        if noted == Noted::default() && !woke && !retry {
+            return Ok(false);
+        }
+        // A retry sends what the failed refresh did not.
+        noted.committed |= retry;
+        noted.live |= retry;
+        let mut exchange = Exchange {
+            sockets: self,
+            socket,
+            connection: &mut connection,
+            id: None,
+            answered: false,
+        };
+        let refreshed = exchange.refresh(noted, woke, retry).await;
+        let worked = if let Ok(unread) = refreshed {
+            connection.checked = Some(generation);
+            // Home's alarm starts a new chain of calls, so the queue the
+            // client needs is read from its line there.
+            connection.retry = unread.then_some(now);
+            true
+        } else {
+            connection.retry = Some(self.host.now_ms() + REFRESH_RETRY_MS);
+            false
+        };
+        self.save(socket, &connection)?;
+        if let Some(retry) = connection.retry {
+            self.host.arm(retry).await?;
+        }
+        Ok(worked)
+    }
+
+    /// Whether another open socket shows `agent` of `tree`. A peer whose
+    /// state cannot be read shows nothing.
+    fn viewing(&self, conn: &str, tree: &str, agent: &str) -> Result<bool> {
+        Ok(self.host.sockets()?.iter().any(|peer| {
+            if !matches!(self.host.buffered(peer), Ok(Some(_))) {
+                return false;
+            }
+            let Ok(Some(peer)) = self.connection(peer) else {
+                return false;
+            };
+            peer.conn != conn
+                && peer.node.is_some_and(|node| {
+                    node.tree_id == tree && node.agent.is_some_and(|open| open.id == agent)
+                })
+        }))
+    }
+
+    /// What `line` of `tree` streamed past revision `after`.
+    fn observed(&self, tree: &str, line: Option<&str>, after: u64) -> Observed {
+        let kept = self.live.borrow();
+        let latest = line.and_then(|line| kept.streams.get(&(tree.to_owned(), line.to_owned())));
+        let Some(latest) = latest else {
+            return Observed::Snapshot {
+                revision: None,
+                prefix: None,
+            };
+        };
+        if latest.revision <= after {
+            return Observed::Unchanged;
+        }
+        let prefix = latest.prefix.clone();
+        match &latest.batch {
+            Some(batch) if latest.revision == after + 1 => Observed::Deltas {
+                revision: latest.revision,
+                batch: batch.clone(),
+                prefix,
+            },
+            // A gap may still have a bounded raw-text segment to reseed
+            // against the committed baseline.
+            _ => Observed::Snapshot {
+                revision: Some(latest.revision),
+                prefix,
+            },
+        }
+    }
+
+    /// The budget `node`'s line waits on for its current turn, if any.
+    fn wait(&self, node: &Attached) -> Option<String> {
+        let line = node.line()?;
+        let kept = self.live.borrow();
+        let wait = kept
+            .waits
+            .get(&(format!("tree:{}", node.tree_id), line.to_owned()))?;
+        (node.turn.as_deref() == Some(wait.turn.as_str()))
+            .then(|| wait.slots.clone())
+            .flatten()
+    }
+}
+
+impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
+    async fn refresh(&mut self, noted: Noted, woke: bool, retry: bool) -> Result<bool> {
+        if noted.released
+            && let Some(node) = self.connection.node.take()
+        {
+            self.send(&[frames::detached(node.attachment)?])?;
+        }
+        let mut unread = false;
+        if (woke || noted.committed || noted.live)
+            && let Some(mut node) = self.connection.node.take()
+        {
+            let refreshed = self.refresh_node(&mut node, &noted, woke, retry).await;
+            self.connection.node = Some(node);
+            unread = refreshed?;
+        }
+        if noted.queue
+            && let Some(mut node) = self.connection.node.take()
+        {
+            let published = self.publish_queue(&mut node, false, false).await;
+            self.connection.node = Some(node);
+            published?;
+        }
+        if self.connection.watch.is_some() && (woke || noted.changed.is_some() || retry) {
+            self.publish_watch(if woke || retry {
+                None
+            } else {
+                noted.changed.and_then(|changed| match changed {
+                    Changed::Tree(tree) => Some(tree),
+                    Changed::Many => None,
+                })
+            })?;
+        }
+        Ok(unread)
+    }
+
+    /// Brings `node` up to date. Answers whether the client needs a queue
+    /// Home does not hold and may not read here: only `read`, Home's own
+    /// alarm, reads a line.
+    async fn refresh_node(
+        &mut self,
+        node: &mut Attached,
+        noted: &Noted,
+        woke: bool,
+        read: bool,
+    ) -> Result<bool> {
+        let mut baseline = false;
+        let mut unread = false;
+        if noted.committed || woke {
+            // A baseline replaces the live row too. Mid-turn commits land
+            // while a later response streams, so the baseline carries the
+            // segment still streaming; a settled one is committed or about
+            // to be, and is left to its committed row.
+            let open = if noted.committed && !woke {
+                // Facts delivered in the same turn collapse into one read:
+                // yield once so the Tree's later facts land before it.
+                self.sockets.host.sleep(0).await;
+                self.streaming(node)
+            } else {
+                None
+            };
+            let mut request = self.read(node);
+            request.seed = open.as_ref().map(|(prefix, _)| seed(prefix, &prefix.text));
+            let view = self.view(node, &request).await?;
+            let Some(view) = view else {
+                return Ok(false);
+            };
+            let (view_baseline, live_bytes) = (view.baseline, view.live_bytes);
+            if !self.apply_view(node, view)? {
+                return Ok(false);
+            }
+            baseline = view_baseline;
+            if let Some((prefix, revision)) = open
+                && live_bytes.is_some_and(|bytes| bytes <= MAX_SAFE)
+            {
+                node.live_start = Some(prefix.start);
+                node.live_offset = prefix.text.len() as u64;
+                node.live = revision;
+            }
+            unread = self
+                .publish_queue(node, woke || view_baseline, read)
+                .await?;
+            if node.topology_rev.is_some() {
+                self.publish_topology(node, false).await?;
+            }
+            self.publish_agent(node, false).await?;
+        }
+        self.publish_wait(node)?;
+        if !(noted.live || woke && node.live > 0) {
+            return Ok(unread);
+        }
+        let after = if woke { 0 } else { node.live };
+        let observed = self
+            .sockets
+            .observed(&format!("tree:{}", node.tree_id), node.line(), after);
+        if matches!(observed, Observed::Unchanged) {
+            return Ok(unread);
+        }
+        if let Some(prefix) = observed.prefix() {
+            self.live_text(node, prefix, woke).await?;
+        } else if !baseline && !self.keyed_frames(node, &observed, woke)? {
+            let mut request = self.read(node);
+            request.cursor = None;
+            let view = self.view(node, &request).await?;
+            if let Some(view) = view {
+                self.apply_view(node, view)?;
+            }
+        }
+        node.live = observed.revision();
+        Ok(unread)
+    }
+
+    /// The attached line's numbered live segment while it still streams,
+    /// with the live revision it was read at.
+    fn streaming(&self, node: &Attached) -> Option<(Prefix, u64)> {
+        node.turn.as_ref()?;
+        let observed = self
+            .sockets
+            .observed(&format!("tree:{}", node.tree_id), node.line(), 0);
+        let revision = observed.revision();
+        observed.prefix().and_then(|prefix| {
+            (prefix.segment.is_some()
+                && !prefix.settled
+                && node.turn.as_deref() == Some(prefix.turn.as_str()))
+            .then(|| (prefix.clone(), revision))
+        })
+    }
+
+    async fn live_text(&mut self, node: &mut Attached, prefix: &Prefix, woke: bool) -> Result<()> {
+        if node.turn.as_deref() != Some(prefix.turn.as_str()) {
+            // Acceptance and its directory notification may be crossing
+            // the first chunk. Read the committed turn before seeding a row.
+            let request = self.read(node);
+            let view = self.view(node, &request).await?;
+            let applied = match view {
+                Some(view) => self.apply_view(node, view)?,
+                None => false,
+            };
+            if !applied || node.turn.as_deref() != Some(prefix.turn.as_str()) {
+                return Ok(());
+            }
+        }
+        let same_segment = node.live_start == Some(prefix.start);
+        let reseed = woke || !same_segment || node.live_bytes.is_none();
+        // A settled segment is committed or about to be, and its committed
+        // row shows it: no live row is seeded for it.
+        if prefix.settled && reseed {
+            return Ok(());
+        }
+        let offset = if same_segment && !woke {
+            node.live_offset
+        } else {
+            0
+        };
+        // A segment only grows by appending, so the unsent suffix starts
+        // at the bytes already sent.
+        let text = usize::try_from(offset)
+            .ok()
+            .and_then(|offset| prefix.text.get(offset..))
+            .ok_or(Error::Protocol("a live offset splits a character"))?;
+        let bytes = prefix.text.len() as u64;
+        if reseed {
+            let mut request = self.read(node);
+            request.seed = Some(seed(prefix, text));
+            let Some(view) = self.view(node, &request).await? else {
+                return Ok(());
+            };
+            let live_bytes = view.live_bytes;
+            if !self.apply_view(node, view)? || live_bytes.is_none_or(|bytes| bytes > MAX_SAFE) {
+                return Ok(());
+            }
+        } else if !text.is_empty() {
+            let seq = node.seq + 1;
+            let delta = seed(prefix, text);
+            let offset_sent = node.live_bytes.unwrap_or_default();
+            let frame = frames::live_text(node.attachment, seq, offset_sent, delta)?;
+            if !self.send(&[frame])? {
+                return Ok(());
+            }
+            node.seq = seq;
+            node.live_bytes = Some(offset_sent + bytes - offset);
+        }
+        node.live_start = Some(prefix.start);
+        node.live_offset = bytes;
+        Ok(())
+    }
+
+    /// Sends the line's keyed deltas; false when they need a baseline.
+    fn keyed_frames(
+        &mut self,
+        node: &mut Attached,
+        observed: &Observed,
+        woke: bool,
+    ) -> Result<bool> {
+        let Observed::Deltas {
+            batch: Batch::Keyed(deltas),
+            ..
+        } = observed
+        else {
+            return Ok(false);
+        };
+        if woke {
+            return Ok(false);
+        }
+        let Ok(frames) = frames::live(node.attachment, node.seq, deltas.clone()) else {
+            return Ok(false);
+        };
+        if self.send(&frames)? {
+            node.seq += frames.len() as u64;
+        }
+        Ok(true)
+    }
+
+    /// Whether the attached turn's model request waits for an account
+    /// slot, sent when that changes.
+    fn publish_wait(&mut self, node: &mut Attached) -> Result<()> {
+        if node.line().is_none() {
+            return Ok(());
+        }
+        let slots = self.sockets.wait(node);
+        if node.waiting == slots {
+            return Ok(());
+        }
+        let seq = node.seq + 1;
+        let frame = frames::request_wait(node.attachment, seq, slots.clone())?;
+        if self.send(&[frame])? {
+            node.seq = seq;
+            node.waiting = slots;
+        }
+        Ok(())
+    }
+
+    /// The root line's queued follow-ups, sent when they changed or with a
+    /// new baseline. The Line holds the queue and sends Home each change.
+    /// Only `read`, a client's request or Home's alarm, reads it from the
+    /// Line: a call into a line on a path its own work started would make
+    /// that line's next calls deeper each time. Answers whether a forced
+    /// view is unknown here and must be read.
+    async fn publish_queue(
+        &mut self,
+        node: &mut Attached,
+        force: bool,
+        read: bool,
+    ) -> Result<bool> {
+        let Some(line) = node.line().filter(|_| node.root()).map(str::to_owned) else {
+            return Ok(false);
+        };
+        let held = |sockets: &HomeSockets<H>| {
+            let kept = sockets.live.borrow();
+            kept.queues.get(&line).map(|held| held.key.clone())
+        };
+        let mut key = held(self.sockets);
+        if key.is_none() && force && !read {
+            return Ok(true);
+        }
+        if read {
+            let Ok(Some(view)) = self.sockets.host.queue(&line).await else {
+                return Ok(false);
+            };
+            let Ok(view) = serde_json::from_str::<QueueRead>(&view) else {
+                return Ok(false);
+            };
+            let read = serde_json::to_string(&view.view)?;
+            // A view the line sent after this read is the later one.
+            let tree = format!("tree:{}", node.tree_id);
+            let kept = view.mark.is_some_and(|mark| {
+                self.sockets
+                    .remember_queue(&tree, &line, mark, read.clone())
+            });
+            key = Some(if kept {
+                read
+            } else {
+                held(self.sockets).unwrap_or(read)
+            });
+        }
+        let Some(key) = key else {
+            return Ok(false);
+        };
+        if !force && node.queue.as_ref() == Some(&key) {
+            return Ok(false);
+        }
+        let seq = node.seq + 1;
+        let frame = frames::queue_snapshot(node.attachment, seq, &key)?;
+        if frame.len() as u64 > MAX_OUTPUT / 2 {
+            return Ok(false);
+        }
+        if self.send(&[frame])? {
+            node.seq = seq;
+            node.queue = Some(key);
+        }
+        Ok(false)
+    }
+
+    /// Re-sends the committed tree when its revision moved, or when
+    /// `force`d, so a root's subagent view and Stop-all state stay current
+    /// without polling.
+    async fn publish_topology(&mut self, node: &mut Attached, force: bool) -> Result<()> {
+        if !node.root() {
+            return Ok(());
+        }
+        let Ok(Some(tree)) = self.sockets.host.topology(&node.tree_id).await else {
+            return Ok(());
+        };
+        self.send_topology(node, &tree, force)
+    }
+
+    /// Sends the committed `tree` (JSON) unless the client holds its
+    /// revision and it is not `force`d, or it is too large to send.
+    pub(super) fn send_topology(
+        &mut self,
+        node: &mut Attached,
+        tree: &str,
+        force: bool,
+    ) -> Result<()> {
+        let tree: TreeView = serde_json::from_str(tree)?;
+        if !force && node.topology_rev == Some(tree.revision) {
+            return Ok(());
+        }
+        let (seq, revision) = (node.seq + 1, tree.revision);
+        let frame = frames::topology_snapshot(node.attachment, seq, tree)?;
+        if frame.len() as u64 > MAX_OUTPUT / 2 || !self.send(&[frame])? {
+            return Ok(());
+        }
+        node.seq = seq;
+        node.topology_rev = Some(revision);
+        Ok(())
+    }
+
+    /// The child transcript a root attachment has open: a baseline, or a
+    /// patch from the revision the client holds, scoped to that agent. The
+    /// root's own cursor, turn and queue are not touched. A child that is
+    /// no longer in the tree closes the view.
+    async fn publish_agent(&mut self, node: &mut Attached, reset: bool) -> Result<()> {
+        let Some(open) = node.agent.clone() else {
+            return Ok(());
+        };
+        let mark = if reset { None } else { open.mark.clone() };
+        let Some(view) = self.agent_view(node, &open.id, mark).await? else {
+            node.agent = None;
+            return Ok(());
+        };
+        if !view.frames.is_empty() && !self.send(&view.frames)? {
+            return Ok(());
+        }
+        node.seq = view.seq;
+        node.agent = Some(OpenAgent {
+            id: open.id,
+            mark: Some(view.mark),
+        });
+        Ok(())
+    }
+
+    async fn agent_view(
+        &self,
+        node: &Attached,
+        agent: &str,
+        mark: Option<String>,
+    ) -> Result<Option<AgentView>> {
+        let read = AgentRead {
+            attachment: node.attachment,
+            generation: self.connection.generation.clone().unwrap_or_default(),
+            seq: node.seq,
+            mark,
+        };
+        let read = serde_json::to_string(&read)?;
+        let view = self
+            .sockets
+            .host
+            .wire_agent(&node.tree_id, agent, &read)
+            .await?;
+        Ok(view.map(|view| serde_json::from_str(&view)).transpose()?)
+    }
+
+    /// A read of `node`'s transcript from what the client was last sent.
+    pub(super) fn read(&self, node: &Attached) -> AttachmentRead {
+        AttachmentRead {
+            attachment: node.attachment,
+            generation: self.connection.generation.clone().unwrap_or_default(),
+            id: None,
+            retained: None,
+            cursor: node.cursor.clone(),
+            turn: node.turn.clone(),
+            terminal: node.terminal.clone(),
+            seq: node.seq,
+            history: None,
+            seed: None,
+        }
+    }
+
+    /// The Tree's view for `read` of `node`, or none when the node is gone.
+    pub(super) async fn view(
+        &self,
+        node: &Attached,
+        read: &AttachmentRead,
+    ) -> Result<Option<View>> {
+        let read = serde_json::to_string(read)?;
+        let view = self
+            .sockets
+            .host
+            .wire_attach(&node.tree_id, &node.agent_id, &read)
+            .await?;
+        Ok(view.map(|view| serde_json::from_str(&view)).transpose()?)
+    }
+
+    /// Sends `view` and keeps what it moved; false when it was not sent.
+    fn apply_view(&mut self, node: &mut Attached, view: View) -> Result<bool> {
+        if !self.send(&view.frames)? {
+            return Ok(false);
+        }
+        // A client forgets a wait when its turn ends.
+        if node.turn != view.turn {
+            node.live_bytes = None;
+            node.live_start = None;
+            node.live_offset = 0;
+            node.waiting = None;
+        } else if view.baseline {
+            node.live_bytes = None;
+        }
+        if let Some(bytes) = view.live_bytes.filter(|bytes| *bytes <= MAX_SAFE) {
+            node.live_bytes = Some(bytes);
+        }
+        node.cursor = view.cursor;
+        if let Some(seq) = view.seq {
+            node.seq = seq;
+        }
+        node.turn = view.turn.filter(|turn| valid_turn(turn));
+        node.terminal = view.terminal.filter(|turn| valid_turn(turn));
+        node.line = view.line;
+        node.baselines += u64::from(view.baseline);
+        Ok(true)
+    }
+
+    /// Attaches `address`, replacing any attachment without a `detached`
+    /// frame: that frame tells the client its session left the host.
+    pub(super) async fn attach(
+        &mut self,
+        address: NodeAddress,
+        retained: Option<v14::RetainedRevision>,
+    ) -> Result<()> {
+        let tree = address.tree_id.clone();
+        if !self.sockets.run(|home| home.owns_tree(&tree))? {
+            self.refuse(RequestRefusal::UnknownNode)?;
+            return Ok(());
+        }
+        let attachment = self.connection.next;
+        self.connection.next += 1;
+        let mut node = Attached::new(address, attachment);
+        let mut request = self.read(&node);
+        request.id = Some(self.request_id()?.to_string());
+        request.retained = retained;
+        let Ok(view) = self.view(&node, &request).await else {
+            self.refused()?;
+            return Ok(());
+        };
+        let Some(view) = view else {
+            self.refuse(RequestRefusal::UnknownNode)?;
+            return Ok(());
+        };
+        if !self.apply_view(&mut node, view)? {
+            self.connection.node = None;
+            return Ok(());
+        }
+        self.publish_wait(&mut node)?;
+        // The client asked for this session, so its queue may be read from
+        // the line when Home holds none; the attachment is saved first, as
+        // without the read.
+        let unheld = node.line().is_none_or(|line| {
+            self.sockets
+                .live
+                .borrow()
+                .queues
+                .get(&line.to_owned())
+                .is_none()
+        });
+        self.connection.node = Some(node.clone());
+        self.sockets.save(self.socket, self.connection)?;
+        let published = self.publish_queue(&mut node, true, unheld).await;
+        self.connection.node = Some(node);
+        published.map(drop)
+    }
+
+    /// Applies `edit` to the attached root's queue; the new revisions land
+    /// before the verdict that names them.
+    pub(super) async fn edit_queue(
+        &mut self,
+        attachment: AttachmentId,
+        edit: QueueEdit,
+    ) -> Result<()> {
+        let Some(mut node) = self.root(attachment)? else {
+            return Ok(());
+        };
+        let Some(line) = node.line().map(str::to_owned) else {
+            self.refuse(super::root_only())?;
+            return Ok(());
+        };
+        let Some(applied) = self.sockets.host.edit_queue(&line, &edit).await? else {
+            self.refused()?;
+            return Ok(());
+        };
+        if !self.ok(wire::Answer::Accepted { duplicate: false })? {
+            return Ok(());
+        }
+        let published = self.publish_queue(&mut node, true, true).await;
+        self.connection.node = Some(node.clone());
+        published?;
+        // Resume and recover name no item, so no item verdict follows.
+        let Some(id) = edited_item(&edit) else {
+            return Ok(());
+        };
+        let seq = node.seq + 1;
+        let frame = frames::queue_edit(node.attachment, seq, id.to_owned(), applied)?;
+        if self.send(&[frame])? {
+            node.seq = seq;
+        }
+        self.connection.node = Some(node);
+        Ok(())
+    }
+
+    /// Sends a replacement baseline of the root, or of the open child
+    /// transcript `agent`.
+    pub(super) async fn resync(
+        &mut self,
+        attachment: AttachmentId,
+        agent: Option<String>,
+    ) -> Result<()> {
+        let Some(mut node) = self.attached(attachment, &[])?.cloned() else {
+            return Ok(());
+        };
+        if let Some(agent) = agent {
+            if node.agent.as_ref().map(|open| &open.id) != Some(&agent) {
+                self.refuse(RequestRefusal::UnknownNode)?;
+                return Ok(());
+            }
+            if self.ok(wire::Answer::Accepted { duplicate: false })? {
+                let published = self.publish_agent(&mut node, true).await;
+                self.connection.node = Some(node);
+                published?;
+            }
+            return Ok(());
+        }
+        let mut request = self.read(&node);
+        request.cursor = None;
+        let view = self.view(&node, &request).await?;
+        self.ok(wire::Answer::Accepted { duplicate: false })?;
+        if let Some(view) = view {
+            self.apply_view(&mut node, view)?;
+            self.connection.node = Some(node);
+        }
+        Ok(())
+    }
+
+    /// Opens the child transcript `agent` on the attached root, unless
+    /// another socket shows it.
+    pub(super) async fn open_agent(
+        &mut self,
+        attachment: AttachmentId,
+        agent: String,
+    ) -> Result<()> {
+        let Some(mut node) = self.root(attachment)? else {
+            return Ok(());
+        };
+        if self
+            .sockets
+            .viewing(&self.connection.conn, &node.tree_id, &agent)?
+        {
+            self.refuse(RequestRefusal::RefusedForRole {
+                row: "transcript".into(),
+            })?;
+            return Ok(());
+        }
+        // Claim the view before reading it, so a peer opening the same
+        // agent meanwhile is refused.
+        let prior = node.agent.replace(OpenAgent {
+            id: agent.clone(),
+            mark: None,
+        });
+        self.connection.node = Some(node.clone());
+        self.sockets.save(self.socket, self.connection)?;
+        let view = self.agent_view(&node, &agent, None).await;
+        let Ok(Some(view)) = view else {
+            node.agent = prior;
+            self.connection.node = Some(node);
+            match view {
+                Ok(_) => self.refuse(RequestRefusal::UnknownNode)?,
+                Err(_) => self.refused().map(|()| true)?,
+            };
+            return Ok(());
+        };
+        if !self.ok(wire::Answer::Accepted { duplicate: false })? {
+            return Ok(());
+        }
+        if self.send(&view.frames)? {
+            node.seq = view.seq;
+            node.agent = Some(OpenAgent {
+                id: agent,
+                mark: Some(view.mark),
+            });
+            self.connection.node = Some(node);
+        }
+        Ok(())
+    }
+}
+
+impl Attached {
+    /// A new attachment to `address`, before its first view.
+    fn new(address: NodeAddress, attachment: AttachmentId) -> Self {
+        Self {
+            tree_id: address.tree_id,
+            agent_id: address.agent_id,
+            attachment,
+            seq: 0,
+            turn: None,
+            baselines: 0,
+            cursor: None,
+            terminal: None,
+            line: None,
+            live: 0,
+            live_bytes: None,
+            live_start: None,
+            live_offset: 0,
+            waiting: None,
+            queue: None,
+            topology_rev: None,
+            agent: None,
+            rest: serde_json::Map::new(),
+        }
+    }
+}
+
+/// A line's queue as it answers a read, with the mark it was read at.
+#[derive(Deserialize)]
+struct QueueRead {
+    #[serde(flatten)]
+    view: QueueView,
+    #[serde(default, deserialize_with = "read_mark")]
+    mark: Option<Mark>,
+}
+
+fn read_mark<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Mark>, D::Error> {
+    let mark = Value::deserialize(deserializer)?;
+    Ok(Mark::read(&mark.to_string()))
+}
+
+/// The queued item `edit` names, if it names one.
+fn edited_item(edit: &QueueEdit) -> Option<&str> {
+    match edit {
+        QueueEdit::Edit { id, .. }
+        | QueueEdit::Delete { id, .. }
+        | QueueEdit::SendNow { id, .. }
+        | QueueEdit::Move { id, .. } => Some(id),
+        _ => None,
+    }
+}
+
+fn seed(prefix: &Prefix, text: &str) -> LineDelta {
+    LineDelta::Text(LiveText {
+        turn: prefix.turn.clone(),
+        text: text.to_owned(),
+    })
+}
+
+/// A turn id as a client may be shown it.
+fn valid_turn(turn: &str) -> bool {
+    turn.len() == 36
+        && turn
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase() || byte == b'-')
+}
+
+fn safe_integer(value: &Value) -> Option<i64> {
+    let number = value.as_i64()?;
+    (number.unsigned_abs() <= MAX_SAFE).then_some(number)
+}
+
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}

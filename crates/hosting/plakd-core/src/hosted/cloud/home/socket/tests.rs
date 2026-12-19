@@ -14,7 +14,9 @@ use super::super::{
     CloseNode, DirectoryProjection, Home, IngressIdentity, NewSession, PairingChange, PairingProof,
     RunnerPin, SessionCreation, SessionStop, StagedImageInput, StopSession, SubmitSession,
 };
-use super::{ForkRequest, HomeBinding, HomeHost, HomeSockets, NodeRequest, ProcessStop, Submitted};
+use super::{
+    ForkRequest, HomeBinding, HomeHost, HomeSockets, NodeRequest, Noted, ProcessStop, Submitted,
+};
 use crate::hosted::cloud::Stream;
 use crate::hosted::cloud::line::QueueEdit;
 use crate::hosted::cloud::line::actor::LocalFuture;
@@ -56,6 +58,8 @@ struct Host {
     /// The operations that fail: platform calls by name, Tree requests by
     /// kind.
     fails: RefCell<Vec<&'static str>>,
+    /// Each alarm deadline asked for.
+    armed: RefCell<Vec<i64>>,
 }
 
 impl HomeHost for Host {
@@ -157,6 +161,30 @@ impl HomeHost for Host {
         call: &'a str,
     ) -> LocalFuture<'a, Result<Option<String>>> {
         Box::pin(async move { self.object_read("call_detail", json!([line, call])) })
+    }
+
+    fn wire_agent<'a>(
+        &'a self,
+        tree: &'a str,
+        agent: &'a str,
+        read: &'a str,
+    ) -> LocalFuture<'a, Result<Option<String>>> {
+        let read: Value = serde_json::from_str(read).unwrap();
+        Box::pin(async move { self.object_read("wire_agent", json!([tree, agent, read])) })
+    }
+
+    fn queue<'a>(&'a self, line: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
+        Box::pin(async move { self.object_read("queue", json!([line])) })
+    }
+
+    fn sockets(&self) -> Result<Vec<()>> {
+        self.fail("sockets")?;
+        Ok(vec![()])
+    }
+
+    fn arm(&self, at_ms: i64) -> LocalFuture<'_, Result<()>> {
+        self.armed.borrow_mut().push(at_ms);
+        Box::pin(async { self.fail("arm") })
     }
 
     fn fork_source<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
@@ -425,6 +453,7 @@ fn sockets(extra: Value) -> HomeSockets<Host> {
         object_reads: RefCell::new(Vec::new()),
         object_answers: RefCell::new(BTreeMap::new()),
         fails: RefCell::new(Vec::new()),
+        armed: RefCell::new(Vec::new()),
     };
     HomeSockets::new(Rc::new(home), host, "build".to_owned())
 }
@@ -482,7 +511,7 @@ async fn hello_welcomes_once_and_a_refused_hello_stays_unadmitted() {
     let sockets = sockets(json!({}));
     let hello =
         json!({"frame": "hello", "proto": 14, "binary_id": "client", "caps": []}).to_string();
-    assert!(sockets.route(&(), &hello, true).await.unwrap());
+    sockets.route(&(), &hello, true, false).await.unwrap();
     let welcome = &reply(&sockets);
     assert_eq!(
         (&welcome["frame"], &welcome["proto"], &welcome["binary_id"]),
@@ -495,7 +524,7 @@ async fn hello_welcomes_once_and_a_refused_hello_stays_unadmitted() {
     assert_eq!((&state["conn"], &state["rate"]), (&json!("c"), &json!(60)));
 
     let refused = self::sockets(json!({}));
-    assert!(refused.route(&(), "{}", true).await.unwrap());
+    refused.route(&(), "{}", true, false).await.unwrap();
     assert_eq!(reply(&refused)["frame"], "refused");
     assert_eq!(*refused.host().closed.borrow(), Some((1008, String::new())));
     // The binding reads an unadmitted connection as `generation === null`.
@@ -516,12 +545,10 @@ async fn a_late_hello_is_refused_and_closed() {
 async fn watch_answers_then_sends_the_first_directory_and_refuses_a_second() {
     let sockets = sockets(json!({"generation": "1", "next": 4}));
     let watch = json!({"op": "watch_sessions", "include_archived": true});
-    assert!(
-        sockets
-            .route(&(), &request(7, &watch), false)
-            .await
-            .unwrap()
-    );
+    sockets
+        .route(&(), &request(7, &watch), false, false)
+        .await
+        .unwrap();
     let frames = sent(&sockets);
     assert_eq!(tags(&frames), [["response"], ["directory"]]);
     assert_eq!(
@@ -541,33 +568,27 @@ async fn watch_answers_then_sends_the_first_directory_and_refuses_a_second() {
         )
     );
 
-    assert!(
-        sockets
-            .route(&(), &request(8, &watch), false)
-            .await
-            .unwrap()
-    );
+    sockets
+        .route(&(), &request(8, &watch), false, false)
+        .await
+        .unwrap();
     assert_eq!(
         reply(&sockets)["outcome"],
         json!({"refused":{"refusal":"one_in_flight"}})
     );
     let unwatch = |attachment| json!({"op": "unwatch_sessions", "attachment": attachment});
-    assert!(
-        sockets
-            .route(&(), &request(9, &unwatch(5)), false)
-            .await
-            .unwrap()
-    );
+    sockets
+        .route(&(), &request(9, &unwatch(5)), false, false)
+        .await
+        .unwrap();
     assert_eq!(
         reply(&sockets)["outcome"],
         json!({"refused":{"refusal":"not_attached"}})
     );
-    assert!(
-        sockets
-            .route(&(), &request(10, &unwatch(4)), false)
-            .await
-            .unwrap()
-    );
+    sockets
+        .route(&(), &request(10, &unwatch(4)), false, false)
+        .await
+        .unwrap();
     assert_eq!(
         reply(&sockets)["outcome"],
         json!({"ok":{"answer":"detached"}})
@@ -578,25 +599,22 @@ async fn watch_answers_then_sends_the_first_directory_and_refuses_a_second() {
 #[tokio::test(flavor = "current_thread")]
 async fn attachment_requests_name_the_attached_node_and_keep_its_other_fields() {
     let node = json!({"tree_id": "t", "agent_id": "t", "attachment": 3, "baselines": 2,
-        "seq": 9, "turn": null, "agent": {"id": "c1", "mark": null}, "liveBytes": null});
+        "seq": 9, "turn": null, "agent": {"id": "c1", "mark": null}, "liveBytes": 4,
+        "legacy": [1]});
     let sockets = sockets(json!({"generation": "1", "node": node}));
     let status = |attachment| json!({"op": "attachment_status", "attachment": attachment});
-    assert!(
-        sockets
-            .route(&(), &request(5, &status(2)), false)
-            .await
-            .unwrap()
-    );
+    sockets
+        .route(&(), &request(5, &status(2)), false, false)
+        .await
+        .unwrap();
     assert_eq!(
         reply(&sockets)["outcome"],
         json!({"refused":{"refusal":"not_attached"}})
     );
-    assert!(
-        sockets
-            .route(&(), &request(6, &status(3)), false)
-            .await
-            .unwrap()
-    );
+    sockets
+        .route(&(), &request(6, &status(3)), false, false)
+        .await
+        .unwrap();
     let frames = sent(&sockets);
     assert_eq!(tags(&frames), [["response", "attachment_status"]]);
     assert_eq!(frames[0][0]["id"], 6);
@@ -605,24 +623,23 @@ async fn attachment_requests_name_the_attached_node_and_keep_its_other_fields() 
 
     let close = json!({"op": "intent", "attachment": 3, "blobs": [],
         "intent": {"kind": "close_agent_transcript"}});
-    assert!(
-        sockets
-            .route(&(), &request(11, &close), false)
-            .await
-            .unwrap()
-    );
+    sockets
+        .route(&(), &request(11, &close), false, false)
+        .await
+        .unwrap();
     assert_eq!(reply(&sockets)["outcome"]["ok"]["answer"], "accepted");
-    let mut expected = node.clone();
-    expected["agent"] = Value::Null;
-    assert_eq!(saved(&sockets)["node"], expected);
+    let node = &saved(&sockets)["node"];
+    assert!(node["agent"].is_null(), "{node}");
+    assert_eq!(
+        (&node["liveBytes"], &node["legacy"]),
+        (&json!(4), &json!([1]))
+    );
 
     let quit = json!({"op": "intent", "attachment": 3, "blobs": [], "intent": {"kind": "quit"}});
-    assert!(
-        sockets
-            .route(&(), &request(12, &quit), false)
-            .await
-            .unwrap()
-    );
+    sockets
+        .route(&(), &request(12, &quit), false, false)
+        .await
+        .unwrap();
     let frames = sent(&sockets);
     assert_eq!(tags(&frames), [["response"], ["detached"]]);
     assert_eq!(frames[0][0]["outcome"]["ok"]["answer"], "accepted");
@@ -631,20 +648,16 @@ async fn attachment_requests_name_the_attached_node_and_keep_its_other_fields() 
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn bye_closes_and_requests_the_binding_routes_are_left_to_it() {
+async fn ping_answers_and_bye_closes() {
     let sockets = sockets(json!({"generation": "1"}));
-    let node = json!({"tree_id": TREE, "agent_id": TREE});
-    let attach = request(1, &json!({"op": "attach", "node": node}));
-    assert!(!sockets.route(&(), &attach, false).await.unwrap());
-    assert_eq!(sent(&sockets), NOTHING);
     let ping = request(2, &json!({"op": "ping"}));
-    assert!(sockets.route(&(), &ping, false).await.unwrap());
+    sockets.route(&(), &ping, false, false).await.unwrap();
     assert_eq!(
         reply(&sockets),
         json!({"frame":"response","id":2,"outcome":{"ok":{"answer":"pong"}}})
     );
     let bye = json!({"frame": "bye"}).to_string();
-    assert!(sockets.route(&(), &bye, false).await.unwrap());
+    sockets.route(&(), &bye, false, false).await.unwrap();
     assert_eq!(reply(&sockets)["frame"], "bye");
     assert_eq!(*sockets.host().closed.borrow(), Some((1000, String::new())));
 }
@@ -656,7 +669,7 @@ async fn sends_close_a_revoked_or_flooded_connection_instead() {
         1,
         &json!({"op": "watch_sessions", "include_archived": false}),
     );
-    revoked.route(&(), &watch, false).await.unwrap();
+    revoked.route(&(), &watch, false, false).await.unwrap();
     assert_eq!(sent(&revoked), NOTHING);
     assert_eq!(
         *revoked.host().closed.borrow(),
@@ -667,7 +680,7 @@ async fn sends_close_a_revoked_or_flooded_connection_instead() {
     let rate = 8.0 * 1024.0 * 1024.0;
     let flooded = sockets(json!({"generation": "1", "outputBytes": rate + 900_000.0,
         "outputAt": NOW - 100}));
-    flooded.route(&(), &watch, false).await.unwrap();
+    flooded.route(&(), &watch, false, false).await.unwrap();
     assert_eq!(sent(&flooded), NOTHING);
     assert_eq!(
         *flooded.host().closed.borrow(),
@@ -676,7 +689,7 @@ async fn sends_close_a_revoked_or_flooded_connection_instead() {
     // The same charge 200 ms later has decayed below the bound.
     let decayed = sockets(json!({"generation": "1", "outputBytes": rate + 900_000.0,
         "outputAt": NOW - 200}));
-    decayed.route(&(), &watch, false).await.unwrap();
+    decayed.route(&(), &watch, false, false).await.unwrap();
     assert_eq!(sent(&decayed).len(), 2);
     assert!(decayed.host().closed.borrow().is_none());
 }
@@ -709,12 +722,10 @@ async fn renames_and_archives_change_the_directory_and_answer_for_the_session() 
             &json!({"op": "rename_session", "session": session, "title": title}),
         )
     };
-    assert!(
-        sockets
-            .route(&(), &rename("s1", "named"), false)
-            .await
-            .unwrap()
-    );
+    sockets
+        .route(&(), &rename("s1", "named"), false, false)
+        .await
+        .unwrap();
     assert_eq!(
         reply(&sockets)["outcome"],
         json!({"ok":{"answer":"renamed","session":"s1","title":"named"}})
@@ -722,7 +733,7 @@ async fn renames_and_archives_change_the_directory_and_answer_for_the_session() 
     assert_eq!(*sockets.host().changed.borrow(), [TREE]);
 
     sockets
-        .route(&(), &rename("s1", "   "), false)
+        .route(&(), &rename("s1", "   "), false, false)
         .await
         .unwrap();
     assert_eq!(
@@ -731,7 +742,7 @@ async fn renames_and_archives_change_the_directory_and_answer_for_the_session() 
             "reason":{"reason":"invalid_title","kind":"empty"}})
     );
     sockets
-        .route(&(), &rename("s2", "named"), false)
+        .route(&(), &rename("s2", "named"), false, false)
         .await
         .unwrap();
     assert_eq!(
@@ -750,12 +761,18 @@ async fn renames_and_archives_change_the_directory_and_answer_for_the_session() 
             &json!({"op": "archive_session", "session": session, "archived": true}),
         )
     };
-    sockets.route(&(), &archive("s1"), false).await.unwrap();
+    sockets
+        .route(&(), &archive("s1"), false, false)
+        .await
+        .unwrap();
     assert_eq!(
         reply(&sockets)["outcome"],
         json!({"ok":{"answer":"archive_updated","session":"s1","archived":true}})
     );
-    sockets.route(&(), &archive("s2"), false).await.unwrap();
+    sockets
+        .route(&(), &archive("s2"), false, false)
+        .await
+        .unwrap();
     assert_eq!(
         reply(&sockets)["outcome"],
         json!({"refused":{"refusal":"unknown_session"}})
@@ -770,7 +787,7 @@ async fn list_and_options_answer_from_the_store_and_the_bindings_runner_presence
         5,
         &json!({"op": "list_sessions", "include_archived": false}),
     );
-    assert!(sockets.route(&(), &list, false).await.unwrap());
+    sockets.route(&(), &list, false, false).await.unwrap();
     assert_eq!(
         reply(&sockets),
         json!({"frame":"response","id":5,"outcome":{"ok":{"answer":"sessions","rows":[]}}})
@@ -787,7 +804,7 @@ async fn list_and_options_answer_from_the_store_and_the_bindings_runner_presence
         })
         .unwrap();
     let options = request(6, &json!({"op": "session_options"}));
-    assert!(sockets.route(&(), &options, false).await.unwrap());
+    sockets.route(&(), &options, false, false).await.unwrap();
     let reply = &reply(&sockets);
     assert_eq!(reply["id"], 6);
     let runner = &reply["outcome"]["ok"]["options"]["runners"][0];
@@ -847,7 +864,7 @@ async fn a_submission_takes_its_uploaded_chunks_in_order_and_shows_the_accepted_
         chunk("b1", 0, b"\x89PN", false),
         chunk("b1", 3, b"G!", true),
     ] {
-        assert!(sockets.route(&(), &frame, false).await.unwrap());
+        sockets.route(&(), &frame, false, false).await.unwrap();
     }
     assert!(
         sent(&sockets).is_empty(),
@@ -855,12 +872,10 @@ async fn a_submission_takes_its_uploaded_chunks_in_order_and_shows_the_accepted_
     );
     let prompt = json!({"kind": "prompt", "body": {"text": "", "images": [
         {"name": "shot.png", "media_type": "image/png", "bytes": "", "source_dimensions": null}]}});
-    assert!(
-        sockets
-            .route(&(), &intent(9, &prompt, &["b1"]), false)
-            .await
-            .unwrap()
-    );
+    sockets
+        .route(&(), &intent(9, &prompt, &["b1"]), false, false)
+        .await
+        .unwrap();
 
     let (request, images) = sockets.host().submitted.take().pop().unwrap();
     assert_eq!(
@@ -894,7 +909,7 @@ async fn a_duplicate_or_pending_receipt_shows_no_new_draft() {
         json!({"kind": "settled", "outcome": "accepted", "duplicate": true});
     let follow = json!({"kind": "follow_up", "body": {"text": "later", "images": []}});
     sockets
-        .route(&(), &intent(3, &follow, &[]), false)
+        .route(&(), &intent(3, &follow, &[]), false, false)
         .await
         .unwrap();
     assert_eq!(
@@ -908,7 +923,7 @@ async fn a_duplicate_or_pending_receipt_shows_no_new_draft() {
 
     *sockets.host().receipt.borrow_mut() = json!({"kind": "pending"});
     sockets
-        .route(&(), &intent(4, &follow, &[]), false)
+        .route(&(), &intent(4, &follow, &[]), false, false)
         .await
         .unwrap();
     assert_eq!(
@@ -935,14 +950,14 @@ async fn chunks_out_of_bounds_are_refused_with_their_reason() {
     // bytes but in bounds, and one more is not.
     let id = "é".repeat(128);
     sockets
-        .route(&(), &chunk(&id, 0, b"z", false), false)
+        .route(&(), &chunk(&id, 0, b"z", false), false, false)
         .await
         .unwrap();
     assert_eq!(sent(&sockets), NOTHING);
     assert_eq!(uploads(&sockets), 1);
     let long = "é".repeat(129);
     sockets
-        .route(&(), &chunk(&long, 0, b"z", false), false)
+        .route(&(), &chunk(&long, 0, b"z", false), false, false)
         .await
         .unwrap();
     assert_eq!(refusal(sent(&sockets)), [format!("{long}:\"malformed\"")]);
@@ -950,16 +965,19 @@ async fn chunks_out_of_bounds_are_refused_with_their_reason() {
 
     // Base64 with stray bits is not the canonical encoding of any bytes.
     let stray = json!({"frame": "blob", "id": "x", "offset": 0, "data": "QR==", "last": true});
-    sockets.route(&(), &stray.to_string(), false).await.unwrap();
+    sockets
+        .route(&(), &stray.to_string(), false, false)
+        .await
+        .unwrap();
     assert_eq!(refusal(sent(&sockets)), ["x:\"malformed\""]);
 
     // A gap discards what the blob already held.
     sockets
-        .route(&(), &chunk("g", 0, b"ab", false), false)
+        .route(&(), &chunk("g", 0, b"ab", false), false, false)
         .await
         .unwrap();
     sockets
-        .route(&(), &chunk("g", 5, b"cd", true), false)
+        .route(&(), &chunk("g", 5, b"cd", true), false, false)
         .await
         .unwrap();
     assert_eq!(refusal(sent(&sockets)), ["g:\"malformed\""]);
@@ -969,13 +987,13 @@ async fn chunks_out_of_bounds_are_refused_with_their_reason() {
     for blob in 0..8 {
         let id = format!("p{blob}");
         sockets
-            .route(&(), &chunk(&id, 0, b"z", false), false)
+            .route(&(), &chunk(&id, 0, b"z", false), false, false)
             .await
             .unwrap();
     }
     assert_eq!(sent(&sockets), NOTHING);
     sockets
-        .route(&(), &chunk("p8", 0, b"z", false), false)
+        .route(&(), &chunk("p8", 0, b"z", false), false, false)
         .await
         .unwrap();
     let refused = refusal(sent(&sockets));
@@ -988,7 +1006,7 @@ async fn chunks_out_of_bounds_are_refused_with_their_reason() {
 async fn a_submission_that_cannot_proceed_discards_its_uploads() {
     let sockets = attached(None);
     sockets
-        .route(&(), &chunk("b1", 0, b"img", true), false)
+        .route(&(), &chunk("b1", 0, b"img", true), false, false)
         .await
         .unwrap();
     let image =
@@ -996,7 +1014,7 @@ async fn a_submission_that_cannot_proceed_discards_its_uploads() {
     let steer = json!({"kind": "steer", "body": {"text": "now", "images": [image]}});
     // No turn to steer: the root runs none.
     sockets
-        .route(&(), &intent(4, &steer, &["b1"]), false)
+        .route(&(), &intent(4, &steer, &["b1"]), false, false)
         .await
         .unwrap();
     let frames = sent(&sockets);
@@ -1014,7 +1032,7 @@ async fn a_submission_that_cannot_proceed_discards_its_uploads() {
 
     // A submission on another attachment is not attached.
     sockets
-        .route(&(), &chunk("b2", 0, b"img", true), false)
+        .route(&(), &chunk("b2", 0, b"img", true), false, false)
         .await
         .unwrap();
     let other = request(
@@ -1022,7 +1040,7 @@ async fn a_submission_that_cannot_proceed_discards_its_uploads() {
         &json!({"op": "intent", "attachment": 7, "client_id": DRAFT,
         "intent": {"kind": "prompt", "body": {"text": "", "images": [image]}}, "blobs": ["b2"]}),
     );
-    sockets.route(&(), &other, false).await.unwrap();
+    sockets.route(&(), &other, false, false).await.unwrap();
     let frames = sent(&sockets);
     assert_eq!(tags(&frames), [["blob_refused"], ["response"]]);
     assert_eq!(frames[0][0]["reason"], "discarded");
@@ -1041,7 +1059,7 @@ async fn operator_mail_reaches_only_the_root_as_a_submission() {
             "urgent": urgent}})
     };
     sockets
-        .route(&(), &intent(6, &mail("c1", true), &[]), false)
+        .route(&(), &intent(6, &mail("c1", true), &[]), false, false)
         .await
         .unwrap();
     assert_eq!(
@@ -1049,7 +1067,7 @@ async fn operator_mail_reaches_only_the_root_as_a_submission() {
         json!({"refusal":"mail_refused","detail":"hosted operator mail reaches only the root"})
     );
     sockets
-        .route(&(), &intent(7, &mail(TREE, true), &[]), false)
+        .route(&(), &intent(7, &mail(TREE, true), &[]), false, false)
         .await
         .unwrap();
     let (mailed, _) = sockets.host().submitted.take().pop().unwrap();
@@ -1071,7 +1089,7 @@ async fn operator_mail_reaches_only_the_root_as_a_submission() {
         &json!({"op": "intent", "attachment": 2, "blobs": [],
         "intent": mail(TREE, false)}),
     );
-    sockets.route(&(), &anonymous, false).await.unwrap();
+    sockets.route(&(), &anonymous, false, false).await.unwrap();
     assert_eq!(
         reply(&sockets)["outcome"]["refused"]["refusal"],
         "malformed"
@@ -1079,7 +1097,7 @@ async fn operator_mail_reaches_only_the_root_as_a_submission() {
 
     let child = sockets_on_child();
     child
-        .route(&(), &intent(9, &mail(TREE, false), &[]), false)
+        .route(&(), &intent(9, &mail(TREE, false), &[]), false, false)
         .await
         .unwrap();
     assert_eq!(
@@ -1099,14 +1117,14 @@ fn sockets_on_child() -> HomeSockets<Host> {
 async fn a_closed_connection_and_expired_uploads_leave_no_chunks() {
     let sockets = attached(None);
     sockets
-        .route(&(), &chunk("b1", 0, b"img", false), false)
+        .route(&(), &chunk("b1", 0, b"img", false), false, false)
         .await
         .unwrap();
     sockets.closed(&()).unwrap();
     assert_eq!(uploads(&sockets), 0);
 
     sockets
-        .route(&(), &chunk("b2", 0, b"img", false), false)
+        .route(&(), &chunk("b2", 0, b"img", false), false, false)
         .await
         .unwrap();
     sockets.host().now.set(NOW + 10 * 60 * 1000 - 1);
@@ -1126,11 +1144,11 @@ async fn a_connection_that_cannot_be_read_or_saved_fails_its_route() {
     // its uploads still go when the socket closes.
     let unreadable = attached(None);
     unreadable
-        .route(&(), &chunk("b1", 0, b"img", false), false)
+        .route(&(), &chunk("b1", 0, b"img", false), false, false)
         .await
         .unwrap();
     *unreadable.host().attachment.borrow_mut() = Some(json!({"conn": "c"}).to_string());
-    assert!(unreadable.route(&(), &ping, false).await.is_err());
+    assert!(unreadable.route(&(), &ping, false, false).await.is_err());
     assert!(unreadable.hello_timeout(&()).is_err());
     assert_eq!(sent(&unreadable), NOTHING);
     assert_eq!(*unreadable.host().closed.borrow(), None);
@@ -1139,24 +1157,24 @@ async fn a_connection_that_cannot_be_read_or_saved_fails_its_route() {
 
     let platform = sockets(json!({"generation": "1"}));
     platform.host().fails.borrow_mut().push("attachment");
-    assert!(platform.route(&(), &ping, false).await.is_err());
+    assert!(platform.route(&(), &ping, false, false).await.is_err());
     assert!(platform.closed(&()).is_err());
 
     // A request whose refusal cannot be sent either fails, with what it
     // changed saved first.
     let unsent = sockets(json!({"generation": "1"}));
     unsent.host().fails.borrow_mut().push("send");
-    assert!(unsent.route(&(), &ping, false).await.is_err());
+    assert!(unsent.route(&(), &ping, false, false).await.is_err());
     assert!(saved(&unsent)["outputBytes"].as_f64().unwrap() > 0.0);
 
     // A connection that cannot be saved fails after its answer.
     let unsaved = sockets(json!({"generation": "1"}));
     unsaved.host().fails.borrow_mut().push("save");
-    assert!(unsaved.route(&(), &ping, false).await.is_err());
+    assert!(unsaved.route(&(), &ping, false, false).await.is_err());
     assert_eq!(sent(&unsaved), [[answer]]);
     let hello =
         json!({"frame": "hello", "proto": 14, "binary_id": "client", "caps": []}).to_string();
-    assert!(unsaved.route(&(), &hello, true).await.is_err());
+    assert!(unsaved.route(&(), &hello, true, false).await.is_err());
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1164,12 +1182,10 @@ async fn an_attach_naming_no_node_keeps_its_full_request_id() {
     let sockets = sockets(json!({"generation": "1"}));
     let attach = json!({"frame": "request", "id": u64::MAX,
         "op": {"op": "attach", "node": {"tree_id": "tree", "agent_id": "x".repeat(129)}}});
-    assert!(
-        sockets
-            .route(&(), &attach.to_string(), false)
-            .await
-            .unwrap()
-    );
+    sockets
+        .route(&(), &attach.to_string(), false, false)
+        .await
+        .unwrap();
     assert_eq!(
         reply(&sockets),
         json!({"frame":"response","id":u64::MAX,"outcome":{"refused":{"refusal":"unknown_node"}}})
@@ -1193,7 +1209,7 @@ async fn requests_refused_on_decoding_are_answered_malformed() {
         json!({"model": {"account": "claude", "model": "m"}}),
     ] {
         sockets
-            .route(&(), &new_session(conflict), false)
+            .route(&(), &new_session(conflict), false, false)
             .await
             .unwrap();
         assert_eq!(
@@ -1205,7 +1221,7 @@ async fn requests_refused_on_decoding_are_answered_malformed() {
     let long =
         json!({"kind": "stop_processes", "body": {"id": "x".repeat(129), "interrupt": false}});
     sockets
-        .route(&(), &intent(5, &long, &[]), false)
+        .route(&(), &intent(5, &long, &[]), false, false)
         .await
         .unwrap();
     assert_eq!(
@@ -1242,7 +1258,7 @@ async fn a_session_stop_answers_stopped_once_its_turn_has_ended() {
     let stop = request(9, &json!({"op": "stop_session", "session": "s1"}));
     // The turn is still running at the stop and at the first look.
     running(&sockets, &[Some(TURN), Some(TURN), None]);
-    assert!(sockets.route(&(), &stop, false).await.unwrap());
+    sockets.route(&(), &stop, false, false).await.unwrap();
     assert_eq!(
         reply(&sockets)["outcome"],
         json!({"ok":{"answer":"stopped","runner_pending":false}})
@@ -1262,7 +1278,7 @@ async fn a_session_stop_answers_stopped_once_its_turn_has_ended() {
     // A turn that outlives the wait is not proof of a stop.
     running(&sockets, &[Some(TURN)]);
     let start = sockets.host().now.get();
-    sockets.route(&(), &stop, false).await.unwrap();
+    sockets.route(&(), &stop, false, false).await.unwrap();
     assert_eq!(
         reply(&sockets)["outcome"]["refused"],
         json!({"refusal":"session_unavailable",
@@ -1280,6 +1296,7 @@ async fn an_idle_session_stops_its_processes_and_an_unlisted_one_is_unknown() {
             &(),
             &request(3, &json!({"op": "stop_session", "session": "s1"})),
             false,
+            false,
         )
         .await
         .unwrap();
@@ -1291,6 +1308,7 @@ async fn an_idle_session_stops_its_processes_and_an_unlisted_one_is_unknown() {
         .route(
             &(),
             &request(4, &json!({"op": "stop_session", "session": "s9"})),
+            false,
             false,
         )
         .await
@@ -1311,6 +1329,7 @@ async fn a_release_detaches_every_connection_on_the_session() {
             &(),
             &request(5, &json!({"op": "release_session", "session": "s1"})),
             false,
+            false,
         )
         .await
         .unwrap();
@@ -1330,7 +1349,7 @@ async fn an_idle_interrupt_withdraws_the_unstarted_prompt() {
     let sockets = attached(None);
     let interrupt = json!({"kind": "interrupt"});
     sockets
-        .route(&(), &intent(6, &interrupt, &[]), false)
+        .route(&(), &intent(6, &interrupt, &[]), false, false)
         .await
         .unwrap();
     let frames = sent(&sockets);
@@ -1349,7 +1368,7 @@ async fn an_idle_interrupt_withdraws_the_unstarted_prompt() {
     // A running turn takes the exact-turn interrupt instead.
     let busy = attached(Some(TURN));
     *busy.host().tree_receipt.borrow_mut() = json!({"kind": "reserved"});
-    busy.route(&(), &intent(9, &interrupt, &[]), false)
+    busy.route(&(), &intent(9, &interrupt, &[]), false, false)
         .await
         .unwrap();
     assert_eq!(
@@ -1370,7 +1389,7 @@ async fn node_requests_name_the_attached_root_and_answer_their_receipt() {
         json!({"kind": "rejected", "code": "grant_denied", "message": "no"});
     let close = json!({"kind": "close_topology_node", "body": {"agent_id": "c1"}});
     sockets
-        .route(&(), &intent(9, &close, &[]), false)
+        .route(&(), &intent(9, &close, &[]), false, false)
         .await
         .unwrap();
     assert_eq!(
@@ -1389,6 +1408,7 @@ async fn node_requests_name_the_attached_root_and_answer_their_receipt() {
             &(),
             &intent(10, &json!({"kind": "stop_all_topology"}), &[]),
             false,
+            false,
         )
         .await
         .unwrap();
@@ -1400,7 +1420,7 @@ async fn node_requests_name_the_attached_root_and_answer_their_receipt() {
 
     let child = sockets_on_child();
     child
-        .route(&(), &intent(9, &close, &[]), false)
+        .route(&(), &intent(9, &close, &[]), false, false)
         .await
         .unwrap();
     assert_eq!(
@@ -1436,7 +1456,7 @@ async fn a_process_stop_answers_with_what_its_lines_said() {
     ] {
         *sockets.host().stop_reply.borrow_mut() = kind.to_owned();
         sockets
-            .route(&(), &intent(9, &stop, &[]), false)
+            .route(&(), &intent(9, &stop, &[]), false, false)
             .await
             .unwrap();
         assert_eq!(reply(&sockets)["outcome"], outcome, "{kind}");
@@ -1458,7 +1478,7 @@ async fn a_new_session_answers_its_creation_receipt() {
         "runner": {"name": "remote", "runner_id": "machine"}, "workspace": "/work",
         "profile": "main"}),
     );
-    sockets.route(&(), &create, false).await.unwrap();
+    sockets.route(&(), &create, false, false).await.unwrap();
     assert_eq!(
         reply(&sockets)["outcome"],
         json!({"ok":{"answer":"created","session":"s1",
@@ -1483,7 +1503,7 @@ async fn a_new_session_passes_inline_choices_and_keeps_the_placement_only_shape(
         request(9, &op)
     };
     sockets
-        .route(&(), &create(json!({"profile": "main"})), false)
+        .route(&(), &create(json!({"profile": "main"})), false, false)
         .await
         .unwrap();
     // A placement-only request reaches Home exactly as before.
@@ -1494,7 +1514,10 @@ async fn a_new_session_passes_inline_choices_and_keeps_the_placement_only_shape(
     );
     let chosen = json!({"accounts": [{"kind": "claude", "account": "claude/work"}],
         "template": "coder", "model": {"account": "claude", "model": "claude-sonnet-5"}});
-    sockets.route(&(), &create(chosen), false).await.unwrap();
+    sockets
+        .route(&(), &create(chosen), false, false)
+        .await
+        .unwrap();
     let (_, request) = sockets.host().tree_requests.take().pop().unwrap();
     assert_eq!(
         (
@@ -1515,7 +1538,7 @@ async fn a_root_process_stop_names_its_process_and_interrupt() {
     let sockets = attached(None);
     let stop = json!({"kind": "stop_processes", "body": {"id": "l:p1", "interrupt": true}});
     sockets
-        .route(&(), &intent(7, &stop, &[]), false)
+        .route(&(), &intent(7, &stop, &[]), false, false)
         .await
         .unwrap();
     assert_eq!(
@@ -1524,7 +1547,7 @@ async fn a_root_process_stop_names_its_process_and_interrupt() {
     );
     let interrupt = json!({"kind": "interrupt_topology_node", "body": {"agent_id": "c1"}});
     sockets
-        .route(&(), &intent(8, &interrupt, &[]), false)
+        .route(&(), &intent(8, &interrupt, &[]), false, false)
         .await
         .unwrap();
     let (kind, request) = sockets.host().tree_requests.take().pop().unwrap();
@@ -1544,12 +1567,10 @@ async fn a_topology_refresh_answers_then_sends_the_tree_it_read() {
     let sockets = attached(None);
     let refresh = json!({"kind": "refresh_topology_tree"});
     sockets.host().answer("topology", Some(topology_tree(4)));
-    assert!(
-        sockets
-            .route(&(), &intent(7, &refresh, &[]), false)
-            .await
-            .unwrap()
-    );
+    sockets
+        .route(&(), &intent(7, &refresh, &[]), false, false)
+        .await
+        .unwrap();
     let frames = sent(&sockets);
     assert_eq!(tags(&frames), [["response"], ["event"]]);
     assert_eq!(frames[0][0]["outcome"]["ok"]["answer"], "accepted");
@@ -1567,31 +1588,25 @@ async fn a_topology_refresh_answers_then_sends_the_tree_it_read() {
     // A tree that is gone is an unknown node; one that cannot answer is
     // refused, as is a request on another attachment.
     sockets.host().answer("topology", None);
-    assert!(
-        sockets
-            .route(&(), &intent(8, &refresh, &[]), false)
-            .await
-            .unwrap()
-    );
+    sockets
+        .route(&(), &intent(8, &refresh, &[]), false, false)
+        .await
+        .unwrap();
     assert_eq!(
         reply(&sockets)["outcome"],
         json!({"refused":{"refusal":"unknown_node"}})
     );
     sockets.host().object_answers.borrow_mut().clear();
-    assert!(
-        sockets
-            .route(&(), &intent(9, &refresh, &[]), false)
-            .await
-            .unwrap()
-    );
+    sockets
+        .route(&(), &intent(9, &refresh, &[]), false, false)
+        .await
+        .unwrap();
     assert!(reply(&sockets)["outcome"]["refused"].is_object());
     let other = json!({"op": "intent", "attachment": 9, "blobs": [], "intent": refresh});
-    assert!(
-        sockets
-            .route(&(), &request(10, &other), false)
-            .await
-            .unwrap()
-    );
+    sockets
+        .route(&(), &request(10, &other), false, false)
+        .await
+        .unwrap();
     assert_eq!(
         reply(&sockets)["outcome"],
         json!({"refused":{"refusal":"not_attached"}})
@@ -1611,12 +1626,10 @@ async fn history_reads_send_the_trees_frames_for_the_attached_cursor() {
         Some(json!({"cursor": "17", "seq": 5, "frames": [page.to_string()]})),
     );
     let older = json!({"op": "older_history", "attachment": 2, "cursor": "t:x"});
-    assert!(
-        sockets
-            .route(&(), &request(7, &older), false)
-            .await
-            .unwrap()
-    );
+    sockets
+        .route(&(), &request(7, &older), false, false)
+        .await
+        .unwrap();
     assert_eq!(sent(&sockets), [[page]]);
     let (operation, arguments) = sockets.host().object_reads.take().remove(0);
     assert_eq!(operation, "wire_attach");
@@ -1632,7 +1645,10 @@ async fn history_reads_send_the_trees_frames_for_the_attached_cursor() {
     sockets.host().answer("wire_attach", None);
     let key = RowKey::new(4, Lane::Runtime, 0);
     let row = json!({"op": "read_transcript_row", "attachment": 2, "offset": 3, "row": key});
-    assert!(sockets.route(&(), &request(8, &row), false).await.unwrap());
+    sockets
+        .route(&(), &request(8, &row), false, false)
+        .await
+        .unwrap();
     assert_eq!(
         reply(&sockets)["outcome"],
         json!({"refused":{"refusal":"unknown_node"}})
@@ -1658,12 +1674,10 @@ async fn call_detail_answers_then_sends_what_the_tree_and_line_hold() {
     );
     // 100 two-byte characters are 200 bytes but 100 UTF-16 units: in bounds.
     let call = "é".repeat(100);
-    assert!(
-        sockets
-            .route(&(), &intent(7, &detail(&call, "s1"), &[]), false)
-            .await
-            .unwrap()
-    );
+    sockets
+        .route(&(), &intent(7, &detail(&call, "s1"), &[]), false, false)
+        .await
+        .unwrap();
     let frames = sent(&sockets);
     assert_eq!(tags(&frames), [["response"], ["event"]]);
     assert_eq!(frames[0][0]["outcome"]["ok"]["answer"], "accepted");
@@ -1682,12 +1696,10 @@ async fn call_detail_answers_then_sends_what_the_tree_and_line_hold() {
 
     // A Tree that cannot answer leaves both parts empty; the Line is not read.
     sockets.host().object_answers.borrow_mut().clear();
-    assert!(
-        sockets
-            .route(&(), &intent(8, &detail("c", "s1"), &[]), false)
-            .await
-            .unwrap()
-    );
+    sockets
+        .route(&(), &intent(8, &detail("c", "s1"), &[]), false, false)
+        .await
+        .unwrap();
     let frames = sent(&sockets);
     assert_eq!(tags(&frames), [["response"], ["event"]]);
     assert_eq!(frames[0][0]["outcome"]["ok"]["answer"], "accepted");
@@ -1695,10 +1707,10 @@ async fn call_detail_answers_then_sends_what_the_tree_and_line_hold() {
     assert_eq!(sockets.host().object_reads.take().len(), 1);
 
     let long = intent(9, &detail(&"c".repeat(129), "s1"), &[]);
-    assert!(sockets.route(&(), &long, false).await.unwrap());
+    sockets.route(&(), &long, false, false).await.unwrap();
     assert!(reply(&sockets)["outcome"]["refused"].is_object());
     let elsewhere = intent(10, &detail("c", "s2"), &[]);
-    assert!(sockets.route(&(), &elsewhere, false).await.unwrap());
+    sockets.route(&(), &elsewhere, false, false).await.unwrap();
     assert_eq!(
         reply(&sockets)["outcome"],
         json!({"refused":{"refusal":"unknown_session"}})
@@ -1721,7 +1733,10 @@ async fn compaction_names_one_operation_per_request_and_answers_the_lines_verdic
         sockets
             .host()
             .answer("compact", Some(json!({"kind": kind})));
-        assert!(sockets.route(&(), &compact(id), false).await.unwrap());
+        sockets
+            .route(&(), &compact(id), false, false)
+            .await
+            .unwrap();
         outcomes.push(reply(&sockets)["outcome"].clone());
     }
     assert_eq!(
@@ -1747,14 +1762,17 @@ async fn compaction_names_one_operation_per_request_and_answers_the_lines_verdic
 
     // Only a root with a line compacts.
     let child = sockets_on_child();
-    assert!(child.route(&(), &compact(9), false).await.unwrap());
+    child.route(&(), &compact(9), false, false).await.unwrap();
     assert_eq!(
         reply(&child)["outcome"]["refused"]["refusal"],
         "unsupported"
     );
     let lineless = self::sockets(json!({"generation": "1", "node": {"tree_id": TREE,
         "agent_id": TREE, "attachment": 2, "seq": 0, "turn": null}}));
-    assert!(lineless.route(&(), &compact(9), false).await.unwrap());
+    lineless
+        .route(&(), &compact(9), false, false)
+        .await
+        .unwrap();
     assert_eq!(
         reply(&lineless)["outcome"]["refused"]["refusal"],
         "unsupported"
@@ -1782,7 +1800,10 @@ async fn a_fork_exports_the_idle_head_and_moves_the_attachment_to_the_new_sessio
 
     // A busy root has no fork source.
     sockets.host().answer("fork_source", None);
-    assert!(sockets.route(&(), &fork(1, None), false).await.unwrap());
+    sockets
+        .route(&(), &fork(1, None), false, false)
+        .await
+        .unwrap();
     assert_eq!(
         outcome(&sockets),
         json!({"refused": {"refusal": "session_unavailable",
@@ -1794,7 +1815,10 @@ async fn a_fork_exports_the_idle_head_and_moves_the_attachment_to_the_new_sessio
         "export_history",
         Some(json!({"refused": {"processes": true, "reason": "busy"}})),
     );
-    assert!(sockets.route(&(), &fork(2, None), false).await.unwrap());
+    sockets
+        .route(&(), &fork(2, None), false, false)
+        .await
+        .unwrap();
     assert_eq!(
         outcome(&sockets)["refused"]["detail"],
         "fork waits for the session's background processes to end"
@@ -1802,7 +1826,10 @@ async fn a_fork_exports_the_idle_head_and_moves_the_attachment_to_the_new_sessio
     sockets
         .host()
         .answer("export_history", Some(json!({"refused": {"reason": "x"}})));
-    assert!(sockets.route(&(), &fork(3, None), false).await.unwrap());
+    sockets
+        .route(&(), &fork(3, None), false, false)
+        .await
+        .unwrap();
     assert_eq!(
         outcome(&sockets)["refused"]["detail"],
         "fork waits for an idle session"
@@ -1817,7 +1844,10 @@ async fn a_fork_exports_the_idle_head_and_moves_the_attachment_to_the_new_sessio
         .host()
         .answer("fork_session", Some(json!({"kind": "pending"})));
     sockets.host().object_reads.take();
-    assert!(sockets.route(&(), &fork(4, Some("")), false).await.unwrap());
+    sockets
+        .route(&(), &fork(4, Some("")), false, false)
+        .await
+        .unwrap();
     assert_eq!(
         outcome(&sockets)["refused"]["refusal"],
         "session_unavailable"
@@ -1839,12 +1869,10 @@ async fn a_fork_exports_the_idle_head_and_moves_the_attachment_to_the_new_sessio
         "fork_session",
         Some(json!({"kind": "created", "tree_id": fork_tree, "session_id": "s2"})),
     );
-    assert!(
-        sockets
-            .route(&(), &fork(5, Some("acct")), false)
-            .await
-            .unwrap()
-    );
+    sockets
+        .route(&(), &fork(5, Some("acct")), false, false)
+        .await
+        .unwrap();
     let frames = sent(&sockets);
     assert_eq!(tags(&frames), [["response"], ["moved"]]);
     assert_eq!(
@@ -1865,7 +1893,7 @@ async fn a_delete_waits_for_a_quiet_tree_then_releases_and_forgets_it() {
     let delete = |id| request(id, &json!({"op": "delete_session", "session": "s1"}));
     let sockets = attached(None);
     let host = sockets.host();
-    assert!(sockets.route(&(), &delete(1), false).await.unwrap());
+    sockets.route(&(), &delete(1), false, false).await.unwrap();
     assert_eq!(
         reply(&sockets)["outcome"],
         json!({"refused": {"refusal": "unknown_session"}})
@@ -1877,7 +1905,7 @@ async fn a_delete_waits_for_a_quiet_tree_then_releases_and_forgets_it() {
     host.answer("close_for_delete", Some(json!(false)));
     host.answer("root_line", Some(json!("line:l1")));
     host.answer("deliver_now", Some(json!(false)));
-    assert!(sockets.route(&(), &delete(2), false).await.unwrap());
+    sockets.route(&(), &delete(2), false, false).await.unwrap();
     assert_eq!(reply(&sockets)["outcome"], busy);
     assert_eq!(
         host.reads(),
@@ -1900,7 +1928,7 @@ async fn a_delete_waits_for_a_quiet_tree_then_releases_and_forgets_it() {
     // A withdrawn prompt lets the line settle; the delete looks every
     // 100 ms for five seconds, then gives up.
     host.edit_applies.set(Some(true));
-    assert!(sockets.route(&(), &delete(3), false).await.unwrap());
+    sockets.route(&(), &delete(3), false, false).await.unwrap();
     assert_eq!(reply(&sockets)["outcome"], busy);
     let reads = host.reads();
     assert_eq!(
@@ -1918,7 +1946,7 @@ async fn a_delete_waits_for_a_quiet_tree_then_releases_and_forgets_it() {
         "close_for_delete",
         vec![Some(json!(false)), Some(json!(true))],
     );
-    assert!(sockets.route(&(), &delete(4), false).await.unwrap());
+    sockets.route(&(), &delete(4), false, false).await.unwrap();
     let frames = sent(&sockets);
     assert_eq!(tags(&frames), [["detached"], ["response"]]);
     assert_eq!(frames[0][0], json!({"frame": "detached", "attachment": 2}));
@@ -1940,7 +1968,7 @@ async fn a_delete_waits_for_a_quiet_tree_then_releases_and_forgets_it() {
     assert!(saved(&sockets)["node"].is_null());
     assert_eq!(host.released.take(), [TREE]);
     assert_eq!(host.changed.take(), [TREE]);
-    assert!(sockets.route(&(), &delete(5), false).await.unwrap());
+    sockets.route(&(), &delete(5), false, false).await.unwrap();
     assert_eq!(
         reply(&sockets)["outcome"],
         json!({"refused": {"refusal": "unknown_session"}})
@@ -1981,25 +2009,25 @@ async fn admissions_are_reread_after_a_settings_change_expiry_or_the_bound() {
     let revoked = Some((1008, "access revoked".to_owned()));
     // A cached admission answers until the settings change is announced.
     let sockets = sockets(json!({"generation": "1"}));
-    sockets.route(&(), &ping(1), false).await.unwrap();
+    sockets.route(&(), &ping(1), false, false).await.unwrap();
     assert_eq!(sent(&sockets), [[pong(1)]]);
     admit(&sockets, &["bob"]);
-    sockets.route(&(), &ping(2), false).await.unwrap();
+    sockets.route(&(), &ping(2), false, false).await.unwrap();
     assert_eq!(sent(&sockets), [[pong(2)]]);
     sockets.settings_changed();
-    sockets.route(&(), &ping(3), false).await.unwrap();
+    sockets.route(&(), &ping(3), false, false).await.unwrap();
     assert_eq!(sent(&sockets), NOTHING);
     assert_eq!(closed(&sockets), revoked);
 
     // An admission is cached only until its assertion expires.
     let exp = NOW / 1000 + 1;
     let expiring = self::sockets(json!({"generation": "1", "exp": exp}));
-    expiring.route(&(), &ping(1), false).await.unwrap();
+    expiring.route(&(), &ping(1), false, false).await.unwrap();
     expiring.host().now.set(exp * 1000 - 1);
-    expiring.route(&(), &ping(2), false).await.unwrap();
+    expiring.route(&(), &ping(2), false, false).await.unwrap();
     assert_eq!(sent(&expiring), [[pong(1)], [pong(2)]]);
     expiring.host().now.set(exp * 1000);
-    expiring.route(&(), &ping(3), false).await.unwrap();
+    expiring.route(&(), &ping(3), false, false).await.unwrap();
     assert_eq!(sent(&expiring), NOTHING);
     assert_eq!(closed(&expiring), revoked);
 
@@ -2008,15 +2036,15 @@ async fn admissions_are_reread_after_a_settings_change_expiry_or_the_bound() {
     let first = NOW / 1000 + 600;
     for (id, exp) in (1..).zip(first..=first + 64) {
         resave(&bounded, "exp", json!(exp));
-        bounded.route(&(), &ping(id), false).await.unwrap();
+        bounded.route(&(), &ping(id), false, false).await.unwrap();
         assert_eq!(sent(&bounded), [[pong(id)]]);
     }
     admit(&bounded, &["bob"]);
     resave(&bounded, "exp", json!(first + 64));
-    bounded.route(&(), &ping(70), false).await.unwrap();
+    bounded.route(&(), &ping(70), false, false).await.unwrap();
     assert_eq!(sent(&bounded), [[pong(70)]]);
     resave(&bounded, "exp", json!(first));
-    bounded.route(&(), &ping(71), false).await.unwrap();
+    bounded.route(&(), &ping(71), false, false).await.unwrap();
     assert_eq!(sent(&bounded), NOTHING);
     assert_eq!(closed(&bounded), revoked);
 }
@@ -2027,21 +2055,21 @@ async fn a_socket_is_sent_nothing_once_closed_or_past_its_output_bound() {
     // A socket that is not open is neither sent to nor closed again.
     let shut = sockets(json!({"generation": "1"}));
     shut.host().buffered.set(None);
-    assert!(shut.route(&(), &ping(1), false).await.unwrap());
+    shut.route(&(), &ping(1), false, false).await.unwrap();
     assert_eq!(sent(&shut), NOTHING);
     assert_eq!(closed(&shut), None);
 
     // A send may fill the buffer to 2 MiB exactly, and no further.
     let full = Some((1008, "output queue full".to_owned()));
     let sockets = sockets(json!({"generation": "1"}));
-    sockets.route(&(), &ping(1), false).await.unwrap();
+    sockets.route(&(), &ping(1), false, false).await.unwrap();
     let bytes = sockets.host().sent.borrow()[0][0].len() as u64;
     sent(&sockets);
     sockets.host().buffered.set(Some(MAX - bytes));
-    sockets.route(&(), &ping(2), false).await.unwrap();
+    sockets.route(&(), &ping(2), false, false).await.unwrap();
     assert_eq!(sent(&sockets), [[pong(2)]]);
     sockets.host().buffered.set(Some(MAX - bytes + 1));
-    sockets.route(&(), &ping(3), false).await.unwrap();
+    sockets.route(&(), &ping(3), false, false).await.unwrap();
     assert_eq!(sent(&sockets), NOTHING);
     assert_eq!(closed(&sockets), full);
 
@@ -2061,13 +2089,19 @@ async fn a_socket_is_sent_nothing_once_closed_or_past_its_output_bound() {
 async fn detach_ends_only_the_named_attachment() {
     let sockets = attached(None);
     let detach = |id, attachment| request(id, &json!({"op": "detach", "attachment": attachment}));
-    sockets.route(&(), &detach(3, 7), false).await.unwrap();
+    sockets
+        .route(&(), &detach(3, 7), false, false)
+        .await
+        .unwrap();
     assert_eq!(
         reply(&sockets)["outcome"],
         json!({"refused":{"refusal":"not_attached"}})
     );
     assert_eq!(saved(&sockets)["node"]["attachment"], 2);
-    sockets.route(&(), &detach(4, 2), false).await.unwrap();
+    sockets
+        .route(&(), &detach(4, 2), false, false)
+        .await
+        .unwrap();
     assert_eq!(
         sent(&sockets),
         [[json!({"frame":"response","id":4,"outcome":{"ok":{"answer":"detached"}}})]]
@@ -2116,7 +2150,7 @@ async fn each_upload_bound_refuses_the_chunk_past_it() {
     let sockets = attached(None);
     let push = |frame: String| {
         let sockets = &sockets;
-        async move { sockets.route(&(), &frame, false).await.unwrap() }
+        async move { sockets.route(&(), &frame, false, false).await.unwrap() }
     };
     let raw = |id: &str, offset: u64, data: &str| {
         json!({"frame": "blob", "id": id, "offset": offset, "data": data, "last": false})
@@ -2200,20 +2234,20 @@ async fn a_submission_takes_only_distinct_complete_blobs() {
         assert_eq!(frames[1][0]["outcome"]["refused"]["refusal"], "malformed");
     };
     sockets
-        .route(&(), &chunk("r", 0, b"img", true), false)
+        .route(&(), &chunk("r", 0, b"img", true), false, false)
         .await
         .unwrap();
     sockets
-        .route(&(), &intent(3, &prompt(2), &["r", "r"]), false)
+        .route(&(), &intent(3, &prompt(2), &["r", "r"]), false, false)
         .await
         .unwrap();
     malformed(&sockets, 3, &["r", "r"]);
     sockets
-        .route(&(), &chunk("i", 0, b"im", false), false)
+        .route(&(), &chunk("i", 0, b"im", false), false, false)
         .await
         .unwrap();
     sockets
-        .route(&(), &intent(4, &prompt(1), &["i"]), false)
+        .route(&(), &intent(4, &prompt(1), &["i"]), false, false)
         .await
         .unwrap();
     malformed(&sockets, 4, &["i"]);
@@ -2232,7 +2266,10 @@ async fn a_submission_takes_only_distinct_complete_blobs() {
             "client_id": DRAFT}),
         ),
     ] {
-        sockets.route(&(), &request(id, &op), false).await.unwrap();
+        sockets
+            .route(&(), &request(id, &op), false, false)
+            .await
+            .unwrap();
         let blobs: Vec<&str> = op["blobs"]
             .as_array()
             .unwrap()
@@ -2245,11 +2282,11 @@ async fn a_submission_takes_only_distinct_complete_blobs() {
     // A child's submission is refused and its blobs go.
     let child = sockets_on_child();
     child
-        .route(&(), &chunk("b", 0, b"img", true), false)
+        .route(&(), &chunk("b", 0, b"img", true), false, false)
         .await
         .unwrap();
     child
-        .route(&(), &intent(7, &prompt(1), &["b"]), false)
+        .route(&(), &intent(7, &prompt(1), &["b"]), false, false)
         .await
         .unwrap();
     assert_eq!(
@@ -2274,7 +2311,7 @@ async fn a_steer_or_mail_targets_the_turn_the_root_runs() {
     // A client that saw no turn steers the one the Tree reports.
     let idle = attached(None);
     *idle.host().root_turns.borrow_mut() = vec![Some(TURN.to_owned())];
-    idle.route(&(), &intent(3, &steer, &[]), false)
+    idle.route(&(), &intent(3, &steer, &[]), false, false)
         .await
         .unwrap();
     assert_eq!(accepted(&idle), ("Steer".to_owned(), Some(TURN.to_owned())));
@@ -2282,7 +2319,7 @@ async fn a_steer_or_mail_targets_the_turn_the_root_runs() {
     let shown = attached(Some(TURN));
     *shown.host().root_turns.borrow_mut() = vec![Some("other".to_owned())];
     shown
-        .route(&(), &intent(4, &steer, &[]), false)
+        .route(&(), &intent(4, &steer, &[]), false, false)
         .await
         .unwrap();
     assert_eq!(
@@ -2296,7 +2333,7 @@ async fn a_steer_or_mail_targets_the_turn_the_root_runs() {
     };
     // Mail that is not urgent follows the running turn; idle, it starts one.
     shown
-        .route(&(), &intent(5, &mail(false), &[]), false)
+        .route(&(), &intent(5, &mail(false), &[]), false, false)
         .await
         .unwrap();
     assert_eq!(
@@ -2305,7 +2342,7 @@ async fn a_steer_or_mail_targets_the_turn_the_root_runs() {
     );
     for urgent in [false, true] {
         let idle = attached(None);
-        idle.route(&(), &intent(6, &mail(urgent), &[]), false)
+        idle.route(&(), &intent(6, &mail(urgent), &[]), false, false)
             .await
             .unwrap();
         assert_eq!(accepted(&idle), ("Prompt".to_owned(), None));
@@ -2322,18 +2359,18 @@ async fn a_failing_object_call_is_answered_refused_once() {
     let sockets = sockets(json!({"generation": "1"}));
     sockets.host().fails.borrow_mut().push("runner_presence");
     let options = request(1, &json!({"op": "session_options"}));
-    sockets.route(&(), &options, false).await.unwrap();
+    sockets.route(&(), &options, false, false).await.unwrap();
     assert_eq!(sent(&sockets), [[refused(1)]]);
 
     // Submissions, which take their blobs first.
     let sockets = attached(None);
     sockets.host().fails.borrow_mut().push("submit_session");
     sockets
-        .route(&(), &chunk("b", 0, b"img", true), false)
+        .route(&(), &chunk("b", 0, b"img", true), false, false)
         .await
         .unwrap();
     sockets
-        .route(&(), &intent(2, &prompt(1), &["b"]), false)
+        .route(&(), &intent(2, &prompt(1), &["b"]), false, false)
         .await
         .unwrap();
     assert_eq!(sent(&sockets), [[refused(2)]]);
@@ -2347,14 +2384,14 @@ async fn a_failing_object_call_is_answered_refused_once() {
         "runner": {"name": "remote", "runner_id": "machine"}, "workspace": "/work",
         "profile": "main"}),
     );
-    sockets.route(&(), &create, false).await.unwrap();
+    sockets.route(&(), &create, false, false).await.unwrap();
     assert_eq!(sent(&sockets), [[refused(3)]]);
 
     // Reads: a failed read is refused; a tree that fails after the answer
     // sends nothing more.
     let refresh = json!({"kind": "refresh_topology_tree"});
     sockets
-        .route(&(), &intent(4, &refresh, &[]), false)
+        .route(&(), &intent(4, &refresh, &[]), false, false)
         .await
         .unwrap();
     assert_eq!(sent(&sockets), [[refused(4)]]);
@@ -2362,7 +2399,7 @@ async fn a_failing_object_call_is_answered_refused_once() {
         .host()
         .answer("topology", Some(json!({"tree_id": TREE})));
     sockets
-        .route(&(), &intent(6, &refresh, &[]), false)
+        .route(&(), &intent(6, &refresh, &[]), false, false)
         .await
         .unwrap();
     assert_eq!(
@@ -2375,8 +2412,489 @@ async fn a_failing_object_call_is_answered_refused_once() {
 
     // Line edits.
     sockets
-        .route(&(), &intent(5, &json!({"kind": "compact"}), &[]), false)
+        .route(
+            &(),
+            &intent(5, &json!({"kind": "compact"}), &[]),
+            false,
+            false,
+        )
         .await
         .unwrap();
     assert_eq!(sent(&sockets), [[refused(5)]]);
+}
+
+fn queue_view(items: &[(&str, u64, &str)]) -> Value {
+    let items: Vec<_> = items
+        .iter()
+        .map(|(id, revision, text)| json!({"id": id, "revision": revision, "text": text}))
+        .collect();
+    json!({"items": items, "paused": false})
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn queue_edits_reach_the_roots_line_and_the_verdict_follows_the_new_queue() {
+    let sockets = attached(None);
+    let host = sockets.host();
+    let mut answer = queue_view(&[("q", 3, "later")]);
+    answer["mark"] = json!({"generation": "1", "seq": 2});
+    host.answer("queue", Some(answer));
+    let edits = [
+        (
+            json!({"kind": "move_queued", "body": {"id": "q", "revision": 3, "new_index": 0}}),
+            json!({"op": "move", "id": "q", "revision": 3, "new_index": 0}),
+        ),
+        (
+            json!({"kind": "edit_queued", "body": {"id": "q", "revision": 2, "text": "t"}}),
+            json!({"op": "edit", "id": "q", "revision": 2, "text": "t"}),
+        ),
+        (
+            json!({"kind": "resume_queue_drain"}),
+            json!({"op": "resume"}),
+        ),
+        (json!({"kind": "recover"}), json!({"op": "recover"})),
+    ];
+    for (id, (intent, edit)) in (1..).zip(edits) {
+        sockets
+            .route(&(), &self::intent(id, &intent, &[]), false, false)
+            .await
+            .unwrap();
+        let (line, sent_edit) = host.edits.take().remove(0);
+        assert_eq!(
+            (line.as_str(), serde_json::to_value(sent_edit).unwrap()),
+            ("l1", edit)
+        );
+        let frames = sent(&sockets);
+        // After the answer the new queue is sent, every time, then the
+        // item's verdict.
+        let names_item = id <= 2;
+        let expected: &[&[&str]] = if names_item {
+            &[&["response"], &["event"], &["event"]]
+        } else {
+            &[&["response"], &["event"]]
+        };
+        assert_eq!(tags(&frames), expected, "{frames:?}");
+        assert_eq!(frames[0][0]["outcome"]["ok"]["answer"], "accepted");
+        assert_eq!(frames[1][0]["observation"]["kind"], "queue_snapshot");
+        if names_item {
+            assert_eq!(frames[2][0]["observation"]["kind"], "queue_edit_applied");
+        }
+    }
+    // A line that does not take the edit refuses it; a child cannot edit.
+    host.edit_applies.set(None);
+    sockets
+        .route(&(), &intent(9, &edits_intent(), &[]), false, false)
+        .await
+        .unwrap();
+    assert!(reply(&sockets)["outcome"]["refused"].is_object());
+    let child = sockets_on_child();
+    child
+        .route(&(), &intent(9, &edits_intent(), &[]), false, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        reply(&child)["outcome"]["refused"]["refusal"],
+        "unsupported"
+    );
+}
+
+fn edits_intent() -> Value {
+    json!({"kind": "delete_queued", "body": {"id": "q", "revision": 3}})
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_child_transcript_opens_on_the_root_and_resyncs_from_a_baseline() {
+    let sockets = attached(None);
+    let host = sockets.host();
+    let open = |id| {
+        intent(
+            id,
+            &json!({"kind": "open_agent_transcript",
+        "body": {"agent_id": "c1"}}),
+            &[],
+        )
+    };
+    let child = json!({"frame": "event", "attachment": 2, "seq": 6});
+    host.answer(
+        "wire_agent",
+        Some(json!({"seq": 6, "mark": "m1",
+        "frames": [child.to_string()]})),
+    );
+    sockets.route(&(), &open(1), false, false).await.unwrap();
+    let frames = sent(&sockets);
+    assert_eq!(tags(&frames), [["response"], ["event"]]);
+    assert_eq!(frames[0][0]["outcome"]["ok"]["answer"], "accepted");
+    assert_eq!(frames[1][0], child);
+    let node = &saved(&sockets)["node"];
+    assert_eq!(
+        (&node["seq"], &node["agent"]),
+        (&json!(6), &json!({"id": "c1", "mark": "m1"}))
+    );
+    let (_, read) = host.object_reads.take().remove(0);
+    assert_eq!(
+        read,
+        json!([TREE, "c1", {"attachment": 2, "generation": "1", "seq": 5,
+        "mark": null}])
+    );
+
+    // An agent resync reads a baseline; a resync of another agent is unknown.
+    let resync = |id, scope: Value| {
+        intent(
+            id,
+            &json!({"kind": "resync_transcript",
+        "body": {"scope": scope}}),
+            &[],
+        )
+    };
+    host.answer(
+        "wire_agent",
+        Some(json!({"seq": 7, "mark": "m2", "frames": []})),
+    );
+    sockets
+        .route(&(), &resync(2, json!({"agent": "c1"})), false, false)
+        .await
+        .unwrap();
+    assert_eq!(reply(&sockets)["outcome"]["ok"]["answer"], "accepted");
+    assert_eq!(host.object_reads.take()[0].1[2]["mark"], Value::Null);
+    assert_eq!(saved(&sockets)["node"]["agent"]["mark"], "m2");
+    sockets
+        .route(&(), &resync(3, json!({"agent": "c2"})), false, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        reply(&sockets)["outcome"]["refused"]["refusal"],
+        "unknown_node"
+    );
+
+    // A root resync reads with no cursor and applies the view.
+    host.answer(
+        "wire_attach",
+        Some(json!({"cursor": "9", "seq": 8, "line": "l1",
+        "turn": null, "baseline": true, "frames": []})),
+    );
+    sockets
+        .route(&(), &resync(4, json!("root")), false, false)
+        .await
+        .unwrap();
+    // The view is its own send, as the binding sent it, empty here.
+    let frames = sent(&sockets);
+    assert_eq!(tags(&frames), [vec!["response"], vec![]]);
+    assert_eq!(frames[0][0]["outcome"]["ok"]["answer"], "accepted");
+    assert_eq!(host.object_reads.take()[0].1[2]["cursor"], Value::Null);
+    let node = &saved(&sockets)["node"];
+    assert_eq!(
+        (&node["cursor"], &node["seq"], &node["baselines"]),
+        (&json!("9"), &json!(8), &json!(2))
+    );
+
+    // A child gone from the tree is unknown, and the prior view stays open.
+    host.answer("wire_agent", None);
+    sockets.route(&(), &open(5), false, false).await.unwrap();
+    assert_eq!(
+        reply(&sockets)["outcome"]["refused"]["refusal"],
+        "unknown_node"
+    );
+    assert_eq!(saved(&sockets)["node"]["agent"]["id"], "c1");
+}
+
+/// Projects one live text chunk of `turn` from line `l1`.
+fn text(sockets: &HomeSockets<Host>, revision: u64, turn: &str, segment: u64, text: &str) {
+    let chunk = json!([{"kind": "text", "turn": turn, "segment": segment, "text": text}]);
+    let kind = sockets
+        .project_deltas(&format!("tree:{TREE}"), "l1", revision, &chunk.to_string())
+        .unwrap();
+    assert_eq!(kind, "applied");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn live_text_appends_only_the_unsent_bytes_of_its_segment() {
+    let sockets = sockets(
+        json!({"generation": "1", "checked": "1", "node": {"tree_id": TREE,
+        "agent_id": TREE, "attachment": 2, "seq": 5, "turn": TURN, "line": "l1"}}),
+    );
+    let host = sockets.host();
+    // The first chunk seeds a live row through a baseline read.
+    host.answer(
+        "wire_attach",
+        Some(json!({"cursor": "1", "seq": 6, "line": "l1", "turn": TURN,
+        "baseline": true, "live_bytes": 6, "frames": ["{}"]})),
+    );
+    text(&sockets, 1, TURN, 0, "Café");
+    assert!(
+        sockets
+            .refresh(
+                &(),
+                Noted {
+                    live: true,
+                    ..Noted::default()
+                }
+            )
+            .await
+            .unwrap()
+    );
+    let (_, read) = host.object_reads.take().remove(0);
+    assert_eq!(
+        read[2]["seed"],
+        json!({"kind": "text", "turn": TURN, "text": "Café"})
+    );
+    sent(&sockets);
+    // The next chunks append from the bytes already sent: "Café" is 5.
+    text(&sockets, 2, TURN, 0, "☕");
+    sockets
+        .refresh(
+            &(),
+            Noted {
+                live: true,
+                ..Noted::default()
+            },
+        )
+        .await
+        .unwrap();
+    text(&sockets, 3, TURN, 0, "!");
+    sockets
+        .refresh(
+            &(),
+            Noted {
+                live: true,
+                ..Noted::default()
+            },
+        )
+        .await
+        .unwrap();
+    let frames = sent(&sockets);
+    assert_eq!(tags(&frames), [["event"], ["event"]]);
+    let streams: Vec<_> = frames
+        .iter()
+        .map(|batch| batch[0]["observation"]["body"].clone())
+        .collect();
+    assert_eq!(
+        (
+            &streams[0]["offset"],
+            &streams[0]["end"],
+            &streams[0]["text"]
+        ),
+        (&json!(6), &json!(9), &json!("☕"))
+    );
+    assert_eq!(
+        (&streams[1]["offset"], &streams[1]["end"]),
+        (&json!(9), &json!(10))
+    );
+    assert_eq!(host.object_reads.take(), []);
+    let node = &saved(&sockets)["node"];
+    assert_eq!(
+        (&node["liveBytes"], &node["liveOffset"], &node["live"]),
+        (&json!(10), &json!(9), &json!(3))
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_commit_while_a_segment_streams_seeds_the_baseline_with_it() {
+    let sockets = sockets(
+        json!({"generation": "1", "checked": "1", "node": {"tree_id": TREE,
+        "agent_id": TREE, "attachment": 2, "seq": 5, "turn": TURN, "line": "l1"}}),
+    );
+    let host = sockets.host();
+    text(&sockets, 1, TURN, 2, "streaming");
+    host.answer(
+        "wire_attach",
+        Some(json!({"cursor": "4", "seq": 6, "line": "l1", "turn": TURN,
+        "baseline": true, "live_bytes": 9, "frames": []})),
+    );
+    sockets
+        .refresh(
+            &(),
+            Noted {
+                committed: true,
+                ..Noted::default()
+            },
+        )
+        .await
+        .unwrap();
+    let (_, read) = host.object_reads.take().remove(0);
+    assert_eq!(read[2]["seed"]["text"], "streaming");
+    let node = &saved(&sockets)["node"];
+    assert_eq!(
+        (&node["liveStart"], &node["liveOffset"], &node["live"]),
+        (&json!(1), &json!(9), &json!(1))
+    );
+
+    // A settled segment is left to its committed row.
+    let settled =
+        json!([{"kind": "text", "turn": TURN, "segment": 3, "settled": true, "text": "x"}]);
+    sockets
+        .project_deltas(&format!("tree:{TREE}"), "l1", 2, &settled.to_string())
+        .unwrap();
+    sockets
+        .refresh(
+            &(),
+            Noted {
+                committed: true,
+                ..Noted::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(host.object_reads.take()[0].1[2]["seed"], Value::Null);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_model_request_wait_is_shown_once_per_change_of_its_turn() {
+    let sockets = sockets(
+        json!({"generation": "1", "checked": "1", "node": {"tree_id": TREE,
+        "agent_id": TREE, "attachment": 2, "seq": 5, "turn": TURN, "line": "l1"}}),
+    );
+    let wait = |revision, chunk: Value| {
+        sockets
+            .project_deltas(
+                &format!("tree:{TREE}"),
+                "l1",
+                revision,
+                &json!([chunk]).to_string(),
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        wait(1, json!({"kind": "queued", "turn": TURN, "slots": "pro"})),
+        "applied"
+    );
+    sockets
+        .refresh(
+            &(),
+            Noted {
+                live: true,
+                ..Noted::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        wait(1, json!({"kind": "started", "turn": TURN})),
+        "unchanged"
+    );
+    sockets
+        .refresh(
+            &(),
+            Noted {
+                live: true,
+                ..Noted::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(wait(2, json!({"kind": "started", "turn": TURN})), "applied");
+    sockets
+        .refresh(
+            &(),
+            Noted {
+                live: true,
+                ..Noted::default()
+            },
+        )
+        .await
+        .unwrap();
+    let frames = sent(&sockets);
+    assert_eq!(tags(&frames), [["event"], ["event"]]);
+    let kinds: Vec<_> = frames
+        .iter()
+        .map(|batch| (batch[0]["seq"].clone(), batch[0]["observation"].clone()))
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (
+                json!(6),
+                json!({"kind": "model_request_queued", "body": {"slots": "pro"}})
+            ),
+            (json!(7), json!({"kind": "model_request_started"})),
+        ]
+    );
+    assert_eq!(wait(3, json!({"kind": "queued", "turn": TURN})), "refused");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn queue_views_are_kept_by_mark_and_sent_once_each() {
+    let sockets = attached(None);
+    let tree = format!("tree:{TREE}");
+    let view = queue_view(&[("q", 1, "later")]).to_string();
+    let mark =
+        |generation: &str, seq: u64| json!({"generation": generation, "seq": seq}).to_string();
+    assert_eq!(
+        sockets.queue_changed(&tree, "l1", &mark("2", 1), &view),
+        "applied"
+    );
+    // A stale mark is not kept; an unreadable one, or view, is refused.
+    assert_eq!(
+        sockets.queue_changed(&tree, "l1", &mark("1", 9), &view),
+        "unchanged"
+    );
+    assert_eq!(
+        sockets.queue_changed(&tree, "l1", &mark("x", 9), &view),
+        "refused"
+    );
+    let unlisted = json!({"items": 1, "paused": false}).to_string();
+    assert_eq!(
+        sockets.queue_changed(&tree, "l1", &mark("3", 1), &unlisted),
+        "refused"
+    );
+    sockets
+        .refresh(
+            &(),
+            Noted {
+                queue: true,
+                ..Noted::default()
+            },
+        )
+        .await
+        .unwrap();
+    let frames = sent(&sockets);
+    assert_eq!(tags(&frames), [["event"]]);
+    assert_eq!(frames[0][0]["seq"], 6);
+    // The same view at a later mark is not sent again.
+    assert_eq!(
+        sockets.queue_changed(&tree, "l1", &mark("2", 2), &view),
+        "applied"
+    );
+    sockets
+        .refresh(
+            &(),
+            Noted {
+                queue: true,
+                ..Noted::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(sent(&sockets), NOTHING);
+    // A closed line's view goes with it.
+    sockets.forget_live(&tree, Some("l1"));
+    assert_eq!(
+        sockets.queue_changed(&tree, "l1", &mark("1", 1), &view),
+        "applied"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_failed_refresh_is_retried_by_the_alarm_and_a_woken_one_sends_everything() {
+    // A connection last refreshed in another generation of Home woke.
+    let sockets = sockets(
+        json!({"generation": "1", "checked": "0", "node": {"tree_id": TREE,
+        "agent_id": TREE, "attachment": 2, "seq": 5, "turn": null, "line": "l1"}}),
+    );
+    let host = sockets.host();
+    // The baseline read fails: the refresh is retried in 500 ms.
+    assert!(!sockets.refresh(&(), Noted::default()).await.unwrap());
+    assert_eq!(saved(&sockets)["retry"], NOW + 500);
+    assert_eq!(host.armed.take(), [NOW + 500]);
+    // Nothing is due before then, and the generation is still unchecked.
+    host.answer(
+        "wire_attach",
+        Some(json!({"cursor": "3", "seq": 6, "line": "l1",
+        "baseline": true, "frames": []})),
+    );
+    host.now.set(NOW + 500);
+    assert!(sockets.refresh(&(), Noted::default()).await.unwrap());
+    let state = saved(&sockets);
+    assert!(state.get("retry").is_none(), "{state}");
+    assert_eq!(state["checked"], sockets.home.generation().to_string());
+    assert_eq!(state["node"]["cursor"], "3");
+    assert!(!sockets.refresh(&(), Noted::default()).await.unwrap());
 }

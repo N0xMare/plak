@@ -62,16 +62,13 @@ pub mod home {
     };
 
     pub mod wire {
-        pub use crate::hosted::cloud::home::wire::{
-            GatewayAccount, detached, dispatch, live, live_text, queue_edit, queue_snapshot, reply,
-            request_wait, topology_snapshot, watch,
-        };
+        pub use crate::hosted::cloud::home::wire::{GatewayAccount, dispatch};
     }
 
     pub mod socket {
         pub use crate::hosted::cloud::home::socket::{
-            Attached, Connection, ForkRequest, HomeBinding, HomeHost, HomeSockets, NodeRequest,
-            ProcessStop, Submitted, Watch,
+            Attached, Changed, Connection, ForkRequest, HomeBinding, HomeHost, HomeSockets,
+            NodeRequest, Noted, ProcessStop, Submitted, Watch,
         };
     }
 }
