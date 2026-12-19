@@ -8,9 +8,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use plakous_model::{
-    CanonicalHistory, CheckpointId, ContentBlock, HistorySegment, HistorySegmentKind, TurnId,
-};
+use plakous_model::{CanonicalHistory, ContentBlock, HistorySegment, HistorySegmentKind, TurnId};
 
 use super::{
     FeedCompactReason, FeedFact, FeedLocator, FeedOperationKind, FeedOperationState,
@@ -20,8 +18,8 @@ use crate::manifest::{RuntimeContextTransitionKind, RuntimeOperationRoot};
 use crate::runtime::feed_views::{self, CommandOperation};
 use crate::{
     AgentError, AgentErrorKind, CommandId, DriverState, DurableCommandDisposition,
-    DurableOperationKind, DurableOperationRecord, DurableOperationState, RuntimeLifecycle,
-    RuntimeWorkingRoot,
+    DurableOperationKind, DurableOperationRecord, DurableOperationState,
+    DurableOperationTransition, RuntimeLifecycle, RuntimeWorkingRoot,
 };
 
 /// The facts of a create: the session and whether its genesis was seeded.
@@ -45,10 +43,9 @@ pub(crate) fn commit_facts(
     successor: &Arc<DriverState>,
 ) -> Result<Vec<FeedFact>, AgentError> {
     let mut facts = command_facts(parent, successor)?;
-    let operations = advanced_operations(successor);
-    let checkpoint_id = successor.id();
+    let advanced = advanced_operations(parent, successor);
     let mut settled = Vec::new();
-    for record in &operations {
+    for &(record, added) in &advanced {
         if let DurableOperationKind::Compaction { workflow_id } = record.kind() {
             let view = feed_views::compaction_view(record)?;
             let reason = if view.turn_fence {
@@ -61,14 +58,14 @@ pub(crate) fn commit_facts(
                 FeedCompactReason::Endpoint => Some(view.operation_id.clone()),
                 FeedCompactReason::TurnFence => None,
             };
-            if record.transitions()[0].checkpoint_id() == checkpoint_id {
+            if added.len() == record.transitions().len() {
                 facts.push(FeedFact::WorkflowAdmitted {
                     workflow_id: *workflow_id,
                     operation_id: operation_id.clone(),
                     kind,
                 });
             }
-            if finalized_here(record, checkpoint_id) {
+            if finalized(added) {
                 settled.push(FeedFact::WorkflowSettled {
                     workflow_id: *workflow_id,
                     operation_id,
@@ -94,11 +91,10 @@ pub(crate) fn commit_facts(
         )
     });
     facts.extend(history);
-    for record in &operations {
+    for &(record, added) in &advanced {
         if let Some(kind) = operation_kind(parent, successor, record) {
-            for transition in record.transitions() {
-                if transition.checkpoint_id() != checkpoint_id || transition.relay_retry().is_some()
-                {
+            for transition in added {
+                if transition.relay_retry().is_some() {
                     continue;
                 }
                 if let Some(state) = reported_state(transition.state()) {
@@ -115,7 +111,7 @@ pub(crate) fn commit_facts(
     facts.extend(terminal_facts(
         parent,
         successor,
-        &operations,
+        &advanced,
         closed_exchange,
     )?);
     facts.extend(settled);
@@ -159,20 +155,48 @@ fn command_facts(
         .collect()
 }
 
-/// The records this commit changed, each once, in operation order.
-fn advanced_operations(successor: &DriverState) -> Vec<&DurableOperationRecord> {
-    let ledger = successor.ledger();
-    let checkpoint_id = successor.id();
-    ledger
-        .operations()
-        .into_iter()
-        .filter(|record| {
-            record
-                .transitions()
-                .iter()
-                .any(|transition| transition.checkpoint_id() == checkpoint_id)
-        })
-        .collect()
+fn finalized(added: &[DurableOperationTransition]) -> bool {
+    added
+        .iter()
+        .any(|transition| matches!(transition.state(), DurableOperationState::Finalized(_)))
+}
+
+/// The records this commit changed, each once with the transitions it added,
+/// in operation order.
+fn advanced_operations<'a>(
+    parent: &DriverState,
+    successor: &'a DriverState,
+) -> Vec<(&'a DurableOperationRecord, &'a [DurableOperationTransition])> {
+    let advanced = successor.ledger().advanced_since(parent.ledger());
+    #[cfg(any(test, feature = "test-hooks"))]
+    {
+        // The transitions `advanced_since` reports are exactly those stamped
+        // with this commit's checkpoint.
+        let checkpoint_id = successor.id();
+        let stamped = successor
+            .ledger()
+            .operations()
+            .into_iter()
+            .filter_map(|record| {
+                let here = record
+                    .transitions()
+                    .iter()
+                    .filter(|transition| transition.checkpoint_id() == checkpoint_id)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                (!here.is_empty()).then_some((record.operation_id(), here))
+            })
+            .collect::<Vec<_>>();
+        let gained = advanced
+            .iter()
+            .map(|(record, added)| (record.operation_id(), added.to_vec()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            gained, stamped,
+            "advanced_since differs from the commit's stamps"
+        );
+    }
+    advanced
 }
 
 fn reported_state(state: &DurableOperationState) -> Option<FeedOperationState> {
@@ -246,13 +270,6 @@ fn owning_turn(lifecycle: &RuntimeLifecycle) -> Option<TurnId> {
             ..
         } => None,
     }
-}
-
-fn finalized_here(record: &DurableOperationRecord, checkpoint_id: CheckpointId) -> bool {
-    record.transitions().iter().any(|transition| {
-        transition.checkpoint_id() == checkpoint_id
-            && matches!(transition.state(), DurableOperationState::Finalized(_))
-    })
 }
 
 /// A compaction's settlement, classified from its own finalization evidence:
@@ -457,17 +474,16 @@ fn history_facts(
 fn terminal_facts(
     parent: &DriverState,
     successor: &Arc<DriverState>,
-    operations: &[&DurableOperationRecord],
+    advanced: &[(&DurableOperationRecord, &[DurableOperationTransition])],
     closed_exchange: bool,
 ) -> Result<Vec<FeedFact>, AgentError> {
-    let checkpoint_id = successor.id();
     let mut terminals = Vec::new();
     let mut steering_settled = false;
-    for record in operations {
+    for &(record, added) in advanced {
         if !matches!(
             record.kind(),
             DurableOperationKind::Command { turn_id: Some(_) }
-        ) || !finalized_here(record, checkpoint_id)
+        ) || !finalized(added)
         {
             continue;
         }

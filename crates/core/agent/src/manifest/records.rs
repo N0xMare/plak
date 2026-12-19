@@ -172,6 +172,24 @@ impl RuntimeOperationLedger {
         Some(self.operations[index].record())
     }
 
+    /// The transitions each operation gained since `parent`, in operation
+    /// order; an operation that gained none is left out.
+    pub(crate) fn advanced_since<'a>(
+        &'a self,
+        parent: &RuntimeOperationLedger,
+    ) -> Vec<(&'a DurableOperationRecord, &'a [DurableOperationTransition])> {
+        self.operations()
+            .into_iter()
+            .filter_map(|record| {
+                let start = parent
+                    .operation(record.operation_id())
+                    .map_or(0, |before| before.transitions().len());
+                let added = record.transitions().get(start..).unwrap_or_default();
+                (!added.is_empty()).then_some((record, added))
+            })
+            .collect()
+    }
+
     /// The operation an accepted command admitted, while the ledger keeps it.
     pub(crate) fn command_operation(
         &self,

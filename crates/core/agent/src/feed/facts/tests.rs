@@ -45,13 +45,40 @@ fn pair(
     successor_history: CanonicalHistory,
     successor_ledger: RuntimeOperationLedger,
 ) -> TestResult<(DriverState, Arc<DriverState>)> {
-    let empty = RuntimeOperationLedger::new(Vec::new(), Vec::new())?;
+    // The parent holds every transition the successor did not commit itself.
+    let committed = checkpoint_id(SUCCESSOR)?;
+    let mut earlier = Vec::new();
+    for record in successor_ledger.operations() {
+        let before = record
+            .transitions()
+            .iter()
+            .filter(|transition| transition.checkpoint_id() != committed)
+            .cloned()
+            .collect::<Vec<_>>();
+        if !before.is_empty() {
+            earlier.push(DurableOperationRecord::new(
+                record.operation_id(),
+                record.kind().clone(),
+                record.request().clone(),
+                before,
+            )?);
+        }
+    }
+    let earlier = RuntimeOperationLedger::new(Vec::new(), earlier)?;
+    let lifecycle = match earlier
+        .operations()
+        .first()
+        .and_then(|record| record.root())
+    {
+        Some(root) => crate::runtime::operation_record::working_lifecycle_for_root(root, &earlier)?,
+        None => RuntimeLifecycle::Quiescent,
+    };
     let parent = fixture_with_history_and_ledger(
         parent_history,
         PARENT,
         false,
-        Some(empty),
-        Some(RuntimeLifecycle::Quiescent),
+        Some(earlier),
+        Some(lifecycle),
     )?;
     let successor = fixture_with_history_and_ledger(
         successor_history,
