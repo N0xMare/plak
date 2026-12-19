@@ -17,29 +17,37 @@
 //! Cache ladder under a dialect-held mutex: purge negatives → fresh hit →
 //! negative miss → fetch rounds → install → hit or record negative.
 //!
-//! Dialects supply hooks only: request construction, response parse, token
-//! validation, redirect grammar, signing-key crypto, and error mapping.
-//! Intentional wire deltas stay dialect-owned. Device authorization wire
-//! remains dialect-owned (shared poll only).
+//! The ladder is compiled with `dispatch`, beside its one caller,
+//! `crate::oauth`'s `OAuthCore`, which supplies the request construction,
+//! response validation and error mapping hooks.
 
 use std::future::Future;
+#[cfg(feature = "dispatch")]
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::time::{Duration, Instant};
+#[cfg(feature = "dispatch")]
+use std::time::Duration;
+use std::time::Instant;
 
+#[cfg(feature = "dispatch")]
 use crate::transport::{ErrorKind, Failure as HttpFailure, StatusCode};
 
+#[cfg(feature = "dispatch")]
 use crate::auth::ClaimedHttpResponse;
 
 mod body;
 mod browser;
 mod claims;
+#[cfg(feature = "dispatch")]
 mod hooks;
 mod jwks;
+#[cfg(feature = "dispatch")]
 mod operation;
 mod portable;
+#[cfg(feature = "dispatch")]
 mod refresh;
+#[cfg(feature = "dispatch")]
 mod revoke;
-#[cfg(test)]
+#[cfg(all(test, feature = "dispatch"))]
 mod test_support;
 
 /// The signed identity decode boundary (feature `auth-jwt`).
@@ -53,20 +61,28 @@ pub use browser::{
     ReadRequestHeadError, bind_loopback_listener, read_http11_request_head,
     write_all_before_deadline,
 };
-pub use hooks::{
-    BuildRequestFailure, ClaimedRefreshHooks, ClaimedRevokeHooks, CredentialRefreshDetail,
-    CredentialRefreshEvent, CredentialRefreshFailureClass, CredentialRefreshFailureReason,
-    CredentialRefreshObserver, CredentialRefreshPhase, ExchangeDialect, HttpStatusClass,
+#[cfg(feature = "dispatch")]
+pub(crate) use hooks::{
+    BuildRequestFailure, ClaimedRefreshHooks, ClaimedRevokeHooks, ExchangeDialect,
 };
 pub use jwks::{FetchedJwks, JwksCache, JwksResolvePolicy, parse_cache_control_max_age};
-pub use refresh::run_claimed_refresh;
-pub use revoke::run_claimed_revoke;
+pub use portable::{
+    CredentialRefreshDetail, CredentialRefreshEvent, CredentialRefreshFailureClass,
+    CredentialRefreshFailureReason, CredentialRefreshObserver, CredentialRefreshPhase,
+    HttpStatusClass,
+};
+#[cfg(feature = "dispatch")]
+pub(crate) use refresh::run_claimed_refresh;
+#[cfg(feature = "dispatch")]
+pub(crate) use revoke::run_claimed_revoke;
 
+#[cfg(feature = "dispatch")]
 struct RefreshAttempt {
     generation: u64,
     started: Instant,
 }
 
+#[cfg(feature = "dispatch")]
 impl RefreshAttempt {
     fn new(generation: u64, started: Instant) -> Self {
         Self {
@@ -76,6 +92,7 @@ impl RefreshAttempt {
     }
 }
 
+#[cfg(feature = "dispatch")]
 fn emit_refresh(
     observer: Option<&dyn CredentialRefreshObserver>,
     attempt: &RefreshAttempt,
@@ -99,6 +116,7 @@ fn emit_refresh(
     let _ = catch_unwind(AssertUnwindSafe(|| observer.observe(event)));
 }
 
+#[cfg(feature = "dispatch")]
 fn transport_failure_class(failure: Option<HttpFailure>) -> Option<CredentialRefreshFailureClass> {
     let kind = failure?.kind();
     Some(match kind {
@@ -108,20 +126,26 @@ fn transport_failure_class(failure: Option<HttpFailure>) -> Option<CredentialRef
     })
 }
 
+#[cfg(feature = "dispatch")]
 fn http_status_class(status: StatusCode) -> CredentialRefreshFailureClass {
     CredentialRefreshFailureClass::HttpStatus(HttpStatusClass::from_status(status.as_u16()))
 }
 
+#[cfg(feature = "dispatch")]
 const CLAIM_POLL_INITIAL: Duration = Duration::from_millis(2);
+#[cfg(feature = "dispatch")]
 const CLAIM_POLL_MAX: Duration = Duration::from_millis(50);
 
+#[cfg(feature = "dispatch")]
 const CLAIM_WAIT: Duration = Duration::from_secs(30);
 
+#[cfg(feature = "dispatch")]
 struct ClaimBackoff {
     deadline: tokio::time::Instant,
     delay: Duration,
 }
 
+#[cfg(feature = "dispatch")]
 impl ClaimBackoff {
     fn new() -> Self {
         Self {
@@ -161,6 +185,7 @@ where
 }
 
 /// Pull the claimed response body through clean EOF with a hard byte bound.
+#[cfg(feature = "dispatch")]
 ///
 /// Dialects call this from validate/accept hooks. Cancellation policy is
 /// dialect-owned (wrap this future or interleave `next_chunk` with a token).
@@ -188,6 +213,7 @@ pub async fn pull_claimed_body(
 }
 
 /// Bounded body-pull failure (credential-free).
+#[cfg(feature = "dispatch")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum PullBodyError {
@@ -205,6 +231,7 @@ pub enum PullBodyError {
 )]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[tokio::test]
     async fn until_deadline_drops_the_future_at_the_deadline() {

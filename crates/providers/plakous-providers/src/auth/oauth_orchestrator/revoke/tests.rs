@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use crate::transport::{Client as HttpClient, ExchangeControl, Limits, Method, Origin, Request};
 
 use crate::auth::oauth_orchestrator::CLAIM_WAIT;
-use crate::auth::oauth_orchestrator::hooks::{
+use crate::auth::oauth_orchestrator::{
     BuildRequestFailure, ClaimedRevokeHooks, CredentialRefreshFailureClass,
     CredentialRefreshObserver, CredentialRefreshPhase,
 };

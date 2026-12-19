@@ -5,7 +5,8 @@
 //! durable private storage. Core primitives deliberately know nothing about
 //! providers, endpoints, client IDs, or models; OAuth parsing helpers live
 //! in `crate::oauth`. The optional `auth-refresh` feature adds the claimed-refresh and
-//! revoke ladders, loopback request reads and the JWKS cache
+//! revoke ladders (with `dispatch`, beside their one caller), loopback request
+//! reads and the JWKS cache
 //! (`oauth_orchestrator`) plus one provider-blind bridge to the concrete
 //! Plakous HTTP transport so transmission facts cannot be separated from
 //! durable refresh-claim transitions. The three provider logins themselves

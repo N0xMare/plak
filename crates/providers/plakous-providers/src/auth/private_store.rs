@@ -14,9 +14,9 @@ use super::{
 
 mod error;
 pub use error::{LoginReplacement, PrivateStoreError};
-#[cfg(feature = "auth-refresh")]
+#[cfg(all(feature = "auth-refresh", feature = "dispatch"))]
 mod http;
-#[cfg(feature = "auth-refresh")]
+#[cfg(all(feature = "auth-refresh", feature = "dispatch"))]
 pub use http::*;
 #[cfg_attr(unix, path = "private_store/unix.rs")]
 #[cfg_attr(not(unix), path = "private_store/unsupported.rs")]
@@ -548,7 +548,7 @@ impl PrivateCredentialStore {
 
     /// Restores Ready after a started refresh whose failure was retryable,
     /// only while the record still stands at the claimed Unknown generation.
-    #[cfg(feature = "auth-refresh")]
+    #[cfg(all(feature = "auth-refresh", feature = "dispatch"))]
     pub(in crate::auth) fn restore_unknown_to_ready(
         &self,
         claimed: &CredentialFence,

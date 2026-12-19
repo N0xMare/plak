@@ -4,11 +4,7 @@ use std::future::Future;
 
 use crate::transport::{ExchangeControl, Request as HttpRequest};
 
-pub use super::portable::{
-    CredentialRefreshDetail, CredentialRefreshEvent, CredentialRefreshFailureClass,
-    CredentialRefreshFailureReason, CredentialRefreshObserver, CredentialRefreshPhase,
-    HttpStatusClass,
-};
+use super::CredentialRefreshObserver;
 use crate::auth::{
     ClaimedHttpError, ClaimedHttpResponse, CredentialFence, CredentialRecord, PrivateStoreError,
     RefreshClaim,
@@ -17,7 +13,7 @@ use crate::auth::{
 /// How to dispose of an unstarted claim when request construction fails.
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum BuildRequestFailure<E> {
+pub(crate) enum BuildRequestFailure<E> {
     /// Drop the claim and leave the durable Unknown quarantine in place.
     ///
     /// Use for corrupt payloads or binding mismatches discovered after the
@@ -30,7 +26,7 @@ pub enum BuildRequestFailure<E> {
     /// header / request-build / pre-dispatch failures).
     Restore(E),
 }
-pub trait ExchangeDialect {
+pub(crate) trait ExchangeDialect {
     /// Dialect error type (redaction-safe).
     type Error;
     /// State carried from claim payload through response validation.
@@ -71,7 +67,7 @@ pub trait ExchangeDialect {
     }
 }
 
-pub trait ClaimedRefreshHooks: ExchangeDialect<Validated = CredentialRecord> {
+pub(crate) trait ClaimedRefreshHooks: ExchangeDialect<Validated = CredentialRecord> {
     fn fence_needing_refresh(
         &mut self,
     ) -> impl Future<Output = Result<Option<CredentialFence>, Self::Error>> + Send;
@@ -80,7 +76,7 @@ pub trait ClaimedRefreshHooks: ExchangeDialect<Validated = CredentialRecord> {
     }
 }
 
-pub trait ClaimedRevokeHooks: ExchangeDialect<Prepared = (), Validated = ()> {
+pub(crate) trait ClaimedRevokeHooks: ExchangeDialect<Prepared = (), Validated = ()> {
     fn fence_to_revoke(
         &mut self,
     ) -> impl Future<Output = Result<CredentialFence, Self::Error>> + Send;

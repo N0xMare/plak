@@ -19,7 +19,7 @@ use crate::auth::{PrivateCredentialStore, PrivateStoreError};
 ///
 /// Propagates dialect-mapped failures. Post-start failures leave the durable
 /// generation quarantined Unknown unless revoke succeeds.
-pub async fn run_claimed_revoke<H>(
+pub(crate) async fn run_claimed_revoke<H>(
     store: &PrivateCredentialStore,
     client: &HttpClient,
     hooks: &mut H,
