@@ -18,15 +18,14 @@ use crate::runtime::checkpoint::owner::CheckpointOwner;
 use crate::runtime::compaction::continuation::with_post_compaction_note;
 use crate::runtime::compaction::fold::{build_compaction_success_fold, reconstruct_compaction_cut};
 use crate::runtime::compaction::record::compaction_operation_component;
-use crate::runtime::compaction::{
-    CompactionCompletionError, DurableCompactionIdentity, DurableCompactionRequestRecord,
-    DurablePlaceholderRequestRecord, residency,
-};
+use crate::runtime::compaction::{CompactionCompletionError, DurableCompactionIdentity, residency};
 use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::driver::model_cleanup::ambiguous_compaction_error;
 use crate::runtime::feed_views::decode_compaction_failure_evidence;
 use crate::runtime::operation_record::compaction_success_lifecycle;
-use crate::runtime::operation_record::typed::settled_workflow_component;
+use crate::runtime::operation_record::typed::{
+    CompactionRequest, compaction_request, settled_workflow_component, summary_or_failure,
+};
 use crate::runtime::terminal::DurableAgentError;
 use crate::runtime::{OperationId, PostCompactionNote};
 use crate::{
@@ -104,41 +103,47 @@ pub(in crate::runtime) fn decode_compaction_operations(
     }
     let record = compaction.ok_or_else(|| integrity("compaction recovery operation is absent"))?;
     let compaction = OperationId(record.operation_id());
-    let bytes = record.request().bytes();
-    let Ok(request) = serde_json::from_slice::<DurableCompactionRequestRecord>(bytes) else {
-        if provider.is_some() {
-            return Err(integrity("offline compaction has a provider attempt"));
-        }
-        if let Some(offline) =
-            residency::record::ResidencyRequest::decode(bytes, identity.workflow_id)
-        {
-            if offline.source_session != identity.source.session_id
-                || offline.source_branch != identity.source.branch_id
-                || offline.source_checkpoint != identity.source.checkpoint_id
-                || DurableCompactionIdentity::new(&offline.operation_id, identity.source)?
-                    .workflow_id
-                    != identity.workflow_id
-                || !residency::record::is_publication(record, identity.workflow_id)
-            {
-                return Err(integrity("image residency publication records disagree"));
+    let request = match compaction_request(record.request().bytes(), identity.workflow_id) {
+        Ok(CompactionRequest::Paid(request)) => *request,
+        offline => {
+            if provider.is_some() {
+                return Err(integrity("offline compaction has a provider attempt"));
             }
-        } else {
-            let offline: DurablePlaceholderRequestRecord = serde_json::from_slice(bytes)
-                .map_err(|_| integrity("compaction recovery request is not reconstructive"))?;
-            if &compaction_operation_component(&offline)? != record.request()
-                || !((offline.version == 1 && offline.replaced_results > 0)
-                    || (offline.version == 2
-                        && offline.replaced_results == 0
-                        && offline.replaced_bytes == 0))
-                || offline.workflow_id != identity.workflow_id
-            {
-                return Err(integrity("placeholders request encoding is not canonical"));
+            match offline {
+                Ok(CompactionRequest::Residency(offline)) => {
+                    if offline.source_session != identity.source.session_id
+                        || offline.source_branch != identity.source.branch_id
+                        || offline.source_checkpoint != identity.source.checkpoint_id
+                        || DurableCompactionIdentity::new(&offline.operation_id, identity.source)?
+                            .workflow_id
+                            != identity.workflow_id
+                        || !residency::record::is_publication(record, identity.workflow_id)
+                    {
+                        return Err(integrity("image residency publication records disagree"));
+                    }
+                }
+                Ok(CompactionRequest::Placeholders(offline)) => {
+                    if &compaction_operation_component(&offline)? != record.request()
+                        || !((offline.version == 1 && offline.replaced_results > 0)
+                            || (offline.version == 2
+                                && offline.replaced_results == 0
+                                && offline.replaced_bytes == 0))
+                        || offline.workflow_id != identity.workflow_id
+                    {
+                        return Err(integrity("placeholders request encoding is not canonical"));
+                    }
+                }
+                Ok(CompactionRequest::Paid(_)) | Err(_) => {
+                    return Err(integrity(
+                        "compaction recovery request is not reconstructive",
+                    ));
+                }
             }
+            return Ok(DecodedCompactionWorkflow::OfflinePlaceholders {
+                compaction,
+                resolved: record.is_folded(),
+            });
         }
-        return Ok(DecodedCompactionWorkflow::OfflinePlaceholders {
-            compaction,
-            resolved: record.is_folded(),
-        });
     };
     let provider = provider.ok_or_else(|| integrity("compaction provider operation is absent"))?;
     let prepared = provider
@@ -210,10 +215,14 @@ pub(in crate::runtime) fn workflow_compaction_closure(
                 if candidate == workflow_id)
         })
         .ok_or_else(|| integrity("an admitted session workflow has no compaction record"))
-        .and_then(|record| {
-            serde_json::from_slice::<DurableCompactionRequestRecord>(record.request().bytes())
-                .map_err(|_| integrity("a working session workflow is not a paid compaction"))
-        })?;
+        .and_then(
+            |record| match compaction_request(record.request().bytes(), *workflow_id) {
+                Ok(CompactionRequest::Paid(request)) => Ok(*request),
+                _ => Err(integrity(
+                    "a working session workflow is not a paid compaction",
+                )),
+            },
+        )?;
     if request.turn_fence {
         return Ok(None);
     }
@@ -265,10 +274,12 @@ pub(in crate::runtime) fn workflow_compaction_closure(
         (DurableOperationState::Completed(applied), DurableOperationState::Completed(summary))
             if head.id() == identity.completed_checkpoint && applied == summary =>
         {
-            WorkflowRow::ApplySummary(Box::new(
-                serde_json::from_slice::<ModelResponse>(summary.bytes())
-                    .map_err(|_| integrity("a completed compaction summary does not decode"))?,
-            ))
+            match summary_or_failure(summary.bytes()) {
+                Some(Ok(response)) => WorkflowRow::ApplySummary(response),
+                _ => {
+                    return Err(integrity("a completed compaction summary does not decode"));
+                }
+            }
         }
         (compaction, provider) if open(compaction) && open(provider) => WorkflowRow::Abandon,
         _ => {

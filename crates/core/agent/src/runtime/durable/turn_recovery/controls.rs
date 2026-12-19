@@ -6,9 +6,10 @@ use super::{
     RuntimeOperationLedger, SessionStoreError, TurnId, runtime_manifest_error,
 };
 use crate::runtime::DurableActorCommandEffect;
-use crate::runtime::operation_record::typed::{CommandReport, NotApplied};
+use crate::runtime::operation_record::typed::{CommandReport, NotApplied, command_report};
 
-pub(super) use crate::runtime::operation_record::typed::STEERING_NOT_APPLIED;
+#[cfg(test)]
+use crate::runtime::operation_record::typed::STEERING_NOT_APPLIED;
 
 pub(super) fn same_turn_control(
     ledger: &RuntimeOperationLedger,
@@ -63,14 +64,12 @@ pub(in crate::runtime) fn steering_not_applied(
     evidence: &[u8],
     record: &DurableOperationRecord,
 ) -> bool {
-    evidence == STEERING_NOT_APPLIED
-        || serde_json::from_slice::<(String, u64, Vec<u8>)>(evidence).is_ok_and(
-            |(tag, operation_id, request)| {
-                tag == "command-terminal-closure-v1"
-                    && operation_id == record.operation_id()
-                    && request == record.request().bytes()
-            },
-        )
+    matches!(
+        command_report(record, evidence),
+        Ok(CommandReport::NotApplied(
+            NotApplied::SteerUnapplied | NotApplied::ClosedByTerminal
+        ))
+    )
 }
 
 pub(super) fn settle_control(

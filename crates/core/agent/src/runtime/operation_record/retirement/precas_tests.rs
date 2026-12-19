@@ -39,6 +39,8 @@ fn refuses(
 
 #[test]
 fn precas_refuses_hand_built_missing_pinned_round_harness_and_failed_fold() -> TestResult {
+    // Hand-built records carry bytes no writer emits.
+    let _hand_built = crate::runtime::operation_record::o2::admit_hand_built_records();
     let (ledger, turn) = retirement_fixture(100, RoundDecision::Continue)?;
     let mut records = ledger
         .operations()
@@ -66,6 +68,8 @@ fn precas_refuses_hand_built_missing_pinned_round_harness_and_failed_fold() -> T
 
 #[test]
 fn precas_refuses_working_removal_without_retirement_source() -> TestResult {
+    // Hand-built records carry bytes no writer emits.
+    let _hand_built = crate::runtime::operation_record::o2::admit_hand_built_records();
     let (source, turn) = retirement_fixture(100, RoundDecision::Continue)?;
     refuses(
         source.clone(),
@@ -77,6 +81,8 @@ fn precas_refuses_working_removal_without_retirement_source() -> TestResult {
 
 #[test]
 fn precas_refuses_retirement_source_missing_a_parent_record() -> TestResult {
+    // Hand-built records carry bytes no writer emits.
+    let _hand_built = crate::runtime::operation_record::o2::admit_hand_built_records();
     let (parent, turn) = retirement_fixture(100, RoundDecision::Continue)?;
     let source = rebuilt_without(&parent, 2)?;
     let forged = source
@@ -92,6 +98,8 @@ fn precas_refuses_retirement_source_missing_a_parent_record() -> TestResult {
 
 #[test]
 fn precas_refuses_removed_nonfinalized_and_post_p_records() -> TestResult {
+    // Hand-built records carry bytes no writer emits.
+    let _hand_built = crate::runtime::operation_record::o2::admit_hand_built_records();
     for post_p in [false, true] {
         let (ledger, turn) = retirement_fixture(100, RoundDecision::Continue)?;
         let id = if post_p { 103 } else { 2 };

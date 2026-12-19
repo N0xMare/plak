@@ -8,6 +8,7 @@ use super::{
     RuntimeOperationLedger, TurnId, controls,
 };
 use crate::runtime::operation_record::OperationClass;
+use crate::runtime::operation_record::typed::relay_unclaimed;
 use crate::runtime::operation_record::{ProviderOutcome, RoundDecision, provider_outcome};
 use plakous_model::ModelOperationRoot;
 
@@ -184,7 +185,7 @@ pub(in crate::runtime) fn unsent_decision(
     let unsent = match decision {
         None if relay
             && matches!(provider.state(), DurableOperationState::ProvenNotDispatched(evidence)
-            if evidence.bytes() == super::relay::UNCLAIMED) =>
+            if relay_unclaimed(provider, evidence)) =>
         {
             UnsentDecision::Unclaimed
         }

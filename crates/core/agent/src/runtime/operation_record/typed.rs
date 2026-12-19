@@ -1,18 +1,14 @@
-//! Typed operations beside the records.
+//! Operation payloads as typed values, and their one byte encoding.
 //!
-//! `Operation::from_record` reads a record's request and every transition
-//! into typed phases and refuses any encoding this build does not write.
-//! The record stays the authority until the ledger stores these values; the
-//! payload types are runtime-private, so they live here until then.
-#![allow(
-    dead_code,
-    reason = "the decoder runs only under test hooks (oracle O2) until readers move onto these payloads in the next step"
-)]
+//! Every operation request, evidence and relay body is written by a
+//! `to_component` encoder here and read by the decoder beside it. A decoder
+//! accepts exactly the bytes its encoder writes and refuses anything else as
+//! corrupt. Readers outside the row codec decode the one payload they need
+//! through the accessors below. With the test hooks, `phases` also decodes a
+//! whole record into its typed phases.
 
-use super::reader::OperationClass;
 use super::relay_locator_component;
 use crate::manifest::decode_exact;
-use crate::manifest::{ProcessSessionId, ProcessSessionOwnerGeneration};
 use crate::runtime::compaction::record::compaction_operation_component;
 use crate::runtime::compaction::residency::record::{ResidencyEvidence, ResidencyRequest};
 use crate::runtime::compaction::{
@@ -23,52 +19,28 @@ use crate::runtime::continuation::{RuntimeContinuation, runtime_component};
 use crate::runtime::driver::DurableEffectIntentEnvelope;
 use crate::runtime::terminal::{
     DurableAgentError, DurableTerminalResultRecord, PendingTerminalResultRecord,
-    encode_pending_terminal_record, encode_terminal_result_record,
+    TERMINAL_RESULT_RECORD_VERSION, TerminalRecordRejection, describe_round_trip_difference,
 };
 use crate::runtime::{DurableActorCommandEffect, ToolExecutionResult};
 use crate::{
     AgentError, AgentErrorKind, DurableOperationKind, DurableOperationRecord,
-    DurableOperationState, DurableOperationTransition, EffectDecisionResolution,
-    ReconstructiveComponent, RuntimeComponentKind, SessionStoreError, SessionWorkflowId,
+    DurableOperationState, EffectDecisionResolution, ReconstructiveComponent, RuntimeComponentKind,
+    SessionStoreError, SessionWorkflowId,
 };
 use plakous_model::{
-    AttemptId, CallId, Digest, EntryId, ModelDispatchRetry, ModelJournalLocator,
-    ModelOperationRoot, ModelResponse, PreparedCallRecord, PreparedRoundRecord, ToolCallBlock,
-    TurnId,
+    Digest, EntryId, ModelJournalLocator, ModelOperationRoot, ModelResponse, PreparedCallRecord,
+    PreparedRoundRecord, ToolCallBlock, TurnId,
 };
 
 use super::provider_outcome::{ProviderOutcome, TurnBudgets};
 
+#[cfg(any(test, feature = "test-hooks"))]
+mod phases;
+#[cfg(any(test, feature = "test-hooks"))]
+pub(in crate::runtime) use phases::*;
+
 fn corrupt() -> AgentError {
     AgentError::from_store(SessionStoreError::corrupt())
-}
-
-/// One operation as its identity and ordered typed phases.
-#[derive(Clone)]
-pub(in crate::runtime) enum Operation {
-    Command(CommandOp),
-    Call(CallOp),
-    Attempt(AttemptOp),
-    Workflow(WorkflowOp),
-    Frame(FrameOp),
-}
-
-#[derive(Clone)]
-pub(in crate::runtime) struct CommandOp {
-    pub(in crate::runtime) op: u64,
-    pub(in crate::runtime) turn: Option<TurnId>,
-    pub(in crate::runtime) phases: Vec<CommandPhase>,
-}
-
-#[derive(Clone)]
-pub(in crate::runtime) enum CommandPhase {
-    Prepared,
-    Dispatched,
-    Settled {
-        not_dispatched: bool,
-        report: CommandReport,
-    },
-    Closed(CommandReport),
 }
 
 #[derive(Clone)]
@@ -92,31 +64,6 @@ pub(in crate::runtime) enum NotApplied {
 }
 
 #[derive(Clone)]
-pub(in crate::runtime) struct CallOp {
-    pub(in crate::runtime) op: u64,
-    pub(in crate::runtime) turn: TurnId,
-    pub(in crate::runtime) phases: Vec<CallPhase>,
-}
-
-#[derive(Clone)]
-pub(in crate::runtime) enum CallIntent {
-    Effect {
-        attempt: AttemptId,
-        call: CallId,
-        source_index: u32,
-        mutating: bool,
-    },
-    Decision {
-        attempt: AttemptId,
-        call: CallId,
-    },
-    Process {
-        session: ProcessSessionId,
-        owner_generation: ProcessSessionOwnerGeneration,
-    },
-}
-
-#[derive(Clone)]
 pub(in crate::runtime) enum CallRequest {
     Read {
         binding: Digest,
@@ -132,44 +79,6 @@ pub(in crate::runtime) enum CallRequest {
     Decision(Box<RuntimeContinuation>),
     /// The process session's lifetime binding.
     Process(Vec<u8>),
-}
-
-#[derive(Clone)]
-pub(in crate::runtime) enum CallPhase {
-    Prepared {
-        intent: CallIntent,
-        request: CallRequest,
-    },
-    DecisionRequired,
-    Claimed {
-        claim: Vec<u8>,
-        digest: Digest,
-    },
-    Dispatched,
-    Unresolved(CallUnobserved),
-    Settled {
-        outcome: CallOutcome,
-        report: CallReport,
-    },
-    Folded(Fold),
-}
-
-#[derive(Clone)]
-pub(in crate::runtime) enum CallUnobserved {
-    /// The executor's report, which may be a full execution result the
-    /// executor flagged as uncertain (`driver/effects.rs`, `driver/tools.rs`).
-    Reported {
-        result_entry: EntryId,
-        result: Result<Box<ToolExecutionResult>, DurableAgentError>,
-    },
-    Abandoned,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::runtime) enum CallOutcome {
-    Completed,
-    Failed,
-    NotRun,
 }
 
 #[derive(Clone)]
@@ -189,22 +98,6 @@ pub(in crate::runtime) enum CallReport {
     },
     /// A Code Cell decision proven never dispatched.
     NotStarted,
-}
-
-/// What a fold carries: the evidence of the phase before it, or the
-/// abandonment closure appended after an earlier reported outcome.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::runtime) enum Fold {
-    Kept,
-    Abandoned,
-}
-
-#[derive(Clone)]
-pub(in crate::runtime) struct AttemptOp {
-    pub(in crate::runtime) op: u64,
-    pub(in crate::runtime) attempt: AttemptId,
-    pub(in crate::runtime) root: ModelOperationRoot,
-    pub(in crate::runtime) phases: Vec<AttemptPhase>,
 }
 
 #[derive(Clone)]
@@ -227,28 +120,6 @@ pub(in crate::runtime) enum Relay {
 }
 
 #[derive(Clone)]
-pub(in crate::runtime) enum AttemptPhase {
-    Prepared(AttemptRequest),
-    Dispatched(Relay),
-    RelayRetry {
-        retry: ModelDispatchRetry,
-        relay: Relay,
-    },
-    Unresolved(AttemptUnobserved),
-    Settled {
-        not_dispatched: bool,
-        evidence: AttemptEvidence,
-    },
-    Folded(Fold),
-}
-
-#[derive(Clone)]
-pub(in crate::runtime) enum AttemptUnobserved {
-    Reported(AttemptEvidence),
-    Abandoned,
-}
-
-#[derive(Clone)]
 pub(in crate::runtime) enum AttemptEvidence {
     Round(Box<ProviderOutcome>),
     Summary(Box<ModelResponse>),
@@ -257,36 +128,10 @@ pub(in crate::runtime) enum AttemptEvidence {
 }
 
 #[derive(Clone)]
-pub(in crate::runtime) struct WorkflowOp {
-    pub(in crate::runtime) op: u64,
-    pub(in crate::runtime) workflow: SessionWorkflowId,
-    pub(in crate::runtime) request: CompactionRequest,
-    pub(in crate::runtime) phases: Vec<WorkflowPhase>,
-}
-
-#[derive(Clone)]
 pub(in crate::runtime) enum CompactionRequest {
     Paid(Box<DurableCompactionRequestRecord>),
     Placeholders(Box<DurablePlaceholderRequestRecord>),
     Residency(Box<ResidencyRequest>),
-}
-
-#[derive(Clone)]
-pub(in crate::runtime) enum WorkflowPhase {
-    Prepared,
-    Dispatched,
-    Unresolved(WorkflowUnobserved),
-    Settled {
-        not_dispatched: bool,
-        result: Result<Box<ModelResponse>, DurableAgentError>,
-    },
-    Closed(CompactionClose),
-}
-
-#[derive(Clone)]
-pub(in crate::runtime) enum WorkflowUnobserved {
-    Reported(DurableAgentError),
-    Abandoned,
 }
 
 #[derive(Clone)]
@@ -303,15 +148,6 @@ pub(in crate::runtime) enum Publication {
     Summary(DurableCompactionPublicationEvidence),
     Placeholders(DurablePlaceholderEvidence),
     Residency(Box<ResidencyEvidence>),
-}
-
-#[derive(Clone)]
-pub(in crate::runtime) struct FrameOp {
-    pub(in crate::runtime) op: u64,
-    pub(in crate::runtime) turn: TurnId,
-    pub(in crate::runtime) attempt: AttemptId,
-    pub(in crate::runtime) continuation: Box<RuntimeContinuation>,
-    pub(in crate::runtime) closed: bool,
 }
 
 /// Abandonment closures: the tag and fixed prose each kind's closure records.
@@ -349,6 +185,33 @@ pub(in crate::runtime) const STEERING_NOT_APPLIED: &[u8] = b"steering-not-applie
 pub(in crate::runtime) const CONTROL_NOT_APPLIED: &[u8] = b"control-not-applied-turn-ended";
 pub(in crate::runtime) const RELAY_UNCLAIMED: &[u8] =
     br#"["plakous-agent/relay-consumed-unclaimed-v1",null]"#;
+pub(super) const PROVIDER_OUTCOME: &str = "provider-outcome-v2";
+const TERMINAL_RESULT: &str = "plakous-terminal-result";
+const TERMINAL_RESULT_PENDING: &str = "plakous-terminal-result-pending";
+
+/// Every evidence tag other than `provider-outcome-v2` that a live driver or
+/// a recovery closure of this build writes onto an operation record (spec 01
+/// §5.5). A round provider record's evidence carrying any other tag is
+/// corrupt.
+pub(in crate::runtime) const CLOSURE_TAGS: [&str; 14] = [
+    // Live operation and tool dispositions.
+    "completed",
+    FAILED,
+    COMPLETED_TOOL_OUTCOME,
+    "completed-tool-outcome-v2",
+    FAILED_TOOL_OUTCOME,
+    UNDISPATCHED_TOOL,
+    JOINED_PROCESS,
+    // Recovery closures: abandonment evidence and the not-started terminal
+    // `finalize_not_started` records.
+    ABANDONED_PROVIDER.0,
+    "plakous-agent/relay-consumed-unclaimed-v1",
+    ABANDONED_COMPACTION.0,
+    ABANDONED_EFFECT.0,
+    ABANDONED_PROCESS.0,
+    TERMINAL_RESULT_PENDING,
+    TERMINAL_RESULT,
+];
 const COMMAND_TERMINAL_CLOSURE: &str = "command-terminal-closure-v1";
 const DECISION_OUTCOME: &str = "plakous-agent/decision-outcome-v2";
 const COMPLETED_TOOL_OUTCOME: &str = "completed-tool-outcome-v1";
@@ -379,192 +242,7 @@ where
     decode_exact::<(String, A, B)>(bytes).and_then(|(found, a, b)| (found == tag).then_some((a, b)))
 }
 
-/// A flat tagged tuple `(tag, a, b, c)` whose bytes are exactly canonical.
-fn tagged3<A, B, C>(bytes: &[u8], tag: &str) -> Option<(A, B, C)>
-where
-    A: serde::de::DeserializeOwned + serde::Serialize,
-    B: serde::de::DeserializeOwned + serde::Serialize,
-    C: serde::de::DeserializeOwned + serde::Serialize,
-{
-    decode_exact::<(String, A, B, C)>(bytes)
-        .and_then(|(found, a, b, c)| (found == tag).then_some((a, b, c)))
-}
-
-fn evidence_of(state: &DurableOperationState) -> Option<&ReconstructiveComponent> {
-    match state {
-        DurableOperationState::Claimed(evidence)
-        | DurableOperationState::ContinuationRequired(evidence)
-        | DurableOperationState::Completed(evidence)
-        | DurableOperationState::ProvenNotDispatched(evidence)
-        | DurableOperationState::OutcomeUnknown(evidence)
-        | DurableOperationState::Finalized(evidence) => Some(evidence),
-        DurableOperationState::Prepared
-        | DurableOperationState::DecisionRequired(_)
-        | DurableOperationState::Dispatched => None,
-    }
-}
-
-/// A fold keeps the evidence before it, or closes an earlier reported
-/// outcome as abandoned.
-fn fold(
-    transitions: &[DurableOperationTransition],
-    index: usize,
-    evidence: &ReconstructiveComponent,
-    abandoned: (&str, &str),
-) -> Result<Fold, AgentError> {
-    let previous = index
-        .checked_sub(1)
-        .and_then(|before| transitions.get(before))
-        .and_then(|transition| evidence_of(transition.state()));
-    if previous.is_some_and(|previous| previous.bytes() == evidence.bytes()) {
-        Ok(Fold::Kept)
-    } else if is_prose(evidence.bytes(), abandoned) {
-        Ok(Fold::Abandoned)
-    } else {
-        Err(corrupt())
-    }
-}
-
-impl Operation {
-    /// Reads one record into typed phases; any encoding this build does not
-    /// write is corrupt.
-    pub(in crate::runtime) fn from_record(
-        record: &DurableOperationRecord,
-    ) -> Result<Self, AgentError> {
-        let op = record.operation_id();
-        Ok(match record.kind() {
-            DurableOperationKind::Command { turn_id } => Self::Command(CommandOp {
-                op,
-                turn: *turn_id,
-                phases: command_phases(record)?,
-            }),
-            DurableOperationKind::Effect {
-                turn_id,
-                attempt_id,
-                call_id,
-                source_index,
-            } => {
-                let request = effect_request(record.request().bytes())?;
-                let intent = CallIntent::Effect {
-                    attempt: *attempt_id,
-                    call: *call_id,
-                    source_index: *source_index,
-                    mutating: matches!(request, CallRequest::Mutating(_)),
-                };
-                Self::Call(CallOp {
-                    op,
-                    turn: *turn_id,
-                    phases: call_phases(record, &intent, request)?,
-                })
-            }
-            DurableOperationKind::EffectDecision {
-                turn_id,
-                attempt_id,
-                call_id,
-            } => {
-                let continuation = decode_exact::<RuntimeContinuation>(record.request().bytes())
-                    .filter(|frame| matches!(frame, RuntimeContinuation::AwaitEffectDecisionV1(_)))
-                    .ok_or_else(corrupt)?;
-                let intent = CallIntent::Decision {
-                    attempt: *attempt_id,
-                    call: *call_id,
-                };
-                let request = CallRequest::Decision(Box::new(continuation));
-                Self::Call(CallOp {
-                    op,
-                    turn: *turn_id,
-                    phases: call_phases(record, &intent, request)?,
-                })
-            }
-            DurableOperationKind::ProcessSession {
-                turn_id,
-                session_id,
-                owner_generation,
-            } => {
-                let intent = CallIntent::Process {
-                    session: *session_id,
-                    owner_generation: *owner_generation,
-                };
-                let request = CallRequest::Process(record.request().bytes().to_vec());
-                Self::Call(CallOp {
-                    op,
-                    turn: *turn_id,
-                    phases: call_phases(record, &intent, request)?,
-                })
-            }
-            DurableOperationKind::Provider { root, attempt_id } => Self::Attempt(AttemptOp {
-                op,
-                attempt: *attempt_id,
-                root: *root,
-                phases: attempt_phases(record, *root)?,
-            }),
-            DurableOperationKind::Compaction { workflow_id } => {
-                let (request, phases) = workflow_phases(record, *workflow_id)?;
-                Self::Workflow(WorkflowOp {
-                    op,
-                    workflow: *workflow_id,
-                    request,
-                    phases,
-                })
-            }
-            DurableOperationKind::ServerPauseContinuation {
-                turn_id,
-                attempt_id,
-            } => Self::Frame(frame(record, *turn_id, *attempt_id)?),
-            DurableOperationKind::Commit { .. } => return Err(corrupt()),
-        })
-    }
-
-    pub(in crate::runtime) const fn op(&self) -> u64 {
-        match self {
-            Self::Command(command) => command.op,
-            Self::Call(call) => call.op,
-            Self::Attempt(attempt) => attempt.op,
-            Self::Workflow(workflow) => workflow.op,
-            Self::Frame(frame) => frame.op,
-        }
-    }
-
-    pub(in crate::runtime) fn class(&self) -> OperationClass {
-        match self {
-            Self::Command(command) => match command.phases.last() {
-                None | Some(CommandPhase::Prepared) => OperationClass::Prepared,
-                Some(CommandPhase::Dispatched) => OperationClass::Dispatched,
-                Some(CommandPhase::Settled { .. }) => OperationClass::Settled,
-                Some(CommandPhase::Closed(_)) => OperationClass::Folded,
-            },
-            Self::Call(call) => match call.phases.last() {
-                None | Some(CallPhase::Prepared { .. }) => OperationClass::Prepared,
-                Some(CallPhase::DecisionRequired) => OperationClass::DecisionRequired,
-                Some(CallPhase::Claimed { .. }) => OperationClass::Claimed,
-                Some(CallPhase::Dispatched) => OperationClass::Dispatched,
-                Some(CallPhase::Unresolved(_)) => OperationClass::Unresolved,
-                Some(CallPhase::Settled { .. }) => OperationClass::Settled,
-                Some(CallPhase::Folded(_)) => OperationClass::Folded,
-            },
-            Self::Attempt(attempt) => match attempt.phases.last() {
-                None | Some(AttemptPhase::Prepared(_)) => OperationClass::Prepared,
-                Some(AttemptPhase::Dispatched(_) | AttemptPhase::RelayRetry { .. }) => {
-                    OperationClass::Dispatched
-                }
-                Some(AttemptPhase::Unresolved(_)) => OperationClass::Unresolved,
-                Some(AttemptPhase::Settled { .. }) => OperationClass::Settled,
-                Some(AttemptPhase::Folded(_)) => OperationClass::Folded,
-            },
-            Self::Workflow(workflow) => match workflow.phases.last() {
-                None | Some(WorkflowPhase::Prepared) => OperationClass::Prepared,
-                Some(WorkflowPhase::Dispatched) => OperationClass::Dispatched,
-                Some(WorkflowPhase::Unresolved(_)) => OperationClass::Unresolved,
-                Some(WorkflowPhase::Settled { .. }) => OperationClass::Settled,
-                Some(WorkflowPhase::Closed(_)) => OperationClass::Folded,
-            },
-            Self::Frame(frame) if frame.closed => OperationClass::Folded,
-            Self::Frame(_) => OperationClass::ContinuationRequired,
-        }
-    }
-}
-
-fn command_report(
+pub(in crate::runtime) fn command_report(
     record: &DurableOperationRecord,
     bytes: &[u8],
 ) -> Result<CommandReport, AgentError> {
@@ -577,18 +255,17 @@ fn command_report(
     if bytes == CONTROL_NOT_APPLIED {
         return Ok(CommandReport::NotApplied(NotApplied::TurnEnded));
     }
-    if let Some(pending) = crate::runtime::terminal::decode_pending_terminal_record(bytes) {
+    if let Some(pending) = decode_pending_terminal_record(bytes) {
         return Ok(CommandReport::PendingTerminal(Box::new(pending)));
     }
-    if let Ok(terminal) = crate::runtime::terminal::read_terminal_result_record(bytes) {
+    if let Ok(terminal) = read_terminal_result_record(bytes) {
         return Ok(CommandReport::Terminal(Box::new(terminal)));
     }
-    if let Some((operation, request)) = tagged2::<u64, Vec<u8>>(bytes, COMMAND_TERMINAL_CLOSURE)
-        .filter(|(operation, request)| {
-            *operation == record.operation_id() && request == record.request().bytes()
-        })
-    {
-        let _ = (operation, request);
+    if tagged2::<u64, Vec<u8>>(bytes, COMMAND_TERMINAL_CLOSURE).is_some_and(
+        |(operation, request)| {
+            operation == record.operation_id() && request == record.request().bytes()
+        },
+    ) {
         return Ok(CommandReport::NotApplied(NotApplied::ClosedByTerminal));
     }
     decode_exact::<DurableActorCommandEffect>(bytes)
@@ -596,32 +273,7 @@ fn command_report(
         .ok_or_else(corrupt)
 }
 
-fn command_phases(record: &DurableOperationRecord) -> Result<Vec<CommandPhase>, AgentError> {
-    record
-        .transitions()
-        .iter()
-        .map(|transition| {
-            Ok(match transition.state() {
-                DurableOperationState::Prepared => CommandPhase::Prepared,
-                DurableOperationState::Dispatched => CommandPhase::Dispatched,
-                DurableOperationState::Completed(evidence) => CommandPhase::Settled {
-                    not_dispatched: false,
-                    report: command_report(record, evidence.bytes())?,
-                },
-                DurableOperationState::ProvenNotDispatched(evidence) => CommandPhase::Settled {
-                    not_dispatched: true,
-                    report: command_report(record, evidence.bytes())?,
-                },
-                DurableOperationState::Finalized(evidence) => {
-                    CommandPhase::Closed(command_report(record, evidence.bytes())?)
-                }
-                _ => return Err(corrupt()),
-            })
-        })
-        .collect()
-}
-
-fn effect_request(bytes: &[u8]) -> Result<CallRequest, AgentError> {
+pub(in crate::runtime) fn effect_request(bytes: &[u8]) -> Result<CallRequest, AgentError> {
     if let Some(envelope) = decode_exact::<DurableEffectIntentEnvelope>(bytes) {
         return Ok(CallRequest::Mutating(Box::new(envelope)));
     }
@@ -644,7 +296,7 @@ fn effect_request(bytes: &[u8]) -> Result<CallRequest, AgentError> {
         .ok_or_else(corrupt)
 }
 
-fn effect_report(bytes: &[u8]) -> Option<CallReport> {
+pub(in crate::runtime) fn effect_report(bytes: &[u8]) -> Option<CallReport> {
     if let Some((result_entry, execution)) =
         tagged2::<EntryId, ToolExecutionResult>(bytes, COMPLETED_TOOL_OUTCOME)
     {
@@ -661,121 +313,20 @@ fn effect_report(bytes: &[u8]) -> Option<CallReport> {
     )
 }
 
-fn call_report(intent: &CallIntent, bytes: &[u8]) -> Result<CallReport, AgentError> {
-    match intent {
-        CallIntent::Effect { .. } => effect_report(bytes),
-        CallIntent::Decision { .. } => {
-            if is_prose(bytes, NOT_STARTED_DECISION) {
-                Some(CallReport::NotStarted)
-            } else {
-                tagged2::<Digest, EffectDecisionResolution>(bytes, DECISION_OUTCOME).map(
-                    |(binding, resolution)| CallReport::Decision {
-                        binding,
-                        resolution,
-                    },
-                )
-            }
-        }
-        CallIntent::Process { .. } => tagged3::<
-            TurnId,
-            [u8; crate::manifest::PROCESS_SESSION_ID_BYTES],
-            u64,
-        >(bytes, JOINED_PROCESS)
-        .map(|(turn, session, generation)| CallReport::ProcessJoined {
-            turn,
-            session,
-            generation,
-        }),
-    }
-    .ok_or_else(corrupt)
-}
-
-fn call_unobserved(intent: &CallIntent, bytes: &[u8]) -> Result<CallUnobserved, AgentError> {
-    let abandoned = match intent {
-        CallIntent::Effect { .. } => ABANDONED_EFFECT,
-        CallIntent::Process { .. } => ABANDONED_PROCESS,
-        CallIntent::Decision { .. } => return Err(corrupt()),
-    };
-    if is_prose(bytes, abandoned) {
-        return Ok(CallUnobserved::Abandoned);
-    }
-    match effect_report(bytes) {
-        Some(CallReport::Effect {
-            result_entry,
-            result,
-        }) if matches!(intent, CallIntent::Effect { .. }) => Ok(CallUnobserved::Reported {
-            result_entry,
-            result,
-        }),
-        _ => Err(corrupt()),
-    }
-}
-
-fn call_phases(
-    record: &DurableOperationRecord,
-    intent: &CallIntent,
-    request: CallRequest,
-) -> Result<Vec<CallPhase>, AgentError> {
-    let abandoned = match intent {
-        CallIntent::Effect { .. } | CallIntent::Decision { .. } => ABANDONED_EFFECT,
-        CallIntent::Process { .. } => ABANDONED_PROCESS,
-    };
-    let transitions = record.transitions();
-    let mut phases = Vec::with_capacity(transitions.len());
-    let mut prepared = Some((intent.clone(), request));
-    for (index, transition) in transitions.iter().enumerate() {
-        phases.push(match transition.state() {
-            DurableOperationState::Prepared => {
-                let (intent, request) = prepared.take().ok_or_else(corrupt)?;
-                CallPhase::Prepared { intent, request }
-            }
-            DurableOperationState::DecisionRequired(pending)
-                if matches!(intent, CallIntent::Decision { .. })
-                    && pending.request() == record.request() =>
-            {
-                CallPhase::DecisionRequired
-            }
-            DurableOperationState::Claimed(claim)
-                if matches!(intent, CallIntent::Effect { mutating: true, .. }) =>
-            {
-                CallPhase::Claimed {
-                    claim: claim.bytes().to_vec(),
-                    digest: claim.integrity(),
-                }
-            }
-            DurableOperationState::Dispatched => CallPhase::Dispatched,
-            DurableOperationState::OutcomeUnknown(evidence) => {
-                CallPhase::Unresolved(call_unobserved(intent, evidence.bytes())?)
-            }
-            DurableOperationState::Completed(evidence) => {
-                let report = call_report(intent, evidence.bytes())?;
-                let outcome = match &report {
-                    CallReport::Effect { result: Err(_), .. } => CallOutcome::Failed,
-                    _ => CallOutcome::Completed,
-                };
-                CallPhase::Settled { outcome, report }
-            }
-            DurableOperationState::ProvenNotDispatched(evidence) => CallPhase::Settled {
-                outcome: CallOutcome::NotRun,
-                report: call_report(intent, evidence.bytes())?,
-            },
-            DurableOperationState::Finalized(evidence) => {
-                CallPhase::Folded(fold(transitions, index, evidence, abandoned)?)
-            }
-            _ => return Err(corrupt()),
-        });
-    }
-    Ok(phases)
-}
-
-fn relay(transmission: Option<&ReconstructiveComponent>) -> Result<Relay, AgentError> {
+pub(in crate::runtime) fn relay(
+    transmission: Option<&ReconstructiveComponent>,
+) -> Result<Relay, AgentError> {
     let Some(transmission) = transmission else {
         return Ok(Relay::Direct);
     };
     if transmission.bytes() == b"null" {
         return Ok(Relay::Unlocated);
     }
+    // A locator the writer would refuse is not one it wrote.
     decode_exact::<(ModelJournalLocator, TurnBudgets, bool)>(transmission.bytes())
+        .filter(|(locator, budgets, over_budget)| {
+            relay_locator_component(locator, *budgets, *over_budget).is_ok()
+        })
         .map(|(locator, budgets, over_budget)| Relay::Located {
             locator: Box::new(locator),
             budgets,
@@ -784,7 +335,7 @@ fn relay(transmission: Option<&ReconstructiveComponent>) -> Result<Relay, AgentE
         .ok_or_else(corrupt)
 }
 
-fn attempt_evidence(
+pub(in crate::runtime) fn attempt_evidence(
     root: ModelOperationRoot,
     evidence: &ReconstructiveComponent,
 ) -> Result<AttemptEvidence, AgentError> {
@@ -809,63 +360,7 @@ fn attempt_evidence(
     }
 }
 
-fn attempt_phases(
-    record: &DurableOperationRecord,
-    root: ModelOperationRoot,
-) -> Result<Vec<AttemptPhase>, AgentError> {
-    let abandoned = match root {
-        ModelOperationRoot::Turn(_) => ABANDONED_PROVIDER,
-        ModelOperationRoot::SessionWorkflow(_) => ABANDONED_COMPACTION,
-    };
-    let bytes = record.request().bytes();
-    let mut request = Some(
-        if let Some(prepared) = decode_exact::<PreparedCallRecord>(bytes) {
-            AttemptRequest::Prepared(Box::new(prepared))
-        } else {
-            AttemptRequest::Projection(Box::new(
-                decode_exact::<PreparedRoundRecord>(bytes).ok_or_else(corrupt)?,
-            ))
-        },
-    );
-    let transitions = record.transitions();
-    let mut phases = Vec::with_capacity(transitions.len());
-    for (index, transition) in transitions.iter().enumerate() {
-        phases.push(match transition.state() {
-            DurableOperationState::Prepared => {
-                AttemptPhase::Prepared(request.take().ok_or_else(corrupt)?)
-            }
-            DurableOperationState::Dispatched => {
-                let relay = relay(transition.relay_transmission())?;
-                match transition.relay_retry() {
-                    Some(retry) => AttemptPhase::RelayRetry { retry, relay },
-                    None => AttemptPhase::Dispatched(relay),
-                }
-            }
-            DurableOperationState::OutcomeUnknown(evidence) => {
-                AttemptPhase::Unresolved(if is_prose(evidence.bytes(), abandoned) {
-                    AttemptUnobserved::Abandoned
-                } else {
-                    AttemptUnobserved::Reported(attempt_evidence(root, evidence)?)
-                })
-            }
-            DurableOperationState::Completed(evidence) => AttemptPhase::Settled {
-                not_dispatched: false,
-                evidence: attempt_evidence(root, evidence)?,
-            },
-            DurableOperationState::ProvenNotDispatched(evidence) => AttemptPhase::Settled {
-                not_dispatched: true,
-                evidence: attempt_evidence(root, evidence)?,
-            },
-            DurableOperationState::Finalized(evidence) => {
-                AttemptPhase::Folded(fold(transitions, index, evidence, abandoned)?)
-            }
-            _ => return Err(corrupt()),
-        });
-    }
-    Ok(phases)
-}
-
-fn compaction_request(
+pub(in crate::runtime) fn compaction_request(
     bytes: &[u8],
     workflow: SessionWorkflowId,
 ) -> Result<CompactionRequest, AgentError> {
@@ -880,54 +375,16 @@ fn compaction_request(
         .ok_or_else(corrupt)
 }
 
-fn summary_or_failure(bytes: &[u8]) -> Option<Result<Box<ModelResponse>, DurableAgentError>> {
+pub(in crate::runtime) fn summary_or_failure(
+    bytes: &[u8],
+) -> Option<Result<Box<ModelResponse>, DurableAgentError>> {
     if let Some(response) = decode_exact::<ModelResponse>(bytes) {
         return Some(Ok(Box::new(response)));
     }
     tagged::<DurableAgentError>(bytes, FAILED).map(Err)
 }
 
-fn workflow_phases(
-    record: &DurableOperationRecord,
-    workflow: SessionWorkflowId,
-) -> Result<(CompactionRequest, Vec<WorkflowPhase>), AgentError> {
-    let request = compaction_request(record.request().bytes(), workflow)?;
-    let phases = record
-        .transitions()
-        .iter()
-        .map(|transition| {
-            Ok(match transition.state() {
-                DurableOperationState::Prepared => WorkflowPhase::Prepared,
-                DurableOperationState::Dispatched => WorkflowPhase::Dispatched,
-                DurableOperationState::OutcomeUnknown(evidence) => {
-                    WorkflowPhase::Unresolved(if is_prose(evidence.bytes(), ABANDONED_COMPACTION) {
-                        WorkflowUnobserved::Abandoned
-                    } else {
-                        WorkflowUnobserved::Reported(
-                            tagged::<DurableAgentError>(evidence.bytes(), FAILED)
-                                .ok_or_else(corrupt)?,
-                        )
-                    })
-                }
-                DurableOperationState::Completed(evidence) => WorkflowPhase::Settled {
-                    not_dispatched: false,
-                    result: summary_or_failure(evidence.bytes()).ok_or_else(corrupt)?,
-                },
-                DurableOperationState::ProvenNotDispatched(evidence) => WorkflowPhase::Settled {
-                    not_dispatched: true,
-                    result: summary_or_failure(evidence.bytes()).ok_or_else(corrupt)?,
-                },
-                DurableOperationState::Finalized(evidence) => {
-                    WorkflowPhase::Closed(compaction_close(evidence.bytes(), workflow)?)
-                }
-                _ => return Err(corrupt()),
-            })
-        })
-        .collect::<Result<_, AgentError>>()?;
-    Ok((request, phases))
-}
-
-fn compaction_close(
+pub(in crate::runtime) fn compaction_close(
     bytes: &[u8],
     workflow: SessionWorkflowId,
 ) -> Result<CompactionClose, AgentError> {
@@ -956,36 +413,140 @@ fn compaction_close(
     }
 }
 
-fn frame(
+// Payload decoders and the narrow accessors readers use. Each reader maps a
+// refusal to the outcome it had on bytes this build does not write.
+
+impl ProviderOutcome {
+    /// Decodes evidence carrying this record. Evidence tagged with one of
+    /// [`CLOSURE_TAGS`] is `None`; untagged bytes, any other tag, or a record
+    /// that does not decode to its exact canonical bytes, are corrupt.
+    pub(in crate::runtime) fn decode(
+        evidence: &ReconstructiveComponent,
+    ) -> Result<Option<Self>, AgentError> {
+        let (tag, _) = serde_json::from_slice::<(String, serde::de::IgnoredAny)>(evidence.bytes())
+            .map_err(|_| corrupt())?;
+        if tag != PROVIDER_OUTCOME {
+            return if CLOSURE_TAGS.contains(&tag.as_str()) {
+                Ok(None)
+            } else {
+                Err(corrupt())
+            };
+        }
+        tagged::<Self>(evidence.bytes(), PROVIDER_OUTCOME)
+            .filter(Self::coherent)
+            .map(Some)
+            .ok_or_else(corrupt)
+    }
+}
+
+pub(in crate::runtime) fn encode_pending_terminal_record(
+    record: PendingTerminalResultRecord,
+) -> Result<Vec<u8>, serde_json::Error> {
+    serde_json::to_vec(&(TERMINAL_RESULT_PENDING, record))
+}
+
+/// The pending terminal record `bytes` carry, if that is what they are.
+pub(in crate::runtime) fn decode_pending_terminal_record(
+    bytes: &[u8],
+) -> Option<PendingTerminalResultRecord> {
+    tagged::<PendingTerminalResultRecord>(bytes, TERMINAL_RESULT_PENDING)
+        .filter(|record| record.version == TERMINAL_RESULT_RECORD_VERSION)
+}
+
+pub(in crate::runtime) fn encode_terminal_result_record(
+    record: &DurableTerminalResultRecord,
+) -> Result<Vec<u8>, serde_json::Error> {
+    serde_json::to_vec(&(TERMINAL_RESULT, record))
+}
+
+/// Reads a terminal result record, saying which way it failed.
+pub(in crate::runtime) fn read_terminal_result_record(
+    bytes: &[u8],
+) -> Result<DurableTerminalResultRecord, TerminalRecordRejection> {
+    let (tag, record): (String, DurableTerminalResultRecord) =
+        serde_json::from_slice(bytes).map_err(|_| TerminalRecordRejection::Absent)?;
+    if tag != TERMINAL_RESULT || record.version != TERMINAL_RESULT_RECORD_VERSION {
+        return Err(TerminalRecordRejection::Absent);
+    }
+    let reencoded =
+        encode_terminal_result_record(&record).map_err(|_| TerminalRecordRejection::Absent)?;
+    if reencoded.as_slice() != bytes {
+        return Err(TerminalRecordRejection::RoundTrip(
+            describe_round_trip_difference(bytes, &reencoded),
+        ));
+    }
+    Ok(record)
+}
+
+impl ResidencyRequest {
+    pub(in crate::runtime) fn decode(bytes: &[u8], workflow: SessionWorkflowId) -> Option<Self> {
+        decode_exact::<Self>(bytes).filter(|request| request.admits(workflow))
+    }
+}
+
+impl ResidencyEvidence {
+    pub(in crate::runtime) fn decode(bytes: &[u8], workflow: SessionWorkflowId) -> Option<Self> {
+        decode_exact::<Self>(bytes).filter(|evidence| evidence.admits(workflow))
+    }
+}
+
+impl DurablePlaceholderEvidence {
+    pub(in crate::runtime) fn decode_publication(
+        bytes: &[u8],
+        workflow_id: SessionWorkflowId,
+    ) -> Option<Self> {
+        let publication: Self = decode_exact(bytes)?;
+        (matches!(publication.version, 1 | 2) && publication.workflow_id == workflow_id)
+            .then_some(publication)
+    }
+}
+
+/// A runtime continuation request: an effect decision's or a hosted frame's.
+pub(in crate::runtime) fn runtime_continuation(bytes: &[u8]) -> Option<RuntimeContinuation> {
+    decode_exact(bytes)
+}
+
+/// A provider attempt's request: the prepared call, or only its projection.
+pub(in crate::runtime) fn attempt_request(bytes: &[u8]) -> Result<AttemptRequest, AgentError> {
+    if let Some(prepared) = decode_exact::<PreparedCallRecord>(bytes) {
+        return Ok(AttemptRequest::Prepared(Box::new(prepared)));
+    }
+    decode_exact::<PreparedRoundRecord>(bytes)
+        .map(|round| AttemptRequest::Projection(Box::new(round)))
+        .ok_or_else(corrupt)
+}
+
+impl AttemptRequest {
+    pub(in crate::runtime) fn into_prepared(self) -> Option<PreparedCallRecord> {
+        match self {
+            Self::Prepared(prepared) => Some(*prepared),
+            Self::Projection(_) => None,
+        }
+    }
+
+    pub(in crate::runtime) fn projection(&self) -> PreparedRoundRecord {
+        match self {
+            Self::Prepared(prepared) => prepared.round_record(),
+            Self::Projection(round) => PreparedRoundRecord::clone(round),
+        }
+    }
+}
+
+/// Whether a provider attempt's `evidence` is the unclaimed relay closure.
+pub(in crate::runtime) fn relay_unclaimed(
     record: &DurableOperationRecord,
-    turn: TurnId,
-    attempt: AttemptId,
-) -> Result<FrameOp, AgentError> {
-    let continuation = decode_exact::<RuntimeContinuation>(record.request().bytes())
-        .filter(|frame| matches!(frame, RuntimeContinuation::AwaitServerPauseV1(_)))
-        .ok_or_else(corrupt)?;
-    let same = |evidence: &ReconstructiveComponent| evidence == record.request();
-    let closed = match record.transitions() {
-        [only] => match only.state() {
-            DurableOperationState::ContinuationRequired(evidence) if same(evidence) => false,
-            _ => return Err(corrupt()),
-        },
-        [first, last] => match (first.state(), last.state()) {
-            (
-                DurableOperationState::ContinuationRequired(open),
-                DurableOperationState::Finalized(closed),
-            ) if same(open) && same(closed) => true,
-            _ => return Err(corrupt()),
-        },
-        _ => return Err(corrupt()),
-    };
-    Ok(FrameOp {
-        op: record.operation_id(),
-        turn,
-        attempt,
-        continuation: Box::new(continuation),
-        closed,
-    })
+    evidence: &ReconstructiveComponent,
+) -> bool {
+    matches!(record.kind(), DurableOperationKind::Provider { root, .. }
+        if matches!(attempt_evidence(*root, evidence), Ok(AttemptEvidence::RelayUnclaimed)))
+}
+
+/// The digest of a claimed phase, the claimed component's integrity.
+pub(in crate::runtime) fn claim_digest(state: &DurableOperationState) -> Option<Digest> {
+    match state {
+        DurableOperationState::Claimed(claim) => Some(claim.integrity()),
+        _ => None,
+    }
 }
 
 // Encoders: the exact inverse of the decoders above, writing today's bytes.
@@ -1007,19 +568,17 @@ fn json_component(
     operation_component(serde_json::to_vec(value).map_err(|_| internal(failure))?)
 }
 
-/// The abandonment closure `prose` records.
-fn abandonment(prose: (&'static str, &'static str)) -> Result<ReconstructiveComponent, AgentError> {
-    json_component(
-        &prose,
-        if prose == ABANDONED_EFFECT {
-            "effect abandonment evidence could not be encoded"
-        } else {
-            "abandonment evidence could not be encoded"
-        },
-    )
+/// The abandonment closure `prose` records, both as an operation's
+/// unobserved outcome and as its fold.
+pub(in crate::runtime) fn abandonment(
+    prose: (&'static str, &'static str),
+) -> Result<ReconstructiveComponent, AgentError> {
+    json_component(&prose, "abandonment evidence could not be encoded")
 }
 
-fn failure_component(error: &DurableAgentError) -> Result<ReconstructiveComponent, AgentError> {
+pub(in crate::runtime) fn failure_component(
+    error: &DurableAgentError,
+) -> Result<ReconstructiveComponent, AgentError> {
     json_component(
         &(FAILED, error),
         "operation failure could not be canonicalized",
@@ -1140,49 +699,6 @@ impl CallReport {
     }
 }
 
-impl CallUnobserved {
-    /// `intent` names the family whose abandonment closure applies. Writers
-    /// encode the report or the fold and choose the phase after, so only the
-    /// round trip calls this.
-    #[cfg(test)]
-    pub(in crate::runtime) fn to_component(
-        &self,
-        intent: &CallIntent,
-    ) -> Result<ReconstructiveComponent, AgentError> {
-        match (self, intent) {
-            (
-                Self::Reported {
-                    result_entry,
-                    result,
-                },
-                _,
-            ) => effect_outcome(*result_entry, result),
-            (Self::Abandoned, CallIntent::Effect { .. }) => abandonment(ABANDONED_EFFECT),
-            (Self::Abandoned, CallIntent::Process { .. }) => abandonment(ABANDONED_PROCESS),
-            (Self::Abandoned, CallIntent::Decision { .. }) => {
-                Err(internal("an effect decision has no abandonment closure"))
-            }
-        }
-    }
-}
-
-impl Fold {
-    /// A kept fold repeats `previous`; an abandoned one records the family's
-    /// `abandoned` closure.
-    pub(in crate::runtime) fn to_component(
-        self,
-        previous: Option<&ReconstructiveComponent>,
-        abandoned: (&'static str, &'static str),
-    ) -> Result<ReconstructiveComponent, AgentError> {
-        match self {
-            Self::Kept => previous
-                .cloned()
-                .ok_or_else(|| internal("a kept fold has no evidence before it")),
-            Self::Abandoned => abandonment(abandoned),
-        }
-    }
-}
-
 impl AttemptRequest {
     /// A round's prepared call is plain JSON; a compaction's is bounded.
     pub(in crate::runtime) fn to_component(
@@ -1232,25 +748,6 @@ impl AttemptEvidence {
     }
 }
 
-impl AttemptUnobserved {
-    /// `root` names the family whose abandonment closure applies. Writers
-    /// encode the evidence or the fold and choose the phase after, so only
-    /// the round trip calls this.
-    #[cfg(test)]
-    pub(in crate::runtime) fn to_component(
-        &self,
-        root: ModelOperationRoot,
-    ) -> Result<ReconstructiveComponent, AgentError> {
-        match (self, root) {
-            (Self::Reported(evidence), _) => evidence.to_component(),
-            (Self::Abandoned, ModelOperationRoot::Turn(_)) => abandonment(ABANDONED_PROVIDER),
-            (Self::Abandoned, ModelOperationRoot::SessionWorkflow(_)) => {
-                abandonment(ABANDONED_COMPACTION)
-            }
-        }
-    }
-}
-
 impl CompactionRequest {
     pub(in crate::runtime) fn to_component(&self) -> Result<ReconstructiveComponent, AgentError> {
         match self {
@@ -1269,15 +766,6 @@ pub(in crate::runtime) fn settled_workflow_component(
     match result {
         Ok(response) => compaction_operation_component(response),
         Err(error) => failure_component(error),
-    }
-}
-
-impl WorkflowUnobserved {
-    pub(in crate::runtime) fn to_component(&self) -> Result<ReconstructiveComponent, AgentError> {
-        match self {
-            Self::Reported(error) => failure_component(error),
-            Self::Abandoned => abandonment(ABANDONED_COMPACTION),
-        }
     }
 }
 
@@ -1320,6 +808,17 @@ impl RuntimeContinuation {
             },
         )
     }
+}
+
+/// An offline placeholders request from its JSON fields, written through its
+/// typed encoder, for fixtures outside the runtime.
+#[cfg(test)]
+pub(crate) fn placeholder_request_fixture(
+    fields: serde_json::Value,
+) -> Result<ReconstructiveComponent, AgentError> {
+    let request = serde_json::from_value::<DurablePlaceholderRequestRecord>(fields)
+        .map_err(|_| internal("placeholder request fixture does not decode"))?;
+    CompactionRequest::Placeholders(Box::new(request)).to_component()
 }
 
 #[cfg(test)]

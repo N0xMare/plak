@@ -1,7 +1,6 @@
 //! Immutable operation evidence, lifecycle folding and tool bindings.
 
 use crate::runtime::continuation::runtime_component;
-use crate::runtime::driver::DurableEffectIntentEnvelope;
 use crate::runtime::terminal::DurableAgentError;
 use crate::runtime::{
     DurableActorCommandEffect, OperationId, ToolExecutionResult, TurnRecoveryOperationId,
@@ -31,6 +30,8 @@ pub(super) use headroom::{
 };
 pub(crate) use reader::{OperationClass, OperationFold};
 pub(crate) use rows::operation_rows;
+#[cfg(test)]
+pub(crate) use typed::placeholder_request_fixture;
 mod retirement;
 
 pub(in crate::runtime) fn relay_locator_component(
@@ -65,17 +66,15 @@ pub(in crate::runtime) fn recorded_relay_locator(
     else {
         return Ok(None);
     };
-    if component.bytes() == b"null" {
+    let typed::Relay::Located {
+        locator,
+        budgets,
+        over_budget,
+    } = typed::relay(Some(component))?
+    else {
         return Ok(None);
-    }
-    let corrupt = || AgentError::from_store(crate::SessionStoreError::corrupt());
-    let (locator, budgets, over_budget) =
-        serde_json::from_slice(component.bytes()).map_err(|_| corrupt())?;
-    if relay_locator_component(&locator, budgets, over_budget).map_err(|_| corrupt())? != *component
-    {
-        return Err(corrupt());
-    }
-    Ok(Some((locator, budgets, over_budget)))
+    };
+    Ok(Some((*locator, budgets, over_budget)))
 }
 pub(crate) use provider_outcome::ResponseProvenance;
 #[cfg(test)]
@@ -314,7 +313,7 @@ impl LifecycleView {
         })
     }
 
-    /// The same view read from the typed operation (oracle O2).
+    /// The same view read from the typed operation.
     #[cfg(any(test, feature = "test-hooks"))]
     fn of_operation(operation: &typed::Operation) -> Option<Self> {
         let (root, family, command_turn) = match operation {
@@ -366,24 +365,8 @@ pub(crate) fn working_lifecycle_for_root(
         .map(LifecycleView::of_record)
         .collect::<Result<Vec<_>, _>>()?;
     #[cfg(any(test, feature = "test-hooks"))]
-    {
-        // O2: the typed operations give the lifecycle the same inputs, so
-        // reopen decides the same way once the ledger stores them. A record
-        // the typed model cannot decode is a hand-built fixture shape no
-        // writer emits; the typed path refuses it, which never restores.
-        for (record, view) in ledger.operations().into_iter().zip(&views) {
-            if !o2_unchecked(record) {
-                continue;
-            }
-            if let Ok(operation) = typed::Operation::from_record(record) {
-                assert_eq!(
-                    LifecycleView::of_operation(&operation).as_ref(),
-                    Some(view),
-                    "typed operation {} disagrees with its record",
-                    record.operation_id()
-                );
-            }
-        }
+    for (record, view) in ledger.operations().into_iter().zip(&views) {
+        o2::check(record, view);
     }
     lifecycle_from_views(default_root, ledger, &views)
 }
@@ -780,14 +763,13 @@ pub(super) fn effect_operation_intent_digest(
                 "effect claim referenced an unknown operation",
             )
         })?;
-    let envelope = serde_json::from_slice::<DurableEffectIntentEnvelope>(record.request().bytes())
-        .map_err(|_| {
-            AgentError::new(
-                AgentErrorKind::Session,
-                "durable effect intent could not be reconstructed",
-            )
-        })?;
-    Ok(envelope.intent_digest)
+    match typed::effect_request(record.request().bytes()) {
+        Ok(typed::CallRequest::Mutating(envelope)) => Ok(envelope.intent_digest),
+        _ => Err(AgentError::new(
+            AgentErrorKind::Session,
+            "durable effect intent could not be reconstructed",
+        )),
+    }
 }
 
 pub(super) fn tool_operation_binding(
@@ -916,19 +898,98 @@ pub(super) fn collect_local_calls<'a>(
 #[cfg(test)]
 mod tests;
 
-/// Whether O2 has not yet checked a record equal to this one. Records are
-/// insert-only, so an equal record needs no second check; checking each
-/// reopen again makes long sessions quadratic.
+/// Record round-trip check: every record decodes into a typed operation that gives the
+/// lifecycle the same view and encodes back to the identical record.
 #[cfg(any(test, feature = "test-hooks"))]
-fn o2_unchecked(record: &DurableOperationRecord) -> bool {
+pub(crate) mod o2 {
+    use super::{DurableOperationRecord, LifecycleView, typed};
     use std::collections::BTreeMap;
     use std::sync::{Mutex, PoisonError};
-    static CHECKED: Mutex<BTreeMap<u64, Vec<DurableOperationRecord>>> = Mutex::new(BTreeMap::new());
-    let mut checked = CHECKED.lock().unwrap_or_else(PoisonError::into_inner);
-    let seen = checked.entry(record.operation_id()).or_default();
-    if seen.contains(record) {
-        return false;
+
+    /// Records already checked, by operation. Records are insert-only, so an
+    /// equal record needs no second check; checking each reopen again makes
+    /// long sessions quadratic. The memo is cleared once it holds `LIMIT`
+    /// records, which only costs checks again.
+    static CHECKED: Mutex<(usize, BTreeMap<u64, Vec<DurableOperationRecord>>)> =
+        Mutex::new((0, BTreeMap::new()));
+    const LIMIT: usize = 16_384;
+
+    #[cfg(test)]
+    thread_local! {
+        static HAND_BUILT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
-    seen.push(record.clone());
-    true
+
+    /// While the returned guard lives, this thread's lifecycle reads accept
+    /// records the typed model refuses. Only hand-built fixtures whose bytes
+    /// no writer emits take it.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn admit_hand_built_records() -> HandBuilt {
+        HAND_BUILT.set(true);
+        HandBuilt(())
+    }
+
+    #[cfg(test)]
+    pub(crate) struct HandBuilt(());
+
+    #[cfg(test)]
+    impl Drop for HandBuilt {
+        fn drop(&mut self) {
+            HAND_BUILT.set(false);
+        }
+    }
+
+    fn refusal_admitted() -> bool {
+        #[cfg(test)]
+        return HAND_BUILT.get();
+        #[cfg(not(test))]
+        false
+    }
+
+    pub(super) fn check(record: &DurableOperationRecord, view: &LifecycleView) {
+        {
+            let checked = CHECKED.lock().unwrap_or_else(PoisonError::into_inner);
+            if checked
+                .1
+                .get(&record.operation_id())
+                .is_some_and(|seen| seen.contains(record))
+            {
+                return;
+            }
+        }
+        let operation = match typed::Operation::from_record(record) {
+            Ok(operation) => operation,
+            Err(error) => {
+                assert!(
+                    refusal_admitted(),
+                    "the typed model refuses operation {}: {}",
+                    record.operation_id(),
+                    error.message()
+                );
+                return;
+            }
+        };
+        assert_eq!(
+            LifecycleView::of_operation(&operation).as_ref(),
+            Some(view),
+            "typed operation {} disagrees with its record",
+            record.operation_id()
+        );
+        assert_eq!(
+            operation.to_record(record).ok().as_ref(),
+            Some(record),
+            "typed operation {} does not encode back to its record",
+            record.operation_id()
+        );
+        let mut checked = CHECKED.lock().unwrap_or_else(PoisonError::into_inner);
+        if checked.0 >= LIMIT {
+            *checked = (0, BTreeMap::new());
+        }
+        checked.0 += 1;
+        checked
+            .1
+            .entry(record.operation_id())
+            .or_default()
+            .push(record.clone());
+    }
 }

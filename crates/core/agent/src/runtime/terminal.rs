@@ -834,24 +834,11 @@ pub(super) fn tool_error_kind_from_durable(kind: &str) -> Result<ToolRuntimeErro
     }
 }
 
-pub(super) fn encode_pending_terminal_record(
-    record: PendingTerminalResultRecord,
-) -> Result<Vec<u8>, serde_json::Error> {
-    serde_json::to_vec(&("plakous-terminal-result-pending", record))
-}
-
-pub(super) fn decode_pending_terminal_record(bytes: &[u8]) -> Option<PendingTerminalResultRecord> {
-    let (tag, record): (String, PendingTerminalResultRecord) =
-        crate::manifest::decode_exact(bytes)?;
-    (tag == "plakous-terminal-result-pending" && record.version == TERMINAL_RESULT_RECORD_VERSION)
-        .then_some(record)
-}
-
-pub(super) fn encode_terminal_result_record(
-    record: &DurableTerminalResultRecord,
-) -> Result<Vec<u8>, serde_json::Error> {
-    serde_json::to_vec(&("plakous-terminal-result", record))
-}
+#[cfg(test)]
+pub(in crate::runtime) use super::operation_record::typed::encode_pending_terminal_record;
+pub(in crate::runtime) use super::operation_record::typed::{
+    decode_pending_terminal_record, encode_terminal_result_record, read_terminal_result_record,
+};
 
 /// Why stored bytes were not accepted as a terminal result record.
 ///
@@ -879,25 +866,6 @@ impl TerminalRecordRejection {
             }
         }
     }
-}
-
-/// Reads a terminal result record, saying which way it failed.
-pub(in crate::runtime) fn read_terminal_result_record(
-    bytes: &[u8],
-) -> Result<DurableTerminalResultRecord, TerminalRecordRejection> {
-    let (tag, record): (String, DurableTerminalResultRecord) =
-        serde_json::from_slice(bytes).map_err(|_| TerminalRecordRejection::Absent)?;
-    if tag != "plakous-terminal-result" || record.version != TERMINAL_RESULT_RECORD_VERSION {
-        return Err(TerminalRecordRejection::Absent);
-    }
-    let reencoded =
-        encode_terminal_result_record(&record).map_err(|_| TerminalRecordRejection::Absent)?;
-    if reencoded.as_slice() != bytes {
-        return Err(TerminalRecordRejection::RoundTrip(
-            describe_round_trip_difference(bytes, &reencoded),
-        ));
-    }
-    Ok(record)
 }
 
 pub(crate) fn valid_terminal_enrichment(turn_id: TurnId, before: &[u8], after: &[u8]) -> bool {
@@ -930,7 +898,10 @@ pub(super) fn decode_terminal_result_record(bytes: &[u8]) -> Option<DurableTermi
 ///
 /// A byte offset alone is unreadable, and the field name alone does not say
 /// which direction the change went, so this reports both plus the two lengths.
-fn describe_round_trip_difference(stored: &[u8], reencoded: &[u8]) -> String {
+pub(in crate::runtime) fn describe_round_trip_difference(
+    stored: &[u8],
+    reencoded: &[u8],
+) -> String {
     let offset = stored
         .iter()
         .zip(reencoded)
@@ -1133,7 +1104,7 @@ pub(super) fn actor_panic_error() -> AgentError {
     )
 }
 
-pub(super) const TERMINAL_RESULT_RECORD_VERSION: u32 = 2;
+pub(in crate::runtime) const TERMINAL_RESULT_RECORD_VERSION: u32 = 2;
 
 /// Canonical bounded terminal authority retained by the root operation after
 /// finalization. The checkpoint identifies the as-of item rows; their history
@@ -1391,12 +1362,8 @@ pub(in crate::runtime) fn terminal_turn_result(
 pub(crate) fn checkpoint_retained_history(checkpoint: &DriverState) -> BTreeSet<CheckpointId> {
     const RETAINED_TERMINAL_RESULTS: usize = 4;
     const RETAINED_COMPACTION_SOURCES: usize = 4;
+    use super::operation_record::typed::{CompactionRequest, compaction_request};
 
-    /// The source every compaction request record names, whatever its pass.
-    #[derive(serde::Deserialize)]
-    struct CompactionSource {
-        source_checkpoint: CheckpointId,
-    }
     let operations = checkpoint.ledger().operations();
     let terminals = operations
         .iter()
@@ -1410,19 +1377,19 @@ pub(crate) fn checkpoint_retained_history(checkpoint: &DriverState) -> BTreeSet<
         .collect::<Vec<_>>();
     let sources = operations
         .iter()
-        .filter(|operation| {
-            matches!(
-                (operation.kind(), operation.state()),
-                (
-                    crate::DurableOperationKind::Compaction { .. },
-                    crate::DurableOperationState::Finalized(_)
-                )
-            )
+        .filter_map(|operation| match (operation.kind(), operation.state()) {
+            (
+                crate::DurableOperationKind::Compaction { workflow_id },
+                crate::DurableOperationState::Finalized(_),
+            ) => compaction_request(operation.request().bytes(), *workflow_id).ok(),
+            _ => None,
         })
-        .filter_map(|operation| {
-            serde_json::from_slice::<CompactionSource>(operation.request().bytes()).ok()
+        // The source every compaction request names, whatever its pass.
+        .map(|request| match request {
+            CompactionRequest::Paid(request) => request.source_checkpoint,
+            CompactionRequest::Placeholders(request) => request.source_checkpoint,
+            CompactionRequest::Residency(request) => request.source_checkpoint,
         })
-        .map(|source| source.source_checkpoint)
         .collect::<Vec<_>>();
     terminals
         .iter()

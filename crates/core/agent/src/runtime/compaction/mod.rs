@@ -119,17 +119,6 @@ pub(in crate::runtime) struct DurablePlaceholderEvidence {
     pub(in crate::runtime) after_input_tokens: u64,
 }
 
-impl DurablePlaceholderEvidence {
-    pub(in crate::runtime) fn decode_publication(
-        bytes: &[u8],
-        workflow_id: SessionWorkflowId,
-    ) -> Option<Self> {
-        let publication: Self = serde_json::from_slice(bytes).ok()?;
-        (matches!(publication.version, 1 | 2) && publication.workflow_id == workflow_id)
-            .then_some(publication)
-    }
-}
-
 #[derive(Clone, Copy, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub(in crate::runtime) struct DurableCompactionPublicationEvidence {

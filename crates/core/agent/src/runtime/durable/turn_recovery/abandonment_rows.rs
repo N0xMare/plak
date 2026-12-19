@@ -13,7 +13,9 @@ use crate::runtime::continuation::{
 use crate::runtime::durable::{AbandonedRoot, AbandonedTurnRecoveryFold};
 use crate::runtime::operation_record::OperationClass;
 use crate::runtime::operation_record::pending_steering;
-use crate::runtime::operation_record::typed::{CallReport, CommandReport, NotApplied};
+use crate::runtime::operation_record::typed::{
+    CallReport, CommandReport, NotApplied, relay_unclaimed,
+};
 use crate::runtime::terminal::{
     DurableAgentError, DurableTerminalOutcome, PendingTerminalResultRecord,
     TERMINAL_RESULT_RECORD_VERSION, finalized_operation_evidence,
@@ -109,7 +111,7 @@ pub(super) fn turn_row(
             Kind::ProviderAttempt,
             Action::FinalizationRequired,
             State::ProvenNotDispatched(evidence),
-        ) if evidence.bytes() == super::relay::UNCLAIMED => Some(TurnRow::Settled),
+        ) if relay_unclaimed(record, evidence) => Some(TurnRow::Settled),
         (Kind::EffectDecision, action, state) if facts.closed_decision == Some(id) => {
             decision_row(action, state)
         }

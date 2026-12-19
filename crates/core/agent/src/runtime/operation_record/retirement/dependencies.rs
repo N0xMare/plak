@@ -65,8 +65,8 @@ pub(super) fn record_dependencies(
     ) {
         return Ok(pins);
     }
-    let frame: RuntimeContinuation =
-        serde_json::from_slice(record.request().bytes()).map_err(|_| corrupt())?;
+    let frame =
+        super::super::typed::runtime_continuation(record.request().bytes()).ok_or_else(corrupt)?;
     match frame {
         RuntimeContinuation::AwaitServerPauseV1(frame) => frame_dependencies(
             &frame.root,

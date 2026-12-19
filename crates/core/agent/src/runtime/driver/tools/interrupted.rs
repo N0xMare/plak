@@ -1,10 +1,11 @@
 use super::{
     AgentError, AgentErrorKind, ArtifactTransition, AttemptId, ContinuationToolSlot, Driver,
-    DurableAgentError, DurableOperationKind, DurableOperationState, EntryId, HistorySegmentKind,
-    ModelResponse, OperationId, PromptCommand, SessionStoreError, ToolCallBlock,
-    ToolExecutionResult, canonicalize_observed_tool_execution, tool_operation_terminal_state,
+    DurableOperationKind, DurableOperationState, EntryId, HistorySegmentKind, ModelResponse,
+    OperationId, PromptCommand, SessionStoreError, ToolCallBlock,
+    canonicalize_observed_tool_execution, tool_operation_terminal_state,
 };
 use crate::runtime::operation_record::OperationClass;
+use crate::runtime::operation_record::typed::{CallReport, effect_report};
 
 impl Driver {
     /// Closes the exchange of a batch that stopped with `error` and returns the
@@ -121,9 +122,13 @@ impl Driver {
                         ));
                     };
                     operations.push(OperationId(record.operation_id()));
-                    let (tag, evidence_entry, value): (String, EntryId, serde_json::Value) =
-                        serde_json::from_slice(evidence.bytes())
-                            .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
+                    let Some(CallReport::Effect {
+                        result_entry: evidence_entry,
+                        result,
+                    }) = effect_report(evidence.bytes())
+                    else {
+                        return Err(AgentError::from_store(SessionStoreError::corrupt()));
+                    };
                     if evidence_entry != *result_entry_id {
                         return Err(AgentError::from_store(SessionStoreError::corrupt()));
                     }
@@ -137,22 +142,21 @@ impl Driver {
                         && *restored_entry_id == *result_entry_id
                     {
                         item.clone()
-                    } else if tag == "completed-tool-outcome-v1" {
-                        let execution: ToolExecutionResult = serde_json::from_value(value)
-                            .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
-                        canonicalize_observed_tool_execution(
-                            *result_entry_id,
-                            execution,
-                            &mut self.observation_budget,
-                        )?
-                        .0
-                    } else if tag == "failed-tool-outcome-v1" {
-                        let failure: DurableAgentError = serde_json::from_value(value)
-                            .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
-                        let failure = failure.into_error()?;
-                        self.failed_tool_result(call, *result_entry_id, &failure)?
                     } else {
-                        return Err(AgentError::from_store(SessionStoreError::corrupt()));
+                        match result {
+                            Ok(execution) => {
+                                canonicalize_observed_tool_execution(
+                                    *result_entry_id,
+                                    *execution,
+                                    &mut self.observation_budget,
+                                )?
+                                .0
+                            }
+                            Err(failure) => {
+                                let failure = failure.into_error()?;
+                                self.failed_tool_result(call, *result_entry_id, &failure)?
+                            }
+                        }
                     }
                 }
             } else {

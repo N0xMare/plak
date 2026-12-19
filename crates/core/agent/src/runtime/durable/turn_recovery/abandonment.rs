@@ -459,7 +459,7 @@ pub(super) fn abandoned_compaction_evidence() -> Result<ReconstructiveComponent,
 fn abandonment_evidence(
     prose: (&'static str, &'static str),
 ) -> Result<ReconstructiveComponent, AgentError> {
-    typed::Fold::Abandoned.to_component(None, prose)
+    typed::abandonment(prose)
 }
 
 pub(super) fn abandoned_operation_evidence() -> Result<ReconstructiveComponent, AgentError> {

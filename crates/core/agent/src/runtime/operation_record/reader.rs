@@ -3,7 +3,7 @@
 //! These answers are what a typed operation will hold directly; today they
 //! are derived from the transition history and its checkpoint stamps.
 
-use super::command_operation_turn_id;
+use super::{command_operation_turn_id, typed};
 use crate::runtime::compaction::record::compaction_checkpoint_id;
 use crate::{
     AgentError, DurableOperationKind, DurableOperationRecord, DurableOperationState,
@@ -127,20 +127,18 @@ impl DurableOperationRecord {
 
     /// The digest of the newest mutating-effect claim.
     pub(crate) fn claim_digest(&self) -> Option<Digest> {
-        self.transitions().iter().rev().find_map(|transition| {
-            if let DurableOperationState::Claimed(claim) = transition.state() {
-                Some(claim.integrity())
-            } else {
-                None
-            }
-        })
+        self.transitions()
+            .iter()
+            .rev()
+            .find_map(|transition| typed::claim_digest(transition.state()))
     }
 
     /// A provider attempt's full prepared call, when the ledger kept it.
     pub(crate) fn prepared(&self) -> Option<PreparedCallRecord> {
         matches!(self.kind(), DurableOperationKind::Provider { .. })
-            .then(|| serde_json::from_slice(self.request().bytes()).ok())
+            .then(|| typed::attempt_request(self.request().bytes()).ok())
             .flatten()
+            .and_then(typed::AttemptRequest::into_prepared)
     }
 
     /// A provider attempt's round projection, kept for every attempt.
@@ -148,9 +146,6 @@ impl DurableOperationRecord {
         if !matches!(self.kind(), DurableOperationKind::Provider { .. }) {
             return Err(corrupt());
         }
-        match self.prepared() {
-            Some(prepared) => Ok(prepared.round_record()),
-            None => serde_json::from_slice(self.request().bytes()).map_err(|_| corrupt()),
-        }
+        typed::attempt_request(self.request().bytes()).map(|request| request.projection())
     }
 }

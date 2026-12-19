@@ -5,7 +5,7 @@ use crate::runtime::compaction::live::LiveCompaction;
 use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::driver::Driver;
 use crate::runtime::driver::model_cleanup::agent_model_timeout;
-use crate::runtime::operation_record::typed::{WorkflowUnobserved, settled_workflow_component};
+use crate::runtime::operation_record::typed::{failure_component, settled_workflow_component};
 use crate::runtime::operation_record::working_lifecycle;
 use crate::runtime::terminal::DurableAgentError;
 use crate::{
@@ -26,7 +26,7 @@ impl Driver {
         let (compaction, provider) = live.operations;
         let failure = DurableAgentError::from_error(error)?;
         if error.kind() == AgentErrorKind::OutcomeUnknown {
-            let evidence = WorkflowUnobserved::Reported(failure).to_component()?;
+            let evidence = failure_component(&failure)?;
             let result = self
                 .transition_compaction_operations(
                     identity,

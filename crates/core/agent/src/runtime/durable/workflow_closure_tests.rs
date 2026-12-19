@@ -186,6 +186,8 @@ async fn open_closes_each_workflow_row_in_one_commit_without_redispatch() -> Tes
 /// refuses it as typed integrity rather than restoring it.
 #[tokio::test]
 async fn a_workflow_head_no_row_admits_is_refused() -> TestResult {
+    // Hand-built records carry bytes no writer emits.
+    let _hand_built = crate::runtime::operation_record::o2::admit_hand_built_records();
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Arc::new(TestCreateStore::default());

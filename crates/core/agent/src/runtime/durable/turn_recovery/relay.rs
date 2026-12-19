@@ -27,8 +27,6 @@ use crate::{
     SessionStoreError,
 };
 
-pub(super) use crate::runtime::operation_record::typed::RELAY_UNCLAIMED as UNCLAIMED;
-
 pub(in crate::runtime) async fn recover_relay_round(
     owner: &mut CheckpointOwner,
     closure: &RootClosure,

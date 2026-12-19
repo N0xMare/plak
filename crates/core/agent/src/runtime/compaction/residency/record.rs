@@ -29,22 +29,21 @@ pub(in crate::runtime) struct ResidencyRequest {
 }
 
 impl ResidencyRequest {
-    pub(in crate::runtime) fn decode(bytes: &[u8], workflow: SessionWorkflowId) -> Option<Self> {
-        let request: Self = crate::manifest::decode_exact(bytes)?;
-        let selected = &request.plan.selection;
+    /// Whether a decoded request is one this build writes for `workflow`.
+    pub(in crate::runtime) fn admits(&self, workflow: SessionWorkflowId) -> bool {
+        let selected = &self.plan.selection;
         let keys: Vec<_> = selected
             .iter()
             .map(|image| (image.segment, image.item, image.block, image.part))
             .collect();
-        (request.version == 3
-            && request.workflow_id == workflow
-            && request.plan.policy_revision == POLICY_REVISION
+        self.version == 3
+            && self.workflow_id == workflow
+            && self.plan.policy_revision == POLICY_REVISION
             && !selected.is_empty()
-            && valid_plan_shape(&request.plan)
-            && request.plan.incoming.unknown_bytes <= request.plan.incoming.count
-            && (request.admission || request.plan.incoming == ImageTotals::ZERO)
-            && keys.windows(2).all(|pair| pair[0] < pair[1]))
-        .then_some(request)
+            && valid_plan_shape(&self.plan)
+            && self.plan.incoming.unknown_bytes <= self.plan.incoming.count
+            && (self.admission || self.plan.incoming == ImageTotals::ZERO)
+            && keys.windows(2).all(|pair| pair[0] < pair[1])
     }
 
     pub(in crate::runtime) fn selection_audit(
@@ -144,16 +143,14 @@ pub(in crate::runtime) struct ResidencyEvidence {
 }
 
 impl ResidencyEvidence {
-    pub(in crate::runtime) fn decode(bytes: &[u8], workflow: SessionWorkflowId) -> Option<Self> {
-        let evidence: Self = crate::manifest::decode_exact(bytes)?;
-        (evidence.version == 3
-            && evidence.workflow_id == workflow
-            && evidence.replaced_images > 0
-            && evidence.before.count.checked_sub(evidence.replaced_images)
-                == Some(evidence.after.count)
-            && evidence.after.encoded_bytes <= evidence.before.encoded_bytes
-            && evidence.after.unknown_bytes <= evidence.before.unknown_bytes)
-            .then_some(evidence)
+    /// Whether decoded evidence is one this build writes for `workflow`.
+    pub(in crate::runtime) fn admits(&self, workflow: SessionWorkflowId) -> bool {
+        self.version == 3
+            && self.workflow_id == workflow
+            && self.replaced_images > 0
+            && self.before.count.checked_sub(self.replaced_images) == Some(self.after.count)
+            && self.after.encoded_bytes <= self.before.encoded_bytes
+            && self.after.unknown_bytes <= self.before.unknown_bytes
     }
 }
 
@@ -211,13 +208,20 @@ pub(in crate::runtime) fn is_publication(
     record: &crate::DurableOperationRecord,
     workflow: SessionWorkflowId,
 ) -> bool {
-    let Some(request) = ResidencyRequest::decode(record.request().bytes(), workflow) else {
+    use crate::runtime::operation_record::typed::{
+        CompactionClose, CompactionRequest, Publication, compaction_close, compaction_request,
+    };
+    let Ok(CompactionRequest::Residency(request)) =
+        compaction_request(record.request().bytes(), workflow)
+    else {
         return false;
     };
     let crate::DurableOperationState::Finalized(component) = record.state() else {
         return false;
     };
-    let Some(evidence) = ResidencyEvidence::decode(component.bytes(), workflow) else {
+    let Ok(CompactionClose::Published(Publication::Residency(evidence))) =
+        compaction_close(component.bytes(), workflow)
+    else {
         return false;
     };
     let source = crate::runtime::durable::DurableSessionAddress::new(

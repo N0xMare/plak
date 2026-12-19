@@ -455,6 +455,8 @@ pub(crate) struct DurableEffectIntentEnvelope {
     intent: Vec<u8>,
 }
 
+/// An undispatched tool request's tuple, for tests that hand-build one.
+#[cfg(test)]
 pub(crate) type DurableUndispatchedToolRequest =
     (String, Digest, ToolCallBlock, EntryId, ToolExecutionResult);
 

@@ -21,7 +21,7 @@ use crate::runtime::operation_record::typed::{CallReport, CallRequest};
 use crate::runtime::operation_record::{
     canonical_tool_operation_binding, tool_operation_binding, tool_operation_terminal_state,
 };
-use crate::runtime::terminal::{DurableAgentError, cancelled_error};
+use crate::runtime::terminal::cancelled_error;
 use crate::runtime::{
     OperationId, PreparedToolInvocation, PromptCommand, ToolExecutionResult, ToolPresentation,
 };

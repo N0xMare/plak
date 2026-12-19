@@ -8,7 +8,6 @@ use crate::runtime::checkpoint::io::{StoreCallError, StorePhase, store_call};
 use crate::runtime::checkpoint::owner::{CheckpointOwner, DurableBranchFacts};
 use crate::runtime::continuation::runtime_manifest_error;
 use crate::runtime::driver::execution::canonicalize_tool_execution;
-use crate::runtime::driver::{DurableEffectIntentEnvelope, DurableUndispatchedToolRequest};
 use crate::runtime::durable::session::validate_session_operation_id;
 use crate::runtime::durable::turn_recovery::recovery_telemetry;
 use crate::runtime::durable::{
@@ -18,7 +17,7 @@ use crate::runtime::durable::{
 };
 #[cfg(test)]
 use crate::runtime::operation_record::completed_tool_outcome_component;
-use crate::runtime::operation_record::typed::CallReport;
+use crate::runtime::operation_record::typed::{self, CallReport, CallRequest};
 use crate::runtime::operation_record::working_lifecycle;
 use crate::runtime::terminal::finalized_operation_evidence;
 use crate::session::row_store::{RowTarget, RowsAt, RowsRead};
@@ -415,7 +414,7 @@ fn effect_evidence_matches_ledger(
     let prior_claim = record.claim_digest();
     match record.state() {
         DurableOperationState::Prepared => claim_digest.is_none() && prior_claim.is_none(),
-        DurableOperationState::Claimed(evidence) => Some(evidence.integrity()) == claim_digest,
+        state @ DurableOperationState::Claimed(_) => typed::claim_digest(state) == claim_digest,
         DurableOperationState::Dispatched | DurableOperationState::OutcomeUnknown(_) => {
             dispatched && prior_claim == claim_digest
         }
@@ -446,31 +445,15 @@ impl EffectRequest {
 pub(in crate::runtime) fn decode_effect_call(
     record: &DurableOperationRecord,
 ) -> Result<EffectRequest, AgentError> {
-    if let Ok(envelope) =
-        serde_json::from_slice::<DurableEffectIntentEnvelope>(record.request().bytes())
-    {
-        return Ok(EffectRequest::Mutating(envelope.call));
+    match typed::effect_request(record.request().bytes()) {
+        Ok(CallRequest::Mutating(envelope)) => Ok(EffectRequest::Mutating(envelope.call)),
+        Ok(CallRequest::Read { call, .. }) => Ok(EffectRequest::Read(*call)),
+        Ok(CallRequest::Undispatched { call, .. }) => Ok(EffectRequest::Undispatched(*call)),
+        Ok(CallRequest::Decision(_) | CallRequest::Process(_)) | Err(_) => Err(AgentError::new(
+            AgentErrorKind::Session,
+            "effect operation request could not be reconstructed",
+        )),
     }
-    serde_json::from_slice::<(Digest, ToolCallBlock)>(record.request().bytes())
-        .map(|(_, call)| EffectRequest::Read(call))
-        .or_else(|_| {
-            serde_json::from_slice::<DurableUndispatchedToolRequest>(record.request().bytes())
-                .and_then(|(tag, _, call, _, _)| {
-                    if tag == "proven-not-dispatched-tool-v1" {
-                        Ok(EffectRequest::Undispatched(call))
-                    } else {
-                        Err(serde::de::Error::custom(
-                            "unsupported undispatched request tag",
-                        ))
-                    }
-                })
-        })
-        .map_err(|_| {
-            AgentError::new(
-                AgentErrorKind::Session,
-                "effect operation request could not be reconstructed",
-            )
-        })
 }
 
 fn effect_executor_matches(
@@ -558,37 +541,35 @@ fn validate_retained_effect(
         return Err(AgentError::from_store(SessionStoreError::IdentityConflict));
     }
     let expected = terminal_tool_execution(decoded.call(), request)?;
-    let (tag, entry, execution): (String, EntryId, ToolExecutionResult) =
-        serde_json::from_slice(evidence.bytes())
-            .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
+    // A failed outcome is not a retained execution; other bytes are corrupt.
+    let Some(CallReport::Effect {
+        result_entry: entry,
+        result: Ok(execution),
+    }) = typed::effect_report(evidence.bytes())
+    else {
+        return Err(AgentError::from_store(SessionStoreError::corrupt()));
+    };
     if entry != effect_evidence_entry_id(identity.workflow)? {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     }
-    if !retained_evidence_matches(&tag, &execution, &expected) {
+    if !retained_evidence_matches(&execution, &expected) {
         return Err(AgentError::from_store(SessionStoreError::IdentityConflict));
     }
     Ok(())
 }
 
-/// The tag a completed tool outcome is retained under.
-const COMPLETED_TOOL_OUTCOME_TAG: &str = "completed-tool-outcome-v1";
-
 /// Whether the evidence a prior commit retained is the outcome now presented.
 ///
-/// The tag is checked with the two fields because a decodable tuple under a
-/// different tag is not this record; treating it as one would let unrelated
-/// retained bytes stand in for a tool outcome. The host-only presentation
+/// The typed decode admits only a completed tool outcome, so unrelated
+/// retained bytes never stand in for one. The host-only presentation
 /// subject is deliberately not compared: recovery copies it onto the
 /// reconstructed execution when the request carries one, but a subject that
 /// differs, or that an older commit omitted, is not an evidence conflict.
 fn retained_evidence_matches(
-    tag: &str,
     retained: &ToolExecutionResult,
     expected: &ToolExecutionResult,
 ) -> bool {
-    tag == COMPLETED_TOOL_OUTCOME_TAG
-        && retained.result == expected.result
-        && retained.dispatched == expected.dispatched
+    retained.result == expected.result && retained.dispatched == expected.dispatched
 }
 
 #[cfg(test)]

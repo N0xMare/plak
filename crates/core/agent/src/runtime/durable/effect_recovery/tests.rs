@@ -3,13 +3,13 @@ use plakous_model::{
 };
 
 use super::{
-    COMPLETED_TOOL_OUTCOME_TAG, DurableEffectEvidenceIdentity,
-    DurableEffectEvidenceRecoveryRequest, DurableSessionAddress, ToolCallBlock,
-    ToolExecutionResult, ToolExecutorId, ToolOutcome, ToolResultBlock, ToolResultKind,
-    effect_evidence_matches_ledger, retained_evidence_matches, terminal_tool_execution,
-    validate_retained_effect,
+    DurableEffectEvidenceIdentity, DurableEffectEvidenceRecoveryRequest, DurableSessionAddress,
+    ToolCallBlock, ToolExecutionResult, ToolExecutorId, ToolOutcome, ToolResultBlock,
+    ToolResultKind, effect_evidence_matches_ledger, retained_evidence_matches,
+    terminal_tool_execution, validate_retained_effect,
 };
 use crate::runtime::operation_record::operation_binding_component;
+use crate::runtime::operation_record::typed::{CallReport, effect_report};
 use crate::{
     CheckpointId, DurableOperationKind, DurableOperationRecord, DurableOperationState,
     DurableOperationTransition, ReconstructiveComponent,
@@ -223,35 +223,27 @@ fn execution(text: &str, dispatched: bool) -> Result<ToolExecutionResult, TestEr
 fn retained_evidence_answers_only_for_the_same_outcome() -> Result<(), TestError> {
     let expected = execution("the tool wrote the file", true)?;
     let same = execution("the tool wrote the file", true)?;
-    assert!(retained_evidence_matches(
-        COMPLETED_TOOL_OUTCOME_TAG,
-        &same,
-        &expected
-    ));
+    assert!(retained_evidence_matches(&same, &expected));
 
     // Tampered content under the right tag is the conflict this catches.
     let tampered = execution("the tool wrote a different file", true)?;
-    assert!(!retained_evidence_matches(
-        COMPLETED_TOOL_OUTCOME_TAG,
-        &tampered,
-        &expected
-    ));
+    assert!(!retained_evidence_matches(&tampered, &expected));
 
     // The same result claimed as never dispatched is a different fact.
     let undispatched = execution("the tool wrote the file", false)?;
-    assert!(!retained_evidence_matches(
-        COMPLETED_TOOL_OUTCOME_TAG,
-        &undispatched,
-        &expected
-    ));
+    assert!(!retained_evidence_matches(&undispatched, &expected));
 
     // Decodable bytes under another tag are not this record.
-    assert!(!retained_evidence_matches(
-        "completed-tool-outcome-v2",
-        &same,
-        &expected
-    ));
-    assert!(!retained_evidence_matches("", &same, &expected));
+    let entry = plakous_model::EntryId::try_from(uuid::Uuid::from_u128(0xEFFE))?;
+    let under = |tag: &str| -> Result<bool, TestError> {
+        Ok(matches!(
+            effect_report(&serde_json::to_vec(&(tag, entry, &same))?),
+            Some(CallReport::Effect { result: Ok(_), .. })
+        ))
+    };
+    assert!(under("completed-tool-outcome-v1")?);
+    assert!(!under("completed-tool-outcome-v2")?);
+    assert!(!under("")?);
     Ok(())
 }
 
@@ -393,11 +385,7 @@ fn recovered_terminal_execution_carries_the_presentation_subject() -> Result<(),
     let bare = terminal_tool_execution(&call, &recovery_request(None)?)?;
     assert_eq!(bare.presentation_subject.as_deref(), None);
     // Same canonical result and dispatch. The subject is not evidence.
-    assert!(retained_evidence_matches(
-        COMPLETED_TOOL_OUTCOME_TAG,
-        &bare,
-        &execution
-    ));
+    assert!(retained_evidence_matches(&bare, &execution));
     Ok(())
 }
 

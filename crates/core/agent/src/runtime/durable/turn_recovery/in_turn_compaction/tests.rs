@@ -67,6 +67,8 @@ fn compaction_cut(
 
 #[tokio::test]
 async fn completed_in_turn_compaction_abandons_without_applying_or_replaying() -> TestResult {
+    // Hand-built records carry bytes no writer emits.
+    let _hand_built = crate::runtime::operation_record::o2::admit_hand_built_records();
     let source =
         completed_tool_round_cut(SessionUpdateFixtureMode::JoinedForeground, false, false).await?;
     let (cut, next, evidence) = compaction_cut(&source, true)?;

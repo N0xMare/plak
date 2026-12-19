@@ -1,5 +1,6 @@
 use super::*;
 use crate::runtime::continuation::runtime_component;
+use crate::runtime::operation_record::typed;
 use crate::runtime::operation_record::{
     ProviderAttemptResult, ProviderOutcome, RoundDecision, TurnBudgets,
 };
@@ -522,9 +523,21 @@ fn retirement_pins_three_failed_pairs_latest_success_and_distinct_harness_pair()
         .collect::<Vec<_>>();
     for (id, successful) in [(2, true), (6, true), (8, false), (10, false), (12, false)] {
         for record in retirement_fold_pair(id, successful)? {
-            let mut request: serde_json::Value = serde_json::from_slice(record.request().bytes())?;
+            let workflow = match record.kind() {
+                DurableOperationKind::Compaction { workflow_id }
+                | DurableOperationKind::Provider {
+                    root: ModelOperationRoot::SessionWorkflow(workflow_id),
+                    ..
+                } => *workflow_id,
+                _ => return Err("fold pair kind".into()),
+            };
+            let typed::CompactionRequest::Paid(mut request) =
+                typed::compaction_request(record.request().bytes(), workflow)?
+            else {
+                return Err("paid request".into());
+            };
             if id == 6 {
-                request["version"] = serde_json::json!(3);
+                request.version = 3;
             }
             let failure = runtime_component(
                 RuntimeComponentKind::Operation,
@@ -551,10 +564,7 @@ fn retirement_pins_three_failed_pairs_latest_success_and_distinct_harness_pair()
             records.push(DurableOperationRecord::new(
                 record.operation_id(),
                 record.kind().clone(),
-                runtime_component(
-                    RuntimeComponentKind::Operation,
-                    serde_json::to_vec(&request)?,
-                )?,
+                typed::CompactionRequest::Paid(request).to_component()?,
                 transitions,
             )?);
         }
@@ -576,6 +586,8 @@ fn retirement_pins_three_failed_pairs_latest_success_and_distinct_harness_pair()
 
 #[test]
 fn retirement_keeps_receipt_controls_and_owned_roots_outside_the_window() -> TestResult {
+    // Hand-built records carry bytes no writer emits.
+    let _hand_built = crate::runtime::operation_record::o2::admit_hand_built_records();
     let (ledger, turn) = retirement_fixture(100, RoundDecision::Continue)?;
     let owned = TurnId::try_from(uuid::Uuid::from_u128(0x900))?;
     let receipt = super::super::tests::root_command(2, owned)?.with_op(2)?;

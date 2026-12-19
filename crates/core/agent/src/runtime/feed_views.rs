@@ -8,15 +8,14 @@ use plakous_model::{
     CallId, CheckpointId, FinishReason, ToolCallBlock, ToolCallerLineage, ToolName, TurnId,
 };
 
-use super::compaction::residency::record::{ResidencyEvidence, ResidencyRequest};
-use super::compaction::{
-    DurableCompactionIdentity, DurableCompactionPublicationEvidence,
-    DurableCompactionRequestRecord, DurablePlaceholderEvidence, DurablePlaceholderRequestRecord,
-};
+use super::compaction::DurableCompactionIdentity;
 use super::durable::DurableSessionAddress;
 use super::durable::effect_recovery::decode_effect_call;
 use super::durable::turn_recovery::controls::steering_not_applied;
 use super::observation::history_tool_call_observation;
+use super::operation_record::typed::{
+    self, CallReport, CommandReport, CompactionClose, CompactionRequest, Publication,
+};
 use super::terminal::{DurableTerminalOutcome, read_terminal_result_record, terminal_turn_result};
 use super::{DurableActorCommandEffect, DurableCommandEnvelope};
 use crate::feed::{
@@ -151,76 +150,82 @@ pub(crate) fn compaction_view(
     let crate::DurableOperationKind::Compaction { workflow_id } = record.kind() else {
         return Err(invalid());
     };
-    let bytes = record.request().bytes();
     let (operation_id, source, pass, tokens_before, turn_fence) =
-        if let Ok(offline) = serde_json::from_slice::<DurablePlaceholderRequestRecord>(bytes) {
-            let pass = match offline.version {
-                1 => FeedCompactPass::Placeholders,
-                2 => FeedCompactPass::ReplayOmission,
-                _ => return Err(invalid()),
-            };
-            let source = DurableSessionAddress::new(
-                offline.source_session,
-                offline.source_branch,
-                offline.source_checkpoint,
-            );
-            (
-                offline.operation_id,
-                source,
-                pass,
-                offline.before_input_tokens,
-                offline.turn_fence,
-            )
-        } else if let Some(offline) = ResidencyRequest::decode(bytes, *workflow_id) {
-            let source = DurableSessionAddress::new(
-                offline.source_session,
-                offline.source_branch,
-                offline.source_checkpoint,
-            );
-            (
-                offline.operation_id,
-                source,
-                FeedCompactPass::Residency,
-                offline.before_input_tokens,
-                true,
-            )
-        } else {
-            let paid: DurableCompactionRequestRecord =
-                serde_json::from_slice(bytes).map_err(|_| invalid())?;
-            let pass = match paid.version {
-                2 => FeedCompactPass::Summary,
-                3 => FeedCompactPass::Native,
-                _ => return Err(invalid()),
-            };
-            let source = paid.source();
-            (
-                paid.operation_id,
-                source,
-                pass,
-                paid.before_input_tokens,
-                paid.turn_fence,
-            )
+        match typed::compaction_request(record.request().bytes(), *workflow_id)
+            .map_err(|_| invalid())?
+        {
+            CompactionRequest::Placeholders(offline) => {
+                let pass = match offline.version {
+                    1 => FeedCompactPass::Placeholders,
+                    2 => FeedCompactPass::ReplayOmission,
+                    _ => return Err(invalid()),
+                };
+                let source = DurableSessionAddress::new(
+                    offline.source_session,
+                    offline.source_branch,
+                    offline.source_checkpoint,
+                );
+                (
+                    offline.operation_id,
+                    source,
+                    pass,
+                    offline.before_input_tokens,
+                    offline.turn_fence,
+                )
+            }
+            CompactionRequest::Residency(offline) => {
+                let source = DurableSessionAddress::new(
+                    offline.source_session,
+                    offline.source_branch,
+                    offline.source_checkpoint,
+                );
+                (
+                    offline.operation_id,
+                    source,
+                    FeedCompactPass::Residency,
+                    offline.before_input_tokens,
+                    true,
+                )
+            }
+            CompactionRequest::Paid(paid) => {
+                let pass = match paid.version {
+                    2 => FeedCompactPass::Summary,
+                    3 => FeedCompactPass::Native,
+                    _ => return Err(invalid()),
+                };
+                let source = paid.source();
+                (
+                    paid.operation_id,
+                    source,
+                    pass,
+                    paid.before_input_tokens,
+                    paid.turn_fence,
+                )
+            }
         };
     let identity = DurableCompactionIdentity::new(&operation_id, source)?;
+    // Only a publication of the request's own pass reports its tokens.
     let tokens_after = match record.state() {
-        DurableOperationState::Finalized(evidence) => match pass {
-            FeedCompactPass::Placeholders | FeedCompactPass::ReplayOmission => {
-                DurablePlaceholderEvidence::decode_publication(
-                    evidence.bytes(),
-                    identity.workflow_id,
-                )
-                .map(|offline| offline.after_input_tokens)
+        DurableOperationState::Finalized(evidence) => {
+            match (
+                pass,
+                typed::compaction_close(evidence.bytes(), identity.workflow_id),
+            ) {
+                (
+                    FeedCompactPass::Placeholders | FeedCompactPass::ReplayOmission,
+                    Ok(CompactionClose::Published(Publication::Placeholders(offline))),
+                ) => Some(offline.after_input_tokens),
+                (
+                    FeedCompactPass::Residency,
+                    Ok(CompactionClose::Published(Publication::Residency(residency))),
+                ) => Some(residency.after_input_tokens),
+                (
+                    FeedCompactPass::Summary | FeedCompactPass::Native,
+                    Ok(CompactionClose::Published(Publication::Summary(publication))),
+                ) => Some(publication.after_input_tokens()),
+                _ => None,
             }
-            FeedCompactPass::Residency => {
-                ResidencyEvidence::decode(evidence.bytes(), identity.workflow_id)
-                    .map(|residency| residency.after_input_tokens)
-            }
-            FeedCompactPass::Summary | FeedCompactPass::Native => {
-                serde_json::from_slice::<DurableCompactionPublicationEvidence>(evidence.bytes())
-                    .ok()
-                    .map(|publication| publication.after_input_tokens())
-            }
-        },
+        }
         _ => None,
     };
     Ok(CompactionView {
@@ -258,7 +263,8 @@ pub(crate) fn operation_abandoned_at(
         let DurableOperationState::Finalized(evidence) = record.state() else {
             continue;
         };
-        let Ok(terminal) = read_terminal_result_record(evidence.bytes()) else {
+        let Ok(CommandReport::Terminal(terminal)) = typed::command_report(record, evidence.bytes())
+        else {
             continue;
         };
         if terminal.turn_id != *turn_id {
@@ -337,8 +343,10 @@ pub(crate) fn command_operation(
     let DurableOperationState::Finalized(evidence) = record.state() else {
         return Ok(CommandOperation::Other);
     };
-    let terminal = read_terminal_result_record(evidence.bytes())
-        .map_err(|_| integrity("root terminal record could not be read"))?;
+    let Ok(CommandReport::Terminal(terminal)) = typed::command_report(record, evidence.bytes())
+    else {
+        return Err(integrity("root terminal record could not be read"));
+    };
     let command_id = CommandId::new(terminal.command_id.as_str())
         .map_err(|_| integrity("root terminal command identity is invalid"))?;
     if terminal.turn_id != *turn_id || terminal.command_id != command.command_id() {
@@ -631,14 +639,11 @@ fn read_checkpoint_turn_terminal(
 pub(in crate::runtime) fn decode_compaction_failure_evidence(
     evidence: &crate::ReconstructiveComponent,
 ) -> Result<AgentError, AgentError> {
-    let (disposition, durable): (String, super::terminal::DurableAgentError) =
-        serde_json::from_slice(evidence.bytes())
-            .map_err(|_| integrity("compaction failure evidence is not reconstructive"))?;
-    if disposition != "failed" {
+    let Some(Err(durable)) = typed::summary_or_failure(evidence.bytes()) else {
         return Err(integrity(
-            "compaction failure evidence has a contradictory disposition",
+            "compaction failure evidence is not reconstructive",
         ));
-    }
+    };
     let error = durable.into_error()?;
     if error.kind() == AgentErrorKind::OutcomeUnknown
         || super::operation_record::operation_result_component::<()>(&Err(error.clone()))?
@@ -681,10 +686,10 @@ pub fn row_completed_effect(
     let DurableOperationState::Completed(evidence) = record.state() else {
         return Ok(None);
     };
-    let Ok(("completed-tool-outcome-v1", _, execution)) =
-        serde_json::from_slice::<(&str, plakous_model::EntryId, super::ToolExecutionResult)>(
-            evidence.bytes(),
-        )
+    let Some(CallReport::Effect {
+        result: Ok(execution),
+        ..
+    }) = typed::effect_report(evidence.bytes())
     else {
         return Ok(None);
     };

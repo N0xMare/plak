@@ -4,12 +4,12 @@ use super::{
     LocalTerminalRecoveryFold, ModelOperationRoot, OperationId, PendingTerminalResultRecord,
     RecoveryAction, RecoveryObligationKind, RoundDecision, RuntimeLifecycle,
     RuntimeOperationLedger, RuntimeWorkingRoot, SessionStoreError, TERMINAL_RESULT_RECORD_VERSION,
-    TurnId, TurnUsage, WorkingRecoveryPhase, controls, decode_pending_terminal_record,
-    pending_steering, provider_outcome, replay, require_readable_provider_records,
-    root_turn_command, terminal_record_for_command, terminal_siblings, uncertain_process_state,
+    TurnId, TurnUsage, WorkingRecoveryPhase, controls, pending_steering, provider_outcome, replay,
+    require_readable_provider_records, root_turn_command, terminal_record_for_command,
+    terminal_siblings, uncertain_process_state,
 };
 use crate::runtime::operation_record::OperationClass;
-use crate::runtime::operation_record::typed::CommandReport;
+use crate::runtime::operation_record::typed::{CommandReport, command_report, relay_unclaimed};
 use crate::runtime::terminal::response_segment;
 use plakous_model::ModelErrorKind;
 
@@ -166,8 +166,11 @@ pub(super) fn local_terminal_from_ledger(
     else {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     };
-    let pending = decode_pending_terminal_record(evidence.bytes())
-        .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
+    let Ok(CommandReport::PendingTerminal(pending)) =
+        command_report(root_operation, evidence.bytes())
+    else {
+        return Err(AgentError::from_store(SessionStoreError::corrupt()));
+    };
     if pending.command_id != root_command.command_id()
         || pending.turn_id != *turn_id
         || pending.operation_id != OperationId(root_operation.operation_id())
@@ -409,12 +412,15 @@ pub(super) fn terminal_turn_usage(
                 root: ModelOperationRoot::Turn(_),
                 ..
             } => {
+                // Unclaimed relay evidence is never an outcome, so only a
+                // round without one can be the unclaimed closure.
                 let outcome = provider_outcome(record)?;
-                if (!dispatched(record) && outcome.is_none())
-                    || matches!(record.state(),
-                        DurableOperationState::ProvenNotDispatched(evidence)
-                        | DurableOperationState::Finalized(evidence)
-                            if evidence.bytes() == super::relay::UNCLAIMED)
+                if outcome.is_none()
+                    && (!dispatched(record)
+                        || matches!(record.state(),
+                            DurableOperationState::ProvenNotDispatched(evidence)
+                            | DurableOperationState::Finalized(evidence)
+                                if relay_unclaimed(record, evidence)))
                 {
                     continue;
                 }

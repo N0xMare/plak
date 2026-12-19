@@ -1,9 +1,10 @@
 use super::*;
+use crate::runtime::compaction::DurableCompactionRequestRecord;
 use crate::runtime::compaction::record::compaction_operation_component;
 use crate::{DurableOperationTransition, RuntimeComponentKind, SessionWorkflowId};
 use plakous_model::{
     AttemptId, CanonicalHistory, CheckpointId, Digest, DigestDomain, FinishDetails, ModelRequest,
-    RequestMetadata, RunId, Timestamp,
+    ModelResponse, RequestMetadata, RunId, Timestamp,
 };
 use uuid::Uuid;
 

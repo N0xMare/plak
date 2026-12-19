@@ -5,9 +5,8 @@ use super::{
     DurableOperationTransition, ModelOperationRoot, OperationId, RuntimeOperationLedger,
     SessionStoreError, TurnId, replay, runtime_manifest_error,
 };
-use crate::runtime::compaction::{
-    DurableCompactionPublicationEvidence, DurablePlaceholderEvidence, residency,
-};
+use crate::runtime::compaction::residency;
+use crate::runtime::operation_record::typed::{CompactionClose, Publication, compaction_close};
 
 /// Open compactions are already outstanding obligations. A committed one only
 /// explains why the turn stopped between requests; it must never run again.
@@ -29,19 +28,23 @@ pub(super) fn committed_since_round(
         if record.operation_id() <= anchor {
             return false;
         }
-        DurablePlaceholderEvidence::decode_publication(evidence.bytes(), *workflow_id).is_some()
-            || residency::record::is_publication(record, *workflow_id)
-            || serde_json::from_slice::<DurableCompactionPublicationEvidence>(evidence.bytes())
-                .is_ok_and(|publication| {
-                    publication.version == 1
-                        && publication.workflow_id == *workflow_id
-                        && records.iter().any(|provider| {
-                            matches!(provider.kind(), DurableOperationKind::Provider {
-                                root: ModelOperationRoot::SessionWorkflow(bound), ..
-                            } if bound == workflow_id)
-                                && provider.is_folded()
-                        })
-                })
+        match compaction_close(evidence.bytes(), *workflow_id) {
+            Ok(CompactionClose::Published(Publication::Placeholders(_))) => true,
+            Ok(CompactionClose::Published(Publication::Residency(_))) => {
+                residency::record::is_publication(record, *workflow_id)
+            }
+            Ok(CompactionClose::Published(Publication::Summary(publication))) => {
+                publication.version == 1
+                    && publication.workflow_id == *workflow_id
+                    && records.iter().any(|provider| {
+                        matches!(provider.kind(), DurableOperationKind::Provider {
+                            root: ModelOperationRoot::SessionWorkflow(bound), ..
+                        } if bound == workflow_id)
+                            && provider.is_folded()
+                    })
+            }
+            _ => false,
+        }
     })
 }
 

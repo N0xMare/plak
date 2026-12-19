@@ -14,31 +14,7 @@ use plakous_model::{
     Usage,
 };
 
-const PROVIDER_OUTCOME_TAG: &str = "provider-outcome-v2";
-
-/// Every evidence tag other than `provider-outcome-v2` that a live driver or
-/// a recovery closure of this build writes onto an operation record (spec 01
-/// §5.5). A round provider record's evidence carrying any other tag is
-/// corrupt.
-pub(in crate::runtime) const CLOSURE_TAGS: [&str; 14] = [
-    // Live operation and tool dispositions.
-    "completed",
-    "failed",
-    "completed-tool-outcome-v1",
-    "completed-tool-outcome-v2",
-    "failed-tool-outcome-v1",
-    "proven-not-dispatched-tool-v1",
-    "joined-process-session-v1",
-    // Recovery closures: abandonment evidence and the not-started terminal
-    // `finalize_not_started` records.
-    "plakous-agent/abandoned-provider-attempt-v1",
-    "plakous-agent/relay-consumed-unclaimed-v1",
-    "plakous-agent/abandoned-compaction-v1",
-    "plakous-agent/abandoned-tool-effect-v1",
-    "plakous-agent/abandoned-process-session-v1",
-    "plakous-terminal-result-pending",
-    "plakous-terminal-result",
-];
+use super::typed::PROVIDER_OUTCOME;
 
 /// Per-root-turn guard state; the only authority for each guard, live and
 /// restored. Frames carry the same value.
@@ -141,7 +117,7 @@ pub(in crate::runtime) struct ProviderOutcome {
 
 impl ProviderOutcome {
     pub(in crate::runtime) fn component(&self) -> Result<ReconstructiveComponent, AgentError> {
-        let bytes = serde_json::to_vec(&(PROVIDER_OUTCOME_TAG, self)).map_err(|_| {
+        let bytes = serde_json::to_vec(&(PROVIDER_OUTCOME, self)).map_err(|_| {
             AgentError::new(
                 AgentErrorKind::Internal,
                 "provider outcome could not be canonicalized",
@@ -150,35 +126,11 @@ impl ProviderOutcome {
         runtime_component(RuntimeComponentKind::Operation, bytes)
     }
 
-    /// Decodes evidence carrying this record. Evidence tagged with one of
-    /// [`CLOSURE_TAGS`] is `None`; untagged bytes, any other tag, or a record
-    /// that does not decode to its exact canonical bytes, are corrupt.
-    pub(in crate::runtime) fn decode(
-        evidence: &ReconstructiveComponent,
-    ) -> Result<Option<Self>, AgentError> {
-        let corrupt = || AgentError::from_store(SessionStoreError::corrupt());
-        let (tag, _) = serde_json::from_slice::<(String, serde::de::IgnoredAny)>(evidence.bytes())
-            .map_err(|_| corrupt())?;
-        if tag != PROVIDER_OUTCOME_TAG {
-            return if CLOSURE_TAGS.contains(&tag.as_str()) {
-                Ok(None)
-            } else {
-                Err(corrupt())
-            };
-        }
-        let (_, outcome): (String, Self) =
-            crate::manifest::decode_exact(evidence.bytes()).ok_or_else(corrupt)?;
-        if !outcome.coherent() {
-            return Err(corrupt());
-        }
-        Ok(Some(outcome))
-    }
-
     /// Whether the decision is one the driver can take on this result: a
     /// terminal answer, continuation or tool batch on a response, and a retry
     /// or fold on a failure. `Terminal` requires no pending steering; a
     /// `FailTurn` (a round cap or wrap-up failure) may settle steers unapplied.
-    fn coherent(&self) -> bool {
+    pub(super) fn coherent(&self) -> bool {
         let response = matches!(self.result, ProviderAttemptResult::Response(_));
         match self.decision {
             RoundDecision::Terminal => response && self.steering.is_empty(),

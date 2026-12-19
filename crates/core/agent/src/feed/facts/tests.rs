@@ -147,28 +147,33 @@ fn command(
 }
 
 /// An offline compaction request in the runtime's exact record encoding.
-fn offline_request(workflow_id: SessionWorkflowId, operation_id: &str) -> TestResult<Vec<u8>> {
+fn offline_request(
+    workflow_id: SessionWorkflowId,
+    operation_id: &str,
+) -> TestResult<ReconstructiveComponent> {
     let digest = serde_json::to_value(Digest::sha256(DigestDomain::Blob, 1, &[b"digest"])?)?;
-    Ok(serde_json::to_vec(&serde_json::json!({
-        "version": 1,
-        "workflow_id": workflow_id,
-        "turn_fence": false,
-        "operation_id": operation_id,
-        "source_session": id::<plakous_model::SessionId>(1)?,
-        "source_branch": id::<plakous_model::BranchId>(2)?,
-        "source_checkpoint": checkpoint_id(PARENT)?,
-        "source_history": digest,
-        "source_projection": digest,
-        "source_harness_plan": digest,
-        "selected_start": 0,
-        "selected_end": 1,
-        "replaced_results": 1,
-        "replaced_bytes": 10,
-        "before_measurement": digest,
-        "before_status": digest,
-        "before_input_tokens": 900,
-        "target_affinity_entropy": ([0_u8; 32]),
-    }))?)
+    Ok(
+        crate::runtime::operation_record::placeholder_request_fixture(serde_json::json!({
+            "version": 1,
+            "workflow_id": workflow_id,
+            "turn_fence": false,
+            "operation_id": operation_id,
+            "source_session": id::<plakous_model::SessionId>(1)?,
+            "source_branch": id::<plakous_model::BranchId>(2)?,
+            "source_checkpoint": checkpoint_id(PARENT)?,
+            "source_history": digest,
+            "source_projection": digest,
+            "source_harness_plan": digest,
+            "selected_start": 0,
+            "selected_end": 1,
+            "replaced_results": 1,
+            "replaced_bytes": 10,
+            "before_measurement": digest,
+            "before_status": digest,
+            "before_input_tokens": 900,
+            "target_affinity_entropy": ([0_u8; 32]),
+        }))?,
+    )
 }
 
 /// Prepared and dispatched before the parent; completed and finalized by the
@@ -286,6 +291,8 @@ fn a_replaced_segment_is_appended_but_a_moved_one_is_not() -> TestResult {
 
 #[test]
 fn commands_operations_and_workflows_report_only_this_commits_delta() -> TestResult {
+    // Hand-built records carry bytes no writer emits.
+    let _hand_built = crate::runtime::operation_record::o2::admit_hand_built_records();
     let call = ToolCallBlock::new(
         id::<CallId>(8_001)?,
         ToolName::new("read_file")?,
@@ -325,10 +332,7 @@ fn commands_operations_and_workflows_report_only_this_commits_delta() -> TestRes
             DurableOperationRecord::new(
                 3,
                 DurableOperationKind::Compaction { workflow_id },
-                component(
-                    RuntimeComponentKind::Operation,
-                    offline_request(workflow_id, "compact:one")?,
-                )?,
+                offline_request(workflow_id, "compact:one")?,
                 vec![DurableOperationTransition::new(
                     checkpoint_id(SUCCESSOR)?,
                     DurableOperationState::Finalized(component(

@@ -332,6 +332,8 @@ fn row_round_trip(
 
 #[test]
 fn a_pending_frame_and_a_queued_turn_preserve_settled_and_folded_effects() -> TestResult {
+    // Hand-built records carry bytes no writer emits.
+    let _hand_built = o2::admit_hand_built_records();
     let turn = TurnId::try_from(uuid::Uuid::from_u128(101))?;
     let queued = TurnId::try_from(uuid::Uuid::from_u128(102))?;
     let attempt = AttemptId::try_from(uuid::Uuid::from_u128(103))?;
@@ -634,6 +636,8 @@ fn quiescent_publication_cannot_discard_the_preceding_root_counter() -> TestResu
 
 #[test]
 fn a_working_turn_cannot_inherit_another_roots_retired_counter() -> TestResult {
+    // Hand-built records carry bytes no writer emits.
+    let _hand_built = o2::admit_hand_built_records();
     let old = TurnId::try_from(uuid::Uuid::from_u128(0x710))?;
     let next = TurnId::try_from(uuid::Uuid::from_u128(0x711))?;
     let command = root_command(2, next)?;

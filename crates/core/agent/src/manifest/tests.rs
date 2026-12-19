@@ -711,6 +711,8 @@ fn opened(state: &DriverState) -> TestResult<OpenedRows> {
 
 #[test]
 fn hydration_derives_working_obligations_from_an_open_workflow() -> TestResult {
+    // Hand-built records carry bytes no writer emits.
+    let _hand_built = crate::runtime::operation_record::o2::admit_hand_built_records();
     let prior = quiescent("workflow")?;
     let workflow_id = workflow_id(5)?;
     let root = RuntimeOperationRoot::SessionWorkflow(workflow_id);

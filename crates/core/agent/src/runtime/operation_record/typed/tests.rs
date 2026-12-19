@@ -1,11 +1,16 @@
+use super::phases::{call_report, call_unobserved};
 use super::*;
+use crate::DurableOperationTransition;
+use crate::manifest::{ProcessSessionId, ProcessSessionOwnerGeneration};
 use crate::runtime::OperationId;
 use crate::runtime::compaction::residency::{
     ImageSelection, ImageSelectionKind, ImageTotals, POLICY_REVISION, ResidencyPlan,
     ResidencyTrigger,
 };
 use crate::runtime::continuation::AwaitEffectDecisionV1;
-use crate::runtime::operation_record::{ProviderAttemptResult, RoundDecision};
+use crate::runtime::operation_record::{
+    FailTurnShape, ProviderAttemptResult, RoundDecision, provider_outcome,
+};
 use crate::runtime::terminal::{DurableTerminalOutcome, TERMINAL_RESULT_RECORD_VERSION};
 use crate::{CheckpointId, EffectDecisionRef, TurnUsage};
 use plakous_model::{
@@ -14,6 +19,7 @@ use plakous_model::{
     Timestamp, ToolCallState, ToolCorrelation, ToolExecutionOwner, ToolName, ToolResultBlock,
     ToolResultKind, ToolResultPart, Usage,
 };
+use plakous_model::{AttemptId, CallId};
 use serde_json::json;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -486,7 +492,7 @@ fn folds() -> TestResult {
                         DurableOperationState::Finalized(encoded.clone()),
                     ]
                     .map(|state| DurableOperationTransition::new(at, state));
-                    super::fold(&transitions, 1, encoded, abandoned)
+                    phases::fold(&transitions, 1, encoded, abandoned)
                 },
             )?;
         }
@@ -917,7 +923,7 @@ fn frames(records: &[DurableOperationRecord]) -> TestResult<RuntimeContinuation>
     )))
 }
 
-/// N8a: every variant of every typed payload encodes with `to_component`
+/// Every variant of every typed payload encodes with `to_component`
 /// and decodes back to the same variant with byte-identical re-encoding, so
 /// no two variants share an encoding the decoder would read as the other.
 #[tokio::test]
@@ -944,5 +950,134 @@ async fn every_typed_variant_round_trips_through_its_exact_bytes() -> TestResult
     folds()?;
     attempts(&prepared)?;
     workflows()?;
+    Ok(())
+}
+
+// Round evidence classification: a provider outcome, a closure tag this
+// build writes (no outcome), or corrupt.
+
+#[test]
+fn a_non_canonical_or_malformed_record_is_corrupt_and_other_evidence_is_none() -> TestResult {
+    let outcome = ProviderOutcome {
+        result: ProviderAttemptResult::Failure(failure()?),
+        usage: None,
+        decision: RoundDecision::FailTurn(FailTurnShape {
+            failure: failure()?,
+            prompt_withheld: false,
+            remedy: None,
+        }),
+        budgets: TurnBudgets::default(),
+        steering: Vec::new(),
+    };
+    let mut padded = outcome.component()?.bytes().to_vec();
+    padded.push(b' ');
+    for bytes in [
+        padded,
+        b"[\"provider-outcome-v2\",{}]".to_vec(),
+        b"[\"provider-outcome-v2\",{\"result\":1}]".to_vec(),
+        b"corrupt".to_vec(),
+    ] {
+        let evidence = runtime_component(RuntimeComponentKind::Operation, bytes)?;
+        assert!(
+            ProviderOutcome::decode(&evidence).is_err(),
+            "malformed record accepted"
+        );
+    }
+    let other = runtime_component(
+        RuntimeComponentKind::Operation,
+        b"[\"plakous-agent/abandoned-tool-effect-v1\",{}]".to_vec(),
+    )?;
+    assert_eq!(ProviderOutcome::decode(&other)?, None);
+    Ok(())
+}
+
+fn round_provider(states: Vec<DurableOperationState>) -> TestResult<DurableOperationRecord> {
+    record(
+        DurableOperationKind::Provider {
+            root: ModelOperationRoot::Turn(TurnId::try_from(uuid(0xA4_E0))?),
+            attempt_id: AttemptId::try_from(uuid(0xA4_E1))?,
+        },
+        component(b"request")?,
+        std::iter::once(DurableOperationState::Prepared)
+            .chain(states)
+            .collect(),
+    )
+}
+
+fn tagged(tag: &str) -> Result<ReconstructiveComponent, AgentError> {
+    runtime_component(
+        RuntimeComponentKind::Operation,
+        serde_json::to_vec(&(tag, "closure detail")).map_err(|_| {
+            AgentError::new(AgentErrorKind::Internal, "evidence could not be encoded")
+        })?,
+    )
+}
+
+#[test]
+fn each_enumerated_closure_tag_reads_as_no_outcome() -> TestResult {
+    for tag in CLOSURE_TAGS {
+        let evidence = tagged(tag)?;
+        assert_eq!(ProviderOutcome::decode(&evidence)?, None, "{tag}");
+        for record in provider_states(&evidence, false)? {
+            assert_eq!(provider_outcome(&record)?, None, "{tag}");
+        }
+        for record in provider_states(&evidence, true)? {
+            assert!(
+                provider_outcome(&record).is_err(),
+                "closure stood in for a completed outcome: {tag}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn provider_states(
+    evidence: &ReconstructiveComponent,
+    completed: bool,
+) -> Result<Vec<DurableOperationRecord>, Box<dyn std::error::Error>> {
+    use DurableOperationState::{
+        Completed, Dispatched, Finalized, OutcomeUnknown, ProvenNotDispatched,
+    };
+    let paths = if completed {
+        vec![vec![Dispatched, Completed(evidence.clone())]]
+    } else {
+        vec![
+            vec![Dispatched, OutcomeUnknown(evidence.clone())],
+            vec![ProvenNotDispatched(evidence.clone())],
+        ]
+    };
+    let mut records = Vec::new();
+    for mut path in paths {
+        records.push(round_provider(path.clone())?);
+        path.push(Finalized(evidence.clone()));
+        records.push(round_provider(path)?);
+    }
+    Ok(records)
+}
+
+#[test]
+fn an_unknown_tag_is_corrupt_in_every_state() -> TestResult {
+    let evidence = tagged("plakous-agent/unknown-closure-v1")?;
+    assert!(ProviderOutcome::decode(&evidence).is_err());
+    for completed in [true, false] {
+        for record in provider_states(&evidence, completed)? {
+            assert!(provider_outcome(&record).is_err());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn completed_and_its_finalization_require_the_outcome_record() -> TestResult {
+    let outcome = ProviderOutcome {
+        result: ProviderAttemptResult::Response(response()?),
+        usage: None,
+        decision: RoundDecision::Terminal,
+        budgets: TurnBudgets::default(),
+        steering: Vec::new(),
+    };
+    for record in provider_states(&outcome.component()?, true)? {
+        assert_eq!(provider_outcome(&record)?, Some(outcome.clone()));
+    }
     Ok(())
 }
