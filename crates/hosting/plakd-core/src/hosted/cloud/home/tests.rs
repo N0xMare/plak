@@ -2140,12 +2140,28 @@ fn mcp_listings_are_kept_aged_marked_degraded_and_forgotten_on_settings_save() {
 /// that ran one scripted tool turn, on home `home-id` and runner `remote`.
 const EPOCH_41_EXPORT: &str = include_str!("fixtures/export-v15-epoch-41.json");
 
-/// The epoch-42 cut crosses settled sessions by export and import: an
-/// epoch-41 document reads, Home restores it as a seeded creation under the
-/// seed commitment the epoch-41 line computed, and an epoch-42 store seeded
+/// The same document from the epoch-42 build (`beecf73fc`), the last build
+/// that writes epoch 42.
+const EPOCH_42_EXPORT: &str = include_str!("fixtures/export-v15-epoch-42.json");
+
+/// A format cut crosses settled sessions by export and import: an epoch-41
+/// document reads, Home restores it as a seeded creation under the seed
+/// commitment the epoch-41 line computed, and a store of this build seeded
 /// from its history exports that history unchanged and runs a turn on it.
 #[tokio::test(flavor = "current_thread")]
-async fn an_epoch_41_export_restores_into_an_epoch_42_store() {
+async fn an_epoch_41_export_restores_into_this_store() {
+    an_export_restores_into_this_store(EPOCH_41_EXPORT, "00000000-0000-4000-8000-000000000041")
+        .await;
+}
+
+/// The same crossing for the document the last epoch-42 build wrote.
+#[tokio::test(flavor = "current_thread")]
+async fn an_epoch_42_export_restores_into_this_store() {
+    an_export_restores_into_this_store(EPOCH_42_EXPORT, "00000000-0000-4000-8000-000000000042")
+        .await;
+}
+
+async fn an_export_restores_into_this_store(text: &str, import: &str) {
     use super::super::tree::{HistorySeed, TreeRequest};
     use plakous::sessions::{
         AgentSessions, CreateSessionOutcome, CreateSessionRequest, SessionBackend, SessionLocator,
@@ -2156,8 +2172,7 @@ async fn an_epoch_41_export_restores_into_an_epoch_42_store() {
     use std::sync::Arc;
     use std::sync::atomic::AtomicU64;
 
-    const IMPORT: &str = "00000000-0000-4000-8000-000000000041";
-    let document = SessionExport::read(EPOCH_41_EXPORT).unwrap();
+    let document = SessionExport::read(text).unwrap();
     let head: SessionLocator = document.export.head.parse().unwrap();
     let line: plakous::model::LineId = document.export.line.as_str().parse().unwrap();
     let history = document.export.history.clone().into_portable().unwrap();
@@ -2177,7 +2192,7 @@ async fn an_epoch_41_export_restores_into_an_epoch_42_store() {
         )?;
         let restored = tx.import_session(
             &identity("owner"),
-            IMPORT,
+            import,
             &document,
             &WorkspaceVerdict::Unchecked,
             TREE,
@@ -2213,7 +2228,7 @@ async fn an_epoch_41_export_restores_into_an_epoch_42_store() {
     let plan = Arc::new(
         serde_json::from_value(json!({
             "version": SCRIPT_VERSION,
-            "steps": [{"output": {"text": "epoch 42 answer"}}],
+            "steps": [{"output": {"text": "imported answer"}}],
         }))
         .unwrap(),
     );
@@ -2230,7 +2245,7 @@ async fn an_epoch_41_export_restores_into_an_epoch_42_store() {
     .unwrap();
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(
-            CreateSessionRequest::new(SessionOperationId::new("import:epoch-41").unwrap(), binding)
+            CreateSessionRequest::new(SessionOperationId::new("import:export").unwrap(), binding)
                 .with_history(history.clone()),
         )
         .await
@@ -2242,7 +2257,7 @@ async fn an_epoch_41_export_restores_into_an_epoch_42_store() {
     assert_eq!(seeded.segments(), history.segments());
     session
         .agent()
-        .prompt("continue on epoch 42")
+        .prompt("continue after the import")
         .await
         .unwrap()
         .result()
