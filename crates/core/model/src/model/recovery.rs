@@ -96,10 +96,7 @@ impl PreparedCallRecord {
         let status = descriptor
             .context_status(plan, &projection, context.prepared_at)
             .map_err(ContextAdmissionError::from)?;
-        let admission = match status.admit_with_requirement(
-            plan.request(),
-            plan.request().context_admission_requirement(),
-        ) {
+        let admission = match status.admit(plan.request()) {
             Ok(admission) => admission,
             Err(error) => {
                 let parts = projection.token_projection().input_parts();
@@ -285,10 +282,7 @@ impl PreparedCallRecord {
         let status = descriptor
             .context_status(plan, &self.projection, now)
             .map_err(ContextAdmissionError::from)?;
-        let admission = match status.admit_with_requirement(
-            plan.request(),
-            plan.request().context_admission_requirement(),
-        ) {
+        let admission = match status.admit(plan.request()) {
             Ok(admission) => admission,
             Err(error) => {
                 let parts = self.projection.token_projection().input_parts();

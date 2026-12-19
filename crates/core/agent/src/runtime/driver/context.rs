@@ -102,9 +102,6 @@ impl Driver {
         let plan = descriptor
             .validate_request(model_request)
             .map_err(|_| AgentSessionEndpointError::Unavailable)?;
-        descriptor
-            .preflight_context_admission_requirement(plan.request().context_admission_requirement())
-            .map_err(|_| AgentSessionEndpointError::Unavailable)?;
         let authority = Arc::clone(&self.model)
             .revalidate_runtime_authority(prepared_at)
             .await

@@ -12,18 +12,17 @@ use futures_util::StreamExt as _;
 use plakous_agent::{AgentBuilder, AgentEventKind, AgentRequestPolicy};
 use plakous_model::{
     Actor, AttemptId, CachePolicy, CapacityCertificate, CapacityRule, Clock, ContentBlock,
-    ContextAdmissionRequirement, ContextContract, ContextEvidenceSource, ConversationItem,
-    ConversationView, CountCertificateKind, Digest, DigestDomain, EvidenceFreshness,
-    GenerationLimits, LocalDurabilityDisposition, MeasurementCertificate, ModelAdapterProfileId,
-    ModelCallContext, ModelError, ModelErrorKind, ModelEvent, ModelPreparationContext,
-    ModelRequest, OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, ProtocolId,
-    Provenance, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
-    ProviderStorageDisposition, ReasoningEffortDisposition, ReasoningIncludeDisposition,
-    ReasoningSummaryDisposition, ReplayDisposition, RequestMetadata, ResponseStateDisposition,
-    RetentionDisposition, RunId, RuntimeModelAuthority, SequenceIdGenerator, TextBlock, Timestamp,
-    ToolCallBlock, ToolCallState, ToolCallerLineage, ToolChoice, ToolCorrelation,
-    ToolExecutionOwner, ToolName, ToolPresentationMode, ToolResultBlock, ToolResultKind,
-    ToolResultPart, TurnId,
+    ContextContract, ContextEvidenceSource, ConversationItem, ConversationView,
+    CountCertificateKind, Digest, DigestDomain, EvidenceFreshness, GenerationLimits,
+    LocalDurabilityDisposition, MeasurementCertificate, ModelAdapterProfileId, ModelCallContext,
+    ModelError, ModelErrorKind, ModelEvent, ModelPreparationContext, ModelRequest,
+    OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, ProtocolId, Provenance,
+    ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderStorageDisposition,
+    ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningSummaryDisposition,
+    ReplayDisposition, RequestMetadata, ResponseStateDisposition, RetentionDisposition, RunId,
+    RuntimeModelAuthority, SequenceIdGenerator, TextBlock, Timestamp, ToolCallBlock, ToolCallState,
+    ToolCallerLineage, ToolChoice, ToolCorrelation, ToolExecutionOwner, ToolName,
+    ToolPresentationMode, ToolResultBlock, ToolResultKind, ToolResultPart, TurnId,
 };
 use plakous_providers::registry::Api;
 use plakous_providers::routes::openrouter::{
@@ -199,7 +198,6 @@ fn behavior(profile: &str, revision: &str) -> TestResult<ProviderBehaviorConfigu
             revision: ProviderProfileRevisionId::new(revision)?,
         },
         response_state: ResponseStateDisposition::Stateless,
-        context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
         local_durability: LocalDurabilityDisposition::Ephemeral,
     })
 }

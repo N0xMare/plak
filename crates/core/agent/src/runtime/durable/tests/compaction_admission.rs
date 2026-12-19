@@ -78,8 +78,7 @@ fn harness_compaction_prefix_matches_rendered_summary_request_contract() -> Test
             1,
             &[b"summary-plan"],
         )?),
-    )?
-    .with_context_admission_requirement(ContextAdmissionRequirement::ReleaseVerifiedRequired)?;
+    )?;
     let source = source.with_tool_projection(summary_projection(&source)?)?;
 
     let prefix = harness_compaction_prefix(&source, selected, effective)?;
@@ -106,7 +105,6 @@ fn harness_compaction_prefix_matches_rendered_summary_request_contract() -> Test
         source.native().clone(),
         source.resolved_harness_plan_identity(),
     )?
-    .with_context_admission_requirement(source.context_admission_requirement())?
     .with_tool_projection(
         source
             .tool_projection()
@@ -393,7 +391,6 @@ fn configured_native_compact_model(
         authority,
         registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
         1,
         ReasoningEffortDisposition::Enabled(ReasoningEffort::Medium),
     )
@@ -415,7 +412,6 @@ fn refreshed_harness_compact_does_not_enroll_native_facet() -> TestResult {
         live.configuration(),
         source.configuration(),
         RuntimeDurability::Required,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     Ok(())
 }
@@ -430,7 +426,6 @@ fn native_compact_rejects_a_different_route() -> TestResult {
         live.configuration(),
         source.configuration(),
         RuntimeDurability::Required,
-        ContextAdmissionRequirement::AnyBounded,
     )
     .expect_err("foreign route must not compact this source");
     assert_eq!(error.kind(), AgentErrorKind::InvalidInput);
@@ -520,7 +515,6 @@ fn native_compaction_fixture(
         authority,
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     let builder = AgentBuilder::new(configured, registry, workspace)
         .request_policy(AgentRequestPolicy::new(
@@ -638,7 +632,6 @@ fn semantic_compact_accepts_refreshed_evidence_but_rejects_operation_drift() -> 
         source_authority,
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
         1,
         ReasoningEffortDisposition::Disabled,
     )?;
@@ -648,7 +641,6 @@ fn semantic_compact_accepts_refreshed_evidence_but_rejects_operation_drift() -> 
         live_authority,
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
         1,
         ReasoningEffortDisposition::Disabled,
     )?;
@@ -668,28 +660,15 @@ fn semantic_compact_accepts_refreshed_evidence_but_rejects_operation_drift() -> 
         live.configuration(),
         source.configuration(),
         RuntimeDurability::Required,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
-    for (durability, requirement) in [
-        (
+    assert!(
+        compaction_runtime_matches_source_operation(
+            live.configuration(),
+            source.configuration(),
             RuntimeDurability::Disabled,
-            ContextAdmissionRequirement::AnyBounded,
-        ),
-        (
-            RuntimeDurability::Required,
-            ContextAdmissionRequirement::ReleaseVerifiedRequired,
-        ),
-    ] {
-        assert!(
-            compaction_runtime_matches_source_operation(
-                live.configuration(),
-                source.configuration(),
-                durability,
-                requirement
-            )
-            .is_err()
-        );
-    }
+        )
+        .is_err()
+    );
     for drift in ["route", "credential", "behavior", "family-policy"] {
         let descriptor = durable_test_descriptor_at(
             if drift == "route" {
@@ -728,7 +707,6 @@ fn semantic_compact_accepts_refreshed_evidence_but_rejects_operation_drift() -> 
             authority,
             &registry,
             LocalDurabilityDisposition::DurableRequired,
-            ContextAdmissionRequirement::AnyBounded,
             if drift == "family-policy" { 2 } else { 1 },
             ReasoningEffortDisposition::Disabled,
             None,
@@ -739,8 +717,7 @@ fn semantic_compact_accepts_refreshed_evidence_but_rejects_operation_drift() -> 
             compaction_runtime_matches_source_operation(
                 changed.configuration(),
                 source.configuration(),
-                RuntimeDurability::Required,
-                ContextAdmissionRequirement::AnyBounded
+                RuntimeDurability::Required
             )
             .is_err(),
             "accepted {drift} drift"

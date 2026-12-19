@@ -128,7 +128,6 @@ async fn a_capped_budget_survives_a_continuation_and_a_reopened_decision_frame()
         model.authority.clone(),
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     let reopen_builder = capped(
         AgentBuilder::new(configured, registry, Arc::clone(&workspace))

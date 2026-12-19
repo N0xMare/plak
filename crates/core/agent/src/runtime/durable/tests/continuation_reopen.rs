@@ -423,7 +423,6 @@ async fn completed_tool_turn_keeps_artifact_and_prefix_after_reopen() -> TestRes
             model.authority.clone(),
             &registry,
             LocalDurabilityDisposition::DurableRequired,
-            ContextAdmissionRequirement::AnyBounded,
         )?;
         Ok(AgentBuilder::new(configured, registry, workspace.clone())
             .tool_policy(Arc::new(AlwaysAllowPolicy))
@@ -551,7 +550,6 @@ async fn mcp_owned_registration_commits_mcp_calls_and_results_that_survive_reope
             model.authority.clone(),
             &registry,
             LocalDurabilityDisposition::DurableRequired,
-            ContextAdmissionRequirement::AnyBounded,
         )?;
         Ok(AgentBuilder::new(configured, registry, workspace.clone())
             .tool_policy(Arc::new(AlwaysAllowPolicy))
@@ -628,7 +626,6 @@ async fn protocol_owner_matching_the_registry_keeps_the_provider_state() -> Test
         model.authority.clone(),
         &registry,
         LocalDurabilityDisposition::Ephemeral,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     let agent = AgentBuilder::new(configured, registry, workspace)
         .tool_policy(Arc::new(AlwaysAllowPolicy))
@@ -942,13 +939,6 @@ async fn maintained_model_caller_envelope_promotes_and_reopens_exact_provider_st
             .evidence_class(),
         plakous_model::ContextEvidenceClass::CustomEnvelope { .. }
     ));
-    assert!(
-        descriptor
-            .preflight_context_admission_requirement(
-                ContextAdmissionRequirement::ReleaseVerifiedRequired
-            )
-            .is_err()
-    );
     let authority = artifact_authority(&descriptor, 1)?;
     let producing = Arc::new(ArtifactModel::new(
         descriptor.clone(),
@@ -1051,7 +1041,6 @@ async fn stale_or_unowned_model_authority_fails_closed_and_is_redacted() -> Test
             authority.clone(),
             &stale_registry,
             LocalDurabilityDisposition::Ephemeral,
-            ContextAdmissionRequirement::AnyBounded,
         )?,
         stale_registry,
         Arc::clone(&workspace),
@@ -1079,7 +1068,6 @@ async fn stale_or_unowned_model_authority_fails_closed_and_is_redacted() -> Test
             authority,
             &unavailable_registry,
             LocalDurabilityDisposition::Ephemeral,
-            ContextAdmissionRequirement::AnyBounded,
         )?,
         unavailable_registry,
         workspace,
@@ -1119,7 +1107,6 @@ async fn custom_model_provider_state_is_opaque_and_reusable() -> TestResult {
         authority,
         &registry,
         LocalDurabilityDisposition::Ephemeral,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     let agent = AgentBuilder::new(configured, registry, workspace)
         .request_policy(AgentRequestPolicy::new(

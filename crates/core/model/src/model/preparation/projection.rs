@@ -4,8 +4,7 @@ use super::{
     PreparedCallError, PreparedModelProjection, PreparedModelProjectionContent,
     PreparedOutputLimit, PreparedOutputLimitSource, PreparedTokenProjection, ProtocolId,
     ResolvedModelDescriptor, RouteId, SelectedProviderConfigurationId, ValidatedRequestPlan,
-    prepared_output_scope_identity_from_axes, validate_preparation_label, validate_prepared_digest,
-    validate_prepared_wire,
+    validate_preparation_label, validate_prepared_digest, validate_prepared_wire,
 };
 
 impl PreparedModelProjection {
@@ -418,22 +417,6 @@ impl PreparedModelProjectionContent<'_> {
                 lowering_revision,
                 ..
             }) => *wire_digest == self.wire_digest && lowering_revision == self.lowering_revision,
-            Some(PreparedOutputLimitSource::ReleaseVerifiedHardCap { scope, .. }) => {
-                *scope
-                    == prepared_output_scope_identity_from_axes(
-                        self.descriptor_binding,
-                        self.protocol_family,
-                        self.dialect,
-                        self.route,
-                        self.authority_class,
-                        self.requested_model,
-                        self.effective_model,
-                        self.adapter,
-                        self.lowering_revision,
-                        self.projection_revision,
-                        self.accounting_revision,
-                    )?
-            }
         };
         if !matches {
             return Err(PreparedCallError::ScopeDrift {

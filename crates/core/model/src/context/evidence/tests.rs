@@ -62,16 +62,15 @@ fn forged_recomputed_wire_cannot_bypass_evidence_class_invariants() {
     let mut forged_measurement =
         serde_json::to_value(&valid_measurement).expect("measurement wire");
     forged_measurement["source"] =
-        serde_json::to_value(ContextEvidenceSource::BuiltInCatalog).expect("source wire");
-    forged_measurement["authority_binding"] = serde_json::Value::Null;
+        serde_json::to_value(ContextEvidenceSource::CallerDeclaration).expect("source wire");
     let forged_measurement_content = MeasurementCertificateContent {
         certificate_id: "reference-measurement",
         revision: "v1",
         method: "complete-input-bound",
         method_revision: "v1",
-        source: ContextEvidenceSource::BuiltInCatalog,
+        source: ContextEvidenceSource::CallerDeclaration,
         kind: valid_measurement.kind(),
-        authority_binding: None,
+        authority_binding: Some(authority_binding),
         freshness,
     };
     forged_measurement["identity"] = serde_json::to_value(

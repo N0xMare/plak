@@ -13,13 +13,13 @@ use plakous_model::subscription_limit::{
 };
 use plakous_model::{
     AttemptId, BranchId, CachePolicy, CancellationToken, Clock, ConfiguredLanguageModel,
-    ConfiguredTool, ContentBlock, ContextAdmissionRequirement, ConversationItem, ConversationView,
-    CredentialSelectionId, Digest, DigestDomain, EntryId, GenerationLimits,
-    LocalDurabilityDisposition, ModelAdapterProfileId, ModelCacheAffinity, ModelCallContext,
-    ModelError, ModelEvent, ModelId, ModelPreparationContext, ModelRequest, ModelResponse,
-    OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, ProtocolId, Provenance,
-    ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
-    ProviderRouteSelection, ProviderSemanticEvidence, ProviderStorageDisposition, ReasoningEffort,
+    ConfiguredTool, ContentBlock, ConversationItem, ConversationView, CredentialSelectionId,
+    Digest, DigestDomain, EntryId, GenerationLimits, LocalDurabilityDisposition,
+    ModelAdapterProfileId, ModelCacheAffinity, ModelCallContext, ModelError, ModelEvent, ModelId,
+    ModelPreparationContext, ModelRequest, ModelResponse, OutputBoundDisposition, OutputPolicy,
+    ParallelToolDisposition, ProtocolId, Provenance, ProviderAuthorityClassId,
+    ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderRouteSelection,
+    ProviderSemanticEvidence, ProviderStorageDisposition, ReasoningEffort,
     ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningPolicy,
     ReasoningSummaryDisposition, ReplayDisposition, RequestMetadata,
     ResolvedProviderAuthorityBinding, ResponseStateDisposition, RetentionDisposition, RouteId,
@@ -270,7 +270,6 @@ impl Shape {
                 revision: ProviderProfileRevisionId::new(revision)?,
             },
             response_state: ResponseStateDisposition::Stateless,
-            context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
             local_durability: LocalDurabilityDisposition::Ephemeral,
         })
     }
@@ -419,7 +418,6 @@ fn request(
     .tool_choice(choice)
     .reasoning(reasoning)
     .limits(GenerationLimits::new(NonZeroU32::new(64), Vec::new())?)
-    .context_admission_requirement(behavior.context_evidence_requirement)
     .cache(behavior.cache)
     .resolved_harness_plan_identity(Digest::sha256(
         DigestDomain::ResolvedHarnessPlan,

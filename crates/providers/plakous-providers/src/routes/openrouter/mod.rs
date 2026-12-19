@@ -527,7 +527,6 @@ fn within(contract: &ContextContract, discovered: u64) -> bool {
             reported_context_window.is_none_or(|reported| reported <= discovered)
                 && maximum_projected_input <= discovered
         }
-        CapacityRule::SharedWindow { total } => total.lower_bound() <= discovered,
         _ => false,
     }
 }

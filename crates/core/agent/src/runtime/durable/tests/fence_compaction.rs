@@ -103,14 +103,8 @@ pub(super) fn scheduled_tool_group_fence_builder_with_model(
     let authority = model.authority.clone();
     let runtime_model: Arc<dyn LanguageModel> = model;
     let registry = one_tool_registry()?;
-    let configured = configured_test_model(
-        runtime_model,
-        descriptor,
-        authority,
-        &registry,
-        durability,
-        ContextAdmissionRequirement::AnyBounded,
-    )?;
+    let configured =
+        configured_test_model(runtime_model, descriptor, authority, &registry, durability)?;
     let mut builder = AgentBuilder::new(configured, registry, workspace)
         .request_policy(AgentRequestPolicy::new(
             GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
@@ -283,7 +277,6 @@ pub(super) fn provider_overflow_builder(
         authority,
         &registry,
         LocalDurabilityDisposition::Ephemeral,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     let builder = AgentBuilder::new(configured, registry, workspace)
         .request_policy(AgentRequestPolicy::new(

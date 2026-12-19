@@ -61,7 +61,6 @@ fn behavior() -> Result<ProviderBehaviorConfiguration, crate::IdentityError> {
         storage: ProviderStorageDisposition::OmittedRouteContract,
         retention: retention()?,
         response_state: ResponseStateDisposition::Stateless,
-        context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
         local_durability: LocalDurabilityDisposition::Ephemeral,
     })
 }
@@ -667,9 +666,6 @@ fn every_behavior_field_changes_selected_and_effective_identity() -> TestResult 
     value.response_state = ResponseStateDisposition::ProviderStored;
     variants.push(("response_state", value));
     let mut value = behavior()?;
-    value.context_evidence_requirement = ContextAdmissionRequirement::ReleaseVerifiedRequired;
-    variants.push(("context_evidence_requirement", value));
-    let mut value = behavior()?;
     value.local_durability = LocalDurabilityDisposition::DurableRequired;
     variants.push(("local_durability", value));
     for (field, variant) in variants {
@@ -1117,7 +1113,7 @@ fn evidence_compatibility_matrix_keeps_registration_authority_separate() -> Test
     use crate::{
         CapacityCertificate, CapacityRule, ContextContract, ContextEvidenceSource,
         CountCertificateKind, EvidenceFreshness, IntegrationClass, MeasurementCertificate,
-        SafeLimit, StandardIntegrationAuthority,
+        StandardIntegrationAuthority,
     };
     let standard_authority = StandardIntegrationAuthority::release_owned();
     let starts = Arc::new(StartCountingModel(AtomicUsize::new(0)));
@@ -1130,24 +1126,9 @@ fn evidence_compatibility_matrix_keeps_registration_authority_separate() -> Test
     )?;
     let freshness = EvidenceFreshness::new(Timestamp::new(1, 0)?, Some(Timestamp::new(100, 0)?))?;
     for integration in [IntegrationClass::Standard, IntegrationClass::Custom] {
-        for evidence in 0..3 {
+        for evidence in 0..2 {
             let (capacity, source, count) = match evidence {
                 0 => (
-                    CapacityCertificate::new(
-                        &standard_authority,
-                        "matrix-capacity",
-                        "v1",
-                        ContextEvidenceSource::ReleaseCertificate,
-                        CapacityRule::SharedWindow {
-                            total: SafeLimit::Exact(100),
-                        },
-                        None,
-                        freshness,
-                    )?,
-                    ContextEvidenceSource::ReleaseCertificate,
-                    CountCertificateKind::ExactTokenizer,
-                ),
-                1 => (
                     CapacityCertificate::reference_client_envelope(
                         &standard_authority,
                         "matrix-capacity",
@@ -1187,7 +1168,7 @@ fn evidence_compatibility_matrix_keeps_registration_authority_separate() -> Test
                     },
                 ),
             };
-            let measurement = if evidence == 2 {
+            let measurement = if evidence == 1 {
                 MeasurementCertificate::new(
                     "matrix-count",
                     "v1",
@@ -1207,7 +1188,7 @@ fn evidence_compatibility_matrix_keeps_registration_authority_separate() -> Test
                     "v1",
                     source,
                     count,
-                    (evidence != 0).then_some(binding),
+                    Some(binding),
                     freshness,
                 )?
             };
@@ -1225,7 +1206,7 @@ fn evidence_compatibility_matrix_keeps_registration_authority_separate() -> Test
                 custom_descriptor()?
             }
             .with_context_contract(context);
-            let allowed = integration == IntegrationClass::Standard || evidence == 2;
+            let allowed = integration == IntegrationClass::Standard || evidence == 1;
             let wire = serde_json::to_vec(&descriptor)?;
             let decoded = serde_json::from_slice::<ResolvedModelDescriptor>(&wire);
             assert_eq!(
@@ -1286,7 +1267,7 @@ fn evidence_compatibility_matrix_keeps_registration_authority_separate() -> Test
                     .is_err(),
                     "deserialization and a caller envelope cannot grant maintained registration"
                 );
-            } else if evidence == 2 {
+            } else if evidence == 1 {
                 assert!(
                     RegisteredLanguageModel::custom(descriptor, implementation()?, starts.clone())
                         .is_err(),

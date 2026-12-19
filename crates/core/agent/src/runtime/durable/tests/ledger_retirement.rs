@@ -60,7 +60,6 @@ async fn top_level_headroom_refusal_is_definite_source_ordered_and_prejournal() 
         authority,
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     let store = Arc::new(TestCreateStore::recording_snapshots());
     let decisions = Arc::new(AtomicUsize::new(0));
@@ -227,7 +226,6 @@ async fn grouped_tool_preparation_and_mutation_settlement_keep_source_order() ->
                 authority.clone(),
                 &registry,
                 LocalDurabilityDisposition::DurableRequired,
-                ContextAdmissionRequirement::AnyBounded,
             )?;
             Ok(
                 AgentBuilder::new(configured, registry, Arc::clone(&workspace))
@@ -374,7 +372,6 @@ async fn check_steered_mutation_group(before_flush: bool) -> TestResult {
         authority,
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     let agent = sessions
         .create(
@@ -468,7 +465,6 @@ async fn unknown_group_member_remains_uncertain_while_its_siblings_settle() -> T
             authority.clone(),
             &registry,
             LocalDurabilityDisposition::DurableRequired,
-            ContextAdmissionRequirement::AnyBounded,
         )?;
         Ok(
             AgentBuilder::new(configured, registry.clone(), Arc::clone(&workspace))
@@ -748,7 +744,6 @@ async fn direct_batch_case(
         authority,
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     let store = Arc::new(TestCreateStore::recording_snapshots());
     let rejected = matches!(fault, Some(DirectBatchFault::BeforeCas(_)));
@@ -999,7 +994,6 @@ async fn interrupted_batch_after_retirement_closes_exact_slots_and_usage() -> Te
         authority,
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     let store = Arc::new(TestCreateStore::default());
     let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;

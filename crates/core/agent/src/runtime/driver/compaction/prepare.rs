@@ -228,13 +228,6 @@ impl Driver {
         cache_affinity: ModelCacheAffinity,
         native: bool,
     ) -> Result<ModelPreparationContext, AgentSessionEndpointError> {
-        descriptor
-            .preflight_context_admission_requirement(
-                validated.request().context_admission_requirement(),
-            )
-            .map_err(ModelPreparationError::from)
-            .map_err(ModelError::from)
-            .map_err(|error| self.compact_preparation_endpoint_error(error))?;
         let prepared_at = runtime.clock.now();
         let (authority, prepared_at) = self
             .request_authority(Arc::clone(&runtime.model), prepared_at)

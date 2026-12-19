@@ -143,17 +143,13 @@ const SHRINK_FLOOR_BYTES: usize = 2 * 1024;
 
 /// The text budget left for a batch whose admission reported `overflow`: its
 /// text less the excess, converted back from the conservative `ceil(bytes / 4)`
-/// estimate. `None` when the overflow is on an axis
-/// that shrinking observations cannot move or nothing would remain.
+/// estimate. `None` when nothing would remain.
 pub(super) fn tool_exchange_shrink_budget(
     items: &[ConversationItem],
     overflow: ContextOverflow,
 ) -> Option<usize> {
-    let excess_tokens = [overflow.shared(), overflow.input()]
-        .into_iter()
-        .flatten()
-        .map(|axis| axis.required().saturating_sub(axis.available()))
-        .max()?;
+    let input = overflow.input();
+    let excess_tokens = input.required().saturating_sub(input.available());
     let sizes = batch_result_text_sizes(items);
     let total: usize = sizes.iter().sum();
     let excess = usize::try_from(excess_tokens).ok()?;

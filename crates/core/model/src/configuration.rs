@@ -8,12 +8,12 @@ use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 
 use crate::{
-    CachePolicy, Capability, ContextAdmissionRequirement, CredentialSelectionId, Digest,
-    DigestDomain, LanguageModel, McpServerId, ModelAdapterProfileId, ModelFamilyId, ModelId,
-    NamespaceId, OutputFormat, OutputPolicy, ProtocolId, ProviderAuthorityClassId,
-    ProviderProfileRevisionId, ProviderServiceTierId, ReasoningEffort, ReasoningPolicy,
-    ResolvedModelDescriptor, RouteId, RuntimeModelAuthority, StandardIntegrationAuthority, Support,
-    Timestamp, ToolChoice, ToolDefinition, ToolExecutionOwner,
+    CachePolicy, Capability, CredentialSelectionId, Digest, DigestDomain, LanguageModel,
+    McpServerId, ModelAdapterProfileId, ModelFamilyId, ModelId, NamespaceId, OutputFormat,
+    OutputPolicy, ProtocolId, ProviderAuthorityClassId, ProviderProfileRevisionId,
+    ProviderServiceTierId, ReasoningEffort, ReasoningPolicy, ResolvedModelDescriptor, RouteId,
+    RuntimeModelAuthority, StandardIntegrationAuthority, Support, Timestamp, ToolChoice,
+    ToolDefinition, ToolExecutionOwner,
 };
 
 mod compiled;
@@ -867,8 +867,6 @@ pub struct ProviderBehaviorConfiguration {
     pub retention: RetentionDisposition,
     /// Exact provider response-state behavior.
     pub response_state: ResponseStateDisposition,
-    /// Minimum accepted context evidence class.
-    pub context_evidence_requirement: ContextAdmissionRequirement,
     /// Exact local durability behavior.
     pub local_durability: LocalDurabilityDisposition,
 }
@@ -903,7 +901,6 @@ impl ProviderBehaviorConfiguration {
             storage: ProviderStorageDisposition::DisabledOnWire,
             retention,
             response_state: ResponseStateDisposition::Stateless,
-            context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
             local_durability: LocalDurabilityDisposition::DurableRequired,
         }
     }

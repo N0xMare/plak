@@ -65,29 +65,20 @@ async fn turn_scoped_grok_47_context_status_uses_the_native_compaction_trigger()
     .clock(Arc::new(FixedClock::new(
         provider.initial_authority().observed_at(),
     )))
-    .request_policy(
-        AgentRequestPolicy::new(
-            GenerationLimits::new(
-                provider
-                    .configuration()
-                    .effective()
-                    .behavior()
-                    .output_bound
-                    .bound(),
-                Vec::new(),
-            )?,
-            ReasoningPolicy::Enabled {
-                effort: Some(ReasoningEffort::Low),
-            },
-        )
-        .with_context_admission_requirement(
+    .request_policy(AgentRequestPolicy::new(
+        GenerationLimits::new(
             provider
                 .configuration()
                 .effective()
                 .behavior()
-                .context_evidence_requirement,
-        ),
-    );
+                .output_bound
+                .bound(),
+            Vec::new(),
+        )?,
+        ReasoningPolicy::Enabled {
+            effort: Some(ReasoningEffort::Low),
+        },
+    ));
     let sessions = AgentSessions::new(SessionBackend::memory()?)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(

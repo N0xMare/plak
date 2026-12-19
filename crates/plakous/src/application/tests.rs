@@ -8,19 +8,19 @@ use plakous_agent::{AgentBuilder, AgentConfig, AgentErrorKind, AgentRequestPolic
 use plakous_model::{
     Actor, AttemptId, BlockCompleted, BlockStart, BlockStarted, CachePolicy, Capability,
     CapabilityConstraints, CapabilitySet, CompiledProviderConfiguration, ConfiguredLanguageModel,
-    ContentBlock, ContextAdmissionRequirement, ConversationItem, ConversationView,
-    CredentialSelectionId, EffectiveProviderConfiguration, EntryId, FactProvenance, FactSource,
-    FamilyPolicyEnvelope, FeatureSupport, FinishDetails, FinishReason, FixedClock,
-    GenerationLimits, LocalDurabilityDisposition, ModelAdapterProfileId, ModelError,
-    ModelErrorKind, ModelEvent, ModelFamilyId, ModelId, ModelImplementationIdentity, ModelRequest,
-    ModelResponse, OutputBoundDisposition, OutputLocation, OutputPolicy, ParallelToolDisposition,
-    ProtocolId, Provenance, ProviderAuthorityClassId, ProviderBehaviorConfiguration,
-    ProviderProfileRevisionId, ProviderRouteSelection, ProviderSemanticEvidence,
-    ProviderStorageDisposition, ReasoningEffortDisposition, ReasoningIncludeDisposition,
-    ReasoningSummaryDisposition, ReplayDisposition, RequestMetadata, ResolvedModelDescriptor,
-    ResolvedProviderAuthorityBinding, ResponseStarted, ResponseStateDisposition,
-    RetentionDisposition, RouteId, RunId, RuntimeModelAuthority, SelectedProviderConfiguration,
-    SequenceIdGenerator, Support, TextBlock, TextDelta, TextPhase, Timestamp, ToolChoice, TurnId,
+    ContentBlock, ConversationItem, ConversationView, CredentialSelectionId,
+    EffectiveProviderConfiguration, EntryId, FactProvenance, FactSource, FamilyPolicyEnvelope,
+    FeatureSupport, FinishDetails, FinishReason, FixedClock, GenerationLimits,
+    LocalDurabilityDisposition, ModelAdapterProfileId, ModelError, ModelErrorKind, ModelEvent,
+    ModelFamilyId, ModelId, ModelImplementationIdentity, ModelRequest, ModelResponse,
+    OutputBoundDisposition, OutputLocation, OutputPolicy, ParallelToolDisposition, ProtocolId,
+    Provenance, ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
+    ProviderRouteSelection, ProviderSemanticEvidence, ProviderStorageDisposition,
+    ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningSummaryDisposition,
+    ReplayDisposition, RequestMetadata, ResolvedModelDescriptor, ResolvedProviderAuthorityBinding,
+    ResponseStarted, ResponseStateDisposition, RetentionDisposition, RouteId, RunId,
+    RuntimeModelAuthority, SelectedProviderConfiguration, SequenceIdGenerator, Support, TextBlock,
+    TextDelta, TextPhase, Timestamp, ToolChoice, TurnId,
 };
 use plakous_tools::{ToolRegistryBuilder, WorkspacePolicy};
 
@@ -101,7 +101,6 @@ fn compiled_configuration(
             revision: ProviderProfileRevisionId::new("test-retention-v1")?,
         },
         response_state: ResponseStateDisposition::Stateless,
-        context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
         local_durability: LocalDurabilityDisposition::Ephemeral,
     };
     let selected = SelectedProviderConfiguration::new(

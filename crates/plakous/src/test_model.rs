@@ -2,15 +2,14 @@ use std::error::Error;
 
 use plakous_model::{
     CachePolicy, CompiledProviderConfiguration, ConfiguredLanguageModel, ConfiguredTool,
-    ContextAdmissionRequirement, CredentialSelectionId, EffectiveProviderConfiguration,
-    FamilyPolicyEnvelope, LanguageModel, LocalDurabilityDisposition, ModelAdapterProfileId,
-    ModelImplementationIdentity, OutputBoundDisposition, OutputPolicy, ParallelToolDisposition,
-    ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
-    ProviderRouteSelection, ProviderSemanticEvidence, ProviderStorageDisposition,
-    ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningSummaryDisposition,
-    ReplayDisposition, ResolvedProviderAuthorityBinding, ResponseStateDisposition,
-    RetentionDisposition, RuntimeModelAuthority, SelectedProviderConfiguration, ToolChoice,
-    ToolDefinition,
+    CredentialSelectionId, EffectiveProviderConfiguration, FamilyPolicyEnvelope, LanguageModel,
+    LocalDurabilityDisposition, ModelAdapterProfileId, ModelImplementationIdentity,
+    OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, ProviderAuthorityClassId,
+    ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderRouteSelection,
+    ProviderSemanticEvidence, ProviderStorageDisposition, ReasoningEffortDisposition,
+    ReasoningIncludeDisposition, ReasoningSummaryDisposition, ReplayDisposition,
+    ResolvedProviderAuthorityBinding, ResponseStateDisposition, RetentionDisposition,
+    RuntimeModelAuthority, SelectedProviderConfiguration, ToolChoice, ToolDefinition,
 };
 use plakous_model::{
     Capability, CapacityCertificate, CapacityRule, ContextContract, ContextContractError,
@@ -282,7 +281,6 @@ pub(crate) fn configured_model_for_operation(
             revision: ProviderProfileRevisionId::new("scripted-retention-v1")?,
         },
         response_state: ResponseStateDisposition::Stateless,
-        context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
         local_durability,
     };
     let selected = SelectedProviderConfiguration::new(

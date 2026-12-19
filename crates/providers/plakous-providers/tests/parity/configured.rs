@@ -67,7 +67,6 @@ impl Plan {
         .tool_choice(choice)
         .reasoning(reasoning)
         .limits(GenerationLimits::new(NonZeroU32::new(64), Vec::new())?)
-        .context_admission_requirement(behavior.context_evidence_requirement)
         .resolved_harness_plan_identity(Digest::sha256(
             DigestDomain::ResolvedHarnessPlan,
             1,

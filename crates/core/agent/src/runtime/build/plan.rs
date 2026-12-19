@@ -116,8 +116,7 @@ fn effective_request_policy(
             "effective output bound could not be represented in the model request",
         )
     })?;
-    Ok(AgentRequestPolicy::new(limits, reasoning)
-        .with_context_admission_requirement(behavior.context_evidence_requirement))
+    Ok(AgentRequestPolicy::new(limits, reasoning))
 }
 
 pub(in crate::runtime) fn stable_prefix_from_effective_configuration(
@@ -172,9 +171,6 @@ pub(in crate::runtime) fn stable_prefix_from_effective_configuration(
         NativeOptions::default(),
         Some(*harness_plan.plan_digest()),
     )
-    .and_then(|prefix| {
-        prefix.with_context_admission_requirement(expected_policy.context_admission_requirement())
-    })
     .map_err(|error| {
         AgentError::new(
             AgentErrorKind::InvalidInput,

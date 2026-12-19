@@ -10,12 +10,11 @@ use std::sync::Arc;
 
 use plakous_model::{
     CachePolicy, CapacityCertificate, CapacityRule, Clock, ConfiguredLanguageModel,
-    ContextAdmissionRequirement, ContextContract, ContextEvidenceSource, CountCertificateKind,
-    CredentialSelectionId, Digest, DigestDomain, EvidenceFreshness, FixedClock,
-    LocalDurabilityDisposition, MeasurementCertificate, ModelAdapterProfileId,
-    OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, ProtocolId,
-    ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
-    ProviderRouteSelection, ProviderStorageDisposition, ReasoningEffort,
+    ContextContract, ContextEvidenceSource, CountCertificateKind, CredentialSelectionId, Digest,
+    DigestDomain, EvidenceFreshness, FixedClock, LocalDurabilityDisposition,
+    MeasurementCertificate, ModelAdapterProfileId, OutputBoundDisposition, OutputPolicy,
+    ParallelToolDisposition, ProtocolId, ProviderAuthorityClassId, ProviderBehaviorConfiguration,
+    ProviderProfileRevisionId, ProviderRouteSelection, ProviderStorageDisposition, ReasoningEffort,
     ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningSummaryDisposition,
     ReplayDisposition, ResponseStateDisposition, RetentionDisposition, RouteId,
     RuntimeModelAuthority, SelectedProviderConfiguration, SystemClock, Timestamp, ToolChoice,
@@ -540,7 +539,6 @@ fn base_behavior_with_retention(
         storage: ProviderStorageDisposition::OmittedRouteContract,
         retention,
         response_state: ResponseStateDisposition::Stateless,
-        context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
         local_durability: LocalDurabilityDisposition::Ephemeral,
     })
 }

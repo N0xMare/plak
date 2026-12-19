@@ -13,17 +13,17 @@ use crate::{
 };
 use plakous_model::{
     Actor, BranchId, CachePolicy, CanonicalHistory, CapabilitySet, CompiledProviderConfiguration,
-    ContentBlock, ContextAdmissionRequirement, ConversationItem, CredentialSelectionId,
-    EffectiveProviderConfiguration, EntryId, FamilyPolicyEnvelope, GenerationLimits,
-    HistorySegmentKind, LocalDurabilityDisposition, ModelAdapterProfileId, ModelFamilyId, ModelId,
-    ModelImplementationIdentity, NativeOptions, OutputBoundDisposition, OutputPolicy,
-    ParallelToolDisposition, ProtocolId, Provenance, ProviderAuthorityClassId,
-    ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderRouteSelection,
-    ProviderSemanticEvidence, ProviderStorageDisposition, ReasoningEffortDisposition,
-    ReasoningIncludeDisposition, ReasoningPolicy, ReasoningSummaryDisposition, ReplayDisposition,
-    ResolvedModelDescriptor, ResolvedProviderAuthorityBinding, ResponseStateDisposition,
-    RetentionDisposition, RouteId, RuntimeModelAuthority, SelectedProviderConfiguration, SessionId,
-    StableRequestPrefix, TextBlock, Timestamp, ToolChoice, TurnId, WorkingProjection,
+    ContentBlock, ConversationItem, CredentialSelectionId, EffectiveProviderConfiguration, EntryId,
+    FamilyPolicyEnvelope, GenerationLimits, HistorySegmentKind, LocalDurabilityDisposition,
+    ModelAdapterProfileId, ModelFamilyId, ModelId, ModelImplementationIdentity, NativeOptions,
+    OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, ProtocolId, Provenance,
+    ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
+    ProviderRouteSelection, ProviderSemanticEvidence, ProviderStorageDisposition,
+    ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningPolicy,
+    ReasoningSummaryDisposition, ReplayDisposition, ResolvedModelDescriptor,
+    ResolvedProviderAuthorityBinding, ResponseStateDisposition, RetentionDisposition, RouteId,
+    RuntimeModelAuthority, SelectedProviderConfiguration, SessionId, StableRequestPrefix,
+    TextBlock, Timestamp, ToolChoice, TurnId, WorkingProjection,
 };
 use plakous_model::{CheckpointId, Digest, DigestDomain, HistorySegment};
 use uuid::Uuid;
@@ -99,7 +99,6 @@ fn provider_configuration() -> TestResult<CompiledProviderConfiguration> {
             revision: ProviderProfileRevisionId::new("bundle-retention-v1")?,
         },
         response_state: ResponseStateDisposition::Stateless,
-        context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
         local_durability: LocalDurabilityDisposition::DurableRequired,
     };
     let selected = SelectedProviderConfiguration::new(

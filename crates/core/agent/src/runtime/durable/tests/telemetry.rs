@@ -41,7 +41,6 @@ async fn runtime_telemetry_records_turn_model_tool_compaction_and_durability() -
         authority,
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     let agent = sessions
         .create(
@@ -350,7 +349,6 @@ async fn runtime_telemetry_turn_compaction_finished_carries_turn_context() -> Te
         authority,
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     let store: Arc<dyn RowStore> = Arc::new(TestCreateStore::default());
     let sessions = DurableSessionRuntime::current(Arc::clone(&store), RuntimeDurability::Required)?;
@@ -507,7 +505,6 @@ async fn runtime_telemetry_measures_the_real_canonical_tools_without_content() -
         authority,
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
     )
     .map_err(|error| format!("configure: {error}"))?;
     let agent = sessions
@@ -699,7 +696,6 @@ async fn scripted_tool_turn(
         authority,
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     let agent = sessions
         .create(

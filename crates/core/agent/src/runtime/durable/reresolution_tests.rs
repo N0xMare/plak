@@ -121,7 +121,6 @@ fn configured(
         model.authority.clone(),
         registry,
         durability,
-        ContextAdmissionRequirement::AnyBounded,
     )
 }
 

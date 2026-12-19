@@ -172,7 +172,6 @@ async fn scripted_agent(
         authority,
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     let builder = AgentBuilder::new(configured, registry, workspace)
         .request_policy(AgentRequestPolicy::new(

@@ -357,33 +357,6 @@ fn stable_prefix_and_history_are_shared_across_normal_round_construction()
 }
 
 #[test]
-fn context_admission_requirement_is_serialized_and_identity_bound()
--> Result<(), Box<dyn std::error::Error>> {
-    let bounded = request_builder(ConversationView::default(), metadata()?).build()?;
-    let certified = request_builder(ConversationView::default(), metadata()?)
-        .context_admission_requirement(ContextAdmissionRequirement::ReleaseVerifiedRequired)
-        .build()?;
-    assert_eq!(
-        bounded.context_admission_requirement(),
-        ContextAdmissionRequirement::AnyBounded
-    );
-    assert_eq!(
-        certified.context_admission_requirement(),
-        ContextAdmissionRequirement::ReleaseVerifiedRequired
-    );
-    assert_ne!(bounded.identity(), certified.identity());
-    assert_ne!(
-        bounded.model_input_identity(),
-        certified.model_input_identity()
-    );
-    assert_eq!(
-        serde_json::from_slice::<ModelRequest>(&serde_json::to_vec(&certified)?)?,
-        certified
-    );
-    Ok(())
-}
-
-#[test]
 fn processing_tier_is_serialized_and_stable_prefix_identity_bound()
 -> Result<(), Box<dyn std::error::Error>> {
     let standard = request_builder(ConversationView::default(), metadata()?).build()?;
@@ -424,15 +397,13 @@ fn stable_prefix_drift_names_only_the_fields_that_differ() -> Result<(), Box<dyn
     assert_eq!(drift.to_string(), "tool-choice");
     assert_eq!(drift, live.drift_from(wrap_up.stable_prefix()));
 
-    let admission = live
-        .with_context_admission_requirement(ContextAdmissionRequirement::ReleaseVerifiedRequired)?;
-    let both = wrap_up.stable_prefix().drift_from(&admission);
+    let limited = request_builder(ConversationView::default(), metadata()?)
+        .limits(GenerationLimits::new(None, vec![String::from("stop")])?)
+        .build()?;
+    let both = wrap_up.stable_prefix().drift_from(limited.stable_prefix());
     assert!(both.contains(StableRequestPrefixField::ToolChoice));
-    assert!(both.contains(StableRequestPrefixField::ContextAdmissionRequirement));
-    assert_eq!(
-        both.to_string(),
-        "tool-choice,context-admission-requirement"
-    );
+    assert!(both.contains(StableRequestPrefixField::Limits));
+    assert_eq!(both.to_string(), "tool-choice,limits");
     Ok(())
 }
 
@@ -452,9 +423,13 @@ fn reuse_identity_leaves_out_only_tool_selection() -> Result<(), Box<dyn std::er
         DigestDomain::StableRequestPrefix
     );
 
-    let admission = live
-        .with_context_admission_requirement(ContextAdmissionRequirement::ReleaseVerifiedRequired)?;
-    assert_ne!(live.reuse_identity(), admission.reuse_identity());
+    let limited = request_builder(ConversationView::default(), metadata()?)
+        .limits(GenerationLimits::new(None, vec![String::from("stop")])?)
+        .build()?;
+    assert_ne!(
+        live.reuse_identity(),
+        limited.stable_prefix().reuse_identity()
+    );
     let instructed = request_builder(ConversationView::default(), metadata()?)
         .instructions(vec![InstructionBlock::new(
             InstructionSource::System,
@@ -478,9 +453,8 @@ fn provider_configuration_ids_are_required_identity_bound_and_preserved()
     let request = request_builder(ConversationView::default(), metadata()?).build()?;
     let selected = request.selected_provider_configuration_id();
     let effective = request.effective_provider_configuration_id();
-    let resealed = request
-        .stable_prefix()
-        .with_context_admission_requirement(ContextAdmissionRequirement::ReleaseVerifiedRequired)?;
+    let resealed: StableRequestPrefix =
+        serde_json::from_value(serde_json::to_value(request.stable_prefix())?)?;
     assert_eq!(resealed.selected_provider_configuration_id(), selected);
     assert_eq!(resealed.effective_provider_configuration_id(), effective);
 

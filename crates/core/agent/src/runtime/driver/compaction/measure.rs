@@ -17,8 +17,8 @@ use crate::{
 };
 use plakous_model::{
     ContextStatus, ContextStatusKind, ConversationView, Digest, ModelCacheAffinity, ModelError,
-    ModelErrorPhase, ModelPreparationContext, ModelPreparationError, ModelRequest, RequestMetadata,
-    SemanticCompactionCut, Timestamp,
+    ModelErrorPhase, ModelPreparationContext, ModelRequest, RequestMetadata, SemanticCompactionCut,
+    Timestamp,
 };
 use std::sync::Arc;
 
@@ -258,11 +258,6 @@ impl Driver {
             .clone();
         let plan = descriptor
             .validate_request(request)
-            .map_err(ModelError::from)
-            .map_err(|error| self.project_model_error(error, ModelErrorPhase::Preparation))?;
-        descriptor
-            .preflight_context_admission_requirement(plan.request().context_admission_requirement())
-            .map_err(ModelPreparationError::from)
             .map_err(ModelError::from)
             .map_err(|error| self.project_model_error(error, ModelErrorPhase::Preparation))?;
         let (authority, prepared_at) = self

@@ -162,7 +162,6 @@ fn selected_for(model: &str, effort: ReasoningEffort) -> TestResult<SelectedProv
                 revision: ProviderProfileRevisionId::new(XAI_PLATFORM_EXECUTION_REVISION)?,
             },
             response_state: ResponseStateDisposition::Stateless,
-            context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
             local_durability: LocalDurabilityDisposition::DurableRequired,
         },
     )?)
@@ -192,7 +191,6 @@ fn request(
         effort: Some(effort),
     })
     .limits(GenerationLimits::new(NonZeroU32::new(128), Vec::new())?)
-    .context_admission_requirement(ContextAdmissionRequirement::AnyBounded)
     .resolved_harness_plan_identity(Digest::sha256(
         DigestDomain::ResolvedHarnessPlan,
         1,
@@ -600,7 +598,6 @@ fn tool_request(
         ),
     )
     .tools(vec![tool()?])
-    .context_admission_requirement(ContextAdmissionRequirement::AnyBounded)
     .reasoning(ReasoningPolicy::Enabled {
         effort: Some(ReasoningEffort::Low),
     })
@@ -845,9 +842,6 @@ async fn unsupported_behavior_refuses_before_credentials_and_reviews_never_expir
     let mut unsupported = Vec::new();
     let mut behavior = base.clone();
     behavior.reasoning_effort = ReasoningEffortDisposition::Enabled(ReasoningEffort::Ultra);
-    unsupported.push(behavior);
-    let mut behavior = base.clone();
-    behavior.context_evidence_requirement = ContextAdmissionRequirement::ReleaseVerifiedRequired;
     unsupported.push(behavior);
     let mut behavior = base.clone();
     behavior.local_durability = LocalDurabilityDisposition::Ephemeral;

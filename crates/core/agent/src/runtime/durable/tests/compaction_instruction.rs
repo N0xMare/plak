@@ -29,7 +29,6 @@ async fn fold_once(
             builder.initial_model_authority.clone(),
             &registry,
             LocalDurabilityDisposition::DurableRequired,
-            ContextAdmissionRequirement::AnyBounded,
         )?;
         builder.provider_configuration = Arc::new(configured.configuration().clone());
         builder.tool_bindings = ToolExecutorBindings::capture(&registry);

@@ -16,12 +16,11 @@ pub use residency::{ResidentImageBudget, ResidentImageBudgetError};
 pub use evidence::{
     CapacityCertificate, CapacityRule, ContextContract, ContextEvidenceClass,
     ContextEvidenceSource, ContextNonGuaranteeDisposition, CountCertificateKind, EvidenceFreshness,
-    IntegrationClass, MeasurementCertificate, SafeLimit, StandardIntegrationAuthority,
+    IntegrationClass, MeasurementCertificate, StandardIntegrationAuthority,
 };
 pub use measurement::{
-    ContextAdmissionRequirement, ContextCapacity, ContextHeadroom, ContextMeasurement,
-    ContextScope, ContextStatusKind, ContextUnavailable, CountBound, CountObservation,
-    OutputReservation, QualifiedTokens,
+    ContextCapacity, ContextHeadroom, ContextMeasurement, ContextScope, ContextStatusKind,
+    ContextUnavailable, CountBound, CountObservation, QualifiedTokens,
 };
 
 mod status;
@@ -76,55 +75,18 @@ impl LimitOverflow {
     }
 }
 
-/// Typed context overflow across shared, input, and/or output axes.
+/// Typed context overflow of the projected input against its ceiling.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(try_from = "ContextOverflowWire")]
-pub struct ContextOverflow {
-    shared: Option<LimitOverflow>,
-    input: Option<LimitOverflow>,
-    output: Option<LimitOverflow>,
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ContextOverflowWire {
-    shared: Option<LimitOverflow>,
-    input: Option<LimitOverflow>,
-    output: Option<LimitOverflow>,
-}
-
-impl TryFrom<ContextOverflowWire> for ContextOverflow {
-    type Error = &'static str;
-
-    fn try_from(wire: ContextOverflowWire) -> Result<Self, Self::Error> {
-        if wire.shared.is_none() && wire.input.is_none() && wire.output.is_none() {
-            return Err("context overflow must name at least one capacity axis");
-        }
-        Ok(Self {
-            shared: wire.shared,
-            input: wire.input,
-            output: wire.output,
-        })
-    }
+pub struct ContextOverflow {
+    input: LimitOverflow,
 }
 
 impl ContextOverflow {
-    /// Returns shared-window overflow when present.
+    /// Returns input-capacity overflow.
     #[must_use]
-    pub const fn shared(self) -> Option<LimitOverflow> {
-        self.shared
-    }
-
-    /// Returns input-capacity overflow when present.
-    #[must_use]
-    pub const fn input(self) -> Option<LimitOverflow> {
+    pub const fn input(self) -> LimitOverflow {
         self.input
-    }
-
-    /// Returns output-capacity overflow when present.
-    #[must_use]
-    pub const fn output(self) -> Option<LimitOverflow> {
-        self.output
     }
 }
 
@@ -930,9 +892,6 @@ pub enum ContextContractError {
     /// Descriptor ownership disagreed with its context evidence owner.
     #[error("model integration class disagrees with context evidence class")]
     IntegrationClassMismatch,
-    /// A conservative count did not use a release-owned certificate.
-    #[error("a conservative token upper bound requires release-owned certification")]
-    UpperBoundNotReleaseVerified,
     /// Reference-client-envelope evidence was incomplete or was presented as certified.
     #[error(
         "reference-client-envelope evidence requires an input-only rule, exact receipt, and finite authenticated freshness"
@@ -996,125 +955,23 @@ pub enum ContextAdmissionError {
     Digest(#[from] DigestError),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum EvaluationFailure {
-    Overflow(ContextOverflow),
-    ArithmeticOverflow,
-}
-
 fn evaluate_rule(
     rule: CapacityRule,
     input: CountBound,
-    reserved_output: Option<u64>,
-) -> Result<ContextHeadroom, EvaluationFailure> {
+) -> Result<ContextHeadroom, ContextOverflow> {
     let input_upper = input.upper_bound();
-    match rule {
-        CapacityRule::ProviderReservedInput {
-            maximum_projected_input,
-            ..
-        } => {
-            if input_upper > maximum_projected_input {
-                return Err(EvaluationFailure::Overflow(ContextOverflow {
-                    shared: None,
-                    input: Some(LimitOverflow {
-                        required: input_upper,
-                        available: maximum_projected_input,
-                    }),
-                    output: None,
-                }));
-            }
-            Ok(ContextHeadroom::ProviderReservedInput {
-                input: qualify(maximum_projected_input - input_upper, false),
-            })
-        }
-        CapacityRule::SharedWindow { total } => {
-            let reserved_output = reserved_output.ok_or(EvaluationFailure::ArithmeticOverflow)?;
-            let required = input_upper
-                .checked_add(reserved_output)
-                .ok_or(EvaluationFailure::ArithmeticOverflow)?;
-            let available = total.lower_bound();
-            if required > available {
-                return Err(EvaluationFailure::Overflow(ContextOverflow {
-                    shared: Some(LimitOverflow {
-                        required,
-                        available,
-                    }),
-                    input: None,
-                    output: None,
-                }));
-            }
-            Ok(ContextHeadroom::Shared(qualify(
-                available - required,
-                total.is_exact() && input.is_exact(),
-            )))
-        }
-        CapacityRule::Separate {
-            input: input_limit,
-            output,
-        } => {
-            let reserved_output = reserved_output.ok_or(EvaluationFailure::ArithmeticOverflow)?;
-            let input_available = input_limit.lower_bound();
-            let output_available = output.lower_bound();
-            let overflow = ContextOverflow {
-                shared: None,
-                input: (input_upper > input_available).then_some(LimitOverflow {
-                    required: input_upper,
-                    available: input_available,
-                }),
-                output: (reserved_output > output_available).then_some(LimitOverflow {
-                    required: reserved_output,
-                    available: output_available,
-                }),
-            };
-            if overflow.input.is_some() || overflow.output.is_some() {
-                return Err(EvaluationFailure::Overflow(overflow));
-            }
-            Ok(ContextHeadroom::Separate {
-                input: qualify(
-                    input_available - input_upper,
-                    input_limit.is_exact() && input.is_exact(),
-                ),
-                output: qualify(output_available - reserved_output, output.is_exact()),
-            })
-        }
-        CapacityRule::SharedWindowWithOutputCap { total, output } => {
-            let reserved_output = reserved_output.ok_or(EvaluationFailure::ArithmeticOverflow)?;
-            let required = input_upper
-                .checked_add(reserved_output)
-                .ok_or(EvaluationFailure::ArithmeticOverflow)?;
-            let total_available = total.lower_bound();
-            let output_available = output.lower_bound();
-            let overflow = ContextOverflow {
-                shared: (required > total_available).then_some(LimitOverflow {
-                    required,
-                    available: total_available,
-                }),
-                input: None,
-                output: (reserved_output > output_available).then_some(LimitOverflow {
-                    required: reserved_output,
-                    available: output_available,
-                }),
-            };
-            if overflow.shared.is_some() || overflow.output.is_some() {
-                return Err(EvaluationFailure::Overflow(overflow));
-            }
-            Ok(ContextHeadroom::SharedWithOutputCap {
-                shared: qualify(
-                    total_available - required,
-                    total.is_exact() && input.is_exact(),
-                ),
-                output: qualify(output_available - reserved_output, output.is_exact()),
-            })
-        }
+    let maximum_projected_input = rule.input_ceiling();
+    if input_upper > maximum_projected_input {
+        return Err(ContextOverflow {
+            input: LimitOverflow {
+                required: input_upper,
+                available: maximum_projected_input,
+            },
+        });
     }
-}
-
-const fn qualify(value: u64, exact: bool) -> QualifiedTokens {
-    if exact {
-        QualifiedTokens::Exact(value)
-    } else {
-        QualifiedTokens::GuaranteedMinimum(value)
-    }
+    Ok(ContextHeadroom::ProviderReservedInput {
+        input: QualifiedTokens::GuaranteedMinimum(maximum_projected_input - input_upper),
+    })
 }
 
 fn validate_label(value: &str, field: &'static str) -> Result<(), ContextContractError> {

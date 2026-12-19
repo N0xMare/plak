@@ -3,9 +3,9 @@
 #![cfg(feature = "openai-native-auth")]
 
 use plakous_model::{
-    CachePolicy, ContextAdmissionRequirement, CredentialSelectionId, LocalDurabilityDisposition,
-    ModelAdapterProfileId, OutputBoundDisposition, OutputPolicy, ParallelToolDisposition,
-    ProtocolId, ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
+    CachePolicy, CredentialSelectionId, LocalDurabilityDisposition, ModelAdapterProfileId,
+    OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, ProtocolId,
+    ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
     ProviderRouteSelection, ProviderStorageDisposition, ReasoningEffortDisposition,
     ReasoningIncludeDisposition, ReasoningSummaryDisposition, ReplayDisposition,
     ResponseStateDisposition, RetentionDisposition, RouteId, SelectedProviderConfiguration,
@@ -109,7 +109,6 @@ fn selected_configuration(
                 revision,
             },
             response_state: ResponseStateDisposition::Stateless,
-            context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
             local_durability: LocalDurabilityDisposition::Ephemeral,
         },
     )

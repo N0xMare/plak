@@ -173,20 +173,6 @@ impl AgentBuilder {
                 maximum_projected_input,
                 ..
             } => Some((reported_context_window, maximum_projected_input)),
-            CapacityRule::SharedWindow { total }
-            | CapacityRule::SharedWindowWithOutputCap { total, .. } => {
-                let reserved = u64::from(
-                    self.request_policy
-                        .generation_limits()
-                        .max_output_tokens()?
-                        .get(),
-                );
-                Some((
-                    Some(total.lower_bound()),
-                    total.lower_bound().saturating_sub(reserved),
-                ))
-            }
-            CapacityRule::Separate { input, .. } => Some((None, input.lower_bound())),
             _ => None,
         }
     }

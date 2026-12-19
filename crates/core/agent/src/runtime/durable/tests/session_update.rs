@@ -583,7 +583,6 @@ pub(super) fn session_update_builder(
         authority,
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     Ok(AgentBuilder::new(configured, registry, workspace)
         .request_policy(AgentRequestPolicy::new(

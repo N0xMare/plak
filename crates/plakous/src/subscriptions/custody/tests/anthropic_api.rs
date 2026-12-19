@@ -9,10 +9,10 @@ use std::sync::Arc;
 
 use futures_util::StreamExt as _;
 use plakous_model::{
-    CachePolicy, ConfiguredLanguageModel, ContextAdmissionRequirement, LocalDurabilityDisposition,
-    ModelAdapterProfileId, OutputBoundDisposition, OutputPolicy, ParallelToolDisposition,
-    ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderStorageDisposition,
-    ReasoningEffort, ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningPolicy,
+    CachePolicy, ConfiguredLanguageModel, LocalDurabilityDisposition, ModelAdapterProfileId,
+    OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, ProviderBehaviorConfiguration,
+    ProviderProfileRevisionId, ProviderStorageDisposition, ReasoningEffort,
+    ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningPolicy,
     ReasoningSummaryDisposition, ReplayDisposition, ResponseStateDisposition, RetentionDisposition,
     SystemClock, ToolChoice, ToolPresentationMode,
 };
@@ -121,7 +121,6 @@ fn behavior() -> TestResult<ProviderBehaviorConfiguration> {
             revision: ProviderProfileRevisionId::new("messages-local-retention-v1")?,
         },
         response_state: ResponseStateDisposition::Stateless,
-        context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
         local_durability: LocalDurabilityDisposition::Ephemeral,
     })
 }
@@ -153,7 +152,6 @@ async fn dispatch(configured: &ConfiguredLanguageModel) -> TestResult {
                 effort: Some(ReasoningEffort::Low),
             })
             .tool_choice(ToolChoice::None)
-            .context_admission_requirement(ContextAdmissionRequirement::AnyBounded)
     })
     .await?;
     let mut stream = call.start(context).await?;
@@ -293,7 +291,6 @@ async fn a_relayed_round_recovers_from_the_v3_journal_and_cancels_unclaimed() ->
                 effort: Some(ReasoningEffort::Low),
             })
             .tool_choice(ToolChoice::None)
-            .context_admission_requirement(ContextAdmissionRequirement::AnyBounded)
     })
     .await?;
     let prepared = call.record().clone();
@@ -350,7 +347,6 @@ async fn a_relayed_round_recovers_from_the_v3_journal_and_cancels_unclaimed() ->
                 effort: Some(ReasoningEffort::Low),
             })
             .tool_choice(ToolChoice::None)
-            .context_admission_requirement(ContextAdmissionRequirement::AnyBounded)
     })
     .await?;
     let prepared = call.record().clone();

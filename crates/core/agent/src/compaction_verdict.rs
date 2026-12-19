@@ -107,10 +107,7 @@ impl CompactionVerdict {
 #[must_use]
 pub(crate) fn input_headroom_tokens(headroom: ContextHeadroom) -> u64 {
     match headroom {
-        ContextHeadroom::ProviderReservedInput { input }
-        | ContextHeadroom::Shared(input)
-        | ContextHeadroom::Separate { input, .. } => input.value(),
-        ContextHeadroom::SharedWithOutputCap { shared, .. } => shared.value(),
+        ContextHeadroom::ProviderReservedInput { input } => input.value(),
         _ => 0,
     }
 }

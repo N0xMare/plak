@@ -574,8 +574,7 @@ pub async fn configure<H: SetupHost>(
     let policy = AgentRequestPolicy::new(
         GenerationLimits::new(effective.output_bound.bound(), Vec::new()).map_err(refused)?,
         reasoning,
-    )
-    .with_context_admission_requirement(effective.context_evidence_requirement);
+    );
     // The settings revision is pinned, so the trigger is fixed for the line.
     let trigger = line.compaction_trigger_percent;
     let mut builder = AgentBuilder::new(configured, registry, workspace)

@@ -22,14 +22,13 @@ use crate::seam::RouteModel;
 use crate::transport::{Limits, Origin, RouteTransport};
 use plakous_model::{
     Capability, CapabilityConstraints, CapabilitySet, CapacityCertificate, CapacityRule, Clock,
-    CompiledProviderConfiguration, ConfiguredLanguageModel, ContextAdmissionRequirement,
-    ContextContract, ContextEvidenceSource, CountCertificateKind, CredentialSelectionId, Digest,
-    DigestDomain, EvidenceFreshness, FactProvenance, FactSource, FeatureSupport, LanguageModel,
-    LocalDurabilityDisposition, MeasurementCertificate, ModelAdapterProfileId, ModelFamilyId,
-    ModelId, OutputBoundDisposition, ProtocolId, ProviderAuthorityClassId,
-    ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderRouteSelection,
-    ProviderSemanticEvidence, ReasoningEffort, ReasoningEffortDisposition, ResolvedModelDescriptor,
-    ResolvedProviderAuthorityBinding, RouteId, RuntimeModelAuthority,
+    CompiledProviderConfiguration, ConfiguredLanguageModel, ContextContract, ContextEvidenceSource,
+    CountCertificateKind, CredentialSelectionId, Digest, DigestDomain, EvidenceFreshness,
+    FactProvenance, FactSource, FeatureSupport, LanguageModel, LocalDurabilityDisposition,
+    MeasurementCertificate, ModelAdapterProfileId, ModelFamilyId, ModelId, OutputBoundDisposition,
+    ProtocolId, ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
+    ProviderRouteSelection, ProviderSemanticEvidence, ReasoningEffort, ReasoningEffortDisposition,
+    ResolvedModelDescriptor, ResolvedProviderAuthorityBinding, RouteId, RuntimeModelAuthority,
     SelectedProviderConfiguration, StandardIntegrationAuthority, Support, Timestamp,
     ToolPresentationMode,
 };
@@ -589,7 +588,6 @@ impl XaiPlatformModel {
         if xai_platform_selection_for(model, behavior.clone())? != selected
             || !listing::effort_admitted(model, effort)
             || behavior.tool_mode != ToolPresentationMode::Direct
-            || behavior.context_evidence_requirement != ContextAdmissionRequirement::AnyBounded
             || behavior.local_durability != LocalDurabilityDisposition::DurableRequired
             || !listing::capacity_admitted(model, maximum_input.get(), output.get())
         {

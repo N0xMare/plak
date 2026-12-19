@@ -434,7 +434,7 @@ pub enum PreparedCacheUse {
 }
 
 validated_struct! {
-    /// Complete prepared token projection plus an optional release-verified count fact.
+    /// Complete prepared token projection plus an optional count observation.
     ///
     /// The projection identity is derived from the exact credential-free wire body,
     /// not from a caller estimate or a generic canonical request.
@@ -728,13 +728,6 @@ pub enum PreparedOutputLimitSource {
         /// Lowering implementation revision which enforces the field.
         lowering_revision: String,
     },
-    /// Exact descriptor-owned evidence certifies a provider hard cap.
-    ReleaseVerifiedHardCap {
-        /// Identity of the reviewed exact-scope certificate.
-        certificate: Digest,
-        /// Complete descriptor/route/authority/model/revision scope identity.
-        scope: Digest,
-    },
 }
 
 validated_struct! {
@@ -756,11 +749,6 @@ validated_struct! {
                 validate_preparation_label(wire_field)
                     .and_then(|()| validate_preparation_label(lowering_revision))
                     .and_then(|()| validate_prepared_digest(*wire_digest, DigestDomain::Blob))
-                    .map_err(serde::de::Error::custom)?;
-            }
-            PreparedOutputLimitSource::ReleaseVerifiedHardCap { certificate, scope } => {
-                validate_prepared_digest(*certificate, DigestDomain::ContextBudget)
-                    .and_then(|()| validate_prepared_digest(*scope, DigestDomain::ContextBudget))
                     .map_err(serde::de::Error::custom)?;
             }
         }
@@ -798,41 +786,6 @@ impl PreparedOutputLimit {
                 wire_digest,
                 lowering_revision,
             },
-        )
-    }
-
-    /// Records an exact-scope provider hard-cap certificate.
-    ///
-    /// The descriptor contract remains the authority for whether the named
-    /// certificate actually certifies this token cap. Context admission checks
-    /// that fact again before using it as a reservation.
-    ///
-    /// # Errors
-    ///
-    /// Rejects stale/foreign authority, invalid revisions, or certificate
-    /// identities outside the context-budget domain.
-    pub fn release_verified_hard_cap(
-        tokens: NonZeroU32,
-        certificate: Digest,
-        descriptor: &ResolvedModelDescriptor,
-        context: &ModelPreparationContext,
-        protocol_family: &ProtocolId,
-        lowering_revision: &str,
-        projection_revision: &str,
-        accounting_revision: &str,
-    ) -> Result<Self, PreparedCallError> {
-        validate_prepared_digest(certificate, DigestDomain::ContextBudget)?;
-        let scope = prepared_output_scope_identity(
-            descriptor,
-            context,
-            protocol_family,
-            lowering_revision,
-            projection_revision,
-            accounting_revision,
-        )?;
-        Self::seal(
-            tokens,
-            PreparedOutputLimitSource::ReleaseVerifiedHardCap { certificate, scope },
         )
     }
 
@@ -1027,93 +980,6 @@ impl fmt::Debug for ModelPreparationError {
                 .finish(),
         }
     }
-}
-
-#[derive(Serialize)]
-struct PreparedOutputScopeContent<'a> {
-    descriptor_binding: Digest,
-    protocol_family: &'a ProtocolId,
-    dialect: &'a ProtocolId,
-    route: &'a RouteId,
-    authority_class: Digest,
-    requested_model: &'a ModelId,
-    effective_model: &'a ModelId,
-    adapter: &'a ModelAdapterProfileId,
-    lowering_revision: &'a str,
-    projection_revision: &'a str,
-    accounting_revision: &'a str,
-}
-
-fn prepared_output_scope_identity(
-    descriptor: &ResolvedModelDescriptor,
-    context: &ModelPreparationContext,
-    protocol_family: &ProtocolId,
-    lowering_revision: &str,
-    projection_revision: &str,
-    accounting_revision: &str,
-) -> Result<Digest, PreparedCallError> {
-    context
-        .authority
-        .validate(descriptor, context.prepared_at)
-        .map_err(PreparedCallError::RuntimeAuthority)?;
-    let descriptor_binding =
-        descriptor
-            .binding_digest()
-            .map_err(|_| PreparedCallError::ScopeDrift {
-                field: "descriptor binding",
-            })?;
-    prepared_output_scope_identity_from_axes(
-        descriptor_binding,
-        protocol_family,
-        descriptor.protocol(),
-        descriptor.route(),
-        context.authority.authority_class_binding()?,
-        descriptor.requested_model(),
-        descriptor
-            .reported_model()
-            .unwrap_or(descriptor.requested_model()),
-        descriptor.profile(),
-        lowering_revision,
-        projection_revision,
-        accounting_revision,
-    )
-}
-
-fn prepared_output_scope_identity_from_axes(
-    descriptor_binding: Digest,
-    protocol_family: &ProtocolId,
-    dialect: &ProtocolId,
-    route: &RouteId,
-    authority_class: Digest,
-    requested_model: &ModelId,
-    effective_model: &ModelId,
-    adapter: &ModelAdapterProfileId,
-    lowering_revision: &str,
-    projection_revision: &str,
-    accounting_revision: &str,
-) -> Result<Digest, PreparedCallError> {
-    validate_preparation_label(lowering_revision)?;
-    validate_preparation_label(projection_revision)?;
-    validate_preparation_label(accounting_revision)?;
-    let content = PreparedOutputScopeContent {
-        descriptor_binding,
-        protocol_family,
-        dialect,
-        route,
-        authority_class,
-        requested_model,
-        effective_model,
-        adapter,
-        lowering_revision,
-        projection_revision,
-        accounting_revision,
-    };
-    let bytes = serde_json::to_vec(&content).map_err(|_| PreparedCallError::Serialization)?;
-    Ok(Digest::sha256(
-        DigestDomain::ContextBudget,
-        10,
-        &[b"plakous-model/prepared-output-scope-v1", &bytes],
-    )?)
 }
 
 pub(super) fn validate_prepared_digest(

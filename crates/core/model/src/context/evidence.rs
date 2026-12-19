@@ -11,44 +11,6 @@ use super::{
     validate_evidence_authority, validate_label,
 };
 
-/// A safe capacity limit.
-///
-/// Admission may use the numeric value in either case. A lower bound only
-/// authorizes a qualified minimum headroom; it must never be presented as an
-/// exact provider capacity.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[non_exhaustive]
-pub enum SafeLimit {
-    /// The exact limit is known for the certified scope.
-    Exact(u64),
-    /// The real limit is guaranteed to be at least this value.
-    GuaranteedLowerBound(u64),
-}
-
-impl SafeLimit {
-    /// Returns the value safe for admission.
-    #[must_use]
-    pub const fn lower_bound(self) -> u64 {
-        match self {
-            Self::Exact(value) | Self::GuaranteedLowerBound(value) => value,
-        }
-    }
-
-    /// Reports whether the limit is exact.
-    #[must_use]
-    pub const fn is_exact(self) -> bool {
-        matches!(self, Self::Exact(_))
-    }
-
-    fn validate(self, field: &'static str) -> Result<(), ContextContractError> {
-        if self.lower_bound() == 0 {
-            Err(ContextContractError::ZeroLimit { field })
-        } else {
-            Ok(())
-        }
-    }
-}
-
 /// How a model accounts for input and output capacity.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[non_exhaustive]
@@ -74,25 +36,6 @@ pub enum CapacityRule {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         auto_compact_input: Option<u64>,
     },
-    /// Input and output consume one shared window.
-    SharedWindow {
-        /// Total input-plus-output capacity.
-        total: SafeLimit,
-    },
-    /// Input and output have independently enforced capacities.
-    Separate {
-        /// Input capacity.
-        input: SafeLimit,
-        /// Output capacity.
-        output: SafeLimit,
-    },
-    /// Input and output share a window and output also has its own cap.
-    SharedWindowWithOutputCap {
-        /// Total input-plus-output capacity.
-        total: SafeLimit,
-        /// Independent output cap.
-        output: SafeLimit,
-    },
 }
 
 impl CapacityRule {
@@ -100,61 +43,52 @@ impl CapacityRule {
     /// publishes a trigger distinct from the admitted ceiling.
     #[must_use]
     pub const fn auto_compact_input(self) -> Option<u64> {
-        match self {
-            Self::ProviderReservedInput {
-                auto_compact_input, ..
-            } => auto_compact_input,
-            _ => None,
-        }
+        let Self::ProviderReservedInput {
+            auto_compact_input, ..
+        } = self;
+        auto_compact_input
     }
 
-    /// Input ceiling before any shared-window output reservation.
+    /// The admitted input ceiling.
     #[must_use]
     pub const fn input_ceiling(self) -> u64 {
+        let Self::ProviderReservedInput {
+            maximum_projected_input,
+            ..
+        } = self;
+        maximum_projected_input
+    }
+
+    /// Raw context window when reported, else the input ceiling.
+    const fn window(self) -> u64 {
         match self {
+            Self::ProviderReservedInput {
+                reported_context_window: Some(window),
+                ..
+            } => window,
             Self::ProviderReservedInput {
                 maximum_projected_input,
                 ..
             } => maximum_projected_input,
-            Self::SharedWindow { total } | Self::SharedWindowWithOutputCap { total, .. } => {
-                total.lower_bound()
-            }
-            Self::Separate { input, .. } => input.lower_bound(),
         }
     }
 
     /// Floor-aware trigger for the admitted input envelope, including fold output.
     #[must_use]
-    pub fn compaction_trigger_tokens(
-        self,
-        reserved_output: u64,
-        stable_prefix_tokens: u64,
-        summary_tokens: u64,
-    ) -> u64 {
-        self.compaction_trigger_with_policy(
-            reserved_output,
-            stable_prefix_tokens,
-            summary_tokens,
-            None,
-            None,
-        )
+    pub fn compaction_trigger_tokens(self, stable_prefix_tokens: u64, summary_tokens: u64) -> u64 {
+        self.compaction_trigger_with_policy(stable_prefix_tokens, summary_tokens, None, None)
     }
 
     /// Schedules with live route defaults and a host override, neither of which is capacity evidence.
     #[must_use]
     pub fn compaction_trigger_with_policy(
         self,
-        reserved_output: u64,
         stable_prefix_tokens: u64,
         summary_tokens: u64,
         reference_trigger: Option<u64>,
         trigger_percent: Option<u8>,
     ) -> u64 {
-        let reserved = match self {
-            Self::SharedWindow { .. } | Self::SharedWindowWithOutputCap { .. } => reserved_output,
-            _ => 0,
-        };
-        let ceiling = self.input_ceiling().saturating_sub(reserved);
+        let ceiling = self.input_ceiling();
         let headroom = summary_tokens
             .saturating_add(4096)
             .max(ceiling.div_ceil(10));
@@ -169,13 +103,7 @@ impl CapacityRule {
         let Some(percent @ 1..=100) = trigger_percent else {
             return default;
         };
-        let window = match self {
-            Self::ProviderReservedInput {
-                reported_context_window: Some(window),
-                ..
-            } => window,
-            _ => self.input_ceiling(),
-        };
+        let window = self.window();
         let percent = u64::from(percent);
         let target = (window / 100) * percent + (window % 100) * percent / 100;
         if target >= default {
@@ -188,38 +116,25 @@ impl CapacityRule {
     }
 
     fn validate(self) -> Result<(), ContextContractError> {
-        match self {
-            Self::ProviderReservedInput {
-                reported_context_window,
-                maximum_projected_input,
-                auto_compact_input,
-            } => {
-                if maximum_projected_input == 0 {
-                    Err(ContextContractError::ZeroLimit {
-                        field: "provider-reserved input",
-                    })
-                } else if reported_context_window
-                    .is_some_and(|window| window < maximum_projected_input)
-                    || auto_compact_input.is_some_and(|tokens| {
-                        tokens == 0
-                            || reported_context_window
-                                .map_or(tokens > maximum_projected_input, |window| tokens > window)
-                    })
-                {
-                    Err(ContextContractError::InvalidCapacityRelationship)
-                } else {
-                    Ok(())
-                }
-            }
-            Self::SharedWindow { total } => total.validate("shared window"),
-            Self::Separate { input, output } => {
-                input.validate("input capacity")?;
-                output.validate("output capacity")
-            }
-            Self::SharedWindowWithOutputCap { total, output } => {
-                total.validate("shared window")?;
-                output.validate("output capacity")
-            }
+        let Self::ProviderReservedInput {
+            reported_context_window,
+            maximum_projected_input,
+            auto_compact_input,
+        } = self;
+        if maximum_projected_input == 0 {
+            Err(ContextContractError::ZeroLimit {
+                field: "provider-reserved input",
+            })
+        } else if reported_context_window.is_some_and(|window| window < maximum_projected_input)
+            || auto_compact_input.is_some_and(|tokens| {
+                tokens == 0
+                    || reported_context_window
+                        .map_or(tokens > maximum_projected_input, |window| tokens > window)
+            })
+        {
+            Err(ContextContractError::InvalidCapacityRelationship)
+        } else {
+            Ok(())
         }
     }
 }
@@ -261,8 +176,6 @@ impl StandardIntegrationAuthority {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub enum ContextEvidenceClass {
-    /// Release-owned exact-scope evidence satisfying the release contract.
-    ReleaseVerified,
     /// An authenticated, revision-pinned reference-client operating envelope.
     /// This is explicitly not a provider hard-cap or capacity guarantee.
     ReferenceClientEnvelope {
@@ -316,12 +229,8 @@ fn declaration_revision<'de, D: Deserializer<'de>>(decoder: D) -> Result<String,
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[non_exhaustive]
 pub enum ContextEvidenceSource {
-    /// A reviewed, versioned built-in catalog row.
-    BuiltInCatalog,
     /// Authenticated discovery scoped to one non-secret authority binding.
     AuthenticatedDiscovery,
-    /// A release-owned certificate backed by a checked evidence corpus.
-    ReleaseCertificate,
     /// A bounded capacity declaration supplied by the caller.
     CallerDeclaration,
 }
@@ -453,46 +362,6 @@ struct CapacityCertificateContent<'a> {
 }
 
 impl CapacityCertificate {
-    /// Creates a versioned capacity certificate.
-    ///
-    /// Authenticated discovery must name the exact non-secret account or
-    /// credential-authority binding and must expire.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for invalid labels, limits, discovery scope, or digest
-    /// construction.
-    pub fn new(
-        _authority: &StandardIntegrationAuthority,
-        evidence_id: impl Into<String>,
-        revision: impl Into<String>,
-        source: ContextEvidenceSource,
-        rule: CapacityRule,
-        authority_binding: Option<Digest>,
-        freshness: EvidenceFreshness,
-    ) -> Result<Self, ContextContractError> {
-        let evidence_id = evidence_id.into();
-        let revision = revision.into();
-        validate_label(&evidence_id, "capacity evidence ID")?;
-        validate_label(&revision, "capacity evidence revision")?;
-        rule.validate()?;
-        if source == ContextEvidenceSource::AuthenticatedDiscovery
-            && (authority_binding.is_none() || freshness.expires_at().is_none())
-        {
-            return Err(ContextContractError::UnscopedDiscovery);
-        }
-        Self::with_evidence_class(
-            evidence_id,
-            revision,
-            source,
-            rule,
-            authority_binding,
-            freshness,
-            ContextEvidenceClass::ReleaseVerified,
-            None,
-        )
-    }
-
     /// Creates authenticated reference-client-envelope input-envelope evidence.
     ///
     /// # Errors
@@ -581,13 +450,6 @@ impl CapacityCertificate {
         rule.validate()?;
         validate_evidence_authority(source, authority_binding, freshness)?;
         match &evidence_class {
-            ContextEvidenceClass::ReleaseVerified => {
-                if matches!(rule, CapacityRule::ProviderReservedInput { .. })
-                    || non_guarantee_disposition.is_some()
-                {
-                    return Err(ContextContractError::EvidenceClassMismatch);
-                }
-            }
             ContextEvidenceClass::ReferenceClientEnvelope {
                 reference_revision, ..
             } => {
@@ -659,7 +521,7 @@ impl CapacityCertificate {
         self.source
     }
 
-    /// Returns the release-verified accounting rule.
+    /// Returns the capacity rule.
     #[must_use]
     pub const fn rule(&self) -> CapacityRule {
         self.rule
@@ -700,17 +562,6 @@ impl CapacityCertificate {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[non_exhaustive]
 pub enum CountCertificateKind {
-    /// An exact tokenizer over the complete family-lowered projection.
-    ExactTokenizer,
-    /// An exact provider count endpoint for the complete projection.
-    ExactProviderCounter,
-    /// Provider-reported usage for this identical already-bound projection.
-    ExactProviderUsage,
-    /// A conservative algorithm certified by a release-owned proof corpus.
-    ReleaseVerifiedUpperBound {
-        /// Immutable identity of the conformance/proof corpus.
-        corpus: Digest,
-    },
     /// A conservative complete-prepared-projection observation pinned to an
     /// authenticated reference-client receipt.
     ReferenceClientEnvelopeUpperBound {
@@ -860,11 +711,6 @@ impl MeasurementCertificate {
         validate_label(&method, "measurement method")?;
         validate_label(&method_revision, "measurement method revision")?;
         validate_evidence_authority(source, authority_binding, freshness)?;
-        if matches!(kind, CountCertificateKind::ReleaseVerifiedUpperBound { .. })
-            && source != ContextEvidenceSource::ReleaseCertificate
-        {
-            return Err(ContextContractError::UpperBoundNotReleaseVerified);
-        }
         if matches!(
             kind,
             CountCertificateKind::ReferenceClientEnvelopeUpperBound { .. }
@@ -931,7 +777,7 @@ impl MeasurementCertificate {
         self.source
     }
 
-    /// Returns the release-verified count behavior.
+    /// Returns the count behavior.
     #[must_use]
     pub const fn kind(&self) -> CountCertificateKind {
         self.kind
@@ -995,7 +841,6 @@ struct ContextContractContent<'a> {
 
 #[derive(Serialize)]
 enum SemanticContextEvidenceClass<'a> {
-    ReleaseVerified,
     ReferenceClientEnvelope {
         reference_revision: &'a str,
     },
@@ -1007,10 +852,6 @@ enum SemanticContextEvidenceClass<'a> {
 
 #[derive(Serialize)]
 enum SemanticCountCertificateKind {
-    ExactTokenizer,
-    ExactProviderCounter,
-    ExactProviderUsage,
-    ReleaseVerifiedUpperBound { corpus: Digest },
     ReferenceClientEnvelopeUpperBound,
     CustomEnvelopeUpperBound,
 }
@@ -1078,19 +919,6 @@ impl ContextContract {
             }
         }
         match capacity.evidence_class() {
-            ContextEvidenceClass::ReleaseVerified => {
-                if matches!(capacity.rule(), CapacityRule::ProviderReservedInput { .. })
-                    || measurements.iter().any(|measurement| {
-                        matches!(
-                            measurement.kind(),
-                            CountCertificateKind::ReferenceClientEnvelopeUpperBound { .. }
-                                | CountCertificateKind::CustomEnvelopeUpperBound { .. }
-                        )
-                    })
-                {
-                    return Err(ContextContractError::EvidenceClassMismatch);
-                }
-            }
             ContextEvidenceClass::ReferenceClientEnvelope {
                 catalog_receipt, ..
             } => {
@@ -1221,7 +1049,6 @@ fn context_contract_semantic_identity(
     measurements: &[MeasurementCertificate],
 ) -> Result<Digest, ContextContractError> {
     let evidence_class = match capacity.evidence_class() {
-        ContextEvidenceClass::ReleaseVerified => SemanticContextEvidenceClass::ReleaseVerified,
         ContextEvidenceClass::ReferenceClientEnvelope {
             reference_revision, ..
         } => SemanticContextEvidenceClass::ReferenceClientEnvelope { reference_revision },
@@ -1251,18 +1078,6 @@ fn context_contract_semantic_identity(
             method_revision: measurement.method_revision(),
             source: measurement.source(),
             kind: match measurement.kind() {
-                CountCertificateKind::ExactTokenizer => {
-                    SemanticCountCertificateKind::ExactTokenizer
-                }
-                CountCertificateKind::ExactProviderCounter => {
-                    SemanticCountCertificateKind::ExactProviderCounter
-                }
-                CountCertificateKind::ExactProviderUsage => {
-                    SemanticCountCertificateKind::ExactProviderUsage
-                }
-                CountCertificateKind::ReleaseVerifiedUpperBound { corpus } => {
-                    SemanticCountCertificateKind::ReleaseVerifiedUpperBound { corpus }
-                }
                 CountCertificateKind::ReferenceClientEnvelopeUpperBound { .. } => {
                     SemanticCountCertificateKind::ReferenceClientEnvelopeUpperBound
                 }

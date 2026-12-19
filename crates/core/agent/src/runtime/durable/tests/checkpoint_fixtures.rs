@@ -14,7 +14,6 @@ pub(super) fn recovery_session_builder(
         authority,
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
     )
     .expect("valid configured recovery session model");
     AgentBuilder::new(configured, registry, workspace)

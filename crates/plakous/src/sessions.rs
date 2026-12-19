@@ -135,7 +135,7 @@ pub struct SessionInputWindow {
     pub route: String,
     /// Reported total window, if known.
     pub total_window: Option<u64>,
-    /// Input ceiling after the configured output reservation, if known.
+    /// Provider-reserved input ceiling, if known.
     pub admitted_input: Option<u64>,
 }
 
@@ -191,8 +191,8 @@ impl SessionRuntimeBinding {
         self.builder = plakous_agent::internal::select_runner_backend(self.builder, backend);
         self
     }
-    /// The configured route's total window (when reported) and input ceiling,
-    /// after this builder's shared-window output reservation. This advisory
+    /// The configured route's total window (when reported) and its
+    /// provider-reserved input ceiling. This advisory
     /// snapshot is not request admission or a token measurement.
     #[must_use]
     pub fn input_window(&self) -> SessionInputWindow {

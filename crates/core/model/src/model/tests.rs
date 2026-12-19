@@ -273,44 +273,6 @@ fn cache_affinity_roundtrip_recomputes_binding_and_redacts_debug()
     Ok(())
 }
 
-#[test]
-fn release_verified_output_hard_cap_binds_stable_exact_scope()
--> Result<(), Box<dyn std::error::Error>> {
-    let descriptor = authority_descriptor()?;
-    let authority = RuntimeModelAuthority::new(
-        &descriptor,
-        authority_binding(b"account-a")?,
-        authority_binding(b"credential-a")?,
-        1,
-        Timestamp::new(1, 0)?,
-        Some(Timestamp::new(10, 0)?),
-    )?;
-    let context = ModelPreparationContext::new(authority, Timestamp::new(2, 0)?);
-    let certificate = Digest::sha256(DigestDomain::ContextBudget, 1, &[b"hard-cap"])?;
-    let limit = PreparedOutputLimit::release_verified_hard_cap(
-        NonZeroU32::new(64).ok_or("nonzero output")?,
-        certificate,
-        &descriptor,
-        &context,
-        descriptor.protocol(),
-        "lowering-1",
-        "projection-1",
-        "accounting-1",
-    )?;
-    assert!(matches!(
-        limit.source(),
-        PreparedOutputLimitSource::ReleaseVerifiedHardCap {
-            certificate: found,
-            ..
-        } if *found == certificate
-    ));
-    assert_eq!(
-        serde_json::from_slice::<PreparedOutputLimit>(&serde_json::to_vec(&limit)?)?,
-        limit
-    );
-    Ok(())
-}
-
 fn measured_token_projection() -> Result<PreparedTokenProjection, Box<dyn std::error::Error>> {
     let descriptor = authority_descriptor()?;
     let authority = RuntimeModelAuthority::new(

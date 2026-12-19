@@ -189,7 +189,6 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
                 authority.clone(),
                 &registry,
                 LocalDurabilityDisposition::DurableRequired,
-                ContextAdmissionRequirement::AnyBounded,
             )?;
             Ok(
                 AgentBuilder::new(configured, registry.clone(), workspace.clone())

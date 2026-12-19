@@ -206,11 +206,7 @@ fn has_zero_headroom(status: &ContextStatus) -> bool {
     match status.kind() {
         ContextStatusKind::WouldOverflow(_) | ContextStatusKind::ProtectedOverflow(_) => true,
         ContextStatusKind::Fits {
-            headroom:
-                ContextHeadroom::Shared(tokens)
-                | ContextHeadroom::ProviderReservedInput { input: tokens }
-                | ContextHeadroom::Separate { input: tokens, .. }
-                | ContextHeadroom::SharedWithOutputCap { shared: tokens, .. },
+            headroom: ContextHeadroom::ProviderReservedInput { input: tokens },
         } => tokens.value() == 0,
         _ => false,
     }

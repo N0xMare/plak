@@ -17,25 +17,25 @@ use std::time::Instant;
 use plakous::model::{
     Actor, AttemptId, BranchId, CachePolicy, CanonicalHistory, Capability, CapabilityConstraints,
     CapabilitySet, CapacityCertificate, CapacityRule, CompiledProviderConfiguration,
-    ConfiguredTool, ContentBlock, ContextAdmissionRequirement, ContextContract,
-    ContextEvidenceSource, ContextStatusKind, ConversationItem, ConversationView,
-    CountCertificateKind, CountObservation, CredentialSelectionId, Digest, DigestDomain,
-    EffectiveProviderConfiguration, EntryId, EvidenceFreshness, FactProvenance, FactSource,
-    FamilyPolicyEnvelope, FeatureSupport, GenerationLimits, HistorySegment, HistorySegmentKind,
-    InstructionBlock, InstructionSource, LocalDurabilityDisposition, MeasurementCertificate,
-    ModelAdapterProfileId, ModelCacheAffinity, ModelFamilyId, ModelId, ModelImplementationIdentity,
-    ModelPreparationContext, ModelRequest, NamespaceId, NativeOptions, OutputBoundDisposition,
-    OutputPolicy, ParallelToolDisposition, PreparedCacheUse, PreparedCallRecord,
-    PreparedModelProjection, PreparedOutputLimit, PreparedTokenProjection, ProtocolId, Provenance,
-    ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
-    ProviderRouteSelection, ProviderSemanticEvidence, ProviderStorageDisposition, ReasoningEffort,
+    ConfiguredTool, ContentBlock, ContextContract, ContextEvidenceSource, ContextStatusKind,
+    ConversationItem, ConversationView, CountCertificateKind, CountObservation,
+    CredentialSelectionId, Digest, DigestDomain, EffectiveProviderConfiguration, EntryId,
+    EvidenceFreshness, FactProvenance, FactSource, FamilyPolicyEnvelope, FeatureSupport,
+    GenerationLimits, HistorySegment, HistorySegmentKind, InstructionBlock, InstructionSource,
+    LocalDurabilityDisposition, MeasurementCertificate, ModelAdapterProfileId, ModelCacheAffinity,
+    ModelFamilyId, ModelId, ModelImplementationIdentity, ModelPreparationContext, ModelRequest,
+    NamespaceId, NativeOptions, OutputBoundDisposition, OutputPolicy, ParallelToolDisposition,
+    PreparedCacheUse, PreparedCallRecord, PreparedModelProjection, PreparedOutputLimit,
+    PreparedTokenProjection, ProtocolId, Provenance, ProviderAuthorityClassId,
+    ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderRouteSelection,
+    ProviderSemanticEvidence, ProviderStorageDisposition, ReasoningEffort,
     ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningPolicy,
     ReasoningSummaryDisposition, ReplayDisposition, RequestMetadata, ResolvedModelDescriptor,
     ResolvedProviderAuthorityBinding, ResponseStateDisposition, RetentionDisposition, RouteId,
-    RunId, RuntimeModelAuthority, SafeLimit, SelectedProviderConfiguration, SessionId,
-    StableRequestPrefix, Support, TextBlock, TextPhase, Timestamp, ToolChoice, ToolConcurrency,
-    ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract, TurnId,
-    WorkingProjection, WorkingProjectionLimits,
+    RunId, RuntimeModelAuthority, SelectedProviderConfiguration, SessionId, StableRequestPrefix,
+    Support, TextBlock, TextPhase, Timestamp, ToolChoice, ToolConcurrency, ToolDefinition,
+    ToolEffect, ToolInputContract, ToolName, ToolOutputContract, TurnId, WorkingProjection,
+    WorkingProjectionLimits,
 };
 use plakous::tools::{ArgumentLimits, SchemaLimits, ValidatedToolSchema};
 use plakous_model::StandardIntegrationAuthority;
@@ -224,7 +224,7 @@ fn emit_metadata() {
                 "capacity_evidence_corpus": {
                     "revision": CAPACITY_EVIDENCE_CORPUS_REVISION,
                     "identity": capacity_evidence_corpus_identity().ok(),
-                    "binding": "supplementary benchmark-fixture provenance; the public BuiltInCatalog capacity certificate does not carry a corpus field",
+                    "binding": "supplementary benchmark-fixture provenance; the public custom-envelope capacity certificate does not carry a corpus field",
                 },
                 "token_unit": "one byte of the complete credential-free synthetic wire body",
                 "claim": "fixture-only algebra evidence; not provider capacity, tokenizer, cache, or live-support evidence",
@@ -818,9 +818,6 @@ impl StableFixture {
         let measurement = status
             .measurement()
             .ok_or("missing synthetic measurement")?;
-        let reservation = status
-            .reservation()
-            .ok_or("missing synthetic output reservation")?;
         assert_eq!(scope.protocol_family().as_str(), PROTOCOL_FAMILY);
         assert_eq!(scope.lowering_revision(), LOWERING_REVISION);
         assert_eq!(scope.projection_revision(), PROJECTION_REVISION);
@@ -843,13 +840,6 @@ impl StableFixture {
             MEASUREMENT_CERTIFICATE_REVISION
         );
         assert_eq!(measurement.bound().upper_bound(), wire_size);
-        assert!(measurement.bound().is_exact());
-        assert_eq!(reservation.tokens(), u64::from(max_output_tokens.get()));
-        assert_eq!(reservation.revision(), RESERVATION_REVISION);
-        assert_eq!(
-            reservation.prepared_output_limit(),
-            projection.output_limit().expect("output limit").identity()
-        );
         let record = PreparedCallRecord::for_prepared(
             &self.descriptor,
             &plan,
@@ -898,7 +888,7 @@ impl StableFixture {
                     "evidence_source": capacity.evidence_source(),
                     "supplementary_fixture_evidence_corpus_revision": CAPACITY_EVIDENCE_CORPUS_REVISION,
                     "supplementary_fixture_evidence_corpus_identity": capacity_evidence_corpus_identity()?,
-                    "corpus_binding_scope": "benchmark provenance only; not encoded by this BuiltInCatalog capacity-certificate API",
+                    "corpus_binding_scope": "benchmark provenance only; not encoded by this custom-envelope capacity-certificate API",
                 },
                 "measurement": {
                     "identity": measurement.identity(),
@@ -908,12 +898,6 @@ impl StableFixture {
                     "method": measurement.method(),
                     "method_revision": measurement.method_revision(),
                     "bound": measurement.bound(),
-                },
-                "output_reservation": {
-                    "identity": reservation.identity(),
-                    "tokens": reservation.tokens(),
-                    "revision": reservation.revision(),
-                    "prepared_output_limit_identity": reservation.prepared_output_limit(),
                 },
                 "context_status": {
                     "identity": status.identity(),
@@ -961,31 +945,37 @@ fn descriptor(namespace: NamespaceId) -> BenchResult<ResolvedModelDescriptor> {
     .map(|capability| (capability, native.clone()))
     .collect();
     let freshness = EvidenceFreshness::new(observed_at, None)?;
+    let class = RuntimeModelAuthority::authority_class_for(
+        fixture_digest(DigestDomain::ModelBinding, b"perf-project-account")?,
+        fixture_digest(DigestDomain::ModelBinding, b"perf-project-credential")?,
+    )?;
+    let declaration = fixture_digest(DigestDomain::ModelBinding, b"perf-project-declaration")?;
     let contract = ContextContract::new(
         ProtocolId::new(PROTOCOL_FAMILY)?,
         ACCOUNTING_REVISION,
         PROJECTION_REVISION,
         RESERVATION_REVISION,
-        CapacityCertificate::new(
-            &standard,
+        CapacityCertificate::custom_envelope(
             CAPACITY_EVIDENCE_ID,
             CAPACITY_EVIDENCE_REVISION,
-            ContextEvidenceSource::BuiltInCatalog,
-            CapacityRule::SharedWindow {
-                total: SafeLimit::Exact(8 * 1024 * 1024),
+            CapacityRule::ProviderReservedInput {
+                reported_context_window: None,
+                maximum_projected_input: 8 * 1024 * 1024,
+                auto_compact_input: None,
             },
-            None,
+            class,
             freshness,
+            declaration,
+            CAPACITY_EVIDENCE_REVISION,
         )?,
-        vec![MeasurementCertificate::standard(
-            &standard,
+        vec![MeasurementCertificate::new(
             MEASUREMENT_CERTIFICATE_ID,
             MEASUREMENT_CERTIFICATE_REVISION,
             "perf-synthetic-complete-wire-byte-counter",
             ACCOUNTING_REVISION,
-            ContextEvidenceSource::BuiltInCatalog,
-            CountCertificateKind::ExactTokenizer,
-            None,
+            ContextEvidenceSource::CallerDeclaration,
+            CountCertificateKind::CustomEnvelopeUpperBound { declaration },
+            Some(class),
             freshness,
         )?],
     )?;
@@ -1042,7 +1032,6 @@ fn provider_configuration(
             revision: ProviderProfileRevisionId::new("perf-project-retention-v1")?,
         },
         response_state: ResponseStateDisposition::Stateless,
-        context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
         local_durability: LocalDurabilityDisposition::Ephemeral,
     };
     let selected = SelectedProviderConfiguration::new(

@@ -14,15 +14,14 @@ use crate::{
     RuntimeRevalidationWitness,
 };
 use plakous_model::{
-    Actor, CachePolicy, CapabilitySet, CompactionBlock, ContentBlock, ContextAdmissionRequirement,
-    ConversationItem, CredentialSelectionId, EffectiveProviderConfiguration, EntryId,
-    FamilyPolicyEnvelope, GenerationLimits, HistorySegmentKind, LocalDurabilityDisposition,
-    ModelAdapterProfileId, ModelId, ModelImplementationIdentity, NativeOptions,
-    OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, Provenance,
-    ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
-    ProviderRouteSelection, ProviderSemanticEvidence, ProviderStorageDisposition,
-    ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningPolicy,
-    ReasoningSummaryDisposition, ReplayDisposition, ResolvedModelDescriptor,
+    Actor, CachePolicy, CapabilitySet, CompactionBlock, ContentBlock, ConversationItem,
+    CredentialSelectionId, EffectiveProviderConfiguration, EntryId, FamilyPolicyEnvelope,
+    GenerationLimits, HistorySegmentKind, LocalDurabilityDisposition, ModelAdapterProfileId,
+    ModelId, ModelImplementationIdentity, NativeOptions, OutputBoundDisposition, OutputPolicy,
+    ParallelToolDisposition, Provenance, ProviderAuthorityClassId, ProviderBehaviorConfiguration,
+    ProviderProfileRevisionId, ProviderRouteSelection, ProviderSemanticEvidence,
+    ProviderStorageDisposition, ReasoningEffortDisposition, ReasoningIncludeDisposition,
+    ReasoningPolicy, ReasoningSummaryDisposition, ReplayDisposition, ResolvedModelDescriptor,
     ResolvedProviderAuthorityBinding, ResponseStateDisposition, RetentionDisposition,
     RuntimeModelAuthority, SelectedProviderConfiguration, TextBlock, ToolCallBlock, ToolCallState,
     ToolChoice, ToolCorrelation, ToolExecutionOwner, ToolName,
@@ -205,7 +204,6 @@ fn provider_configuration_with_bound(
             revision: ProviderProfileRevisionId::new("manifest-retention-v1")?,
         },
         response_state: ResponseStateDisposition::Stateless,
-        context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
         local_durability: LocalDurabilityDisposition::DurableRequired,
     };
     let selected = SelectedProviderConfiguration::new(

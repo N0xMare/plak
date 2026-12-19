@@ -457,11 +457,8 @@ impl OpenAiPlatformModel {
             return Err(Build::NonProductionAuthority);
         }
         let d = local.descriptor();
-        let invalid = |_| Build::Configuration;
         let behavior = selected.behavior();
         let context = d.context_contract().ok_or(Build::Configuration)?;
-        d.preflight_context_admission_requirement(behavior.context_evidence_requirement)
-            .map_err(invalid)?;
         if local
             .selected_configuration(behavior.clone())
             .map_err(|_| Build::Configuration)?

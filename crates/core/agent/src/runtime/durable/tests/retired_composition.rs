@@ -37,7 +37,6 @@ fn builder(
         authority,
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
         1,
         ReasoningEffortDisposition::Disabled,
         None,

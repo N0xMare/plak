@@ -79,16 +79,16 @@ fn process_full_output_paths_survive_clipping_and_withholding()
 fn reserved_input_headroom_charges_one_token_per_byte() {
     let remaining_tokens = OBSERVATION_BUDGET_RESERVE_TOKENS + 16_000;
     let bytes = observation_bytes_from_headroom(ContextHeadroom::ProviderReservedInput {
-        input: QualifiedTokens::Exact(remaining_tokens),
+        input: QualifiedTokens::GuaranteedMinimum(remaining_tokens),
     });
     assert_eq!(bytes, 16_000);
 }
 
 #[test]
 fn an_unanchored_estimate_grants_half_its_estimated_headroom() {
-    let headroom = ContextHeadroom::Shared(QualifiedTokens::Exact(
-        OBSERVATION_BUDGET_RESERVE_TOKENS + 64_000,
-    ));
+    let headroom = ContextHeadroom::ProviderReservedInput {
+        input: QualifiedTokens::GuaranteedMinimum(OBSERVATION_BUDGET_RESERVE_TOKENS + 64_000),
+    };
     assert_eq!(
         super::observation_bytes_for_sent_status(headroom, false),
         64_000
@@ -114,8 +114,9 @@ fn zero_capacity_keeps_a_body_no_larger_than_the_withheld_notice() {
 
 #[test]
 fn forty_kilobyte_code_result_is_clipped_at_conservative_headroom() {
-    let bytes =
-        observation_bytes_from_headroom(ContextHeadroom::Shared(QualifiedTokens::Exact(36_000)));
+    let bytes = observation_bytes_from_headroom(ContextHeadroom::ProviderReservedInput {
+        input: QualifiedTokens::GuaranteedMinimum(36_000),
+    });
     let mut budget = super::ObservationBudget::new(bytes, None);
     let body = "x".repeat(40_000);
     let clipped = budget.clip_text(&body);

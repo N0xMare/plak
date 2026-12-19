@@ -12,18 +12,17 @@ use plakous_model::SystemClock;
 use plakous_model::{
     CachePolicy, Capability, CapabilityConstraints, CapabilitySet, CapacityCertificate,
     CapacityRule, Clock, CompiledProviderConfiguration, ConfiguredLanguageModel, ConfiguredTool,
-    ContextAdmissionRequirement, ContextContract, ContextEvidenceSource, CountCertificateKind,
-    CredentialSelectionId, Digest, DigestDomain, EffectiveProviderConfiguration, EvidenceFreshness,
-    FactProvenance, FactSource, FamilyPolicyEnvelope, FeatureSupport, LocalDurabilityDisposition,
-    MeasurementCertificate, ModelAdapterProfileId, ModelFamilyId, ModelId,
-    ModelImplementationIdentity, NamespaceId, OutputBoundDisposition, OutputPolicy,
-    ParallelToolDisposition, ProcessingTierDisposition, ProtocolId, ProviderAuthorityClassId,
-    ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderRouteSelection,
-    ProviderSemanticEvidence, ProviderStorageDisposition, ReasoningEffortDisposition,
-    ReasoningIncludeDisposition, ReasoningSummaryDisposition, ReplayDisposition,
-    ResolvedModelDescriptor, ResolvedProviderAuthorityBinding, ResponseStateDisposition,
-    RetentionDisposition, RouteId, RuntimeModelAuthority, SelectedProviderConfiguration, Support,
-    Timestamp, ToolChoice, ToolPresentationMode,
+    ContextContract, ContextEvidenceSource, CountCertificateKind, CredentialSelectionId, Digest,
+    DigestDomain, EffectiveProviderConfiguration, EvidenceFreshness, FactProvenance, FactSource,
+    FamilyPolicyEnvelope, FeatureSupport, LocalDurabilityDisposition, MeasurementCertificate,
+    ModelAdapterProfileId, ModelFamilyId, ModelId, ModelImplementationIdentity, NamespaceId,
+    OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, ProcessingTierDisposition,
+    ProtocolId, ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
+    ProviderRouteSelection, ProviderSemanticEvidence, ProviderStorageDisposition,
+    ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningSummaryDisposition,
+    ReplayDisposition, ResolvedModelDescriptor, ResolvedProviderAuthorityBinding,
+    ResponseStateDisposition, RetentionDisposition, RouteId, RuntimeModelAuthority,
+    SelectedProviderConfiguration, Support, Timestamp, ToolChoice, ToolPresentationMode,
 };
 use thiserror::Error;
 use zeroize::Zeroizing;
@@ -400,7 +399,6 @@ impl ChatClient {
                 revision: ProviderProfileRevisionId::new("operator-managed-v1")?,
             },
             response_state: ResponseStateDisposition::Stateless,
-            context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
             local_durability: durability,
         };
         let dialect = vec![

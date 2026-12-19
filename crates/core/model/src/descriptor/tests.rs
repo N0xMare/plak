@@ -147,7 +147,7 @@ fn plan_digest_binds_request_content_without_reserializing_it()
     assert_eq!(base.version(), 5);
     assert_eq!(
         base.to_string(),
-        "d0de8788c5741838bfa8236184ea161a243f937a0aa6dd82dbef78611632f62b",
+        "d6e42ff2dfc4122eb2c99c0eb5330ef1b54060560917bb303e5b7ca98aefcb9a",
         "the plan digest is part of the runtime format epoch"
     );
     assert_eq!(plan(image_view(image, true, limits)?, 3)?, base);

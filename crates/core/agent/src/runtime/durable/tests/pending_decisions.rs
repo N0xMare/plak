@@ -144,7 +144,6 @@ fn durable_decision_builder_at(
         authority,
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     Ok(AgentBuilder::new(configured, registry, workspace)
         .request_policy(AgentRequestPolicy::new(
@@ -314,7 +313,6 @@ fn v2_direct_builder(
         authority,
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
         1,
         ReasoningEffortDisposition::Disabled,
         None,

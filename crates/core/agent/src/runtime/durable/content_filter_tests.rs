@@ -22,7 +22,6 @@ async fn crash_after_guidance_retains_one_instruction_without_redispatch() -> Te
             authority.clone(),
             &registry,
             LocalDurabilityDisposition::DurableRequired,
-            ContextAdmissionRequirement::AnyBounded,
         )?;
         Ok(AgentBuilder::new(configured, registry, workspace.clone())
             .request_policy(AgentRequestPolicy::new(

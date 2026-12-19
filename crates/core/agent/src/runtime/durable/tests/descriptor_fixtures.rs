@@ -139,7 +139,6 @@ pub(super) fn configured_test_model(
     authority: RuntimeModelAuthority,
     registry: &FrozenToolRegistry,
     durability: LocalDurabilityDisposition,
-    context_evidence_requirement: ContextAdmissionRequirement,
 ) -> TestResult<ConfiguredLanguageModel> {
     configured_test_model_for_operation(
         model,
@@ -147,7 +146,6 @@ pub(super) fn configured_test_model(
         authority,
         registry,
         durability,
-        context_evidence_requirement,
         1,
         ReasoningEffortDisposition::Disabled,
     )
@@ -159,7 +157,6 @@ fn configured_test_model_with_family_revision(
     authority: RuntimeModelAuthority,
     registry: &FrozenToolRegistry,
     durability: LocalDurabilityDisposition,
-    context_evidence_requirement: ContextAdmissionRequirement,
     family_revision: u32,
 ) -> TestResult<ConfiguredLanguageModel> {
     configured_test_model_for_operation(
@@ -168,7 +165,6 @@ fn configured_test_model_with_family_revision(
         authority,
         registry,
         durability,
-        context_evidence_requirement,
         family_revision,
         ReasoningEffortDisposition::Disabled,
     )
@@ -184,7 +180,6 @@ pub(super) fn configured_test_model_for_operation(
     authority: RuntimeModelAuthority,
     registry: &FrozenToolRegistry,
     durability: LocalDurabilityDisposition,
-    context_evidence_requirement: ContextAdmissionRequirement,
     family_revision: u32,
     reasoning_effort: ReasoningEffortDisposition,
 ) -> TestResult<ConfiguredLanguageModel> {
@@ -194,7 +189,6 @@ pub(super) fn configured_test_model_for_operation(
         authority,
         registry,
         durability,
-        context_evidence_requirement,
         family_revision,
         reasoning_effort,
         None,
@@ -213,7 +207,6 @@ pub(super) fn configured_test_model_for_operation_with_tools(
     authority: RuntimeModelAuthority,
     registry: &FrozenToolRegistry,
     durability: LocalDurabilityDisposition,
-    context_evidence_requirement: ContextAdmissionRequirement,
     family_revision: u32,
     reasoning_effort: ReasoningEffortDisposition,
     configured_tool_names: Option<&[&str]>,
@@ -226,7 +219,6 @@ pub(super) fn configured_test_model_for_operation_with_tools(
         authority,
         registry,
         durability,
-        context_evidence_requirement,
         family_revision,
         reasoning_effort,
         configured_tool_names,
@@ -246,7 +238,6 @@ pub(super) fn configured_test_model_with_output_bound(
     authority: RuntimeModelAuthority,
     registry: &FrozenToolRegistry,
     durability: LocalDurabilityDisposition,
-    context_evidence_requirement: ContextAdmissionRequirement,
     family_revision: u32,
     reasoning_effort: ReasoningEffortDisposition,
     configured_tool_names: Option<&[&str]>,
@@ -288,7 +279,6 @@ pub(super) fn configured_test_model_with_output_bound(
             revision: ProviderProfileRevisionId::new("agent-test-retention-v1")?,
         },
         response_state: ResponseStateDisposition::Stateless,
-        context_evidence_requirement,
         local_durability: durability,
     };
     let selected = SelectedProviderConfiguration::new(
@@ -359,50 +349,6 @@ pub(super) fn configured_test_model_with_output_bound(
     }
 }
 
-pub(super) fn reference_client_envelope_test_descriptor(
-    route: &str,
-) -> TestResult<ResolvedModelDescriptor> {
-    let base = durable_test_descriptor(route)?;
-    let authority = artifact_authority(&base, 1)?;
-    let authority_binding = authority.authority_class_binding()?;
-    let freshness = EvidenceFreshness::new(Timestamp::new(1, 0)?, Some(Timestamp::new(20, 0)?))?;
-    let receipt = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"agent-reference-catalog"])?;
-    let contract = ContextContract::new(
-        base.protocol().clone(),
-        "artifact-accounting-v1",
-        "artifact-projection-v1",
-        "artifact-reservation-v1",
-        CapacityCertificate::reference_client_envelope(
-            &plakous_model::StandardIntegrationAuthority::release_owned(),
-            "agent-scripted-capacity",
-            "agent-reference-v1",
-            CapacityRule::ProviderReservedInput {
-                reported_context_window: Some(1_000_000),
-                maximum_projected_input: 1_000_000,
-                auto_compact_input: None,
-            },
-            authority_binding,
-            freshness,
-            receipt,
-            "agent-reference-v1",
-        )?,
-        vec![MeasurementCertificate::standard(
-            &plakous_model::StandardIntegrationAuthority::release_owned(),
-            "agent-scripted-counter",
-            "agent-scripted-exact-v1",
-            "agent-scripted-complete-projection",
-            "agent-scripted-method-v1",
-            ContextEvidenceSource::AuthenticatedDiscovery,
-            CountCertificateKind::ReferenceClientEnvelopeUpperBound {
-                catalog_receipt: receipt,
-            },
-            Some(authority_binding),
-            freshness,
-        )?],
-    )?;
-    Ok(base.with_context_contract(contract))
-}
-
 pub(super) fn durable_test_builder(
     workspace: Arc<WorkspacePolicy>,
     registry: FrozenToolRegistry,
@@ -468,7 +414,6 @@ pub(super) fn durable_test_builder_with_family_revision(
         authority,
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
         family_revision,
     )?;
     let mut builder = AgentBuilder::new(configured, registry, workspace)
@@ -508,7 +453,6 @@ fn configured_runtime_authority_binds_effective_configuration_identity() -> Test
         authority.clone(),
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     let best_effort = configured_test_model(
         model,
@@ -516,7 +460,6 @@ fn configured_runtime_authority_binds_effective_configuration_identity() -> Test
         authority.clone(),
         &registry,
         LocalDurabilityDisposition::BestEffort,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
 
     let required_binding = validate_configuration_runtime_authority(
@@ -618,15 +561,8 @@ fn artifact_test_builder_with_durability(
     let authority = model.authority.clone();
     let model: Arc<dyn LanguageModel> = model;
     let registry = ToolRegistryBuilder::default().freeze();
-    let configured = configured_test_model(
-        model,
-        descriptor,
-        authority,
-        &registry,
-        durability,
-        ContextAdmissionRequirement::AnyBounded,
-    )
-    .expect("valid configured artifact test model");
+    let configured = configured_test_model(model, descriptor, authority, &registry, durability)
+        .expect("valid configured artifact test model");
     AgentBuilder::new(configured, registry, workspace)
         .request_policy(AgentRequestPolicy::new(
             GenerationLimits::new(NonZeroU32::new(128), Vec::new())

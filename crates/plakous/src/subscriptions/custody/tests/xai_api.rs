@@ -8,12 +8,12 @@ use std::sync::Arc;
 
 use futures_util::StreamExt as _;
 use plakous_model::{
-    CachePolicy, ConfiguredLanguageModel, ContextAdmissionRequirement, FixedClock,
-    LocalDurabilityDisposition, ModelAdapterProfileId, OutputBoundDisposition, OutputPolicy,
-    ParallelToolDisposition, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
-    ProviderStorageDisposition, ReasoningEffort, ReasoningEffortDisposition,
-    ReasoningIncludeDisposition, ReasoningPolicy, ReasoningSummaryDisposition, ReplayDisposition,
-    ResponseStateDisposition, RetentionDisposition, Timestamp, ToolChoice, ToolPresentationMode,
+    CachePolicy, ConfiguredLanguageModel, FixedClock, LocalDurabilityDisposition,
+    ModelAdapterProfileId, OutputBoundDisposition, OutputPolicy, ParallelToolDisposition,
+    ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderStorageDisposition,
+    ReasoningEffort, ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningPolicy,
+    ReasoningSummaryDisposition, ReplayDisposition, ResponseStateDisposition, RetentionDisposition,
+    Timestamp, ToolChoice, ToolPresentationMode,
 };
 use plakous_providers::auth::api_key::{CredentialProviderTag, StaticApiKeySource};
 use plakous_providers::auth::custody::{
@@ -130,7 +130,6 @@ fn selected() -> TestResult<plakous_model::SelectedProviderConfiguration> {
                     )?,
                 },
                 response_state: ResponseStateDisposition::Stateless,
-                context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
                 local_durability: LocalDurabilityDisposition::DurableRequired,
             },
         )?,
@@ -158,11 +157,9 @@ async fn configured(
 /// One Responses round.
 async fn dispatch(configured: &ConfiguredLanguageModel) -> TestResult {
     let (call, context) = super::key_call(configured, now()?, 128, |request| {
-        request
-            .reasoning(ReasoningPolicy::Enabled {
-                effort: Some(ReasoningEffort::Low),
-            })
-            .context_admission_requirement(ContextAdmissionRequirement::AnyBounded)
+        request.reasoning(ReasoningPolicy::Enabled {
+            effort: Some(ReasoningEffort::Low),
+        })
     })
     .await?;
     let mut stream = call.start(context).await?;

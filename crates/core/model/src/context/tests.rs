@@ -3,7 +3,6 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use proptest::prelude::*;
 use uuid::Uuid;
 
 use super::*;
@@ -101,62 +100,102 @@ fn text_item(value: u128, actor: Actor, text: &str) -> ConversationItem {
     .expect("item")
 }
 
-fn measurement_certificate(kind: CountCertificateKind) -> MeasurementCertificate {
-    let source = if matches!(kind, CountCertificateKind::ReleaseVerifiedUpperBound { .. }) {
-        ContextEvidenceSource::ReleaseCertificate
-    } else {
-        ContextEvidenceSource::BuiltInCatalog
-    };
-    let freshness = EvidenceFreshness::new(timestamp(1), Some(timestamp(100))).expect("freshness");
-    if matches!(kind, CountCertificateKind::CustomEnvelopeUpperBound { .. }) {
-        MeasurementCertificate::new(
-            "fixture-counter",
-            "cert-1",
-            "complete-projection-counter",
-            "method-1",
-            source,
-            kind,
-            None,
-            freshness,
-        )
-    } else {
-        MeasurementCertificate::standard(
-            &StandardIntegrationAuthority::release_owned(),
-            "fixture-counter",
-            "cert-1",
-            "complete-projection-counter",
-            "method-1",
-            source,
-            kind,
-            None,
-            freshness,
-        )
+fn fixture_freshness() -> EvidenceFreshness {
+    EvidenceFreshness::new(timestamp(1), Some(timestamp(100))).expect("freshness")
+}
+
+/// The authority class the fixture evidence is scoped to: `authority(b"account")`.
+fn fixture_authority_binding() -> Digest {
+    authority_class(authority(b"account"))
+}
+
+fn fixture_catalog_receipt() -> Digest {
+    authority(b"fixture-catalog-receipt")
+}
+
+fn fixture_rule(maximum_projected_input: u64) -> CapacityRule {
+    CapacityRule::ProviderReservedInput {
+        reported_context_window: None,
+        maximum_projected_input,
+        auto_compact_input: None,
     }
+}
+
+fn measurement_certificate() -> MeasurementCertificate {
+    MeasurementCertificate::standard(
+        &StandardIntegrationAuthority::release_owned(),
+        "fixture-counter",
+        "cert-1",
+        "complete-projection-counter",
+        "method-1",
+        ContextEvidenceSource::AuthenticatedDiscovery,
+        CountCertificateKind::ReferenceClientEnvelopeUpperBound {
+            catalog_receipt: fixture_catalog_receipt(),
+        },
+        Some(fixture_authority_binding()),
+        fixture_freshness(),
+    )
     .expect("measurement certificate")
 }
 
-fn contract(rule: CapacityRule, certificate: MeasurementCertificate) -> ContextContract {
+fn contract(maximum_projected_input: u64) -> ContextContract {
     ContextContract::new(
         ProtocolId::new("responses-family").expect("protocol family"),
         "accounting-1",
         "projection-1",
         "reservation-1",
-        CapacityCertificate::new(
+        CapacityCertificate::reference_client_envelope(
             &StandardIntegrationAuthority::release_owned(),
             "fixture-capacity",
             "capacity-1",
-            ContextEvidenceSource::BuiltInCatalog,
-            rule,
-            None,
-            EvidenceFreshness::new(timestamp(1), Some(timestamp(100))).expect("freshness"),
+            fixture_rule(maximum_projected_input),
+            fixture_authority_binding(),
+            fixture_freshness(),
+            fixture_catalog_receipt(),
+            "reference-1",
         )
         .expect("capacity certificate"),
-        vec![certificate],
+        vec![measurement_certificate()],
     )
     .expect("context contract")
 }
 
-fn descriptor(rule: CapacityRule, certificate: MeasurementCertificate) -> ResolvedModelDescriptor {
+/// A custom envelope bounds wire items by their bytes, not by the counter.
+fn custom_contract(maximum_projected_input: u64) -> ContextContract {
+    let declaration = authority(b"fixture-declaration");
+    ContextContract::new(
+        ProtocolId::new("responses-family").expect("protocol family"),
+        "accounting-1",
+        "projection-1",
+        "reservation-1",
+        CapacityCertificate::custom_envelope(
+            "fixture-capacity",
+            "capacity-1",
+            fixture_rule(maximum_projected_input),
+            fixture_authority_binding(),
+            fixture_freshness(),
+            declaration,
+            "declaration-1",
+        )
+        .expect("custom capacity certificate"),
+        vec![
+            MeasurementCertificate::new(
+                "fixture-counter",
+                "cert-1",
+                "complete-projection-counter",
+                "method-1",
+                ContextEvidenceSource::CallerDeclaration,
+                CountCertificateKind::CustomEnvelopeUpperBound { declaration },
+                Some(fixture_authority_binding()),
+                fixture_freshness(),
+            )
+            .expect("custom measurement certificate"),
+        ],
+    )
+    .expect("custom context contract")
+}
+
+fn descriptor(maximum_projected_input: u64) -> ResolvedModelDescriptor {
     let provenance = FactProvenance::new(FactSource::TestFixture, timestamp(1), None);
     let mut features = BTreeMap::new();
     features.insert(
@@ -177,7 +216,7 @@ fn descriptor(rule: CapacityRule, certificate: MeasurementCertificate) -> Resolv
         ModelAdapterProfileId::new("test-adapter").expect("adapter"),
         CapabilitySet::new(features, BTreeMap::new()),
     )
-    .with_context_contract(contract(rule, certificate))
+    .with_context_contract(contract(maximum_projected_input))
 }
 
 fn observation(tokens: u64) -> CountObservation {
@@ -249,12 +288,7 @@ fn item_status(
     binding: Digest,
     require_bound: bool,
 ) -> ContextStatus {
-    let descriptor = descriptor(
-        CapacityRule::SharedWindow {
-            total: SafeLimit::Exact(1_000_000),
-        },
-        measurement_certificate(CountCertificateKind::ExactTokenizer),
-    );
+    let descriptor = descriptor(1_000_000).with_context_contract(custom_contract(1_000_000));
     let request = request(Some(128_000));
     prepared_status(
         &descriptor,
@@ -334,17 +368,13 @@ fn only_a_declared_same_served_model_anchors_item_admission() {
         "messages": [{"role": "user", "content": "x".repeat(20_000)}]
     }));
     let declared = |served: &[&str]| {
-        descriptor(
-            CapacityRule::SharedWindow {
-                total: SafeLimit::Exact(1_000_000),
-            },
-            measurement_certificate(CountCertificateKind::ExactTokenizer),
-        )
-        .with_same_served_models(
-            served
-                .iter()
-                .map(|model| ModelId::new(*model).expect("model")),
-        )
+        descriptor(1_000_000)
+            .with_context_contract(custom_contract(1_000_000))
+            .with_same_served_models(
+                served
+                    .iter()
+                    .map(|model| ModelId::new(*model).expect("model")),
+            )
     };
     let measure = |descriptor: &ResolvedModelDescriptor, served: &str| {
         let binding = descriptor.semantic_binding_digest().expect("binding");
@@ -452,12 +482,7 @@ fn anchored_item_record() -> (
     ValidatedRequestPlan,
     PreparedCallRecord,
 ) {
-    let descriptor = descriptor(
-        CapacityRule::SharedWindow {
-            total: SafeLimit::Exact(1_000_000),
-        },
-        measurement_certificate(CountCertificateKind::ExactTokenizer),
-    );
+    let descriptor = descriptor(1_000_000);
     let request = request(Some(128_000));
     let (plan, _) = prepared(
         &descriptor,
@@ -590,8 +615,8 @@ fn the_persisted_item_reference_names_the_list_that_becomes_the_anchor() {
         (reference.to_string(), encoded.len(), golden.to_string()),
         (
             "8824bfb591859b265431cd2ee21fc5959bb3acdef792b978f0828e82085a7e17".to_owned(),
-            5488,
-            "3ad5f77bd6249d04c31986f002bf57720b325c52802e4fae9b9c5569594ad0c6".to_owned()
+            5478,
+            "efecb606ac23803ee41785d4fb8dfc1a88da1dd1d844b573d68aaf529b3d9dd8".to_owned()
         )
     );
 }
@@ -695,12 +720,7 @@ fn prepared_round_projects_the_sealed_fit_once_and_still_checks_first_dispatch()
 
 #[test]
 fn prepared_record_bound_counts_the_referenced_item_list_as_embedded() {
-    let descriptor = descriptor(
-        CapacityRule::SharedWindow {
-            total: SafeLimit::Exact(100_000_000),
-        },
-        measurement_certificate(CountCertificateKind::ExactTokenizer),
-    );
+    let descriptor = descriptor(100_000_000);
     let request = request(Some(128_000));
     let (plan, _) = prepared(
         &descriptor,
@@ -777,13 +797,10 @@ fn small_ceiling_trigger_caps_the_floor_and_catalog_limit_at_round_headroom() {
         maximum_projected_input: 20_000,
         auto_compact_input: Some(19_000),
     };
-    assert_eq!(rule.compaction_trigger_tokens(0, 6000, 8192), 15_904);
-    assert_eq!(rule.compaction_trigger_tokens(0, 1000, 1000), 15_904);
-    let rule = CapacityRule::SharedWindow {
-        total: SafeLimit::Exact(40_000),
-    };
-    assert_eq!(rule.compaction_trigger_tokens(0, 20_000, 8192), 32_288);
-    assert_eq!(rule.compaction_trigger_tokens(4096, 20_000, 8192), 31_808);
+    assert_eq!(rule.compaction_trigger_tokens(6000, 8192), 15_904);
+    assert_eq!(rule.compaction_trigger_tokens(1000, 1000), 15_904);
+    let rule = fixture_rule(40_000);
+    assert_eq!(rule.compaction_trigger_tokens(20_000, 8192), 32_288);
 }
 
 #[test]
@@ -938,16 +955,11 @@ fn unanchored_resume_import_and_model_switch_delegate_a_plausible_big_request() 
         let status = item_status(&input, anchor, binding, false);
         assert!(matches!(status.kind(), ContextStatusKind::Fits { .. }));
         assert!(status.uses_unanchored_estimate());
-        assert!(matches!(
-            status.admit_with_requirement(
-                &request(Some(128_000)),
-                ContextAdmissionRequirement::ReleaseVerifiedRequired
-            ),
-            Err(ContextAdmissionError::Unavailable(_))
-        ));
+        assert!(status.admit(&request(Some(128_000))).is_ok());
     }
+    // No output is reserved, so only an estimate beyond the ceiling overflows.
     let too_large = wire_input(
-        &serde_json::json!({"input":[{"role":"user","content":"x".repeat(900_000 * 4)}]}),
+        &serde_json::json!({"input":[{"role":"user","content":"x".repeat(1_000_000 * 4)}]}),
     );
     assert!(matches!(
         item_status(&too_large, None, binding, false).kind(),
@@ -979,7 +991,7 @@ fn fold_input_requires_a_bound_even_when_a_huge_tool_result_estimate_fits() {
 }
 
 #[test]
-fn requested_output_is_reserved_once_only_on_shared_windows() {
+fn requested_output_is_not_reserved_against_the_provider_reserved_input() {
     let binding = authority(b"binding");
     let input =
         wire_input(&serde_json::json!({"input":[{"role":"user","content":"q".repeat(900_000)}]}));
@@ -991,10 +1003,14 @@ fn requested_output_is_reserved_once_only_on_shared_windows() {
         input.clone(),
     )
     .expect("anchor");
+    // 1,000,000 minus 860,000 anchored and a 10,000 margin; the requested
+    // 128,000 output tokens take no share of the input envelope.
     assert!(matches!(
         item_status(&input, Some(&anchor), binding, false).kind(),
         ContextStatusKind::Fits {
-            headroom: ContextHeadroom::Shared(QualifiedTokens::GuaranteedMinimum(2000))
+            headroom: ContextHeadroom::ProviderReservedInput {
+                input: QualifiedTokens::GuaranteedMinimum(130_000)
+            }
         }
     ));
     assert!(
@@ -1004,8 +1020,10 @@ fn requested_output_is_reserved_once_only_on_shared_windows() {
                 maximum_projected_input: 1_000_000,
                 auto_compact_input: None
             },
-            CountBound::Exact(900_000),
-            Some(128_000)
+            CountBound::ReferenceClientEnvelopeUpperBound {
+                tokens: 900_000,
+                catalog_receipt: fixture_catalog_receipt(),
+            },
         )
         .is_ok()
     );
@@ -1072,7 +1090,7 @@ impl InspectingModel {
     fn new(descriptor: ResolvedModelDescriptor, observation: Option<CountObservation>) -> Self {
         let authority = RuntimeModelAuthority::new(
             &descriptor,
-            authority(b"inspection-account"),
+            authority(b"account"),
             credential_authority(),
             1,
             timestamp(1),
@@ -1195,12 +1213,7 @@ fn eligible_overflow_request() -> ModelRequest {
 
 #[test]
 fn ordinary_prepare_exposes_only_the_exact_admitted_status_identity_before_start() {
-    let descriptor = descriptor(
-        CapacityRule::SharedWindow {
-            total: SafeLimit::Exact(100),
-        },
-        measurement_certificate(CountCertificateKind::ExactTokenizer),
-    );
+    let descriptor = descriptor(100);
     let model = Arc::new(InspectingModel::new(descriptor, Some(observation(60))));
     let prepared = model.prepare(request(Some(20))).expect("fits");
     assert_eq!(model.prepares.load(Ordering::Acquire), 1);
@@ -1209,8 +1222,8 @@ fn ordinary_prepare_exposes_only_the_exact_admitted_status_identity_before_start
         prepared.record().context_status_identity().domain(),
         DigestDomain::ContextAdmission
     );
-    assert_eq!(prepared.record().context_status_identity().version(), 3);
-    assert_eq!(prepared.record().context_admission_identity().version(), 4);
+    assert_eq!(prepared.record().context_status_identity().version(), 6);
+    assert_eq!(prepared.record().context_admission_identity().version(), 7);
     assert_eq!(prepared.record().identity().version(), 9);
     let encoded = serde_json::to_vec(prepared.record()).expect("prepared record encode");
     assert!(encoded.len() <= MAX_PREPARED_CALL_RECORD_BYTES);
@@ -1228,12 +1241,7 @@ fn ordinary_prepare_exposes_only_the_exact_admitted_status_identity_before_start
 
 #[test]
 fn prepared_projection_binds_required_provider_configuration_ids() {
-    let descriptor = descriptor(
-        CapacityRule::SharedWindow {
-            total: SafeLimit::Exact(100),
-        },
-        measurement_certificate(CountCertificateKind::ExactTokenizer),
-    );
+    let descriptor = descriptor(100);
     let request = request(Some(20));
     let (plan, projection) = prepared(
         &descriptor,
@@ -1331,13 +1339,7 @@ fn ordinary_prepare_retains_complete_exact_status_for_every_denial_before_start(
         ModelErrorKind::InvalidRequest
     );
 
-    let overflow_descriptor = descriptor(
-        CapacityRule::Separate {
-            input: SafeLimit::Exact(50),
-            output: SafeLimit::Exact(10),
-        },
-        measurement_certificate(CountCertificateKind::ExactTokenizer),
-    );
+    let overflow_descriptor = descriptor(50);
     for (request, expected_protected) in [
         (eligible_overflow_request(), false),
         (request(Some(20)), true),
@@ -1385,7 +1387,6 @@ fn ordinary_prepare_retains_complete_exact_status_for_every_denial_before_start(
                 .upper_bound(),
             60
         );
-        assert_eq!(status.reservation().expect("reservation").tokens(), 20);
         let planner = status.planner_disposition().expect("planner disposition");
         match (
             expected_protected,
@@ -1421,17 +1422,12 @@ fn ordinary_prepare_retains_complete_exact_status_for_every_denial_before_start(
 
 #[test]
 fn exact_scope_and_attempt_metadata_exclusion_are_preserved() {
-    let descriptor = descriptor(
-        CapacityRule::SharedWindow {
-            total: SafeLimit::Exact(100),
-        },
-        measurement_certificate(CountCertificateKind::ExactTokenizer),
-    );
+    let descriptor = descriptor(100);
     let request = request(Some(20));
     let status = prepared_status(
         &descriptor,
         &request,
-        authority(b"account-a"),
+        authority(b"account"),
         Some(observation(70)),
         timestamp(2),
     );
@@ -1446,7 +1442,9 @@ fn exact_scope_and_attempt_metadata_exclusion_are_preserved() {
     assert!(matches!(
         status.kind(),
         ContextStatusKind::Fits {
-            headroom: ContextHeadroom::Shared(QualifiedTokens::Exact(10))
+            headroom: ContextHeadroom::ProviderReservedInput {
+                input: QualifiedTokens::GuaranteedMinimum(30)
+            }
         }
     ));
     assert!(status.planner_disposition().is_none());
@@ -1467,7 +1465,7 @@ fn exact_scope_and_attempt_metadata_exclusion_are_preserved() {
     let metadata_status = prepared_status(
         &descriptor,
         &metadata_only,
-        authority(b"account-a"),
+        authority(b"account"),
         Some(observation(70)),
         timestamp(2),
     );
@@ -1479,16 +1477,11 @@ fn exact_scope_and_attempt_metadata_exclusion_are_preserved() {
 /// bound without parts); the anchor never enters the status identity.
 #[test]
 fn status_occupancy_is_the_one_anchored_measure() {
-    let descriptor = descriptor(
-        CapacityRule::SharedWindow {
-            total: SafeLimit::Exact(100),
-        },
-        measurement_certificate(CountCertificateKind::ExactTokenizer),
-    );
+    let descriptor = descriptor(100);
     let status = prepared_status(
         &descriptor,
         &request(Some(20)),
-        authority(b"account-a"),
+        authority(b"account"),
         Some(observation(70)),
         timestamp(2),
     );
@@ -1529,13 +1522,7 @@ fn status_occupancy_is_the_one_anchored_measure() {
 /// anchor's scale instead of falling back to the measurement bound.
 #[test]
 fn an_admission_denial_carries_the_measured_input_parts() {
-    let overflow_descriptor = descriptor(
-        CapacityRule::Separate {
-            input: SafeLimit::Exact(50),
-            output: SafeLimit::Exact(10),
-        },
-        measurement_certificate(CountCertificateKind::ExactTokenizer),
-    );
+    let overflow_descriptor = descriptor(50);
     let body = format!(r#"{{"input":"{}"}}"#, "x".repeat(400));
     let parts = ContextInputParts::measure_wire(body.as_bytes()).expect("object body");
     let mut model = InspectingModel::new(overflow_descriptor, Some(observation(60)));
@@ -1560,39 +1547,29 @@ fn an_admission_denial_carries_the_measured_input_parts() {
 }
 
 #[test]
-fn release_verified_upper_bound_and_lower_capacity_never_claim_exact_headroom() {
-    let corpus =
-        Digest::sha256(DigestDomain::TokenMeasurement, 99, &[b"proof-corpus"]).expect("corpus");
-    let descriptor = descriptor(
-        CapacityRule::SharedWindowWithOutputCap {
-            total: SafeLimit::GuaranteedLowerBound(120),
-            output: SafeLimit::Exact(40),
-        },
-        measurement_certificate(CountCertificateKind::ReleaseVerifiedUpperBound { corpus }),
-    );
+fn reference_client_upper_bound_carries_its_receipt_and_never_claims_exact_headroom() {
+    let descriptor = descriptor(120);
     let request = request(Some(30));
     let status = prepared_status(
         &descriptor,
         &request,
-        authority(b"account-a"),
+        authority(b"account"),
         Some(observation(80)),
         timestamp(2),
     );
     let measurement = status.measurement().expect("measurement");
     assert!(matches!(
         measurement.bound(),
-        CountBound::ReleaseVerifiedUpperBound {
+        CountBound::ReferenceClientEnvelopeUpperBound {
             tokens: 80,
-            corpus: found,
-            ..
-        } if found == corpus
+            catalog_receipt: found,
+        } if found == fixture_catalog_receipt()
     ));
     assert!(matches!(
         status.kind(),
         ContextStatusKind::Fits {
-            headroom: ContextHeadroom::SharedWithOutputCap {
-                shared: QualifiedTokens::GuaranteedMinimum(10),
-                output: QualifiedTokens::Exact(10),
+            headroom: ContextHeadroom::ProviderReservedInput {
+                input: QualifiedTokens::GuaranteedMinimum(40)
             }
         }
     ));
@@ -1621,24 +1598,13 @@ fn missing_unknown_drifted_and_expired_evidence_fail_closed() {
         ModelAdapterProfileId::new("test-adapter").expect("adapter"),
         CapabilitySet::new(features, BTreeMap::new()),
     );
-    let missing = prepared_status(
-        &plain,
-        &request,
-        authority(b"account-a"),
-        None,
-        timestamp(2),
-    );
+    let missing = prepared_status(&plain, &request, authority(b"account"), None, timestamp(2));
     assert_eq!(
         missing.kind(),
         &ContextStatusKind::Unavailable(ContextUnavailable::ContractUnavailable)
     );
 
-    let descriptor = descriptor(
-        CapacityRule::SharedWindow {
-            total: SafeLimit::Exact(100),
-        },
-        measurement_certificate(CountCertificateKind::ExactTokenizer),
-    );
+    let descriptor = descriptor(100);
     for (candidate, expected) in [
         (
             CountObservation::new("unknown-counter", "cert-1", 50).expect("candidate"),
@@ -1652,7 +1618,7 @@ fn missing_unknown_drifted_and_expired_evidence_fail_closed() {
         let status = prepared_status(
             &descriptor,
             &request,
-            authority(b"account-a"),
+            authority(b"account"),
             Some(candidate),
             timestamp(2),
         );
@@ -1662,7 +1628,7 @@ fn missing_unknown_drifted_and_expired_evidence_fail_closed() {
     let expired = prepared_status(
         &descriptor,
         &request,
-        authority(b"account-a"),
+        authority(b"account"),
         Some(observation(50)),
         timestamp(100),
     );
@@ -1678,14 +1644,15 @@ fn missing_unknown_drifted_and_expired_evidence_fail_closed() {
 fn provider_reserved_input_requires_a_positive_ceiling_within_the_reported_window() {
     let freshness = EvidenceFreshness::new(timestamp(1), Some(timestamp(10))).expect("freshness");
     let certificate = |rule| {
-        CapacityCertificate::new(
+        CapacityCertificate::reference_client_envelope(
             &StandardIntegrationAuthority::release_owned(),
             "capacity",
             "1",
-            ContextEvidenceSource::BuiltInCatalog,
             rule,
-            None,
+            fixture_authority_binding(),
             freshness,
+            fixture_catalog_receipt(),
+            "reference-1",
         )
     };
     assert!(matches!(
@@ -1714,26 +1681,26 @@ fn compaction_trigger_uses_the_route_default_and_only_accepts_earlier_overrides(
         auto_compact_input: None,
     };
     // Claude's full window and other full-window provider-reserved routes use the generic fence.
-    assert_eq!(window.compaction_trigger_tokens(0, 0, 16_384), 900_000);
+    assert_eq!(window.compaction_trigger_tokens(0, 16_384), 900_000);
     assert_eq!(
-        window.compaction_trigger_with_policy(0, 0, 16_384, None, Some(85)),
+        window.compaction_trigger_with_policy(0, 16_384, None, Some(85)),
         850_000
     );
     assert_eq!(
-        window.compaction_trigger_with_policy(0, 0, 16_384, None, Some(100)),
+        window.compaction_trigger_with_policy(0, 16_384, None, Some(100)),
         900_000
     );
     // A reference trigger is independent of the generic default and is also lower-only.
     assert_eq!(
-        window.compaction_trigger_with_policy(0, 0, 16_384, Some(850_000), Some(90)),
+        window.compaction_trigger_with_policy(0, 16_384, Some(850_000), Some(90)),
         850_000
     );
     assert_eq!(
-        window.compaction_trigger_with_policy(0, 0, 16_384, Some(850_000), Some(80)),
+        window.compaction_trigger_with_policy(0, 16_384, Some(850_000), Some(80)),
         800_000
     );
     assert_eq!(
-        window.compaction_trigger_with_policy(0, 50_000, 16_384, None, Some(1)),
+        window.compaction_trigger_with_policy(50_000, 16_384, None, Some(1)),
         70_480
     );
     // Use the raw model window rather than the discounted envelope where available.
@@ -1743,19 +1710,17 @@ fn compaction_trigger_uses_the_route_default_and_only_accepts_earlier_overrides(
         auto_compact_input: None,
     };
     assert_eq!(
-        discounted.compaction_trigger_with_policy(0, 0, 16_384, None, Some(30)),
+        discounted.compaction_trigger_with_policy(0, 16_384, None, Some(30)),
         300_000
     );
     assert_eq!(
-        discounted.compaction_trigger_with_policy(0, 0, 16_384, None, Some(85)),
+        discounted.compaction_trigger_with_policy(0, 16_384, None, Some(85)),
         450_000
     );
-    // An early override cannot spend the shared-window output or summary reserve.
-    let shared = CapacityRule::SharedWindow {
-        total: SafeLimit::Exact(32_000),
-    };
+    // An early override cannot spend the summary reserve.
+    let small = fixture_rule(28_000);
     assert_eq!(
-        shared.compaction_trigger_with_policy(4_000, 14_000, 8192, None, Some(1)),
+        small.compaction_trigger_with_policy(14_000, 8192, None, Some(1)),
         15_712
     );
 }
@@ -1764,64 +1729,30 @@ fn compaction_trigger_uses_the_route_default_and_only_accepts_earlier_overrides(
 fn invalid_or_product_shaped_evidence_never_reaches_descriptor_authority() {
     let freshness = EvidenceFreshness::new(timestamp(1), Some(timestamp(10))).expect("freshness");
     assert!(matches!(
-        CapacityCertificate::new(
-            &StandardIntegrationAuthority::release_owned(),
+        CapacityCertificate::custom_envelope(
             "capacity",
             "1",
-            ContextEvidenceSource::BuiltInCatalog,
-            CapacityRule::SharedWindow {
-                total: SafeLimit::Exact(0)
-            },
-            None,
+            fixture_rule(0),
+            fixture_authority_binding(),
             freshness,
+            authority(b"declaration"),
+            "declaration-1",
         ),
         Err(ContextContractError::ZeroLimit { .. })
     ));
     assert_eq!(
-        CapacityCertificate::new(
+        CapacityCertificate::reference_client_envelope(
             &StandardIntegrationAuthority::release_owned(),
             "capacity",
             "1",
-            ContextEvidenceSource::AuthenticatedDiscovery,
-            CapacityRule::SharedWindow {
-                total: SafeLimit::Exact(1)
-            },
-            None,
-            freshness,
+            fixture_rule(1),
+            fixture_authority_binding(),
+            EvidenceFreshness::new(timestamp(1), None).expect("unexpiring freshness"),
+            fixture_catalog_receipt(),
+            "reference-1",
         ),
-        Err(ContextContractError::UnscopedDiscovery)
+        Err(ContextContractError::InvalidReferenceClientEnvelopeEvidence)
     );
-    assert_eq!(
-        CapacityCertificate::new(
-            &StandardIntegrationAuthority::release_owned(),
-            "capacity",
-            "1",
-            ContextEvidenceSource::BuiltInCatalog,
-            CapacityRule::SharedWindow {
-                total: SafeLimit::Exact(1)
-            },
-            Some(authority(b"foreign-authority")),
-            freshness,
-        ),
-        Err(ContextContractError::UnexpectedAuthorityBinding)
-    );
-    assert_eq!(
-        CapacityCertificate::new(
-            &StandardIntegrationAuthority::release_owned(),
-            "capacity",
-            "1",
-            ContextEvidenceSource::BuiltInCatalog,
-            CapacityRule::ProviderReservedInput {
-                reported_context_window: Some(1),
-                maximum_projected_input: 1,
-                auto_compact_input: None,
-            },
-            None,
-            freshness,
-        ),
-        Err(ContextContractError::EvidenceClassMismatch)
-    );
-    let corpus = Digest::sha256(DigestDomain::TokenMeasurement, 99, &[b"corpus"]).expect("corpus");
     assert_eq!(
         MeasurementCertificate::standard(
             &StandardIntegrationAuthority::release_owned(),
@@ -1829,12 +1760,30 @@ fn invalid_or_product_shaped_evidence_never_reaches_descriptor_authority() {
             "1",
             "bound",
             "1",
-            ContextEvidenceSource::BuiltInCatalog,
-            CountCertificateKind::ReleaseVerifiedUpperBound { corpus },
+            ContextEvidenceSource::AuthenticatedDiscovery,
+            CountCertificateKind::ReferenceClientEnvelopeUpperBound {
+                catalog_receipt: fixture_catalog_receipt(),
+            },
             None,
             freshness,
         ),
-        Err(ContextContractError::UpperBoundNotReleaseVerified)
+        Err(ContextContractError::UnscopedDiscovery)
+    );
+    assert_eq!(
+        MeasurementCertificate::standard(
+            &StandardIntegrationAuthority::release_owned(),
+            "counter",
+            "1",
+            "bound",
+            "1",
+            ContextEvidenceSource::CallerDeclaration,
+            CountCertificateKind::ReferenceClientEnvelopeUpperBound {
+                catalog_receipt: fixture_catalog_receipt(),
+            },
+            Some(fixture_authority_binding()),
+            freshness,
+        ),
+        Err(ContextContractError::InvalidReferenceClientEnvelopeEvidence)
     );
     assert!(
         serde_json::from_str::<ContextEvidenceSource>(r#""UserOverride""#).is_err(),
@@ -1843,45 +1792,13 @@ fn invalid_or_product_shaped_evidence_never_reaches_descriptor_authority() {
 }
 
 #[test]
-fn discovery_is_authority_scoped_and_explicit_reservation_is_mandatory() {
-    let account_a = authority(b"account-a");
-    let account_b = authority(b"account-b");
-    let discovery_capacity = CapacityCertificate::new(
-        &StandardIntegrationAuthority::release_owned(),
-        "discovered-capacity",
-        "1",
-        ContextEvidenceSource::AuthenticatedDiscovery,
-        CapacityRule::Separate {
-            input: SafeLimit::Exact(80),
-            output: SafeLimit::Exact(20),
-        },
-        Some(authority_class(account_a)),
-        EvidenceFreshness::new(timestamp(1), Some(timestamp(10))).expect("freshness"),
-    )
-    .expect("capacity");
-    let contract = ContextContract::new(
-        ProtocolId::new("responses-family").expect("family"),
-        "accounting-1",
-        "projection-1",
-        "reservation-1",
-        discovery_capacity,
-        vec![measurement_certificate(
-            CountCertificateKind::ExactProviderCounter,
-        )],
-    )
-    .expect("contract");
-    let descriptor = descriptor(
-        CapacityRule::SharedWindow {
-            total: SafeLimit::Exact(1),
-        },
-        measurement_certificate(CountCertificateKind::ExactProviderCounter),
-    )
-    .with_context_contract(contract);
-    let reserved_request = request(Some(10));
+fn discovery_is_authority_scoped() {
+    let descriptor = descriptor(80);
+    let request = request(Some(10));
     let foreign = prepared_status(
         &descriptor,
-        &reserved_request,
-        account_b,
+        &request,
+        authority(b"account-b"),
         Some(observation(40)),
         timestamp(2),
     );
@@ -1891,42 +1808,31 @@ fn discovery_is_authority_scoped_and_explicit_reservation_is_mandatory() {
             field: "capacity authority binding"
         })
     );
-
-    let without_reservation = prepared_status(
+    let scoped = prepared_status(
         &descriptor,
-        &request(None),
-        account_a,
+        &request,
+        authority(b"account"),
         Some(observation(40)),
         timestamp(2),
     );
-    assert_eq!(
-        without_reservation.kind(),
-        &ContextStatusKind::Unavailable(ContextUnavailable::ExplicitOutputReservationUnavailable)
-    );
+    assert!(matches!(scoped.kind(), ContextStatusKind::Fits { .. }));
 }
 
 #[test]
 fn overflow_uses_only_the_internally_derived_closed_history_plan() {
-    let descriptor = descriptor(
-        CapacityRule::Separate {
-            input: SafeLimit::Exact(50),
-            output: SafeLimit::Exact(10),
-        },
-        measurement_certificate(CountCertificateKind::ExactTokenizer),
-    );
+    let descriptor = descriptor(50);
     let protected_request = request(Some(20));
     let protected = prepared_status(
         &descriptor,
         &protected_request,
-        authority(b"account-a"),
+        authority(b"account"),
         Some(observation(60)),
         timestamp(2),
     );
     let ContextStatusKind::ProtectedOverflow(protected_overflow) = protected.kind() else {
         panic!("expected protected overflow")
     };
-    assert_eq!(protected_overflow.input().expect("input").required(), 60);
-    assert_eq!(protected_overflow.output().expect("output").required(), 20);
+    assert_eq!(protected_overflow.input().required(), 60);
     assert_eq!(
         protected.admit(&protected_request),
         Err(ContextAdmissionError::ProtectedOverflow(
@@ -1967,15 +1873,14 @@ fn overflow_uses_only_the_internally_derived_closed_history_plan() {
     let eligible = prepared_status(
         &descriptor,
         &eligible_request,
-        authority(b"account-a"),
+        authority(b"account"),
         Some(observation(60)),
         timestamp(2),
     );
     let ContextStatusKind::WouldOverflow(overflow) = eligible.kind() else {
         panic!("expected whole-group overflow")
     };
-    assert_eq!(overflow.input().expect("input").required(), 60);
-    assert_eq!(overflow.output().expect("output").required(), 20);
+    assert_eq!(overflow.input().required(), 60);
     let planner = eligible
         .planner_disposition()
         .expect("eligible planner disposition");
@@ -2083,18 +1988,12 @@ fn overflow_and_paid_cut_agree_with_large_steering_before_recent_exchanges() {
                 .collect::<Vec<_>>(),
             expected
         );
-        let descriptor = descriptor(
-            CapacityRule::Separate {
-                input: SafeLimit::Exact(ceiling),
-                output: SafeLimit::Exact(10),
-            },
-            measurement_certificate(CountCertificateKind::ExactTokenizer),
-        );
+        let descriptor = descriptor(ceiling);
         let request = request_with_input(input, Some(5));
         let status = prepared_status(
             &descriptor,
             &request,
-            authority(b"account-a"),
+            authority(b"account"),
             Some(observation(ceiling + 1)),
             timestamp(2),
         );
@@ -2105,18 +2004,12 @@ fn overflow_and_paid_cut_agree_with_large_steering_before_recent_exchanges() {
 
 #[test]
 fn context_status_rejects_expired_evidence_and_foreign_descriptor() {
-    let certificate = measurement_certificate(CountCertificateKind::ExactTokenizer);
-    let descriptor = descriptor(
-        CapacityRule::SharedWindow {
-            total: SafeLimit::Exact(100),
-        },
-        certificate.clone(),
-    );
+    let descriptor = descriptor(100);
     let request = request(Some(20));
     let (plan, projection) = prepared(
         &descriptor,
         &request,
-        authority(b"account-a"),
+        authority(b"account"),
         Some(observation(60)),
     );
     let admission = descriptor
@@ -2124,8 +2017,8 @@ fn context_status_rejects_expired_evidence_and_foreign_descriptor() {
         .expect("status")
         .admit(plan.request())
         .expect("admission");
-    assert_eq!(admission.status().identity().version(), 3);
-    assert_eq!(admission.identity().version(), 4);
+    assert_eq!(admission.status().identity().version(), 6);
+    assert_eq!(admission.identity().version(), 7);
     assert_eq!(
         descriptor
             .context_status(&plan, &projection, timestamp(100))
@@ -2148,12 +2041,7 @@ fn context_status_rejects_expired_evidence_and_foreign_descriptor() {
         descriptor.profile().clone(),
         descriptor.capabilities().clone(),
     )
-    .with_context_contract(contract(
-        CapacityRule::SharedWindow {
-            total: SafeLimit::Exact(100),
-        },
-        certificate,
-    ));
+    .with_context_contract(contract(100));
     assert_eq!(
         foreign
             .context_status(&plan, &projection, timestamp(2))
@@ -2169,12 +2057,7 @@ fn context_status_rejects_expired_evidence_and_foreign_descriptor() {
 
 #[test]
 fn contract_deserialization_recomputes_identity() {
-    let contract = contract(
-        CapacityRule::SharedWindow {
-            total: SafeLimit::Exact(100),
-        },
-        measurement_certificate(CountCertificateKind::ExactTokenizer),
-    );
+    let contract = contract(100);
     let encoded = serde_json::to_string(&contract).expect("serialize");
     let decoded: ContextContract = serde_json::from_str(&encoded).expect("deserialize");
     assert_eq!(decoded, contract);
@@ -2186,102 +2069,12 @@ fn contract_deserialization_recomputes_identity() {
 
 #[test]
 fn descriptor_request_validation_still_uses_exact_binding() {
-    let descriptor = descriptor(
-        CapacityRule::SharedWindow {
-            total: SafeLimit::Exact(100),
-        },
-        measurement_certificate(CountCertificateKind::ExactTokenizer),
-    );
+    let descriptor = descriptor(100);
     let request = request(Some(20));
     let plan = descriptor.validate_request(request.clone()).expect("plan");
     descriptor
         .validate_plan_admission(&request, &plan)
         .expect("plan admission");
-}
-
-proptest! {
-    #[test]
-    fn shared_window_exact_algebra(
-        input in 0_u64..1_000_000,
-        reserve in 1_u64..1_000_000,
-        spare in 0_u64..1_000_000,
-    ) {
-        let required = input + reserve;
-        let total = required + spare;
-        let result = evaluate_rule(
-            CapacityRule::SharedWindow { total: SafeLimit::Exact(total.max(1)) },
-            CountBound::Exact(input),
-            Some(reserve),
-        );
-        prop_assert_eq!(
-            result,
-            Ok(ContextHeadroom::Shared(QualifiedTokens::Exact(spare)))
-        );
-    }
-
-    #[test]
-    fn separate_rule_checks_both_axes(
-        input in 0_u64..10_000,
-        reserve in 1_u64..10_000,
-        input_spare in 0_u64..10_000,
-        output_spare in 0_u64..10_000,
-    ) {
-        let result = evaluate_rule(
-            CapacityRule::Separate {
-                input: SafeLimit::Exact(input + input_spare),
-                output: SafeLimit::GuaranteedLowerBound(reserve + output_spare),
-            },
-            CountBound::Exact(input),
-            Some(reserve),
-        );
-        prop_assert_eq!(
-            result,
-            Ok(ContextHeadroom::Separate {
-                input: QualifiedTokens::Exact(input_spare),
-                output: QualifiedTokens::GuaranteedMinimum(output_spare),
-            })
-        );
-    }
-
-    #[test]
-    fn shared_with_output_cap_reports_each_failed_axis(
-        input in 1_u64..10_000,
-        reserve in 1_u64..10_000,
-        shared_shortfall in 1_u64..=100,
-        output_shortfall in 1_u64..=100,
-    ) {
-        let required = input + reserve;
-        let total = required.saturating_sub(shared_shortfall).max(1);
-        let output = reserve.saturating_sub(output_shortfall).max(1);
-        let result = evaluate_rule(
-            CapacityRule::SharedWindowWithOutputCap {
-                total: SafeLimit::Exact(total),
-                output: SafeLimit::Exact(output),
-            },
-            CountBound::Exact(input),
-            Some(reserve),
-        );
-        let Err(EvaluationFailure::Overflow(overflow)) = result else {
-            prop_assert!(false, "expected overflow");
-            return Ok(());
-        };
-        prop_assert_eq!(overflow.shared().is_some(), required > total);
-        prop_assert_eq!(overflow.output().is_some(), reserve > output);
-    }
-}
-
-#[test]
-fn arithmetic_overflow_is_unavailable_not_wrapped() {
-    assert_eq!(
-        evaluate_rule(
-            CapacityRule::SharedWindow {
-                total: SafeLimit::Exact(u64::MAX)
-            },
-            CountBound::Exact(u64::MAX),
-            Some(1),
-        ),
-        Err(EvaluationFailure::ArithmeticOverflow)
-    );
 }
 
 #[test]
@@ -2298,7 +2091,6 @@ fn reference_client_envelope_input_is_closed_and_never_claims_output_or_exact_he
                 tokens: 60,
                 catalog_receipt: receipt,
             },
-            None,
         ),
         Ok(ContextHeadroom::ProviderReservedInput {
             input: QualifiedTokens::GuaranteedMinimum(40),
@@ -2315,13 +2107,13 @@ fn reference_client_envelope_input_is_closed_and_never_claims_output_or_exact_he
                 tokens: 101,
                 catalog_receipt: receipt,
             },
-            None,
         ),
-        Err(EvaluationFailure::Overflow(ContextOverflow {
-            input: Some(_),
-            output: None,
-            ..
-        }))
+        Err(ContextOverflow {
+            input: LimitOverflow {
+                required: 101,
+                available: 100,
+            },
+        })
     ));
 }
 
@@ -2517,13 +2309,7 @@ fn reference_client_envelope_contract_requires_measurement_and_exposes_non_guara
         vec![measurement],
     )
     .expect("reference contract");
-    let reference_descriptor = descriptor(
-        CapacityRule::SharedWindow {
-            total: SafeLimit::Exact(1),
-        },
-        measurement_certificate(CountCertificateKind::ExactTokenizer),
-    )
-    .with_context_contract(reference_contract);
+    let reference_descriptor = descriptor(1).with_context_contract(reference_contract);
     let request = request(None);
     let status = prepared_status(
         &reference_descriptor,
@@ -2541,35 +2327,17 @@ fn reference_client_envelope_contract_requires_measurement_and_exposes_non_guara
         status.non_guarantee_disposition(),
         Some(ContextNonGuaranteeDisposition::ReferenceClientOperatingEnvelope)
     );
-    let admission = status
-        .admit_with_requirement(&request, ContextAdmissionRequirement::AnyBounded)
-        .expect("bounded admission");
-    assert_eq!(
-        admission.requirement(),
-        ContextAdmissionRequirement::AnyBounded
-    );
+    let admission = status.admit(&request).expect("bounded admission");
     assert_eq!(
         admission.non_guarantee_disposition(),
         Some(ContextNonGuaranteeDisposition::ReferenceClientOperatingEnvelope)
-    );
-    assert_eq!(
-        status.admit_with_requirement(
-            &request,
-            ContextAdmissionRequirement::ReleaseVerifiedRequired,
-        ),
-        Err(ContextAdmissionError::Unavailable(
-            ContextUnavailable::EvidenceRequirementNotMet {
-                required: ContextAdmissionRequirement::ReleaseVerifiedRequired,
-                actual: status.evidence_class().cloned(),
-            }
-        ))
     );
     let status_wire = serde_json::to_string(&status).expect("status wire");
     assert!(status_wire.contains("ReferenceClientOperatingEnvelope"));
 }
 
 #[test]
-fn caller_envelope_on_maintained_and_custom_models_is_bounded_and_never_release_verified() {
+fn caller_envelope_on_maintained_and_custom_models_is_bounded() {
     let freshness = EvidenceFreshness::new(timestamp(1), None).expect("fresh declaration");
     let auth_binding = authority_class(authority(b"custom-authority"));
     let declaration = authority(b"custom-config-and-provenance");
@@ -2612,25 +2380,28 @@ fn caller_envelope_on_maintained_and_custom_models_is_bounded_and_never_release_
         freshness,
     )
     .expect("custom measurement");
-    let release_capacity = CapacityCertificate::new(
+    let reference_capacity = CapacityCertificate::reference_client_envelope(
         &StandardIntegrationAuthority::release_owned(),
-        "release-capacity",
+        "reference-capacity",
         "v1",
-        ContextEvidenceSource::BuiltInCatalog,
-        CapacityRule::SharedWindow {
-            total: SafeLimit::Exact(100),
+        CapacityRule::ProviderReservedInput {
+            reported_context_window: None,
+            maximum_projected_input: 100,
+            auto_compact_input: None,
         },
-        None,
-        freshness,
+        auth_binding,
+        EvidenceFreshness::new(timestamp(1), Some(timestamp(100))).expect("freshness"),
+        declaration,
+        "reference-v1",
     )
-    .expect("release capacity");
+    .expect("reference capacity");
     assert_eq!(
         ContextContract::new(
             ProtocolId::new("responses-family").expect("protocol"),
             "accounting-v1",
             "projection-v1",
             "reservation-v1",
-            release_capacity,
+            reference_capacity,
             vec![measurement.clone()],
         ),
         Err(ContextContractError::EvidenceClassMismatch)
@@ -2644,12 +2415,7 @@ fn caller_envelope_on_maintained_and_custom_models_is_bounded_and_never_release_
         vec![measurement],
     )
     .expect("custom contract");
-    let standard = descriptor(
-        CapacityRule::SharedWindow {
-            total: SafeLimit::Exact(1),
-        },
-        measurement_certificate(CountCertificateKind::ExactTokenizer),
-    );
+    let standard = descriptor(1);
     let custom = ResolvedModelDescriptor::new_custom(
         standard.protocol().clone(),
         standard.route().clone(),
@@ -2678,22 +2444,11 @@ fn caller_envelope_on_maintained_and_custom_models_is_bounded_and_never_release_
             status.evidence_class(),
             Some(ContextEvidenceClass::CustomEnvelope { .. })
         ));
-        let admission = status
-            .admit_with_requirement(&request, ContextAdmissionRequirement::AnyBounded)
-            .expect("bounded admission");
+        let admission = status.admit(&request).expect("bounded admission");
         assert_eq!(
             admission.non_guarantee_disposition(),
             Some(ContextNonGuaranteeDisposition::CustomCallerOperatingEnvelope)
         );
-        assert!(matches!(
-            status.admit_with_requirement(
-                &request,
-                ContextAdmissionRequirement::ReleaseVerifiedRequired
-            ),
-            Err(ContextAdmissionError::Unavailable(
-                ContextUnavailable::EvidenceRequirementNotMet { .. }
-            ))
-        ));
         let overflow = prepared_status(
             &descriptor,
             &request,
@@ -2704,44 +2459,8 @@ fn caller_envelope_on_maintained_and_custom_models_is_bounded_and_never_release_
             ),
             timestamp(2),
         );
-        assert!(
-            overflow
-                .admit_with_requirement(&request, ContextAdmissionRequirement::AnyBounded)
-                .is_err()
-        );
+        assert!(overflow.admit(&request).is_err());
     }
-}
-
-#[test]
-fn admission_requirement_is_bound_into_the_receipt_identity() {
-    let descriptor = descriptor(
-        CapacityRule::SharedWindow {
-            total: SafeLimit::Exact(100),
-        },
-        measurement_certificate(CountCertificateKind::ExactTokenizer),
-    );
-    let request = request(Some(20));
-    let status = prepared_status(
-        &descriptor,
-        &request,
-        authority(b"account-a"),
-        Some(observation(60)),
-        timestamp(2),
-    );
-    let any = status
-        .admit_with_requirement(&request, ContextAdmissionRequirement::AnyBounded)
-        .expect("bounded admission");
-    let certified = status
-        .admit_with_requirement(
-            &request,
-            ContextAdmissionRequirement::ReleaseVerifiedRequired,
-        )
-        .expect("certified admission");
-    assert_ne!(any.identity(), certified.identity());
-    assert_eq!(
-        certified.requirement(),
-        ContextAdmissionRequirement::ReleaseVerifiedRequired
-    );
 }
 
 #[test]
@@ -2761,18 +2480,7 @@ fn standalone_freshness_and_evidence_class_deserialization_fail_closed() {
         )
         .is_err());
 
-    let capacity = CapacityCertificate::new(
-        &StandardIntegrationAuthority::release_owned(),
-        "release-capacity",
-        "v1",
-        ContextEvidenceSource::BuiltInCatalog,
-        CapacityRule::SharedWindow {
-            total: SafeLimit::Exact(100),
-        },
-        None,
-        EvidenceFreshness::new(timestamp(1), None).expect("freshness"),
-    )
-    .expect("capacity");
+    let capacity = contract(100).capacity().clone();
     let mut mixed_wire = serde_json::to_value(capacity).expect("capacity wire");
     mixed_wire["assurance"] = serde_json::json!("Certified");
     assert!(serde_json::from_value::<CapacityCertificate>(mixed_wire).is_err());

@@ -1,15 +1,15 @@
 //! The official Platform model and credential path exercised against explicit loopback TLS.
 use plakous_model::{
-    Actor, AttemptId, CachePolicy, Clock, ContentBlock, ContextAdmissionRequirement,
-    ConversationItem, ConversationView, CredentialSelectionId, Digest, DigestDomain,
-    EffectiveProviderConfigurationId, EntryId, GenerationLimits, LocalDurabilityDisposition,
-    ModelAdapterProfileId, ModelPreparationContext, ModelRequest, NativeOptions,
-    OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, ProtocolId, Provenance,
-    ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
-    ProviderRouteSelection, ProviderStorageDisposition, ReasoningEffortDisposition,
-    ReasoningIncludeDisposition, ReasoningSummaryDisposition, ReplayDisposition, RequestMetadata,
-    ResponseStateDisposition, RetentionDisposition, RouteId, RunId, SelectedProviderConfiguration,
-    SelectedProviderConfigurationId, TextBlock, ToolChoice, TurnId,
+    Actor, AttemptId, CachePolicy, Clock, ContentBlock, ConversationItem, ConversationView,
+    CredentialSelectionId, Digest, DigestDomain, EffectiveProviderConfigurationId, EntryId,
+    GenerationLimits, LocalDurabilityDisposition, ModelAdapterProfileId, ModelPreparationContext,
+    ModelRequest, NativeOptions, OutputBoundDisposition, OutputPolicy, ParallelToolDisposition,
+    ProtocolId, Provenance, ProviderAuthorityClassId, ProviderBehaviorConfiguration,
+    ProviderProfileRevisionId, ProviderRouteSelection, ProviderStorageDisposition,
+    ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningSummaryDisposition,
+    ReplayDisposition, RequestMetadata, ResponseStateDisposition, RetentionDisposition, RouteId,
+    RunId, SelectedProviderConfiguration, SelectedProviderConfigurationId, TextBlock, ToolChoice,
+    TurnId,
 };
 use plakous_providers::routes::openai_api::{
     ApiKey, CredentialAuthorityId, CredentialReference, OPENAI_PLATFORM_AUTH_PROFILE_ID,
@@ -101,7 +101,6 @@ fn selected_configuration(
                 revision,
             },
             response_state: ResponseStateDisposition::Stateless,
-            context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
             local_durability: LocalDurabilityDisposition::DurableRequired,
         },
     )
@@ -185,7 +184,6 @@ fn request_with_options(
         effort: Some(effort),
     })
     .limits(GenerationLimits::new(output_bound, stop_sequences)?)
-    .context_admission_requirement(ContextAdmissionRequirement::AnyBounded)
     .resolved_harness_plan_identity(Digest::sha256(
         DigestDomain::ResolvedHarnessPlan,
         1,
@@ -1028,47 +1026,6 @@ async fn generation_rotation_and_cancellation_reject_before_secret_or_connection
         assert!(!peer.is_finished());
         peer.abort();
     }
-    Ok(())
-}
-
-#[tokio::test]
-async fn release_only_caller_envelope_refuses_before_credential_refresh_or_preparation()
--> TestResult {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    let facts = OpenAiPlatformModelFacts::Gpt56Luna;
-    let (client, origin, peer) = endpoint(response(facts.model_id(), 200)).await?;
-    let source = Arc::new(RotatingSource {
-        authority: CredentialAuthorityId::new("release-only-preflight-test")?,
-        rotated: AtomicBool::new(false),
-        resolutions: AtomicUsize::new(0),
-        grants: AtomicUsize::new(0),
-    });
-    let authority = OpenAiPlatformModelBuilder::new(
-        CredentialReference::application("release-only-test")?,
-        source.clone(),
-        facts,
-        PlatformStoragePolicy::Stateless,
-        PlatformProjectPolicy::DefaultProject,
-    )
-    .clock(Arc::new(review_clock()?))
-    .context_envelope(std::num::NonZeroU64::new(65536).ok_or("bound")?)
-    .seal()?;
-    assert_eq!(
-        authority.descriptor().integration_class(),
-        plakous_model::IntegrationClass::Standard
-    );
-    let mut behavior = selected_configuration(&authority, ReasoningEffort::Low)?
-        .behavior()
-        .clone();
-    behavior.context_evidence_requirement = ContextAdmissionRequirement::ReleaseVerifiedRequired;
-    let selected = authority.selected_configuration(behavior)?;
-    assert!(
-        OpenAiPlatformModel::with_local_transport(authority, selected, client, origin).is_err()
-    );
-    assert_eq!(source.grants.load(Ordering::SeqCst), 0);
-    assert_eq!(source.resolutions.load(Ordering::SeqCst), 0);
-    assert!(!peer.is_finished());
-    peer.abort();
     Ok(())
 }
 

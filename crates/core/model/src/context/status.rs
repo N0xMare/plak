@@ -1,11 +1,10 @@
 use super::{
-    ContextAdmissionError, ContextAdmissionRequirement, ContextAnchor, ContextCapacity,
-    ContextContractError, ContextEvidenceClass, ContextHeadroom, ContextHistoryPlan,
-    ContextInputParts, ContextMeasurement, ContextNonGuaranteeDisposition,
-    ContextPlannerDisposition, ContextPlannerDispositionKind, ContextRequestAnchor, ContextScope,
-    ContextStatusKind, ContextUnavailable, ContextWireInput, CountBound, Digest, DigestDomain,
-    EvaluationFailure, ModelRequest, OutputReservation, Serialize, context_admission_margin,
-    context_occupancy_tokens, evaluate_rule, semantic_digest,
+    ContextAdmissionError, ContextAnchor, ContextCapacity, ContextContractError,
+    ContextEvidenceClass, ContextHeadroom, ContextHistoryPlan, ContextInputParts,
+    ContextMeasurement, ContextNonGuaranteeDisposition, ContextPlannerDisposition,
+    ContextPlannerDispositionKind, ContextRequestAnchor, ContextScope, ContextStatusKind,
+    ContextUnavailable, ContextWireInput, CountBound, Digest, DigestDomain, ModelRequest,
+    Serialize, context_admission_margin, context_occupancy_tokens, evaluate_rule, semantic_digest,
 };
 
 /// Inspectable result of complete-projection context evaluation.
@@ -16,7 +15,6 @@ pub struct ContextStatus {
     scope: Option<ContextScope>,
     capacity: Option<ContextCapacity>,
     measurement: Option<ContextMeasurement>,
-    reservation: Option<OutputReservation>,
     planner: Option<ContextPlannerDisposition>,
     kind: ContextStatusKind,
     identity: Digest,
@@ -50,7 +48,6 @@ struct ContextStatusContent<'a> {
     capacity: Option<Digest>,
     non_guarantee_disposition: Option<ContextNonGuaranteeDisposition>,
     measurement: Option<Digest>,
-    reservation: Option<Digest>,
     planner: Option<Digest>,
     kind: &'a ContextStatusKind,
 }
@@ -62,7 +59,6 @@ impl ContextStatus {
         scope: Option<ContextScope>,
         capacity: Option<ContextCapacity>,
         measurement: Option<ContextMeasurement>,
-        reservation: Option<OutputReservation>,
         unavailable: ContextUnavailable,
     ) -> Result<Self, ContextContractError> {
         Self::new(
@@ -71,7 +67,6 @@ impl ContextStatus {
             scope,
             capacity,
             measurement,
-            reservation,
             None,
             ContextStatusKind::Unavailable(unavailable),
         )
@@ -80,7 +75,6 @@ impl ContextStatus {
     pub(crate) fn evaluate(
         capacity: ContextCapacity,
         measurement: ContextMeasurement,
-        reservation: Option<OutputReservation>,
         request: &ModelRequest,
     ) -> Result<Self, ContextContractError> {
         let scope = capacity.scope().clone();
@@ -91,11 +85,7 @@ impl ContextStatus {
             ContextStatusKind::Unavailable(ContextUnavailable::ScopeDrift {
                 field: "planner model input",
             })
-        } else if measurement.scope().identity() != scope.identity()
-            || reservation
-                .as_ref()
-                .is_some_and(|reservation| reservation.scope_identity() != scope.identity())
-        {
+        } else if measurement.scope().identity() != scope.identity() {
             ContextStatusKind::Unavailable(ContextUnavailable::ScopeDrift {
                 field: "context fact",
             })
@@ -107,32 +97,23 @@ impl ContextStatus {
                 Err(_) => {
                     ContextStatusKind::Unavailable(ContextUnavailable::HistoryPlanningUnavailable)
                 }
-                Ok(history_plan) => {
-                    match evaluate_rule(
-                        capacity.rule(),
-                        measurement.bound(),
-                        reservation.as_ref().map(OutputReservation::tokens),
-                    ) {
-                        Ok(headroom) => ContextStatusKind::Fits { headroom },
-                        Err(EvaluationFailure::Overflow(overflow)) => {
-                            let disposition = history_plan.disposition().clone();
-                            let kind = match disposition.kind() {
-                                ContextPlannerDispositionKind::EligibleWholeGroups
-                                | ContextPlannerDispositionKind::EligibleActiveTurnPrefix => {
-                                    ContextStatusKind::WouldOverflow(overflow)
-                                }
-                                ContextPlannerDispositionKind::ProtectedOnly => {
-                                    ContextStatusKind::ProtectedOverflow(overflow)
-                                }
-                            };
-                            planner = Some(disposition);
-                            kind
-                        }
-                        Err(EvaluationFailure::ArithmeticOverflow) => {
-                            ContextStatusKind::Unavailable(ContextUnavailable::ArithmeticOverflow)
-                        }
+                Ok(history_plan) => match evaluate_rule(capacity.rule(), measurement.bound()) {
+                    Ok(headroom) => ContextStatusKind::Fits { headroom },
+                    Err(overflow) => {
+                        let disposition = history_plan.disposition().clone();
+                        let kind = match disposition.kind() {
+                            ContextPlannerDispositionKind::EligibleWholeGroups
+                            | ContextPlannerDispositionKind::EligibleActiveTurnPrefix => {
+                                ContextStatusKind::WouldOverflow(overflow)
+                            }
+                            ContextPlannerDispositionKind::ProtectedOnly => {
+                                ContextStatusKind::ProtectedOverflow(overflow)
+                            }
+                        };
+                        planner = Some(disposition);
+                        kind
                     }
-                }
+                },
             }
         };
         Self::new(
@@ -141,7 +122,6 @@ impl ContextStatus {
             Some(scope),
             Some(capacity),
             Some(measurement),
-            reservation,
             planner,
             kind,
         )
@@ -153,7 +133,6 @@ impl ContextStatus {
         scope: Option<ContextScope>,
         capacity: Option<ContextCapacity>,
         measurement: Option<ContextMeasurement>,
-        reservation: Option<OutputReservation>,
         planner: Option<ContextPlannerDisposition>,
         kind: ContextStatusKind,
     ) -> Result<Self, ContextContractError> {
@@ -166,18 +145,16 @@ impl ContextStatus {
                 .as_ref()
                 .and_then(ContextCapacity::non_guarantee_disposition),
             measurement: measurement.as_ref().map(ContextMeasurement::identity),
-            reservation: reservation.as_ref().map(OutputReservation::identity),
             planner: planner.as_ref().map(ContextPlannerDisposition::identity),
             kind: &kind,
         };
-        let identity = semantic_digest(DigestDomain::ContextAdmission, 3, &content)?;
+        let identity = semantic_digest(DigestDomain::ContextAdmission, 6, &content)?;
         Ok(Self {
             descriptor_binding,
             model_input_identity,
             scope,
             capacity,
             measurement,
-            reservation,
             planner,
             kind,
             identity,
@@ -224,7 +201,6 @@ impl ContextStatus {
                 tokens: bound,
                 declaration: self.identity,
             },
-            self.reservation.as_ref().map(OutputReservation::tokens),
         )
         .ok()
     }
@@ -255,9 +231,6 @@ impl ContextStatus {
                 .as_ref()?
                 .rule()
                 .compaction_trigger_with_policy(
-                    self.reservation
-                        .as_ref()
-                        .map_or(0, OutputReservation::tokens),
                     stable,
                     self.semantic_summary_bound,
                     self.reference_compaction_trigger,
@@ -313,19 +286,14 @@ impl ContextStatus {
                 |anchor| anchor.occupied_tokens(input).min(whole_input_bound),
             )
             .saturating_add(margin);
-        let reserved = self.reservation.as_ref().map(OutputReservation::tokens);
         let mut evaluation = evaluate_rule(
             capacity.rule(),
             CountBound::CustomEnvelopeUpperBound {
                 tokens: bounded,
                 declaration: self.identity,
             },
-            reserved,
         );
-        if anchor.is_none()
-            && !require_bound
-            && matches!(evaluation, Err(EvaluationFailure::Overflow(_)))
-        {
+        if anchor.is_none() && !require_bound && evaluation.is_err() {
             // This is explicitly not a guarantee: a plausible first request is
             // decided by the current provider, with typed overflow recovery.
             evaluation = evaluate_rule(
@@ -334,17 +302,13 @@ impl ContextStatus {
                     tokens: input.estimate_tokens(),
                     declaration: self.identity,
                 },
-                reserved,
             );
             self.unanchored_estimate = evaluation.is_ok();
         }
         self.local_input_upper_bound = (!self.unanchored_estimate).then_some(bounded);
         self.kind = match evaluation {
             Ok(headroom) => ContextStatusKind::Fits { headroom },
-            Err(EvaluationFailure::ArithmeticOverflow) => {
-                ContextStatusKind::Unavailable(ContextUnavailable::ArithmeticOverflow)
-            }
-            Err(EvaluationFailure::Overflow(overflow)) => {
+            Err(overflow) => {
                 let plan = ContextHistoryPlan::for_semantic_compaction(
                     request.input(),
                     capacity.rule().input_ceiling(),
@@ -369,7 +333,7 @@ impl ContextStatus {
         self.request_anchor = anchor.cloned();
         self.identity = semantic_digest(
             DigestDomain::ContextAdmission,
-            5,
+            8,
             &(
                 self.identity,
                 &self.wire_input,
@@ -498,12 +462,6 @@ impl ContextStatus {
         self.measurement.as_ref()
     }
 
-    /// Returns explicit output reservation when available.
-    #[must_use]
-    pub const fn reservation(&self) -> Option<&OutputReservation> {
-        self.reservation.as_ref()
-    }
-
     /// Returns sealed closed-policy evidence when arithmetic overflowed.
     #[must_use]
     pub const fn planner_disposition(&self) -> Option<&ContextPlannerDisposition> {
@@ -545,21 +503,6 @@ impl ContextStatus {
     ///
     /// Returns typed unavailability/overflow or exact request-projection drift.
     pub fn admit(&self, request: &ModelRequest) -> Result<ContextAdmission, ContextAdmissionError> {
-        self.admit_with_requirement(request, ContextAdmissionRequirement::AnyBounded)
-    }
-
-    /// Freezes an admitted request only when this exact status fits and meets
-    /// the caller's closed minimum-evidence-class requirement.
-    ///
-    /// # Errors
-    ///
-    /// Returns before dispatch when release-verified capacity was required but this
-    /// status carries a reference-client-envelope operating envelope.
-    pub fn admit_with_requirement(
-        &self,
-        request: &ModelRequest,
-        requirement: ContextAdmissionRequirement,
-    ) -> Result<ContextAdmission, ContextAdmissionError> {
         if request.model_input_identity() != self.model_input_identity {
             return Err(ContextAdmissionError::Unavailable(
                 ContextUnavailable::ScopeDrift {
@@ -568,21 +511,7 @@ impl ContextStatus {
             ));
         }
         match &self.kind {
-            ContextStatusKind::Fits { .. }
-                if requirement == ContextAdmissionRequirement::ReleaseVerifiedRequired
-                    && (self.evidence_class() != Some(&ContextEvidenceClass::ReleaseVerified)
-                        || self.unanchored_estimate) =>
-            {
-                Err(ContextAdmissionError::Unavailable(
-                    ContextUnavailable::EvidenceRequirementNotMet {
-                        required: requirement,
-                        actual: self.evidence_class().cloned(),
-                    },
-                ))
-            }
-            ContextStatusKind::Fits { .. } => {
-                ContextAdmission::new(request.clone(), self.clone(), requirement)
-            }
+            ContextStatusKind::Fits { .. } => ContextAdmission::new(request.clone(), self.clone()),
             ContextStatusKind::WouldOverflow(overflow) => {
                 Err(ContextAdmissionError::WouldOverflow(*overflow))
             }
@@ -601,34 +530,22 @@ impl ContextStatus {
 pub struct ContextAdmission {
     request: ModelRequest,
     status: ContextStatus,
-    requirement: ContextAdmissionRequirement,
     identity: Digest,
 }
 
 impl ContextAdmission {
-    fn new(
-        request: ModelRequest,
-        status: ContextStatus,
-        requirement: ContextAdmissionRequirement,
-    ) -> Result<Self, ContextAdmissionError> {
-        let requirement_bytes = serde_json::to_vec(&requirement).map_err(|error| {
-            ContextContractError::Serialization {
-                reason: error.to_string(),
-            }
-        })?;
+    fn new(request: ModelRequest, status: ContextStatus) -> Result<Self, ContextAdmissionError> {
         let identity = Digest::sha256(
             DigestDomain::ContextAdmission,
-            4,
+            7,
             &[
                 &request.identity().identity_bytes(),
                 &status.identity().identity_bytes(),
-                &requirement_bytes,
             ],
         )?;
         Ok(Self {
             request,
             status,
-            requirement,
             identity,
         })
     }
@@ -647,12 +564,6 @@ impl ContextAdmission {
 
     pub(crate) fn into_status(self) -> ContextStatus {
         self.status
-    }
-
-    /// Returns the caller-selected minimum evidence class bound into this receipt.
-    #[must_use]
-    pub const fn requirement(&self) -> ContextAdmissionRequirement {
-        self.requirement
     }
 
     /// Returns the admitted evidence class.

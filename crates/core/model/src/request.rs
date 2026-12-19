@@ -10,8 +10,8 @@ use thiserror::Error;
 
 use crate::semantic_json::canonicalize_normalized_prevalidated;
 use crate::{
-    ConfiguredTool, ContextAdmissionRequirement, ConversationView, Digest, DigestDomain,
-    DigestError, EffectiveProviderConfigurationId, HistoryError, ProcessingTierDisposition,
+    ConfiguredTool, ConversationView, Digest, DigestDomain, DigestError,
+    EffectiveProviderConfigurationId, HistoryError, ProcessingTierDisposition,
     SelectedProviderConfigurationId, SemanticJsonError, ToolExecutionOwner, ToolName,
 };
 
@@ -131,7 +131,6 @@ struct StableRequestPrefixInner {
     tool_choice: ToolChoice,
     cache: CachePolicy,
     limits: GenerationLimits,
-    context_admission_requirement: ContextAdmissionRequirement,
     native: NativeOptions,
     resolved_harness_plan: Option<Digest>,
     identity: Digest,
@@ -158,7 +157,6 @@ struct StableRequestPrefixWire {
     tool_choice: ToolChoice,
     cache: CachePolicy,
     limits: GenerationLimits,
-    context_admission_requirement: ContextAdmissionRequirement,
     native: NativeOptions,
     resolved_harness_plan: Option<Digest>,
     identity: Digest,
@@ -182,7 +180,6 @@ struct StableRequestPrefixContent<'a> {
     tool_choice: Option<&'a ToolChoice>,
     cache: CachePolicy,
     limits: &'a GenerationLimits,
-    context_admission_requirement: ContextAdmissionRequirement,
     native: &'a NativeOptions,
     resolved_harness_plan: Option<Digest>,
 }
@@ -220,7 +217,6 @@ impl StableRequestPrefix {
             tool_choice,
             cache,
             limits,
-            ContextAdmissionRequirement::AnyBounded,
             native,
             resolved_harness_plan,
         )
@@ -238,7 +234,6 @@ impl StableRequestPrefix {
         tool_choice: ToolChoice,
         cache: CachePolicy,
         limits: GenerationLimits,
-        context_admission_requirement: ContextAdmissionRequirement,
         native: NativeOptions,
         resolved_harness_plan: Option<Digest>,
     ) -> Result<Self, RequestError> {
@@ -284,7 +279,6 @@ impl StableRequestPrefix {
             tool_choice: Some(&tool_choice),
             cache,
             limits: &limits,
-            context_admission_requirement,
             native: &native,
             resolved_harness_plan,
         };
@@ -309,7 +303,6 @@ impl StableRequestPrefix {
                 tool_choice,
                 cache,
                 limits,
-                context_admission_requirement,
                 native,
                 resolved_harness_plan,
                 identity,
@@ -377,7 +370,6 @@ impl StableRequestPrefix {
             self.tool_choice().clone(),
             self.cache(),
             self.limits().clone(),
-            self.context_admission_requirement(),
             self.native().clone(),
             self.resolved_harness_plan_identity(),
         )
@@ -413,39 +405,6 @@ impl StableRequestPrefix {
         &self.inner.limits
     }
 
-    /// Returns the `evidence_class` policy required before provider-visible work.
-    #[must_use]
-    pub fn context_admission_requirement(&self) -> ContextAdmissionRequirement {
-        self.inner.context_admission_requirement
-    }
-
-    /// Rebinds this prefix to an exact context-evidence policy and fresh identity.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error only if canonical identity construction fails.
-    pub fn with_context_admission_requirement(
-        &self,
-        requirement: ContextAdmissionRequirement,
-    ) -> Result<Self, RequestError> {
-        Self::seal(
-            self.selected_provider_configuration_id(),
-            self.effective_provider_configuration_id(),
-            self.processing_tier().clone(),
-            self.instructions().to_vec(),
-            self.tools().to_vec(),
-            self.tool_projection().cloned(),
-            self.output().clone(),
-            self.reasoning(),
-            self.tool_choice().clone(),
-            self.cache(),
-            self.limits().clone(),
-            requirement,
-            self.native().clone(),
-            self.resolved_harness_plan_identity(),
-        )
-    }
-
     /// Reseals this prefix for a request that keeps its instructions, tools
     /// and projection but binds other provider configuration ids, tool
     /// selection, limits or native options, such as a compaction or wrap-up
@@ -475,7 +434,6 @@ impl StableRequestPrefix {
             tool_choice,
             self.cache(),
             limits,
-            self.context_admission_requirement(),
             native,
             self.resolved_harness_plan_identity(),
         )
@@ -561,10 +519,6 @@ impl StableRequestPrefix {
             (a.tool_choice != b.tool_choice, Field::ToolChoice),
             (a.cache != b.cache, Field::Cache),
             (a.limits != b.limits, Field::Limits),
-            (
-                a.context_admission_requirement != b.context_admission_requirement,
-                Field::ContextAdmissionRequirement,
-            ),
             (a.native != b.native, Field::Native),
             (
                 a.resolved_harness_plan != b.resolved_harness_plan,
@@ -604,8 +558,6 @@ pub enum StableRequestPrefixField {
     Cache,
     /// Generation limits.
     Limits,
-    /// The required context-evidence class.
-    ContextAdmissionRequirement,
     /// Provider-native options.
     Native,
     /// The resolved harness-plan identity.
@@ -614,7 +566,7 @@ pub enum StableRequestPrefixField {
 
 impl StableRequestPrefixField {
     /// Every field, in declaration order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 13] = [
         Self::SelectedProviderConfiguration,
         Self::EffectiveProviderConfiguration,
         Self::ProcessingTier,
@@ -626,7 +578,6 @@ impl StableRequestPrefixField {
         Self::ToolChoice,
         Self::Cache,
         Self::Limits,
-        Self::ContextAdmissionRequirement,
         Self::Native,
         Self::ResolvedHarnessPlan,
     ];
@@ -646,7 +597,6 @@ impl StableRequestPrefixField {
             Self::ToolChoice => "tool-choice",
             Self::Cache => "cache",
             Self::Limits => "limits",
-            Self::ContextAdmissionRequirement => "context-admission-requirement",
             Self::Native => "native",
             Self::ResolvedHarnessPlan => "harness-plan",
         }
@@ -727,7 +677,6 @@ impl Serialize for StableRequestPrefix {
             tool_choice: self.tool_choice().clone(),
             cache: self.cache(),
             limits: self.limits().clone(),
-            context_admission_requirement: self.context_admission_requirement(),
             native: self.native().clone(),
             resolved_harness_plan: self.resolved_harness_plan_identity(),
             identity: self.identity(),
@@ -754,7 +703,6 @@ impl<'de> Deserialize<'de> for StableRequestPrefix {
             wire.tool_choice,
             wire.cache,
             wire.limits,
-            wire.context_admission_requirement,
             wire.native,
             wire.resolved_harness_plan,
         )
@@ -903,7 +851,6 @@ impl ModelRequest {
             tool_choice: ToolChoice::default(),
             cache: CachePolicy::default(),
             limits: GenerationLimits::default(),
-            context_admission_requirement: ContextAdmissionRequirement::AnyBounded,
             metadata,
             native: NativeOptions::default(),
             resolved_harness_plan: None,
@@ -1110,12 +1057,6 @@ impl ModelRequest {
     pub fn processing_tier(&self) -> &ProcessingTierDisposition {
         self.prefix.processing_tier()
     }
-
-    /// Returns the context-evidence policy bound into this request identity.
-    #[must_use]
-    pub fn context_admission_requirement(&self) -> ContextAdmissionRequirement {
-        self.prefix.context_admission_requirement()
-    }
 }
 
 /// Builder for a validated [`ModelRequest`].
@@ -1132,7 +1073,6 @@ pub struct ModelRequestBuilder {
     tool_choice: ToolChoice,
     cache: CachePolicy,
     limits: GenerationLimits,
-    context_admission_requirement: ContextAdmissionRequirement,
     metadata: RequestMetadata,
     native: NativeOptions,
     resolved_harness_plan: Option<Digest>,
@@ -1195,16 +1135,6 @@ impl ModelRequestBuilder {
         self
     }
 
-    /// Requires an exact context-evidence class before provider-visible work.
-    #[must_use]
-    pub const fn context_admission_requirement(
-        mut self,
-        requirement: ContextAdmissionRequirement,
-    ) -> Self {
-        self.context_admission_requirement = requirement;
-        self
-    }
-
     /// Sets advanced namespaced options.
     #[must_use]
     pub fn native(mut self, native: NativeOptions) -> Self {
@@ -1238,8 +1168,7 @@ impl ModelRequestBuilder {
             self.limits,
             self.native,
             self.resolved_harness_plan,
-        )?
-        .with_context_admission_requirement(self.context_admission_requirement)?;
+        )?;
         ModelRequest::freeze(prefix, self.input, self.metadata)
     }
 }

@@ -88,7 +88,6 @@ impl CompiledProviderConfiguration {
             storage: source.storage,
             retention: source.retention.clone(),
             response_state: ResponseStateDisposition::Stateless,
-            context_evidence_requirement: source.context_evidence_requirement,
             local_durability: source.local_durability,
         };
         let selected =

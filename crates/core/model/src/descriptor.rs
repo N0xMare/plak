@@ -7,12 +7,11 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    CachePolicy, CapacityRule, ContextAdmissionError, ContextAdmissionRequirement, ContextCapacity,
-    ContextContract, ContextContractError, ContextEvidenceClass, ContextMeasurement, ContextScope,
-    ContextStatus, ContextUnavailable, Digest, DigestDomain, DigestError, IntegrationClass,
-    ModelAdapterProfileId, ModelFamilyId, ModelId, ModelRequest, NamespaceId, OutputFormat,
-    OutputReservation, PreparedModelProjection, PreparedOutputLimitSource, ProtocolId,
-    ReasoningPolicy, RouteId, StandardIntegrationAuthority, Timestamp,
+    CachePolicy, ContextCapacity, ContextContract, ContextContractError, ContextMeasurement,
+    ContextScope, ContextStatus, ContextUnavailable, Digest, DigestDomain, DigestError,
+    IntegrationClass, ModelAdapterProfileId, ModelFamilyId, ModelId, ModelRequest, NamespaceId,
+    OutputFormat, PreparedModelProjection, ProtocolId, ReasoningPolicy, RouteId,
+    StandardIntegrationAuthority, Timestamp,
 };
 
 #[cfg(test)]
@@ -454,35 +453,6 @@ impl ResolvedModelDescriptor {
         Ok(())
     }
 
-    /// Rejects a minimum evidence class policy using only the immutable descriptor.
-    ///
-    /// This preflight is safe before credential refresh or provider-visible
-    /// preparation. Complete projection admission remains mandatory afterward.
-    ///
-    /// # Errors
-    ///
-    /// Returns unavailable when release-verified capacity was required but absent.
-    pub fn preflight_context_admission_requirement(
-        &self,
-        requirement: ContextAdmissionRequirement,
-    ) -> Result<(), ContextAdmissionError> {
-        let actual = self
-            .context_contract
-            .as_ref()
-            .map(|contract| contract.capacity().evidence_class().clone());
-        if requirement == ContextAdmissionRequirement::ReleaseVerifiedRequired
-            && !matches!(actual, Some(ContextEvidenceClass::ReleaseVerified))
-        {
-            return Err(ContextAdmissionError::Unavailable(
-                ContextUnavailable::EvidenceRequirementNotMet {
-                    required: requirement,
-                    actual,
-                },
-            ));
-        }
-        Ok(())
-    }
-
     /// Computes checked complete-projection context status.
     ///
     /// Capacity comes only from the contract frozen into this descriptor. The
@@ -515,7 +485,6 @@ impl ResolvedModelDescriptor {
                 None,
                 None,
                 None,
-                None,
                 ContextUnavailable::ScopeDrift {
                     field: "prepared projection",
                 },
@@ -530,7 +499,6 @@ impl ResolvedModelDescriptor {
                 None,
                 None,
                 None,
-                None,
                 ContextUnavailable::MeasurementUnavailable,
             );
         }
@@ -538,7 +506,6 @@ impl ResolvedModelDescriptor {
             return ContextStatus::unavailable(
                 descriptor_binding,
                 model_input_identity,
-                None,
                 None,
                 None,
                 None,
@@ -553,7 +520,6 @@ impl ResolvedModelDescriptor {
             return ContextStatus::unavailable(
                 descriptor_binding,
                 model_input_identity,
-                None,
                 None,
                 None,
                 None,
@@ -573,7 +539,6 @@ impl ResolvedModelDescriptor {
             return ContextStatus::unavailable(
                 descriptor_binding,
                 model_input_identity,
-                None,
                 None,
                 None,
                 None,
@@ -611,7 +576,6 @@ impl ResolvedModelDescriptor {
                 Some(scope),
                 None,
                 None,
-                None,
                 ContextUnavailable::ScopeDrift {
                     field: "capacity authority binding",
                 },
@@ -627,55 +591,10 @@ impl ResolvedModelDescriptor {
                 Some(scope),
                 None,
                 None,
-                None,
                 unavailable,
             );
         }
         let capacity = ContextCapacity::admitted(scope.clone(), capacity_certificate)?;
-        let reservation = if matches!(
-            capacity_certificate.rule(),
-            CapacityRule::ProviderReservedInput { .. }
-        ) {
-            if prepared.output_limit().is_some_and(|limit| {
-                matches!(
-                    limit.source(),
-                    PreparedOutputLimitSource::ReleaseVerifiedHardCap { .. }
-                )
-            }) {
-                return ContextStatus::unavailable(
-                    descriptor_binding,
-                    model_input_identity,
-                    Some(scope),
-                    Some(capacity),
-                    None,
-                    None,
-                    ContextUnavailable::ScopeDrift {
-                        field: "reference-client-envelope provider hard-cap authority",
-                    },
-                );
-            }
-            None
-        } else {
-            match OutputReservation::for_prepared(
-                &scope,
-                prepared,
-                capacity_certificate,
-                contract.reservation_revision(),
-            ) {
-                Ok(reservation) => Some(reservation),
-                Err(unavailable) => {
-                    return ContextStatus::unavailable(
-                        descriptor_binding,
-                        model_input_identity,
-                        Some(scope),
-                        Some(capacity),
-                        None,
-                        None,
-                        unavailable,
-                    );
-                }
-            }
-        };
         let Some(observation) = prepared.token_projection().observation() else {
             return ContextStatus::unavailable(
                 descriptor_binding,
@@ -683,7 +602,6 @@ impl ResolvedModelDescriptor {
                 Some(scope),
                 Some(capacity),
                 None,
-                reservation,
                 ContextUnavailable::MeasurementUnavailable,
             );
         };
@@ -695,7 +613,6 @@ impl ResolvedModelDescriptor {
                 Some(scope),
                 Some(capacity),
                 None,
-                reservation,
                 ContextUnavailable::UnknownMeasurementCertificate,
             );
         };
@@ -706,7 +623,6 @@ impl ResolvedModelDescriptor {
                 Some(scope),
                 Some(capacity),
                 None,
-                reservation,
                 ContextUnavailable::MeasurementCertificateRevisionDrift,
             );
         }
@@ -720,7 +636,6 @@ impl ResolvedModelDescriptor {
                 Some(scope),
                 Some(capacity),
                 None,
-                reservation,
                 ContextUnavailable::ScopeDrift {
                     field: "measurement authority binding",
                 },
@@ -736,13 +651,12 @@ impl ResolvedModelDescriptor {
                 Some(scope),
                 Some(capacity),
                 None,
-                reservation,
                 unavailable,
             );
         }
         let measurement =
             ContextMeasurement::admitted(scope, measurement_certificate, observation.tokens())?;
-        let status = ContextStatus::evaluate(capacity, measurement, reservation, request)?
+        let status = ContextStatus::evaluate(capacity, measurement, request)?
             .with_semantic_summary_bound(u64::from(
                 crate::semantic_compaction_output_bound(
                     request.limits().max_output_tokens(),

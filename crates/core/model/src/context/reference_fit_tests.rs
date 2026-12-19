@@ -35,13 +35,7 @@ fn reference_descriptor() -> ResolvedModelDescriptor {
         freshness,
     )
     .expect("reference measurement");
-    descriptor(
-        CapacityRule::SharedWindow {
-            total: SafeLimit::Exact(1),
-        },
-        measurement_certificate(CountCertificateKind::ExactTokenizer),
-    )
-    .with_context_contract(
+    descriptor(1).with_context_contract(
         ContextContract::new(
             ProtocolId::new("responses-family").expect("family"),
             "accounting-v1",

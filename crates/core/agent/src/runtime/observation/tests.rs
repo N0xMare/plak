@@ -515,9 +515,7 @@ fn an_overflowing_batch_keeps_small_results_whole_and_clips_the_large_one() {
     let total: u64 = (log.len() + small.iter().map(String::len).sum::<usize>()) as u64;
     // The request is over by half of the batch's one-token-per-byte bound.
     let overflow: plakous_model::ContextOverflow = serde_json::from_value(serde_json::json!({
-        "shared": {"required": 100_000 + total / 2, "available": 100_000},
-        "input": null,
-        "output": null,
+        "input": {"required": 100_000 + total / 2, "available": 100_000},
     }))
     .expect("overflow");
     let budget = tool_exchange_shrink_budget(&items, overflow).expect("a budget remains");

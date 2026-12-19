@@ -69,7 +69,6 @@ impl DecisionBatch {
             self.authority.clone(),
             &self.registry,
             LocalDurabilityDisposition::DurableRequired,
-            ContextAdmissionRequirement::AnyBounded,
         )?;
         Ok(AgentBuilder::new(
             configured,

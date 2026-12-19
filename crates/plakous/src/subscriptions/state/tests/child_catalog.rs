@@ -406,7 +406,6 @@ pub(in crate::subscriptions) fn selection() -> TestResult<SelectedProviderConfig
                 )?,
             },
             response_state: ResponseStateDisposition::Stateless,
-            context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
             local_durability: LocalDurabilityDisposition::Ephemeral,
         },
     )?)

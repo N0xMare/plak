@@ -1,16 +1,13 @@
-//! Scope, capacity, counts, measurement, output reservation and status kinds.
+//! Scope, capacity, counts, measurement and status kinds.
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-use crate::{
-    Digest, DigestDomain, ModelAdapterProfileId, ModelId, PreparedModelProjection,
-    PreparedOutputLimitSource, ProtocolId, RouteId,
-};
+use crate::{Digest, DigestDomain, ModelAdapterProfileId, ModelId, ProtocolId, RouteId};
 
 use super::{
     CapacityCertificate, CapacityRule, ContextContractError, ContextEvidenceClass,
     ContextEvidenceSource, ContextNonGuaranteeDisposition, ContextOverflow, CountCertificateKind,
-    EvidenceFreshness, MeasurementCertificate, SafeLimit, semantic_digest, validate_label,
+    EvidenceFreshness, MeasurementCertificate, semantic_digest, validate_label,
 };
 
 /// Exact binding and projection scope used by every context fact.
@@ -276,7 +273,7 @@ impl ContextCapacity {
         &self.scope
     }
 
-    /// Returns the release-verified capacity rule.
+    /// Returns the capacity rule.
     #[must_use]
     pub const fn rule(&self) -> CapacityRule {
         self.rule
@@ -330,18 +327,6 @@ impl ContextCapacity {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[non_exhaustive]
 pub enum CountBound {
-    /// The complete model input contains exactly this many tokens.
-    Exact(u64),
-    /// The complete model input contains at most this many tokens under the
-    /// named release-verified proof corpus.
-    ReleaseVerifiedUpperBound {
-        /// Conservative inclusive upper bound.
-        tokens: u64,
-        /// Identity of the admitted measurement certificate.
-        certificate: Digest,
-        /// Identity of the release-owned proof corpus.
-        corpus: Digest,
-    },
     /// Conservative bound under a reference-client operating envelope; this
     /// is not a provider capacity guarantee.
     ReferenceClientEnvelopeUpperBound {
@@ -365,17 +350,9 @@ impl CountBound {
     #[must_use]
     pub const fn upper_bound(self) -> u64 {
         match self {
-            Self::Exact(tokens)
-            | Self::ReleaseVerifiedUpperBound { tokens, .. }
-            | Self::ReferenceClientEnvelopeUpperBound { tokens, .. }
+            Self::ReferenceClientEnvelopeUpperBound { tokens, .. }
             | Self::CustomEnvelopeUpperBound { tokens, .. } => tokens,
         }
-    }
-
-    /// Reports whether the count is exact.
-    #[must_use]
-    pub const fn is_exact(self) -> bool {
-        matches!(self, Self::Exact(_))
     }
 }
 
@@ -473,16 +450,6 @@ impl ContextMeasurement {
         tokens: u64,
     ) -> Result<Self, ContextContractError> {
         let bound = match certificate.kind() {
-            CountCertificateKind::ExactTokenizer
-            | CountCertificateKind::ExactProviderCounter
-            | CountCertificateKind::ExactProviderUsage => CountBound::Exact(tokens),
-            CountCertificateKind::ReleaseVerifiedUpperBound { corpus } => {
-                CountBound::ReleaseVerifiedUpperBound {
-                    tokens,
-                    certificate: certificate.identity(),
-                    corpus,
-                }
-            }
             CountCertificateKind::ReferenceClientEnvelopeUpperBound { catalog_receipt } => {
                 CountBound::ReferenceClientEnvelopeUpperBound {
                     tokens,
@@ -583,118 +550,10 @@ impl ContextMeasurement {
     }
 }
 
-/// Provider-proved output capacity reserved by the exact prepared request.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct OutputReservation {
-    scope: Digest,
-    tokens: u64,
-    revision: String,
-    prepared_output_limit: Digest,
-    identity: Digest,
-}
-
-#[derive(Serialize)]
-struct OutputReservationContent<'a> {
-    scope: Digest,
-    tokens: u64,
-    revision: &'a str,
-    prepared_output_limit: Digest,
-}
-
-impl OutputReservation {
-    pub(super) const fn scope_identity(&self) -> Digest {
-        self.scope
-    }
-
-    pub(crate) fn for_prepared(
-        scope: &ContextScope,
-        projection: &PreparedModelProjection,
-        capacity: &CapacityCertificate,
-        revision: &str,
-    ) -> Result<Self, ContextUnavailable> {
-        if scope.model_input_identity != projection.model_input()
-            || scope.prepared_token_projection != projection.token_projection().identity()
-            || scope.lowering_revision != projection.lowering_revision()
-        {
-            return Err(ContextUnavailable::ScopeDrift {
-                field: "prepared output scope",
-            });
-        }
-        let Some(limit) = projection.output_limit() else {
-            return Err(ContextUnavailable::ExplicitOutputReservationUnavailable);
-        };
-        let tokens = u64::from(limit.tokens().get());
-        if let PreparedOutputLimitSource::ReleaseVerifiedHardCap { certificate, .. } =
-            limit.source()
-        {
-            let release_verified_tokens = match capacity.rule() {
-                CapacityRule::Separate {
-                    output: SafeLimit::Exact(tokens),
-                    ..
-                }
-                | CapacityRule::SharedWindowWithOutputCap {
-                    output: SafeLimit::Exact(tokens),
-                    ..
-                } => Some(tokens),
-                CapacityRule::ProviderReservedInput { .. }
-                | CapacityRule::SharedWindow { .. }
-                | CapacityRule::Separate { .. }
-                | CapacityRule::SharedWindowWithOutputCap { .. } => None,
-            };
-            if *certificate != capacity.identity() || release_verified_tokens != Some(tokens) {
-                return Err(ContextUnavailable::ScopeDrift {
-                    field: "release-verified output hard cap",
-                });
-            }
-        }
-        let content = OutputReservationContent {
-            scope: scope.identity(),
-            tokens,
-            revision,
-            prepared_output_limit: limit.identity(),
-        };
-        let identity = semantic_digest(DigestDomain::ContextBudget, 7, &content)
-            .map_err(|_| ContextUnavailable::IdentityUnavailable)?;
-        Ok(Self {
-            scope: scope.identity(),
-            tokens,
-            revision: revision.to_owned(),
-            prepared_output_limit: limit.identity(),
-            identity,
-        })
-    }
-
-    /// Returns reserved output tokens.
-    #[must_use]
-    pub const fn tokens(&self) -> u64 {
-        self.tokens
-    }
-
-    /// Returns the reservation/accounting revision.
-    #[must_use]
-    pub fn revision(&self) -> &str {
-        &self.revision
-    }
-
-    /// Returns the exact provider-owned output-limit proof identity.
-    #[must_use]
-    pub const fn prepared_output_limit(&self) -> Digest {
-        self.prepared_output_limit
-    }
-
-    /// Returns the reservation identity.
-    #[must_use]
-    pub const fn identity(&self) -> Digest {
-        self.identity
-    }
-}
-
 /// Qualification attached to a safe headroom value.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[non_exhaustive]
 pub enum QualifiedTokens {
-    /// Exact unused capacity.
-    Exact(u64),
     /// Unused capacity is guaranteed to be at least this value.
     GuaranteedMinimum(u64),
 }
@@ -704,7 +563,7 @@ impl QualifiedTokens {
     #[must_use]
     pub const fn value(self) -> u64 {
         match self {
-            Self::Exact(value) | Self::GuaranteedMinimum(value) => value,
+            Self::GuaranteedMinimum(value) => value,
         }
     }
 }
@@ -718,22 +577,6 @@ pub enum ContextHeadroom {
     ProviderReservedInput {
         /// Qualified remaining input envelope.
         input: QualifiedTokens,
-    },
-    /// Remaining shared input-plus-output window.
-    Shared(QualifiedTokens),
-    /// Independently qualified input and output headroom.
-    Separate {
-        /// Remaining input capacity.
-        input: QualifiedTokens,
-        /// Remaining output capacity.
-        output: QualifiedTokens,
-    },
-    /// Remaining shared window and independent output cap.
-    SharedWithOutputCap {
-        /// Remaining shared capacity.
-        shared: QualifiedTokens,
-        /// Remaining output capacity.
-        output: QualifiedTokens,
     },
 }
 
@@ -764,21 +607,10 @@ pub enum ContextUnavailable {
     },
     /// No complete-projection count was available.
     MeasurementUnavailable,
-    /// The request omitted a nonzero explicit output maximum.
-    ExplicitOutputReservationUnavailable,
-    /// Checked token arithmetic overflowed.
-    ArithmeticOverflow,
     /// The request history could not satisfy the closed bounded planner policy.
     HistoryPlanningUnavailable,
     /// A status identity could not be constructed.
     IdentityUnavailable,
-    /// The bounded evidence class did not meet the caller's minimum requirement.
-    EvidenceRequirementNotMet {
-        /// The closed caller requirement.
-        required: ContextAdmissionRequirement,
-        /// The actual evidence class, absent when capacity was unavailable.
-        actual: Option<ContextEvidenceClass>,
-    },
 }
 
 /// Checked status for one exact descriptor/request/authority scope.
@@ -799,15 +631,4 @@ pub enum ContextStatusKind {
     ProtectedOverflow(ContextOverflow),
     /// Safe status could not be established.
     Unavailable(ContextUnavailable),
-}
-
-/// Caller-selected minimum evidence class for one context admission.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[non_exhaustive]
-pub enum ContextAdmissionRequirement {
-    /// Admit any honestly bounded release, reference-client, or custom envelope.
-    #[default]
-    AnyBounded,
-    /// Admit only release-verified capacity guarantees.
-    ReleaseVerifiedRequired,
 }

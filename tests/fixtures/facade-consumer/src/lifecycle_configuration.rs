@@ -1,8 +1,7 @@
 use super::{ConsumerModel, ResultBox};
 use plakous::construction::CustomProviderConfigurationRequest;
 use plakous::model::{
-    CachePolicy, CompiledProviderConfiguration, ConfiguredTool, ContextAdmissionRequirement,
-    CredentialSelectionId, LocalDurabilityDisposition, ModelAdapterProfileId,
+    CachePolicy, CompiledProviderConfiguration, ConfiguredTool, CredentialSelectionId, LocalDurabilityDisposition, ModelAdapterProfileId,
     ModelImplementationIdentity, NamespaceId, OutputBoundDisposition, OutputPolicy,
     ParallelToolDisposition, ProcessingTierDisposition, ProviderAuthorityClassId,
     ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderSemanticEvidence,
@@ -41,7 +40,6 @@ pub(super) fn provider_configuration(
             revision: ProviderProfileRevisionId::new("consumer-retention-v1")?,
         },
         response_state: ResponseStateDisposition::Stateless,
-        context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
         local_durability: LocalDurabilityDisposition::DurableRequired,
     };
     // Route, integration profile, requested model, and model family come off the

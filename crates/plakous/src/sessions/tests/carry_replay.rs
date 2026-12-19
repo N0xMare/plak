@@ -31,7 +31,6 @@ fn behavior() -> TestResult<ProviderBehaviorConfiguration> {
             revision: ProviderProfileRevisionId::new("carry-fixture-retention-v1")?,
         },
         response_state: ResponseStateDisposition::Stateless,
-        context_evidence_requirement: plakous_model::ContextAdmissionRequirement::AnyBounded,
         local_durability: LocalDurabilityDisposition::Ephemeral,
     })
 }
@@ -106,8 +105,7 @@ fn builder(
         ReasoningPolicy::Enabled {
             effort: Some(ReasoningEffort::Low),
         },
-    )
-    .with_context_admission_requirement(behavior.context_evidence_requirement);
+    );
     Ok(AgentBuilder::new(
         configured,
         ToolRegistryBuilder::default().freeze(),

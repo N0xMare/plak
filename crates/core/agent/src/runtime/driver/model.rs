@@ -23,9 +23,9 @@ use futures_util::StreamExt;
 use plakous_model::{
     AttemptId, ContextStatus, ContextStatusKind, ConversationView, ModelCacheAffinity,
     ModelCallContext, ModelError, ModelErrorKind, ModelErrorPhase, ModelEvent, ModelOperationRoot,
-    ModelPreparationContext, ModelPreparationError, ModelRequest, ModelResponse, PreparedModelCall,
-    ProviderState, RequestMetadata, ResolvedModelDescriptor, StableRequestPrefix, Timestamp,
-    ToolChoice, Usage, ValidatedRequestPlan,
+    ModelPreparationContext, ModelRequest, ModelResponse, PreparedModelCall, ProviderState,
+    RequestMetadata, ResolvedModelDescriptor, StableRequestPrefix, Timestamp, ToolChoice, Usage,
+    ValidatedRequestPlan,
 };
 use plakous_model::{ModelDispatchFence, ModelDispatchRetry, ModelJournalLocator};
 use std::num::NonZeroU32;
@@ -965,11 +965,6 @@ impl Driver {
     ) -> Result<ValidatedRequestPlan, AgentError> {
         let plan = descriptor
             .validate_request(request)
-            .map_err(ModelError::from)
-            .map_err(|error| self.project_model_error(error, ModelErrorPhase::Preparation))?;
-        descriptor
-            .preflight_context_admission_requirement(plan.request().context_admission_requirement())
-            .map_err(ModelPreparationError::from)
             .map_err(ModelError::from)
             .map_err(|error| self.project_model_error(error, ModelErrorPhase::Preparation))?;
         Ok(plan)

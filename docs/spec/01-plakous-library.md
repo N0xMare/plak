@@ -1604,15 +1604,16 @@ otherwise lower it as inert history, never remap it.
 
 A model has non-coercible Standard or Custom implementation class, independent
 of its context evidence. Registration matches implementation and descriptor
-class; decoding grants no maintained registration. Only `ReleaseVerified`
-claims capacity: its versioned certificate binds descriptor, family/dialect,
-route/authority, effective model, adapter/lowering and projection/accounting
-revisions and shared or separate capacity algebra. `ReferenceClientEnvelope`
-is a pinned authenticated provider-exact operating envelope with
-machine-readable non-guarantee; never report it as a hard provider limit. A
-release-verified-only caller MUST reject weaker evidence before dispatch.
+class; decoding grants no maintained registration. Context evidence is one
+of two input envelopes, and no evidence claims provider capacity: the only
+capacity shape is a provider-reserved input ceiling, with an optional reported
+context window and compaction trigger, that grants no output bound.
+`ReferenceClientEnvelope` is a pinned authenticated provider-exact operating
+envelope with machine-readable non-guarantee; never report it as a hard
+provider limit. Its measurement is a reference-client upper bound over the
+complete projection under the same catalog receipt.
 
-Standard can use `CustomEnvelope` under AnyBounded and independently retain
+Standard can use `CustomEnvelope` and independently retain
 validated artifact authority. Custom can only use CustomEnvelope and cannot
 publish managed artifacts. A declaration binds nonzero input maximum,
 configuration, provenance and revision, exact authority scope and a matching
@@ -1637,8 +1638,7 @@ Claude OAuth uses its full reported input window, independent of the smaller
 of configured output and the enrollment's wire default. Anthropic API uses
 the caller's explicit input maximum unchanged; the caller must size it for
 the service contract. No local subtraction of those separate-axis output
-bounds. Shared-window algebra alone subtracts exact wire-enforced output.
-Count previous response output once in A, not as a new reserve.
+bounds. Count previous response output once in A, not as a new reserve.
 
 Grok offers only exact reviewed literals with matching authenticated catalog
 rows, using the account's reported `contextWindow` unchanged. Missing or zero
@@ -1691,8 +1691,8 @@ response's output items are covered by its output; the next preparation
 seals their digests. Check the tighter of A plus uncovered bytes/visual tokens
 and item charges, or the complete byte/image bound, then add the admission
 margin (`context_admission_margin` in `crates/core/model/src/context.rs`).
-Compare against input ceiling
-with output reserved only for shared windows. Credible anchored measurement
+Compare against the input ceiling; no output is reserved against it.
+Credible anchored measurement
 decides admission. Scheduled occupancy and gauges instead estimate uncovered
 text at ceil(bytes / 4), with the same per-item charge; hard admission and
 headroom keep the one-byte rate.
@@ -1704,8 +1704,8 @@ fallback. Refuse unknown image bounds, foreign scope or stale evidence.
 Other evidence uses the ordinary byte/item policy. Without an anchor on
 create, import, rebind or resume, use a fitting conservative complete bound.
 If it exceeds the window but complete bytes/4 fits, send under an explicit
-non-guarantee with typed provider-overflow backstop. Neither weak measure
-satisfies ReleaseVerifiedRequired. If even the estimate exceeds the ceiling,
+non-guarantee with typed provider-overflow backstop. If even the estimate
+exceeds the ceiling,
 compact before send.
 
 Never count image or base64 payload bytes as image tokens. Dialects supply a
@@ -1729,10 +1729,9 @@ The compiler produces one immutable revisioned stable prefix (instructions,
 schemas, output controls and cache inputs) and distinct shareable recent
 history, steering, tool, reasoning/replay and compaction segments. Normal
 rounds MUST NOT deep-clone plan, prefix or complete history.
-ReleaseVerified shared or separate arithmetic reserves only a maximum
-enforced by inspected wire or exact-scope certified provider hard cap.
+A prepared output limit is only a maximum enforced by the inspected wire.
 Preferences, descriptor hints, defaults and unemitted limits are not
-authority. Missing evidence or reservation fails closed.
+authority. Missing evidence fails closed.
 
 ## 7. Authentication, admission, and revalidation
 
@@ -4686,9 +4685,8 @@ trigger at a headroom below the ceiling sized by the ceiling and the
 configured semantic summary bound; every trigger stays at or above a floor of
 the stable prefix plus the summary tokens with margin, and below the ceiling
 (`CapacityRule::compaction_trigger_with_policy` in
-`crates/core/model/src/context/evidence.rs` owns the formula). The
-ceiling subtracts the requested output reservation once on shared-window
-routes only. Stable prefix tokens are system plus tool-definition bytes/4;
+`crates/core/model/src/context/evidence.rs` owns the formula). Stable prefix
+tokens are system plus tool-definition bytes/4;
 summary tokens are the configured summary bound including any explicit
 thinking budget. A live host percentage override is lower-only, keeps the
 same floor and leaves room for the summary below the ceiling. Hosted
@@ -6003,8 +6001,8 @@ Plakous has no CLI, client UI, product workflow, topology, roles, multi-agent
 scheduler or live campaign policy. Typed host views are observations, not
 presentation. Orchestration stays in `plakd-core` above the facade. Process
 backends own lifetime, not containment; stronger containment requires an
-explicit executor. There is no secure-erasure guarantee or capacity promise
-outside a release-verified certificate. At most one in-process dispatch per
+explicit executor. There is no secure-erasure guarantee or provider capacity
+promise. At most one in-process dispatch per
 canonical attempt and exact ambiguity reconciliation do not guarantee
 exactly-once external effects.
 

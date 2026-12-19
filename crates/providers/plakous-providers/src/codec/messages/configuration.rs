@@ -1,13 +1,12 @@
 //! Exact selected-to-effective configuration compiler for the Messages family.
 
 use plakous_model::{
-    CachePolicy, CompiledProviderConfiguration, ContextAdmissionRequirement,
-    EffectiveProviderConfiguration, FamilyPolicyEnvelope, LocalDurabilityDisposition,
-    OutputBoundDisposition, OutputFormat, ParallelToolDisposition, ProviderConfigurationError,
-    ProviderStorageDisposition, ReasoningEffortDisposition, ReasoningIncludeDisposition,
-    ReasoningSummaryDisposition, ReplayDisposition, ResolvedModelDescriptor,
-    ResolvedProviderAuthorityBinding, ResponseStateDisposition, RetentionDisposition,
-    SelectedProviderConfiguration, ToolChoice,
+    CachePolicy, CompiledProviderConfiguration, EffectiveProviderConfiguration,
+    FamilyPolicyEnvelope, LocalDurabilityDisposition, OutputBoundDisposition, OutputFormat,
+    ParallelToolDisposition, ProviderConfigurationError, ProviderStorageDisposition,
+    ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningSummaryDisposition,
+    ReplayDisposition, ResolvedModelDescriptor, ResolvedProviderAuthorityBinding,
+    ResponseStateDisposition, RetentionDisposition, SelectedProviderConfiguration, ToolChoice,
 };
 use serde::Serialize;
 
@@ -166,10 +165,6 @@ fn validate_messages_behavior(
         Profile::AdaptiveApi
             if beta_header.is_empty()
                 && bounded
-                && matches!(
-                    behavior.context_evidence_requirement,
-                    ContextAdmissionRequirement::AnyBounded
-                )
                 && matches!(
                     behavior.reasoning_effort,
                     ReasoningEffortDisposition::Enabled(Low | Medium | High | XHigh | Max)

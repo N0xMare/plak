@@ -25,24 +25,24 @@ use plakous::agent::{AgentBuilder, AgentConfig, AgentErrorKind, TurnResultOutcom
 use plakous::model::{
     Actor, BlockCompleted, BlockStart, BlockStarted, CachePolicy, CanonicalHistory, Capability,
     CapabilityConstraints, CapabilitySet, CapacityCertificate, CapacityRule,
-    CompiledProviderConfiguration, ConfiguredLanguageModel, ContentBlock,
-    ContextAdmissionRequirement, ContextContract, ContextEvidenceSource, CountCertificateKind,
-    CountObservation, CredentialSelectionId, Digest, DigestDomain, EffectiveProviderConfiguration,
-    EntryId, EvidenceFreshness, FactProvenance, FactSource, FamilyPolicyEnvelope, FeatureSupport,
-    FinishDetails, FinishReason, LanguageModel, LocalDurabilityDisposition, MeasurementCertificate,
-    ModelAdapterProfileId, ModelError, ModelEvent, ModelFamilyId, ModelId,
-    ModelImplementationIdentity, ModelPreparationContext, ModelPreparationError,
-    ModelPreparationErrorKind, ModelResponse, ModelStream, OutputBoundDisposition, OutputLocation,
-    OutputPolicy, ParallelToolDisposition, PreparedCacheUse, PreparedCallRecord, PreparedModelCall,
-    PreparedModelProjection, PreparedOutputLimit, PreparedTokenProjection, ProtocolId, Provenance,
-    ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
-    ProviderRouteSelection, ProviderSemanticEvidence, ProviderStorageDisposition,
-    ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningSummaryDisposition,
-    ReplayDisposition, ResolvedModelDescriptor, ResolvedProviderAuthorityBinding, ResponseStarted,
+    CompiledProviderConfiguration, ConfiguredLanguageModel, ContentBlock, ContextContract,
+    ContextEvidenceSource, CountCertificateKind, CountObservation, CredentialSelectionId, Digest,
+    DigestDomain, EffectiveProviderConfiguration, EntryId, EvidenceFreshness, FactProvenance,
+    FactSource, FamilyPolicyEnvelope, FeatureSupport, FinishDetails, FinishReason, LanguageModel,
+    LocalDurabilityDisposition, MeasurementCertificate, ModelAdapterProfileId, ModelError,
+    ModelEvent, ModelFamilyId, ModelId, ModelImplementationIdentity, ModelPreparationContext,
+    ModelPreparationError, ModelPreparationErrorKind, ModelResponse, ModelStream,
+    OutputBoundDisposition, OutputLocation, OutputPolicy, ParallelToolDisposition,
+    PreparedCacheUse, PreparedCallRecord, PreparedModelCall, PreparedModelProjection,
+    PreparedOutputLimit, PreparedTokenProjection, ProtocolId, Provenance, ProviderAuthorityClassId,
+    ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderRouteSelection,
+    ProviderSemanticEvidence, ProviderStorageDisposition, ReasoningEffortDisposition,
+    ReasoningIncludeDisposition, ReasoningSummaryDisposition, ReplayDisposition,
+    ResolvedModelDescriptor, ResolvedProviderAuthorityBinding, ResponseStarted,
     ResponseStateDisposition, RetentionDisposition, RouteId, RuntimeModelAuthority,
-    RuntimeModelAuthorityError, RuntimeModelAuthorityOperation, SafeLimit,
-    SelectedProviderConfiguration, StableRequestPrefix, Support, TextBlock, TextDelta, TextPhase,
-    Timestamp, ToolChoice, ValidatedRequestPlan,
+    RuntimeModelAuthorityError, RuntimeModelAuthorityOperation, SelectedProviderConfiguration,
+    StableRequestPrefix, Support, TextBlock, TextDelta, TextPhase, Timestamp, ToolChoice,
+    ValidatedRequestPlan,
 };
 use plakous::tools::{ToolRegistryBuilder, WorkspacePolicy};
 use plakous_model::StandardIntegrationAuthority;
@@ -229,7 +229,7 @@ fn emit_metadata() {
             },
             "synthetic_model_preparation": {
                 "token_unit": "one byte of the complete identity-only synthetic model wire",
-                "output_reservation": "fixture-only certified hard cap",
+                "output_limit": "fixture-only enforced wire maximum",
                 "claim": "offline model-fixture admission only; not provider/tokenizer/capacity evidence",
             },
         })
@@ -1014,11 +1014,16 @@ impl LanguageModel for BlockingModel {
     }
 }
 
-fn fixture_authority(descriptor: &ResolvedModelDescriptor) -> RuntimeModelAuthority {
+fn fixture_bindings() -> (Digest, Digest) {
     let account = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"perf-fixture-account"])
         .expect("perf account binding");
     let credential = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"perf-fixture-credential"])
         .expect("perf credential binding");
+    (account, credential)
+}
+
+fn fixture_authority(descriptor: &ResolvedModelDescriptor) -> RuntimeModelAuthority {
+    let (account, credential) = fixture_bindings();
     RuntimeModelAuthority::new(
         descriptor,
         account,
@@ -1056,7 +1061,6 @@ fn configured_model(
                 .expect("retention revision"),
         },
         response_state: ResponseStateDisposition::Stateless,
-        context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
         local_durability: LocalDurabilityDisposition::Ephemeral,
     };
     let selected = SelectedProviderConfiguration::new(
@@ -1169,27 +1173,17 @@ fn fixture_prepared_record(
         )
     })?;
     let token_projection = PreparedTokenProjection::new(wire_digest, wire_size, Some(observation))?;
-    let contract = descriptor.context_contract().ok_or_else(|| {
-        ModelPreparationError::rejected(
-            ModelPreparationErrorKind::Projection,
-            "perf fixture descriptor omitted synthetic context evidence",
-        )
-    })?;
     let protocol_family = ProtocolId::new(PROTOCOL_FAMILY).map_err(|_| {
         ModelPreparationError::rejected(
             ModelPreparationErrorKind::Projection,
             "perf fixture protocol family is invalid",
         )
     })?;
-    let output_limit = PreparedOutputLimit::release_verified_hard_cap(
+    let output_limit = PreparedOutputLimit::enforced_wire_maximum(
         std::num::NonZeroU32::new(1_024).expect("nonzero fixture output cap"),
-        contract.capacity().identity(),
-        descriptor,
-        context,
-        &protocol_family,
+        "max_output_tokens",
+        wire_digest,
         LOWERING_REVISION,
-        PROJECTION_REVISION,
-        ACCOUNTING_REVISION,
     )?;
     let projection = PreparedModelProjection::new(
         descriptor,
@@ -1226,34 +1220,39 @@ fn descriptor() -> ResolvedModelDescriptor {
     )]);
     let freshness = EvidenceFreshness::new(Timestamp::new(1, 0).expect("evidence timestamp"), None)
         .expect("evidence freshness");
+    let (account, credential) = fixture_bindings();
+    let class = RuntimeModelAuthority::authority_class_for(account, credential)
+        .expect("perf authority class");
+    let declaration = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"perf-core-declaration"])
+        .expect("perf declaration");
     let context = ContextContract::new(
         ProtocolId::new(PROTOCOL_FAMILY).expect("protocol family"),
         ACCOUNTING_REVISION,
         PROJECTION_REVISION,
         RESERVATION_REVISION,
-        CapacityCertificate::new(
-            &standard,
+        CapacityCertificate::custom_envelope(
             "perf-core-synthetic-capacity",
             "perf-core-synthetic-capacity-v1",
-            ContextEvidenceSource::BuiltInCatalog,
-            CapacityRule::Separate {
-                input: SafeLimit::Exact(1024 * 1024),
-                output: SafeLimit::Exact(1_024),
+            CapacityRule::ProviderReservedInput {
+                reported_context_window: None,
+                maximum_projected_input: 1024 * 1024,
+                auto_compact_input: None,
             },
-            None,
+            class,
             freshness,
+            declaration,
+            "perf-core-synthetic-declaration-v1",
         )
         .expect("synthetic capacity"),
         vec![
-            MeasurementCertificate::standard(
-                &standard,
+            MeasurementCertificate::new(
                 MEASUREMENT_CERTIFICATE_ID,
                 MEASUREMENT_CERTIFICATE_REVISION,
                 "perf-core-complete-synthetic-wire-byte-counter",
                 ACCOUNTING_REVISION,
-                ContextEvidenceSource::BuiltInCatalog,
-                CountCertificateKind::ExactTokenizer,
-                None,
+                ContextEvidenceSource::CallerDeclaration,
+                CountCertificateKind::CustomEnvelopeUpperBound { declaration },
+                Some(class),
                 freshness,
             )
             .expect("synthetic measurement"),

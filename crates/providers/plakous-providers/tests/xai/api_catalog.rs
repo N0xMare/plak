@@ -69,7 +69,6 @@ fn behavior(effort: ReasoningEffort) -> ProviderBehaviorConfiguration {
             revision: ProviderProfileRevisionId::new(XAI_PLATFORM_EXECUTION_REVISION).unwrap(),
         },
         response_state: ResponseStateDisposition::Stateless,
-        context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
         local_durability: LocalDurabilityDisposition::DurableRequired,
     }
 }

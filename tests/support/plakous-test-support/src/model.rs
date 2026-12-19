@@ -297,7 +297,6 @@ fn exactly_matches_before_runtime_harness_plan(
         && expected.tool_choice() == actual.tool_choice()
         && expected.cache() == actual.cache()
         && expected.limits() == actual.limits()
-        && expected.context_admission_requirement() == actual.context_admission_requirement()
         && expected.metadata() == actual.metadata()
         && expected.native() == actual.native()
 }

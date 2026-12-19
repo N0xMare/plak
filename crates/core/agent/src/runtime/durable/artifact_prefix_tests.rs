@@ -32,7 +32,6 @@ async fn wrap_up_round_names_its_artifact_prefix_drift_and_completes() -> TestRe
         authority,
         &registry,
         LocalDurabilityDisposition::Ephemeral,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     let agent = AgentBuilder::new(configured, registry, workspace)
         .request_policy(AgentRequestPolicy::new(

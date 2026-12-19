@@ -9,20 +9,19 @@ use std::sync::Arc;
 
 use plakous_model::{
     Actor, CachePolicy, Capability, CapabilityConstraints, CapabilitySet, CapacityCertificate,
-    CapacityRule, CompiledProviderConfiguration, ConfiguredTool, ContentBlock,
-    ContextAdmissionRequirement, ContextContract, ContextEvidenceSource, ConversationItem,
-    CountCertificateKind, CountObservation, CredentialSelectionId, EffectiveProviderConfiguration,
-    EntryId, EvidenceFreshness, FactProvenance, FactSource, FamilyPolicyEnvelope, FeatureSupport,
-    FixedClock, GenerationLimits, LocalDurabilityDisposition, MeasurementCertificate,
-    ModelAdapterProfileId, ModelFamilyId, ModelId, ModelImplementationIdentity,
-    OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, ProtocolId, Provenance,
-    ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
-    ProviderRouteSelection, ProviderSemanticEvidence, ProviderStorageDisposition,
-    ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningSummaryDisposition,
-    ReplayDisposition, ResolvedModelDescriptor, ResolvedProviderAuthorityBinding,
-    ResponseStateDisposition, RetentionDisposition, RouteId, RuntimeModelAuthority,
-    SelectedProviderConfiguration, SequenceIdGenerator, Support, TextBlock, TextPhase, Timestamp,
-    ToolChoice, ToolDefinition,
+    CapacityRule, CompiledProviderConfiguration, ConfiguredTool, ContentBlock, ContextContract,
+    ContextEvidenceSource, ConversationItem, CountCertificateKind, CountObservation,
+    CredentialSelectionId, EffectiveProviderConfiguration, EntryId, EvidenceFreshness,
+    FactProvenance, FactSource, FamilyPolicyEnvelope, FeatureSupport, FixedClock, GenerationLimits,
+    LocalDurabilityDisposition, MeasurementCertificate, ModelAdapterProfileId, ModelFamilyId,
+    ModelId, ModelImplementationIdentity, OutputBoundDisposition, OutputPolicy,
+    ParallelToolDisposition, ProtocolId, Provenance, ProviderAuthorityClassId,
+    ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderRouteSelection,
+    ProviderSemanticEvidence, ProviderStorageDisposition, ReasoningEffortDisposition,
+    ReasoningIncludeDisposition, ReasoningSummaryDisposition, ReplayDisposition,
+    ResolvedModelDescriptor, ResolvedProviderAuthorityBinding, ResponseStateDisposition,
+    RetentionDisposition, RouteId, RuntimeModelAuthority, SelectedProviderConfiguration,
+    SequenceIdGenerator, Support, TextBlock, TextPhase, Timestamp, ToolChoice, ToolDefinition,
 };
 use plakous_tools::WorkspacePolicy;
 use tempfile::TempDir;
@@ -226,7 +225,6 @@ pub(crate) fn provider_configuration(
             revision: ProviderProfileRevisionId::new(fixture.labelled("-", "retention-v1"))?,
         },
         response_state: ResponseStateDisposition::Stateless,
-        context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
         local_durability: LocalDurabilityDisposition::Ephemeral,
     };
     let selected = SelectedProviderConfiguration::new(

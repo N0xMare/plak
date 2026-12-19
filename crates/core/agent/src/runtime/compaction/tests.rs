@@ -13,7 +13,7 @@ use plakous_model::{
 
 fn fixture_overflow() -> ContextOverflow {
     serde_json::from_value(serde_json::json!({
-        "shared": {
+        "input": {
             "required": 900_000,
             "available": 850_000
         }
@@ -49,7 +49,9 @@ fn an_unanchored_measure_never_schedules_the_tool_group_fence() {
     let unanchored = tool_group_fence_occupied_tokens(Some(950_000), None);
     assert_eq!(unanchored, None);
     let fits = ContextStatusKind::Fits {
-        headroom: ContextHeadroom::Shared(QualifiedTokens::Exact(10_000)),
+        headroom: ContextHeadroom::ProviderReservedInput {
+            input: QualifiedTokens::GuaranteedMinimum(10_000),
+        },
     };
     assert!(!tool_group_fence_verdict(&fits, unanchored, Some(800_000), false, 0).is_due());
     let overflow = ContextStatusKind::WouldOverflow(fixture_overflow());
@@ -59,7 +61,9 @@ fn an_unanchored_measure_never_schedules_the_tool_group_fence() {
 #[test]
 fn estimated_headroom_never_schedules_the_tool_group_reserve() {
     let fits = ContextStatusKind::Fits {
-        headroom: ContextHeadroom::Shared(QualifiedTokens::Exact(0)),
+        headroom: ContextHeadroom::ProviderReservedInput {
+            input: QualifiedTokens::GuaranteedMinimum(0),
+        },
     };
     assert!(!tool_group_fence_verdict(&fits, None, None, true, 0).is_due());
     assert!(tool_group_fence_verdict(&fits, None, None, false, 0).observation_headroom());
@@ -81,7 +85,9 @@ fn tool_group_fence_is_anchored_on_the_last_provider_input() {
     // the anchored measure does not.
     let trigger = Some(400_000);
     let fits = ContextStatusKind::Fits {
-        headroom: ContextHeadroom::Shared(QualifiedTokens::Exact(10_000)),
+        headroom: ContextHeadroom::ProviderReservedInput {
+            input: QualifiedTokens::GuaranteedMinimum(10_000),
+        },
     };
     let anchored = tool_group_fence_occupied_tokens(Some(estimate), anchor);
     assert!(!tool_group_fence_verdict(&fits, anchored, trigger, false, 0).is_due());
@@ -107,7 +113,9 @@ fn should_schedule_mid_turn_compaction_matches_spec_thresholds() {
         assert!(tool_group_fence_verdict(&status, None, None, false, 0).is_due());
     }
     let fits = ContextStatusKind::Fits {
-        headroom: ContextHeadroom::Shared(QualifiedTokens::Exact(10_000)),
+        headroom: ContextHeadroom::ProviderReservedInput {
+            input: QualifiedTokens::GuaranteedMinimum(10_000),
+        },
     };
     for (occupied, trigger, due) in [
         (None, None, false),

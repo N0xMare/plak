@@ -24,7 +24,6 @@ async fn mutating_tool_uses_one_durable_operation_from_intent_through_finalizati
         authority,
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     let builder = AgentBuilder::new(configured, registry, workspace)
         .request_policy(AgentRequestPolicy::new(

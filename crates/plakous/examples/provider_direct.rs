@@ -20,8 +20,8 @@ use std::sync::Arc;
 
 use plakous::agent::AgentBuilder;
 use plakous::model::{
-    CachePolicy, ContextAdmissionRequirement, LocalDurabilityDisposition, ModelAdapterProfileId,
-    OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, ProcessingTierDisposition,
+    CachePolicy, LocalDurabilityDisposition, ModelAdapterProfileId, OutputBoundDisposition,
+    OutputPolicy, ParallelToolDisposition, ProcessingTierDisposition,
     ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderStorageDisposition,
     ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningSummaryDisposition,
     ReplayDisposition, ResponseStateDisposition, RetentionDisposition, ToolChoice,
@@ -87,7 +87,6 @@ async fn main() -> Fallible<()> {
             revision: ProviderProfileRevisionId::new("example-retention-v1")?,
         },
         response_state: ResponseStateDisposition::Stateless,
-        context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
         local_durability: LocalDurabilityDisposition::Ephemeral,
     };
     let configured = client.configured_gateway_managed_behavior(evidence, context, behavior)?;

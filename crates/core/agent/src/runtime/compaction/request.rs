@@ -15,9 +15,9 @@ use crate::{
     ContextEvaluationAudit, DriverState, MeasuredFit, RuntimeDurability, SessionWorkflowId,
 };
 use plakous_model::{
-    Actor, CapacityRule, CompiledProviderConfiguration, ContentBlock, ContextAdmissionRequirement,
-    ContextAnchor, ContextStatus, ContextStatusKind, ConversationItem, ConversationView, Digest,
-    DigestDomain, EffectiveProviderConfigurationId, EntryId, GenerationLimits, HistorySegment,
+    Actor, CapacityRule, CompiledProviderConfiguration, ContentBlock, ContextAnchor, ContextStatus,
+    ContextStatusKind, ConversationItem, ConversationView, Digest, DigestDomain,
+    EffectiveProviderConfigurationId, EntryId, GenerationLimits, HistorySegment,
     HistorySegmentKind, LocalDurabilityDisposition, NamespaceId, NativeOptions, Provenance,
     ReasoningPolicy, SelectedProviderConfigurationId, SemanticCompactionCut, StableRequestPrefix,
     Support, TextBlock, ToolChoice, WorkingProjection, context_occupancy_tokens,
@@ -59,8 +59,8 @@ pub(in crate::runtime) fn native_compaction_scheduling_reserve(
             maximum_projected_input,
             ..
         }) => window.saturating_sub(maximum_projected_input),
-        // Shared-window admission already reserves the request's output;
-        // separate input/output limits have no shared room to hold back.
+        // Without a reported window there is no room beyond the input
+        // ceiling to hold back.
         _ => 0,
     }
 }
@@ -86,9 +86,6 @@ pub(in crate::runtime) fn total_context_window_tokens(rule: CapacityRule) -> Opt
             maximum_projected_input,
             ..
         } => Some(reported_context_window.unwrap_or(maximum_projected_input)),
-        CapacityRule::SharedWindow { total }
-        | CapacityRule::SharedWindowWithOutputCap { total, .. } => Some(total.lower_bound()),
-        CapacityRule::Separate { input, .. } => Some(input.lower_bound()),
         _ => None,
     }
 }
@@ -402,11 +399,6 @@ pub(in crate::runtime) fn validate_compaction_builder(
             .generation_limits()
             .max_output_tokens()
             != compact_limits.max_output_tokens()
-            || builder.request_policy.context_admission_requirement()
-                != checkpoint
-                    .canonical()
-                    .stable_prefix()
-                    .context_admission_requirement()
             || checkpoint.binding().model_binding()
                 != builder
                     .provider_configuration
@@ -481,10 +473,6 @@ pub(super) fn validate_compaction_provider_configuration(
         configuration,
         source.provider_configuration(),
         source.durability(),
-        source
-            .canonical()
-            .stable_prefix()
-            .context_admission_requirement(),
     )
 }
 
@@ -492,7 +480,6 @@ pub(in crate::runtime) fn compaction_runtime_matches_source_operation(
     configuration: &CompiledProviderConfiguration,
     source_configuration: &CompiledProviderConfiguration,
     source_durability: RuntimeDurability,
-    source_context_requirement: ContextAdmissionRequirement,
 ) -> Result<(), AgentError> {
     let behavior = configuration.effective().behavior();
     let expected_durability = match source_durability {
@@ -521,8 +508,7 @@ pub(in crate::runtime) fn compaction_runtime_matches_source_operation(
         && configuration.effective_identity() == source_configuration.effective_identity()
         && same_semantic_descriptor
         && configuration.effective().authority() == source_configuration.effective().authority()
-        && behavior.local_durability == expected_durability
-        && behavior.context_evidence_requirement == source_context_requirement;
+        && behavior.local_durability == expected_durability;
     if !(native || harness) {
         return Err(AgentError::new(
             AgentErrorKind::InvalidInput,

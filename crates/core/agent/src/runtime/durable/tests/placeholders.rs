@@ -177,14 +177,8 @@ pub(super) fn placeholder_fixture_with_descriptor(
     let authority = model.authority.clone();
     let runtime_model: Arc<dyn LanguageModel> = model.clone();
     let registry = oversized_tool_registry(bodies)?;
-    let configured = configured_test_model(
-        runtime_model,
-        descriptor,
-        authority,
-        &registry,
-        durability,
-        ContextAdmissionRequirement::AnyBounded,
-    )?;
+    let configured =
+        configured_test_model(runtime_model, descriptor, authority, &registry, durability)?;
     let builder = AgentBuilder::new(configured, registry, workspace)
         .request_policy(AgentRequestPolicy::new(
             GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
@@ -430,10 +424,9 @@ async fn the_refusal_survives_when_even_full_placeholders_cannot_fit() -> TestRe
         1,
         "the tool round ran before the fence"
     );
-    let capacity = result
+    result
         .context_capacity()
         .ok_or("an exhausted ladder must still report its typed capacity boundary")?;
-    assert!(capacity.failure().overflow().input().is_some());
     assert!(matches!(
         result.context_overflow_remedy(),
         Some(crate::ContextOverflowRemedy::Compact | crate::ContextOverflowRemedy::ClearOrFork)

@@ -41,7 +41,6 @@ pub(super) fn decision_builder(
         model.authority.clone(),
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     Ok(
         AgentBuilder::new(configured, registry, Arc::clone(workspace))

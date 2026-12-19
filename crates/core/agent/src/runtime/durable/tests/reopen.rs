@@ -733,51 +733,6 @@ async fn final_authority_drift_drops_prepared_capability_without_start() -> Test
 }
 
 #[tokio::test]
-async fn certified_required_rejects_reference_client_envelope_before_authority_or_start()
--> TestResult {
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let descriptor = reference_client_envelope_test_descriptor("test.route")?;
-    let model = Arc::new(ArtifactModel::new(
-        descriptor.clone(),
-        artifact_authority(&descriptor, 1)?,
-        0,
-        9_150,
-        false,
-    ));
-    let authority = model.authority.clone();
-    let runtime_model: Arc<dyn LanguageModel> = model.clone();
-    let registry = ToolRegistryBuilder::default().freeze();
-    let configured = configured_test_model(
-        runtime_model,
-        descriptor,
-        authority,
-        &registry,
-        LocalDurabilityDisposition::Ephemeral,
-        ContextAdmissionRequirement::ReleaseVerifiedRequired,
-    )?;
-    let policy = AgentRequestPolicy::new(
-        GenerationLimits::new(NonZeroU32::new(128), Vec::new())?,
-        ReasoningPolicy::Disabled,
-    )
-    .with_context_admission_requirement(ContextAdmissionRequirement::ReleaseVerifiedRequired);
-    let agent = AgentBuilder::new(configured, registry, workspace)
-        .request_policy(policy)
-        .identity_sources(
-            Arc::new(FixedClock::new(Timestamp::new(10, 0)?)),
-            Arc::new(SystemIdGenerator),
-        )
-        .build()?;
-    let result = agent.prompt("must be certified").await?.result().await?;
-    assert!(matches!(result.outcome(), TurnResultOutcome::Failed(_)));
-    assert_eq!(model.authority_checks.load(Ordering::Acquire), 0);
-    assert_eq!(model.prepares.load(Ordering::Acquire), 0);
-    assert_eq!(model.calls.load(Ordering::Acquire), 0);
-    agent.shutdown().await?;
-    Ok(())
-}
-
-#[tokio::test]
 async fn candidate_tool_round_admits_then_promotes_before_one_continuation_dispatch() -> TestResult
 {
     let directory = tempfile::tempdir()?;
@@ -802,7 +757,6 @@ async fn candidate_tool_round_admits_then_promotes_before_one_continuation_dispa
         authority,
         &registry,
         LocalDurabilityDisposition::Ephemeral,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     let agent = AgentBuilder::new(configured, registry, workspace)
         .request_policy(AgentRequestPolicy::new(
@@ -879,7 +833,6 @@ async fn tool_growth_terminalizes_with_exact_compactable_checkpoint() -> TestRes
         authority,
         &registry,
         LocalDurabilityDisposition::Ephemeral,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     let agent = AgentBuilder::new(configured, registry, workspace)
         .request_policy(AgentRequestPolicy::new(
@@ -911,7 +864,6 @@ async fn tool_growth_terminalizes_with_exact_compactable_checkpoint() -> TestRes
     assert_eq!(capacity.source_checkpoint(), result.checkpoint_id());
     assert_eq!(capacity.source_checkpoint(), agent.checkpoint_id());
     assert!(capacity.failure().is_compactable());
-    assert!(capacity.failure().overflow().input().is_some());
     assert_eq!(
         result.context_overflow_remedy(),
         Some(crate::ContextOverflowRemedy::Compact)

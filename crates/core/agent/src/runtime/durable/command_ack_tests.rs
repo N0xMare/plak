@@ -417,7 +417,6 @@ async fn a_late_duplicate_of_a_retired_cancel_is_a_fresh_stale_rejection() -> Te
         authority,
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     let store = Arc::new(TestCreateStore::default());
     let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;

@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 
 use plakous_model::{
     CachePolicy, Capability, CapabilityConstraints, CapabilitySet, CapacityCertificate,
-    CapacityRule, CompiledProviderConfiguration, ConfiguredTool, ContextAdmissionRequirement,
-    ContextContract, ContextEvidenceSource, CountCertificateKind, CredentialSelectionId, Digest,
-    DigestDomain, EffectiveProviderConfiguration, EvidenceFreshness, FactProvenance, FactSource,
+    CapacityRule, CompiledProviderConfiguration, ConfiguredTool, ContextContract,
+    ContextEvidenceSource, CountCertificateKind, CredentialSelectionId, Digest, DigestDomain,
+    EffectiveProviderConfiguration, EvidenceFreshness, FactProvenance, FactSource,
     FamilyPolicyEnvelope, FeatureSupport, LocalDurabilityDisposition, MeasurementCertificate,
     ModelAdapterProfileId, ModelFamilyId, ModelId, ModelImplementationIdentity, NamespaceId,
     OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, ProcessingTierDisposition,
@@ -113,7 +113,6 @@ fn behavior(descriptor: &ResolvedModelDescriptor) -> Fallible<ProviderBehaviorCo
             revision: ProviderProfileRevisionId::new("consumer-retention-v1")?,
         },
         response_state: ResponseStateDisposition::Stateless,
-        context_evidence_requirement: ContextAdmissionRequirement::AnyBounded,
         local_durability: LocalDurabilityDisposition::DurableRequired,
     })
 }

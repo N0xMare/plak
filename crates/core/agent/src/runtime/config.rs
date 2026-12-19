@@ -1,7 +1,7 @@
 //! Provider-neutral runtime policies, budgets and implementation identity.
 
 use crate::{AgentError, AgentErrorKind, SubscriptionLimits};
-use plakous_model::{ContextAdmissionRequirement, GenerationLimits, ReasoningPolicy, Timestamp};
+use plakous_model::{GenerationLimits, ReasoningPolicy, Timestamp};
 use std::time::Duration;
 impl AgentRequestPolicy {
     /// Creates an exact portable generation and reasoning policy.
@@ -10,7 +10,6 @@ impl AgentRequestPolicy {
         Self {
             generation_limits,
             reasoning,
-            context_admission_requirement: ContextAdmissionRequirement::AnyBounded,
         }
     }
 
@@ -28,16 +27,6 @@ impl AgentRequestPolicy {
         self
     }
 
-    /// Requires an exact context-evidence class before provider-visible work.
-    #[must_use]
-    pub const fn with_context_admission_requirement(
-        mut self,
-        requirement: ContextAdmissionRequirement,
-    ) -> Self {
-        self.context_admission_requirement = requirement;
-        self
-    }
-
     /// Returns portable generation limits.
     #[must_use]
     pub const fn generation_limits(&self) -> &GenerationLimits {
@@ -48,12 +37,6 @@ impl AgentRequestPolicy {
     #[must_use]
     pub const fn reasoning(&self) -> ReasoningPolicy {
         self.reasoning
-    }
-
-    /// Returns the minimum context evidence class required for every model operation.
-    #[must_use]
-    pub const fn context_admission_requirement(&self) -> ContextAdmissionRequirement {
-        self.context_admission_requirement
     }
 }
 
@@ -254,7 +237,6 @@ pub(super) fn timestamp_remaining(now: Timestamp, deadline: Timestamp) -> Durati
 pub struct AgentRequestPolicy {
     generation_limits: GenerationLimits,
     reasoning: ReasoningPolicy,
-    context_admission_requirement: ContextAdmissionRequirement,
 }
 
 /// Stack every executor thread that polls this runtime's actor needs.

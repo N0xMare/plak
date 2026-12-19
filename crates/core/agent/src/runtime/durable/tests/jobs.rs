@@ -507,7 +507,6 @@ async fn promoted_job_survives_turn_and_records_quiescent_terminal_once() -> Tes
         artifact_authority(&descriptor, 1)?,
         &registry,
         LocalDurabilityDisposition::DurableRequired,
-        ContextAdmissionRequirement::AnyBounded,
     )?;
     let compactor = AgentBuilder::new(
         configured,
