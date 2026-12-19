@@ -29,32 +29,26 @@ pub use wire::WorkspaceProbe;
 type Answer = wire::Answer;
 type Frame = wire::HostFrame;
 
+/// One uploaded chunk of a forthcoming intent's image.
+pub(super) struct Chunk {
+    pub(super) blob: String,
+    pub(super) offset: u64,
+    pub(super) data: String,
+    pub(super) last: bool,
+}
+
 /// Non-byte metadata for an attached image paired with a staged blob id.
-#[derive(Serialize)]
 pub(super) struct ImageMeta {
-    name: String,
-    media_type: String,
+    pub(super) name: String,
+    pub(super) media_type: String,
 }
 
 /// Transport action after decoding a protocol-14 frame.
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum Action {
-    /// Reply immediately (for example Pong or an unsupported request).
-    Reply {
-        text: String,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        discard_blobs: Vec<String>,
-    },
     /// A request Home routes itself; the binding passes the frame on.
     Routed,
-    /// One uploaded binary chunk belonging to a forthcoming intent.
-    Blob {
-        blob_id: String,
-        offset: u64,
-        data: String,
-        last: bool,
-    },
     /// Begin or resume an attachment against the owning Tree.
     Attach {
         node: NodeAddress,
@@ -62,15 +56,6 @@ pub(super) enum Action {
     },
     /// Create or recover a creation receipt.
     Create(NewSession),
-    /// Submit or recover a submission receipt.
-    Submit {
-        attachment: AttachmentId,
-        request: SubmitSession,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        blobs: Vec<String>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        images: Vec<ImageMeta>,
-    },
     /// Guarded deletion of an idle session.
     Delete { session: String },
     /// Interrupt the exact observed root turn.
@@ -98,14 +83,6 @@ pub(super) enum Action {
     },
     /// Re-send the committed tree even when its revision has not moved.
     Topology { attachment: AttachmentId },
-    /// Operator mail to one node, delivered as a root submission.
-    Mail {
-        attachment: AttachmentId,
-        target: String,
-        text: String,
-        urgent: bool,
-        client_id: Option<wire::ClientDraftId>,
-    },
     /// Compact the attached line's head once it is idle.
     Compact { attachment: AttachmentId },
     /// Fork the attached idle root into a new session.
@@ -156,6 +133,26 @@ pub(super) enum Action {
 
 /// A request Home routes itself, by [`super::socket::HomeSockets`].
 pub(super) enum Request {
+    /// Answer `text` at once, after refusing the blobs it discards.
+    Reply { text: String, discard: Vec<String> },
+    /// One uploaded binary chunk belonging to a forthcoming intent.
+    Blob(Chunk),
+    /// Submit or recover a submission receipt.
+    Submit {
+        attachment: AttachmentId,
+        client_id: wire::ClientDraftId,
+        request: SubmitSession,
+        blobs: Vec<String>,
+        images: Vec<ImageMeta>,
+    },
+    /// Operator mail to one node, delivered as a root submission.
+    Mail {
+        attachment: AttachmentId,
+        target: String,
+        text: String,
+        urgent: bool,
+        client_id: Option<wire::ClientDraftId>,
+    },
     /// End the socket after sending `text`.
     Close { text: String, code: u16 },
     /// Subscribe to directory changes.
@@ -181,6 +178,12 @@ pub(super) enum Request {
     },
     /// Archive or unarchive a session.
     Archive { session: String, archived: bool },
+}
+
+impl Request {
+    fn reply(text: String, discard: Vec<String>) -> Step {
+        Step::Here(Self::Reply { text, discard })
+    }
 }
 
 /// Who routes a decoded request.
@@ -269,12 +272,12 @@ pub(super) fn request(line: &str) -> Result<(Option<RequestId>, Step), WireError
                     text: text(&Frame::Bye)?,
                     code: 1000,
                 }),
-                wire::ClientFrame::Blob(blob) => Step::Binding(Action::Blob {
-                    blob_id: blob.id,
+                wire::ClientFrame::Blob(blob) => Step::Here(Request::Blob(Chunk {
+                    blob: blob.id,
                     offset: blob.offset,
                     data: blob.data,
                     last: blob.last,
-                }),
+                })),
                 _ => return Err(WireError::Malformed("expected request".into())),
             };
             return Ok((None, step));
@@ -283,13 +286,10 @@ pub(super) fn request(line: &str) -> Result<(Option<RequestId>, Step), WireError
     let step = match op {
         Op::Draft(OpV14::Attach { node, retained }) => {
             if crate::hosted::sessions::SessionNode::parse(&node.tree_id, &node.agent_id).is_err() {
-                Action::Reply {
-                    text: refused(id, RequestRefusal::UnknownNode)?,
-                    discard_blobs: Vec::new(),
-                }
-            } else {
-                Action::Attach { node, retained }
+                let text = refused(id, RequestRefusal::UnknownNode)?;
+                return Ok((Some(id), Request::reply(text, Vec::new())));
             }
+            Action::Attach { node, retained }
         }
         Op::Draft(OpV14::OlderHistory { attachment, cursor }) => {
             Action::Older { attachment, cursor }
@@ -314,10 +314,7 @@ pub(super) fn request(line: &str) -> Result<(Option<RequestId>, Step), WireError
 fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
     use wire::Op;
     Ok(match op {
-        Op::Ping => Action::Reply {
-            text: ok(id, Answer::Pong)?,
-            discard_blobs: Vec::new(),
-        },
+        Op::Ping => return Ok(Request::reply(ok(id, Answer::Pong)?, Vec::new())),
         Op::Detach { attachment } => return Ok(Request::Detach { attachment }.into()),
         Op::ListSessions {
             runner,
@@ -344,10 +341,10 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
             profile: Some(_),
             model: Some(_),
             ..
-        } => Action::Reply {
-            text: malformed(id, "profile cannot be combined with template or model")?,
-            discard_blobs: Vec::new(),
-        },
+        } => {
+            let text = malformed(id, "profile cannot be combined with template or model")?;
+            return Ok(Request::reply(text, Vec::new()));
+        }
         Op::NewSession {
             runner,
             workspace,
@@ -382,18 +379,20 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
             blobs,
         } => match intent {
             SessionIntent::Prompt(draft) => {
-                submit_action(id, attachment, client_id, SubmitMode::Prompt, draft, blobs)?
+                return submit(id, attachment, client_id, SubmitMode::Prompt, draft, blobs);
             }
-            SessionIntent::FollowUp(draft) => submit_action(
-                id,
-                attachment,
-                client_id,
-                SubmitMode::FollowUp,
-                draft,
-                blobs,
-            )?,
+            SessionIntent::FollowUp(draft) => {
+                return submit(
+                    id,
+                    attachment,
+                    client_id,
+                    SubmitMode::FollowUp,
+                    draft,
+                    blobs,
+                );
+            }
             SessionIntent::Steer(draft) => {
-                submit_action(id, attachment, client_id, SubmitMode::Steer, draft, blobs)?
+                return submit(id, attachment, client_id, SubmitMode::Steer, draft, blobs);
             }
             SessionIntent::Interrupt => Action::Interrupt { attachment },
             SessionIntent::CloseTopologyNode { agent_id } => Action::CloseNode {
@@ -412,21 +411,24 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
                 agent_id,
                 message,
                 urgent,
-            } if !message.trim().is_empty() && message.len() <= 256 * 1024 => Action::Mail {
-                attachment,
-                target: agent_id,
-                text: message,
-                urgent,
-                client_id,
-            },
+            } if !message.trim().is_empty() && message.len() <= 256 * 1024 => {
+                return Ok(Request::Mail {
+                    attachment,
+                    target: agent_id,
+                    text: message,
+                    urgent,
+                    client_id,
+                }
+                .into());
+            }
             SessionIntent::StopProcesses {
                 id: process,
                 interrupt,
-            } => stop_processes(id, attachment, None, process, interrupt)?,
+            } => return stop_processes(id, attachment, None, process, interrupt),
             SessionIntent::StopTopologyNodeProcesses {
                 agent_id,
                 id: process,
-            } => stop_processes(id, attachment, Some(agent_id), process, false)?,
+            } => return stop_processes(id, attachment, Some(agent_id), process, false),
             SessionIntent::Compact => Action::Compact { attachment },
             // The fork's own compaction is a separate request once it attaches.
             SessionIntent::ForkSession {
@@ -438,10 +440,12 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
                     client_id,
                     account,
                 },
-                None => Action::Reply {
-                    text: malformed(id, "fork requires client_id")?,
-                    discard_blobs: blobs,
-                },
+                None => {
+                    return Ok(Request::reply(
+                        malformed(id, "fork requires client_id")?,
+                        blobs,
+                    ));
+                }
             },
             SessionIntent::EditQueued { id, revision, text } => Action::Queue {
                 attachment,
@@ -500,17 +504,9 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
             SessionIntent::CloseAgentTranscript => {
                 return Ok(Request::CloseAgent { attachment }.into());
             }
-            _ => Action::Reply {
-                text: refused(
-                    id,
-                    RequestRefusal::Unsupported {
-                        detail: "not supported by the hosted home".into(),
-                    },
-                )?,
-                discard_blobs: blobs,
-            },
+            _ => return Ok(Request::reply(not_supported(id)?, blobs)),
         },
-        _ => unsupported(id)?,
+        _ => return Ok(Request::reply(not_supported(id)?, Vec::new())),
     }
     .into())
 }
@@ -523,7 +519,7 @@ fn stop_processes(
     agent: Option<String>,
     process: Option<String>,
     interrupt: bool,
-) -> Result<Action, WireError> {
+) -> Result<Step, WireError> {
     if agent
         .as_ref()
         .is_some_and(|agent| agent.is_empty() || agent.len() > 128)
@@ -531,48 +527,33 @@ fn stop_processes(
             .as_ref()
             .is_some_and(|process| process.is_empty() || process.len() > 128)
     {
-        return Ok(Action::Reply {
-            text: malformed(id, "invalid process or agent id")?,
-            discard_blobs: Vec::new(),
-        });
+        let text = malformed(id, "invalid process or agent id")?;
+        return Ok(Request::reply(text, Vec::new()));
     }
     Ok(Action::StopProcesses {
         attachment,
         agent,
         process,
         interrupt,
-    })
+    }
+    .into())
 }
 
-fn submit_action(
+fn submit(
     id: RequestId,
     attachment: AttachmentId,
     client_id: Option<wire::ClientDraftId>,
     mode: SubmitMode,
     draft: plakd_wire_types::Draft,
     blobs: Vec<String>,
-) -> Result<Action, WireError> {
+) -> Result<Step, WireError> {
     let Some(client_id) = client_id else {
-        return Ok(Action::Reply {
-            text: refused(
-                id,
-                RequestRefusal::Malformed {
-                    detail: "submission requires client_id".into(),
-                },
-            )?,
-            discard_blobs: blobs,
-        });
+        let text = malformed(id, "submission requires client_id")?;
+        return Ok(Request::reply(text, blobs));
     };
     if draft.images.len() != blobs.len() || blobs.len() > MAX_IMAGES_PER_SUBMIT {
-        return Ok(Action::Reply {
-            text: refused(
-                id,
-                RequestRefusal::Malformed {
-                    detail: "invalid image attachment count".into(),
-                },
-            )?,
-            discard_blobs: blobs,
-        });
+        let text = malformed(id, "invalid image attachment count")?;
+        return Ok(Request::reply(text, blobs));
     }
     let images: Vec<ImageMeta> = draft
         .images
@@ -599,8 +580,9 @@ fn submit_action(
     } else {
         draft.text
     };
-    Ok(Action::Submit {
+    Ok(Request::Submit {
         attachment,
+        client_id,
         request: SubmitSession {
             request_id: client_id.to_string(),
             tree_id: String::new(),
@@ -612,30 +594,22 @@ fn submit_action(
         },
         blobs,
         images,
-    })
+    }
+    .into())
 }
 
 /// Encode a `blob_refused` host frame when a staged upload chunk fails validation or bounds.
-pub fn blob_refused(id: String, reason: &str) -> Result<String, WireError> {
-    let reason = match reason {
-        "malformed" => v14::BlobRefusal::Malformed,
-        "too_large" => v14::BlobRefusal::TooLarge,
-        "pending_limit" => v14::BlobRefusal::PendingLimit,
-        _ => v14::BlobRefusal::Discarded,
-    };
+pub(super) fn blob_refused(id: String, reason: v14::BlobRefusal) -> Result<String, WireError> {
     text(&v14::HostFrameV14::BlobRefused { id, reason })
 }
 
-fn unsupported(id: RequestId) -> Result<Action, WireError> {
-    Ok(Action::Reply {
-        text: refused(
-            id,
-            RequestRefusal::Unsupported {
-                detail: "not supported by the hosted home".into(),
-            },
-        )?,
-        discard_blobs: Vec::new(),
-    })
+fn not_supported(id: RequestId) -> Result<String, WireError> {
+    refused(
+        id,
+        RequestRefusal::Unsupported {
+            detail: "not supported by the hosted home".into(),
+        },
+    )
 }
 
 /// Internal binding responses whose types are unchanged from native.
@@ -691,7 +665,6 @@ enum Reply {
 
 /// Encode a binding response using the same response algebra as native.
 pub fn reply(id: RequestId, reply: &str) -> Result<String, WireError> {
-    use super::super::tree::ControlReply;
     let reply: Reply = wire::decode_line(reply)?;
     match reply {
         Reply::Released => ok(id, Answer::Released),
@@ -787,13 +760,27 @@ pub fn reply(id: RequestId, reply: &str) -> Result<String, WireError> {
             },
         ),
         Reply::Control {
-            result:
-                SessionStop::Settled {
-                    outcome: ControlReply::Accepted,
-                },
+            result,
             stop,
+            client_id,
             duplicate,
-            ..
+        } => control(id, result, stop, client_id, duplicate),
+    }
+}
+
+/// The answer to a control receipt: of a submission (with its client id),
+/// an interrupt, or a stop (`stop`) that has settled when accepted.
+pub(super) fn control(
+    id: RequestId,
+    result: SessionStop,
+    stop: bool,
+    client_id: Option<wire::ClientDraftId>,
+    duplicate: bool,
+) -> Result<String, WireError> {
+    use super::super::tree::ControlReply;
+    match result {
+        SessionStop::Settled {
+            outcome: ControlReply::Accepted,
         } => ok(
             id,
             if stop {
@@ -804,24 +791,14 @@ pub fn reply(id: RequestId, reply: &str) -> Result<String, WireError> {
                 Answer::Accepted { duplicate }
             },
         ),
-        Reply::Control {
-            result: SessionStop::Pending,
-            client_id: Some(client_id),
-            ..
-        } => refused(id, RequestRefusal::DraftPending { client_id }),
-        Reply::Control {
-            result: SessionStop::Reserved,
-            ..
-        } => ok(id, Answer::Accepted { duplicate: false }),
-        Reply::Control {
-            result: SessionStop::Conflict,
-            ..
-        } => malformed(id, "request id is already bound to different input"),
-        Reply::Control {
-            result: SessionStop::Full,
-            client_id,
-            ..
-        } => refused(
+        // A draft still waiting names its client id; anything else is unknown.
+        SessionStop::Pending => match client_id {
+            Some(client_id) => refused(id, RequestRefusal::DraftPending { client_id }),
+            None => unavailable(id, "outcome unknown; read state before retrying"),
+        },
+        SessionStop::Reserved => ok(id, Answer::Accepted { duplicate: false }),
+        SessionStop::Conflict => malformed(id, "request id is already bound to different input"),
+        SessionStop::Full => refused(
             id,
             if client_id.is_some() {
                 RequestRefusal::DraftRegistryFull {
@@ -831,19 +808,11 @@ pub fn reply(id: RequestId, reply: &str) -> Result<String, WireError> {
                 RequestRefusal::Backpressure
             },
         ),
-        Reply::Control {
-            result: SessionStop::Rejected { code, message },
-            ..
-        } => tree_refusal(id, code, Some(&message)),
-        Reply::Control {
-            result:
-                SessionStop::Pending
-                | SessionStop::Settled {
-                    outcome: ControlReply::OutcomeUnknown,
-                },
-            ..
+        SessionStop::Rejected { code, message } => tree_refusal(id, code, Some(&message)),
+        SessionStop::Settled {
+            outcome: ControlReply::OutcomeUnknown,
         } => unavailable(id, "outcome unknown; read state before retrying"),
-        Reply::Control { .. } => reply_refused(id),
+        _ => reply_refused(id),
     }
 }
 
@@ -984,15 +953,11 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
-    fn dispatch_preserves_full_request_id_and_rejects_invalid_node_addresses() {
+    fn dispatch_preserves_full_request_id() {
         let line = json!({"frame":"request","id":u64::MAX,
-            "op":{"op":"attach","node":{"tree_id":"tree","agent_id":"x".repeat(129)}}});
+            "op":{"op":"attach","node":{"tree_id":"tree","agent_id":"tree"}}});
         let action = serde_json::to_value(dispatch(&line.to_string()).unwrap()).unwrap();
         assert_eq!(action["id"], u64::MAX.to_string());
-        assert_eq!(
-            serde_json::from_str::<Value>(action["text"].as_str().unwrap()).unwrap(),
-            json!({"frame":"response","id":u64::MAX,"outcome":{"refused":{"refusal":"unknown_node"}}}),
-        );
     }
 
     #[test]
@@ -1019,14 +984,7 @@ mod tests {
         );
         let mail = route(json!({"kind":"mail_topology_node",
             "body":{"agent_id":"c1","message":"look","urgent":true}}));
-        assert_eq!(
-            (&mail["kind"], &mail["urgent"], &mail["client_id"]),
-            (
-                &json!("mail"),
-                &json!(true),
-                &json!("00000000-0000-4000-8000-000000000009")
-            )
-        );
+        assert_eq!(mail["kind"], "routed");
         let moved =
             route(json!({"kind":"move_queued","body":{"id":"q","revision":3,"new_index":0}}));
         assert_eq!(
@@ -1090,7 +1048,7 @@ mod tests {
         );
         let long = route(json!({"kind":"stop_processes",
             "body":{"id":"x".repeat(129),"interrupt":false}}));
-        assert_eq!(long["kind"], "reply");
+        assert_eq!(long["kind"], "routed");
         let outcome = |input: Value| {
             serde_json::from_str::<Value>(&reply(5, &input.to_string()).unwrap()).unwrap()["outcome"].clone()
         };
@@ -1139,12 +1097,8 @@ mod tests {
             json!({"profile":"main","template":"coder"}),
             json!({"profile":"main","model":{"account":"claude","model":"m"}}),
         ] {
-            let refused = route(conflict);
-            let text: Value = serde_json::from_str(refused["text"].as_str().unwrap()).unwrap();
-            assert_eq!(
-                text["outcome"]["refused"]["refusal"], "malformed",
-                "{refused}"
-            );
+            // Home refuses it itself; `home::socket` tests the refusal.
+            assert_eq!(route(conflict)["kind"], "routed");
         }
     }
 

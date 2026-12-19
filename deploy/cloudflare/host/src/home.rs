@@ -4,13 +4,13 @@ use std::rc::Rc;
 use base64::Engine as _;
 use js_sys::{Array, Function, Promise};
 use plakd_core::digest_parts;
-use plakd_core::home::socket::{Connection, HomeBinding, HomeHost, HomeSockets};
+use plakd_core::home::socket::{Connection, HomeBinding, HomeHost, HomeSockets, Submitted};
 use plakd_core::home::wire;
 use plakd_core::home::{
     CloseNode, DirectoryProjection, DocumentRefusal, ForkSession, HistoryBatch, HistoryToolCall,
     Home, HomeTransaction, IngressIdentity, McpListingReport, NewSession, PairingChange,
     PairingProof, RunnerPin, SessionExport, SettingsUpdate, StagedImageInput, StopSession,
-    SubmitMode, SubmitSession, UsageEvent,
+    SubmitSession, UsageEvent,
 };
 use plakd_core::line::actor::LocalFuture;
 use plakd_core::runner::workspace::WorkspaceVerdict;
@@ -353,27 +353,6 @@ impl HomeActivation {
         Ok(wire::detached(attachment)?)
     }
 
-    pub fn wire_draft_accepted(
-        attachment: u64,
-        seq: u64,
-        client_id: &str,
-        draft: &str,
-        mode: &str,
-    ) -> JsResult<String> {
-        let mode = match mode {
-            "follow_up" => SubmitMode::FollowUp,
-            "steer" => SubmitMode::Steer,
-            _ => SubmitMode::Prompt,
-        };
-        Ok(wire::draft_accepted(
-            attachment,
-            seq,
-            client_id.parse()?,
-            draft,
-            mode,
-        )?)
-    }
-
     pub fn wire_queue(attachment: u64, seq: u64, items: &str) -> JsResult<String> {
         Ok(wire::queue_snapshot(attachment, seq, items)?)
     }
@@ -398,10 +377,6 @@ impl HomeActivation {
     /// The `call_detail` event for one request's Tree target and Line read.
     pub fn wire_call_detail(attachment: u64, seq: u64, answer: &str) -> JsResult<String> {
         Ok(wire::call_detail(attachment, seq, answer)?)
-    }
-
-    pub fn wire_blob_refused(id: String, reason: &str) -> JsResult<String> {
-        Ok(wire::blob_refused(id, reason)?)
     }
 
     pub fn delete_session(&self, session: &str, now: i64) -> JsResult<String> {
@@ -726,6 +701,18 @@ extern "C" {
     /// The gateway's accounts as JSON text, `null` when unknown.
     #[wasm_bindgen(method, js_name = optionAccounts)]
     fn option_accounts(this: &HomePlatform) -> Promise;
+    /// The turn the tree's root runs, or null.
+    #[wasm_bindgen(method, js_name = rootTurn)]
+    fn root_turn(this: &HomePlatform, tree: &str) -> Promise;
+    /// The receipt of a submission (JSON) with its staged images (JSON or
+    /// null), as JSON text.
+    #[wasm_bindgen(method, js_name = submitSession)]
+    fn submit_session(
+        this: &HomePlatform,
+        identity: &str,
+        request: &str,
+        images: Option<String>,
+    ) -> Promise;
 }
 
 struct SocketHost {
@@ -779,6 +766,16 @@ impl HomeHost for SocketHost {
     fn close(&self, socket: &JsValue, code: u16, reason: &str) {
         self.platform.close(socket, code, reason);
     }
+
+    fn root_turn<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
+        let promise = self.platform.root_turn(tree);
+        Box::pin(async move {
+            Ok(JsFuture::from(promise)
+                .await
+                .map_err(|_| Error::Protocol("the tree's root turn could not be read"))?
+                .as_string())
+        })
+    }
 }
 
 impl HomeBinding for SocketHost {
@@ -792,6 +789,24 @@ impl HomeBinding for SocketHost {
 
     fn option_accounts(&self) -> LocalFuture<'_, Result<Option<Vec<wire::GatewayAccount>>>> {
         Box::pin(read_json(self.platform.option_accounts()))
+    }
+
+    fn submit_session<'a>(
+        &'a self,
+        identity: &'a IngressIdentity,
+        request: &'a SubmitSession,
+        images: &'a [StagedImageInput],
+    ) -> LocalFuture<'a, Result<Submitted>> {
+        Box::pin(async move {
+            let images = if images.is_empty() {
+                None
+            } else {
+                Some(encode_staged_images(images)?)
+            };
+            let identity = serde_json::to_string(identity)?;
+            let request = serde_json::to_string(request)?;
+            read_json(self.platform.submit_session(&identity, &request, images)).await
+        })
     }
 }
 
@@ -817,6 +832,16 @@ impl HomeWire {
     pub async fn route(&self, socket: JsValue, line: String, hello: bool) -> JsResult<bool> {
         let sockets = self.0.clone();
         Ok(sockets.route(&socket, &line, hello).await?)
+    }
+
+    /// Drops what a closed `socket` was uploading.
+    pub fn closed(&self, socket: &JsValue) -> JsResult<()> {
+        Ok(self.0.closed(socket)?)
+    }
+
+    /// Drops uploads left behind past their expiry.
+    pub fn sweep(&self) -> JsResult<()> {
+        Ok(self.0.sweep()?)
     }
 
     /// Refuses and closes a connection whose `hello` is late.
@@ -866,6 +891,21 @@ fn decode_staged_images(images_json: &str) -> JsResult<Vec<StagedImageInput>> {
         });
     }
     Ok(staged)
+}
+
+/// The JSON `decode_staged_images` reads.
+fn encode_staged_images(images: &[StagedImageInput]) -> Result<String> {
+    let images: Vec<_> = images
+        .iter()
+        .map(|image| {
+            json!({
+                "name": image.name,
+                "media_type": image.media_type,
+                "data_base64": base64::engine::general_purpose::STANDARD.encode(&image.bytes),
+            })
+        })
+        .collect();
+    Ok(serde_json::to_string(&images)?)
 }
 
 fn encode(value: &impl Serialize) -> JsResult<String> {

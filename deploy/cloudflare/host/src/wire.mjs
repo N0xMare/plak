@@ -12,13 +12,6 @@ const MAX_OUTPUT = 2 * 1024 * 1024;
 const MAX_OUTPUT_RATE = 4 * MAX_OUTPUT;
 const MAX_ID_RANGES = 9;
 const REFRESH_RETRY_MS = 500;
-const MAX_PENDING_BLOBS = 8;
-const MAX_BLOB_BYTES = 3_932_160;
-// One chunk is one Home SQLite row, which Durable Object storage caps at
-// 2 MiB; a larger chunk is refused before it reaches storage.
-const MAX_PART_BYTES = 1024 * 1024;
-const MAX_PENDING_BLOB_BYTES = 16 * 1024 * 1024;
-const MAX_GLOBAL_PENDING_BLOB_BYTES = 32 * 1024 * 1024;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const revoked = socket => socket.close(1008, "access revoked");
@@ -26,104 +19,6 @@ const identity = ({ principal, exp }) => ({ principal, exp });
 const encode = JSON.stringify;
 // Lines whose latest queue view Home keeps.
 const QUEUE_LIMIT = 64;
-
-// How long an upload chunk or upgrade ticket outlives its last write.
-const UPLOAD_TTL_MS = 10 * 60 * 1000;
-
-const bytesOf = text => Uint8Array.from(text, c => c.charCodeAt(0));
-
-function base64(parts) {
-    let text = "";
-    for (const part of parts) {
-        const bytes = new Uint8Array(part);
-        for (let at = 0; at < bytes.length; at += 0x8000) {
-            text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-        }
-    }
-    return btoa(text);
-}
-
-// Image uploads in Home SQLite, by connection and blob, one row per chunk,
-// so a Home that hibernates mid-upload keeps them. A connection's rows go
-// when it closes; any left behind expire after `UPLOAD_TTL_MS`.
-class UploadBlobs {
-    #sql;
-
-    constructor(sql) {
-        this.#sql = sql;
-    }
-
-    #held(conn, id) {
-        return this.#sql.exec(`SELECT count(*) AS parts, coalesce(sum(length(bytes)),0) AS bytes,
-            coalesce(max(complete),0) AS complete FROM home_wire_upload WHERE conn=? AND blob=?`, conn, id).one();
-    }
-
-    push(conn, { blob_id: id, offset, data, last }, now) {
-        if (typeof id !== "string" || !id || id.length > 128 || !Number.isSafeInteger(offset) || offset < 0) {
-            return [{ id: String(id ?? ""), reason: "malformed" }];
-        }
-        let part;
-        try {
-            part = atob(data);
-            if (btoa(part) !== data) return [{ id, reason: "malformed" }];
-        } catch {
-            return [{ id, reason: "malformed" }];
-        }
-        if (part.length > MAX_PART_BYTES) return [{ id, reason: "malformed" }];
-        this.sweep(now);
-        const existing = this.#held(conn, id);
-        if (existing.complete || offset !== existing.bytes) {
-            this.discard(conn, [id]);
-            return [{ id, reason: "malformed" }];
-        }
-        if (existing.bytes + part.length > MAX_BLOB_BYTES) {
-            this.discard(conn, [id]);
-            return [{ id, reason: "too_large" }];
-        }
-        const ours = this.#sql.exec(`SELECT count(DISTINCT blob) AS blobs, coalesce(sum(length(bytes)),0) AS bytes
-            FROM home_wire_upload WHERE conn=?`, conn).one();
-        const all = this.#sql.exec("SELECT coalesce(sum(length(bytes)),0) AS bytes FROM home_wire_upload").one();
-        if ((!existing.parts && ours.blobs >= MAX_PENDING_BLOBS)
-            || ours.bytes + part.length > MAX_PENDING_BLOB_BYTES
-            || all.bytes + part.length > MAX_GLOBAL_PENDING_BLOB_BYTES) {
-            const rejected = [{ id, reason: "pending_limit" }];
-            for (const { blob } of this.#sql.exec("SELECT DISTINCT blob FROM home_wire_upload WHERE conn=?", conn)) {
-                if (blob !== id) rejected.push({ id: blob, reason: "pending_limit" });
-            }
-            this.forget(conn);
-            return rejected;
-        }
-        this.#sql.exec("INSERT INTO home_wire_upload VALUES(?,?,?,?,?,?)",
-            conn, id, offset, last ? 1 : 0, now, bytesOf(part).buffer);
-        return [];
-    }
-
-    discard(conn, ids) {
-        if (!Array.isArray(ids)) return;
-        for (const id of ids) this.#sql.exec("DELETE FROM home_wire_upload WHERE conn=? AND blob=?", conn, id);
-    }
-
-    take(conn, ids) {
-        if (new Set(ids).size !== ids.length) return null;
-        const out = [];
-        for (const id of ids) {
-            if (!this.#held(conn, id).complete) return null;
-            out.push(base64(this.#sql.exec("SELECT bytes FROM home_wire_upload WHERE conn=? AND blob=? ORDER BY start",
-                conn, id).toArray().map(row => row.bytes)));
-        }
-        this.discard(conn, ids);
-        return out;
-    }
-
-    forget(conn) {
-        this.#sql.exec("DELETE FROM home_wire_upload WHERE conn=?", conn);
-    }
-
-    sweep(now) {
-        this.#sql.exec(`DELETE FROM home_wire_upload WHERE (conn,blob) IN (SELECT conn,blob FROM home_wire_upload
-            GROUP BY conn,blob HAVING max(at) <= ?)`, now - UPLOAD_TTL_MS);
-    }
-}
 
 // Retained revisions and row keys cross JS unchanged, even above 2^53.
 function decode(json) {
@@ -183,7 +78,6 @@ export class WireSockets {
     // Identities the current settings admit; a settings write clears it.
     #admitted = new Set();
     #work = new WeakMap();
-    #blobs;
     // Each root line's latest queue view, `{ tree, mark, key }` by line.
     // Lines send it when it changes, so Home never reads a line's queue on
     // a path that work in that line started.
@@ -197,7 +91,6 @@ export class WireSockets {
         this.generation = String(generation);
         this.Binding = Binding;
         this.arm = arm;
-        this.#blobs = new UploadBlobs(ctx.storage.sql);
         this.sockets = activation.sockets({
             attachment: socket => {
                 const state = socket.deserializeAttachment();
@@ -210,6 +103,9 @@ export class WireSockets {
             directoryChanged: tree => home.notifyDirectory(tree),
             runnerPresence: async () => encode(await home.runnerPresence()),
             optionAccounts: async () => encode(await home.optionAccounts()),
+            rootTurn: tree => this.#tree(tree).rootTurn(),
+            submitSession: async (verified, request, images) => encode(await home.submitSession(
+                JSON.parse(verified), JSON.parse(request), images ?? null)),
         }, binaryId);
         // Protocol Ping requests retain their v14 request id. This separate
         // transport keepalive can be handled without waking the object.
@@ -275,14 +171,13 @@ export class WireSockets {
 
     /** A closed socket's uploads go with it. */
     closed(socket) {
-        const conn = socket.deserializeAttachment()?.conn;
-        if (conn) this.#blobs.forget(conn);
+        this.sockets.closed(socket);
     }
 
     sweep() {
         const now = Date.now();
         this.ctx.storage.sql.exec("DELETE FROM home_wire_ticket WHERE until<=?", now);
-        this.#blobs.sweep(now);
+        this.sockets.sweep();
         for (const socket of this.ctx.getWebSockets()) {
             if (socket.readyState !== WebSocket.OPEN) continue;
             const state = socket.deserializeAttachment();
@@ -765,20 +660,6 @@ export class WireSockets {
         const send = (...frames) => this.#send(socket, state, frames);
         const attached = state.node;
         switch (op.kind) {
-            case "blob": {
-                const rejected = this.#blobs.push(state.conn, op, Date.now());
-                if (rejected.length) {
-                    send(...rejected.map(({ id, reason }) => this.Binding.wire_blob_refused(id, reason)));
-                }
-                return;
-            }
-            case "reply":
-                if (Array.isArray(op.discard_blobs) && op.discard_blobs.length > 0) {
-                    this.#blobs.discard(state.conn, op.discard_blobs);
-                    send(...op.discard_blobs.map(id => this.Binding.wire_blob_refused(id, "discarded")));
-                }
-                send(op.text);
-                return;
             case "delete": {
                 const tree_id = this.activation.find_session_tree(op.session);
                 if (!tree_id) { reply("unknown_session"); return; }
@@ -879,35 +760,10 @@ export class WireSockets {
             default: break;
         }
         if (!attached || attached.attachment !== op.attachment) {
-            if (Array.isArray(op.blobs) && op.blobs.length > 0) {
-                this.#blobs.discard(state.conn, op.blobs);
-                send(...op.blobs.map(id => this.Binding.wire_blob_refused(id, "discarded")));
-            }
             reply("not_attached");
             return;
         }
         switch (op.kind) {
-            case "submit":
-                await this.#submit(socket, state, attached, op, reply, send);
-                break;
-            case "mail": {
-                // Hosted operator mail reaches the root as a root submission:
-                // urgent steers its running turn, otherwise it queues a
-                // follow-up or starts a turn when idle. Child mail has no
-                // hosted delivery path, so it is refused before any write.
-                if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
-                if (op.target !== attached.tree_id) {
-                    reply("mail_refused", { detail: "hosted operator mail reaches only the root" });
-                    break;
-                }
-                if (!op.client_id) { reply("malformed"); break; }
-                const mode = attached.turn === null ? "prompt" : op.urgent ? "steer" : "follow_up";
-                await this.#submit(socket, state, attached, {
-                    ...op, kind: "submit", blobs: [], images: [],
-                    request: { request_id: op.client_id, tree_id: "", text: op.text, mode },
-                }, reply, send);
-                break;
-            }
             case "interrupt_node": {
                 if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
                 if (op.target === attached.tree_id) {
@@ -1101,62 +957,6 @@ export class WireSockets {
                 break;
             }
             default: throw new Error("unrecognized wire action");
-        }
-    }
-
-    async #submit(socket, state, attached, op, reply, send) {
-        const discardBlobs = (reason = "discarded") => {
-            if (Array.isArray(op.blobs) && op.blobs.length > 0) {
-                this.#blobs.discard(state.conn, op.blobs);
-                send(...op.blobs.map(id => this.Binding.wire_blob_refused(id, reason)));
-            }
-        };
-        if (attached.tree_id !== attached.agent_id) {
-            discardBlobs();
-            reply("unsupported");
-            return;
-        }
-        const mode = op.request.mode ?? "prompt";
-        let target_turn_id = op.request.target_turn_id ?? null;
-        if (mode === "steer") {
-            target_turn_id = attached.turn ?? await this.#tree(attached.tree_id).rootTurn();
-            if (!target_turn_id) {
-                discardBlobs();
-                reply("refused");
-                return;
-            }
-        } else if (mode === "follow_up") {
-            target_turn_id = attached.turn ?? "queue";
-        }
-        let staged = null;
-        if (Array.isArray(op.blobs) && op.blobs.length > 0) {
-            const taken = this.#blobs.take(state.conn, op.blobs);
-            if (!taken || taken.length !== (op.images?.length ?? 0)) {
-                discardBlobs("discarded");
-                reply("malformed");
-                return;
-            }
-            staged = op.images.map((meta, idx) => ({
-                name: meta.name,
-                media_type: meta.media_type,
-                data_base64: taken[idx],
-            }));
-        }
-        const payload = {
-            ...op.request,
-            tree_id: attached.tree_id,
-            mode,
-            ...(target_turn_id ? { target_turn_id } : {}),
-        };
-        const result = await this.home.submitSession(identity(state), payload, staged);
-        const { duplicate = false, ...receipt } = result;
-        const client_id = op.request.request_id;
-        if (reply("control", { result: receipt, stop: false, client_id, duplicate }) &&
-            result.kind === "settled" && result.outcome === "accepted" && !duplicate) {
-            const seq = attached.seq + 1;
-            if (send(this.Binding.wire_draft_accepted(BigInt(attached.attachment), BigInt(seq), client_id, op.request.text, mode))) {
-                attached.seq = seq;
-            }
         }
     }
 

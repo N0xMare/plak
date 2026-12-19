@@ -2,17 +2,23 @@
 //! routed here and answered with the frames `wire` encodes. The host
 //! supplies the platform's sockets, clock and storage through [`HomeHost`].
 
+mod uploads;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
+use plakd_wire_types::v14::BlobRefusal;
 use plakd_wire_types::wire::{self, AttachmentId, RequestId, RequestRefusal, WireError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::lifecycle::LifecycleResult;
-use super::wire::{self as frames, DirectoryWatch, GatewayAccount, Request, Step};
-use super::{Home, HomeTransaction, IngressIdentity};
+use super::wire::{self as frames, DirectoryWatch, GatewayAccount, ImageMeta, Request, Step};
+use super::{
+    Home, HomeTransaction, IngressIdentity, SessionStop, StagedImageInput, SubmitMode,
+    SubmitSession,
+};
 use crate::hosted::cloud::line::actor::LocalFuture;
 use crate::hosted::cloud::sql::Database;
 use crate::hosted::cloud::{Error, Result};
@@ -51,6 +57,9 @@ pub trait HomeHost {
 
     /// Closes `socket` with `code` and `reason`.
     fn close(&self, socket: &Self::Socket, code: u16, reason: &str);
+
+    /// The turn `tree`'s root runs, if any.
+    fn root_turn<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>>;
 }
 
 /// Work the Home binding still does itself. Each operation goes once its
@@ -67,6 +76,26 @@ pub trait HomeBinding {
     /// The gateway's accounts and whether each is ready; none when the
     /// gateway is unconfigured, refuses or is slow.
     fn option_accounts(&self) -> LocalFuture<'_, Result<Option<Vec<GatewayAccount>>>>;
+
+    /// Reserves `request` with `images` in Home's outbox for its Tree and
+    /// delivers it.
+    fn submit_session<'a>(
+        &'a self,
+        identity: &'a IngressIdentity,
+        request: &'a SubmitSession,
+        images: &'a [StagedImageInput],
+    ) -> LocalFuture<'a, Result<Submitted>>;
+}
+
+/// A submission's receipt.
+#[derive(Deserialize)]
+pub struct Submitted {
+    /// Whether this request id was already reserved.
+    #[serde(default)]
+    pub duplicate: bool,
+    /// The receipt.
+    #[serde(flatten)]
+    pub receipt: SessionStop,
 }
 
 /// One socket's state, saved on the socket across hibernation. The field
@@ -74,6 +103,8 @@ pub trait HomeBinding {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Connection {
+    /// This connection's id, which scopes its request ids and uploads.
+    pub conn: String,
     /// Verified principal.
     pub principal: String,
     /// Verified expiry in Unix seconds.
@@ -101,8 +132,16 @@ pub struct Connection {
 /// The node a connection is attached to.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Attached {
+    /// Attached session's tree.
+    pub tree_id: String,
+    /// Attached node.
+    pub agent_id: String,
     /// Attachment id.
     pub attachment: AttachmentId,
+    /// Last frame sequence sent on this attachment.
+    pub seq: u64,
+    /// The turn the client was last shown running, if any.
+    pub turn: Option<String>,
     /// Baselines sent on this attachment.
     #[serde(default)]
     pub baselines: u64,
@@ -194,6 +233,26 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
         };
         self.host.save(socket, &connection);
         outcome
+    }
+
+    /// Drops what a closed `socket` was uploading.
+    ///
+    /// # Errors
+    /// Fails when the uploads cannot be dropped.
+    pub fn closed(&self, socket: &H::Socket) -> Result<()> {
+        let Some(connection) = self.host.attachment(socket) else {
+            return Ok(());
+        };
+        self.run(|home| home.forget_uploads(&connection.conn))
+    }
+
+    /// Drops uploads left behind past their expiry.
+    ///
+    /// # Errors
+    /// Fails when they cannot be dropped.
+    pub fn sweep(&self) -> Result<()> {
+        let now = self.host.now_ms();
+        self.run(|home| home.sweep_uploads(now))
     }
 
     /// Closes a connection whose `hello` did not arrive in time.
@@ -310,6 +369,74 @@ struct Exchange<'a, 'c, H: HomeHost + HomeBinding> {
 impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
     async fn serve(&mut self, request: Request) -> Result<()> {
         match request {
+            Request::Reply { text, discard } => {
+                self.discard(&discard)?;
+                self.send(&[text])?;
+            }
+            Request::Blob(chunk) => {
+                let (conn, now) = (&self.connection.conn, self.sockets.host.now_ms());
+                let refused = self
+                    .sockets
+                    .run(|home| home.push_upload(conn, &chunk, now))?;
+                if !refused.is_empty() {
+                    let frames = refused
+                        .into_iter()
+                        .map(|(id, reason)| frames::blob_refused(id, reason))
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
+                    self.send(&frames)?;
+                }
+            }
+            Request::Submit {
+                attachment,
+                client_id,
+                request,
+                blobs,
+                images,
+            } => {
+                if self.attached(attachment, &blobs)?.is_some() {
+                    self.submit(client_id, request, &blobs, &images).await?;
+                }
+            }
+            Request::Mail {
+                attachment,
+                target,
+                text,
+                urgent,
+                client_id,
+            } => {
+                // Hosted operator mail reaches the root as a root submission:
+                // urgent steers its running turn, otherwise it queues a
+                // follow-up or starts a turn when idle. Child mail has no
+                // hosted delivery path, so it is refused before any write.
+                let Some(node) = self.attached(attachment, &[])? else {
+                    return Ok(());
+                };
+                if node.tree_id != node.agent_id {
+                    self.refuse(root_only())?;
+                } else if target != node.tree_id {
+                    self.refuse(RequestRefusal::MailRefused {
+                        detail: "hosted operator mail reaches only the root".to_owned(),
+                    })?;
+                } else if let Some(client_id) = client_id {
+                    let mode = match (&node.turn, urgent) {
+                        (None, _) => SubmitMode::Prompt,
+                        (Some(_), true) => SubmitMode::Steer,
+                        (Some(_), false) => SubmitMode::FollowUp,
+                    };
+                    let request = SubmitSession {
+                        request_id: client_id.to_string(),
+                        tree_id: String::new(),
+                        text,
+                        mode,
+                        target_turn_id: None,
+                        has_images: false,
+                        images_digest: None,
+                    };
+                    self.submit(client_id, request, &[], &[]).await?;
+                } else {
+                    self.malformed_input()?;
+                }
+            }
             Request::Close { text, code } => {
                 if self.send(&[text])? {
                     self.sockets.host.close(self.socket, code, "");
@@ -341,20 +468,20 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                 }
             }
             Request::Detach { attachment } => {
-                if self.attached(attachment)?.is_some() {
+                if self.attached(attachment, &[])?.is_some() {
                     self.connection.node = None;
                     self.ok(wire::Answer::Detached)?;
                 }
             }
             Request::Quit { attachment } => {
-                if self.attached(attachment)?.is_some() {
+                if self.attached(attachment, &[])?.is_some() {
                     self.ok(wire::Answer::Accepted { duplicate: false })?;
                     self.send(&[frames::detached(attachment)?])?;
                     self.connection.node = None;
                 }
             }
             Request::CloseAgent { attachment } => {
-                if let Some(node) = self.attached(attachment)? {
+                if let Some(node) = self.attached(attachment, &[])? {
                     node.rest.insert("agent".to_owned(), Value::Null);
                     self.ok(wire::Answer::Accepted { duplicate: false })?;
                 }
@@ -440,7 +567,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                 }
             }
             Request::Status { attachment } => {
-                if let Some(node) = self.attached(attachment)? {
+                if let Some(node) = self.attached(attachment, &[])? {
                     let baselines = node.baselines;
                     let status = frames::status(self.request_id()?, attachment, baselines)?;
                     self.send(&status)?;
@@ -451,13 +578,129 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
     }
 
     /// The connection's node when `attachment` names it; otherwise answers
-    /// `not_attached`.
-    fn attached(&mut self, attachment: AttachmentId) -> Result<Option<&mut Attached>> {
+    /// `not_attached`, discarding the request's `blobs`.
+    fn attached(
+        &mut self,
+        attachment: AttachmentId,
+        blobs: &[String],
+    ) -> Result<Option<&mut Attached>> {
         if self.connection.node.as_ref().map(|node| node.attachment) != Some(attachment) {
+            self.discard(blobs)?;
             self.refuse(RequestRefusal::NotAttached)?;
             return Ok(None);
         }
         Ok(self.connection.node.as_mut())
+    }
+
+    /// Submits `request` on the attached root, with the images uploaded as
+    /// `blobs`; an accepted new draft is also shown as accepted.
+    async fn submit(
+        &mut self,
+        client_id: wire::ClientDraftId,
+        mut request: SubmitSession,
+        blobs: &[String],
+        images: &[ImageMeta],
+    ) -> Result<()> {
+        let Some(node) = self.connection.node.clone() else {
+            return Ok(());
+        };
+        if node.tree_id != node.agent_id {
+            self.discard(blobs)?;
+            self.refuse(root_only())?;
+            return Ok(());
+        }
+        request.target_turn_id = match request.mode {
+            SubmitMode::Steer => {
+                let turn = match node.turn {
+                    Some(turn) => Some(turn),
+                    None => self.sockets.host.root_turn(&node.tree_id).await?,
+                };
+                if turn.is_none() {
+                    self.discard(blobs)?;
+                    self.refused()?;
+                    return Ok(());
+                }
+                turn
+            }
+            SubmitMode::FollowUp => Some(node.turn.unwrap_or_else(|| "queue".to_owned())),
+            SubmitMode::Prompt => None,
+        };
+        request.tree_id = node.tree_id;
+        let mut staged = Vec::with_capacity(images.len());
+        if !blobs.is_empty() {
+            let conn = &self.connection.conn;
+            let taken = self.sockets.run(|home| home.take_uploads(conn, blobs))?;
+            let Some(taken) = taken.filter(|taken| taken.len() == images.len()) else {
+                self.discard(blobs)?;
+                self.malformed_input()?;
+                return Ok(());
+            };
+            for (meta, bytes) in images.iter().zip(taken) {
+                staged.push(StagedImageInput {
+                    name: meta.name.clone(),
+                    media_type: meta.media_type.clone(),
+                    bytes,
+                });
+            }
+        }
+        let identity = self.identity();
+        let Submitted { duplicate, receipt } = self
+            .sockets
+            .host
+            .submit_session(&identity, &request, &staged)
+            .await?;
+        let accepted = receipt
+            == SessionStop::Settled {
+                outcome: crate::hosted::cloud::tree::ControlReply::Accepted,
+            };
+        let frame = frames::control(
+            self.request_id()?,
+            receipt,
+            false,
+            Some(client_id),
+            duplicate,
+        )?;
+        if self.answer(frame)? && accepted && !duplicate {
+            let Some(node) = self.connection.node.as_mut() else {
+                return Ok(());
+            };
+            let seq = node.seq + 1;
+            let frame = frames::draft_accepted(
+                node.attachment,
+                seq,
+                client_id,
+                &request.text,
+                request.mode,
+            )?;
+            if self.send(&[frame])?
+                && let Some(node) = self.connection.node.as_mut()
+            {
+                node.seq = seq;
+            }
+        }
+        Ok(())
+    }
+
+    /// Drops the uploads `blobs` and tells the client so.
+    fn discard(&mut self, blobs: &[String]) -> Result<()> {
+        if blobs.is_empty() {
+            return Ok(());
+        }
+        let conn = &self.connection.conn;
+        self.sockets.run(|home| home.discard_uploads(conn, blobs))?;
+        let frames = blobs
+            .iter()
+            .map(|id| frames::blob_refused(id.clone(), BlobRefusal::Discarded))
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        self.send(&frames)?;
+        Ok(())
+    }
+
+    fn identity(&self) -> IngressIdentity {
+        IngressIdentity {
+            principal: self.connection.principal.clone(),
+            exp: self.connection.exp,
+        }
     }
 
     fn publish_watch(&mut self, changed: Option<String>) -> Result<()> {
@@ -496,6 +739,12 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
         self.answer(frame)
     }
 
+    fn refused(&mut self) -> Result<()> {
+        let frame = frames::reply_refused(self.request_id()?)?;
+        self.answer(frame)?;
+        Ok(())
+    }
+
     fn malformed_input(&mut self) -> Result<()> {
         let frame = frames::malformed_input(self.request_id()?)?;
         self.answer(frame)?;
@@ -510,6 +759,13 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
 
     fn request_id(&self) -> Result<RequestId> {
         self.id.ok_or(Error::Protocol("request has no id"))
+    }
+}
+
+/// The refusal of an intent only a root attachment may send.
+fn root_only() -> RequestRefusal {
+    RequestRefusal::Unsupported {
+        detail: "intent requires a root attachment".into(),
     }
 }
 

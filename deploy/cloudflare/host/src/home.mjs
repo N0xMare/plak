@@ -1318,10 +1318,10 @@ export class Home extends DurableObject {
         return this.#sendTreeRequest(identity, request, (verified, input) => HomeTreeRequest.stop(verified, input));
     }
 
+    /** `images` is the staged images' JSON text, or null without any. */
     submitSession(identity, request, images = null) {
-        const encodedImages = Array.isArray(images) && images.length > 0 ? JSON.stringify(images) : null;
         return this.#sendTreeRequest(identity, request, (verified, input) =>
-            HomeTreeRequest.submit(verified, input, encodedImages), true);
+            HomeTreeRequest.submit(verified, input, images), true);
     }
 
     closeNode(identity, request) {
