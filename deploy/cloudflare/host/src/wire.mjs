@@ -207,6 +207,9 @@ export class WireSockets {
             buffered: socket => socket.readyState === WebSocket.OPEN ? socket.bufferedAmount ?? 0 : undefined,
             send: (socket, frames) => { for (const frame of frames) socket.send(frame); },
             close: (socket, code, reason) => socket.close(code, reason),
+            directoryChanged: tree => home.notifyDirectory(tree),
+            runnerPresence: async () => encode(await home.runnerPresence()),
+            optionAccounts: async () => encode(await home.optionAccounts()),
         }, binaryId);
         // Protocol Ping requests retain their v14 request id. This separate
         // transport keepalive can be handled without waking the object.
@@ -776,39 +779,6 @@ export class WireSockets {
                 }
                 send(op.text);
                 return;
-            case "list": send(this.activation.wire_list(BigInt(op.id), encode(op))); return;
-            case "rename": {
-                const res = JSON.parse(this.activation.rename_session(
-                    op.session,
-                    op.title ?? undefined,
-                    BigInt(Date.now()),
-                ));
-                if (res.kind === "renamed") {
-                    this.home.notifyDirectory(res.tree_id);
-                    reply("renamed", { session: res.session, title: res.title });
-                } else if (res.kind === "unknown_session") {
-                    reply("unknown_session");
-                } else if (res.kind === "invalid_title") {
-                    reply("invalid_title", { session: op.session, reason: res.reason });
-                } else {
-                    reply("malformed");
-                }
-                return;
-            }
-            case "archive": {
-                const res = JSON.parse(this.activation.archive_session(
-                    op.session,
-                    Boolean(op.archived),
-                    BigInt(Date.now()),
-                ));
-                if (res.kind === "archive_updated") {
-                    this.home.notifyDirectory(res.tree_id);
-                    reply("archive_updated", { session: res.session, archived: res.archived });
-                } else {
-                    reply("unknown_session");
-                }
-                return;
-            }
             case "delete": {
                 const tree_id = this.activation.find_session_tree(op.session);
                 if (!tree_id) { reply("unknown_session"); return; }
@@ -859,20 +829,6 @@ export class WireSockets {
                 } else {
                     reply("unknown_session");
                 }
-                return;
-            }
-            case "options": {
-                // Both reads are bounded, and run together.
-                const [presence, accounts] = await Promise.all([
-                    this.home.runnerPresence(), this.home.optionAccounts(),
-                ]);
-                send(this.activation.wire_options(
-                    BigInt(op.id),
-                    encode(op.workspace ?? null),
-                    BigInt(Math.floor(Date.now() / 1000)),
-                    encode(presence),
-                    encode(accounts),
-                ));
                 return;
             }
             case "attach": {

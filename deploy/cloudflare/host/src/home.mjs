@@ -1287,7 +1287,10 @@ export class Home extends DurableObject {
         return JSON.parse(this.#activation.settings_at(BigInt(revision)));
     }
 
-    /** The wire dispatcher checks identity on each read, including after a wake. */
+    /**
+     * The session directory for an admitted identity. Only the workerd test
+     * harnesses call it; wire clients read it through Home's socket routing.
+     */
     async directory(identity) {
         const admission = await this.#ready;
         if (admission.kind !== "admitted") return admission;

@@ -1,9 +1,10 @@
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use base64::Engine as _;
-use js_sys::{Array, Function};
+use js_sys::{Array, Function, Promise};
 use plakd_core::digest_parts;
-use plakd_core::home::socket::{Connection, HomeHost, HomeSockets};
+use plakd_core::home::socket::{Connection, HomeBinding, HomeHost, HomeSockets};
 use plakd_core::home::wire;
 use plakd_core::home::{
     CloseNode, DirectoryProjection, DocumentRefusal, ForkSession, HistoryBatch, HistoryToolCall,
@@ -11,6 +12,7 @@ use plakd_core::home::{
     PairingProof, RunnerPin, SessionExport, SettingsUpdate, StagedImageInput, StopSession,
     SubmitMode, SubmitSession, UsageEvent,
 };
+use plakd_core::line::actor::LocalFuture;
 use plakd_core::runner::workspace::WorkspaceVerdict;
 use plakd_core::sql::{Database, Error as SqlError};
 use plakd_core::tree::ForkSource;
@@ -21,6 +23,7 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::{JsError, wasm_bindgen};
+use wasm_bindgen_futures::JsFuture;
 
 use crate::database::{DoDatabase, DoTransaction};
 
@@ -180,7 +183,7 @@ impl HomeActivation {
             database: self.database.clone(),
             platform,
         };
-        Ok(HomeWire(HomeSockets::new(home, host, binary)))
+        Ok(HomeWire(Rc::new(HomeSockets::new(home, host, binary))))
     }
 
     pub fn admission(&self) -> JsResult<String> {
@@ -314,48 +317,10 @@ impl HomeActivation {
         Ok(wire::reply(id, reply)?)
     }
 
-    pub fn wire_list(&self, id: u64, filter: &str) -> JsResult<String> {
-        Ok(wire::list(
-            id,
-            self.run(|home| home.directory())?,
-            &serde_json::from_str(filter)?,
-        )?)
-    }
-
     pub fn wire_watch(&self, watch: &str) -> JsResult<String> {
         Ok(wire::watch(
             self.run(|home| home.directory())?,
             &serde_json::from_str(watch)?,
-        )?)
-    }
-
-    pub fn wire_options(
-        &self,
-        id: u64,
-        workspace: &str,
-        now_secs: u64,
-        presence: &str,
-        accounts: &str,
-    ) -> JsResult<String> {
-        let presence: std::collections::BTreeMap<String, bool> = serde_json::from_str(presence)?;
-        let accounts: Option<Vec<wire::GatewayAccount>> = serde_json::from_str(accounts)?;
-        let (settings, pins, directory) = self.run(|home| {
-            Ok((
-                home.settings()?.document,
-                home.runner_pins()?,
-                home.directory()?,
-            ))
-        })?;
-        let probe: Option<wire::WorkspaceProbe> = serde_json::from_str(workspace)?;
-        Ok(wire::options(
-            id,
-            settings.as_ref(),
-            &pins,
-            &presence,
-            accounts.as_deref(),
-            directory,
-            probe.as_ref(),
-            now_secs,
         )?)
     }
 
@@ -437,23 +402,6 @@ impl HomeActivation {
 
     pub fn wire_blob_refused(id: String, reason: &str) -> JsResult<String> {
         Ok(wire::blob_refused(id, reason)?)
-    }
-
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "wasm_bindgen passes exported arguments by value"
-    )]
-    pub fn rename_session(
-        &self,
-        session: &str,
-        title: Option<String>,
-        now: i64,
-    ) -> JsResult<String> {
-        encode(&self.run(|home| home.rename_session(session, title.as_deref(), now))?)
-    }
-
-    pub fn archive_session(&self, session: &str, archived: bool, now: i64) -> JsResult<String> {
-        encode(&self.run(|home| home.archive_session(session, archived, now))?)
     }
 
     pub fn delete_session(&self, session: &str, now: i64) -> JsResult<String> {
@@ -770,6 +718,14 @@ extern "C" {
     fn send(this: &HomePlatform, socket: &JsValue, frames: Array);
     #[wasm_bindgen(method)]
     fn close(this: &HomePlatform, socket: &JsValue, code: u16, reason: &str);
+    #[wasm_bindgen(method, js_name = directoryChanged)]
+    fn directory_changed(this: &HomePlatform, tree: &str);
+    /// Each runner's presence by name, as JSON text.
+    #[wasm_bindgen(method, js_name = runnerPresence)]
+    fn runner_presence(this: &HomePlatform) -> Promise;
+    /// The gateway's accounts as JSON text, `null` when unknown.
+    #[wasm_bindgen(method, js_name = optionAccounts)]
+    fn option_accounts(this: &HomePlatform) -> Promise;
 }
 
 struct SocketHost {
@@ -825,17 +781,42 @@ impl HomeHost for SocketHost {
     }
 }
 
+impl HomeBinding for SocketHost {
+    fn directory_changed(&self, tree: &str) {
+        self.platform.directory_changed(tree);
+    }
+
+    fn runner_presence(&self) -> LocalFuture<'_, Result<BTreeMap<String, bool>>> {
+        Box::pin(read_json(self.platform.runner_presence()))
+    }
+
+    fn option_accounts(&self) -> LocalFuture<'_, Result<Option<Vec<wire::GatewayAccount>>>> {
+        Box::pin(read_json(self.platform.option_accounts()))
+    }
+}
+
+/// Awaits a platform promise of JSON text and decodes it.
+async fn read_json<T: DeserializeOwned>(promise: Promise) -> Result<T> {
+    let text = JsFuture::from(promise)
+        .await
+        .map_err(|_| Error::Protocol("a platform read failed"))?
+        .as_string()
+        .ok_or(Error::Protocol("a platform read is not text"))?;
+    Ok(serde_json::from_str(&text)?)
+}
+
 /// The Home's protocol 14 connections.
 #[wasm_bindgen]
-pub struct HomeWire(HomeSockets<SocketHost>);
+pub struct HomeWire(Rc<HomeSockets<SocketHost>>);
 
 #[wasm_bindgen]
 impl HomeWire {
     /// Routes one admitted message from `socket`; `hello` before the
     /// connection is welcomed. Answers false for a request the binding
     /// still routes itself.
-    pub fn route(&self, socket: &JsValue, line: &str, hello: bool) -> JsResult<bool> {
-        Ok(self.0.route(socket, line, hello)?)
+    pub async fn route(&self, socket: JsValue, line: String, hello: bool) -> JsResult<bool> {
+        let sockets = self.0.clone();
+        Ok(sockets.route(&socket, &line, hello).await?)
     }
 
     /// Refuses and closes a connection whose `hello` is late.

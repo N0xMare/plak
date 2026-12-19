@@ -3,15 +3,17 @@
 //! supplies the platform's sockets, clock and storage through [`HomeHost`].
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
 use plakd_wire_types::wire::{self, AttachmentId, RequestId, RequestRefusal, WireError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::wire::{self as frames, DirectoryWatch, Request, Step};
+use super::lifecycle::LifecycleResult;
+use super::wire::{self as frames, DirectoryWatch, GatewayAccount, Request, Step};
 use super::{Home, HomeTransaction, IngressIdentity};
+use crate::hosted::cloud::line::actor::LocalFuture;
 use crate::hosted::cloud::sql::Database;
 use crate::hosted::cloud::{Error, Result};
 
@@ -49,6 +51,22 @@ pub trait HomeHost {
 
     /// Closes `socket` with `code` and `reason`.
     fn close(&self, socket: &Self::Socket, code: u16, reason: &str);
+}
+
+/// Work the Home binding still does itself. Each operation goes once its
+/// logic moves into this crate; a host that is not Cloudflare supplies
+/// them only until then.
+pub trait HomeBinding {
+    /// Sends the directory change of `tree` to the connections that watch
+    /// the directory or show `tree`.
+    fn directory_changed(&self, tree: &str);
+
+    /// Each paired runner's known presence, by name; unknown is left out.
+    fn runner_presence(&self) -> LocalFuture<'_, Result<BTreeMap<String, bool>>>;
+
+    /// The gateway's accounts and whether each is ready; none when the
+    /// gateway is unconfigured, refuses or is slow.
+    fn option_accounts(&self) -> LocalFuture<'_, Result<Option<Vec<GatewayAccount>>>>;
 }
 
 /// One socket's state, saved on the socket across hibernation. The field
@@ -105,7 +123,7 @@ pub struct Watch {
 }
 
 /// The Home's connections over one host.
-pub struct HomeSockets<H: HomeHost> {
+pub struct HomeSockets<H> {
     home: Rc<Home>,
     host: H,
     binary: String,
@@ -113,7 +131,7 @@ pub struct HomeSockets<H: HomeHost> {
     admitted: RefCell<HashSet<(String, i64)>>,
 }
 
-impl<H: HomeHost> HomeSockets<H> {
+impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     /// Serves `home` over `host`; `binary` is the build's binary id.
     pub fn new(home: Rc<Home>, host: H, binary: String) -> Self {
         Self {
@@ -140,7 +158,7 @@ impl<H: HomeHost> HomeSockets<H> {
     ///
     /// # Errors
     /// Fails, after any answer, when a request without an id fails.
-    pub fn route(&self, socket: &H::Socket, line: &str, hello: bool) -> Result<bool> {
+    pub async fn route(&self, socket: &H::Socket, line: &str, hello: bool) -> Result<bool> {
         let Some(mut connection) = self.host.attachment(socket) else {
             return Ok(true);
         };
@@ -160,7 +178,7 @@ impl<H: HomeHost> HomeSockets<H> {
             id,
             answered: false,
         };
-        let result = exchange.serve(request);
+        let result = exchange.serve(request).await;
         let answered = exchange.answered;
         let outcome = match (result, id) {
             (Ok(()), _) => Ok(true),
@@ -281,7 +299,7 @@ impl<H: HomeHost> HomeSockets<H> {
 }
 
 /// One request being answered on one connection.
-struct Exchange<'a, 'c, H: HomeHost> {
+struct Exchange<'a, 'c, H: HomeHost + HomeBinding> {
     sockets: &'a HomeSockets<H>,
     socket: &'a H::Socket,
     connection: &'c mut Connection,
@@ -289,8 +307,8 @@ struct Exchange<'a, 'c, H: HomeHost> {
     answered: bool,
 }
 
-impl<H: HomeHost> Exchange<'_, '_, H> {
-    fn serve(&mut self, request: Request) -> Result<()> {
+impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
+    async fn serve(&mut self, request: Request) -> Result<()> {
         match request {
             Request::Close { text, code } => {
                 if self.send(&[text])? {
@@ -339,6 +357,86 @@ impl<H: HomeHost> Exchange<'_, '_, H> {
                 if let Some(node) = self.attached(attachment)? {
                     node.rest.insert("agent".to_owned(), Value::Null);
                     self.ok(wire::Answer::Accepted { duplicate: false })?;
+                }
+            }
+            Request::List(read) => {
+                let directory = self.sockets.run(|home| home.directory())?;
+                let frame = frames::list(self.request_id()?, directory, &read)?;
+                self.send(&[frame])?;
+            }
+            Request::Options { workspace } => {
+                let binding = &self.sockets.host;
+                // Both reads are bounded, and run together.
+                let (presence, accounts) = futures_util::future::join(
+                    binding.runner_presence(),
+                    binding.option_accounts(),
+                )
+                .await;
+                let (presence, accounts) = (presence?, accounts?);
+                let now_secs = u64::try_from(self.sockets.host.now_ms().div_euclid(1000))
+                    .map_err(|_| Error::Protocol("wall time before 1970"))?;
+                let (settings, pins, directory) = self.sockets.run(|home| {
+                    Ok((
+                        home.settings()?.document,
+                        home.runner_pins()?,
+                        home.directory()?,
+                    ))
+                })?;
+                let frame = frames::options(
+                    self.request_id()?,
+                    settings.as_ref(),
+                    &pins,
+                    &presence,
+                    accounts.as_deref(),
+                    directory,
+                    workspace.as_ref(),
+                    now_secs,
+                )?;
+                self.send(&[frame])?;
+            }
+            Request::Rename { session, title } => {
+                let now = self.sockets.host.now_ms();
+                match self
+                    .sockets
+                    .run(|home| home.rename_session(&session, title.as_deref(), now))?
+                {
+                    LifecycleResult::Renamed {
+                        tree_id,
+                        session,
+                        title,
+                    } => {
+                        self.sockets.host.directory_changed(&tree_id);
+                        self.ok(wire::Answer::Renamed { session, title })?;
+                    }
+                    LifecycleResult::UnknownSession => {
+                        self.refuse(RequestRefusal::UnknownSession)?;
+                    }
+                    LifecycleResult::InvalidTitle { reason } => {
+                        self.refuse(RequestRefusal::SessionLifecycleRefused {
+                            session,
+                            reason: wire::LifecycleReason::InvalidTitle { kind: reason },
+                        })?;
+                    }
+                    _ => self.malformed_input()?,
+                }
+            }
+            Request::Archive { session, archived } => {
+                let now = self.sockets.host.now_ms();
+                match self
+                    .sockets
+                    .run(|home| home.archive_session(&session, archived, now))?
+                {
+                    LifecycleResult::ArchiveUpdated {
+                        tree_id,
+                        session,
+                        archived,
+                    } => {
+                        self.sockets.host.directory_changed(&tree_id);
+                        self.ok(wire::Answer::ArchiveUpdated { session, archived })?;
+                    }
+                    _ => {
+                        self.refuse(RequestRefusal::UnknownSession)?;
+                    }
                 }
             }
             Request::Status { attachment } => {
@@ -396,6 +494,12 @@ impl<H: HomeHost> Exchange<'_, '_, H> {
     fn refuse(&mut self, reason: RequestRefusal) -> Result<bool> {
         let frame = frames::refused(self.request_id()?, reason)?;
         self.answer(frame)
+    }
+
+    fn malformed_input(&mut self) -> Result<()> {
+        let frame = frames::malformed_input(self.request_id()?)?;
+        self.answer(frame)?;
+        Ok(())
     }
 
     fn answer(&mut self, frame: String) -> Result<bool> {

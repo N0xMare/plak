@@ -71,7 +71,7 @@ pub mod home {
 
     pub mod socket {
         pub use crate::hosted::cloud::home::socket::{
-            Attached, Connection, HomeHost, HomeSockets, Watch,
+            Attached, Connection, HomeBinding, HomeHost, HomeSockets, Watch,
         };
     }
 }

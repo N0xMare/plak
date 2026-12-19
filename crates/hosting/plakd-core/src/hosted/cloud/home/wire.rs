@@ -60,8 +60,6 @@ pub(super) enum Action {
         node: NodeAddress,
         retained: Option<v14::RetainedRevision>,
     },
-    /// Read the directory.
-    List(DirectoryRead),
     /// Create or recover a creation receipt.
     Create(NewSession),
     /// Submit or recover a submission receipt.
@@ -73,13 +71,6 @@ pub(super) enum Action {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<ImageMeta>,
     },
-    /// Rename or clear a session's user title override.
-    Rename {
-        session: String,
-        title: Option<String>,
-    },
-    /// Archive or unarchive a session.
-    Archive { session: String, archived: bool },
     /// Guarded deletion of an idle session.
     Delete { session: String },
     /// Interrupt the exact observed root turn.
@@ -161,8 +152,6 @@ pub(super) enum Action {
         attachment: AttachmentId,
         agent: String,
     },
-    /// Read paired runners, profiles and optional workspace validation.
-    Options { workspace: Option<WorkspaceProbe> },
 }
 
 /// A request Home routes itself, by [`super::socket::HomeSockets`].
@@ -181,6 +170,17 @@ pub(super) enum Request {
     CloseAgent { attachment: AttachmentId },
     /// Request current delivery counters.
     Status { attachment: AttachmentId },
+    /// Read the directory.
+    List(DirectoryRead),
+    /// Read paired runners, profiles and optional workspace validation.
+    Options { workspace: Option<WorkspaceProbe> },
+    /// Rename or clear a session's user title override.
+    Rename {
+        session: String,
+        title: Option<String>,
+    },
+    /// Archive or unarchive a session.
+    Archive { session: String, archived: bool },
 }
 
 /// Who routes a decoded request.
@@ -323,11 +323,14 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
             runner,
             workspace,
             include_archived,
-        } => Action::List(DirectoryRead {
-            runner,
-            workspace,
-            include_archived,
-        }),
+        } => {
+            return Ok(Request::List(DirectoryRead {
+                runner,
+                workspace,
+                include_archived,
+            })
+            .into());
+        }
         Op::WatchSessions { include_archived } => {
             return Ok(Request::Watch { include_archived }.into());
         }
@@ -362,9 +365,13 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
             model,
             accounts,
         }),
-        Op::SessionOptions { workspace } => Action::Options { workspace },
-        Op::RenameSession { session, title } => Action::Rename { session, title },
-        Op::ArchiveSession { session, archived } => Action::Archive { session, archived },
+        Op::SessionOptions { workspace } => return Ok(Request::Options { workspace }.into()),
+        Op::RenameSession { session, title } => {
+            return Ok(Request::Rename { session, title }.into());
+        }
+        Op::ArchiveSession { session, archived } => {
+            return Ok(Request::Archive { session, archived }.into());
+        }
         Op::DeleteSession { session, .. } => Action::Delete { session },
         Op::StopSession { session } => Action::Stop { session },
         Op::ReleaseSession { session } => Action::Release { session },
@@ -639,23 +646,11 @@ enum Reply {
     Resident,
     Accepted,
     Stopped,
-    Renamed {
-        session: String,
-        title: Option<String>,
-    },
-    ArchiveUpdated {
-        session: String,
-        archived: bool,
-    },
     Deleted {
         session: String,
     },
     BusySession {
         session: String,
-    },
-    InvalidTitle {
-        session: String,
-        reason: wire::InvalidTitleKind,
     },
     NotAttached,
     RefusedForRole {
@@ -713,10 +708,6 @@ pub fn reply(id: RequestId, reply: &str) -> Result<String, WireError> {
                 runner_pending: false,
             },
         ),
-        Reply::Renamed { session, title } => ok(id, Answer::Renamed { session, title }),
-        Reply::ArchiveUpdated { session, archived } => {
-            ok(id, Answer::ArchiveUpdated { session, archived })
-        }
         Reply::Deleted { session } => ok(id, Answer::Deleted { session }),
         Reply::BusySession { session } => refused(
             id,
@@ -730,13 +721,6 @@ pub fn reply(id: RequestId, reply: &str) -> Result<String, WireError> {
                     processes_truncated: false,
                     state_unknown: false,
                 },
-            },
-        ),
-        Reply::InvalidTitle { session, reason } => refused(
-            id,
-            RequestRefusal::SessionLifecycleRefused {
-                session,
-                reason: wire::LifecycleReason::InvalidTitle { kind: reason },
             },
         ),
         Reply::NotAttached => refused(id, RequestRefusal::NotAttached),
@@ -761,7 +745,7 @@ pub fn reply(id: RequestId, reply: &str) -> Result<String, WireError> {
         Reply::UnknownNode => refused(id, RequestRefusal::UnknownNode),
         Reply::UnknownSession => refused(id, RequestRefusal::UnknownSession),
         Reply::Refused => reply_refused(id),
-        Reply::Malformed => malformed(id, "invalid request or changed input for this request id"),
+        Reply::Malformed => malformed_input(id),
         Reply::DuplicatePending => malformed(id, "request id is already in flight"),
         Reply::Unsupported => refused(
             id,
@@ -907,6 +891,11 @@ pub fn status(
             queue_len: 0,
         })?,
     ])
+}
+
+/// The refusal of a request whose input is invalid or changed for its id.
+pub(super) fn malformed_input(id: RequestId) -> Result<String, WireError> {
+    malformed(id, "invalid request or changed input for this request id")
 }
 
 fn malformed(id: RequestId, detail: &str) -> Result<String, WireError> {
