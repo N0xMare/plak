@@ -203,6 +203,24 @@ fn the_retained_attempt_row_bytes_are_frozen() -> TestResult {
     )
 }
 
+/// A decision call that asked, then settled without starting its effect.
+#[tokio::test]
+async fn the_decision_call_row_bytes_are_frozen() -> TestResult {
+    let records = crate::runtime::durable::tests::decision_turn_records().await?;
+    let asked = records
+        .iter()
+        .find(|record| record.class() == super::OperationClass::DecisionRequired)
+        .ok_or("a pending effect decision")?;
+    let settled = LedgerOperation::new(asked.operation().append([Phase::Call(
+        CallPhase::settled(CallReport::NotStarted, true),
+    )])?);
+    check(
+        "decision_call",
+        include_str!("row_pins/decision_call.jsonl"),
+        call_bodies(&settled)?,
+    )
+}
+
 /// What a root close writes for its terminal and usage: a turn's terminal
 /// record and usage, then a paid compaction workflow's close and the usage
 /// of its summary.

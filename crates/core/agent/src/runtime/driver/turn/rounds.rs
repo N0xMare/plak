@@ -123,9 +123,8 @@ impl Driver {
         &mut self,
         command: &PromptCommand,
         append_user: bool,
-        tool_calls: usize,
     ) -> Result<TurnResult, AgentError> {
-        let result = self.run_turn_rounds(command, append_user, tool_calls).await;
+        let result = self.run_turn_rounds(command, append_user).await;
         // A retained preparation of this turn's next round never outlives the
         // turn, however the turn ends.
         self.admitted_round = None;
@@ -136,7 +135,6 @@ impl Driver {
         &mut self,
         command: &PromptCommand,
         append_user: bool,
-        mut tool_calls: usize,
     ) -> Result<TurnResult, AgentError> {
         if command.cancellation.is_cancelled() || self.shutdown.is_cancelled() {
             return Err(cancelled_error());
@@ -466,7 +464,6 @@ impl Driver {
                 attempt_id,
                 calls.clone(),
                 result_entry_ids.clone(),
-                tool_calls,
                 provider_operation,
                 &provider_plan,
                 &response,
@@ -493,7 +490,6 @@ impl Driver {
                     .await);
                 }
             };
-            tool_calls = tool_calls.saturating_add(execution.dispatched);
             let mut batch = response.output().to_vec();
             batch.extend(execution.items);
             let mut completed_operations = execution.operations;

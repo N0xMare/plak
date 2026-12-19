@@ -12,8 +12,8 @@ use crate::runtime::driver::execution::{
     publish_tool_progress,
 };
 use crate::runtime::driver::{
-    ActorToolDispatchObserver, AuthorizationOutcome, Driver, MutatingExecution,
-    ProgressForwardingGuard, ToolDispatchTelemetry,
+    ActorToolDispatchObserver, AuthorizationOutcome, Driver, ProgressForwardingGuard,
+    ToolDispatchTelemetry,
 };
 use crate::runtime::observation::{
     normalized_tool_failure, tool_call_observation, tool_result_content_bytes,
@@ -53,7 +53,7 @@ impl Driver {
         call: &ToolCallBlock,
         audit_identity: &ToolAuditIdentity,
         result_entry_id: EntryId,
-    ) -> Result<MutatingExecution, AgentError> {
+    ) -> Result<plakous_model::ConversationItem, AgentError> {
         self.transition_operation(command.turn_id, operation_id, Phase::Dispatched)
             .await?;
         let call_id = call.call_id();
@@ -249,7 +249,7 @@ impl Driver {
                 observation: Some(observation),
             },
         );
-        Ok(MutatingExecution { item, dispatched })
+        Ok(item)
     }
 
     pub(super) async fn authorize_tool(
@@ -344,9 +344,6 @@ impl Driver {
                 },
                 config: DurableAgentConfig::from_config(self.config)?,
                 budgets: self.turn_budgets,
-                tool_calls: u64::try_from(continuation.tool_calls).map_err(|_| {
-                    AgentError::new(AgentErrorKind::Internal, "tool call counter overflowed")
-                })?,
                 usage: command.shared.usage(),
                 context_anchor: self.context_anchor,
                 request_anchor: self

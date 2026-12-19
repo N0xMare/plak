@@ -162,7 +162,7 @@ impl Driver {
         &mut self,
         command: &PromptCommand,
     ) -> Result<TurnResult, AgentError> {
-        self.run_turn_from_state(command, true, 0).await
+        self.run_turn_from_state(command, true).await
     }
 
     /// Appends the turn's prompt to history after any pre-prompt compaction.

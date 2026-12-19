@@ -195,12 +195,13 @@ use plakous_model::{
     ReasoningSummaryDisposition, ReasoningVisibility, ReplayDisposition, RequestMetadata,
     ResolvedModelDescriptor, ResolvedProviderAuthorityBinding, ResponseStarted,
     ResponseStateDisposition, RetentionDisposition, RouteId, RunId, RuntimeModelAuthority,
-    RuntimeModelAuthorityOperation, SelectedProviderConfiguration, SessionId, StableRequestPrefix,
-    Support, SystemIdGenerator, TextBlock, TextDelta, Timestamp, ToolCallBlock, ToolCallState,
-    ToolChoice, ToolConcurrency, ToolCorrelation, ToolDefinition, ToolEffect,
-    ToolExecutionDisposition, ToolExecutionOwner, ToolInputContract, ToolName, ToolOutputContract,
-    ToolPresentationMode, ToolResultBlock, ToolResultKind, ToolResultPart, TurnId, TurnPosition,
-    Usage, UsageUpdate, ValidatedRequestPlan, ValidationMode, WorkingProjection,
+    RuntimeModelAuthorityOperation, SelectedProviderConfiguration, SequenceIdGenerator, SessionId,
+    StableRequestPrefix, Support, SystemIdGenerator, TextBlock, TextDelta, Timestamp,
+    ToolCallBlock, ToolCallState, ToolChoice, ToolConcurrency, ToolCorrelation, ToolDefinition,
+    ToolEffect, ToolExecutionDisposition, ToolExecutionOwner, ToolInputContract, ToolName,
+    ToolOutputContract, ToolPresentationMode, ToolResultBlock, ToolResultKind, ToolResultPart,
+    TurnId, TurnPosition, Usage, UsageUpdate, ValidatedRequestPlan, ValidationMode,
+    WorkingProjection,
 };
 use plakous_tools::{
     AlwaysAllowPolicy, EffectDecisionAuditId, EffectDecisionPrompt, ExecutionEnvironment,
@@ -260,10 +261,13 @@ pub(in crate::runtime) fn execution_value_fixture(
 }
 /// The operation records of a durable turn parked at an effect decision: a
 /// real prepared call and a real decision frame, for tests outside this
-/// module.
+/// module. Its ids are sequential, its clock fixed and it has no workspace
+/// path. Its runner reports linux and a fixed identity for the root, which
+/// the environment digest and so the decision's binding hash, so the
+/// records are the same bytes on every run and machine.
 pub(in crate::runtime) async fn decision_turn_records() -> TestResult<Vec<LedgerOperation>> {
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    // The decision pauses before the tool runs, so it needs no workspace.
+    let workspace = Arc::new(WorkspacePolicy::without_workspace());
     let (builder, _model) = placeholder_fixture(
         workspace,
         9_960,
@@ -273,6 +277,15 @@ pub(in crate::runtime) async fn decision_turn_records() -> TestResult<Vec<Ledger
         false,
         LocalDurabilityDisposition::DurableRequired,
     )?;
+    let mut descriptor =
+        serde_json::to_value(plakous_tools::ExecutionBackendDescriptor::local_runner())?;
+    // A runner backend names a remote runner, never the local one.
+    descriptor["runner_id"] = "fixture".into();
+    descriptor["operating_system"] = "linux".into();
+    descriptor["path_format"] = "UnixUtf8".into();
+    descriptor["containment"]["filesystem"] = "LinuxDescriptorRelativeNoFollow".into();
+    let runner =
+        plakous_tools::internal::runner::RunnerBackend::new(descriptor, Arc::new(FixedRootLink))?;
     let sessions = DurableSessionRuntime::current(
         Arc::new(TestCreateStore::default()),
         RuntimeDurability::Required,
@@ -280,7 +293,18 @@ pub(in crate::runtime) async fn decision_turn_records() -> TestResult<Vec<Ledger
     let agent = sessions
         .create(
             "create:decision-turn-records",
-            builder.tool_policy(Arc::new(RestoreDecisionPolicy::new()?)),
+            builder
+                .with_runner_backend(Arc::new(runner))
+                .tool_policy(Arc::new(RestoreDecisionPolicy::new()?))
+                .identity_sources(
+                    Arc::new(FixedClock::new(Timestamp::new(10, 0)?)),
+                    Arc::new(SequenceIdGenerator::new(
+                        (1..=4_096).map(|n| uuid::Uuid::from_u128(0x0dec_0000_0000 + n)),
+                    )?),
+                )
+                .event_identity_source(Arc::new(SequenceIdGenerator::new(
+                    (1..=4_096).map(|n| uuid::Uuid::from_u128(0x0e7e_0000_0000 + n)),
+                )?)),
         )
         .await?;
     let _turn = agent.prompt("ask for a decision").await?;
@@ -307,6 +331,37 @@ pub(in crate::runtime) async fn decision_turn_records() -> TestResult<Vec<Ledger
     .await?;
     agent.abort_driver_for_test();
     Ok(records)
+}
+
+/// A runner with no jobs that answers the root's filesystem identity with
+/// fixed numbers and serves the other workspace probes from this machine.
+struct FixedRootLink;
+
+impl plakous_tools::internal::runner::RunnerLink for FixedRootLink {
+    fn call(
+        &self,
+        call: plakous_tools::internal::runner::RunnerCall,
+    ) -> plakous_tools::internal::runner::RunnerCallFuture {
+        use plakous_tools::internal::runner::{RunnerFailure, RunnerVerb, serve_probe};
+        // A turn start reads the line's jobs: there are none.
+        if call.verb() == RunnerVerb::JobsSnapshot {
+            return Box::pin(std::future::ready(Ok(
+                serde_json::json!({"instance": "fixture", "jobs": []}),
+            )));
+        }
+        if call.verb() != RunnerVerb::ProbeWorkspace {
+            return Box::pin(std::future::ready(Err(RunnerFailure::Unavailable(
+                "fixed root".to_owned(),
+            ))));
+        }
+        if call.payload()["op"] == "filesystem_identity" {
+            return Box::pin(std::future::ready(Ok(
+                serde_json::json!({"device": 1, "inode": 2}),
+            )));
+        }
+        let served = serve_probe(call.payload().clone(), &|_| true);
+        Box::pin(async move { served.await.map_err(|_| RunnerFailure::Unsupported) })
+    }
 }
 
 use store_fixtures::*;

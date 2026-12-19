@@ -180,7 +180,6 @@ pub(in crate::runtime) struct AwaitEffectDecisionV1 {
     pub(in crate::runtime) root: ContinuationRoot,
     pub(in crate::runtime) config: DurableAgentConfig,
     pub(in crate::runtime) budgets: TurnBudgets,
-    pub(in crate::runtime) tool_calls: u64,
     pub(in crate::runtime) usage: TurnUsage,
     pub(in crate::runtime) context_anchor: Option<plakous_model::ContextAnchor>,
     pub(in crate::runtime) request_anchor: Option<Digest>,
@@ -289,7 +288,6 @@ pub(in crate::runtime) struct DurableAgentConfig {
 }
 
 pub(in crate::runtime) struct ToolBatchContinuation<'a> {
-    pub(in crate::runtime) tool_calls: usize,
     pub(in crate::runtime) provider_operation: OperationId,
     pub(in crate::runtime) provider_plan: &'a ValidatedRequestPlan,
     pub(in crate::runtime) provider_response: &'a ModelResponse,

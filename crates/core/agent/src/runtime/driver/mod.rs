@@ -585,11 +585,6 @@ pub(in crate::runtime) struct IndexedToolExecution {
     uncertainty: Option<AgentError>,
 }
 
-pub(in crate::runtime) struct MutatingExecution {
-    item: ConversationItem,
-    dispatched: bool,
-}
-
 enum IndexedToolAuthority {
     ReadOnly(Box<AuthorizedToolInvocation>),
     Claimed(Box<ClaimedToolInvocation>),
@@ -630,7 +625,6 @@ pub(in crate::runtime) type IndexedToolFuture =
 
 pub(in crate::runtime) struct ToolBatchResult {
     items: Vec<ConversationItem>,
-    dispatched: usize,
     operations: Vec<OperationId>,
 }
 

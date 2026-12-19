@@ -91,10 +91,7 @@ impl Driver {
         .await?;
         let _ = self.apply_steering(command).await?;
         command.shared.begin_preparing()?;
-        let tool_calls = usize::try_from(frame.tool_calls)
-            .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?
-            .saturating_add(execution.dispatched);
-        self.run_turn_from_state(command, false, tool_calls).await
+        self.run_turn_from_state(command, false).await
     }
 
     pub(super) async fn resume_restored_batch(
@@ -145,13 +142,11 @@ impl Driver {
             attempt_id: frame.attempt_id,
             calls: &calls,
             result_entry_ids: &result_entry_ids,
-            tool_calls: usize::try_from(frame.tool_calls)
-                .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?,
             provider_operation: frame.provider_operation,
             provider_plan,
             provider_response: &frame.provider_response,
         };
-        let mut progress = ToolBatchProgress::settled(items, operations, 0);
+        let mut progress = ToolBatchProgress::settled(items, operations);
         let audit_identity = ToolAuditIdentity::from_invocation(&invocation);
         Box::pin(self.settle_effect_decision(
             batch,

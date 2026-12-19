@@ -104,7 +104,6 @@ impl Driver {
         attempt_id: AttemptId,
         calls: Vec<ToolCallBlock>,
         result_entry_ids: Vec<EntryId>,
-        tool_calls: usize,
         provider_operation: OperationId,
         provider_plan: &ValidatedRequestPlan,
         provider_response: &ModelResponse,
@@ -115,12 +114,11 @@ impl Driver {
             attempt_id,
             calls: &calls,
             result_entry_ids: &result_entry_ids,
-            tool_calls,
             provider_operation,
             provider_plan,
             provider_response,
         };
-        let progress = ToolBatchProgress::settled(vec![None; calls.len()], Vec::new(), 0);
+        let progress = ToolBatchProgress::settled(vec![None; calls.len()], Vec::new());
         Box::pin(self.continue_tool_batch(batch, progress, 0)).await
     }
 
@@ -326,15 +324,13 @@ impl Driver {
         Box::pin(self.flush_mutating_group(batch, &mut progress)).await?;
         self.prepare_pending_reads(batch, &mut progress).await?;
         if !progress.read_only.is_empty() {
-            progress.dispatched = progress.dispatched.saturating_add(
-                Box::pin(self.execute_read_only_group(
-                    command,
-                    attempt_id,
-                    progress.read_only,
-                    &mut progress.items,
-                ))
-                .await?,
-            );
+            Box::pin(self.execute_read_only_group(
+                command,
+                attempt_id,
+                progress.read_only,
+                &mut progress.items,
+            ))
+            .await?;
         }
         self.reserved_top_level_operations = 0;
         let items = progress
@@ -349,7 +345,6 @@ impl Driver {
             })?;
         Ok(ToolBatchResult {
             items,
-            dispatched: progress.dispatched,
             operations: progress.operations,
         })
     }
@@ -498,7 +493,7 @@ impl Driver {
                     .claim_mutating_effect(command.turn_id, operation_id, *intent, *authorized)
                     .await?;
                 let result_entry_id = result_entry_ids[index];
-                let execution = Box::pin(self.execute_mutating_effect(
+                let item = Box::pin(self.execute_mutating_effect(
                     command,
                     attempt_id,
                     operation_id,
@@ -510,10 +505,7 @@ impl Driver {
                     result_entry_id,
                 ))
                 .await?;
-                progress.dispatched = progress
-                    .dispatched
-                    .saturating_add(usize::from(execution.dispatched));
-                progress.items[index] = Some(execution.item);
+                progress.items[index] = Some(item);
                 progress.operations.push(operation_id);
             }
         }
@@ -629,16 +621,8 @@ impl Driver {
         }
         self.transition_operations(command.turn_id, dispatch)
             .await?;
-        let dispatched = Box::pin(self.drain_tool_group(
-            command,
-            attempt_id,
-            executions,
-            &mut progress.items,
-            true,
-        ))
-        .await?;
-        progress.dispatched = progress.dispatched.saturating_add(dispatched);
-        Ok(())
+        Box::pin(self.drain_tool_group(command, attempt_id, executions, &mut progress.items, true))
+            .await
     }
 
     /// Pauses one call at its effect decision, then executes or rejects it.
@@ -658,25 +642,21 @@ impl Driver {
             attempt_id,
             calls,
             result_entry_ids,
-            tool_calls,
             provider_operation,
             provider_plan,
             provider_response,
             ..
         } = batch;
         if !progress.read_only.is_empty() {
-            progress.dispatched = progress.dispatched.saturating_add(
-                Box::pin(self.execute_read_only_group(
-                    command,
-                    attempt_id,
-                    std::mem::take(&mut progress.read_only),
-                    &mut progress.items,
-                ))
-                .await?,
-            );
+            Box::pin(self.execute_read_only_group(
+                command,
+                attempt_id,
+                std::mem::take(&mut progress.read_only),
+                &mut progress.items,
+            ))
+            .await?;
         }
         let continuation = ToolBatchContinuation {
-            tool_calls: tool_calls.saturating_add(progress.dispatched),
             provider_operation,
             provider_plan,
             provider_response,
@@ -844,7 +824,7 @@ impl Driver {
                                 *authorized,
                             )
                             .await?;
-                        let execution = Box::pin(self.execute_mutating_effect(
+                        let item = Box::pin(self.execute_mutating_effect(
                             command,
                             attempt_id,
                             operation_id,
@@ -856,10 +836,7 @@ impl Driver {
                             result_entry_ids[index],
                         ))
                         .await?;
-                        progress.dispatched = progress
-                            .dispatched
-                            .saturating_add(usize::from(execution.dispatched));
-                        progress.items[index] = Some(execution.item);
+                        progress.items[index] = Some(item);
                         progress.operations.push(operation_id);
                     }
                 }
@@ -1134,7 +1111,7 @@ impl Driver {
         attempt_id: AttemptId,
         calls: Vec<AdmittedToolCall>,
         items: &mut [Option<ConversationItem>],
-    ) -> Result<usize, AgentError> {
+    ) -> Result<(), AgentError> {
         let executions = FuturesUnordered::<IndexedToolFuture>::new();
         if *self.tool_preempt.borrow() == plakous_tools::ToolPreempt::Steer {
             for call in calls {
@@ -1153,7 +1130,7 @@ impl Driver {
                 )?;
                 items[call.index] = Some(item);
             }
-            return Ok(0);
+            return Ok(());
         }
         // One commit dispatches the whole group, so an ordinary refusal leaves
         // every call `Prepared` rather than some dispatched and never run.
@@ -1253,11 +1230,10 @@ impl Driver {
         mut executions: FuturesUnordered<IndexedToolFuture>,
         items: &mut [Option<ConversationItem>],
         mutating: bool,
-    ) -> Result<usize, AgentError> {
+    ) -> Result<(), AgentError> {
         let mut controls_open = true;
         let mut boundary_error = None;
         let mut completed = (0..items.len()).map(|_| None).collect::<Vec<_>>();
-        let mut dispatched = 0_usize;
 
         let mut job_changes = self.job_sessions.job_terminal_changes();
         job_changes.mark_changed();
@@ -1287,9 +1263,6 @@ impl Driver {
                     let Some(execution) = execution else {
                         continue;
                     };
-                    if execution.dispatched {
-                        dispatched = dispatched.saturating_add(1);
-                    }
                     if !mutating && execution.result.is_ok() {
                         let _ = command.shared.events.publish(
                             EventContext::call(
@@ -1417,7 +1390,7 @@ impl Driver {
         if error.is_some() {
             command.cancellation.cancel();
         }
-        error.map_or(Ok(dispatched), Err)
+        error.map_or(Ok(()), Err)
     }
 }
 
@@ -1471,31 +1444,28 @@ pub(in crate::runtime::driver) struct ToolBatchInput<'a> {
     pub(in crate::runtime::driver) attempt_id: AttemptId,
     pub(in crate::runtime::driver) calls: &'a [ToolCallBlock],
     pub(in crate::runtime::driver) result_entry_ids: &'a [EntryId],
-    /// Tool calls the turn dispatched before this batch.
-    pub(in crate::runtime::driver) tool_calls: usize,
     pub(in crate::runtime::driver) provider_operation: OperationId,
     pub(in crate::runtime::driver) provider_plan: &'a ValidatedRequestPlan,
     pub(in crate::runtime::driver) provider_response: &'a ModelResponse,
 }
 
-/// Source-ordered results, the pending read-only group and dispatch counts.
+/// Source-ordered results, the pending read-only group and the batch's
+/// operations.
 pub(in crate::runtime::driver) struct ToolBatchProgress {
     items: Vec<Option<ConversationItem>>,
     pending_reads: Vec<PendingReadOnly>,
     read_only: Vec<AdmittedToolCall>,
     pending_mutations: Vec<PendingMutation>,
     mutation_keys: BTreeSet<ToolResourceKey>,
-    dispatched: usize,
     operations: Vec<OperationId>,
 }
 
 impl ToolBatchProgress {
     /// Progress whose settled calls hold their results in `items`, with
-    /// their operations and the calls already dispatched in this batch.
+    /// their operations.
     pub(in crate::runtime::driver) fn settled(
         items: Vec<Option<ConversationItem>>,
         operations: Vec<OperationId>,
-        dispatched: usize,
     ) -> Self {
         Self {
             items,
@@ -1503,7 +1473,6 @@ impl ToolBatchProgress {
             read_only: Vec::new(),
             pending_mutations: Vec::new(),
             mutation_keys: BTreeSet::new(),
-            dispatched,
             operations,
         }
     }
