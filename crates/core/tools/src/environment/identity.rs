@@ -16,7 +16,8 @@ use super::{
 
 /// Digest format for reconstruction-complete execution-environment descriptors.
 // 5: the backend names the runner it executes on.
-pub const EXECUTION_ENVIRONMENT_DIGEST_VERSION: u32 = 5;
+// 6: the two retired, always-empty delegation lists leave the preimage.
+pub const EXECUTION_ENVIRONMENT_DIGEST_VERSION: u32 = 6;
 
 // 13: reported process snapshots retain bounded terminal tombstones.
 // 14: surviving shell groups retain joined ownership after leader exit.
@@ -841,8 +842,6 @@ pub(super) fn environment_digest(
             .as_bytes()
             .to_vec(),
     );
-    // The retired environment and credential delegation lists, both empty.
-    parts.extend([0_u64.to_be_bytes().to_vec(), 0_u64.to_be_bytes().to_vec()]);
     let borrowed = parts.iter().map(Vec::as_slice).collect::<Vec<_>>();
     Digest::sha256(
         DigestDomain::ExecutionEnvironment,

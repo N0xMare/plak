@@ -144,31 +144,6 @@ impl fmt::Debug for ExecutionEnvironmentConfig {
     }
 }
 
-/// A retired delegation list: always empty. Descriptors persisted before
-/// its retirement carry it, so it encodes as `[]`, and any entry refuses the
-/// descriptor.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct RetiredDelegations;
-
-impl Serialize for RetiredDelegations {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(std::iter::empty::<()>())
-    }
-}
-
-impl<'de> Deserialize<'de> for RetiredDelegations {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let entries = Vec::<serde::de::IgnoredAny>::deserialize(deserializer)?;
-        if entries.is_empty() {
-            Ok(Self)
-        } else {
-            Err(serde::de::Error::custom(
-                "execution environment delegations are retired",
-            ))
-        }
-    }
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ExecutionEnvironmentDescriptorWire {
@@ -178,8 +153,6 @@ pub(super) struct ExecutionEnvironmentDescriptorWire {
     pub(super) canonical_cwd: String,
     pub(super) root_object: HostFilesystemObjectIdentity,
     pub(super) limits: ExecutionEnvironmentLimitsWire,
-    pub(super) environment_delegations: RetiredDelegations,
-    pub(super) credential_delegations: RetiredDelegations,
     pub(super) required_path_prefix: Option<String>,
     pub(super) discovery_ceiling: bool,
     pub(super) digest: Digest,
@@ -189,8 +162,8 @@ pub(super) struct ExecutionEnvironmentDescriptorWire {
 ///
 /// The descriptor deliberately excludes allocation-local backend capabilities
 /// and mutable workspace contents. Exact reopen compares canonical paths, the
-/// stable root filesystem object, backend semantics, scope, limits, and every
-/// delegation identity before a fresh live dispatch fence can be minted.
+/// stable root filesystem object, backend semantics, scope and limits before a
+/// fresh live dispatch fence can be minted.
 #[derive(Clone, Eq, PartialEq, Serialize)]
 #[serde(into = "ExecutionEnvironmentDescriptorWire")]
 pub struct ExecutionEnvironmentDescriptor {
@@ -225,8 +198,6 @@ impl From<ExecutionEnvironmentDescriptor> for ExecutionEnvironmentDescriptorWire
                 cleanup_seconds: limits.cleanup_duration().as_secs(),
                 cleanup_nanoseconds: limits.cleanup_duration().subsec_nanos(),
             },
-            environment_delegations: RetiredDelegations,
-            credential_delegations: RetiredDelegations,
             required_path_prefix: descriptor.config.required_path_prefix.clone(),
             discovery_ceiling: descriptor.config.discovery_ceiling,
             digest: descriptor.digest,

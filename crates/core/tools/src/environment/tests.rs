@@ -24,7 +24,7 @@ fn digest_has_a_fixed_cross_implementation_vector() -> Result<(), Box<dyn std::e
     assert_eq!(digest.version(), EXECUTION_ENVIRONMENT_DIGEST_VERSION);
     assert_eq!(
         digest.to_string(),
-        "8388f8d1252ad2bfa174e12c427944f1f7b94791552c7e1a201752b7dea44b7c"
+        "dbe0fc72dc99d24e563ad88c90d756125661e14759cafcabee281eb0d50002d7"
     );
     Ok(())
 }
