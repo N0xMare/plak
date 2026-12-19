@@ -9,12 +9,16 @@ use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
 use plakd_wire_types::v14::BlobRefusal;
+use plakd_wire_types::views::TreeView;
 use plakd_wire_types::wire::{self, AttachmentId, RequestId, RequestRefusal, WireError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::lifecycle::LifecycleResult;
-use super::wire::{self as frames, DirectoryWatch, GatewayAccount, ImageMeta, Request, Step};
+use super::wire::{
+    self as frames, AttachmentRead, DirectoryWatch, GatewayAccount, HistoryRead, ImageMeta,
+    Request, Step,
+};
 use super::{
     CloseNode, Home, HomeTransaction, IngressIdentity, NewSession, SessionCreation, SessionStop,
     StagedImageInput, StopSession, SubmitMode, SubmitSession,
@@ -73,6 +77,35 @@ pub trait HomeHost {
 
     /// Resolves after `ms` milliseconds.
     fn sleep(&self, ms: u32) -> LocalFuture<'_, ()>;
+
+    /// `tree`'s committed tree as the navigator's view (JSON), or none
+    /// when it is gone.
+    fn topology<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>>;
+
+    /// `tree`'s answer (JSON) to `read` (JSON) of its node `agent`, or none
+    /// when the node is gone.
+    fn wire_attach<'a>(
+        &'a self,
+        tree: &'a str,
+        agent: &'a str,
+        read: &'a str,
+    ) -> LocalFuture<'a, Result<Option<String>>>;
+
+    /// Where `tree` reads `call` of its child `agent`, or of its root
+    /// (JSON); none when the tree is gone.
+    fn call_target<'a>(
+        &'a self,
+        tree: &'a str,
+        agent: Option<&'a str>,
+        call: &'a str,
+    ) -> LocalFuture<'a, Result<Option<String>>>;
+
+    /// What `line`'s committed history holds for `call` (JSON), or none.
+    fn call_detail<'a>(
+        &'a self,
+        line: &'a str,
+        call: &'a str,
+    ) -> LocalFuture<'a, Result<Option<String>>>;
 }
 
 /// Work the Home binding still does itself. Each operation goes once its
@@ -728,6 +761,162 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                     self.send(&status)?;
                 }
             }
+            Request::Topology { attachment } => {
+                let Some(node) = self.attached(attachment, &[])?.cloned() else {
+                    return Ok(());
+                };
+                let Some(tree) = self.sockets.host.topology(&node.tree_id).await? else {
+                    self.refuse(RequestRefusal::UnknownNode)?;
+                    return Ok(());
+                };
+                if self.ok(wire::Answer::Accepted { duplicate: false })? {
+                    self.publish_topology(&tree)?;
+                }
+            }
+            Request::History { attachment, read } => {
+                let Some(node) = self.attached(attachment, &[])?.cloned() else {
+                    return Ok(());
+                };
+                let id = self.request_id()?.to_string();
+                let read = self.read(&node, Some(id), Some(read));
+                match self.view(&node, &read).await? {
+                    Some(view) => {
+                        self.send(&view.frames)?;
+                    }
+                    None => {
+                        self.refuse(RequestRefusal::UnknownNode)?;
+                    }
+                }
+            }
+            Request::CallDetail {
+                attachment,
+                session_id,
+                call_id,
+                agent_id,
+            } => {
+                let Some(node) = self.root(attachment)? else {
+                    return Ok(());
+                };
+                // Bounded in UTF-16 units, as the browser counts them.
+                let long = |id: &str| id.encode_utf16().count() > MAX_CALL_ID;
+                if long(&call_id) || agent_id.as_deref().is_some_and(long) {
+                    self.malformed_input()?;
+                    return Ok(());
+                }
+                let tree = self
+                    .sockets
+                    .run(|home| Ok(home.find_session(&session_id)?.map(|(_, tree, _)| tree)))?;
+                if tree.as_deref() != Some(node.tree_id.as_str()) {
+                    self.refuse(RequestRefusal::UnknownSession)?;
+                    return Ok(());
+                }
+                if !self.ok(wire::Answer::Accepted { duplicate: false })? {
+                    return Ok(());
+                }
+                self.call_detail(&node, session_id, call_id, agent_id)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A read of `node`'s transcript from what the client was last sent.
+    fn read(
+        &self,
+        node: &Attached,
+        id: Option<String>,
+        history: Option<HistoryRead>,
+    ) -> AttachmentRead {
+        let text = |key: &str| {
+            node.rest
+                .get(key)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        };
+        AttachmentRead {
+            attachment: node.attachment,
+            generation: self.connection.generation.clone().unwrap_or_default(),
+            id,
+            retained: None,
+            cursor: text("cursor"),
+            turn: node.turn.clone(),
+            terminal: text("terminal"),
+            seq: node.seq,
+            history,
+            seed: None,
+        }
+    }
+
+    /// The Tree's view for `read` of `node`, or none when the node is gone.
+    async fn view(&self, node: &Attached, read: &AttachmentRead) -> Result<Option<View>> {
+        let read = serde_json::to_string(read)?;
+        let view = self
+            .sockets
+            .host
+            .wire_attach(&node.tree_id, &node.agent_id, &read)
+            .await?;
+        Ok(view.map(|view| serde_json::from_str(&view)).transpose()?)
+    }
+
+    /// Sends the committed `tree` (JSON) on the attachment, unless it is
+    /// too large to send.
+    fn publish_topology(&mut self, tree: &str) -> Result<()> {
+        let tree: TreeView = serde_json::from_str(tree)?;
+        let Some(node) = self.connection.node.as_ref() else {
+            return Ok(());
+        };
+        let (seq, revision) = (node.seq + 1, tree.revision);
+        let frame = frames::topology_snapshot(node.attachment, seq, tree)?;
+        if frame.len() as u64 > MAX_OUTPUT / 2 || !self.send(&[frame])? {
+            return Ok(());
+        }
+        if let Some(node) = self.connection.node.as_mut() {
+            node.seq = seq;
+            node.rest.insert("topologyRev".to_owned(), revision.into());
+        }
+        Ok(())
+    }
+
+    /// Sends what `node`'s tree and line hold for one call. Each read that
+    /// fails leaves its part empty; the answer then says why nothing was
+    /// readable.
+    async fn call_detail(
+        &mut self,
+        node: &Attached,
+        session_id: String,
+        call_id: String,
+        agent_id: Option<String>,
+    ) -> Result<()> {
+        let host = &self.sockets.host;
+        let read = |text: Option<String>| -> Result<Value> {
+            Ok(text
+                .map(|text| serde_json::from_str(&text))
+                .transpose()?
+                .unwrap_or(Value::Null))
+        };
+        let target = host
+            .call_target(&node.tree_id, agent_id.as_deref(), &call_id)
+            .await;
+        let target = read(target.ok().flatten())?;
+        let canonical = match (
+            target.get("kind").and_then(Value::as_str),
+            target.get("line"),
+        ) {
+            (Some("line"), Some(Value::String(line))) => {
+                read(host.call_detail(line, &call_id).await.ok().flatten())?
+            }
+            _ => Value::Null,
+        };
+        let answer = serde_json::json!({
+            "session_id": session_id, "call_id": call_id, "agent_id": agent_id,
+            "target": target, "canonical": canonical,
+        });
+        let seq = node.seq + 1;
+        let frame = frames::call_detail(node.attachment, seq, &answer.to_string())?;
+        if self.send(&[frame])?
+            && let Some(node) = self.connection.node.as_mut()
+        {
+            node.seq = seq;
         }
         Ok(())
     }
@@ -1139,6 +1328,16 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
 /// How long a session stop waits for its turn to end, and how often it looks.
 const STOP_WAIT_MS: i64 = 2_000;
 const STOP_POLL_MS: u32 = 100;
+
+/// The longest call or agent id a call-detail request may name.
+const MAX_CALL_ID: usize = 128;
+
+/// The part of a Tree's transcript view a history read sends.
+#[derive(Deserialize)]
+struct View {
+    #[serde(default)]
+    frames: Vec<String>,
+}
 
 /// The refusal of an intent only a root attachment may send.
 fn root_only() -> RequestRefusal {

@@ -20,22 +20,22 @@ use super::{answer, refused, text};
 use crate::hosted::sessions::projector::{LastRootOutcome, LastRootTurn};
 
 /// Internal request for an exact attachment and last delivered cursor.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct AttachmentRead {
-    attachment: AttachmentId,
-    generation: String,
-    id: Option<String>,
-    retained: Option<v14::RetainedRevision>,
-    cursor: Option<String>,
-    turn: Option<String>,
-    terminal: Option<String>,
-    seq: u64,
-    history: Option<HistoryRead>,
-    seed: Option<LineDelta>,
+    pub(in crate::hosted::cloud::home) attachment: AttachmentId,
+    pub(in crate::hosted::cloud::home) generation: String,
+    pub(in crate::hosted::cloud::home) id: Option<String>,
+    pub(in crate::hosted::cloud::home) retained: Option<v14::RetainedRevision>,
+    pub(in crate::hosted::cloud::home) cursor: Option<String>,
+    pub(in crate::hosted::cloud::home) turn: Option<String>,
+    pub(in crate::hosted::cloud::home) terminal: Option<String>,
+    pub(in crate::hosted::cloud::home) seq: u64,
+    pub(in crate::hosted::cloud::home) history: Option<HistoryRead>,
+    pub(in crate::hosted::cloud::home) seed: Option<LineDelta>,
 }
 
 /// The Line's unkeyed live projection.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LineDelta {
     /// One UTF-8 assistant text segment, fenced to a turn.
@@ -43,7 +43,7 @@ pub enum LineDelta {
 }
 
 /// Text before it is assigned to a v14 presentation row.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct LiveText {
     turn: String,
     text: String,
@@ -54,9 +54,9 @@ pub struct LiveText {
 const LIVE_ROW: RowKey = RowKey::new(1 << 63, Lane::Runtime, 0);
 
 /// One read scoped to the active attachment.
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum HistoryRead {
+pub(in crate::hosted::cloud) enum HistoryRead {
     Older { cursor: v14::HistoryCursor },
     Row { row: RowKey, offset: u64 },
 }
@@ -824,9 +824,8 @@ pub fn prompt_correlation_reset(attachment: AttachmentId, seq: u64) -> Result<St
 pub fn topology_snapshot(
     attachment: AttachmentId,
     seq: u64,
-    tree: &str,
+    tree: TreeView,
 ) -> Result<String, WireError> {
-    let tree: TreeView = serde_json::from_str(tree).map_err(|_| invalid())?;
     event(
         attachment,
         seq,

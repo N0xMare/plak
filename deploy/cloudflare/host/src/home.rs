@@ -369,12 +369,11 @@ impl HomeActivation {
     }
 
     pub fn wire_topology(attachment: u64, seq: u64, tree: &str) -> JsResult<String> {
-        Ok(wire::topology_snapshot(attachment, seq, tree)?)
-    }
-
-    /// The `call_detail` event for one request's Tree target and Line read.
-    pub fn wire_call_detail(attachment: u64, seq: u64, answer: &str) -> JsResult<String> {
-        Ok(wire::call_detail(attachment, seq, answer)?)
+        Ok(wire::topology_snapshot(
+            attachment,
+            seq,
+            serde_json::from_str(tree)?,
+        )?)
     }
 
     pub fn delete_session(&self, session: &str, now: i64) -> JsResult<String> {
@@ -716,6 +715,10 @@ extern "C" {
     fn edit_queue(this: &HomePlatform, line: &str, edit: &str) -> Promise;
     #[wasm_bindgen(method)]
     fn sleep(this: &HomePlatform, ms: u32) -> Promise;
+    /// What `method` of the object `name` in `binding` answered for `args`,
+    /// as JSON text, or null.
+    #[wasm_bindgen(method)]
+    fn call(this: &HomePlatform, binding: &str, name: &str, method: &str, args: Array) -> Promise;
     /// Home's receipt (JSON text) of one Tree request (JSON): `new_session`,
     /// `stop_session`, `close_node`, `interrupt_node` or `stop_all`.
     #[wasm_bindgen(method, js_name = treeRequest)]
@@ -802,6 +805,38 @@ impl HomeHost for SocketHost {
         Box::pin(async move {
             let _ = JsFuture::from(promise).await;
         })
+    }
+
+    fn topology<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
+        Box::pin(self.call("TREE", &format!("tree:{tree}"), "topology", &[]))
+    }
+
+    fn wire_attach<'a>(
+        &'a self,
+        tree: &'a str,
+        agent: &'a str,
+        read: &'a str,
+    ) -> LocalFuture<'a, Result<Option<String>>> {
+        let args = [agent.into(), read.into()];
+        Box::pin(self.call("TREE", &format!("tree:{tree}"), "wireAttach", &args))
+    }
+
+    fn call_target<'a>(
+        &'a self,
+        tree: &'a str,
+        agent: Option<&'a str>,
+        call: &'a str,
+    ) -> LocalFuture<'a, Result<Option<String>>> {
+        let args = [agent.map_or(JsValue::NULL, JsValue::from), call.into()];
+        Box::pin(self.call("TREE", &format!("tree:{tree}"), "callTarget", &args))
+    }
+
+    fn call_detail<'a>(
+        &'a self,
+        line: &'a str,
+        call: &'a str,
+    ) -> LocalFuture<'a, Result<Option<String>>> {
+        Box::pin(self.call("LINE", line, "callDetail", &[call.into()]))
     }
 
     fn root_turn<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
@@ -898,6 +933,25 @@ impl HomeBinding for SocketHost {
 }
 
 impl SocketHost {
+    /// Calls `method` of the object `name` in `binding` with `args`.
+    fn call(
+        &self,
+        binding: &str,
+        name: &str,
+        method: &str,
+        args: &[JsValue],
+    ) -> impl Future<Output = Result<Option<String>>> + use<> {
+        let promise = self
+            .platform
+            .call(binding, name, method, args.iter().collect());
+        async move {
+            Ok(JsFuture::from(promise)
+                .await
+                .map_err(|_| Error::Protocol("an object call failed"))?
+                .as_string())
+        }
+    }
+
     async fn tree_request<T: DeserializeOwned>(
         &self,
         kind: &str,

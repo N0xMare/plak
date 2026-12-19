@@ -112,6 +112,10 @@ export class WireSockets {
             rootTurn: tree => this.#tree(tree).rootTurn(),
             editQueue: async (line, edit) => encode(await objectStub(env.LINE, line).editQueue(JSON.parse(edit))),
             sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+            call: async (binding, name, method, args) => {
+                const value = await objectStub(env[binding], name)[method](...args);
+                return value == null ? null : encode(value);
+            },
             treeRequest: async (kind, verified, request) =>
                 encode(await TREE_REQUESTS[kind](home, JSON.parse(verified), JSON.parse(request))),
             stopProcesses: async (verified, stop) =>
@@ -753,18 +757,6 @@ export class WireSockets {
             return;
         }
         switch (op.kind) {
-            case "topology": {
-                const tree = await this.#tree(attached.tree_id).topology();
-                if (!tree) { reply("unknown_node"); break; }
-                if (!reply("accepted")) break;
-                const seq = attached.seq + 1;
-                const frame = this.Binding.wire_topology(BigInt(attached.attachment), BigInt(seq), encode(tree));
-                if (encoder.encode(frame).byteLength <= MAX_OUTPUT / 2 && send(frame)) {
-                    attached.seq = seq;
-                    attached.topologyRev = tree.revision;
-                }
-                break;
-            }
             case "fork": {
                 if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
                 // The root line exports its committed head; the fork's line
@@ -826,36 +818,6 @@ export class WireSockets {
                     this.#applyView(socket, state, attached, view);
                 }
                 break;
-            case "call_detail": {
-                if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
-                if (op.call_id.length > 128 || (op.agent_id?.length ?? 0) > 128) {
-                    reply("malformed");
-                    break;
-                }
-                if (this.activation.find_session_tree(op.session_id) !== attached.tree_id) {
-                    reply("unknown_session");
-                    break;
-                }
-                if (!reply("accepted")) break;
-                // Each read that fails leaves its part of the answer empty;
-                // the answer then says why nothing was readable.
-                let target = null;
-                let canonical = null;
-                try { target = await this.#tree(attached.tree_id).callTarget(op.agent_id, op.call_id); }
-                catch { /* answered unavailable */ }
-                if (target?.kind === "line") {
-                    try { canonical = await objectStub(this.env.LINE, target.line).callDetail(op.call_id); }
-                    catch { /* answered from the preview, or unavailable */ }
-                }
-                if (state.node !== attached) break;
-                const seq = attached.seq + 1;
-                const frame = this.Binding.wire_call_detail(BigInt(attached.attachment), BigInt(seq), encode({
-                    session_id: op.session_id, call_id: op.call_id, agent_id: op.agent_id ?? null,
-                    target, canonical,
-                }));
-                if (send(frame)) attached.seq = seq;
-                break;
-            }
             case "open_agent": {
                 if (attached.tree_id !== attached.agent_id) { reply("unsupported"); break; }
                 if (this.#viewing(socket, attached.tree_id, op.agent)) {
@@ -887,13 +849,6 @@ export class WireSockets {
                     attached.seq = view.seq;
                     open.mark = view.mark;
                 }
-                break;
-            }
-            case "older":
-            case "row": {
-                const view = await this.#read(state, attached, { id: op.id, history: op });
-                if (view) send(...view.frames);
-                else reply("unknown_node");
                 break;
             }
             default: throw new Error("unrecognized wire action");

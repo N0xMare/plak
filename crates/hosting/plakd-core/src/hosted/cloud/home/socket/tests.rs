@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use plakd_wire_types::HostedSettings;
+use plakd_wire_types::views::transcript::{Lane, RowKey};
 use rusqlite::Connection as Sqlite;
 use serde_json::{Value, json};
 
@@ -14,11 +15,11 @@ use super::super::{
     RunnerPin, SessionCreation, SessionStop, StagedImageInput, StopSession, SubmitSession,
 };
 use super::{Connection, HomeBinding, HomeHost, HomeSockets, NodeRequest, ProcessStop, Submitted};
-use crate::hosted::cloud::Result;
 use crate::hosted::cloud::Stream;
 use crate::hosted::cloud::line::QueueEdit;
 use crate::hosted::cloud::line::actor::LocalFuture;
 use crate::hosted::cloud::sql::{Database, NativeDatabase, Sql as _};
+use crate::hosted::cloud::{Error, Result};
 
 const NOW: i64 = 1_800_000_000_000;
 
@@ -46,6 +47,10 @@ struct Host {
     /// The receipt each submission is answered with.
     receipt: RefCell<Value>,
     submitted: RefCell<Vec<(SubmitSession, Vec<StagedImageInput>)>>,
+    /// Each Tree or Line read, as its operation and arguments.
+    object_reads: RefCell<Vec<(String, Value)>>,
+    /// What each operation answers; an operation without one fails.
+    object_answers: RefCell<BTreeMap<String, Option<Value>>>,
 }
 
 impl HomeHost for Host {
@@ -113,6 +118,37 @@ impl HomeHost for Host {
     fn sleep(&self, ms: u32) -> LocalFuture<'_, ()> {
         self.now.set(self.now.get() + i64::from(ms));
         Box::pin(async {})
+    }
+
+    fn topology<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
+        Box::pin(async move { self.object_read("topology", json!([tree])) })
+    }
+
+    fn wire_attach<'a>(
+        &'a self,
+        tree: &'a str,
+        agent: &'a str,
+        read: &'a str,
+    ) -> LocalFuture<'a, Result<Option<String>>> {
+        let read: Value = serde_json::from_str(read).unwrap();
+        Box::pin(async move { self.object_read("wire_attach", json!([tree, agent, read])) })
+    }
+
+    fn call_target<'a>(
+        &'a self,
+        tree: &'a str,
+        agent: Option<&'a str>,
+        call: &'a str,
+    ) -> LocalFuture<'a, Result<Option<String>>> {
+        Box::pin(async move { self.object_read("call_target", json!([tree, agent, call])) })
+    }
+
+    fn call_detail<'a>(
+        &'a self,
+        line: &'a str,
+        call: &'a str,
+    ) -> LocalFuture<'a, Result<Option<String>>> {
+        Box::pin(async move { self.object_read("call_detail", json!([line, call])) })
     }
 }
 
@@ -196,6 +232,22 @@ impl HomeBinding for Host {
 }
 
 impl Host {
+    fn object_read(&self, operation: &str, arguments: Value) -> Result<Option<String>> {
+        self.object_reads
+            .borrow_mut()
+            .push((operation.to_owned(), arguments));
+        match self.object_answers.borrow().get(operation) {
+            Some(answer) => Ok(answer.as_ref().map(Value::to_string)),
+            None => Err(Error::Protocol("the object did not answer")),
+        }
+    }
+
+    fn answer(&self, operation: &str, answer: Option<Value>) {
+        self.object_answers
+            .borrow_mut()
+            .insert(operation.to_owned(), answer);
+    }
+
     fn tree_request<T: serde::de::DeserializeOwned>(
         &self,
         kind: &str,
@@ -262,6 +314,8 @@ fn sockets(extra: Value) -> HomeSockets<Host> {
         released: RefCell::new(Vec::new()),
         receipt: RefCell::new(json!({"kind": "settled", "outcome": "accepted"})),
         submitted: RefCell::new(Vec::new()),
+        object_reads: RefCell::new(Vec::new()),
+        object_answers: RefCell::new(BTreeMap::new()),
     };
     HomeSockets::new(Rc::new(home), host, "build".to_owned())
 }
@@ -1275,4 +1329,173 @@ async fn a_root_process_stop_names_its_process_and_interrupt() {
         (kind.as_str(), &request["target"]),
         ("Interrupt", &json!("c1"))
     );
+}
+
+fn topology_tree(revision: u64) -> Value {
+    json!({"tree_id": TREE, "revision": revision, "state": "live", "solicited": false,
+        "nodes": []})
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_topology_refresh_answers_then_sends_the_tree_it_read() {
+    let sockets = attached(None);
+    let refresh = json!({"kind": "refresh_topology_tree"});
+    sockets.host().answer("topology", Some(topology_tree(4)));
+    assert!(
+        sockets
+            .route(&(), &intent(7, &refresh, &[]), false)
+            .await
+            .unwrap()
+    );
+    let frames = sent(&sockets);
+    assert_eq!(frames[0]["outcome"]["ok"]["answer"], "accepted");
+    assert_eq!(
+        (&frames[1]["attachment"], &frames[1]["seq"]),
+        (&json!(2), &json!(6))
+    );
+    let node = &saved(&sockets)["node"];
+    assert_eq!((&node["seq"], &node["topologyRev"]), (&json!(6), &json!(4)));
+    assert_eq!(
+        sockets.host().object_reads.take(),
+        [("topology".to_owned(), json!([TREE]))]
+    );
+
+    // A tree that is gone is an unknown node; one that cannot answer is
+    // refused, as is a request on another attachment.
+    sockets.host().answer("topology", None);
+    assert!(
+        sockets
+            .route(&(), &intent(8, &refresh, &[]), false)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        sent(&sockets)[0]["outcome"],
+        json!({"refused":{"refusal":"unknown_node"}})
+    );
+    sockets.host().object_answers.borrow_mut().clear();
+    assert!(
+        sockets
+            .route(&(), &intent(9, &refresh, &[]), false)
+            .await
+            .unwrap()
+    );
+    assert!(sent(&sockets)[0]["outcome"]["refused"].is_object());
+    let other = json!({"op": "intent", "attachment": 9, "blobs": [], "intent": refresh});
+    assert!(
+        sockets
+            .route(&(), &request(10, &other), false)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        sent(&sockets)[0]["outcome"],
+        json!({"refused":{"refusal":"not_attached"}})
+    );
+    assert_eq!(saved(&sockets)["node"]["seq"], 6);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn history_reads_send_the_trees_frames_for_the_attached_cursor() {
+    let sockets = sockets(
+        json!({"generation": "1", "node": {"tree_id": TREE, "agent_id": "c1",
+        "attachment": 2, "seq": 5, "turn": null, "cursor": "17", "terminal": null}}),
+    );
+    let page = json!({"frame": "response", "id": 7, "outcome": {"ok": {"answer": "accepted"}}});
+    sockets.host().answer(
+        "wire_attach",
+        Some(json!({"cursor": "17", "seq": 5, "frames": [page.to_string()]})),
+    );
+    let older = json!({"op": "older_history", "attachment": 2, "cursor": "t:x"});
+    assert!(
+        sockets
+            .route(&(), &request(7, &older), false)
+            .await
+            .unwrap()
+    );
+    assert_eq!(sent(&sockets), [page]);
+    let (operation, arguments) = sockets.host().object_reads.take().remove(0);
+    assert_eq!(operation, "wire_attach");
+    assert_eq!(
+        arguments,
+        json!([TREE, "c1", {"attachment": 2, "generation": "1", "id": "7", "retained": null,
+            "cursor": "17", "turn": null, "terminal": null, "seq": 5,
+            "history": {"kind": "older", "cursor": "t:x"}, "seed": null}])
+    );
+    // A history read sends no event, so the attachment's sequence stays.
+    assert_eq!(saved(&sockets)["node"]["seq"], 5);
+
+    sockets.host().answer("wire_attach", None);
+    let key = RowKey::new(4, Lane::Runtime, 0);
+    let row = json!({"op": "read_transcript_row", "attachment": 2, "offset": 3, "row": key});
+    assert!(sockets.route(&(), &request(8, &row), false).await.unwrap());
+    assert_eq!(
+        sent(&sockets)[0]["outcome"],
+        json!({"refused":{"refusal":"unknown_node"}})
+    );
+    let (_, arguments) = sockets.host().object_reads.take().remove(0);
+    assert_eq!(arguments[2]["history"]["kind"], "row");
+    assert_eq!(arguments[2]["history"]["offset"], 3);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn call_detail_answers_then_sends_what_the_tree_and_line_hold() {
+    let sockets = attached(None);
+    project_listed(&sockets);
+    let detail = |call: &str, session: &str| json!({"kind": "request_call_detail", "body": {"call_id": call, "session_id": session}});
+    sockets.host().answer(
+        "call_target",
+        Some(json!({"kind": "line", "line": "line:l1", "preview": null})),
+    );
+    sockets.host().answer(
+        "call_detail",
+        Some(json!({"kind": "found", "input": "{}", "output": "done",
+            "input_truncated": false, "output_truncated": false})),
+    );
+    // 100 two-byte characters are 200 bytes but 100 UTF-16 units: in bounds.
+    let call = "é".repeat(100);
+    assert!(
+        sockets
+            .route(&(), &intent(7, &detail(&call, "s1"), &[]), false)
+            .await
+            .unwrap()
+    );
+    let frames = sent(&sockets);
+    assert_eq!(frames[0]["outcome"]["ok"]["answer"], "accepted");
+    assert_eq!(
+        (&frames[1]["attachment"], &frames[1]["seq"]),
+        (&json!(2), &json!(6))
+    );
+    assert_eq!(saved(&sockets)["node"]["seq"], 6);
+    assert_eq!(
+        sockets.host().object_reads.take(),
+        [
+            ("call_target".to_owned(), json!([TREE, null, call])),
+            ("call_detail".to_owned(), json!(["line:l1", call])),
+        ]
+    );
+
+    // A Tree that cannot answer leaves both parts empty; the Line is not read.
+    sockets.host().object_answers.borrow_mut().clear();
+    assert!(
+        sockets
+            .route(&(), &intent(8, &detail("c", "s1"), &[]), false)
+            .await
+            .unwrap()
+    );
+    let frames = sent(&sockets);
+    assert_eq!(frames[0]["outcome"]["ok"]["answer"], "accepted");
+    assert_eq!(frames[1]["seq"], 7);
+    assert_eq!(sockets.host().object_reads.take().len(), 1);
+
+    let long = intent(9, &detail(&"c".repeat(129), "s1"), &[]);
+    assert!(sockets.route(&(), &long, false).await.unwrap());
+    assert!(sent(&sockets)[0]["outcome"]["refused"].is_object());
+    let elsewhere = intent(10, &detail("c", "s2"), &[]);
+    assert!(sockets.route(&(), &elsewhere, false).await.unwrap());
+    assert_eq!(
+        sent(&sockets)[0]["outcome"],
+        json!({"refused":{"refusal":"unknown_session"}})
+    );
+    assert_eq!(sockets.host().object_reads.take(), []);
 }

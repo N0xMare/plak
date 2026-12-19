@@ -18,7 +18,7 @@ use super::{
 
 pub(super) use directory::DirectoryWatch;
 pub use directory::{DirectoryRead, GatewayAccount, list, options, watch};
-pub(in crate::hosted::cloud) use viewport::{AgentCursor, Viewport};
+pub(in crate::hosted::cloud) use viewport::{AgentCursor, HistoryRead, Viewport};
 pub use viewport::{
     AgentRead, AgentView, AttachmentRead, AttachmentView, call_detail, draft_accepted, live,
     live_text, prompt_correlation_reset, queue_edit, queue_snapshot, request_wait,
@@ -56,8 +56,6 @@ pub(super) enum Action {
     },
     /// Guarded deletion of an idle session.
     Delete { session: String },
-    /// Re-send the committed tree even when its revision has not moved.
-    Topology { attachment: AttachmentId },
     /// Compact the attached line's head once it is idle.
     Compact { attachment: AttachmentId },
     /// Fork the attached idle root into a new session.
@@ -71,29 +69,11 @@ pub(super) enum Action {
         attachment: AttachmentId,
         edit: QueueEdit,
     },
-    /// Read older transcript rows.
-    Older {
-        attachment: AttachmentId,
-        cursor: v14::HistoryCursor,
-    },
-    /// Read an exact row body slice.
-    Row {
-        attachment: AttachmentId,
-        row: plakd_wire_types::views::transcript::RowKey,
-        offset: u64,
-    },
     /// The existing client can explicitly request a replacement baseline,
     /// of the root or of the agent transcript it has open.
     Resync {
         attachment: AttachmentId,
         agent: Option<String>,
-    },
-    /// Read one call's input and result from the root's or a child's history.
-    CallDetail {
-        attachment: AttachmentId,
-        session_id: String,
-        call_id: String,
-        agent_id: Option<String>,
     },
     /// Show one child's transcript on the root attachment.
     OpenAgent {
@@ -138,6 +118,20 @@ pub(super) enum Request {
     CloseAgent { attachment: AttachmentId },
     /// Request current delivery counters.
     Status { attachment: AttachmentId },
+    /// Re-send the committed tree even when its revision has not moved.
+    Topology { attachment: AttachmentId },
+    /// Read older transcript rows, or an exact row body slice.
+    History {
+        attachment: AttachmentId,
+        read: HistoryRead,
+    },
+    /// Read one call's input and result from the root's or a child's history.
+    CallDetail {
+        attachment: AttachmentId,
+        session_id: String,
+        call_id: String,
+        agent_id: Option<String>,
+    },
     /// Read the directory.
     List(DirectoryRead),
     /// Read paired runners, profiles and optional workspace validation.
@@ -292,17 +286,17 @@ pub(super) fn request(line: &str) -> Result<(Option<RequestId>, Step), WireError
             Action::Attach { node, retained }
         }
         Op::Draft(OpV14::OlderHistory { attachment, cursor }) => {
-            Action::Older { attachment, cursor }
+            let read = HistoryRead::Older { cursor };
+            return Ok((Some(id), Request::History { attachment, read }.into()));
         }
         Op::Draft(OpV14::ReadTranscriptRow {
             attachment,
             row,
             offset,
-        }) => Action::Row {
-            attachment,
-            row,
-            offset,
-        },
+        }) => {
+            let read = HistoryRead::Row { row, offset };
+            return Ok((Some(id), Request::History { attachment, read }.into()));
+        }
         Op::Draft(OpV14::AttachmentStatus { attachment }) => {
             return Ok((Some(id), Request::Status { attachment }.into()));
         }
@@ -414,7 +408,7 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
             }
             SessionIntent::StopAllTopology => return Ok(Request::StopAll { attachment }.into()),
             SessionIntent::RefreshTopologyTree | SessionIntent::OpenTopologyNavigator => {
-                Action::Topology { attachment }
+                return Ok(Request::Topology { attachment }.into());
             }
             SessionIntent::MailTopologyNode {
                 agent_id,
@@ -500,12 +494,15 @@ fn operation(id: RequestId, op: wire::Op) -> Result<Step, WireError> {
                 call_id,
                 agent_id,
                 session_id,
-            } => Action::CallDetail {
-                attachment,
-                session_id,
-                call_id,
-                agent_id,
-            },
+            } => {
+                return Ok(Request::CallDetail {
+                    attachment,
+                    session_id,
+                    call_id,
+                    agent_id,
+                }
+                .into());
+            }
             SessionIntent::OpenAgentTranscript { agent_id } => Action::OpenAgent {
                 attachment,
                 agent: agent_id,
@@ -940,7 +937,7 @@ mod tests {
         };
         assert_eq!(
             route(json!({"kind":"refresh_topology_tree"}))["kind"],
-            "topology"
+            "routed"
         );
         assert_eq!(route(json!({"kind":"stop_all_topology"}))["kind"], "routed");
         assert_eq!(route(json!({"kind":"compact"}))["kind"], "compact");
@@ -987,12 +984,7 @@ mod tests {
         assert_eq!(
             route(json!({"kind":"request_call_detail",
                 "body":{"session_id":"s","call_id":"c","agent_id":"a1"}})),
-            json!({"id":"9","kind":"call_detail","attachment":2,"session_id":"s",
-                "call_id":"c","agent_id":"a1"})
-        );
-        assert_eq!(
-            route(json!({"kind":"request_call_detail","body":{"session_id":"s","call_id":"c"}}))["agent_id"],
-            Value::Null
+            json!({"id":"9","kind":"routed"})
         );
         assert_eq!(
             route(json!({"kind":"open_agent_transcript","body":{"agent_id":"a1"}})),
