@@ -8,8 +8,9 @@
 //! Anthropic keeps the stable-prefix cache too.
 
 use super::account::{AccountRef, Vertical};
-use super::binding::{CompositionSelection, ResolvedProtocol};
+use super::binding::ResolvedProtocol;
 use crate::hosted::account::VerticalRoute as _;
+use plakd_wire_types::CompositionSelection;
 use plakous::agent::{
     CachePreferenceStrategy, ContinuationPreferenceStrategy, HarnessProfileId,
     HarnessProfileProvenance, HarnessProfileSpec, HarnessProfileSpecBuilder,

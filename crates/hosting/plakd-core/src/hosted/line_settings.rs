@@ -13,9 +13,10 @@ use plakous::subscriptions::NativeToolMode;
 use plakous::tools::CompiledSurface;
 
 use super::account::{AccountRef, Vertical, VerticalRoute as _};
-use super::binding::{CompositionSelection, ResolvedProtocol};
+use super::binding::ResolvedProtocol;
 use super::capabilities::RouteKind;
 use super::tool_plan::{OptionalTool, TemplateToolSelection, unsupported_web_search_option};
+use plakd_wire_types::CompositionSelection;
 
 /// A refusal to admit hosted settings or construct a line from them.
 #[derive(Debug, Eq, PartialEq)]
@@ -466,7 +467,7 @@ pub fn resolve_profile<'a>(
     Ok(ResolvedProfile {
         root,
         working_set,
-        root_composition: profile.root_composition.map(Into::into),
+        root_composition: profile.root_composition,
     })
 }
 
@@ -621,7 +622,7 @@ pub fn resolve_line(
     }
     let configured = root_composition
         .filter(|_| !spawned_child)
-        .unwrap_or_else(|| template.composition.into());
+        .unwrap_or(template.composition);
     // An operator-configured endpoint has no catalog: its template binds a
     // model literal without an effort, and `plakous-default` binds direct.
     let (composition, openai_compat) = if vertical == Vertical::OpenAiCompat {

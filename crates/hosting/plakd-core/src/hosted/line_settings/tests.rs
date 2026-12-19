@@ -35,7 +35,7 @@ fn settings() -> HostedSettings {
                 model: "example/model".to_owned(),
                 effort: Some("none".to_owned()),
                 processing_tier: None,
-                composition: CompositionSelection::FollowCatalog.into(),
+                composition: CompositionSelection::FollowCatalog,
                 protocol: plakd_wire_types::ProtocolSelection::Auto,
                 description: String::new(),
                 max_tier: Tier::Mutate,
@@ -506,7 +506,7 @@ fn an_openai_compat_line_binds_the_configured_endpoint_and_a_literal_model() {
     let mut other = settings.clone();
     let lead = other.templates.get_mut("lead").unwrap();
     lead.account = "openrouter".into();
-    lead.composition = CompositionSelection::Direct.into();
+    lead.composition = CompositionSelection::Direct;
     assert!(
         bind_compat(&other, "openrouter")
             .expect("openrouter line")
@@ -537,10 +537,10 @@ fn an_openai_compat_line_refuses_a_missing_endpoint_and_an_off_contract_template
             lead.effort = Some("none".into());
         }),
         ("direct or plakous-default", |lead| {
-            lead.composition = CompositionSelection::CodeModeJs.into();
+            lead.composition = CompositionSelection::CodeModeJs;
         }),
         ("direct or plakous-default", |lead| {
-            lead.composition = CompositionSelection::CodeModePy.into();
+            lead.composition = CompositionSelection::CodeModePy;
         }),
         ("not configurable on this route", |lead| {
             lead.protocol = plakd_wire_types::ProtocolSelection::Responses;
@@ -571,7 +571,7 @@ fn an_openai_compat_line_refuses_a_missing_endpoint_and_an_off_contract_template
     assert_eq!(line.composition, CompositionSelection::Direct);
     // `direct` binds like `plakous-default`; a named account does not exist.
     let mut direct = configured.clone();
-    direct.templates.get_mut("lead").unwrap().composition = CompositionSelection::Direct.into();
+    direct.templates.get_mut("lead").unwrap().composition = CompositionSelection::Direct;
     assert!(bind_compat(&direct, "openai-compat").is_ok());
     assert!("openai-compat/work".parse::<AccountRef>().is_err());
     assert_eq!(
@@ -773,7 +773,7 @@ fn a_line_binds_both_code_mode_runtimes_on_every_row() {
                 follow: Followed| {
         let mut settings = settings();
         let lead = settings.templates.get_mut("lead").unwrap();
-        lead.composition = composition.into();
+        lead.composition = composition;
         if account == "openrouter" {
             lead.account = "openrouter".into();
             lead.effort = None;

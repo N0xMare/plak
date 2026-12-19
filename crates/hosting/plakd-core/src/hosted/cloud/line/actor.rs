@@ -41,7 +41,6 @@ use super::topology::{TopologyMessage, TopologyRequest};
 use super::{
     ActiveTurn, AlarmWork, FIRST_RETRY_MS, LINE_REVISION, LineBinding, LineState, Phase, TurnFact,
 };
-use crate::hosted::binding::CompositionSelection;
 use crate::hosted::cloud::runner::{Link, LinkError, RunnerBusy, RunnerHost, RunnerRoute};
 use crate::hosted::cloud::sql::Database;
 use crate::hosted::cloud::tree::NestedCallFact;
@@ -50,6 +49,7 @@ use crate::hosted::cloud::{
     Acknowledgement, Delivery, Envelope, Error, Object, ObjectTransaction, Result, Stream,
 };
 use crate::hosted::sessions::projector::{ReadCache, load_reads};
+use plakd_wire_types::CompositionSelection;
 
 /// A boxed local future; hosted objects run on one thread.
 pub type LocalFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;

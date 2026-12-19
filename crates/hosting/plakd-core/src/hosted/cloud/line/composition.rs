@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::super::sql::{Bind, Database, Error, Sql};
-use crate::hosted::binding::CompositionSelection;
+use plakd_wire_types::CompositionSelection;
 
 const TABLE: &str = "CREATE TABLE IF NOT EXISTS line_composition(\
     singleton TEXT PRIMARY KEY NOT NULL CHECK(singleton='line'), \
@@ -32,7 +32,7 @@ fn stored(
     tx.optional(
         "SELECT composition FROM line_composition WHERE singleton='line'",
         &[],
-        |row| CompositionSelection::parse(row.text(0)?).map_err(|_| Error::Shape),
+        |row| CompositionSelection::parse(row.text(0)?).ok_or(Error::Shape),
     )
 }
 

@@ -6,11 +6,11 @@ use plakous::model::{ProcessingTierDisposition, ProviderServiceTierId};
 
 use super::NewSession;
 use crate::hosted::account::AccountRef;
-use crate::hosted::binding::CompositionSelection;
 use crate::hosted::line_settings::{HostedSettingsError, resolve_profile};
 use crate::orchestration::epoch::{
     BindHints, OrchestrationSnapshot, RootBind, RosterBinding, RosterInput,
 };
+use plakd_wire_types::CompositionSelection;
 
 /// The native config parser already resolved the template/profile inputs.
 /// Freeze only the root and reachable templates, using the core epoch codec.
@@ -155,7 +155,7 @@ pub(super) fn freeze_profile(
             .collect(),
         BTreeSet::new(),
     );
-    let composition = profile_composition.unwrap_or_else(|| root.composition.into());
+    let composition = profile_composition.unwrap_or(root.composition);
     Ok((OrchestrationSnapshot::freeze(input), composition))
 }
 

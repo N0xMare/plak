@@ -17,10 +17,10 @@ use plakous::tools::{McpServerName, PROCESS_TOOL_PROJECTION_REVISION, ToolRegist
 use serde_json::json;
 
 use super::*;
-use crate::hosted::binding::CompositionSelection;
 use crate::hosted::cloud::line::topology::{topology_port, topology_registrations};
 use crate::hosted::line_settings::Followed;
 use crate::hosted::tool_plan::OptionalTool;
+use plakd_wire_types::CompositionSelection;
 use plakous::subscriptions::NativeToolMode;
 
 const DIRECT_ROW: Followed = Followed::Row(NativeToolMode::Direct);

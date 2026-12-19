@@ -4,13 +4,13 @@ use super::{
     Database, DoTreeStore, Envelope, Object, ProductAgentTree, Result, RevisionCodec,
     TreeStoreError,
 };
-use crate::hosted::binding::CompositionSelection;
 use crate::hosted::cloud::Timer;
 use crate::hosted::cloud::sql::{Bind, Bind::Text, Error::Shape, Row, Sql, sql_i64};
 use crate::hosted::product::SessionRow;
 use crate::hosted::sessions::projector::{ProductIntents, SessionViews};
 use crate::hosted::sessions::{RunnerDisplay, SessionNode, canonical_product_session_id};
 use crate::orchestration::store::cells;
+use plakd_wire_types::CompositionSelection;
 
 mod effects;
 mod intents;
@@ -151,7 +151,7 @@ fn session(tx: &impl Sql, tree: &str, id: &str) -> Result<Option<SessionRow>> {
             .map(|v| v.parse())
             .transpose()
             .map_err(|_| Shape)?,
-        composition: CompositionSelection::parse(row.text(8)?).map_err(|_| Shape)?,
+        composition: CompositionSelection::parse(row.text(8)?).ok_or(Shape)?,
         node: SessionNode::parse(tree, row.text(9)?).map_err(|_| Shape)?,
         runner: cells::optional_text(tx, &row, 10)?
             .as_deref()

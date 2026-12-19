@@ -357,8 +357,8 @@ async fn configure_now(actor: &LineActor<FakeHost>) {
 /// nothing before its host resolves it.
 #[tokio::test(flavor = "current_thread")]
 async fn a_line_built_before_recording_keeps_direct() {
-    use crate::hosted::binding::CompositionSelection;
     use crate::hosted::cloud::line::composition;
+    use plakd_wire_types::CompositionSelection;
     let (_open, gate) = oneshot::channel();
     let fresh = actor(gate);
     configure_now(&fresh).await;

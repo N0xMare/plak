@@ -7,19 +7,17 @@
 
 use plakd_wire_types::topology::Tier;
 
-use crate::hosted::binding::CompositionSelection as ProductCompositionSelection;
+use plakd_wire_types::CompositionSelection;
 use plakous::prompts::vocabulary::AgentTier;
 use plakous::prompts::vocabulary::Composition;
 
 /// How a configured composition reaches its tools.
 #[must_use]
-pub const fn prompt_composition(selection: ProductCompositionSelection) -> Composition {
+pub const fn prompt_composition(selection: CompositionSelection) -> Composition {
     match selection {
-        ProductCompositionSelection::Direct | ProductCompositionSelection::FollowCatalog => {
-            Composition::Direct
-        }
-        ProductCompositionSelection::CodeModeJs => Composition::CodeModeJs,
-        ProductCompositionSelection::CodeModePy => Composition::CodeModePy,
+        CompositionSelection::Direct | CompositionSelection::FollowCatalog => Composition::Direct,
+        CompositionSelection::CodeModeJs => Composition::CodeModeJs,
+        CompositionSelection::CodeModePy => Composition::CodeModePy,
     }
 }
 

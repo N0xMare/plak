@@ -1761,11 +1761,9 @@ The composition selector is closed: `direct`, `plakous-default`,
 `code-mode-js` and `code-mode-py`. Every template names one; a profile's
 `root_composition` overrides the root's, and its omission keeps the root
 template's (chapter 07 section 3).
-Settings refuse every other token, including the retired PTC and SDK names
-(`crates/hosting/plakd-wire-types/src/selection.rs`). A Tree's `sessions`
-row, and a version-15 export written before the Code Mode names, may hold a
-retired token; their reads take it as the Code Mode runtime that replaced it
-(`crates/hosting/plakd-core/src/hosted/binding.rs`).
+Settings, stored records and export documents refuse every other token,
+including the retired PTC and SDK names
+(`crates/hosting/plakd-wire-types/src/selection.rs`).
 Direct exposes the tools as functions. Code Mode exposes exactly `exec` and
 `wait`, with no direct call to nested names, on either runtime: JavaScript
 cells on djs or Python cells on micro-monty. How `exec` takes its source is

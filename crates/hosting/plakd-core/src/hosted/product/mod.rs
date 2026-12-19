@@ -4,9 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::hosted::binding::CompositionSelection;
 use crate::hosted::sessions::{RunnerDisplay, SessionNode, projector::SubmissionKind};
 use crate::orchestration::tree::{AgentCommand, NodeLineId};
+use plakd_wire_types::CompositionSelection;
 use plakous::sessions::SessionLocator;
 
 /// Root metadata used by Tree. Home owns later title and archive overrides.

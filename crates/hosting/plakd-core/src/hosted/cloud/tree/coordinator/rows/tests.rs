@@ -3,7 +3,6 @@ use std::path::Path;
 
 use plakous::sessions::{AgentSessions, SessionLocator, SessionOperationId, feed::FeedSeq};
 
-use crate::hosted::binding::CompositionSelection;
 use crate::hosted::cloud::sql::{self, NativeDatabase, NativeTransaction};
 use crate::hosted::cloud::{Acknowledgement, Delivery, Receipt, Settlement};
 use crate::hosted::product::{CommandEffect, EffectOutcome, line_object};
@@ -15,6 +14,7 @@ use crate::orchestration::tree::{
     AgentCommand, AgentCommandKind, AttemptFailure, AttemptRecord, BlockedReason, NodeLineId,
     NodePlacement, PersistedTree, SubmitNudgeBudget, UsageRow,
 };
+use plakd_wire_types::CompositionSelection;
 
 use super::*;
 

@@ -202,7 +202,7 @@ fn settings() -> HostedSettings {
                 model: "gpt-6.3-astra".to_owned(),
                 effort: Some("medium".to_owned()),
                 processing_tier: None,
-                composition: CompositionSelection::CodeModeJs.into(),
+                composition: CompositionSelection::CodeModeJs,
                 protocol: plakd_wire_types::ProtocolSelection::Auto,
                 description: String::new(),
                 max_tier: Tier::Mutate,

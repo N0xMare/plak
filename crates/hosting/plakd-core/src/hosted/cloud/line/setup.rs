@@ -47,9 +47,9 @@ use super::tools::{LineTools, ListingHome, Transport, Unresolved};
 use super::topology::{self, TopologyPort};
 use super::{LineBinding, composition, construct};
 use crate::hosted::account::{AccountRef, Vertical, VerticalRoute as _};
-use crate::hosted::binding::CompositionSelection;
 use crate::hosted::line_settings::{Followed, api_row_mode};
 use crate::hosted::tool_plan::{OptionalTool, image_gen_takes_size};
+use plakd_wire_types::CompositionSelection;
 
 /// What a host gives line setup: the line object's own database and wall
 /// clock (as a [`LineHost`]), Home's shared catalogs, and the calls only
@@ -214,10 +214,7 @@ pub async fn configure<H: SetupHost>(
     let follows_row = template
         .and_then(|name| settings.templates.get(name))
         .is_some_and(|template| {
-            matches!(
-                template.composition.into(),
-                CompositionSelection::FollowCatalog
-            )
+            matches!(template.composition, CompositionSelection::FollowCatalog)
         });
     // The Codex route configures from the catalog read for the row, so one
     // configure reads it once.

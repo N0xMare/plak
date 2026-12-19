@@ -30,10 +30,11 @@ use serde_json::Value;
 use super::LineBinding;
 use super::runner::Placement;
 use crate::hosted::account::AccountRef;
-use crate::hosted::binding::{CompositionSelection, ResolvedProtocol};
+use crate::hosted::binding::ResolvedProtocol;
 use crate::hosted::line_settings::{
     Followed, HostedSettingsError, LineSettings, MAX_MODEL_ROUNDS_CEILING, resolve_line,
 };
+use plakd_wire_types::CompositionSelection;
 
 /// A construction failure.
 pub type ConstructError = Box<dyn std::error::Error>;

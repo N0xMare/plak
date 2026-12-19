@@ -1150,8 +1150,8 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         tx: &D::Tx<'_>,
         tree: &ProductAgentTree,
         id: &str,
-    ) -> Result<crate::hosted::binding::CompositionSelection> {
-        use crate::hosted::binding::CompositionSelection;
+    ) -> Result<plakd_wire_types::CompositionSelection> {
+        use plakd_wire_types::CompositionSelection;
         let node = tree.node(id).map_err(topology_error)?;
         let card = Self::card_composition(tree, id);
         if let Some(chosen) = card.filter(|chosen| *chosen != CompositionSelection::FollowCatalog) {
@@ -1194,12 +1194,11 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
     fn card_composition(
         tree: &ProductAgentTree,
         id: &str,
-    ) -> Option<crate::hosted::binding::CompositionSelection> {
+    ) -> Option<plakd_wire_types::CompositionSelection> {
         let template = tree.nodes().get(id)?.template.as_ref()?;
         tree.epoch_of(id)
             .and_then(|epoch| epoch.binding(template))
             .and_then(|card| card.composition)
-            .map(crate::hosted::binding::CompositionSelection::from)
     }
 
     /// The composition `id`'s line reported presenting, once it has.
@@ -1207,14 +1206,13 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
         tx: &D::Tx<'_>,
         tree: &ProductAgentTree,
         id: &str,
-    ) -> Result<Option<crate::hosted::binding::CompositionSelection>> {
+    ) -> Result<Option<plakd_wire_types::CompositionSelection>> {
         let Some(conversation) = Self::conversation(tx, tree, id)? else {
             return Ok(None);
         };
         Ok(rows::view_state(tx, &conversation)?
             .and_then(|(_, state)| state.effective_presentation)
-            .and_then(|presentation| plakd_wire_types::CompositionSelection::parse(&presentation))
-            .map(crate::hosted::binding::CompositionSelection::from))
+            .and_then(|presentation| plakd_wire_types::CompositionSelection::parse(&presentation)))
     }
 
     pub(super) fn dispatch_child_start(

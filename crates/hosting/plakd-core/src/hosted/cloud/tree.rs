@@ -5,7 +5,6 @@ use plakous::sessions::feed::FeedRecord;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::hosted::binding::CompositionSelection;
 pub use crate::hosted::product::EffectOutcome;
 use crate::hosted::sessions::RunnerDisplay;
 use crate::hosted::sessions::projector::{ReadRequest, ReadValue, Submission};
@@ -15,6 +14,7 @@ use crate::orchestration::protocol::{
     SpawnAgentRequest, StopAgentRequest, SubmitResultRequest, TopologyErrorCode, WaitAgentsRequest,
 };
 use crate::orchestration::tree::{AttemptRecord, MailRecord, NodeLineId, NodeRecord};
+use plakd_wire_types::CompositionSelection;
 
 use super::{Envelope, Stream};
 

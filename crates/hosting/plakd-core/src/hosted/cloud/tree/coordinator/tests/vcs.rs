@@ -345,7 +345,7 @@ impl Fixture {
             profile: TreeProfile {
                 name: None,
                 epoch: OrchestrationSnapshot::freeze(roster),
-                composition: crate::hosted::binding::CompositionSelection::default(),
+                composition: plakd_wire_types::CompositionSelection::default(),
             },
             runner: RunnerDisplay {
                 name: RUNNER.to_owned(),
