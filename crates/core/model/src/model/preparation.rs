@@ -45,8 +45,6 @@ validated_struct! {
         wire_digest: Digest,
         wire_size: u64,
         pub(super) token_projection: PreparedTokenProjection,
-        // Epoch 42 includes this null slot in the projection and its identity.
-        active_artifact: (),
         cache_affinity: Option<Digest>,
         cache_use: PreparedCacheUse,
         output_limit: Option<PreparedOutputLimit>,
@@ -81,7 +79,6 @@ struct PreparedModelProjectionContent<'a> {
     wire_digest: Digest,
     wire_size: u64,
     token_projection: Digest,
-    active_artifact: (),
     cache_affinity: Option<Digest>,
     cache_use: PreparedCacheUse,
     output_limit: Option<Digest>,

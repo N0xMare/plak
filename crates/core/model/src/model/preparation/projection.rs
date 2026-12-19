@@ -80,7 +80,6 @@ impl PreparedModelProjection {
             wire_digest,
             wire_size,
             token_projection: token_projection.identity,
-            active_artifact: (),
             cache_affinity,
             cache_use,
             output_limit: output_limit.as_ref().map(PreparedOutputLimit::identity),
@@ -110,7 +109,6 @@ impl PreparedModelProjection {
             wire_digest,
             wire_size,
             token_projection,
-            active_artifact: (),
             cache_affinity,
             cache_use,
             output_limit,
@@ -349,7 +347,6 @@ impl PreparedModelProjection {
             wire_digest: self.wire_digest,
             wire_size: self.wire_size,
             token_projection: self.token_projection.identity,
-            active_artifact: self.active_artifact,
             cache_affinity: self.cache_affinity,
             cache_use: self.cache_use,
             output_limit: self
@@ -433,7 +430,7 @@ fn prepared_projection_identity(
     let bytes = serde_json::to_vec(content).map_err(|_| PreparedCallError::Serialization)?;
     Ok(Digest::sha256(
         DigestDomain::ContextBudget,
-        11,
+        12,
         &[b"plakous-model/prepared-model-projection-v2", &bytes],
     )?)
 }

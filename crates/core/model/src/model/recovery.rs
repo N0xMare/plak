@@ -20,7 +20,7 @@ use prepared_context::LivePreparedContext;
 pub const MAX_PREPARED_CALL_RECORD_BYTES: usize = 4 * 1024 * 1024;
 
 /// Current semantic/codec revision of [`PreparedCallRecord`].
-pub const PREPARED_CALL_RECORD_SEMANTIC_REVISION: u32 = 5;
+pub const PREPARED_CALL_RECORD_SEMANTIC_REVISION: u32 = 6;
 
 /// Current provider-operation digest revision for prepared and recovery records.
 pub const PROVIDER_OPERATION_SEMANTIC_REVISION: u32 = 9;
@@ -41,8 +41,6 @@ validated_struct! {
         authority_evidence: RuntimeModelAuthority,
         context_admission: Digest,
         context_status: Digest,
-        // Epoch 42 binds this null slot into the v5 record identity.
-        recovery_locator: (),
         identity: Digest,
         #[serde(skip)]
         live_context: LivePreparedContext,
@@ -168,7 +166,6 @@ impl PreparedCallRecord {
             &authority_evidence,
             context_admission,
             context_status,
-            (),
         );
         let retained_bytes =
             serde_json::to_vec(&retained).map_err(|_| PreparedCallError::Serialization)?;
@@ -185,7 +182,7 @@ impl PreparedCallRecord {
             DigestDomain::ProviderOperation,
             PROVIDER_OPERATION_SEMANTIC_REVISION,
             &[
-                b"plakous-model/prepared-call-record-v5",
+                b"plakous-model/prepared-call-record-v6",
                 &projection.identity.identity_bytes(),
                 &retained_bytes,
             ],
@@ -196,7 +193,6 @@ impl PreparedCallRecord {
             authority_evidence,
             context_admission,
             context_status,
-            recovery_locator: (),
             identity,
             live_context: LivePreparedContext::default(),
         })

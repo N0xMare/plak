@@ -309,11 +309,8 @@ fn inert_record_roundtrip_cannot_dispatch() -> Result<(), Box<dyn std::error::Er
     let (attempt, digest, prepared) = prepare(&model, expected)?;
     let encoded = serde_json::to_vec(prepared.record())?;
     let wire: serde_json::Value = serde_json::from_slice(&encoded)?;
-    assert_eq!(wire.get("recovery_locator"), Some(&serde_json::Value::Null));
-    assert_eq!(
-        wire["projection"].get("active_artifact"),
-        Some(&serde_json::Value::Null)
-    );
+    assert_eq!(wire.get("recovery_locator"), None);
+    assert_eq!(wire["projection"].get("active_artifact"), None);
     let decoded: PreparedCallRecord = serde_json::from_slice(&encoded)?;
     let cloned = decoded.clone();
     assert_eq!(decoded, cloned);
