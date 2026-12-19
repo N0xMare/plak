@@ -1,6 +1,6 @@
 === fixture tests/responses/fixtures/response_incomplete.sse via openai_platform
 === events
-{"ResponseStarted":{"metadata":{"actual_model":"gpt-5.6-luna"},"plan_digest":{"algorithm":"Sha256","bytes":[14,125,7,27,179,52,249,11,95,151,126,254,47,75,239,9,135,243,199,239,169,42,137,104,123,139,171,75,213,116,235,19],"domain":"RequestPlan","version":4},"response_id":"resp_incomplete"}}
+{"ResponseStarted":{"metadata":{"actual_model":"gpt-5.6-luna"},"plan_digest":{"algorithm":"Sha256","bytes":[94,223,11,89,96,5,206,102,42,11,245,140,203,137,26,218,225,153,42,169,131,242,77,228,132,183,64,2,79,117,242,40],"domain":"RequestPlan","version":5},"response_id":"resp_incomplete"}}
 {"BlockStarted":{"block":{"Text":{"phase":"Final"}},"item_id":"<uuid-1>","location":{"block_index":0,"item_index":0}}}
 {"TextDelta":{"bytes":[112,97,114,116,105,97,108],"location":{"block_index":0,"item_index":0}}}
 {"BlockCompleted":{"location":{"block_index":0,"item_index":0}}}

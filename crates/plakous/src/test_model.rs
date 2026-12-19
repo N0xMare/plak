@@ -13,10 +13,9 @@ use plakous_model::{
     ToolDefinition,
 };
 use plakous_model::{
-    Capability, CapabilityRequirement, CapacityCertificate, CapacityRule, ContextContract,
-    ContextContractError, ContextEvidenceSource, CountCertificateKind, CountObservation,
-    EvidenceFreshness, MeasurementCertificate, ProtocolId, ResolvedModelDescriptor, Support,
-    Timestamp,
+    Capability, CapacityCertificate, CapacityRule, ContextContract, ContextContractError,
+    ContextEvidenceSource, CountCertificateKind, CountObservation, EvidenceFreshness,
+    MeasurementCertificate, ProtocolId, ResolvedModelDescriptor, Support, Timestamp,
 };
 use plakous_model::{Digest, DigestDomain};
 use std::sync::Arc;
@@ -258,11 +257,9 @@ pub(crate) fn configured_model_for_operation(
         && descriptor
             .capabilities()
             .get(Capability::Caching)
-            .is_some_and(|fact| matches!(fact.support(), Support::Native | Support::Emulated))
+            .is_some_and(|fact| fact.support() == Support::Native)
     {
-        CachePolicy::Enabled {
-            requirement: CapabilityRequirement::Required,
-        }
+        CachePolicy::Enabled
     } else {
         CachePolicy::Disabled
     };

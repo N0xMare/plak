@@ -25,7 +25,7 @@ use plakous_model::{
     ModelCallContext, ModelError, ModelErrorKind, ModelErrorPhase, ModelEvent, ModelOperationRoot,
     ModelPreparationContext, ModelPreparationError, ModelRequest, ModelResponse, PreparedModelCall,
     ProviderState, RequestMetadata, ResolvedModelDescriptor, StableRequestPrefix, Timestamp,
-    ToolChoice, Usage, ValidatedRequestPlan, ValidationMode,
+    ToolChoice, Usage, ValidatedRequestPlan,
 };
 use plakous_model::{ModelDispatchFence, ModelDispatchRetry, ModelJournalLocator};
 use std::num::NonZeroU32;
@@ -964,7 +964,7 @@ impl Driver {
         request: ModelRequest,
     ) -> Result<ValidatedRequestPlan, AgentError> {
         let plan = descriptor
-            .validate_request(request, ValidationMode::Strict)
+            .validate_request(request)
             .map_err(ModelError::from)
             .map_err(|error| self.project_model_error(error, ModelErrorPhase::Preparation))?;
         descriptor

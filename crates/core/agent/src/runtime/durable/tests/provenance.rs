@@ -246,14 +246,11 @@ async fn response_provenance_survives_tool_round_followup_and_exact_reopen() -> 
         Provenance::Imported,
     )?;
     let changed_plan = |items| -> TestResult<ValidatedRequestPlan> {
-        Ok(model.descriptor.validate_request(
-            ModelRequest::from_parts(
-                plan.request().stable_prefix().clone(),
-                ConversationView::from_items(items)?,
-                plan.request().metadata(),
-            )?,
-            ValidationMode::Strict,
-        )?)
+        Ok(model.descriptor.validate_request(ModelRequest::from_parts(
+            plan.request().stable_prefix().clone(),
+            ConversationView::from_items(items)?,
+            plan.request().metadata(),
+        )?)?)
     };
     assert!(
         previous_response_metadata(ledger, &changed_plan(vec![imported])?, context.authority())
@@ -300,9 +297,7 @@ async fn response_provenance_survives_tool_round_followup_and_exact_reopen() -> 
         )
         .tools(plan.request().tools().to_vec())
         .build()?;
-        let foreign_plan = model
-            .descriptor
-            .validate_request(request, ValidationMode::Strict)?;
+        let foreign_plan = model.descriptor.validate_request(request)?;
         assert!(previous_response_metadata(ledger, &foreign_plan, context.authority()).is_none());
     }
     let mismatched_response = ModelResponse::new(
@@ -401,7 +396,7 @@ async fn response_provenance_survives_tool_round_followup_and_exact_reopen() -> 
     );
     let refreshed_plan = reopened_model
         .descriptor
-        .validate_request(plan.request().clone(), ValidationMode::Strict)?;
+        .validate_request(plan.request().clone())?;
     assert!(previous_response_metadata(ledger, &refreshed_plan, context.authority()).is_none());
     assert!(previous_response_metadata(ledger, plan, &reopened_model.authority).is_none());
     assert!(

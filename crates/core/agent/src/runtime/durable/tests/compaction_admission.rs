@@ -68,12 +68,9 @@ fn harness_compaction_prefix_matches_rendered_summary_request_contract() -> Test
         OutputPolicy::default(),
         ReasoningPolicy::Enabled {
             effort: Some(ReasoningEffort::High),
-            requirement: CapabilityRequirement::Required,
         },
         ToolChoice::Auto,
-        CachePolicy::Enabled {
-            requirement: CapabilityRequirement::Required,
-        },
+        CachePolicy::Enabled,
         GenerationLimits::new(NonZeroU32::new(128), vec!["stop here".to_owned()])?,
         NativeOptions::default(),
         Some(Digest::sha256(
@@ -143,7 +140,6 @@ fn harness_compaction_preserves_named_effort_with_room_for_the_summary() -> Test
         for (turn_bound, expected) in [(64_000, 32_768), (24_000, 24_000)] {
             let reasoning = ReasoningPolicy::Enabled {
                 effort: Some(effort),
-                requirement: CapabilityRequirement::Required,
             };
             let source = StableRequestPrefix::new(
                 selected,

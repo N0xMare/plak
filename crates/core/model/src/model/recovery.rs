@@ -10,7 +10,7 @@ use super::preparation::{
 use super::prepared_call::PreparedCallError;
 use crate::{
     ContextAdmission, ContextAdmissionError, Digest, DigestDomain, ModelRequest,
-    ResolvedModelDescriptor, Timestamp, ValidatedRequestPlan, ValidationMode,
+    ResolvedModelDescriptor, Timestamp, ValidatedRequestPlan,
 };
 
 mod prepared_context;
@@ -373,13 +373,12 @@ impl PreparedCallRecord {
     /// # Errors
     ///
     /// Fails when the authority evidence and projection disagree on the
-    /// descriptor binding, the request does not validate under `mode`, or any
-    /// projection axis differs.
+    /// descriptor binding, the request does not validate, or any projection
+    /// axis differs.
     pub fn restore_plan(
         &self,
         descriptor: &ResolvedModelDescriptor,
         request: ModelRequest,
-        mode: ValidationMode,
     ) -> Result<ValidatedRequestPlan, PreparedCallError> {
         let binding = self.projection.descriptor_binding;
         if self.authority_evidence.descriptor_binding() != binding {
@@ -388,7 +387,7 @@ impl PreparedCallRecord {
             });
         }
         let plan = descriptor
-            .validate_request_for_binding(request, mode, binding)
+            .validate_request_for_binding(request, binding)
             .map_err(|_| PreparedCallError::ScopeDrift { field: "plan" })?;
         self.projection.validate_plan_axes(descriptor, &plan)?;
         Ok(plan)

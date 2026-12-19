@@ -12,20 +12,20 @@ use plakous_model::subscription_limit::{
     InMemorySubscriptionRequestGate, SubscriptionGateClock, SubscriptionRequestLimits,
 };
 use plakous_model::{
-    AttemptId, BranchId, CachePolicy, CancellationToken, CapabilityRequirement, Clock,
-    ConfiguredLanguageModel, ConfiguredTool, ContentBlock, ContextAdmissionRequirement,
-    ConversationItem, ConversationView, CredentialSelectionId, Digest, DigestDomain, EntryId,
-    GenerationLimits, LocalDurabilityDisposition, ModelAdapterProfileId, ModelCacheAffinity,
-    ModelCallContext, ModelError, ModelEvent, ModelId, ModelPreparationContext, ModelRequest,
-    ModelResponse, OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, ProtocolId,
-    Provenance, ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
+    AttemptId, BranchId, CachePolicy, CancellationToken, Clock, ConfiguredLanguageModel,
+    ConfiguredTool, ContentBlock, ContextAdmissionRequirement, ConversationItem, ConversationView,
+    CredentialSelectionId, Digest, DigestDomain, EntryId, GenerationLimits,
+    LocalDurabilityDisposition, ModelAdapterProfileId, ModelCacheAffinity, ModelCallContext,
+    ModelError, ModelEvent, ModelId, ModelPreparationContext, ModelRequest, ModelResponse,
+    OutputBoundDisposition, OutputPolicy, ParallelToolDisposition, ProtocolId, Provenance,
+    ProviderAuthorityClassId, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
     ProviderRouteSelection, ProviderSemanticEvidence, ProviderStorageDisposition, ReasoningEffort,
     ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningPolicy,
     ReasoningSummaryDisposition, ReplayDisposition, RequestMetadata,
     ResolvedProviderAuthorityBinding, ResponseStateDisposition, RetentionDisposition, RouteId,
     RunId, SelectedProviderConfiguration, SessionId, SessionLineage, StandardIntegrationAuthority,
     SystemClock, TextBlock, ToolChoice, ToolConcurrency, ToolDefinition, ToolEffect,
-    ToolInputContract, ToolName, ToolOutputContract, ToolPresentationMode, TurnId, ValidationMode,
+    ToolInputContract, ToolName, ToolOutputContract, ToolPresentationMode, TurnId,
 };
 use plakous_providers::auth::CredentialGeneration;
 use plakous_providers::auth::api_key;
@@ -248,9 +248,7 @@ impl Shape {
             reasoning_include: ReasoningIncludeDisposition::Omit,
             replay: ReplayDisposition::StrictEncrypted,
             cache: if cache {
-                CachePolicy::Enabled {
-                    requirement: CapabilityRequirement::Required,
-                }
+                CachePolicy::Enabled
             } else {
                 CachePolicy::Disabled
             },
@@ -397,7 +395,6 @@ fn request(
     let reasoning = match behavior.reasoning_effort {
         ReasoningEffortDisposition::Enabled(effort) => ReasoningPolicy::Enabled {
             effort: Some(effort),
-            requirement: CapabilityRequirement::Required,
         },
         ReasoningEffortDisposition::Disabled => ReasoningPolicy::Disabled,
     };
@@ -519,7 +516,7 @@ pub async fn turn_with(
         let plan = match configured
             .registered()
             .descriptor()
-            .validate_request(request, ValidationMode::Strict)
+            .validate_request(request)
         {
             Ok(plan) => plan,
             Err(error) => return Ok(Outcome::Refused(error.to_string())),

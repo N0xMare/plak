@@ -8,7 +8,7 @@ use plakous_model::{
     CapacityCertificate, CapacityRule, ContextContract, ContextEvidenceSource, ConversationView,
     CountCertificateKind, DigestDomain, EvidenceFreshness, FactProvenance, FactSource,
     FeatureSupport, GenerationLimits, MeasurementCertificate, ModelAdapterProfileId, ModelId,
-    ProtocolId, RequestMetadata, RouteId, RunId, Support, Timestamp, TurnId, ValidationMode,
+    ProtocolId, RequestMetadata, RouteId, RunId, Support, Timestamp, TurnId,
 };
 
 fn context_contract() -> ContextContract {
@@ -143,9 +143,7 @@ fn prepare(
     request: ModelRequest,
 ) -> Result<(AttemptId, Digest, PreparedModelCall), Box<dyn std::error::Error>> {
     let attempt = request.metadata().attempt_id();
-    let plan = model
-        .descriptor()
-        .validate_request(request, ValidationMode::Strict)?;
+    let plan = model.descriptor().validate_request(request)?;
     let digest = plan.digest();
     let authority = model
         .runtime_authority
@@ -307,9 +305,7 @@ fn inert_record_roundtrip_cannot_dispatch() -> Result<(), Box<dyn std::error::Er
             vec![ScenarioStep::Eof],
         )],
     )?;
-    let plan = model
-        .descriptor()
-        .validate_request(expected.clone(), ValidationMode::Strict)?;
+    let plan = model.descriptor().validate_request(expected.clone())?;
     let (attempt, digest, prepared) = prepare(&model, expected)?;
     let encoded = serde_json::to_vec(prepared.record())?;
     let wire: serde_json::Value = serde_json::from_slice(&encoded)?;
@@ -344,7 +340,7 @@ fn start_rejects_foreign_plan_before_consuming_scenario() -> Result<(), Box<dyn 
         first_descriptor.profile().clone(),
         first_descriptor.capabilities().clone(),
     );
-    let foreign_plan = second_descriptor.validate_request(request(10)?, ValidationMode::Strict)?;
+    let foreign_plan = second_descriptor.validate_request(request(10)?)?;
     let model = model(
         first_descriptor,
         [ModelScenario::new(

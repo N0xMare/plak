@@ -2,12 +2,11 @@
 use super::TestResult;
 use super::plans::Plan;
 use plakous_model::{
-    AttemptId, CachePolicy, CapabilityRequirement, CompiledToolProjectionV2,
-    ConfiguredLanguageModel, ConversationItem, ConversationView, Digest, DigestDomain,
-    GenerationLimits, ModelRequest, OutputFormat, OutputPolicy, PortableToolSchemaV2,
-    ProjectedCustomToolFormatV2, ProjectedToolDefinitionV2, ProviderBehaviorConfiguration,
-    ReasoningEffortDisposition, ReasoningPolicy, RequestMetadata, RunId, Timestamp, ToolChoice,
-    ToolName, ToolProjectionTargetV2, TurnId, Utf8TextContractV1,
+    AttemptId, CachePolicy, CompiledToolProjectionV2, ConfiguredLanguageModel, ConversationItem,
+    ConversationView, Digest, DigestDomain, GenerationLimits, ModelRequest, OutputFormat,
+    OutputPolicy, PortableToolSchemaV2, ProjectedCustomToolFormatV2, ProjectedToolDefinitionV2,
+    ProviderBehaviorConfiguration, ReasoningEffortDisposition, ReasoningPolicy, RequestMetadata,
+    RunId, Timestamp, ToolChoice, ToolName, ToolProjectionTargetV2, TurnId, Utf8TextContractV1,
 };
 use std::num::NonZeroU32;
 use std::str::FromStr as _;
@@ -24,9 +23,7 @@ impl Plan {
             behavior.tool_choice = ToolChoice::Auto;
         }
         if self == Self::CacheBreakpoints {
-            behavior.cache = CachePolicy::Enabled {
-                requirement: CapabilityRequirement::Required,
-            };
+            behavior.cache = CachePolicy::Enabled;
         }
         if self == Self::StructuredOutput {
             behavior.output = structured_output()?;
@@ -46,7 +43,6 @@ impl Plan {
         let reasoning = match behavior.reasoning_effort {
             ReasoningEffortDisposition::Enabled(effort) => ReasoningPolicy::Enabled {
                 effort: Some(effort),
-                requirement: CapabilityRequirement::Required,
             },
             ReasoningEffortDisposition::Disabled => ReasoningPolicy::Disabled,
         };
@@ -156,14 +152,13 @@ fn exec_projection(configured: &ConfiguredLanguageModel) -> TestResult<CompiledT
 }
 
 fn structured_output() -> TestResult<OutputPolicy> {
-    Ok(OutputPolicy::new(
-        OutputFormat::structured(serde_json::json!({
+    Ok(OutputPolicy::new(OutputFormat::structured(
+        serde_json::json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "type": "object",
             "properties": {"answer": {"type": "string"}},
             "required": ["answer"],
             "additionalProperties": false
-        }))?,
-        CapabilityRequirement::Required,
-    )?)
+        }),
+    )?)?)
 }

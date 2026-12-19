@@ -216,14 +216,13 @@ pub mod internal {
     };
     pub use crate::usage::{TurnUsage, UsageAggregationError, UsageTotals};
     pub use plakous_model::{
-        Actor, AttemptId, BranchId, CallId, CapabilityRequirement, CheckpointId, Clock,
-        ContentBlock, ContextCapacityFailure, ConversationItem, DataClassification, Digest,
-        DigestDomain, DriverInstanceId, EventId, GenerationLimits, IdGenerator, LineId,
-        ModelAdapterProfileId, ModelFamilyId, ModelId, NamespaceId, ProtocolId, Provenance,
-        ReasoningEffort, ReasoningPolicy, ReplayEnvelope, ReplayKindId, ReplayScope, RunId,
-        SessionId, SystemClock, TextBlock, Timestamp, ToolCallBlock, ToolCallState,
-        ToolCorrelation, ToolEffect, ToolExecutionOwner, ToolName, ToolResultBlock, ToolResultKind,
-        ToolResultPart, Usage,
+        Actor, AttemptId, BranchId, CallId, CheckpointId, Clock, ContentBlock,
+        ContextCapacityFailure, ConversationItem, DataClassification, Digest, DigestDomain,
+        DriverInstanceId, EventId, GenerationLimits, IdGenerator, LineId, ModelAdapterProfileId,
+        ModelFamilyId, ModelId, NamespaceId, ProtocolId, Provenance, ReasoningEffort,
+        ReasoningPolicy, ReplayEnvelope, ReplayKindId, ReplayScope, RunId, SessionId, SystemClock,
+        TextBlock, Timestamp, ToolCallBlock, ToolCallState, ToolCorrelation, ToolEffect,
+        ToolExecutionOwner, ToolName, ToolResultBlock, ToolResultKind, ToolResultPart, Usage,
     };
 
     /// Unsupported facade composition bridge.
@@ -274,10 +273,10 @@ pub use internal::{
     AbandonedTurnClaim, AbandonedTurnReport, AbandonmentCause, Actor, Agent, AgentBuilder,
     AgentConfig, AgentError, AgentErrorKind, AgentEvent, AgentEventKind, AgentRequestPolicy,
     AgentViewReducer, AgentViewSnapshot, AgentViewState, AttemptId, BindingChange, BranchId,
-    CachePreferenceStrategy, CallId, CancellationStatus, CapabilityRequirement, CheckpointId,
-    Clock, CommandAck, CommandAckDisposition, CommandId, CompactionEventOutcome,
-    CompactionEventReason, CompactionMeasurement, CompactionRefusalReason, CompactionRung,
-    CompactionSummary, CompilerModelFacts, CompilerRuntimeFacts, CompilerToolFacts, ContentBlock,
+    CachePreferenceStrategy, CallId, CancellationStatus, CheckpointId, Clock, CommandAck,
+    CommandAckDisposition, CommandId, CompactionEventOutcome, CompactionEventReason,
+    CompactionMeasurement, CompactionRefusalReason, CompactionRung, CompactionSummary,
+    CompilerModelFacts, CompilerRuntimeFacts, CompilerToolFacts, ContentBlock,
     ContextCapacityFailure, ContextOverflowRemedy, ContextSourceCatalog, ContextSourceResolver,
     ContextSourceSelector, ContinuationPreferenceStrategy, ControlError, ControlErrorKind,
     ConversationItem, ConversationItemView, CredentialAccountLabel, CredentialProviderLabel,

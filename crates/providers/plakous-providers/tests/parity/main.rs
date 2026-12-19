@@ -34,7 +34,7 @@ use futures_util::StreamExt as _;
 use plakous_model::{
     BranchId, CancellationToken, ConfiguredLanguageModel, ModelCacheAffinity, ModelCallContext,
     ModelError, ModelEvent, ModelPreparationContext, ModelRequest, ModelResponse, SessionId,
-    Timestamp, ValidationMode,
+    Timestamp,
 };
 
 use plans::Plan;
@@ -61,7 +61,7 @@ async fn execute(
     let plan = configured
         .registered()
         .descriptor()
-        .validate_request(request, ValidationMode::Strict)
+        .validate_request(request)
         .map_err(|error| Stop::Refused("validation", error.to_string()))?;
     let model = configured.model();
     let authority = model

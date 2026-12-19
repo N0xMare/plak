@@ -71,16 +71,6 @@ impl InstructionBlock {
     }
 }
 
-/// Whether failure to support an intent is fatal.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-#[non_exhaustive]
-pub enum CapabilityRequirement {
-    /// The request must fail if the intent cannot be satisfied.
-    Required,
-    /// The intent may be explicitly downgraded when policy permits.
-    Preferred,
-}
-
 /// A portable requested output format.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[non_exhaustive]
@@ -107,10 +97,9 @@ validated_struct! {
     #[derive(Clone, Debug, PartialEq, Serialize)]
     pub struct OutputPolicy {
         format: OutputFormat,
-        requirement: CapabilityRequirement,
     }
     |wire| {
-        Self::new(wire.format, wire.requirement).map_err(serde::de::Error::custom)
+        Self::new(wire.format).map_err(serde::de::Error::custom)
     }
 }
 
@@ -120,14 +109,8 @@ impl OutputPolicy {
     /// # Errors
     ///
     /// Returns [`RequestError::InvalidSchema`] for an unsupported structured schema.
-    pub fn new(
-        format: OutputFormat,
-        requirement: CapabilityRequirement,
-    ) -> Result<Self, RequestError> {
-        Ok(Self {
-            format,
-            requirement,
-        })
+    pub fn new(format: OutputFormat) -> Result<Self, RequestError> {
+        Ok(Self { format })
     }
 
     /// Returns the requested format.
@@ -135,19 +118,12 @@ impl OutputPolicy {
     pub const fn format(&self) -> &OutputFormat {
         &self.format
     }
-
-    /// Returns the support requirement.
-    #[must_use]
-    pub const fn requirement(&self) -> CapabilityRequirement {
-        self.requirement
-    }
 }
 
 impl Default for OutputPolicy {
     fn default() -> Self {
         Self {
             format: OutputFormat::Text,
-            requirement: CapabilityRequirement::Required,
         }
     }
 }
@@ -186,12 +162,10 @@ pub enum ReasoningPolicy {
     /// Do not request reasoning controls.
     #[default]
     Disabled,
-    /// Request reasoning support.
+    /// Request reasoning support, which the model must supply.
     Enabled {
         /// The desired effort when specified.
         effort: Option<ReasoningEffort>,
-        /// Whether support is required or preferred.
-        requirement: CapabilityRequirement,
     },
 }
 
@@ -217,11 +191,8 @@ pub enum CachePolicy {
     /// Do not request cache behavior.
     #[default]
     Disabled,
-    /// Request cache behavior.
-    Enabled {
-        /// Whether support is required or preferred.
-        requirement: CapabilityRequirement,
-    },
+    /// Request cache behavior, which the model must supply.
+    Enabled,
 }
 
 validated_struct! {

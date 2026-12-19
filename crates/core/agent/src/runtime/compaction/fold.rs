@@ -30,7 +30,7 @@ use plakous_model::{
     Digest, DigestDomain, EntryId, FinishReason, HistorySegment, HistorySegmentKind, LanguageModel,
     ModelCacheAffinity, ModelError, ModelErrorKind, ModelPreparationContext, ModelPreparationError,
     ModelRequest, ModelResponse, OpaqueFallback, PreparedCallRecord, Provenance, RequestMetadata,
-    SemanticCompactionCut, ValidationMode, WorkingProjection,
+    SemanticCompactionCut, WorkingProjection,
 };
 use std::sync::Arc;
 use std::time::Duration;
@@ -415,7 +415,7 @@ async fn measure_compaction_successor(
 ) -> Result<(ContextStatus, ContextEvaluationAudit), AgentError> {
     let descriptor = provider_configuration.effective().descriptor().clone();
     let plan = descriptor
-        .validate_request(request, ValidationMode::Strict)
+        .validate_request(request)
         .map_err(ModelError::from)
         .map_err(AgentError::from_model)?;
     let checked_at = clock.now();

@@ -26,7 +26,6 @@ use plakous_model::{
     ContextHistoryPlan, ModelCacheAffinity, ModelError, ModelErrorKind, ModelErrorPhase,
     ModelOperationRoot, ModelPreparationContext, ModelPreparationError, ModelRequest,
     PreparedCallRecord, RequestMetadata, SemanticCompactionCut, ValidatedRequestPlan,
-    ValidationMode,
 };
 use std::sync::Arc;
 
@@ -185,7 +184,7 @@ impl Driver {
             .descriptor()
             .clone();
         let validated = descriptor
-            .validate_request(compaction_request.clone(), ValidationMode::Strict)
+            .validate_request(compaction_request.clone())
             .map_err(ModelError::from)
             .map_err(|error| self.compact_preparation_endpoint_error(error))?;
         let preparation = self

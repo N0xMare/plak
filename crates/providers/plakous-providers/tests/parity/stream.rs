@@ -12,7 +12,7 @@ use plakous_model::{
     CancellationToken, Digest, DigestDomain, EffectiveProviderConfigurationId, FixedClock,
     ModelCallContext, ModelErrorKind, ModelEvent, ModelId, ModelPreparationContext,
     ModelProviderRequestId, ModelResponse, ProtocolId, SelectedProviderConfigurationId,
-    SequenceIdGenerator, Timestamp, ValidationMode,
+    SequenceIdGenerator, Timestamp,
 };
 use plakous_providers::codec::{
     DecodeCx, DecodeError, LowerCx, StreamDecoder, WireCodec,
@@ -169,7 +169,7 @@ async fn responses_golden(route: Route, relative: &str, reported: &str) -> TestR
     let plan = configured
         .registered()
         .descriptor()
-        .validate_request(request, ValidationMode::Strict)?;
+        .validate_request(request)?;
     let model = configured.model();
     let authority = model.clone().revalidate_runtime_authority(now).await?;
     let context = ModelPreparationContext::new(authority, now)
@@ -283,10 +283,12 @@ async fn chat_stream_parity() -> TestResult {
         routing: None,
     };
     let history = Plan::Tools.history()?;
-    let plan = descriptor.validate_request(
-        Plan::Tools.request(&configured, history.clone(), 0, now)?,
-        ValidationMode::Strict,
-    )?;
+    let plan = descriptor.validate_request(Plan::Tools.request(
+        &configured,
+        history.clone(),
+        0,
+        now,
+    )?)?;
     let prepared = ChatCodec.prepare(&plan, &cx)?;
     let (lowered, factory) = (prepared.lowered, prepared.decoder);
     let decoder = factory(
@@ -301,10 +303,7 @@ async fn chat_stream_parity() -> TestResult {
     );
     let response = decode(decoder, &body, &mut Vec::new())??;
     let next = Plan::next_history(history, response.output(), 1)?;
-    let plan = descriptor.validate_request(
-        Plan::Tools.request(&configured, next, 1, now)?,
-        ValidationMode::Strict,
-    )?;
+    let plan = descriptor.validate_request(Plan::Tools.request(&configured, next, 1, now)?)?;
     let actual: serde_json::Value =
         serde_json::from_slice(&ChatCodec.prepare(&plan, &cx)?.lowered.body)?;
     let golden = read("tests/parity/goldens/requests/openrouter_chat/tools.txt")?;

@@ -14,7 +14,7 @@ use plakous_model::{
     RequestMetadata, ResolvedModelDescriptor, RouteId, RunId, RuntimeModelAuthority, SessionId,
     Support, TextBlock, Timestamp, ToolChoice, ToolConcurrency, ToolDefinition, ToolEffect,
     ToolExecutionOwner, ToolInputContract, ToolName, ToolOutputContract, ToolResultBlock,
-    ToolResultKind, ToolResultPart, TurnId, Utf8TextContractV1, ValidationMode,
+    ToolResultKind, ToolResultPart, TurnId, Utf8TextContractV1,
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -193,9 +193,7 @@ impl Route {
         .tool_choice(choice)
         .limits(GenerationLimits::new(NonZeroU32::new(64), Vec::new())?)
         .build()?;
-        Ok(self
-            .descriptor
-            .validate_request(request, ValidationMode::Strict)?)
+        Ok(self.descriptor.validate_request(request)?)
     }
 
     /// The POST bodies of one golden, in order.

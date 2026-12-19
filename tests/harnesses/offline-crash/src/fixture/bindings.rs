@@ -1228,7 +1228,6 @@ pub(super) fn scripted_request_policy(script: &ScriptPlan) -> plakous::agent::Ag
             .map_or(plakous::model::ReasoningPolicy::Disabled, |effort| {
                 plakous::model::ReasoningPolicy::Enabled {
                     effort: Some(effort),
-                    requirement: plakous::model::CapabilityRequirement::Required,
                 }
             });
     plakous::agent::AgentRequestPolicy::default().with_reasoning(reasoning)

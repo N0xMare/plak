@@ -24,10 +24,10 @@ use std::fmt;
 use std::sync::Arc;
 
 use plakous_model::{
-    CachePolicy, Capability, CapabilityRequirement, CompiledProviderConfiguration, Digest,
-    DigestDomain, DigestError, EffectiveProviderConfigurationId, InstructionBlock,
-    InstructionSource, LanguageModel, ModelAdapterProfileId, ModelId, ProtocolId, ReasoningEffort,
-    ReasoningEffortDisposition, ReasoningPolicy, ResolvedModelDescriptor, RouteId, SafeDiagnostic,
+    CachePolicy, Capability, CompiledProviderConfiguration, Digest, DigestDomain, DigestError,
+    EffectiveProviderConfigurationId, InstructionBlock, InstructionSource, LanguageModel,
+    ModelAdapterProfileId, ModelId, ProtocolId, ReasoningEffort, ReasoningEffortDisposition,
+    ReasoningPolicy, ResolvedModelDescriptor, RouteId, SafeDiagnostic,
     SelectedProviderConfigurationId, Support,
 };
 use serde::{Deserialize, Serialize};

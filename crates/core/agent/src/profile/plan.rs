@@ -1,12 +1,12 @@
 use crate::BindingChange;
 
 use super::{
-    CapabilityRequirement, CompilerModelFacts, Digest, EffectiveProviderConfigurationId,
-    HarnessCompilerInputs, HarnessProfileId, HarnessProfileSpec, InstructionBlock,
-    InstructionCompositionStrategy, InstructionSource, ProfileError, ReasoningEffort,
-    ReasoningPolicy, ResolvedCachePlan, ResolvedContextSourceFact, ResolvedContinuationPlan,
-    ResolvedHarnessPlan, ResolvedInstructionPlan, ResolvedReasoningPlan, ResolvedToolExposurePlan,
-    SafeDiagnostic, SelectedProviderConfigurationId, ToolExposureOverride, ToolExposureStrategy,
+    CompilerModelFacts, Digest, EffectiveProviderConfigurationId, HarnessCompilerInputs,
+    HarnessProfileId, HarnessProfileSpec, InstructionBlock, InstructionCompositionStrategy,
+    InstructionSource, ProfileError, ReasoningEffort, ReasoningPolicy, ResolvedCachePlan,
+    ResolvedContextSourceFact, ResolvedContinuationPlan, ResolvedHarnessPlan,
+    ResolvedInstructionPlan, ResolvedReasoningPlan, ResolvedToolExposurePlan, SafeDiagnostic,
+    SelectedProviderConfigurationId, ToolExposureOverride, ToolExposureStrategy,
 };
 
 impl ResolvedInstructionPlan {
@@ -213,7 +213,6 @@ impl ResolvedHarnessPlan {
         if self.reasoning().enabled() {
             ReasoningPolicy::Enabled {
                 effort: self.reasoning().effort(),
-                requirement: CapabilityRequirement::Required,
             }
         } else {
             ReasoningPolicy::Disabled

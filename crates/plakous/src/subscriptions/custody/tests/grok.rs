@@ -28,8 +28,8 @@ async fn turn_scoped_grok_47_context_status_uses_the_native_compaction_trigger()
     };
     use plakous_agent::{AgentBuilder, AgentRequestPolicy};
     use plakous_model::{
-        CapabilityRequirement, CapacityRule, ConfiguredLanguageModel, FixedClock, GenerationLimits,
-        ReasoningEffort, ReasoningPolicy, StandardIntegrationAuthority,
+        CapacityRule, ConfiguredLanguageModel, FixedClock, GenerationLimits, ReasoningEffort,
+        ReasoningPolicy, StandardIntegrationAuthority,
     };
     use plakous_tools::{ToolRegistryBuilder, WorkspacePolicy};
 
@@ -78,7 +78,6 @@ async fn turn_scoped_grok_47_context_status_uses_the_native_compaction_trigger()
             )?,
             ReasoningPolicy::Enabled {
                 effort: Some(ReasoningEffort::Low),
-                requirement: CapabilityRequirement::Required,
             },
         )
         .with_context_admission_requirement(

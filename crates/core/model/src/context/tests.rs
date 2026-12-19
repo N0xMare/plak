@@ -16,7 +16,7 @@ use crate::{
     PreparedCacheUse, PreparedCallRecord, PreparedModelCall, PreparedModelProjection,
     PreparedOutputLimit, PreparedTokenProjection, ProtocolId, Provenance, RequestMetadata,
     ResolvedModelDescriptor, RunId, RuntimeModelAuthority, SelectedProviderConfigurationId,
-    Support, TextBlock, Timestamp, TurnId, ValidatedRequestPlan, ValidationMode, WorkingProjection,
+    Support, TextBlock, Timestamp, TurnId, ValidatedRequestPlan, WorkingProjection,
 };
 
 #[path = "reference_fit_tests.rs"]
@@ -191,7 +191,7 @@ fn prepared(
     observation: Option<CountObservation>,
 ) -> (ValidatedRequestPlan, PreparedModelProjection) {
     let plan = descriptor
-        .validate_request(request.clone(), ValidationMode::Strict)
+        .validate_request(request.clone())
         .expect("validated plan");
     let authority = RuntimeModelAuthority::new(
         descriptor,
@@ -590,8 +590,8 @@ fn the_persisted_item_reference_names_the_list_that_becomes_the_anchor() {
         (reference.to_string(), encoded.len(), golden.to_string()),
         (
             "8824bfb591859b265431cd2ee21fc5959bb3acdef792b978f0828e82085a7e17".to_owned(),
-            5466,
-            "ffe3b61aafda04b4fa0b866cb0eaaf8f0150f42c33df2ac1abd8737c00ebf790".to_owned()
+            5488,
+            "3ad5f77bd6249d04c31986f002bf57720b325c52802e4fae9b9c5569594ad0c6".to_owned()
         )
     );
 }
@@ -679,7 +679,7 @@ fn prepared_round_projects_the_sealed_fit_once_and_still_checks_first_dispatch()
     assert_eq!(FIT_EVALUATIONS.get(), 4);
 
     let other_plan = descriptor
-        .validate_request(request(Some(120_000)), ValidationMode::Strict)
+        .validate_request(request(Some(120_000)))
         .expect("different plan");
     let foreign = record
         .context_status(&descriptor, &other_plan, timestamp(2))
@@ -1095,7 +1095,7 @@ impl InspectingModel {
     ) -> Result<PreparedModelCall, ModelPreparationError> {
         let plan = self
             .descriptor
-            .validate_request(request, ValidationMode::Strict)
+            .validate_request(request)
             .expect("inspection plan");
         let context = ModelPreparationContext::new(self.authority.clone(), timestamp(2));
         let model: Arc<dyn LanguageModel> = self.clone();
@@ -2193,9 +2193,7 @@ fn descriptor_request_validation_still_uses_exact_binding() {
         measurement_certificate(CountCertificateKind::ExactTokenizer),
     );
     let request = request(Some(20));
-    let plan = descriptor
-        .validate_request(request.clone(), ValidationMode::Strict)
-        .expect("plan");
+    let plan = descriptor.validate_request(request.clone()).expect("plan");
     descriptor
         .validate_plan_admission(&request, &plan)
         .expect("plan admission");

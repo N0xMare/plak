@@ -206,13 +206,13 @@ impl LanguageModel for LoopbackModel {
         let wire = if content_sensitive && !is_summary_request {
             serde_json::to_vec(&(
                 plan.request(),
-                plan.decisions(),
+                plan.capabilities(),
                 ("max_output_tokens", output_tokens),
             ))
         } else {
             serde_json::to_vec(&(
                 plan.request().model_input_identity(),
-                plan.decisions(),
+                plan.capabilities(),
                 ("max_output_tokens", output_tokens),
             ))
         }

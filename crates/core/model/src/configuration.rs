@@ -1378,7 +1378,7 @@ fn supports(descriptor: &ResolvedModelDescriptor, capability: Capability) -> boo
     descriptor
         .capabilities()
         .get(capability)
-        .is_some_and(|fact| matches!(fact.support(), Support::Native | Support::Emulated))
+        .is_some_and(|fact| fact.support() == Support::Native)
 }
 
 fn validate_resolution(

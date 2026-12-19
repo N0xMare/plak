@@ -429,9 +429,7 @@ impl std::error::Error for ModelError {
 
 const fn validation_kind(error: &ValidationError) -> ModelErrorKind {
     match error {
-        ValidationError::RequiredCapability { .. } | ValidationError::StrictPreference { .. } => {
-            ModelErrorKind::UnsupportedCapability
-        }
+        ValidationError::RequiredCapability { .. } => ModelErrorKind::UnsupportedCapability,
         ValidationError::ForeignPlan
         | ValidationError::SubstitutedRequest
         | ValidationError::Serialization { .. }

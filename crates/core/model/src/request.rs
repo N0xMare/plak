@@ -20,9 +20,8 @@ mod projection;
 mod tool;
 
 pub use policy::{
-    CachePolicy, CapabilityRequirement, GenerationLimits, InstructionBlock, InstructionSource,
-    NativeOptions, OutputFormat, OutputPolicy, ReasoningEffort, ReasoningPolicy, RequestMetadata,
-    ToolChoice,
+    CachePolicy, GenerationLimits, InstructionBlock, InstructionSource, NativeOptions,
+    OutputFormat, OutputPolicy, ReasoningEffort, ReasoningPolicy, RequestMetadata, ToolChoice,
 };
 pub use projection::{
     CompiledToolProjectionV2, ProjectedCustomToolFormatV2, ProjectedCustomToolGrammarSyntaxV2,

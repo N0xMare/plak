@@ -86,8 +86,7 @@ pub(crate) fn application_accepts_caller_supplied_cancellation_without_subscript
 pub(crate) fn exact_supported_root_inventory_is_importable() {
     use plakous::agent::{
         Agent, AgentBuilder, AgentConfig, AgentError, AgentErrorKind, AgentEvent, AgentEventKind,
-        AgentRequestPolicy, AgentViewSnapshot, CancellationStatus, CapabilityRequirement,
-        CheckpointId, CommandAck, CommandAckDisposition, CommandId, ContextSourceCatalog,
+        AgentRequestPolicy, AgentViewSnapshot, CancellationStatus, CheckpointId, CommandAck, CommandAckDisposition, CommandId, ContextSourceCatalog,
         ContextSourceResolver, ContextSourceSelector, ControlError, ControlErrorKind,
         ConversationView, Digest, DigestDomain, EffectDecisionChoice, EffectDecisionRef,
         EffectDecisionResolution, EffectDecisionStatus, EventCursor, EventScope, EventSequence,
@@ -145,7 +144,6 @@ pub(crate) fn exact_supported_root_inventory_is_importable() {
     hold(&std::any::type_name::<AgentViewSnapshot>());
     hold(&std::any::type_name::<EffectDecisionChoice>());
     hold(&std::any::type_name::<CancellationStatus>());
-    hold(&std::any::type_name::<CapabilityRequirement>());
     hold(&std::any::type_name::<ToolCallerLineage>());
     hold(&std::any::type_name::<ToolCallerClass>());
     hold(&std::any::type_name::<ToolCallerLineageView>());

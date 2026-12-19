@@ -154,7 +154,7 @@ impl LanguageModel for ConsumerModel {
             return Err(RuntimeModelAuthorityError::ForeignAuthority.into());
         }
         let wire =
-            serde_json::to_vec(&(plan.request().model_input_identity(), plan.decisions())).unwrap();
+            serde_json::to_vec(&(plan.request().model_input_identity(), plan.capabilities())).unwrap();
         let size = wire.len() as u64;
         let digest =
             Digest::sha256(DigestDomain::Blob, 1, &[&wire]).map_err(PreparedCallError::from)?;

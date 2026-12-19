@@ -6,7 +6,7 @@ use futures_util::StreamExt;
 
 use plakous_model::{
     LanguageModel, ModelCallContext, ModelError, ModelEvent, ModelPreparationContext,
-    ModelPreparationError, ModelRequest, ModelResponse, ResolvedModelDescriptor, ValidationMode,
+    ModelPreparationError, ModelRequest, ModelResponse, ResolvedModelDescriptor,
 };
 
 /// Runs one prepared model operation to its self-contained terminal aggregate.
@@ -31,7 +31,7 @@ pub async fn run_model_operation(
 ) -> Result<ModelResponse, ModelError> {
     let prepared_at = request.metadata().created_at();
     let plan = descriptor
-        .validate_request(request, ValidationMode::Strict)
+        .validate_request(request)
         .map_err(ModelError::from)?;
     let plan_digest = plan.digest();
     let authority = Arc::clone(&model)

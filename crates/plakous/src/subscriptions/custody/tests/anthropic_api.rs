@@ -9,12 +9,12 @@ use std::sync::Arc;
 
 use futures_util::StreamExt as _;
 use plakous_model::{
-    CachePolicy, CapabilityRequirement, ConfiguredLanguageModel, ContextAdmissionRequirement,
-    LocalDurabilityDisposition, ModelAdapterProfileId, OutputBoundDisposition, OutputPolicy,
-    ParallelToolDisposition, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
-    ProviderStorageDisposition, ReasoningEffort, ReasoningEffortDisposition,
-    ReasoningIncludeDisposition, ReasoningPolicy, ReasoningSummaryDisposition, ReplayDisposition,
-    ResponseStateDisposition, RetentionDisposition, SystemClock, ToolChoice, ToolPresentationMode,
+    CachePolicy, ConfiguredLanguageModel, ContextAdmissionRequirement, LocalDurabilityDisposition,
+    ModelAdapterProfileId, OutputBoundDisposition, OutputPolicy, ParallelToolDisposition,
+    ProviderBehaviorConfiguration, ProviderProfileRevisionId, ProviderStorageDisposition,
+    ReasoningEffort, ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningPolicy,
+    ReasoningSummaryDisposition, ReplayDisposition, ResponseStateDisposition, RetentionDisposition,
+    SystemClock, ToolChoice, ToolPresentationMode,
 };
 use plakous_providers::auth::api_key::ApiKey;
 use plakous_providers::auth::api_key::{CredentialProviderTag, StaticApiKeySource};
@@ -151,7 +151,6 @@ async fn dispatch(configured: &ConfiguredLanguageModel) -> TestResult {
         request
             .reasoning(ReasoningPolicy::Enabled {
                 effort: Some(ReasoningEffort::Low),
-                requirement: CapabilityRequirement::Required,
             })
             .tool_choice(ToolChoice::None)
             .context_admission_requirement(ContextAdmissionRequirement::AnyBounded)
@@ -292,7 +291,6 @@ async fn a_relayed_round_recovers_from_the_v3_journal_and_cancels_unclaimed() ->
         request
             .reasoning(ReasoningPolicy::Enabled {
                 effort: Some(ReasoningEffort::Low),
-                requirement: CapabilityRequirement::Required,
             })
             .tool_choice(ToolChoice::None)
             .context_admission_requirement(ContextAdmissionRequirement::AnyBounded)
@@ -350,7 +348,6 @@ async fn a_relayed_round_recovers_from_the_v3_journal_and_cancels_unclaimed() ->
         request
             .reasoning(ReasoningPolicy::Enabled {
                 effort: Some(ReasoningEffort::Low),
-                requirement: CapabilityRequirement::Required,
             })
             .tool_choice(ToolChoice::None)
             .context_admission_requirement(ContextAdmissionRequirement::AnyBounded)
@@ -471,7 +468,6 @@ async fn a_restarted_session_recovers_its_relayed_round_without_another_send() -
                 GenerationLimits::new(NonZeroU32::new(64), Vec::new())?,
                 ReasoningPolicy::Enabled {
                     effort: Some(ReasoningEffort::Low),
-                    requirement: CapabilityRequirement::Required,
                 },
             ))
             .clock(Arc::new(clock)),

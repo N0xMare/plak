@@ -30,7 +30,7 @@ pub(crate) async fn validate_seed_replay(
 ) -> Result<(), AgentError> {
     use plakous_model::{
         ContentBlock, ConversationView, ModelPreparationContext, ModelRequest, RequestMetadata,
-        ToolResultPart, ValidationMode, WorkingProjection,
+        ToolResultPart, WorkingProjection,
     };
     let admission = sealed_runtime_admission(builder).await?;
     let identities = DurableGenesisIdentities::new("validate-carry-replay")?;
@@ -105,7 +105,7 @@ pub(crate) async fn validate_seed_replay(
             .provider_configuration
             .effective()
             .descriptor()
-            .validate_request(request, ValidationMode::Strict)
+            .validate_request(request)
             .map_err(|e| AgentError::new(AgentErrorKind::InvalidInput, e.to_string()))?;
         let prepared = Arc::clone(&builder.model).prepare_call(
             plan,

@@ -2251,7 +2251,6 @@ async fn turn_scoped_prepare_without_root_does_not_start_inference() -> Result<(
         LocalDurabilityDisposition, ModelAdapterProfileId, ModelCallContext, ModelErrorKind,
         ModelFamilyId, ModelId, ModelOperationRoot, ModelRequest, OutputBoundDisposition,
         ProtocolId, RequestMetadata, ResolvedModelDescriptor, RouteId, RunId, Support, TurnId,
-        ValidationMode,
     };
     use uuid::Uuid;
 
@@ -2310,7 +2309,7 @@ async fn turn_scoped_prepare_without_root_does_not_start_inference() -> Result<(
     )
     .limits(GenerationLimits::new(NonZeroU32::new(128), Vec::new())?)
     .build()?;
-    let plan = descriptor.validate_request(request, ValidationMode::Strict)?;
+    let plan = descriptor.validate_request(request)?;
     let unbound = Arc::clone(&model).prepare_call(
         plan.clone(),
         ModelPreparationContext::new(authority.clone(), observed),

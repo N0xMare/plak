@@ -26,7 +26,7 @@ use plakous::model::{
     ModelPreparationContext, ModelRequest, ModelResponse, ProtocolId, Provenance, RequestMetadata,
     ResolvedModelDescriptor, RouteId, RuntimeModelAuthority, SelectedProviderConfigurationId,
     Support, Timestamp, ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract,
-    ToolOutputContract, ValidationMode,
+    ToolOutputContract,
 };
 use plakous::sessions::{
     AgentSessions, AgentSessionsErrorKind, CompactReason, CompactSessionOutcome,
@@ -1466,7 +1466,7 @@ fn lower_on(wire: Wire, items: &[ConversationItem]) -> TestResult<Vec<u8>> {
     )
     .tools(declared_tools(items)?)
     .build()?;
-    let plan = descriptor.validate_request(request, ValidationMode::Strict)?;
+    let plan = descriptor.validate_request(request)?;
     let account = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"crash-matrix-routes"])?;
     let now = Timestamp::new(11, 0)?;
     let authority = RuntimeModelAuthority::new(&descriptor, account, account, 1, now, None)?;

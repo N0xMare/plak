@@ -262,9 +262,7 @@ pub(super) fn configured_test_model_with_output_bound(
         reasoning_include: ReasoningIncludeDisposition::Omit,
         replay: ReplayDisposition::Disabled,
         cache: if cache_enabled {
-            CachePolicy::Enabled {
-                requirement: CapabilityRequirement::Required,
-            }
+            CachePolicy::Enabled
         } else {
             CachePolicy::Disabled
         },

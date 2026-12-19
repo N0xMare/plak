@@ -190,7 +190,6 @@ fn request(
     )
     .reasoning(ReasoningPolicy::Enabled {
         effort: Some(effort),
-        requirement: CapabilityRequirement::Required,
     })
     .limits(GenerationLimits::new(NonZeroU32::new(128), Vec::new())?)
     .context_admission_requirement(ContextAdmissionRequirement::AnyBounded)
@@ -342,7 +341,7 @@ async fn execute_request(
     let plan = configured
         .registered()
         .descriptor()
-        .validate_request(request, ValidationMode::Strict)?;
+        .validate_request(request)?;
     let model = configured.model();
     let runtime = model.clone().revalidate_runtime_authority(now()).await?;
     let context = ModelPreparationContext::new(runtime, now());
@@ -604,7 +603,6 @@ fn tool_request(
     .context_admission_requirement(ContextAdmissionRequirement::AnyBounded)
     .reasoning(ReasoningPolicy::Enabled {
         effort: Some(ReasoningEffort::Low),
-        requirement: CapabilityRequirement::Required,
     })
     .limits(GenerationLimits::new(NonZeroU32::new(128), Vec::new())?)
     .resolved_harness_plan_identity(Digest::sha256(
@@ -784,7 +782,7 @@ async fn cancellation_after_acceptance_closes_and_joins_transport() -> TestResul
     let plan = configured
         .registered()
         .descriptor()
-        .validate_request(request, ValidationMode::Strict)?;
+        .validate_request(request)?;
     let model = configured.model();
     let authority = model.clone().revalidate_runtime_authority(now()).await?;
     let prepared = model.prepare_call(plan, ModelPreparationContext::new(authority, now()))?;
@@ -912,7 +910,7 @@ async fn key_revoked_after_preparation_is_fenced_at_dispatch() -> TestResult {
     let plan = configured
         .registered()
         .descriptor()
-        .validate_request(request, ValidationMode::Strict)?;
+        .validate_request(request)?;
     let model = configured.model();
     let runtime = model.clone().revalidate_runtime_authority(now()).await?;
     let prepared = model.prepare_call(plan, ModelPreparationContext::new(runtime, now()))?;

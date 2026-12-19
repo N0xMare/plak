@@ -29,9 +29,7 @@ pub(super) fn request(
             "unsupported Responses generation or execution policy",
         ));
     }
-    if matches!(request.cache(), CachePolicy::Enabled { .. })
-        && flags.prompt_cache == CacheKey::None
-    {
+    if matches!(request.cache(), CachePolicy::Enabled) && flags.prompt_cache == CacheKey::None {
         return Err(LowerError::unsupported(
             "this route has no prompt cache key",
         ));
@@ -74,7 +72,7 @@ pub(super) fn request(
             body.insert(field.into(), json!(affinity.to_string()));
             PreparedCacheUse::RuntimeAffinity { affinity }
         }
-        _ if matches!(request.cache(), CachePolicy::Enabled { .. }) => {
+        _ if matches!(request.cache(), CachePolicy::Enabled) => {
             return Err(LowerError::invalid("missing cache affinity"));
         }
         _ => PreparedCacheUse::None,

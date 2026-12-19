@@ -8,13 +8,12 @@ use std::sync::Arc;
 
 use futures_util::StreamExt as _;
 use plakous_model::{
-    CachePolicy, CapabilityRequirement, ConfiguredLanguageModel, ContextAdmissionRequirement,
-    FixedClock, LocalDurabilityDisposition, ModelAdapterProfileId, OutputBoundDisposition,
-    OutputPolicy, ParallelToolDisposition, ProviderBehaviorConfiguration,
-    ProviderProfileRevisionId, ProviderStorageDisposition, ReasoningEffort,
-    ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningPolicy,
-    ReasoningSummaryDisposition, ReplayDisposition, ResponseStateDisposition, RetentionDisposition,
-    Timestamp, ToolChoice, ToolPresentationMode,
+    CachePolicy, ConfiguredLanguageModel, ContextAdmissionRequirement, FixedClock,
+    LocalDurabilityDisposition, ModelAdapterProfileId, OutputBoundDisposition, OutputPolicy,
+    ParallelToolDisposition, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
+    ProviderStorageDisposition, ReasoningEffort, ReasoningEffortDisposition,
+    ReasoningIncludeDisposition, ReasoningPolicy, ReasoningSummaryDisposition, ReplayDisposition,
+    ResponseStateDisposition, RetentionDisposition, Timestamp, ToolChoice, ToolPresentationMode,
 };
 use plakous_providers::auth::api_key::{CredentialProviderTag, StaticApiKeySource};
 use plakous_providers::auth::custody::{
@@ -162,7 +161,6 @@ async fn dispatch(configured: &ConfiguredLanguageModel) -> TestResult {
         request
             .reasoning(ReasoningPolicy::Enabled {
                 effort: Some(ReasoningEffort::Low),
-                requirement: CapabilityRequirement::Required,
             })
             .context_admission_requirement(ContextAdmissionRequirement::AnyBounded)
     })

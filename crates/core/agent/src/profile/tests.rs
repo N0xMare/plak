@@ -662,7 +662,6 @@ fn preferred_reasoning_effort_override_replaces_profile_default() {
         plan.reasoning_policy(),
         ReasoningPolicy::Enabled {
             effort: Some(ReasoningEffort::XHigh),
-            requirement: CapabilityRequirement::Required,
         }
     );
 }

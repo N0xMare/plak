@@ -9,7 +9,7 @@ use plakous_model::{
     ProviderRouteSelection, ProviderStorageDisposition, ReasoningEffortDisposition,
     ReasoningIncludeDisposition, ReasoningSummaryDisposition, ReplayDisposition, RequestMetadata,
     ResponseStateDisposition, RetentionDisposition, RouteId, RunId, SelectedProviderConfiguration,
-    SelectedProviderConfigurationId, TextBlock, ToolChoice, TurnId, ValidationMode,
+    SelectedProviderConfigurationId, TextBlock, ToolChoice, TurnId,
 };
 use plakous_providers::routes::openai_api::{
     ApiKey, CredentialAuthorityId, CredentialReference, OPENAI_PLATFORM_AUTH_PROFILE_ID,
@@ -183,7 +183,6 @@ fn request_with_options(
     )
     .reasoning(plakous_model::ReasoningPolicy::Enabled {
         effort: Some(effort),
-        requirement: plakous_model::CapabilityRequirement::Required,
     })
     .limits(GenerationLimits::new(output_bound, stop_sequences)?)
     .context_admission_requirement(ContextAdmissionRequirement::AnyBounded)
@@ -356,7 +355,7 @@ async fn start_model(
     let plan = configured
         .registered()
         .descriptor()
-        .validate_request(request, ValidationMode::Strict)?;
+        .validate_request(request)?;
     let model = configured.model();
     let runtime = model
         .clone()
@@ -687,7 +686,7 @@ async fn execute_request(
     let plan = configured
         .registered()
         .descriptor()
-        .validate_request(request, ValidationMode::Strict)?;
+        .validate_request(request)?;
     let model = configured.model();
     let runtime = model
         .clone()
@@ -740,7 +739,6 @@ fn tool_request(
     .tools(vec![tool()?])
     .reasoning(plakous_model::ReasoningPolicy::Enabled {
         effort: Some(ReasoningEffort::Low),
-        requirement: plakous_model::CapabilityRequirement::Required,
     })
     .limits(GenerationLimits::new(NonZeroU32::new(128), Vec::new())?)
     .resolved_harness_plan_identity(Digest::sha256(
@@ -990,7 +988,7 @@ async fn generation_rotation_and_cancellation_reject_before_secret_or_connection
         let plan = configured
             .registered()
             .descriptor()
-            .validate_request(request, ValidationMode::Strict)?;
+            .validate_request(request)?;
         let model = configured.model();
         let runtime = model
             .clone()
@@ -1201,7 +1199,7 @@ async fn accepted_stream_cancellation_closes_transport_without_terminal_completi
     let plan = configured
         .registered()
         .descriptor()
-        .validate_request(request, ValidationMode::Strict)?;
+        .validate_request(request)?;
     let model = configured.model();
     let runtime = model
         .clone()
@@ -1264,7 +1262,6 @@ async fn semantic_compaction_workflow_retains_source_configuration_and_tools() -
         Some(source_output_bound),
         plakous_model::ReasoningPolicy::Enabled {
             effort: Some(ReasoningEffort::Low),
-            requirement: plakous_model::CapabilityRequirement::Required,
         },
     );
     let selected = authority.selected_configuration(behavior)?;
@@ -1297,7 +1294,6 @@ async fn semantic_compaction_workflow_retains_source_configuration_and_tools() -
     .tools(vec![tool()?])
     .reasoning(plakous_model::ReasoningPolicy::Enabled {
         effort: Some(ReasoningEffort::Low),
-        requirement: plakous_model::CapabilityRequirement::Required,
     })
     .tool_choice(ToolChoice::None)
     .limits(GenerationLimits::new(

@@ -23,8 +23,8 @@ use plakous_model::{
 };
 
 use plakous_model::{
-    CapabilityRequirement, ModelId, ProviderSemanticEvidence, ResolvedProviderAuthorityBinding,
-    SessionLineage, StandardIntegrationAuthority,
+    ModelId, ProviderSemanticEvidence, ResolvedProviderAuthorityBinding, SessionLineage,
+    StandardIntegrationAuthority,
 };
 use plakous_providers::auth::custody::CustodySlot;
 
@@ -389,9 +389,7 @@ impl Route {
         // The product's Claude selection: caching on, no reasoning, the
         // enrolled output ceiling.
         let base = ProviderBehaviorConfiguration {
-            cache: CachePolicy::Enabled {
-                requirement: CapabilityRequirement::Required,
-            },
+            cache: CachePolicy::Enabled,
             output_bound: OutputBoundDisposition::Enforced(
                 NonZeroU32::new(claude_oauth::claude_max_output_tokens(self.model()))
                     .ok_or("output ceiling")?,

@@ -14,8 +14,8 @@ use plakous::external_agents::{AmpExternalAgent, ExternalAgentsPack};
 use plakous::gateway::{GatewayCustody, SensitiveBytes};
 use plakous::mcp::{McpError, McpErrorKind};
 use plakous::model::{
-    CapabilityRequirement, Clock, ConfiguredTool, GenerationLimits, ReasoningEffortDisposition,
-    ReasoningPolicy, SessionLineage,
+    Clock, ConfiguredTool, GenerationLimits, ReasoningEffortDisposition, ReasoningPolicy,
+    SessionLineage,
 };
 use plakous::openai::OpenAiPlatformModelFacts;
 use plakous::runtime::Runtime;
@@ -569,7 +569,6 @@ pub async fn configure<H: SetupHost>(
         ReasoningEffortDisposition::Disabled => ReasoningPolicy::Disabled,
         ReasoningEffortDisposition::Enabled(effort) => ReasoningPolicy::Enabled {
             effort: Some(effort),
-            requirement: CapabilityRequirement::Required,
         },
     };
     let policy = AgentRequestPolicy::new(

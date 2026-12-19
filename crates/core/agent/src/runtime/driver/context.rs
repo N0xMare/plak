@@ -10,7 +10,7 @@ use crate::{
 };
 use plakous_model::{
     AttemptId, BranchId, CheckpointId, ContextStatus, ConversationView, ModelPreparationContext,
-    ModelRequest, RequestMetadata, SessionId, TurnId, ValidationMode,
+    ModelRequest, RequestMetadata, SessionId, TurnId,
 };
 use std::sync::Arc;
 impl Driver {
@@ -100,7 +100,7 @@ impl Driver {
         .map_err(|_| AgentSessionEndpointError::InvalidInput)?;
         let descriptor = self.provider_configuration.effective().descriptor().clone();
         let plan = descriptor
-            .validate_request(model_request, ValidationMode::Strict)
+            .validate_request(model_request)
             .map_err(|_| AgentSessionEndpointError::Unavailable)?;
         descriptor
             .preflight_context_admission_requirement(plan.request().context_admission_requirement())

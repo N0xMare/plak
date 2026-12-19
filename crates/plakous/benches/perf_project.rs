@@ -16,9 +16,9 @@ use std::time::Instant;
 
 use plakous::model::{
     Actor, AttemptId, BranchId, CachePolicy, CanonicalHistory, Capability, CapabilityConstraints,
-    CapabilityRequirement, CapabilitySet, CapacityCertificate, CapacityRule,
-    CompiledProviderConfiguration, ConfiguredTool, ContentBlock, ContextAdmissionRequirement,
-    ContextContract, ContextEvidenceSource, ContextStatusKind, ConversationItem, ConversationView,
+    CapabilitySet, CapacityCertificate, CapacityRule, CompiledProviderConfiguration,
+    ConfiguredTool, ContentBlock, ContextAdmissionRequirement, ContextContract,
+    ContextEvidenceSource, ContextStatusKind, ConversationItem, ConversationView,
     CountCertificateKind, CountObservation, CredentialSelectionId, Digest, DigestDomain,
     EffectiveProviderConfiguration, EntryId, EvidenceFreshness, FactProvenance, FactSource,
     FamilyPolicyEnvelope, FeatureSupport, GenerationLimits, HistorySegment, HistorySegmentKind,
@@ -35,7 +35,7 @@ use plakous::model::{
     RunId, RuntimeModelAuthority, SafeLimit, SelectedProviderConfiguration, SessionId,
     StableRequestPrefix, Support, TextBlock, TextPhase, Timestamp, ToolChoice, ToolConcurrency,
     ToolDefinition, ToolEffect, ToolInputContract, ToolName, ToolOutputContract, TurnId,
-    ValidationMode, WorkingProjection, WorkingProjectionLimits,
+    WorkingProjection, WorkingProjectionLimits,
 };
 use plakous::tools::{ArgumentLimits, SchemaLimits, ValidatedToolSchema};
 use plakous_model::StandardIntegrationAuthority;
@@ -655,12 +655,9 @@ impl StableFixture {
         let output = OutputPolicy::default();
         let reasoning = ReasoningPolicy::Enabled {
             effort: Some(ReasoningEffort::Medium),
-            requirement: CapabilityRequirement::Preferred,
         };
         let tool_choice = ToolChoice::Auto;
-        let cache = CachePolicy::Enabled {
-            requirement: CapabilityRequirement::Preferred,
-        };
+        let cache = CachePolicy::Enabled;
         let limits = GenerationLimits::new(NonZeroU32::new(1_024), vec!["<stop>".to_owned()])?;
         let namespace = NamespaceId::new("perf.project")?;
         let native = NativeOptions::new(BTreeMap::from([(
@@ -754,9 +751,7 @@ impl StableFixture {
         request: &ModelRequest,
     ) -> BenchResult<SyntheticPreparedEvidence> {
         let started = Instant::now();
-        let plan = self
-            .descriptor
-            .validate_request(request.clone(), ValidationMode::Strict)?;
+        let plan = self.descriptor.validate_request(request.clone())?;
         let context = ModelPreparationContext::new(self.authority.clone(), timestamp(2)?)
             .with_cache_affinity(self.cache_affinity.clone());
         let max_output_tokens = request

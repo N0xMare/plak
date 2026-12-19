@@ -23,7 +23,7 @@ use plakous_model::{
     RetentionDisposition, RunId, RuntimeModelAuthority, SequenceIdGenerator, TextBlock, Timestamp,
     ToolCallBlock, ToolCallState, ToolCallerLineage, ToolChoice, ToolCorrelation,
     ToolExecutionOwner, ToolName, ToolPresentationMode, ToolResultBlock, ToolResultKind,
-    ToolResultPart, TurnId, ValidationMode,
+    ToolResultPart, TurnId,
 };
 use plakous_providers::registry::Api;
 use plakous_providers::routes::openrouter::{
@@ -402,7 +402,7 @@ async fn execute_request(
     let plan = configured
         .registered()
         .descriptor()
-        .validate_request(request, ValidationMode::Strict)?;
+        .validate_request(request)?;
     let authority = model
         .clone()
         .revalidate_runtime_authority(review_clock().now())
@@ -438,7 +438,7 @@ async fn execute_to_terminal(
     let plan = configured
         .registered()
         .descriptor()
-        .validate_request(request, ValidationMode::Strict)?;
+        .validate_request(request)?;
     let authority = model
         .clone()
         .revalidate_runtime_authority(review_clock().now())
@@ -2393,7 +2393,7 @@ async fn assert_rotation_boundary(
     let plan = configured
         .registered()
         .descriptor()
-        .validate_request(request, ValidationMode::Strict)?;
+        .validate_request(request)?;
     let model = configured.model();
     // Count every generation read from revalidation onward, not only dispatch.
     source

@@ -7,13 +7,12 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::{
-    CachePolicy, CapabilityRequirement, CapacityRule, ContextAdmissionError,
-    ContextAdmissionRequirement, ContextCapacity, ContextContract, ContextContractError,
-    ContextEvidenceClass, ContextMeasurement, ContextScope, ContextStatus, ContextUnavailable,
-    Digest, DigestDomain, DigestError, IntegrationClass, ModelAdapterProfileId, ModelFamilyId,
-    ModelId, ModelRequest, NamespaceId, OutputFormat, OutputReservation, PreparedModelProjection,
-    PreparedOutputLimitSource, ProtocolId, ReasoningPolicy, RouteId, StandardIntegrationAuthority,
-    Timestamp,
+    CachePolicy, CapacityRule, ContextAdmissionError, ContextAdmissionRequirement, ContextCapacity,
+    ContextContract, ContextContractError, ContextEvidenceClass, ContextMeasurement, ContextScope,
+    ContextStatus, ContextUnavailable, Digest, DigestDomain, DigestError, IntegrationClass,
+    ModelAdapterProfileId, ModelFamilyId, ModelId, ModelRequest, NamespaceId, OutputFormat,
+    OutputReservation, PreparedModelProjection, PreparedOutputLimitSource, ProtocolId,
+    ReasoningPolicy, RouteId, StandardIntegrationAuthority, Timestamp,
 };
 
 #[cfg(test)]
@@ -51,10 +50,6 @@ pub enum Capability {
 pub enum Support {
     /// The capability is supplied directly.
     Native,
-    /// The capability is supplied with equivalent portable semantics.
-    Emulated,
-    /// The capability is supplied with a documented semantic downgrade.
-    Degraded,
     /// The capability is unavailable.
     Unsupported,
 }
@@ -880,20 +875,19 @@ impl ResolvedModelDescriptor {
         }
     }
 
-    /// Validates and freezes an owned request under the selected mode.
+    /// Validates and freezes an owned request. Every capability the request
+    /// uses must be natively supported.
     ///
     /// # Errors
     ///
-    /// Returns an error when a required capability is unavailable, strict mode
-    /// would change requested behavior, or the immutable plan cannot be
-    /// integrity-digested.
+    /// Returns an error when a requested capability is unsupported or the
+    /// immutable plan cannot be integrity-digested.
     pub fn validate_request(
         &self,
         request: ModelRequest,
-        mode: ValidationMode,
     ) -> Result<ValidatedRequestPlan, ValidationError> {
         let binding_digest = self.binding_digest()?;
-        self.validate_request_for_binding(request, mode, binding_digest)
+        self.validate_request_for_binding(request, binding_digest)
     }
 
     /// Validates `request` against this descriptor's capabilities but binds
@@ -903,46 +897,18 @@ impl ResolvedModelDescriptor {
     pub(crate) fn validate_request_for_binding(
         &self,
         request: ModelRequest,
-        mode: ValidationMode,
         binding_digest: Digest,
     ) -> Result<ValidatedRequestPlan, ValidationError> {
-        let requests = requested_capabilities(&request);
-        let mut decisions = Vec::with_capacity(requests.len());
-        let mut diagnostics = Vec::new();
-
-        for requested in requests {
-            let support = self
-                .capabilities
-                .get(requested.capability)
-                .map_or(Support::Unsupported, FeatureSupport::support);
-            let outcome = decide(requested, support, mode)?;
-            if !matches!(outcome, CapabilityOutcome::Native) {
-                diagnostics.push(PlanDiagnostic::new(requested.capability, outcome));
-            }
-            decisions.push(CapabilityDecision {
-                capability: requested.capability,
-                requirement: requested.requirement,
-                support,
-                outcome,
-            });
+        let mut capabilities = requested_capabilities(&request);
+        for &capability in &capabilities {
+            require_native(capability, self.capabilities.get(capability))?;
         }
-
         for namespace in request.native().entries().keys() {
-            let support = self
-                .capabilities
-                .native_namespace(namespace)
-                .map_or(Support::Unsupported, FeatureSupport::support);
-            let requested = RequestedCapability {
-                capability: Capability::NativeOptions,
-                requirement: CapabilityRequirement::Required,
-            };
-            let outcome = decide(requested, support, mode)?;
-            decisions.push(CapabilityDecision {
-                capability: Capability::NativeOptions,
-                requirement: CapabilityRequirement::Required,
-                support,
-                outcome,
-            });
+            require_native(
+                Capability::NativeOptions,
+                self.capabilities.native_namespace(namespace),
+            )?;
+            capabilities.push(Capability::NativeOptions);
         }
 
         // The request identity commits to every prefix field, every segment
@@ -959,130 +925,35 @@ impl ResolvedModelDescriptor {
         ]
         .map(|bound| u64::try_from(bound).unwrap_or(u64::MAX).to_be_bytes())
         .concat();
-        let decision_bytes =
-            serde_json::to_vec(&decisions).map_err(|error| ValidationError::Serialization {
+        let capability_bytes =
+            serde_json::to_vec(&capabilities).map_err(|error| ValidationError::Serialization {
                 reason: error.to_string(),
             })?;
-        let mode_bytes = match mode {
-            ValidationMode::Strict => b"strict".as_slice(),
-            ValidationMode::AllowDowngrade => b"allow-downgrade".as_slice(),
-        };
         let digest = Digest::sha256(
             DigestDomain::RequestPlan,
-            4,
+            5,
             &[
                 request.identity().bytes(),
                 input.history().identity().bytes(),
                 &working_limits,
                 binding_digest.bytes(),
-                &decision_bytes,
-                mode_bytes,
+                &capability_bytes,
             ],
         )?;
         Ok(ValidatedRequestPlan {
             request: Arc::new(request),
-            decisions: decisions.into(),
-            diagnostics: diagnostics.into(),
+            capabilities: capabilities.into(),
             binding_digest,
             digest,
         })
     }
 }
 
-/// Strict validation or explicit preferred-feature downgrade mode.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
-#[non_exhaustive]
-pub enum ValidationMode {
-    /// Reject unsupported and degraded requested behavior.
-    #[default]
-    Strict,
-    /// Permit explicit downgrade or dropping of preferred behavior.
-    AllowDowngrade,
-}
-
-/// The applied result of one capability decision.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-#[non_exhaustive]
-pub enum CapabilityOutcome {
-    /// Direct support was selected.
-    Native,
-    /// Equivalent emulation was selected.
-    Emulated,
-    /// A documented degraded implementation was selected.
-    Degraded,
-    /// A preferred unsupported feature was dropped.
-    Dropped,
-}
-
-/// One inspectable capability decision in a validated request plan.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub struct CapabilityDecision {
-    capability: Capability,
-    requirement: CapabilityRequirement,
-    support: Support,
-    outcome: CapabilityOutcome,
-}
-
-impl CapabilityDecision {
-    /// Returns the requested capability.
-    #[must_use]
-    pub const fn capability(self) -> Capability {
-        self.capability
-    }
-
-    /// Returns whether the capability was required or preferred.
-    #[must_use]
-    pub const fn requirement(self) -> CapabilityRequirement {
-        self.requirement
-    }
-
-    /// Returns resolved support.
-    #[must_use]
-    pub const fn support(self) -> Support {
-        self.support
-    }
-
-    /// Returns the applied decision.
-    #[must_use]
-    pub const fn outcome(self) -> CapabilityOutcome {
-        self.outcome
-    }
-}
-
-/// An ordered, non-secret preparation diagnostic.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-pub struct PlanDiagnostic {
-    code: String,
-    message: String,
-}
-
-impl PlanDiagnostic {
-    fn new(capability: Capability, outcome: CapabilityOutcome) -> Self {
-        Self {
-            code: format!("capability.{capability:?}.{outcome:?}").to_lowercase(),
-            message: format!("{capability:?} resolved as {outcome:?}"),
-        }
-    }
-
-    /// Returns the stable diagnostic code.
-    #[must_use]
-    pub fn code(&self) -> &str {
-        &self.code
-    }
-
-    /// Returns the human-readable message.
-    #[must_use]
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-}
-
-/// An immutable request snapshot and every decision that affects dispatch.
+/// An immutable request snapshot and every capability it dispatches with.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ValidatedRequestPlan {
     request: Arc<ModelRequest>,
-    decisions: Arc<[CapabilityDecision]>,
-    diagnostics: Arc<[PlanDiagnostic]>,
+    capabilities: Arc<[Capability]>,
     binding_digest: Digest,
     digest: Digest,
 }
@@ -1094,16 +965,11 @@ impl ValidatedRequestPlan {
         &self.request
     }
 
-    /// Returns ordered capability decisions.
+    /// Returns the natively supported capabilities the request uses, in
+    /// validation order.
     #[must_use]
-    pub fn decisions(&self) -> &[CapabilityDecision] {
-        &self.decisions
-    }
-
-    /// Returns ordered downgrade and emulation diagnostics.
-    #[must_use]
-    pub fn diagnostics(&self) -> &[PlanDiagnostic] {
-        &self.diagnostics
+    pub fn capabilities(&self) -> &[Capability] {
+        &self.capabilities
     }
 
     /// Returns the exact resolved-model binding digest.
@@ -1129,23 +995,11 @@ pub enum ValidationError {
     /// A prepared plan does not retain the exact submitted request.
     #[error("validated request plan substituted the submitted model request")]
     SubstitutedRequest,
-    /// A required feature was unsupported or degraded.
-    #[error("required capability {capability:?} has support {support:?}")]
+    /// The request uses a capability the resolved model does not support.
+    #[error("required capability {capability:?} is unsupported")]
     RequiredCapability {
         /// The requested feature.
         capability: Capability,
-        /// The resolved support level.
-        support: Support,
-    },
-    /// Strict mode rejected a preferred downgrade.
-    #[error(
-        "strict validation rejected preferred capability {capability:?} with support {support:?}"
-    )]
-    StrictPreference {
-        /// The requested feature.
-        capability: Capability,
-        /// The resolved support level.
-        support: Support,
     },
     /// A plan input could not be serialized for integrity hashing.
     #[error("request plan serialization failed: {reason}")]
@@ -1158,68 +1012,30 @@ pub enum ValidationError {
     Digest(#[from] DigestError),
 }
 
-#[derive(Clone, Copy)]
-struct RequestedCapability {
-    capability: Capability,
-    requirement: CapabilityRequirement,
-}
-
-fn requested_capabilities(request: &ModelRequest) -> Vec<RequestedCapability> {
-    let mut requested = vec![RequestedCapability {
-        capability: Capability::Streaming,
-        requirement: CapabilityRequirement::Required,
-    }];
+fn requested_capabilities(request: &ModelRequest) -> Vec<Capability> {
+    let mut requested = vec![Capability::Streaming];
     if !request.tools().is_empty() {
-        requested.push(RequestedCapability {
-            capability: Capability::Tools,
-            requirement: CapabilityRequirement::Required,
-        });
+        requested.push(Capability::Tools);
     }
-    if let ReasoningPolicy::Enabled { requirement, .. } = request.reasoning() {
-        requested.push(RequestedCapability {
-            capability: Capability::Reasoning,
-            requirement,
-        });
+    if matches!(request.reasoning(), ReasoningPolicy::Enabled { .. }) {
+        requested.push(Capability::Reasoning);
     }
     if matches!(request.output().format(), OutputFormat::Structured(_)) {
-        requested.push(RequestedCapability {
-            capability: Capability::StructuredOutput,
-            requirement: request.output().requirement(),
-        });
+        requested.push(Capability::StructuredOutput);
     }
-    if let CachePolicy::Enabled { requirement } = request.cache() {
-        requested.push(RequestedCapability {
-            capability: Capability::Caching,
-            requirement,
-        });
+    if request.cache() == CachePolicy::Enabled {
+        requested.push(Capability::Caching);
     }
     requested
 }
 
-fn decide(
-    requested: RequestedCapability,
-    support: Support,
-    mode: ValidationMode,
-) -> Result<CapabilityOutcome, ValidationError> {
-    match support {
-        Support::Native => Ok(CapabilityOutcome::Native),
-        Support::Emulated => Ok(CapabilityOutcome::Emulated),
-        Support::Degraded | Support::Unsupported
-            if requested.requirement == CapabilityRequirement::Required =>
-        {
-            Err(ValidationError::RequiredCapability {
-                capability: requested.capability,
-                support,
-            })
-        }
-        Support::Degraded | Support::Unsupported if mode == ValidationMode::Strict => {
-            Err(ValidationError::StrictPreference {
-                capability: requested.capability,
-                support,
-            })
-        }
-        Support::Degraded => Ok(CapabilityOutcome::Degraded),
-        Support::Unsupported => Ok(CapabilityOutcome::Dropped),
+fn require_native(
+    capability: Capability,
+    fact: Option<&FeatureSupport>,
+) -> Result<(), ValidationError> {
+    match fact.map(FeatureSupport::support) {
+        Some(Support::Native) => Ok(()),
+        _ => Err(ValidationError::RequiredCapability { capability }),
     }
 }
 

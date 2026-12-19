@@ -17,7 +17,7 @@ use plakous_model::{
     HistorySegment, HistorySegmentKind, ModelError, ModelErrorKind, ModelEvent, ModelRequest,
     ModelResponse, OutputBoundDisposition, OutputLocation, ReasoningPolicy, RequestMetadata,
     ResolvedModelDescriptor, ResponseStarted, RunId, RuntimeModelAuthority, SequenceIdGenerator,
-    TextDelta, TextPhase, TurnId, ValidatedRequestPlan, ValidationMode, WorkingProjection,
+    TextDelta, TextPhase, TurnId, ValidatedRequestPlan, WorkingProjection,
 };
 use plakous_tools::{FrozenToolRegistry, ToolRegistryBuilder, WorkspacePolicy};
 use proptest::prelude::*;
@@ -595,7 +595,7 @@ fn success_scenario(
     output: &ConversationItem,
     start: plakous_test_support::ScenarioStart,
 ) -> TestResult<plakous_test_support::ModelScenario> {
-    let plan = descriptor.validate_request(request.clone(), ValidationMode::Strict)?;
+    let plan = descriptor.validate_request(request.clone())?;
     let digest = plan.digest();
     let location = OutputLocation::new(0, 0);
     let text = output

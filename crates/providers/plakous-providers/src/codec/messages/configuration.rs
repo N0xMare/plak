@@ -186,7 +186,7 @@ fn validate_messages_behavior(
                 ReasoningEffortDisposition::Enabled(_) => "adaptive",
             };
             let cache = match behavior.cache {
-                CachePolicy::Enabled { .. } => "ephemeral",
+                CachePolicy::Enabled => "ephemeral",
                 CachePolicy::Disabled => "disabled",
                 _ => return Err(MessagesProviderConfigurationError::PolicyMismatch),
             };

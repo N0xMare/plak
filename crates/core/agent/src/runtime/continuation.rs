@@ -30,7 +30,7 @@ use crate::{
 use plakous_model::{
     Actor, AttemptId, CompiledProviderConfiguration, ConversationItem, Digest, DigestDomain,
     EntryId, LanguageModel, ModelOperationRoot, ModelRequest, ModelResponse, Provenance,
-    RuntimeModelAuthority, Timestamp, ToolCallBlock, TurnId, ValidatedRequestPlan, ValidationMode,
+    RuntimeModelAuthority, Timestamp, ToolCallBlock, TurnId, ValidatedRequestPlan,
     WorkingProjection,
 };
 use plakous_tools::{

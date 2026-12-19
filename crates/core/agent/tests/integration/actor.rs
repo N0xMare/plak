@@ -16,16 +16,16 @@ use plakous_agent::internal::{
 };
 use plakous_model::{
     Actor, AttemptId, BlockCompleted, BlockStart, BlockStarted, CachePolicy, CallId,
-    CanonicalHistory, Capability, CapabilityRequirement, CompiledProviderConfiguration,
-    ConfiguredLanguageModel, ConfiguredTool, ContentBlock, ConversationItem, ConversationView,
-    EntryId, FinishDetails, FinishReason, FixedClock, GenerationLimits, HistorySegment,
-    HistorySegmentKind, ModelEvent, ModelRequest, ModelResponse, OutputBoundDisposition,
-    OutputLocation, Provenance, ReasoningBlock, ReasoningDelta, ReasoningPolicy,
-    ReasoningVisibility, RequestMetadata, ResolvedModelDescriptor, ResponseStarted, RunId,
-    RuntimeModelAuthority, SequenceIdGenerator, TextBlock, TextDelta, TextPhase, ToolCallBlock,
-    ToolCallState, ToolChoice, ToolConcurrency, ToolCorrelation, ToolDefinition, ToolEffect,
-    ToolExecutionOwner, ToolInputContract, ToolInputDelta, ToolName, ToolOutputContract,
-    ToolResultBlock, ToolResultKind, ToolResultPart, TurnId, ValidationMode, WorkingProjection,
+    CanonicalHistory, Capability, CompiledProviderConfiguration, ConfiguredLanguageModel,
+    ConfiguredTool, ContentBlock, ConversationItem, ConversationView, EntryId, FinishDetails,
+    FinishReason, FixedClock, GenerationLimits, HistorySegment, HistorySegmentKind, ModelEvent,
+    ModelRequest, ModelResponse, OutputBoundDisposition, OutputLocation, Provenance,
+    ReasoningBlock, ReasoningDelta, ReasoningPolicy, ReasoningVisibility, RequestMetadata,
+    ResolvedModelDescriptor, ResponseStarted, RunId, RuntimeModelAuthority, SequenceIdGenerator,
+    TextBlock, TextDelta, TextPhase, ToolCallBlock, ToolCallState, ToolChoice, ToolConcurrency,
+    ToolCorrelation, ToolDefinition, ToolEffect, ToolExecutionOwner, ToolInputContract,
+    ToolInputDelta, ToolName, ToolOutputContract, ToolResultBlock, ToolResultKind, ToolResultPart,
+    TurnId, WorkingProjection,
 };
 use plakous_tools::{
     EffectDecisionPrompt, FrozenToolRegistry, RegisteredToolId, ToolContext, ToolExecutor,
@@ -70,9 +70,7 @@ fn provider_configuration_with_output_bound(
         descriptor,
         &runtime_authority(descriptor)?,
         tools,
-        CachePolicy::Enabled {
-            requirement: CapabilityRequirement::Required,
-        },
+        CachePolicy::Enabled,
         OutputBoundDisposition::Enforced(
             NonZeroU32::new(max_output_tokens).ok_or("nonzero actor output bound")?,
         ),
@@ -172,9 +170,7 @@ fn request(
         ),
     )
     .tools(tools.into_iter().map(ConfiguredTool::new).collect())
-    .cache(CachePolicy::Enabled {
-        requirement: CapabilityRequirement::Required,
-    })
+    .cache(CachePolicy::Enabled)
     .limits(generation_limits()?)
     .build()?)
 }
@@ -207,9 +203,7 @@ fn segmented_request(
         ),
     )
     .tools(tools.into_iter().map(ConfiguredTool::new).collect())
-    .cache(CachePolicy::Enabled {
-        requirement: CapabilityRequirement::Required,
-    })
+    .cache(CachePolicy::Enabled)
     .limits(generation_limits()?)
     .build()?)
 }
@@ -232,7 +226,7 @@ fn text_finish_scenario(
     start: plakous_test_support::ScenarioStart,
     finish: FinishReason,
 ) -> TestResult<plakous_test_support::ModelScenario> {
-    let plan = descriptor.validate_request(request.clone(), ValidationMode::Strict)?;
+    let plan = descriptor.validate_request(request.clone())?;
     let digest = plan.digest();
     if text.is_empty() {
         let item = ConversationItem::new(
@@ -322,7 +316,7 @@ fn reasoning_scenario(
 ) -> TestResult<plakous_test_support::ModelScenario> {
     const SUMMARY: &str = "bounded reasoning summary";
     const ANSWER: &str = "reasoned answer";
-    let plan = descriptor.validate_request(request.clone(), ValidationMode::Strict)?;
+    let plan = descriptor.validate_request(request.clone())?;
     let digest = plan.digest();
     let item = ConversationItem::new(
         id::<EntryId>(100)?,
@@ -390,7 +384,7 @@ fn empty_response_scenario(
     descriptor: &ResolvedModelDescriptor,
     request: ModelRequest,
 ) -> TestResult<plakous_test_support::ModelScenario> {
-    let plan = descriptor.validate_request(request.clone(), ValidationMode::Strict)?;
+    let plan = descriptor.validate_request(request.clone())?;
     let digest = plan.digest();
     Ok(plakous_test_support::ModelScenario::new(
         plakous_test_support::ExpectedRequest::ExactBeforeRuntimeHarnessPlan(Box::new(request)),
@@ -439,7 +433,7 @@ fn tool_batch_scenario(
     ConversationItem,
     [ToolCallBlock; 2],
 )> {
-    let plan = descriptor.validate_request(request.clone(), ValidationMode::Strict)?;
+    let plan = descriptor.validate_request(request.clone())?;
     let digest = plan.digest();
     let calls = [
         ToolCallBlock::new(
@@ -812,7 +806,7 @@ async fn pending_decision_fixture() -> TestResult<(
         vec![definition.clone()],
     )?;
     let (scenario, _, _) = {
-        let plan = descriptor.validate_request(first_request.clone(), ValidationMode::Strict)?;
+        let plan = descriptor.validate_request(first_request.clone())?;
         let digest = plan.digest();
         let call = ToolCallBlock::new(
             id::<CallId>(101)?,
@@ -1255,12 +1249,7 @@ async fn multiple_tools_finish_out_of_order_but_commit_in_source_order() -> Test
             .stable_request_prefix()
             .shares_storage_with(plans[0].request().stable_prefix())
     );
-    assert_eq!(
-        agent.stable_request_prefix().cache(),
-        CachePolicy::Enabled {
-            requirement: CapabilityRequirement::Required,
-        }
-    );
+    assert_eq!(agent.stable_request_prefix().cache(), CachePolicy::Enabled);
     assert!(!agent.harness_plan().allows_native_continuation());
     let mut completed = Vec::new();
     loop {
@@ -1428,7 +1417,7 @@ fn revoked_length_tool_scenario() -> TestResult<(
         vec![user_item()?],
         vec![definition.clone()],
     )?;
-    let plan = descriptor.validate_request(expected.clone(), ValidationMode::Strict)?;
+    let plan = descriptor.validate_request(expected.clone())?;
     let digest = plan.digest();
     let location = OutputLocation::new(0, 0);
     let response = ModelResponse::new(
@@ -2145,7 +2134,7 @@ fn unfinished_tool_scenario(
         vec![user_item()?],
         vec![definition.clone()],
     )?;
-    let plan = descriptor.validate_request(expected.clone(), ValidationMode::Strict)?;
+    let plan = descriptor.validate_request(expected.clone())?;
     let digest = plan.digest();
     let call = ToolCallBlock::new(
         id::<CallId>(101)?,
@@ -2490,7 +2479,7 @@ fn single_tool_call_scenario(
     definition: &ToolDefinition,
     entry: u128,
 ) -> TestResult<plakous_test_support::ModelScenario> {
-    let plan = descriptor.validate_request(request.clone(), ValidationMode::Strict)?;
+    let plan = descriptor.validate_request(request.clone())?;
     let digest = plan.digest();
     let call = ToolCallBlock::new(
         id::<CallId>(entry + 1)?,

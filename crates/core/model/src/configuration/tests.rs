@@ -3,9 +3,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use crate::{
-    CapabilityConstraints, CapabilityRequirement, CapabilitySet, FactProvenance, FactSource,
-    FeatureSupport, Timestamp, ToolConcurrency, ToolEffect, ToolInputContract, ToolName,
-    ToolOutputContract,
+    CapabilityConstraints, CapabilitySet, FactProvenance, FactSource, FeatureSupport, Timestamp,
+    ToolConcurrency, ToolEffect, ToolInputContract, ToolName, ToolOutputContract,
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -218,7 +217,6 @@ fn workflow_execution_controls_are_a_bounded_exact_refinement() -> TestResult {
             effort: Some(ReasoningEffort::TokenBudget(
                 NonZeroU32::new(budget).ok_or("budget")?,
             )),
-            requirement: CapabilityRequirement::Required,
         };
         let request =
             ModelRequest::builder(selected, effective, ConversationView::default(), workflow)
@@ -627,9 +625,7 @@ fn every_behavior_field_changes_selected_and_effective_identity() -> TestResult 
     value.replay = ReplayDisposition::DropUnreplayableReasoning;
     variants.push(("replay", value));
     let mut value = behavior()?;
-    value.cache = CachePolicy::Enabled {
-        requirement: CapabilityRequirement::Required,
-    };
+    value.cache = CachePolicy::Enabled;
     variants.push(("cache", value));
     let mut value = behavior()?;
     value.tools = vec![configured_tool("lookup definition one")?];
@@ -647,16 +643,13 @@ fn every_behavior_field_changes_selected_and_effective_identity() -> TestResult 
     value.parallel_tools = ParallelToolDisposition::Enabled;
     variants.push(("parallel_tools", value));
     let mut value = behavior()?;
-    value.output = OutputPolicy::new(
-        OutputFormat::structured(serde_json::json!({
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "type": "object",
-            "properties": {"answer": {"type": "string"}},
-            "required": ["answer"],
-            "additionalProperties": false
-        }))?,
-        CapabilityRequirement::Required,
-    )?;
+    value.output = OutputPolicy::new(OutputFormat::structured(serde_json::json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {"answer": {"type": "string"}},
+        "required": ["answer"],
+        "additionalProperties": false
+    }))?)?;
     variants.push(("output_format", value));
     let mut value = behavior()?;
     value.output_bound = OutputBoundDisposition::Enforced(NonZeroU32::MIN);
@@ -978,9 +971,7 @@ fn missing_tampered_and_cross_bound_values_fail_closed() -> TestResult {
 fn generic_capability_mismatch_is_rejected() -> TestResult {
     let selected_behavior = ProviderBehaviorConfiguration {
         tool_mode: ToolPresentationMode::Direct,
-        cache: CachePolicy::Enabled {
-            requirement: CapabilityRequirement::Required,
-        },
+        cache: CachePolicy::Enabled,
         ..behavior()?
     };
     let selected = SelectedProviderConfiguration::new(route()?, selected_behavior.clone())?;

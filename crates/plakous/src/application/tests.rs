@@ -21,7 +21,6 @@ use plakous_model::{
     ResolvedProviderAuthorityBinding, ResponseStarted, ResponseStateDisposition,
     RetentionDisposition, RouteId, RunId, RuntimeModelAuthority, SelectedProviderConfiguration,
     SequenceIdGenerator, Support, TextBlock, TextDelta, TextPhase, Timestamp, ToolChoice, TurnId,
-    ValidationMode,
 };
 use plakous_tools::{ToolRegistryBuilder, WorkspacePolicy};
 
@@ -189,7 +188,7 @@ fn completion_scenario_with_barrier(
     barrier: Option<plakous_test_support::ScenarioBarrier>,
 ) -> TestResult<plakous_test_support::ModelScenario> {
     let request = expected_request(descriptor, prompt)?;
-    let plan = descriptor.validate_request(request.clone(), ValidationMode::Strict)?;
+    let plan = descriptor.validate_request(request.clone())?;
     let digest = plan.digest();
     let item = ConversationItem::new(
         id::<EntryId>(100)?,

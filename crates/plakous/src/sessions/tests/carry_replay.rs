@@ -105,7 +105,6 @@ fn builder(
         GenerationLimits::new(behavior.output_bound.bound(), Vec::new())?,
         ReasoningPolicy::Enabled {
             effort: Some(ReasoningEffort::Low),
-            requirement: plakous_model::CapabilityRequirement::Required,
         },
     )
     .with_context_admission_requirement(behavior.context_evidence_requirement);

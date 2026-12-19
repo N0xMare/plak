@@ -186,22 +186,17 @@ impl Fixture {
             ToolChoice::Auto
         })
         .tools(tools);
-        let required = CapabilityRequirement::Required;
         if self.flags != compat::OPENROUTER {
             builder = builder.reasoning(ReasoningPolicy::Enabled {
                 effort: Some(ReasoningEffort::Low),
-                requirement: required,
             });
         }
         if plan == Plan::CacheBreakpoints {
-            builder = builder.cache(CachePolicy::Enabled {
-                requirement: required,
-            });
+            builder = builder.cache(CachePolicy::Enabled);
         }
         if plan == Plan::StructuredOutput {
-            builder = builder.output(
-                OutputPolicy::new(OutputFormat::structured(schema()).unwrap(), required).unwrap(),
-            );
+            builder = builder
+                .output(OutputPolicy::new(OutputFormat::structured(schema()).unwrap()).unwrap());
         }
         builder.build().unwrap()
     }
@@ -252,10 +247,7 @@ impl Fixture {
     }
 
     fn codec(&self, request: ModelRequest) -> Responses {
-        let plan = self
-            .descriptor
-            .validate_request(request, ValidationMode::Strict)
-            .unwrap();
+        let plan = self.descriptor.validate_request(request).unwrap();
         Responses::new(&plan, &self.descriptor)
     }
 
@@ -322,9 +314,7 @@ fn request_parity(route: &str) {
         let mut history = plan.history().unwrap();
         for (turn, reply) in plan.replies().iter().enumerate() {
             let request = fixture.request(plan, history.clone());
-            let validated = fixture
-                .descriptor
-                .validate_request(request, ValidationMode::Strict);
+            let validated = fixture.descriptor.validate_request(request);
             if golden.contains("configuration refused:") {
                 assert!(
                     matches!(validated, Err(ValidationError::RequiredCapability { .. })),
@@ -997,10 +987,7 @@ fn unfinished_grok_text_requires_an_exact_snapshot() {
 fn journal_recovery_binds_the_descriptor_and_account() {
     let fixture = Fixture::new("openai_platform");
     let request = fixture.request(Plan::Text, Plan::Text.history().unwrap());
-    let plan = fixture
-        .descriptor
-        .validate_request(request, ValidationMode::Strict)
-        .unwrap();
+    let plan = fixture.descriptor.validate_request(request).unwrap();
     let state = ResponsesCodec
         .prepare(
             &plan,

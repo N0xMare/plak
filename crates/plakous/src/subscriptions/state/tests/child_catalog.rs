@@ -373,9 +373,7 @@ pub(in crate::subscriptions) fn claude_selection(
                 .ok_or("claude output ceiling")?,
             ),
             storage: ProviderStorageDisposition::OmittedRouteContract,
-            cache: CachePolicy::Enabled {
-                requirement: CapabilityRequirement::Required,
-            },
+            cache: CachePolicy::Enabled,
             retention,
             ..selection()?.behavior().clone()
         },

@@ -35,12 +35,11 @@ fn descriptor(reasoning: Support) -> Result<ResolvedModelDescriptor, IdentityErr
     ))
 }
 
-fn request(requirement: CapabilityRequirement) -> Result<ModelRequest, Box<dyn std::error::Error>> {
-    request_with(requirement, ConversationView::default(), 3)
+fn request(attempt: u128) -> Result<ModelRequest, Box<dyn std::error::Error>> {
+    request_with(ConversationView::default(), attempt)
 }
 
 fn request_with(
-    requirement: CapabilityRequirement,
     input: ConversationView,
     attempt: u128,
 ) -> Result<ModelRequest, Box<dyn std::error::Error>> {
@@ -63,35 +62,26 @@ fn request_with(
     Ok(ModelRequest::builder(selected, effective, input, metadata)
         .reasoning(ReasoningPolicy::Enabled {
             effort: Some(crate::ReasoningEffort::Low),
-            requirement,
         })
         .build()?)
 }
 
 #[test]
-fn strict_rejects_preferred_downgrade() -> Result<(), Box<dyn std::error::Error>> {
+fn every_requested_capability_must_be_native() -> Result<(), Box<dyn std::error::Error>> {
+    let plan = descriptor(Support::Native)?.validate_request(request(3)?)?;
+    assert_eq!(
+        plan.capabilities(),
+        [Capability::Streaming, Capability::Reasoning]
+    );
     let error = descriptor(Support::Unsupported)?
-        .validate_request(
-            request(CapabilityRequirement::Preferred)?,
-            ValidationMode::Strict,
-        )
+        .validate_request(request(3)?)
         .err();
-    assert!(matches!(
+    assert_eq!(
         error,
-        Some(ValidationError::StrictPreference { .. })
-    ));
-    Ok(())
-}
-
-#[test]
-fn explicit_mode_records_ordered_downgrade() -> Result<(), Box<dyn std::error::Error>> {
-    let plan = descriptor(Support::Unsupported)?.validate_request(
-        request(CapabilityRequirement::Preferred)?,
-        ValidationMode::AllowDowngrade,
-    )?;
-    assert_eq!(plan.decisions()[1].outcome(), CapabilityOutcome::Dropped);
-    assert_eq!(plan.diagnostics().len(), 1);
-    assert_eq!(plan.digest().domain(), DigestDomain::RequestPlan);
+        Some(ValidationError::RequiredCapability {
+            capability: Capability::Reasoning
+        })
+    );
     Ok(())
 }
 
@@ -147,20 +137,17 @@ fn plan_digest_binds_request_content_without_reserializing_it()
     let limits = crate::WorkingProjectionLimits::default();
     let plan = |input: ConversationView, attempt: u128| {
         descriptor
-            .validate_request(
-                request_with(CapabilityRequirement::Required, input, attempt)?,
-                ValidationMode::Strict,
-            )
+            .validate_request(request_with(input, attempt)?)
             .map(|plan| plan.digest())
             .map_err(Box::<dyn std::error::Error>::from)
     };
     let image = b"\x89PNG\r\n\x1a\n\x00\x01";
     let base = plan(image_view(image, true, limits)?, 3)?;
     assert_eq!(base.domain(), DigestDomain::RequestPlan);
-    assert_eq!(base.version(), 4);
+    assert_eq!(base.version(), 5);
     assert_eq!(
         base.to_string(),
-        "3e58b3a2d2355cbc20caed83c521d59a2ccbc4065841fc70499bdb30fc4c45e8",
+        "d0de8788c5741838bfa8236184ea161a243f937a0aa6dd82dbef78611632f62b",
         "the plan digest is part of the runtime format epoch"
     );
     assert_eq!(plan(image_view(image, true, limits)?, 3)?, base);
@@ -176,35 +163,12 @@ fn plan_digest_binds_request_content_without_reserializing_it()
     );
     assert_ne!(plan(image_view(image, true, limits)?, 4)?, base);
 
-    let request = request_with(
-        CapabilityRequirement::Required,
-        image_view(image, false, narrower)?,
-        3,
-    )?;
+    let request = request_with(image_view(image, false, narrower)?, 3)?;
     let restored: ModelRequest = serde_json::from_slice(&serde_json::to_vec(&request)?)?;
     assert_eq!(
-        descriptor
-            .validate_request(restored, ValidationMode::Strict)?
-            .digest(),
-        descriptor
-            .validate_request(request, ValidationMode::Strict)?
-            .digest()
+        descriptor.validate_request(restored)?.digest(),
+        descriptor.validate_request(request)?.digest()
     );
-    Ok(())
-}
-
-#[test]
-fn required_is_never_dropped() -> Result<(), Box<dyn std::error::Error>> {
-    let error = descriptor(Support::Unsupported)?
-        .validate_request(
-            request(CapabilityRequirement::Required)?,
-            ValidationMode::AllowDowngrade,
-        )
-        .err();
-    assert!(matches!(
-        error,
-        Some(ValidationError::RequiredCapability { .. })
-    ));
     Ok(())
 }
 
@@ -254,10 +218,7 @@ fn same_served_models_bind_only_when_declared() -> Result<(), Box<dyn std::error
 #[test]
 fn foreign_model_binding_rejects_prepared_plan() -> Result<(), Box<dyn std::error::Error>> {
     let first = descriptor(Support::Native)?;
-    let plan = first.validate_request(
-        request(CapabilityRequirement::Preferred)?,
-        ValidationMode::Strict,
-    )?;
+    let plan = first.validate_request(request(3)?)?;
     let second = ResolvedModelDescriptor::new(
         &StandardIntegrationAuthority::release_owned(),
         first.protocol().clone(),
@@ -311,7 +272,7 @@ fn semantic_binding_ignores_fact_freshness_but_binds_behavior()
         .get_mut(&Capability::Reasoning)
         .expect("reasoning fact");
     *reasoning = FeatureSupport::new(
-        Support::Degraded,
+        Support::Unsupported,
         reasoning.constraints().clone(),
         reasoning.provenance(),
     );
@@ -335,9 +296,9 @@ fn semantic_binding_ignores_fact_freshness_but_binds_behavior()
 #[test]
 fn exact_admission_rejects_substituted_request() -> Result<(), Box<dyn std::error::Error>> {
     let descriptor = descriptor(Support::Native)?;
-    let submitted = request(CapabilityRequirement::Preferred)?;
-    let substituted = request(CapabilityRequirement::Required)?;
-    let plan = descriptor.validate_request(substituted, ValidationMode::Strict)?;
+    let submitted = request(3)?;
+    let substituted = request(4)?;
+    let plan = descriptor.validate_request(substituted)?;
     assert_eq!(
         descriptor.validate_plan_admission(&submitted, &plan),
         Err(ValidationError::SubstitutedRequest)

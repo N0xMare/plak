@@ -56,8 +56,8 @@ use crate::{
     compiler_model_facts_from_model,
 };
 use plakous_model::{
-    BranchId, CachePolicy, CanonicalHistory, Capability, CapabilityRequirement, Clock,
-    CompiledProviderConfiguration, ConfiguredLanguageModel, Digest, DigestDomain, DriverInstanceId,
+    BranchId, CachePolicy, CanonicalHistory, Capability, Clock, CompiledProviderConfiguration,
+    ConfiguredLanguageModel, Digest, DigestDomain, DriverInstanceId,
     EffectiveProviderConfigurationId, EventId, GenerationLimits, IdGenerator, InstructionBlock,
     LanguageModel, LocalDurabilityDisposition, ModelErrorTarget, ModelId, NativeOptions,
     ProjectedToolPresentationV2, ReasoningEffortDisposition, ReasoningPolicy, RunId,

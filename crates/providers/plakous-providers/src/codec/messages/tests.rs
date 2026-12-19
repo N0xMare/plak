@@ -14,9 +14,9 @@ use std::sync::Arc;
 
 use plakous_model::{
     Actor, AttemptId, BranchId, CachePolicy, CallId, Capability, CapabilityConstraints,
-    CapabilityRequirement, CapabilitySet, CompiledToolProjectionV2, ConfiguredTool, ContentBlock,
-    ConversationItem, ConversationView, Digest, DigestDomain, EffectiveProviderConfigurationId,
-    EntryId, FactProvenance, FactSource, FeatureSupport, FixedClock, GenerationLimits, ImageBlock,
+    CapabilitySet, CompiledToolProjectionV2, ConfiguredTool, ContentBlock, ConversationItem,
+    ConversationView, Digest, DigestDomain, EffectiveProviderConfigurationId, EntryId,
+    FactProvenance, FactSource, FeatureSupport, FixedClock, GenerationLimits, ImageBlock,
     MediaSource, ModelAdapterProfileId, ModelCacheAffinity, ModelErrorKind, ModelEvent, ModelId,
     ModelPreparationContext, ModelPreparationErrorKind, ModelRequest, ModelResponse, OutputFormat,
     OutputPolicy, PortableToolSchemaV2, ProjectedCustomToolFormatV2, ProjectedToolDefinitionV2,
@@ -26,7 +26,7 @@ use plakous_model::{
     ToolCallBlock, ToolCallState, ToolCallerLineage, ToolChoice, ToolConcurrency, ToolCorrelation,
     ToolDefinition, ToolEffect, ToolExecutionOwner, ToolInputContract, ToolName,
     ToolOutputContract, ToolProjectionTargetV2, ToolResultBlock, ToolResultKind, ToolResultPart,
-    TurnId, Utf8TextContractV1, ValidatedRequestPlan, ValidationMode,
+    TurnId, Utf8TextContractV1, ValidatedRequestPlan,
 };
 use serde_json::json;
 
@@ -326,7 +326,6 @@ impl Route {
         match self {
             Self::AnthropicApi => ReasoningPolicy::Enabled {
                 effort: Some(ReasoningEffort::Low),
-                requirement: CapabilityRequirement::Required,
             },
             Self::ClaudeOAuth | Self::OpenRouter => ReasoningPolicy::Disabled,
         }
@@ -717,9 +716,7 @@ impl Fixture {
             ToolChoice::Auto
         };
         let cache = if plan == Plan::CacheBreakpoints || self.route == Route::ClaudeOAuth {
-            CachePolicy::Enabled {
-                requirement: CapabilityRequirement::Required,
-            }
+            CachePolicy::Enabled
         } else {
             CachePolicy::Disabled
         };
@@ -733,7 +730,6 @@ impl Fixture {
                     "additionalProperties": false
                 }))
                 .unwrap(),
-                CapabilityRequirement::Required,
             )
             .unwrap()
         } else {
@@ -768,9 +764,7 @@ impl Fixture {
         } else {
             request
         };
-        self.descriptor
-            .validate_request(request, ValidationMode::Strict)
-            .unwrap()
+        self.descriptor.validate_request(request).unwrap()
     }
 
     /// Code Mode's view of `exec` as a custom grammar tool.

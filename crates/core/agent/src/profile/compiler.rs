@@ -537,9 +537,7 @@ pub(crate) fn feature_support_from_descriptor(
         .get(capability)
         .map(plakous_model::FeatureSupport::support)
     {
-        Some(Support::Native | Support::Emulated | Support::Degraded) => {
-            FeatureSupportFact::Supported
-        }
+        Some(Support::Native) => FeatureSupportFact::Supported,
         Some(Support::Unsupported) => FeatureSupportFact::Unsupported,
         Some(_) | None => FeatureSupportFact::Unknown,
     }
@@ -569,9 +567,7 @@ pub fn compiler_model_facts_from_model(
         }
     };
     let prompt_cache_support = match behavior.cache {
-        CachePolicy::Enabled { .. } => {
-            feature_support_from_descriptor(descriptor, Capability::Caching)
-        }
+        CachePolicy::Enabled => feature_support_from_descriptor(descriptor, Capability::Caching),
         _ => FeatureSupportFact::Unsupported,
     };
     Ok(CompilerModelFacts::new(

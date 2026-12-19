@@ -1137,7 +1137,7 @@ fn fixture_prepared_record(
     let wire = serde_json::to_vec(&(
         fixture,
         plan.request().model_input_identity(),
-        plan.decisions(),
+        plan.capabilities(),
     ))
     .map_err(|_| {
         ModelPreparationError::rejected(

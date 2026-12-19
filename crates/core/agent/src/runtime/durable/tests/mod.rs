@@ -174,14 +174,14 @@ use futures_util::StreamExt;
 use plakous::tools::ProcessSessionTools;
 use plakous_model::{
     Actor, AttemptId, BlockStart, BlockStarted, BranchId, CachePolicy, CallId, CancellationToken,
-    CanonicalHistory, Capability, CapabilityConstraints, CapabilityRequirement, CapabilitySet,
-    CapacityCertificate, CapacityRule, CompactionBlock, CompiledProviderConfiguration,
-    ConfiguredLanguageModel, ConfiguredTool, ContentBlock, ContextAdmissionRequirement,
-    ContextContract, ContextEvidenceSource, ConversationItem, ConversationView,
-    CountCertificateKind, CountObservation, CredentialSelectionId, Digest, DigestDomain,
-    EffectiveProviderConfiguration, EffectiveProviderConfigurationId, EntryId, EvidenceFreshness,
-    FactProvenance, FactSource, FamilyPolicyEnvelope, FeatureSupport, FinishDetails, FinishReason,
-    FixedClock, GenerationLimits, HistorySegment, HistorySegmentKind, LanguageModel,
+    CanonicalHistory, Capability, CapabilityConstraints, CapabilitySet, CapacityCertificate,
+    CapacityRule, CompactionBlock, CompiledProviderConfiguration, ConfiguredLanguageModel,
+    ConfiguredTool, ContentBlock, ContextAdmissionRequirement, ContextContract,
+    ContextEvidenceSource, ConversationItem, ConversationView, CountCertificateKind,
+    CountObservation, CredentialSelectionId, Digest, DigestDomain, EffectiveProviderConfiguration,
+    EffectiveProviderConfigurationId, EntryId, EvidenceFreshness, FactProvenance, FactSource,
+    FamilyPolicyEnvelope, FeatureSupport, FinishDetails, FinishReason, FixedClock,
+    GenerationLimits, HistorySegment, HistorySegmentKind, LanguageModel,
     LocalDurabilityDisposition, MeasurementCertificate, ModelAdapterProfileId, ModelCacheAffinity,
     ModelError, ModelErrorKind, ModelEvent, ModelFamilyId, ModelId, ModelImplementationIdentity,
     ModelOperationRoot, ModelPreparationContext, ModelPreparationError, ModelPreparationErrorKind,
@@ -200,7 +200,7 @@ use plakous_model::{
     ToolCallBlock, ToolCallState, ToolChoice, ToolConcurrency, ToolCorrelation, ToolDefinition,
     ToolEffect, ToolExecutionOwner, ToolInputContract, ToolName, ToolOutputContract,
     ToolPresentationMode, ToolResultBlock, ToolResultKind, ToolResultPart, TurnId, TurnPosition,
-    Usage, UsageUpdate, ValidatedRequestPlan, ValidationMode, WorkingProjection,
+    Usage, UsageUpdate, ValidatedRequestPlan, WorkingProjection,
 };
 use plakous_tools::{
     AlwaysAllowPolicy, EffectDecisionAuditId, EffectDecisionPrompt, ExecutionEnvironment,

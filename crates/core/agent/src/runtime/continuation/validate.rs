@@ -1,7 +1,7 @@
 use super::{
     Actor, AgentError, CompiledProviderConfiguration, Digest, DriverState, DurableOperationKind,
     ModelRequest, OperationId, Provenance, RuntimeModelAuthority, RuntimeOperationLedger,
-    SessionStoreError, ValidatedRequestPlan, ValidationMode,
+    SessionStoreError, ValidatedRequestPlan,
 };
 use crate::runtime::LedgerOperation;
 use crate::runtime::operation_record::ResponseProvenance;
@@ -50,7 +50,6 @@ pub(in crate::runtime) fn restore_frame_plan(
         .restore_plan(
             configuration.effective().descriptor(),
             provider_request.clone(),
-            ValidationMode::Strict,
         )
         .map_err(|_| corrupt())?;
     if plan.digest() != provider_plan_digest || plan.request() != provider_request {

@@ -878,7 +878,6 @@ fn validate_provider_configuration(
         ReasoningEffortDisposition::Disabled => ReasoningPolicy::Disabled,
         ReasoningEffortDisposition::Enabled(effort) => ReasoningPolicy::Enabled {
             effort: Some(effort),
-            requirement: plakous_model::CapabilityRequirement::Required,
         },
     };
     let output_bound = behavior.output_bound.bound();

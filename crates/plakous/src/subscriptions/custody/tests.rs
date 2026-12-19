@@ -10,7 +10,7 @@ use plakous_model::{
     Actor, AttemptId, BranchId, CancellationToken, ContentBlock, ConversationItem,
     ConversationView, EntryId, GenerationLimits, ModelCacheAffinity, ModelCallContext,
     ModelOperationRoot, ModelPreparationContext, ModelRequest, Provenance, RequestMetadata, RunId,
-    SessionId, SessionLineage, TextBlock, TurnId, ValidationMode,
+    SessionId, SessionLineage, TextBlock, TurnId,
 };
 use tokio::io::AsyncWriteExt as _;
 use uuid::Uuid;
@@ -188,7 +188,7 @@ async fn key_call(
     let plan = configured
         .registered()
         .descriptor()
-        .validate_request(policy(builder).build()?, ValidationMode::Strict)?;
+        .validate_request(policy(builder).build()?)?;
     let model = configured.model();
     let authority = model.clone().revalidate_runtime_authority(now).await?;
     let call = model.prepare_call(plan, ModelPreparationContext::new(authority, now))?;
@@ -211,7 +211,7 @@ async fn dispatch_once(provider: &ResolvedProvider) -> TestResult {
     let plan = provider
         .model
         .descriptor()
-        .validate_request(request, ValidationMode::Strict)
+        .validate_request(request)
         .map_err(|error| format!("validate: {error}"))?;
     let _root = Arc::clone(&model).begin_operation_root(ModelOperationRoot::Turn(turn))?;
     let call = Arc::clone(&model)
@@ -938,7 +938,7 @@ async fn an_unanchored_codex_fold_is_bounded_by_the_reference_client_count() -> 
     )?)
     .build()?;
     let descriptor = provider.model.descriptor();
-    let plan = descriptor.validate_request(request, ValidationMode::Strict)?;
+    let plan = descriptor.validate_request(request)?;
     let model = provider.model();
     let _root = Arc::clone(&model).begin_operation_root(ModelOperationRoot::Turn(
         TurnId::try_from(Uuid::from_u128(2))?,

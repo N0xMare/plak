@@ -16,7 +16,7 @@ use plakous_model::{
     FinishDetails, FinishReason, FixedClock, ModelEvent, ModelId, ModelProviderRequestId,
     ModelRequest, ModelResponse, ModelResponseMetadata, OutputBoundDisposition, OutputLocation,
     ReasoningPolicy, RequestMetadata, ResolvedModelDescriptor, ResponseStarted, RunId,
-    SequenceIdGenerator, TextDelta, TextPhase, TurnId, ValidationMode,
+    SequenceIdGenerator, TextDelta, TextPhase, TurnId,
 };
 use plakous_tools::ToolRegistryBuilder;
 use serde_json::json;
@@ -477,7 +477,7 @@ fn text_scenario(
     entry: u128,
     text: &str,
 ) -> TestResult<plakous_test_support::ModelScenario> {
-    let plan = descriptor.validate_request(request.clone(), ValidationMode::Strict)?;
+    let plan = descriptor.validate_request(request.clone())?;
     let digest = plan.digest();
     let item = assistant_text_item(entry, text)?;
     let location = OutputLocation::new(0, 0);

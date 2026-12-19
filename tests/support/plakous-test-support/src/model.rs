@@ -533,13 +533,14 @@ impl LanguageModel for ScriptedModel {
         if !expected_authority.same_selected_authority(context.authority()) {
             return Err(RuntimeModelAuthorityError::ForeignAuthority.into());
         }
-        let wire = serde_json::to_vec(&(plan.request().model_input_identity(), plan.decisions()))
-            .map_err(|_| {
-            ModelPreparationError::rejected(
-                ModelPreparationErrorKind::Projection,
-                "scripted request projection serialization failed",
-            )
-        })?;
+        let wire =
+            serde_json::to_vec(&(plan.request().model_input_identity(), plan.capabilities()))
+                .map_err(|_| {
+                    ModelPreparationError::rejected(
+                        ModelPreparationErrorKind::Projection,
+                        "scripted request projection serialization failed",
+                    )
+                })?;
         let wire_size = u64::try_from(wire.len()).map_err(|_| {
             ModelPreparationError::rejected(
                 ModelPreparationErrorKind::ResourceLimit,

@@ -11,7 +11,7 @@ use plakous_model::{
     EntryId, FactProvenance, FactSource, FeatureSupport, GenerationLimits, ModelAdapterProfileId,
     ModelFamilyId, ModelId, ModelPreparationContext, ModelRequest, ModelResponse, ProtocolId,
     Provenance, RequestMetadata, ResolvedModelDescriptor, RouteId, RunId, RuntimeModelAuthority,
-    SelectedProviderConfigurationId, Support, TextBlock, Timestamp, TurnId, ValidationMode,
+    SelectedProviderConfigurationId, Support, TextBlock, Timestamp, TurnId,
 };
 use plakous_providers::codec::{
     DecodeCx, LowerCx, StreamDecoder, WireCodec, responses::ResponsesCodec,
@@ -90,7 +90,7 @@ pub fn bind(
             BTreeMap::new(),
         ),
     );
-    let plan = descriptor.validate_request(request()?, ValidationMode::Strict)?;
+    let plan = descriptor.validate_request(request()?)?;
     let account = Digest::sha256(DigestDomain::ModelBinding, 1, &[b"responses-fixture"])?;
     let authority = RuntimeModelAuthority::new(&descriptor, account, account, 1, now, None)?;
     let prepared = ResponsesCodec.prepare(

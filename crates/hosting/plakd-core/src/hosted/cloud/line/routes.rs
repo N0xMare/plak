@@ -9,12 +9,12 @@ use plakous::anthropic::{ANTHROPIC_PLATFORM_ORIGIN, AnthropicApiModel, Anthropic
 use plakous::api_key::CredentialProviderTag;
 use plakous::gateway::GatewayCustody;
 use plakous::model::{
-    CachePolicy, CapabilityRequirement, Clock, ConfiguredLanguageModel, ConfiguredTool,
-    LocalDurabilityDisposition, ModelAdapterProfileId, OutputBoundDisposition,
-    ParallelToolDisposition, ProcessingTierDisposition, ProviderBehaviorConfiguration,
-    ProviderProfileRevisionId, ProviderStorageDisposition, ReasoningEffort,
-    ReasoningEffortDisposition, ReasoningIncludeDisposition, ReasoningSummaryDisposition,
-    RetentionDisposition, SelectedProviderConfiguration, SessionLineage, Timestamp,
+    CachePolicy, Clock, ConfiguredLanguageModel, ConfiguredTool, LocalDurabilityDisposition,
+    ModelAdapterProfileId, OutputBoundDisposition, ParallelToolDisposition,
+    ProcessingTierDisposition, ProviderBehaviorConfiguration, ProviderProfileRevisionId,
+    ProviderStorageDisposition, ReasoningEffort, ReasoningEffortDisposition,
+    ReasoningIncludeDisposition, ReasoningSummaryDisposition, RetentionDisposition,
+    SelectedProviderConfiguration, SessionLineage, Timestamp,
 };
 use plakous::openai::{
     CredentialAuthorityId, CredentialReference, OPENAI_PLATFORM_ORIGIN,
@@ -285,9 +285,7 @@ pub(super) async fn anthropic(route: Route<'_>) -> Result<Configured, ConfigureF
     // Every bundled model caches natively: the line's stable prefix is
     // cached as a Claude subscription line's is.
     let behavior = ProviderBehaviorConfiguration {
-        cache: CachePolicy::Enabled {
-            requirement: CapabilityRequirement::Required,
-        },
+        cache: CachePolicy::Enabled,
         ..api_key_behavior(
             "anthropic",
             effort,
@@ -507,9 +505,7 @@ pub(super) async fn claude(route: Route<'_>) -> Result<Configured, ConfigureFail
         SubscriptionShape {
             summary: ReasoningSummaryDisposition::Omit,
             include: ReasoningIncludeDisposition::Omit,
-            cache: CachePolicy::Enabled {
-                requirement: CapabilityRequirement::Required,
-            },
+            cache: CachePolicy::Enabled,
             output_bound: OutputBoundDisposition::Enforced(output),
             storage: ProviderStorageDisposition::OmittedRouteContract,
             parallel: true,

@@ -1237,8 +1237,9 @@ headers only. Cached tokens are observational, never subtracted from admission.
 ### 6.2 Capabilities and catalogs
 
 Capabilities bind route, model, revision and evidence. Parser tolerance, a name
-or a shared wire grants no capability; required unsupported behavior fails
-before dispatch. Dynamic catalogs attest only known exact-route facts and MUST
+or a shared wire grants no capability. A capability is native or unsupported,
+and every capability a request uses is required: one the model does not
+support natively fails before dispatch, with no downgrade or emulation. Dynamic catalogs attest only known exact-route facts and MUST
 NOT mint a model, capability, policy, capacity, replay, storage contract or
 qualification. Unknown or ambiguous claimed semantics fail closed until admitted
 by the owning pinned integration.
@@ -1246,8 +1247,8 @@ Section 6.3 forbids fallback across provider, account, retention and billing
 boundaries.
 
 Validation yields a `ValidatedRequestPlan` over normalized request identity,
-committed-history identity, working limits, descriptor binding, decisions and
-mode. The request digest uses RFC 8785 safe-integer normalization, including
+committed-history identity, working limits, descriptor binding and the
+ordered capabilities the request uses. The request digest uses RFC 8785 safe-integer normalization, including
 `NativeOptions`, and binds all stable prefix fields, segment kinds, complete
 item encodings including media and replay, and metadata. Committed identity
 and limits cover what the view leaves out. Validation does not reserialize

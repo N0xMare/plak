@@ -1,8 +1,8 @@
 use super::{
     AgentBuilder, AgentError, AgentErrorKind, AgentRequestPolicy, CachePolicy,
-    CapabilityRequirement, CompiledProviderConfiguration, FrozenToolRegistry, GenerationLimits,
-    InstructionBlock, NativeOptions, ProfileError, ReasoningEffortDisposition, ReasoningPolicy,
-    ResolvedHarnessPlan, StableRequestPrefix, ToolExposure, ToolExposureMap, ToolRuntime,
+    CompiledProviderConfiguration, FrozenToolRegistry, GenerationLimits, InstructionBlock,
+    NativeOptions, ProfileError, ReasoningEffortDisposition, ReasoningPolicy, ResolvedHarnessPlan,
+    StableRequestPrefix, ToolExposure, ToolExposureMap, ToolRuntime,
     compile_construction_bound_plan, compiler_model_facts_from_model, profile_construction_error,
     stable_workspace_environment_digest,
 };
@@ -107,7 +107,6 @@ fn effective_request_policy(
         ReasoningEffortDisposition::Disabled => ReasoningPolicy::Disabled,
         ReasoningEffortDisposition::Enabled(effort) => ReasoningPolicy::Enabled {
             effort: Some(effort),
-            requirement: CapabilityRequirement::Required,
         },
     };
     let max_output_tokens = behavior.output_bound.bound();
@@ -132,9 +131,7 @@ pub(in crate::runtime) fn stable_prefix_from_effective_configuration(
     let expected_policy = effective_request_policy(configuration)?;
     let configured_tools = behavior.tools.clone();
     let expected_cache = if harness_plan.cache().prefer_stable_prefix() {
-        CachePolicy::Enabled {
-            requirement: CapabilityRequirement::Required,
-        }
+        CachePolicy::Enabled
     } else {
         CachePolicy::Disabled
     };

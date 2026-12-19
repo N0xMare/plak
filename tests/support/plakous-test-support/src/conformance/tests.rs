@@ -13,7 +13,7 @@ use plakous_model::{
     FactProvenance, FactSource, FeatureSupport, FinishDetails, FinishReason, GenerationLimits,
     MeasurementCertificate, ModelAdapterProfileId, ModelErrorKind, ModelId, OutputLocation,
     ProtocolId, Provenance, RequestMetadata, ResolvedModelDescriptor, ResponseStarted, RouteId,
-    RunId, RuntimeModelAuthority, Support, TextBlock, Timestamp, TurnId, ValidationMode,
+    RunId, RuntimeModelAuthority, Support, TextBlock, Timestamp, TurnId,
 };
 
 fn context_contract() -> ContextContract {
@@ -151,7 +151,7 @@ fn shared_runner_classifies_complete_error_eof_and_cancel() -> Result<(), Box<dy
 {
     let descriptor = descriptor()?;
     let request = request()?;
-    let plan = descriptor.validate_request(request.clone(), ValidationMode::Strict)?;
+    let plan = descriptor.validate_request(request.clone())?;
     let digest = plan.digest();
     let item = ConversationItem::new(
         EntryId::try_from(Uuid::from_u128(5))?,

@@ -11,11 +11,11 @@ use std::iter::{Enumerate, Peekable};
 use std::num::NonZeroU32;
 
 use plakous_model::{
-    Actor, CachePolicy, CallId, CapabilityRequirement, ContentBlock, ConversationItem,
-    DataClassification, Digest, DigestDomain, ImageBlock, InstructionSource, ModelDiagnostic,
-    ModelId, ModelPreparationErrorKind, OpaqueFallback, OutputFormat, PreparedCacheUse,
-    ReasoningBlock, ReasoningEffort, ReasoningPolicy, ReasoningVisibility, ReplayEnvelope,
-    ReplayScope, SemanticJsonV1, ToolCallBlock, ToolCallerLineage, ToolChoice, ToolCorrelation,
+    Actor, CachePolicy, CallId, ContentBlock, ConversationItem, DataClassification, Digest,
+    DigestDomain, ImageBlock, InstructionSource, ModelDiagnostic, ModelId,
+    ModelPreparationErrorKind, OpaqueFallback, OutputFormat, PreparedCacheUse, ReasoningBlock,
+    ReasoningEffort, ReasoningPolicy, ReasoningVisibility, ReplayEnvelope, ReplayScope,
+    SemanticJsonV1, ToolCallBlock, ToolCallerLineage, ToolChoice, ToolCorrelation,
     ToolExecutionOwner, ToolInputContract, ToolResultBlock, ToolResultKind, ToolResultPart,
     ToolResultUpdateBlock, ValidatedRequestPlan,
 };
@@ -101,18 +101,11 @@ pub(crate) fn prepare(
         ));
     }
     let prompt_cache = match request.cache() {
-        CachePolicy::Disabled | CachePolicy::Enabled { .. } if compat.prompt_cache => true,
+        CachePolicy::Disabled | CachePolicy::Enabled if compat.prompt_cache => true,
         CachePolicy::Disabled => false,
-        CachePolicy::Enabled {
-            requirement: CapabilityRequirement::Required,
-        } => {
+        CachePolicy::Enabled => {
             return Err(unsupported(
                 "Messages prompt-cache writes are not admitted by this profile",
-            ));
-        }
-        CachePolicy::Enabled { .. } => {
-            return Err(unsupported(
-                "preferred Messages prompt cache cannot be silently downgraded during lowering",
             ));
         }
         _ => {
@@ -591,24 +584,16 @@ fn reasoning(
     omit_disabled: bool,
     display: Option<&'static str>,
 ) -> Result<(Option<Thinking>, Option<Value>), LowerError> {
-    let (effort, requirement) = match policy {
+    let effort = match policy {
         ReasoningPolicy::Disabled if omit_disabled => return Ok((None, None)),
         ReasoningPolicy::Disabled => return Ok((Some(Thinking::Disabled), None)),
-        ReasoningPolicy::Enabled {
-            effort,
-            requirement,
-        } => (effort, requirement),
+        ReasoningPolicy::Enabled { effort } => effort,
         _ => return Err(unsupported("unknown reasoning policy cannot be translated")),
     };
     let effort = match effort {
         Some(ReasoningEffort::TokenBudget(budget)) => {
             if dialect == Dialect::OpenRouter {
-                return Err(match requirement {
-                    CapabilityRequirement::Required => {
-                        unsupported("exact model does not support manual thinking")
-                    }
-                    _ => unsupported("thinking cannot be silently downgraded during lowering"),
-                });
+                return Err(unsupported("exact model does not support manual thinking"));
             }
             let budget = budget.get();
             if budget < MINIMUM_THINKING_BUDGET || budget >= max_tokens {
