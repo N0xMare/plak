@@ -1007,3 +1007,242 @@ impl RowStore for TestCreateStore {
         })
     }
 }
+
+/// O1: what a reopen rebuilds from the store equals the state the driver just
+/// published, by value: history identity, every ledger operation and command,
+/// jobs and named state. `publish_rows` runs it after every publish in this
+/// crate's tests. A difference is printed with an `O1` prefix and panics, so
+/// a driver that contains the panic still leaves the report in the output.
+pub(in crate::runtime) async fn reopened_state_equals_the_live_state(
+    store: &dyn RowStore,
+    live: &DriverState,
+) {
+    // A reopen costs time in proportion to the session, so checking every
+    // publish of a long session is quadratic: past revision 64, check every
+    // 16th. A difference that persists is still caught.
+    let revision = live.topology().branch_revision;
+    if revision > 64 && !revision.is_multiple_of(16) {
+        return;
+    }
+    let Ok(rows) = store.open(live.topology().session_id).await else {
+        return;
+    };
+    // Another writer moved the head after this publish; its own check runs.
+    if rows.session.head.checkpoint != live.id() {
+        return;
+    }
+    let differences = match DriverState::from_rows(&rows) {
+        Ok(reopened) => reopen_differences(live, &reopened),
+        Err(error) => vec![format!("the store does not reopen: {}", error.message())],
+    };
+    if !differences.is_empty() {
+        let report = format!(
+            "O1 reopened state differs from the live state at {:?}: {}",
+            live.id(),
+            differences.join("; ")
+        );
+        eprintln!("{report}");
+        panic!("{report}");
+    }
+}
+
+fn reopen_differences(live: &DriverState, reopened: &DriverState) -> Vec<String> {
+    let mut differences = Vec::new();
+    let mut differ = |what: &str, live: String, reopened: String| {
+        differences.push(format!("{what}: live {live} reopened {reopened}"));
+    };
+    let history = |state: &DriverState| {
+        (
+            state.history_epoch(),
+            state.canonical().history().identity(),
+        )
+    };
+    if history(live) != history(reopened) {
+        differ(
+            "history",
+            format!("{:?}", history(live)),
+            format!("{:?}", history(reopened)),
+        );
+    }
+    let (live_ledger, reopened_ledger) = (live.ledger(), reopened.ledger());
+    if live_ledger.next_op() != reopened_ledger.next_op() {
+        differ(
+            "next op",
+            live_ledger.next_op().to_string(),
+            reopened_ledger.next_op().to_string(),
+        );
+    }
+    if live_ledger.retired_counter() != reopened_ledger.retired_counter() {
+        differ(
+            "retired attempts",
+            format!("{:?}", live_ledger.retired_counter()),
+            format!("{:?}", reopened_ledger.retired_counter()),
+        );
+    }
+    let (live_commands, reopened_commands) = (live_ledger.commands(), reopened_ledger.commands());
+    if live_commands != reopened_commands {
+        // A reopen sets aside a rejected receipt outside the retention
+        // window, for its next write to delete
+        // (`RuntimeOperationLedger::from_rows`); the live ledger keeps it
+        // until its own retention runs.
+        let window_start = live_commands
+            .len()
+            .saturating_sub(crate::runtime::operation_record::COMMAND_RETENTION_WINDOW);
+        let expired = |receipt: &DurableCommandRecord| {
+            receipt.disposition() == DurableCommandDisposition::Rejected
+                && live_commands[..window_start].contains(&receipt)
+        };
+        let by_id = |command: &DurableCommandRecord| command.command_id().to_owned();
+        let (live_by_id, reopened_by_id) = (
+            keyed(&live_commands, by_id),
+            keyed(&reopened_commands, by_id),
+        );
+        for id in live_by_id
+            .keys()
+            .chain(reopened_by_id.keys())
+            .collect::<BTreeSet<_>>()
+        {
+            match (live_by_id.get(id), reopened_by_id.get(id)) {
+                (Some(live), Some(reopened)) if live == reopened => {}
+                (Some(live), None) if expired(live) => {}
+                (live, reopened) => differ(
+                    &format!("command {id}"),
+                    live.map_or("absent".to_owned(), |c| clipped(&format!("{c:?}"))),
+                    reopened.map_or("absent".to_owned(), |c| clipped(&format!("{c:?}"))),
+                ),
+            }
+        }
+    }
+    let (live_operations, reopened_operations) =
+        (live_ledger.operations(), reopened_ledger.operations());
+    if live_operations != reopened_operations {
+        let (live_by_id, reopened_by_id) = (
+            keyed(&live_operations, LedgerOperation::operation_id),
+            keyed(&reopened_operations, LedgerOperation::operation_id),
+        );
+        for op in live_by_id
+            .keys()
+            .chain(reopened_by_id.keys())
+            .collect::<BTreeSet<_>>()
+        {
+            match (live_by_id.get(op), reopened_by_id.get(op)) {
+                (Some(live), Some(reopened)) if live == reopened => {}
+                (Some(live), Some(reopened)) => {
+                    if let Some((path, live, reopened)) = first_json_difference(
+                        "",
+                        &as_reopened(live, reopened),
+                        &operation_json(reopened),
+                    ) {
+                        differ(&format!("operation {op} at {path}"), live, reopened);
+                    }
+                }
+                (live, reopened) => differ(
+                    &format!("operation {op}"),
+                    live.map_or("absent".to_owned(), |o| {
+                        clipped(&operation_json(o).to_string())
+                    }),
+                    reopened.map_or("absent".to_owned(), |o| {
+                        clipped(&operation_json(o).to_string())
+                    }),
+                ),
+            }
+        }
+    }
+    if live.jobs() != reopened.jobs() {
+        differ(
+            "jobs",
+            format!("{:?}", live.jobs()),
+            format!("{:?}", reopened.jobs()),
+        );
+    }
+    if live.named_state() != reopened.named_state() {
+        differ(
+            "named state",
+            format!("{:?}", live.named_state()),
+            format!("{:?}", reopened.named_state()),
+        );
+    }
+    differences
+}
+
+fn keyed<'a, K: Ord, T>(values: &[&'a T], key: impl Fn(&T) -> K) -> BTreeMap<K, &'a T> {
+    values.iter().map(|value| (key(value), *value)).collect()
+}
+
+fn operation_json(operation: &LedgerOperation) -> serde_json::Value {
+    serde_json::to_value(operation.operation()).unwrap_or_default()
+}
+
+/// `live` as a reopen should rebuild it. Rows keep a turn round's full
+/// prepared call only from the first phase that needs it (`carries_prepared`
+/// in `operation_record/rows.rs`); until then a reopen holds the round's
+/// projection, which is all a reopened round reads. A relayed round's
+/// dispatch row must carry the full call, so a relayed round is not exempt.
+fn as_reopened(live: &LedgerOperation, reopened: &LedgerOperation) -> serde_json::Value {
+    use crate::runtime::operation_record::typed::{AttemptPhase, AttemptRequest, Operation, Relay};
+    let (Some(attempt), Some(stored)) = (
+        live.operation().as_attempt(),
+        reopened.operation().as_attempt(),
+    ) else {
+        return operation_json(live);
+    };
+    let relayed = attempt.phases.iter().any(|phase| match phase {
+        AttemptPhase::Dispatched(relay) | AttemptPhase::RelayRetry { relay, .. } => {
+            *relay != Relay::Direct
+        }
+        _ => false,
+    });
+    match (&attempt.request, &stored.request) {
+        (AttemptRequest::Prepared(prepared), AttemptRequest::Projection(projection))
+            if matches!(attempt.root, ModelOperationRoot::Turn(_))
+                && !relayed
+                && prepared.round_record() == **projection =>
+        {
+            let mut attempt = attempt.clone();
+            attempt.request = AttemptRequest::Projection(projection.clone());
+            serde_json::to_value(Operation::Attempt(attempt)).unwrap_or_default()
+        }
+        _ => operation_json(live),
+    }
+}
+
+/// The first path at which two JSON values differ, with both values there.
+fn first_json_difference(
+    path: &str,
+    live: &serde_json::Value,
+    reopened: &serde_json::Value,
+) -> Option<(String, String, String)> {
+    use serde_json::Value;
+    match (live, reopened) {
+        (Value::Object(a), Value::Object(b)) => a
+            .keys()
+            .chain(b.keys())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .find_map(|key| {
+                let path = format!("{path}/{key}");
+                match (a.get(key), b.get(key)) {
+                    (Some(a), Some(b)) => first_json_difference(&path, a, b),
+                    (a, b) => Some((path, clipped(&format!("{a:?}")), clipped(&format!("{b:?}")))),
+                }
+            }),
+        (Value::Array(a), Value::Array(b)) if a.len() == b.len() => a
+            .iter()
+            .zip(b)
+            .enumerate()
+            .find_map(|(index, (a, b))| first_json_difference(&format!("{path}/{index}"), a, b)),
+        _ if live == reopened => None,
+        _ => Some((
+            path.to_owned(),
+            clipped(&live.to_string()),
+            clipped(&reopened.to_string()),
+        )),
+    }
+}
+
+fn clipped(text: &str) -> String {
+    match text.char_indices().nth(300) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
+}

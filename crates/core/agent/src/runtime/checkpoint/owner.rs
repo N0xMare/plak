@@ -517,15 +517,20 @@ async fn publish_rows(
             });
     }
     let receipt = if let Some(branch) = durable {
-        Some(
-            Box::pin(commit_rows(
-                branch.store.as_ref(),
-                branch.store_timeouts.operation,
-                request,
-                telemetry,
-            ))
-            .await?,
+        let receipt = Box::pin(commit_rows(
+            branch.store.as_ref(),
+            branch.store_timeouts.operation,
+            request,
+            telemetry,
+        ))
+        .await?;
+        #[cfg(test)]
+        crate::runtime::durable::tests::reopened_state_equals_the_live_state(
+            branch.store.as_ref(),
+            &next,
         )
+        .await;
+        Some(receipt)
     } else {
         None
     };

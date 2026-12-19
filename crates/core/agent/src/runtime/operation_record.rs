@@ -415,7 +415,7 @@ pub(crate) fn working_lifecycle_for_root(
 pub(super) const LEDGER_RETENTION_HIGH_WATER: usize = 2_048;
 
 /// Commands kept for idempotent retry, oldest first to go.
-const COMMAND_RETENTION_WINDOW: usize = 256;
+pub(in crate::runtime) const COMMAND_RETENTION_WINDOW: usize = 256;
 
 /// Whether the ledger has grown enough to drop finalized evidence.
 pub(super) fn ledger_needs_retention(ledger: &RuntimeOperationLedger) -> bool {

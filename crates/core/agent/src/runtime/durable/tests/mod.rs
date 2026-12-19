@@ -364,6 +364,7 @@ impl plakous_tools::internal::runner::RunnerLink for FixedRootLink {
     }
 }
 
+pub(in crate::runtime) use store_fixtures::reopened_state_equals_the_live_state;
 use store_fixtures::*;
 use telemetry::*;
 
