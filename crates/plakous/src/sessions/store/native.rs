@@ -10,8 +10,8 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use plakous_agent::internal::rows::{
-    Commit, Committed, FeedRows, ForkSession, Head, ItemsRead, NewSession, OpenedRows,
-    PruneReceipt, PruneSession, ROW_SCHEMA_REVISION, RowStore, RowsAt, RowsRead,
+    Commit, Committed, FeedRows, Head, ItemsRead, NewSession, OpenedRows, PruneReceipt,
+    PruneSession, ROW_SCHEMA_REVISION, RowStore, RowsAt, RowsRead,
 };
 use plakous_agent::internal::{
     ArchiveReceipt, ArchiveSession, DeleteReceipt, DeleteSession, DurabilityReport, FeedSeq,

@@ -1,8 +1,7 @@
 use std::time::Instant;
 
-use plakous_agent::internal::rows::{ForkSession, ItemsRead, RowStore};
+use plakous_agent::internal::rows::{ItemsRead, RowStore};
 use plakous_agent::internal::{ArchiveSession, RuntimeDurability, SessionRevision};
-use plakous_model::Timestamp;
 use serde_json::json;
 
 use super::{BenchResult, Database, SCHEMA, elapsed_ns, id, new_session, segment, turn_commit};
@@ -123,31 +122,13 @@ pub(super) async fn cold_lineage() -> BenchResult<()> {
     let exact_items_ns = elapsed_ns(started);
     assert_eq!(items, [segment(0, 4_088, &payload)?]);
 
-    let fork = ForkSession {
-        source: at.session,
-        expected: at.head,
-        target: id(1, 0)?,
-        branch: id(1, 1)?,
-        genesis: id(1, 0)?,
-        created_at: Timestamp::new(1_700_000_001, 0)?,
-        binding: None,
-        context: None,
-        rows: Vec::new(),
-        facts: Vec::new(),
-    };
-    let started = Instant::now();
-    let forked = store.fork(fork).await?;
-    let fork_commit_ns = elapsed_ns(started);
-    let target = store.open(forked.session).await?;
-    assert_eq!(target.session.head, forked.head);
-    assert_eq!(target.history, loaded.history);
     println!(
         "{}",
         json!({
             "schema": SCHEMA, "kind": "long-lineage-cold-load", "history_segments": loaded.history.len(),
             "history_bytes": loaded.history.iter().map(|item| item.canonical_bytes().len()).sum::<usize>(),
             "reopen_ns": reopen_ns, "cold_session_open_ns": cold_open_ns, "feed_tail_ns": feed_tail_ns,
-            "exact_items_ns": exact_items_ns, "fork_commit_ns": fork_commit_ns,
+            "exact_items_ns": exact_items_ns,
         })
     );
     store.shutdown().await?;

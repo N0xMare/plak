@@ -7,12 +7,11 @@ use plakous_agent::internal::rows::{
     SessionState,
 };
 use plakous_agent::internal::{
-    BranchRevision, FeedBranchTransition, FeedChange, FeedFact, FeedHeader, FeedLocator,
-    FeedRecord, FeedSeq, FeedTail, LineOrigin, RuntimeDurability, SessionId, SessionRef,
-    SessionRevision, SessionStoreError, StoreAdmission, StoreCapacityBound, StoreInvalidReason,
-    StoreReclaimMode,
+    BranchRevision, FeedBranchTransition, FeedChange, FeedFact, FeedHeader, FeedRecord, FeedSeq,
+    FeedTail, RuntimeDurability, SessionId, SessionRevision, SessionStoreError, StoreAdmission,
+    StoreCapacityBound, StoreInvalidReason, StoreReclaimMode,
 };
-use plakous_model::{BranchId, CheckpointId, LineId};
+use plakous_model::{CheckpointId, LineId};
 
 use super::Meta;
 use super::admission::{admit, classify, reclaimable, usage_counts};
@@ -296,14 +295,8 @@ fn commit_once<C: Sql>(c: &mut C, meta: &Meta, request: &Commit) -> Result<Commi
     c.write(|c| {
         fenced(c, meta)?;
         if let Some((record, receipt)) = receipt_of(c, request.session, request.id)? {
-            let parent = match record.header().change {
-                FeedChange::Advanced { parent, .. } => parent,
-                FeedChange::Branched {
-                    source,
-                    transition: FeedBranchTransition::Rebind,
-                    ..
-                } => source.checkpoint_id,
-                _ => return Err(SessionStoreError::IdentityConflict),
+            let FeedChange::Advanced { parent, .. } = record.header().change else {
+                return Err(SessionStoreError::IdentityConflict);
             };
             if request.expected.revision.checked_next() != Some(receipt.head.revision)
                 || request.expected.checkpoint != parent
@@ -344,36 +337,15 @@ fn commit_once<C: Sql>(c: &mut C, meta: &Meta, request: &Commit) -> Result<Commi
         }
         let before = load_session(c, request.session, false)?.ok_or_else(corrupt)?;
         let seq = before.feed.tail().get();
-        let mut rebound = None;
         for delta in &request.rows {
-            if let Some(rebind) = apply(c, &before, seq, delta)?
-                && rebound.replace(rebind).is_some()
-            {
-                return Err(topology());
-            }
+            apply(c, &before, seq, delta)?;
         }
         let after = load_session(c, request.session, false)?.ok_or_else(corrupt)?;
-        let change = if rebound.is_some() {
-            FeedChange::Branched {
-                source: FeedLocator {
-                    session_id: request.session,
-                    branch_id: before.branch,
-                    checkpoint_id: request.expected.checkpoint,
-                },
-                target: request.id,
-                revision: after.topology,
-                transition: FeedBranchTransition::Rebind,
-                line: after.line,
-                new_head: true,
-                generation: after.line_generation,
-            }
-        } else {
-            FeedChange::Advanced {
-                parent: request.expected.checkpoint,
-                checkpoint: request.id,
-                revision: after.head.revision,
-                head: request.head_kind,
-            }
+        let change = FeedChange::Advanced {
+            parent: request.expected.checkpoint,
+            checkpoint: request.id,
+            revision: after.head.revision,
+            head: request.head_kind,
         };
         append_feed(
             c,
@@ -422,14 +394,8 @@ fn require_open_root<C: Sql>(c: &C, session: SessionId, root: &str) -> Result<()
     }
 }
 
-/// Applies one delta at feed sequence `seq`; returns the new branch of a
-/// rebind.
-fn apply<C: Sql>(
-    c: &C,
-    session: &SessionRow,
-    seq: u64,
-    delta: &RowDelta,
-) -> Result<Option<BranchId>> {
+/// Applies one delta at feed sequence `seq`.
+fn apply<C: Sql>(c: &C, session: &SessionRow, seq: u64, delta: &RowDelta) -> Result<()> {
     let id = session.session.to_string();
     let seq_i = int(seq)?;
     match delta {
@@ -650,35 +616,6 @@ fn apply<C: Sql>(
                 bind![id, context.as_slice()],
             )?)?;
         }
-        RowDelta::Binding {
-            binding,
-            branch,
-            line_generation,
-        } => {
-            if *branch == session.branch
-                || Some(*line_generation) != session.line_generation.checked_add(1)
-            {
-                return Err(topology());
-            }
-            exactly_one(exec(
-                c,
-                "UPDATE sessions SET binding = ?2, branch_id = ?3, line_generation = ?4,
-                    topology_rev = topology_rev + 1
-                 WHERE session_id = ?1",
-                bind![
-                    id,
-                    binding.as_slice(),
-                    branch.to_string(),
-                    int(*line_generation)?
-                ],
-            )?)?;
-            exec(
-                c,
-                "DELETE FROM provider_state WHERE session_id = ?1",
-                bind![id],
-            )?;
-            return Ok(Some(*branch));
-        }
         RowDelta::Job(write) => match write {
             JobWrite::Put(job) => {
                 if job.job == 0 {
@@ -743,7 +680,7 @@ fn apply<C: Sql>(
             }
         },
     }
-    Ok(None)
+    Ok(())
 }
 
 fn current_epoch<C: Sql>(c: &C, session: SessionId) -> Result<u64> {
@@ -931,13 +868,4 @@ pub(in crate::sessions::store) fn release<C: Sql>(
         let seq = advance_tail(c, session)?;
         append_feed(c, &row, seq, change, None, Vec::new())
     })
-}
-
-/// The origin text of a session forked from `source` at `checkpoint`.
-pub(super) fn forked_origin(source: &SessionRow, checkpoint: CheckpointId) -> LineOrigin {
-    LineOrigin::Forked {
-        line: source.line,
-        source: SessionRef::new(source.session, source.branch),
-        checkpoint,
-    }
 }

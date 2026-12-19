@@ -1,8 +1,8 @@
 use super::*;
 use crate::feed::{FeedChange, FeedHeader, FeedRecord, FeedSeq, FeedTail};
 use crate::session::row_store::{
-    Commit, Committed, FeedRows, ForkSession, ItemsRead, NewSession, PruneReceipt, PruneSession,
-    RootTerminal, RowTarget, RowsAt, RowsRead,
+    Commit, Committed, FeedRows, ItemsRead, NewSession, PruneReceipt, PruneSession, RootTerminal,
+    RowTarget, RowsAt, RowsRead,
 };
 use crate::session::rows::{
     AttemptPhase, CallPhase, Head, JobWrite, NamedStateWrite, OpenRoot, OpenedRows,
@@ -229,16 +229,6 @@ fn apply(
                 NamedStateWrite::Remove { key } => rows.named_state.retain(|(old, _)| old != key),
             },
             RowDelta::Context(context) => rows.session.context.clone_from(context),
-            RowDelta::Binding {
-                binding,
-                branch,
-                line_generation,
-            } => {
-                rows.session.binding.clone_from(binding);
-                rows.session.branch = *branch;
-                rows.session.line_generation = *line_generation;
-                rows.provider_state.clear();
-            }
         }
     }
     Ok(())
@@ -765,10 +755,6 @@ impl RowStore for TestCreateStore {
                 Ok(receipt)
             }
         })
-    }
-
-    fn fork(&self, _: ForkSession) -> StoreFuture<'_, Committed> {
-        Self::unsupported()
     }
 
     fn items(&self, read: ItemsRead) -> StoreFuture<'_, Option<Vec<HistorySegment>>> {

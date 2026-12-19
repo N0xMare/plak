@@ -57,14 +57,6 @@ fn imported_compaction_recomputes_identities_without_inventing_audit_or_carrying
         target.with_occupancy_anchor(None)?.imported_compaction(),
         target.imported_compaction()
     );
-    let fork = target.ordinary_fork(
-        CheckpointId::try_from(uuid::Uuid::from_u128(5))?,
-        target.affinity().session(),
-        plakous_model::BranchId::try_from(uuid::Uuid::from_u128(6))?,
-        [3; 32],
-    )?;
-    assert_eq!(fork.imported_compaction(), target.imported_compaction());
-    fork.validate_history(&history)?;
     let carried_again = target
         .export_compaction_selection(CheckpointId::try_from(uuid::Uuid::from_u128(8))?, &history)?
         .ok_or("selection")?;

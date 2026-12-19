@@ -8,8 +8,8 @@
 use std::num::NonZeroUsize;
 
 use plakous_agent::internal::rows::{
-    Commit, Committed, FeedRows, ForkSession, Head, ItemsRead, NewSession, OpenedRows,
-    PruneReceipt, PruneSession, RowStore, RowsAt, RowsRead,
+    Commit, Committed, FeedRows, Head, ItemsRead, NewSession, OpenedRows, PruneReceipt,
+    PruneSession, RowStore, RowsAt, RowsRead,
 };
 use plakous_agent::internal::{
     ArchiveReceipt, ArchiveSession, DeleteReceipt, DeleteSession, DurabilityReport, FeedSeq,

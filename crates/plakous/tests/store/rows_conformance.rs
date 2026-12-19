@@ -9,8 +9,8 @@ use futures::executor::block_on;
 use plakous::sessions::test_support::{MemoryFeedLimits, MemoryStoreLimits, SqliteRowStore};
 use plakous_agent::internal::rows::{
     AttemptOutcome, AttemptPhase, AttemptPhaseRow, AttemptPurpose, CallIntent, CallKind,
-    CallOutcome, CallPhase, CallPhaseRow, CommandRow, Commit, Committed, FeedRows, ForkSession,
-    Frame, FrameKind, ITEM_PART_BYTES, ItemsRead, JobRow, JobWrite, MAX_NAMED_STATE_KEYS,
+    CallOutcome, CallPhase, CallPhaseRow, CommandRow, Commit, Committed, FeedRows, Frame,
+    FrameKind, ITEM_PART_BYTES, ItemsRead, JobRow, JobWrite, MAX_NAMED_STATE_KEYS,
     MAX_ROW_BODY_BYTES, NamedStateWrite, NewSession, ProviderStateRow, ProviderStateWrite,
     PruneSession, RootId, RowDelta, RowStore, RowTarget, RowsAt, RowsRead, SegmentRow,
 };
@@ -317,50 +317,6 @@ fn a_second_native_handle_is_store_owned() -> TestResult {
     // In-memory stores take no lock.
     let _a = SqliteRowStore::in_memory(limits())?;
     let _b = SqliteRowStore::in_memory(limits())?;
-    Ok(())
-}
-
-#[test]
-fn a_fork_starts_its_own_line_and_a_rebind_stales_the_earlier_head() -> TestResult {
-    let store = SqliteRowStore::in_memory(limits())?;
-    let source = seeded(&store, 0x400)?;
-    let target = block_on(store.fork(ForkSession {
-        source: source.session,
-        expected: source.head,
-        target: id(0x410)?,
-        branch: id(0x411)?,
-        genesis: id(0x412)?,
-        created_at: Timestamp::new(1_700_000_001, 0)?,
-        binding: None,
-        context: None,
-        rows: Vec::new(),
-        facts: Vec::new(),
-    }))?;
-    let opened = block_on(store.open(target.session))?;
-    let origin = block_on(store.open(source.session))?;
-    assert_ne!(opened.session.line, origin.session.line);
-    assert_eq!(opened.session.line_generation, 1);
-    // The source's head moved by the Branched record; a continuing rebind
-    // commits there and moves the line within the session.
-    let at = Committed {
-        head: origin.session.head,
-        ..source
-    };
-    let rebound = block_on(store.commit(commit(
-        &at,
-        0x420,
-        vec![RowDelta::Binding {
-            binding: vec![2],
-            branch: id(0x421)?,
-            line_generation: origin.session.line_generation + 1,
-        }],
-    )?))?;
-    refused(
-        block_on(store.commit(commit(&at, 0x430, Vec::new())?)),
-        SessionStoreError::Conflict,
-    )?;
-    block_on(store.commit(commit(&rebound, 0x440, Vec::new())?))?;
-    block_on(store.commit(commit(&target, 0x450, Vec::new())?))?;
     Ok(())
 }
 
@@ -853,128 +809,6 @@ fn multi_megabyte_tool_settlement_reopens_in_bounded_parts_and_is_reclaimed() ->
 }
 
 #[test]
-fn a_fork_copies_the_live_epoch_without_provider_state() -> TestResult {
-    let store = SqliteRowStore::in_memory(limits())?;
-    let genesis = seeded(&store, 0xa00)?;
-    let session = genesis.session;
-    let root = turn(0xa01)?;
-    let state = ProviderStateRow {
-        kind: "responses".into(),
-        version: 1,
-        epoch: 1,
-        covered: 2,
-        state: b"opaque".to_vec(),
-    };
-    let summary = segment(0xa10, "summary")?;
-    let masked = segment(0xa11, "[masked]")?;
-    let worked = block_on(store.commit(commit(
-        &genesis,
-        0xa10,
-        vec![
-            admit(root, "c1")?,
-            RowDelta::OpenEpoch {
-                epoch: 1,
-                items: rows(0, vec![summary.clone(), segment(0xa12, "tail")?]),
-            },
-            RowDelta::RewriteItems(rows(1, vec![masked.clone()])),
-            RowDelta::ProviderState(ProviderStateWrite::Put(state.clone())),
-            RowDelta::NamedState(NamedStateWrite::Put {
-                key: "todo".into(),
-                value: b"[]".to_vec(),
-            }),
-            close(root),
-        ],
-    )?))?;
-    assert_eq!(block_on(store.open(session))?.provider_state, [state]);
-    let fork = ForkSession {
-        source: session,
-        expected: worked.head,
-        target: id(0xa20)?,
-        branch: id(0xa21)?,
-        genesis: id(0xa22)?,
-        created_at: Timestamp::new(1_700_000_002, 0)?,
-        binding: None,
-        context: None,
-        rows: Vec::new(),
-        facts: Vec::new(),
-    };
-    let target = block_on(store.fork(fork.clone()))?;
-    assert_eq!(block_on(store.fork(fork))?, target);
-    let opened = block_on(store.open(target.session))?;
-    let source = block_on(store.open(session))?;
-    assert_eq!(canonical(&opened.history), canonical(&[summary, masked]));
-    assert_eq!(opened.session.history_epoch, 0);
-    assert_eq!(opened.provider_state, []);
-    assert_eq!(opened.session.binding, source.session.binding);
-    assert_eq!(opened.session.context, source.session.context);
-    assert_eq!(opened.session.line_generation, 1);
-    assert_ne!(opened.session.line, source.session.line);
-    assert_eq!(
-        opened.session.origin,
-        LineOrigin::Forked {
-            line: source.session.line,
-            source: plakous_agent::internal::SessionRef::new(session, source.session.branch),
-            checkpoint: worked.head.checkpoint,
-        }
-    );
-    // The source carries a Branched record and its topology moved.
-    assert_eq!(source.session.topology, SessionRevision::from_store(1));
-    let FeedRows::Records { records, .. } =
-        block_on(store.read_feed(session, worked.seq, NonZeroUsize::MIN))?
-    else {
-        return Err("feed behind retention".into());
-    };
-    let genesis_id: CheckpointId = id(0xa22)?;
-    refused(
-        block_on(store.items(ItemsRead {
-            session,
-            at: Some(genesis_id),
-            first_ordinal: 0,
-            count: 1,
-        })),
-        SessionStoreError::NotFound,
-    )?;
-    assert!(matches!(
-        records[0].header().change,
-        FeedChange::Branched { new_head: false, target, .. } if target == genesis_id
-    ));
-    assert_eq!(opened.named_state, [("todo".to_owned(), b"[]".to_vec())]);
-    block_on(store.commit(commit(
-        &target,
-        0xa30,
-        vec![RowDelta::NamedState(NamedStateWrite::Remove {
-            key: "todo".into(),
-        })],
-    )?))?;
-    assert_eq!(block_on(store.open(target.session))?.named_state, []);
-    assert_eq!(
-        block_on(store.open(session))?.named_state,
-        opened.named_state
-    );
-    // A source with an open root cannot be forked.
-    let busy = block_on(store.commit(Commit {
-        expected: source.session.head,
-        ..commit(&worked, 0xa40, vec![admit(turn(0xa41)?, "c2")?])?
-    }))?;
-    refused(
-        block_on(store.fork(ForkSession {
-            source: session,
-            expected: busy.head,
-            target: id(0xa50)?,
-            branch: id(0xa51)?,
-            genesis: id(0xa52)?,
-            created_at: Timestamp::new(1_700_000_003, 0)?,
-            binding: None,
-            context: None,
-            rows: Vec::new(),
-            facts: Vec::new(),
-        })),
-        SessionStoreError::Invalid(StoreInvalidReason::ForkSourceNotQuiescent),
-    )?;
-    Ok(())
-}
-
-#[test]
 fn archive_and_delete_are_idempotent_and_leave_a_tombstone() -> TestResult {
     let store = SqliteRowStore::in_memory(limits())?;
     let genesis = seeded(&store, 0xb00)?;
@@ -1168,72 +1002,8 @@ fn feed_records_keep_their_encoding_and_reclaim_trims_them() -> TestResult {
     Ok(())
 }
 
-/// A fork publishes the target and advances the source topology in one WAL
-/// transaction. Lose the acknowledgement at the native post-commit hook.
-#[cfg(unix)]
 #[test]
-fn fork_survives_sigkill_after_commit_without_a_second_publication() -> TestResult {
-    use plakous::sessions::test_support::commit_trace::{KILL_ENV, TRACE_ENV};
-    use std::os::unix::process::ExitStatusExt as _;
-
-    const CHILD: &str = "PLAK_ROW_FORK_CRASH_DIRECTORY";
-    let fork = |source: &Committed| -> TestResult<_> {
-        Ok(ForkSession {
-            source: source.session,
-            expected: source.head,
-            target: id(0xc10)?,
-            branch: id(0xc11)?,
-            genesis: id(0xc12)?,
-            created_at: Timestamp::new(1_700_000_002, 0)?,
-            binding: Some(b"target binding".to_vec()),
-            context: Some(b"target context".to_vec()),
-            rows: vec![RowDelta::NamedState(NamedStateWrite::Put {
-                key: "task".into(),
-                value: b"forked".to_vec(),
-            })],
-            facts: Vec::new(),
-        })
-    };
-    if let Some(dir) = std::env::var_os(CHILD) {
-        let store = file_store(Path::new(&dir))?;
-        let source = seeded(&store, 0xc00)?;
-        block_on(store.fork(fork(&source)?))?;
-        return Err("post-commit hook did not fire".into());
-    }
-    let dir = tempfile::tempdir()?;
-    let result = std::process::Command::new(std::env::current_exe()?)
-        .args([
-            "--exact",
-            "rows_conformance::fork_survives_sigkill_after_commit_without_a_second_publication",
-        ])
-        .env(CHILD, dir.path())
-        .env(TRACE_ENV, dir.path().join("commits.jsonl"))
-        .env(KILL_ENV, "runtime:2")
-        .output()?;
-    assert_eq!(result.status.signal(), Some(9), "{result:?}");
-    let store = file_store(dir.path())?;
-    let source = block_on(store.open(id(0xc00)?))?;
-    let target = block_on(store.open(id(0xc10)?))?;
-    assert_eq!(source.session.topology, SessionRevision::from_store(1));
-    assert_eq!(source.session.feed.tail(), FeedSeq::new(2));
-    assert_eq!(target.session.feed.tail(), FeedSeq::new(1));
-    assert_eq!(source.history, target.history);
-    assert_eq!(target.session.binding, b"target binding");
-    assert_eq!(target.session.context, b"target context");
-    assert_eq!(
-        target.named_state,
-        [("task".to_owned(), b"forked".to_vec())]
-    );
-    assert_eq!(source.named_state, []);
-    let receipt = block_on(store.fork(fork(&seeded(&store, 0xc00)?)?))?;
-    assert_eq!(receipt.head, target.session.head);
-    assert_eq!(block_on(store.open(source.session.session))?, source);
-    assert_eq!(block_on(store.open(target.session.session))?, target);
-    Ok(())
-}
-
-#[test]
-fn genesis_and_rebind_preserve_jobs_and_named_state_across_reopen() -> TestResult {
+fn genesis_jobs_and_named_state_survive_reopen() -> TestResult {
     let dir = tempfile::tempdir()?;
     let store = file_store(dir.path())?;
     let mut create = new_session(0xd00, vec![])?;
@@ -1271,50 +1041,34 @@ fn genesis_and_rebind_preserve_jobs_and_named_state_across_reopen() -> TestResul
             })),
         ],
     )?))?;
-    let rebind = commit(
-        &settled,
-        0xd11,
-        vec![
-            RowDelta::Binding {
-                binding: vec![2],
-                branch: id(0xd12)?,
-                line_generation: 2,
-            },
-            RowDelta::Context(vec![3]),
-        ],
-    )?;
-    let rebound = block_on(store.commit(rebind.clone()))?;
+    let later = commit(&settled, 0xd11, vec![RowDelta::Context(vec![3])])?;
+    let later_commit = block_on(store.commit(later.clone()))?;
     drop(store);
     let store = file_store(dir.path())?;
     assert_eq!(block_on(store.create(create))?, genesis);
-    assert_eq!(block_on(store.commit(rebind))?, rebound);
+    assert_eq!(block_on(store.commit(later))?, later_commit);
     let opened = block_on(store.open(genesis.session))?;
-    assert_eq!(opened.session.head, rebound.head);
-    assert_eq!(opened.session.branch, id(0xd12)?);
-    assert_eq!(opened.session.line, initial.session.line);
-    assert_eq!(opened.session.line_generation, 2);
-    assert_eq!(opened.session.binding, [2]);
+    assert_eq!(opened.session.head, later_commit.head);
     assert_eq!(opened.session.context, [3]);
-    assert_eq!(opened.session.feed.tail(), rebound.seq);
-    assert_eq!(opened.provider_state, []);
+    assert_eq!(opened.session.feed.tail(), later_commit.seq);
     assert_eq!(opened.named_state, initial.named_state);
     assert_eq!(opened.jobs, [job]);
-    assert_eq!(rebound.head.revision.get(), 2);
+    assert_eq!(later_commit.head.revision.get(), 2);
     block_on(store.prune(PruneSession {
-        session: rebound.session,
-        expected: rebound.head,
-        below: rebound.seq,
+        session: later_commit.session,
+        expected: later_commit.head,
+        below: later_commit.seq,
     }))?;
     let FeedRows::Records { records, .. } =
-        block_on(store.read_feed(rebound.session, rebound.seq, NonZeroUsize::MIN))?
+        block_on(store.read_feed(later_commit.session, later_commit.seq, NonZeroUsize::MIN))?
     else {
         return Err("missing prune".into());
     };
     assert!(
-        matches!(records[0].header().change, FeedChange::Pruned { horizon, .. } if horizon == rebound.head.revision)
+        matches!(records[0].header().change, FeedChange::Pruned { horizon, .. } if horizon == later_commit.head.revision)
     );
     block_on(store.commit(commit(
-        &rebound,
+        &later_commit,
         0xd13,
         vec![RowDelta::Job(JobWrite::Remove(7))],
     )?))?;
@@ -1831,7 +1585,7 @@ fn kept(store: &SqliteRowStore) -> TestResult<[u64; 3]> {
 
 /// The totals each write keeps equal a full recount after every kind of
 /// write: commits with large call and attempt bodies, rewrites, epoch
-/// openings, forks, prunes, feed trims and deletes, and across a reopen.
+/// openings, prunes, feed trims and deletes, and across a reopen.
 #[test]
 fn kept_usage_totals_equal_a_full_recount() -> TestResult {
     let dir = tempfile::tempdir()?;
@@ -1916,19 +1670,8 @@ fn kept_usage_totals_equal_a_full_recount() -> TestResult {
     let mut request = commit(&at, 0x1740, Vec::new())?;
     request.head_kind = FeedHeadKind::Quiescent;
     at = block_on(store.commit(request))?;
-    let fork = block_on(store.fork(ForkSession {
-        source: session,
-        expected: at.head,
-        target: id(0x1750)?,
-        branch: id(0x1751)?,
-        genesis: id(0x1752)?,
-        created_at: Timestamp::new(1_700_000_100, 0)?,
-        binding: None,
-        context: None,
-        rows: Vec::new(),
-        facts: Vec::new(),
-    }))?;
-    check(&store, "fork")?;
+    let other = seeded(&store, 0x1750)?;
+    check(&store, "second session")?;
     at.head = block_on(store.open(session))?.session.head;
     for n in 0..6 {
         at = block_on(store.commit(commit(
@@ -1949,9 +1692,9 @@ fn kept_usage_totals_equal_a_full_recount() -> TestResult {
     block_on(store.reclaim(StoreReclaimMode::Drain))?;
     check(&store, "feed trim")?;
     let archived =
-        block_on(store.archive(ArchiveSession::new(fork.session, SessionRevision::INITIAL)))?;
+        block_on(store.archive(ArchiveSession::new(other.session, SessionRevision::INITIAL)))?;
     block_on(store.delete(DeleteSession::new(
-        fork.session,
+        other.session,
         archived.session().revision(),
     )))?;
     check(&store, "delete")?;

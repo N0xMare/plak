@@ -24,7 +24,7 @@ pub(super) use open::open;
 pub(super) use reads::{feed_tail, items, list, read_feed, rows_at, usage};
 pub(super) use reclaim::resume;
 pub(super) use schema::bootstrap;
-pub(super) use topology::{archive, delete, fork, prune, reclaim};
+pub(super) use topology::{archive, delete, prune, reclaim};
 
 /// Copies committed WAL frames into the database file without waiting on
 /// readers or writers. A store without a WAL, such as `:memory:`, reports
@@ -121,9 +121,6 @@ macro_rules! impl_row_store {
             }
             fn usage(&self) -> StoreFuture<'_, StoreUsage> {
                 Box::pin(async move { self.with(|c, m| rows::usage(c, m)) })
-            }
-            fn fork(&self, request: ForkSession) -> StoreFuture<'_, Committed> {
-                Box::pin(async move { self.with(|c, m| rows::fork(c, m, &request)) })
             }
             fn archive(&self, request: ArchiveSession) -> StoreFuture<'_, ArchiveReceipt> {
                 Box::pin(async move { self.with(|c, m| rows::archive(c, m, &request)) })

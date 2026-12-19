@@ -71,9 +71,6 @@ macro_rules! forward_rows {
         fn rows_at(&self, request: RowsRead) -> StoreFuture<'_, RowsAt> {
             self.inner.rows_at(request)
         }
-        fn fork(&self, request: ForkSession) -> StoreFuture<'_, Committed> {
-            self.inner.fork(request)
-        }
     };
 }
 pub(super) use forward_rows;
@@ -189,9 +186,5 @@ impl RowStore for Probe {
             }
             Ok(receipt)
         })
-    }
-
-    fn fork(&self, request: ForkSession) -> StoreFuture<'_, Committed> {
-        Box::pin(async move { self.inner.fork(request).await })
     }
 }

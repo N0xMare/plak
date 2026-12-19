@@ -79,31 +79,6 @@ pub struct Committed {
     pub seq: FeedSeq,
 }
 
-/// A request to copy a quiescent session's live state into a new session.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ForkSession {
-    /// Source session.
-    pub source: SessionId,
-    /// The source head the fork copies.
-    pub expected: Head,
-    /// Target session.
-    pub target: SessionId,
-    /// Target branch.
-    pub branch: BranchId,
-    /// Deterministic target genesis; the idempotence key.
-    pub genesis: CheckpointId,
-    /// Target creation time.
-    pub created_at: Timestamp,
-    /// Target binding, or `None` to copy the source's binding.
-    pub binding: Option<Vec<u8>>,
-    /// Target context, or `None` to copy the source's context.
-    pub context: Option<Vec<u8>>,
-    /// Initial jobs and named-state changes applied after copying named state.
-    pub rows: Vec<RowDelta>,
-    /// Facts of the target's genesis feed record.
-    pub facts: Vec<FeedFact>,
-}
-
 /// A request to drop history no reader at or after `below` needs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PruneSession {
@@ -270,10 +245,6 @@ pub trait RowStore: Send + Sync + 'static {
 
     /// Counts retained rows against the store's bounds.
     fn usage(&self) -> StoreFuture<'_, StoreUsage>;
-
-    /// Copies a quiescent source's live epoch and named state into a new
-    /// session with its target binding and context. Provider state is not copied.
-    fn fork(&self, request: ForkSession) -> StoreFuture<'_, Committed>;
 
     /// Archives a live session without an open root at its exact topology
     /// revision. A retry returns the same receipt.

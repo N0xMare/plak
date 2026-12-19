@@ -409,16 +409,6 @@ pub enum RowDelta {
     ProviderState(ProviderStateWrite),
     /// Replaces the encoded runtime context state.
     Context(Vec<u8>),
-    /// Rebinds in place: a new binding, branch and line generation. Clears
-    /// provider state and publishes the commit as a rebind.
-    Binding {
-        /// New canonical binding bytes.
-        binding: Vec<u8>,
-        /// New branch.
-        branch: BranchId,
-        /// The session's line generation plus one.
-        line_generation: u64,
-    },
     /// Changes the job table.
     Job(JobWrite),
     /// Changes named state.

@@ -47,43 +47,6 @@ impl RuntimeContextState {
         self.request_anchor.as_ref()
     }
 
-    /// Creates a fresh target-branch affinity and exact ordinary-fork proof.
-    pub fn ordinary_fork(
-        &self,
-        source_checkpoint: CheckpointId,
-        target_session: SessionId,
-        target_branch: BranchId,
-        entropy: [u8; 32],
-    ) -> Result<Self, StateError> {
-        self.branch_transition(
-            RuntimeContextTransitionKind::OrdinaryFork,
-            source_checkpoint,
-            target_session,
-            target_branch,
-            entropy,
-        )
-    }
-
-    /// Creates a fresh target-branch affinity and exact rebind proof.
-    ///
-    /// No capacity observation, measurement anchor, or continuation anchor is
-    /// carried: this revision deliberately has no reusable observation fields.
-    pub fn rebind(
-        &self,
-        source_checkpoint: CheckpointId,
-        target_session: SessionId,
-        target_branch: BranchId,
-        entropy: [u8; 32],
-    ) -> Result<Self, StateError> {
-        self.branch_transition(
-            RuntimeContextTransitionKind::Rebind,
-            source_checkpoint,
-            target_session,
-            target_branch,
-            entropy,
-        )
-    }
-
     /// Atomically describes a Codex remote-compaction publication.
     ///
     /// The successor keeps a newest-first 64k-token retained
@@ -478,33 +441,6 @@ impl RuntimeContextState {
         Self::from_parts(affinity, None, Some(transition), Some(provenance))
     }
 
-    pub(super) fn branch_transition(
-        &self,
-        kind: RuntimeContextTransitionKind,
-        source_checkpoint: CheckpointId,
-        target_session: SessionId,
-        target_branch: BranchId,
-        entropy: [u8; 32],
-    ) -> Result<Self, StateError> {
-        if !matches!(
-            kind,
-            RuntimeContextTransitionKind::OrdinaryFork | RuntimeContextTransitionKind::Rebind
-        ) {
-            return Err(StateError::InvalidContextTransition);
-        }
-        let affinity =
-            ModelCacheAffinity::from_runtime_entropy(target_session, target_branch, 0, entropy)
-                .map_err(|_| StateError::InvalidContextState)?;
-        let transition = RuntimeContextTransition::new(kind, self, source_checkpoint, &affinity)?;
-        let mut state =
-            Self::from_parts(affinity, None, Some(transition), self.compaction.clone())?;
-        state
-            .imported_compaction
-            .clone_from(&self.imported_compaction);
-        state.identity = runtime_context_state_identity(&state)?;
-        Ok(state)
-    }
-
     pub(super) fn from_parts(
         affinity: ModelCacheAffinity,
         occupancy_anchor: Option<ContextAnchor>,
@@ -611,45 +547,6 @@ impl RuntimeContextState {
         self.validate_shape()?;
         if self.affinity.session() != session || self.affinity.branch() != branch {
             return Err(StateError::InvalidContextState);
-        }
-        Ok(())
-    }
-
-    /// Verifies a store-owned safe branch transition against the exact source.
-    pub fn validate_branch_transition_from(
-        &self,
-        source: &Self,
-        source_checkpoint: CheckpointId,
-        expected: RuntimeContextTransitionKind,
-    ) -> Result<(), StateError> {
-        if !matches!(
-            expected,
-            RuntimeContextTransitionKind::OrdinaryFork | RuntimeContextTransitionKind::Rebind
-        ) || self.compaction != source.compaction
-            || self.imported_compaction != source.imported_compaction
-            || self.occupancy_anchor.is_some()
-            || self.request_anchor.is_some()
-        {
-            return Err(StateError::InvalidContextTransition);
-        }
-        let proof = self
-            .transition
-            .as_ref()
-            .ok_or(StateError::InvalidContextTransition)?;
-        if proof.kind != expected
-            || proof.source_session != source.affinity.session()
-            || proof.source_branch != source.affinity.branch()
-            || proof.source_checkpoint != source_checkpoint
-            || proof.source_context != source.identity
-            || proof.source_affinity != source.affinity.identity()
-            || proof.source_epoch != source.affinity.epoch()
-            || proof.target_session != self.affinity.session()
-            || proof.target_branch != self.affinity.branch()
-            || proof.target_affinity != self.affinity.identity()
-            || proof.target_epoch != self.affinity.epoch()
-            || proof.source_affinity == proof.target_affinity
-        {
-            return Err(StateError::InvalidContextTransition);
         }
         Ok(())
     }

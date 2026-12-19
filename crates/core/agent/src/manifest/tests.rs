@@ -1317,11 +1317,10 @@ fn native_provenance_names_the_summary_and_its_trailing_tail() -> TestResult {
 }
 
 #[test]
-fn runtime_context_genesis_resume_branch_rotations_and_redaction_are_closed() -> TestResult {
+fn runtime_context_genesis_resume_and_redaction_are_closed() -> TestResult {
     let session = id::<SessionId>(80_001)?;
     let branch = id::<BranchId>(80_002)?;
     let target_branch = id::<BranchId>(80_003)?;
-    let checkpoint = id::<CheckpointId>(80_004)?;
     assert_eq!(
         RuntimeContextState::genesis(session, branch, [0; 32]),
         Err(StateError::InvalidContextState)
@@ -1337,54 +1336,6 @@ fn runtime_context_genesis_resume_branch_rotations_and_redaction_are_closed() ->
     assert!(!format!("{source:?}").contains("4141414141414141"));
     assert!(!format!("{:?}", source.affinity()).contains("4141414141414141"));
 
-    let fork = source.ordinary_fork(checkpoint, session, target_branch, [0x42; 32])?;
-    assert_ne!(fork.affinity().identity(), source.affinity().identity());
-    assert_eq!(fork.affinity().epoch(), 0);
-    assert!(fork.occupancy_anchor().is_none());
-    fork.validate_branch_transition_from(
-        &source,
-        checkpoint,
-        RuntimeContextTransitionKind::OrdinaryFork,
-    )?;
-    assert_eq!(
-        fork.validate_branch_transition_from(
-            &source,
-            checkpoint,
-            RuntimeContextTransitionKind::Rebind,
-        ),
-        Err(StateError::InvalidContextTransition)
-    );
-    assert_eq!(
-        fork.validate_branch_transition_from(
-            &source,
-            id(80_005)?,
-            RuntimeContextTransitionKind::OrdinaryFork,
-        ),
-        Err(StateError::InvalidContextTransition)
-    );
-    let other_source = RuntimeContextState::genesis(session, branch, [0x43; 32])?;
-    assert_eq!(
-        fork.validate_branch_transition_from(
-            &other_source,
-            checkpoint,
-            RuntimeContextTransitionKind::OrdinaryFork,
-        ),
-        Err(StateError::InvalidContextTransition)
-    );
-    assert_eq!(
-        source.ordinary_fork(checkpoint, session, branch, [0x44; 32]),
-        Err(StateError::InvalidContextTransition)
-    );
-
-    let rebind_branch = id::<BranchId>(80_006)?;
-    let rebound = source.rebind(checkpoint, session, rebind_branch, [0x45; 32])?;
-    rebound.validate_branch_transition_from(
-        &source,
-        checkpoint,
-        RuntimeContextTransitionKind::Rebind,
-    )?;
-    assert_ne!(rebound.affinity().identity(), source.affinity().identity());
-    assert!(rebound.occupancy_anchor().is_none());
     Ok(())
 }
 
@@ -1432,7 +1383,6 @@ fn runtime_context_codec_recomputes_identities_and_is_bounded() -> TestResult {
 fn occupancy_anchor_round_trips_and_no_successor_inherits_it() -> TestResult {
     let session = id::<SessionId>(81_101)?;
     let branch = id::<BranchId>(81_102)?;
-    let checkpoint = id::<CheckpointId>(81_103)?;
     let source = RuntimeContextState::genesis(session, branch, [0x5b; 32])?;
     assert_eq!(source.occupancy_anchor(), None);
     let anchor = ContextAnchor::new(298_468, 850_715);
@@ -1461,27 +1411,6 @@ fn occupancy_anchor_round_trips_and_no_successor_inherits_it() -> TestResult {
         source
     );
 
-    let fork = anchored.ordinary_fork(checkpoint, session, id(81_104)?, [0x5c; 32])?;
-    assert_eq!(fork.occupancy_anchor(), None);
-    assert_eq!(fork.request_anchor(), None);
-    fork.validate_branch_transition_from(
-        &anchored,
-        checkpoint,
-        RuntimeContextTransitionKind::OrdinaryFork,
-    )?;
-    let rebound = anchored.rebind(checkpoint, session, id(81_105)?, [0x5d; 32])?;
-    assert_eq!(rebound.occupancy_anchor(), None);
-    assert_eq!(rebound.request_anchor(), None);
-    assert_eq!(
-        fork.with_occupancy_anchor(anchor)?
-            .validate_branch_transition_from(
-                &anchored,
-                checkpoint,
-                RuntimeContextTransitionKind::OrdinaryFork,
-            ),
-        Err(StateError::InvalidContextTransition),
-        "a branch successor never carries an anchor"
-    );
     let (compacted, _, _) =
         compact_context(&anchored, &context_history(4)?, id(81_106)?, [0x5e; 32])?;
     assert_eq!(compacted.occupancy_anchor(), None);

@@ -1,28 +1,20 @@
-//! `fork`, `archive`, `delete`, `prune` and `reclaim`, behind the writer
+//! `archive`, `delete`, `prune` and `reclaim`, behind the writer
 //! fence. `delete` and `prune` commit their tombstone or horizon in one
 //! transaction and reclaim the rows behind it in bounded batches.
 
-use plakous_agent::internal::rows::{
-    Committed, ForkSession, Head, PruneReceipt, PruneSession, SessionRow, SessionState,
-};
+use plakous_agent::internal::rows::{PruneReceipt, PruneSession, SessionRow, SessionState};
 use plakous_agent::internal::{
-    ArchiveReceipt, ArchiveSession, BranchRevision, DeleteReceipt, DeleteSession,
-    FeedBranchTransition, FeedChange, FeedLocator, FeedSeq, FeedTail, SessionHead, SessionId,
-    SessionRevision, SessionStoreError, StoreAdmission, StoreCapacityBound, StoreInvalidReason,
+    ArchiveReceipt, ArchiveSession, BranchRevision, DeleteReceipt, DeleteSession, FeedChange,
+    FeedSeq, SessionHead, SessionId, SessionStoreError, StoreCapacityBound, StoreInvalidReason,
     StoreReclaimMode, StoreReclaimReport,
 };
-use plakous_model::LineId;
 
 use super::Meta;
-use super::admission::{admit, usage_counts};
 use super::codec::{
-    Result, account, all, corrupt, exactly_one, exec, insert_session, int, load_session, one,
-    session_head, text_at, uint_at, unsigned,
+    Result, account, all, corrupt, exactly_one, exec, int, load_session, one, session_head,
+    text_at, uint_at, unsigned,
 };
-use super::commit::{
-    advance_tail, append_feed, fenced, forked_origin, receipt_of, reclaiming,
-    require_session_capacity, seed_rows,
-};
+use super::commit::{advance_tail, append_feed, fenced};
 use super::reclaim::{reclaim_deleted, reclaim_pruned};
 use crate::sessions::store::sql::{Sql, bind};
 
@@ -42,145 +34,6 @@ fn live<C: Sql>(c: &C, session: SessionId, blobs: bool) -> Result<SessionRow> {
         Some(row) if row.state == SessionState::Archived => Err(SessionStoreError::Archived),
         _ => Err(SessionStoreError::NotFound),
     }
-}
-
-pub(in crate::sessions::store) fn fork<C: Sql>(
-    c: &mut C,
-    meta: &Meta,
-    request: &ForkSession,
-) -> Result<Committed> {
-    #[cfg(all(not(target_arch = "wasm32"), feature = "test-support"))]
-    let _trace = super::trace::label("fork");
-    reclaiming(c, meta, |c| fork_once(c, meta, request))
-}
-
-fn fork_once<C: Sql>(c: &mut C, meta: &Meta, request: &ForkSession) -> Result<Committed> {
-    c.write(|c| {
-        fenced(c, meta)?;
-        if let Some((record, receipt)) = receipt_of(c, request.target, request.genesis)? {
-            if !matches!(record.header().change, FeedChange::Created { .. }) {
-                return Err(SessionStoreError::IdentityConflict);
-            }
-            return Ok(receipt);
-        }
-        if request.target == request.source || load_session(c, request.target, false)?.is_some() {
-            return Err(SessionStoreError::IdentityConflict);
-        }
-        let source = live(
-            c,
-            request.source,
-            request.binding.is_none() || request.context.is_none(),
-        )?;
-        if source.head != request.expected {
-            return Err(SessionStoreError::Conflict);
-        }
-        if has_open_root(c, request.source)? {
-            return Err(SessionStoreError::Invalid(
-                StoreInvalidReason::ForkSourceNotQuiescent,
-            ));
-        }
-        require_session_capacity(c, meta)?;
-        let before = usage_counts(c)?;
-        let (line, generation) = (LineId::started_by(request.branch), 1);
-        let origin = forked_origin(&source, request.expected.checkpoint);
-        let head = Head {
-            revision: BranchRevision::INITIAL,
-            checkpoint: request.genesis,
-        };
-        let target = SessionRow {
-            session: request.target,
-            state: SessionState::Live,
-            durability: source.durability,
-            created_at: request.created_at,
-            branch: request.branch,
-            line,
-            line_generation: generation,
-            origin,
-            head,
-            topology: SessionRevision::INITIAL,
-            feed: FeedTail::from_store(FeedSeq::new(1), FeedSeq::new(1)),
-            history_epoch: 0,
-            next_op: 1,
-            binding: request.binding.clone().unwrap_or(source.binding),
-            context: request.context.clone().unwrap_or(source.context),
-        };
-        insert_session(c, &target)?;
-        let (target_id, source_id) = (request.target.to_string(), request.source.to_string());
-        // The live epoch at its highest revision becomes the target's
-        // epoch 0, committed by the target's genesis record.
-        exec(
-            c,
-            "INSERT INTO items (session_id, epoch, ordinal, rev, part, seq, count, kind, byte_len,
-                root_id, bytes, first_entry)
-             SELECT ?1, 0, i.ordinal, 0, i.part, 1, i.count, i.kind, i.byte_len, NULL, i.bytes, i.first_entry
-             FROM items i WHERE i.session_id = ?2 AND i.epoch = ?3
-               AND i.rev = (SELECT max(j.rev) FROM items j WHERE j.session_id = i.session_id
-                   AND j.epoch = i.epoch AND j.ordinal = i.ordinal AND j.part = 0)",
-            bind![target_id, source_id, int(source.history_epoch)?],
-        )?;
-        let copied = one(
-            c,
-            "SELECT count(*), COALESCE(sum(length(bytes)), 0) FROM items WHERE session_id = ?1",
-            bind![target_id],
-            |r| Ok([0, r.get::<_, i64>(0)?, r.get::<_, i64>(1)?]),
-        )?
-        .ok_or_else(corrupt)?;
-        account(c, copied)?;
-        exec(
-            c,
-            "INSERT INTO named_state (session_id, key, value)
-             SELECT ?1, key, value FROM named_state WHERE session_id = ?2",
-            bind![target_id, source_id],
-        )?;
-        seed_rows(c, &target, &request.rows)?;
-        append_feed(
-            c,
-            &target,
-            1,
-            FeedChange::Created {
-                genesis: request.genesis,
-                revision: BranchRevision::INITIAL,
-                line,
-                generation,
-            },
-            Some(request.genesis),
-            request.facts.clone(),
-        )?;
-        exactly_one(exec(
-            c,
-            "UPDATE sessions SET topology_rev = topology_rev + 1 WHERE session_id = ?1",
-            bind![source_id],
-        )?)?;
-        let seq = advance_tail(c, request.source)?;
-        let after = load_session(c, request.source, false)?.ok_or_else(corrupt)?;
-        append_feed(
-            c,
-            &after,
-            seq,
-            FeedChange::Branched {
-                source: FeedLocator {
-                    session_id: request.source,
-                    branch_id: source.branch,
-                    checkpoint_id: request.expected.checkpoint,
-                },
-                target: request.genesis,
-                revision: after.topology,
-                transition: FeedBranchTransition::Fork,
-                line,
-                new_head: false,
-                generation,
-            },
-            None,
-            Vec::new(),
-        )?;
-        admit(c, meta, before, StoreAdmission::Ordinary)?;
-        Ok(Committed {
-            session: request.target,
-            branch: request.branch,
-            head,
-            seq: FeedSeq::new(1),
-        })
-    })
 }
 
 pub(in crate::sessions::store) fn archive<C: Sql>(

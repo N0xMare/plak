@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Poll, Waker};
 
 use plakous_agent::internal::rows::{
-    Commit, Committed, FeedRows, ForkSession, Head, ItemsRead, NewSession, OpenedRows,
-    PruneReceipt, PruneSession, RowStore, RowsAt, RowsRead,
+    Commit, Committed, FeedRows, Head, ItemsRead, NewSession, OpenedRows, PruneReceipt,
+    PruneSession, RowStore, RowsAt, RowsRead,
 };
 use plakous_agent::internal::{
     ArchiveReceipt, ArchiveSession, DeleteReceipt, DeleteSession, DurabilityReport, FeedSeq,
@@ -204,18 +204,6 @@ impl RowStore for NotifyingStore {
 
     fn usage(&self) -> StoreFuture<'_, StoreUsage> {
         self.inner.usage()
-    }
-
-    fn fork(&self, request: ForkSession) -> StoreFuture<'_, Committed> {
-        // Fork appends a branch publication to the source and a genesis to the target.
-        let source = request.source;
-        let target = request.target;
-        Box::pin(async move {
-            let committed = self.inner.fork(request).await?;
-            self.notifier.notify(source);
-            self.notifier.notify(target);
-            Ok(committed)
-        })
     }
 
     fn archive(&self, request: ArchiveSession) -> StoreFuture<'_, ArchiveReceipt> {
