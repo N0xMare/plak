@@ -41,8 +41,6 @@ pub struct WorkflowCompletion {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkflowSettlement {
-    /// Retention consumed the request, without a withdrawal or notice.
-    Consumed,
     /// A compaction published its successor.
     Compacted {
         /// Measured input tokens before.
@@ -78,11 +76,6 @@ pub enum PauseCause {
         command_id: String,
         /// The recorded refusal kind.
         error: String,
-    },
-    /// A scheduled or capacity-recovery compaction did not compact.
-    CompactionNotApplied {
-        /// The request's operation id.
-        operation_id: String,
     },
     /// A cause the host wrote as an intent.
     Host(HostPauseCause),

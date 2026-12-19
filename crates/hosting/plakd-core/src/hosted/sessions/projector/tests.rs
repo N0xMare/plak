@@ -658,9 +658,11 @@ fn turn(
             facts.push(effect(operation, turn_id, call, lineage.clone(), state));
             reads.calls.push((
                 CallTarget::Operation(operation),
-                CallRead::Nested {
-                    name: "read_file".to_owned(),
+                CallRead::Tool {
+                    canonical: "read_file".to_owned(),
+                    exposed: "read_file".to_owned(),
                     arguments: Some(r#"{"path":"a.rs"}"#.to_owned()),
+                    result: None,
                 },
             ));
         }

@@ -168,13 +168,6 @@ pub enum CallRead {
         /// The committed result.
         result: Option<ResultRead>,
     },
-    /// A Code Cell's nested call.
-    Nested {
-        /// Its tool name.
-        name: String,
-        /// Its arguments as JSON text.
-        arguments: Option<String>,
-    },
     /// A process session.
     Job {
         /// Its job number.

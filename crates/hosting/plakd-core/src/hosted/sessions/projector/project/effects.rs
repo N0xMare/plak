@@ -81,17 +81,11 @@ impl TranscriptProjector<'_> {
         let nested = lineage_parent_cell.1.is_some();
         let (owning_parent, owning_cell) = lineage_parent_cell;
         let (canonical, arguments) = match read.map(|target| self.call_read(target)).transpose()? {
-            Some(
-                CallRead::Tool {
-                    canonical,
-                    arguments,
-                    ..
-                }
-                | CallRead::Nested {
-                    name: canonical,
-                    arguments,
-                },
-            ) => (Some(canonical.as_str()), arguments.as_deref()),
+            Some(CallRead::Tool {
+                canonical,
+                arguments,
+                ..
+            }) => (Some(canonical.as_str()), arguments.as_deref()),
             _ => (None, None),
         };
         let existing = self.views.state.calls.contains_key(call_id);
