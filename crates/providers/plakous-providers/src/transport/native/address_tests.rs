@@ -94,12 +94,6 @@ async fn public_only_refuses_a_private_resolution_without_connecting() -> TestRe
         .err()
         .ok_or("a private-only resolution must be refused")?;
     assert_refused(failure);
-    let failure = client
-        .probe(&origin, control())
-        .await
-        .err()
-        .ok_or("the probe must be refused too")?;
-    assert_refused(failure);
     assert_eq!(accepted.load(Ordering::SeqCst), 0);
     Ok(())
 }
@@ -111,7 +105,7 @@ async fn only_admitted_addresses_are_connected() -> TestResult {
     let client = client(resolver, Some(AddressPolicy::only(LOOPBACK)))?;
     let origin = Origin::parse(&format!("https://service.example:{}", peer.port()))?;
     let failure = client
-        .probe(&origin, control())
+        .execute(request(&origin)?, control())
         .await
         .err()
         .ok_or("the counting peer does not speak TLS")?;
@@ -152,7 +146,7 @@ async fn refused_host_names_are_never_resolved() -> TestResult {
     for host in ["localhost", "api.localhost", "metadata.google.internal"] {
         let origin = Origin::parse(&format!("https://{host}"))?;
         let failure = client
-            .probe(&origin, control())
+            .execute(request(&origin)?, control())
             .await
             .err()
             .ok_or("a refused host name must fail")?;
@@ -170,7 +164,7 @@ async fn without_a_policy_resolved_addresses_are_eligible_for_connection() -> Te
     assert_eq!(client.address_policy(), None);
     let origin = Origin::parse("https://localhost")?;
     let failure = client
-        .probe(&origin, control())
+        .execute(request(&origin)?, control())
         .await
         .err()
         .ok_or("the counting peer does not speak TLS")?;
@@ -184,7 +178,10 @@ async fn an_empty_resolution_stays_a_resolution_failure() -> TestResult {
     let (resolver, _) = scripted(vec![Vec::new()]);
     let client = client(resolver, Some(AddressPolicy::public_only()))?;
     let failure = client
-        .probe(&Origin::parse("https://empty.example")?, control())
+        .execute(
+            request(&Origin::parse("https://empty.example")?)?,
+            control(),
+        )
         .await
         .err()
         .ok_or("no address must fail")?;

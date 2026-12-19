@@ -486,21 +486,6 @@ impl Client {
         self.inner.behavior_identity
     }
 
-    /// Resolves, connects and verifies TLS/ALPN for this exact origin (a
-    /// loopback HTTP origin stops after the TCP connect).
-    ///
-    /// Sends no HTTP bytes, uses no idle pooled connection, and drops the fresh
-    /// connection after the handshake. No headers, credentials or request are built.
-    ///
-    /// # Errors
-    ///
-    /// Returns a closed transport failure on cancellation, deadline, DNS,
-    /// connection, TLS verification or unsupported ALPN.
-    pub async fn probe(&self, origin: &Origin, control: ExchangeControl) -> Result<(), Failure> {
-        let _ = self.connect_stream(origin, &control).await?;
-        Ok(())
-    }
-
     /// Performs exactly one physical HTTPS exchange.
     ///
     /// Each request opens a fresh connection. Nothing redirects or retries it.

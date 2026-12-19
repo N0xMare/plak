@@ -1,7 +1,6 @@
 //! Deterministic TLS mock-server tests for the physical HTTP transport.
 
 use std::error::Error;
-use std::future::Future as _;
 use std::io;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -21,7 +20,7 @@ use plakous_providers::transport::{
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ClientConfig, RootCertStore, ServerConfig};
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, ReadBuf};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -33,17 +32,23 @@ type TestError = Box<dyn Error + Send + Sync>;
 type TestResult<T = ()> = Result<T, TestError>;
 
 #[tokio::test]
-async fn reachability_probe_preserves_connect_io_cause() -> TestResult {
+async fn a_refused_connection_preserves_its_io_cause() -> TestResult {
     // A port whose listener was closed refuses immediately on Linux and macOS;
     // a bound socket that never listens is not refused on macOS (the SYN waits).
     let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
     let origin = Origin::parse(&format!("https://{closed}"))?;
-    let client = Client::new(Limits::default())?;
+    let limits = Limits::default();
+    let client = Client::new(limits.clone())?;
+    let request = make_request(
+        origin,
+        Method::GET,
+        "/",
+        HeaderMap::new(),
+        Bytes::new(),
+        &limits,
+    )?;
     let failure = client
-        .probe(
-            &origin,
-            ExchangeControl::new(Instant::now() + Duration::from_secs(5)),
-        )
+        .execute(request, control())
         .await
         .err()
         .ok_or("non-listening socket must refuse the TCP connection")?;
@@ -51,158 +56,6 @@ async fn reachability_probe_preserves_connect_io_cause() -> TestResult {
     assert_eq!(failure.transmission(), TransmissionFact::NotStarted);
     assert!(failure.os_error().is_some());
     assert!(failure.cause().is_some());
-    Ok(())
-}
-
-#[tokio::test]
-async fn reachability_probe_sends_zero_http_bytes() -> TestResult {
-    for alpn in [b"http/1.1".as_slice(), b"h2".as_slice()] {
-        let Endpoint {
-            listener,
-            acceptor,
-            client_config,
-            origin,
-        } = make_endpoint(&[alpn]).await?;
-        let mut server_config = acceptor.config().as_ref().clone();
-        // The probe closes as soon as its handshake succeeds; this peer must
-        // not need to flush post-handshake tickets before checking HTTP bytes.
-        server_config.send_tls13_tickets = 0;
-        let acceptor = TlsAcceptor::from(Arc::new(server_config));
-        let client = make_client(client_config, Limits::default())?.pooled();
-        let (signals, completions): (Vec<_>, Vec<_>) = (0..2).map(|_| oneshot::channel()).unzip();
-        let peer = tokio::spawn(async move {
-            let mut total = 0;
-            for done in completions {
-                let (stream, _) = listener.accept().await?;
-                let mut stream = acceptor
-                    .accept(ProbePeerIo {
-                        stream,
-                        done,
-                        sent_flight: false,
-                        probe_dropped: false,
-                    })
-                    .await?;
-                let mut bytes = [0; 512];
-                let count = match stream.read(&mut bytes).await {
-                    Ok(count) => count,
-                    Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => 0,
-                    Err(error) => return Err(error.into()),
-                };
-                total += count;
-            }
-            Ok::<_, TestError>(total)
-        });
-        for done in signals {
-            client
-                .probe(
-                    &origin,
-                    ExchangeControl::new(Instant::now() + Duration::from_secs(5)),
-                )
-                .await?;
-            done.send(()).map_err(|()| "probe peer stopped")?;
-        }
-        assert_eq!(
-            peer.await??,
-            0,
-            "probe must send no HTTP/1 head or HTTP/2 preface"
-        );
-    }
-    Ok(())
-}
-
-// Delay the client's Finished until the probe has dropped its connection.
-// A peer cannot rely on writing TLS 1.3 tickets after that teardown.
-struct ProbePeerIo {
-    stream: TcpStream,
-    done: oneshot::Receiver<()>,
-    sent_flight: bool,
-    probe_dropped: bool,
-}
-
-impl AsyncRead for ProbePeerIo {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        if self.sent_flight && !self.probe_dropped {
-            match Pin::new(&mut self.done).poll(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Ok(())) => self.probe_dropped = true,
-                Poll::Ready(Err(_)) => {
-                    return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
-                }
-            }
-        }
-        Pin::new(&mut self.stream).poll_read(cx, buf)
-    }
-}
-
-impl AsyncWrite for ProbePeerIo {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        if self.probe_dropped {
-            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
-        }
-        Pin::new(&mut self.stream).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let flushed = Pin::new(&mut self.stream).poll_flush(cx);
-        if matches!(flushed, Poll::Ready(Ok(()))) {
-            self.sent_flight = true;
-        }
-        flushed
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_shutdown(cx)
-    }
-}
-
-#[tokio::test]
-async fn reachability_probe_rejects_untrusted_tls_and_honors_cancellation() -> TestResult {
-    let Endpoint {
-        listener,
-        acceptor,
-        origin,
-        ..
-    } = make_endpoint(&[b"http/1.1"]).await?;
-    let client = Client::new(Limits::default())?;
-    let peer = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await?;
-        assert!(acceptor.accept(stream).await.is_err());
-        Ok::<_, TestError>(())
-    });
-    let failure = client
-        .probe(
-            &origin,
-            ExchangeControl::new(Instant::now() + Duration::from_secs(5)),
-        )
-        .await
-        .err()
-        .ok_or("probe admitted an untrusted certificate")?;
-    assert_eq!(failure.phase(), Phase::Tls);
-    assert_eq!(failure.transmission(), TransmissionFact::NotStarted);
-    peer.await??;
-    let cancellation = CancellationToken::new();
-    cancellation.cancel();
-    let failure = client
-        .probe(
-            &origin,
-            ExchangeControl::with_cancellation(
-                Instant::now() + Duration::from_secs(5),
-                cancellation,
-            ),
-        )
-        .await
-        .err()
-        .ok_or("probe ignored cancellation")?;
-    assert_eq!(failure.kind(), ErrorKind::Cancelled);
-    assert_eq!(failure.transmission(), TransmissionFact::NotStarted);
     Ok(())
 }
 
@@ -2715,8 +2568,16 @@ async fn an_address_policy_refuses_a_loopback_origin_before_connecting() -> Test
         Origin::parse(&format!("https://127.0.0.1:{port}"))?,
         Origin::parse(&format!("https://localhost:{port}"))?,
     ] {
+        let request = make_request(
+            origin,
+            Method::GET,
+            "/",
+            HeaderMap::new(),
+            Bytes::new(),
+            &Limits::default(),
+        )?;
         let failure = client
-            .probe(&origin, control())
+            .execute(request, control())
             .await
             .err()
             .ok_or("loopback must be refused")?;

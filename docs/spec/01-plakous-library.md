@@ -146,8 +146,7 @@ implementations. Portable gateway-custodied routes use host HTTP only to reach
 the credential gateway. They carry the exact upstream URL and a custodied
 credential field, not the upstream key, and cannot fall back to a direct
 exchange. Catalog reads retain the same bounds as native; the codec and
-dispatch still own admission, retry, SSE and usage. Native connection probes
-and hosted retrieval side requests are not available on those routes.
+dispatch still own admission, retry, SSE and usage.
 
 The example-only direct wasm Responses lane accepts host HTTP. The bridge
 pulls one chunk at a time, drops the exchange on abandonment, does not infer
