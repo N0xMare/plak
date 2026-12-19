@@ -330,16 +330,15 @@ fn counter_successor_ok(
     }) else {
         return false;
     };
-    let Some(root) = ledger.operations().into_iter().find(|record| matches!(record.kind(), crate::DurableOperationKind::Command { turn_id: Some(turn) } if *turn == *turn_id)) else { return false; };
-    root.request().bytes() == command.command_component().bytes()
-        && match (prior.operation(root.operation_id()), root.state()) {
-            (
-                None,
-                crate::DurableOperationState::Prepared | crate::DurableOperationState::Dispatched,
-            ) => true,
-            (Some(before), crate::DurableOperationState::Dispatched) => {
-                before.class() == OperationClass::Prepared
-            }
-            _ => false,
+    let Some(root) = ledger.command_operation(command).filter(|record| matches!(record.kind(), crate::DurableOperationKind::Command { turn_id: Some(turn) } if *turn == *turn_id)) else { return false; };
+    match (prior.operation(root.operation_id()), root.state()) {
+        (
+            None,
+            crate::DurableOperationState::Prepared | crate::DurableOperationState::Dispatched,
+        ) => true,
+        (Some(before), crate::DurableOperationState::Dispatched) => {
+            before.class() == OperationClass::Prepared
         }
+        _ => false,
+    }
 }

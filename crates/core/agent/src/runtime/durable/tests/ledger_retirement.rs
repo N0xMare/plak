@@ -123,7 +123,7 @@ impl plakous_tools::ToolExecutor for CountingProbe {
     }
 }
 
-fn probe_registry(
+pub(super) fn probe_registry(
     probe: Arc<dyn plakous_tools::ToolExecutor>,
     concurrency: ToolConcurrency,
     effect: ToolEffect,

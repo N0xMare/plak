@@ -268,6 +268,10 @@ impl Driver {
                     .map(|error| rejection_code(error.kind()))
                     .transpose()?,
             )
+            .and_then(|record| match operation_id {
+                Some(operation_id) => record.with_op(operation_id.0),
+                None => Ok(record),
+            })
             .map_err(runtime_manifest_error)?;
             let mut ledger = manifest
                 .ledger()

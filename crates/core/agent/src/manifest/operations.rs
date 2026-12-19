@@ -37,7 +37,23 @@ impl DurableCommandRecord {
             command,
             disposition,
             rejection_code,
+            op: None,
         })
+    }
+
+    /// Links an accepted command to the operation it admitted.
+    pub(crate) fn with_op(mut self, op: u64) -> Result<Self, StateError> {
+        if op == 0 || self.disposition != DurableCommandDisposition::Accepted {
+            return Err(StateError::InvalidLedger);
+        }
+        self.op = Some(op);
+        Ok(self)
+    }
+
+    /// The operation this command admitted, when it was accepted.
+    #[must_use]
+    pub(crate) const fn op(&self) -> Option<u64> {
+        self.op
     }
 
     /// Returns the stable command identity.

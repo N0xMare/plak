@@ -255,18 +255,55 @@ pub enum DurableCommandDisposition {
     Rejected,
 }
 
-checked_record! {
-    /// Reconstruction-complete command ledger record.
-    #[derive(Clone, Debug, Eq, PartialEq)]
-    pub struct DurableCommandRecord {
-        command_id: String,
-        sequence: u64,
-        turn_id: Option<TurnId>,
-        binding: Digest,
-        command: ReconstructiveComponent,
-        disposition: DurableCommandDisposition,
-        rejection_code: Option<String>,
-    } => new
+/// Reconstruction-complete command ledger record.
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+pub struct DurableCommandRecord {
+    command_id: String,
+    sequence: u64,
+    turn_id: Option<TurnId>,
+    binding: Digest,
+    command: ReconstructiveComponent,
+    disposition: DurableCommandDisposition,
+    rejection_code: Option<String>,
+    /// The operation an accepted command admitted. The store keeps it in the
+    /// row's `op_id` column, not in the receipt body.
+    #[serde(skip)]
+    op: Option<u64>,
+}
+
+impl<'de> serde::Deserialize<'de> for DurableCommandRecord {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            command_id: String,
+            sequence: u64,
+            turn_id: Option<TurnId>,
+            binding: Digest,
+            command: ReconstructiveComponent,
+            disposition: DurableCommandDisposition,
+            rejection_code: Option<String>,
+        }
+        let Fields {
+            command_id,
+            sequence,
+            turn_id,
+            binding,
+            command,
+            disposition,
+            rejection_code,
+        } = Fields::deserialize(deserializer)?;
+        Self::new(
+            command_id,
+            sequence,
+            turn_id,
+            binding,
+            command,
+            disposition,
+            rejection_code,
+        )
+        .map_err(serde::de::Error::custom)
+    }
 }
 
 /// Exact stable root shared by model requests and durable runtime operations.

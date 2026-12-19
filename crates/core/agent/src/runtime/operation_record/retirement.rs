@@ -71,21 +71,14 @@ fn retire_at(
         return Ok(ledger.clone());
     }
     let commands = retained_command_sequences(ledger, turn, owned);
-    let receipts = ledger
-        .operations()
-        .into_iter()
-        .filter(|record| {
-            !remove.contains(&record.operation_id())
-                && matches!(record.kind(), DurableOperationKind::Command { .. })
-        })
-        .map(|record| record.request().bytes())
-        .collect::<BTreeSet<_>>();
     let mut retained = ledger
         .retained(
             RetentionAnchor::ExistingHighest,
             |command| {
                 commands.contains(&command.sequence())
-                    || receipts.contains(command.command_component().bytes())
+                    || ledger
+                        .command_operation(command)
+                        .is_some_and(|record| !remove.contains(&record.operation_id()))
             },
             |record| !remove.contains(&record.operation_id()),
         )
@@ -121,20 +114,14 @@ fn retained_command_sequences(
         .rev()
         .find(|command| is_accepted_root(command))
         .map(|command| command.sequence());
-    let unsettled = ledger
-        .operations()
-        .into_iter()
-        .filter(|record| {
-            matches!(record.kind(), DurableOperationKind::Command { .. }) && !record.is_folded()
-        })
-        .map(|record| record.request().bytes())
-        .collect::<BTreeSet<_>>();
     commands
         .iter()
         .enumerate()
         .filter(|(index, command)| {
             *index >= first
-                || unsettled.contains(command.command_component().bytes())
+                || ledger
+                    .command_operation(command)
+                    .is_some_and(|record| !record.is_folded())
                 || is_accepted_root(command)
                     && (Some(command.sequence()) == latest
                         || command
@@ -226,18 +213,11 @@ fn preserves_command_readers(
         .iter()
         .map(|command| command.sequence())
         .collect::<BTreeSet<_>>();
-    let requests = retained
-        .operations()
-        .into_iter()
-        .filter(|record| matches!(record.kind(), DurableOperationKind::Command { .. }))
-        .map(|record| record.request().bytes())
-        .collect::<BTreeSet<_>>();
     source
         .commands()
         .iter()
         .filter(|command| {
-            required.contains(&command.sequence())
-                || requests.contains(command.command_component().bytes())
+            required.contains(&command.sequence()) || retained.command_operation(command).is_some()
         })
         .all(|command| kept.contains(&command.sequence()))
 }
@@ -262,7 +242,7 @@ fn frontier(
     let receipts = commands
         .iter()
         .filter(|command| kept_commands.contains(&command.sequence()))
-        .map(|command| command.command_component().bytes())
+        .filter_map(|command| command.op())
         .collect::<BTreeSet<_>>();
     let root = records
         .iter()
@@ -277,7 +257,7 @@ fn frontier(
             || matches!(record.kind(), DurableOperationKind::ProcessSession { .. })
             || matches!(record.kind(), DurableOperationKind::Command { .. })
                 && (Some(record.operation_id()) == root
-                    || receipts.contains(record.request().bytes()))
+                    || receipts.contains(&record.operation_id()))
             || matches!(record.kind(), DurableOperationKind::Provider {
                 root: ModelOperationRoot::Turn(root), .. } if *root == turn)
         {

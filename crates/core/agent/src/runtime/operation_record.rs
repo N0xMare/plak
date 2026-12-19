@@ -4,8 +4,7 @@ use crate::runtime::continuation::runtime_component;
 use crate::runtime::driver::DurableEffectIntentEnvelope;
 use crate::runtime::terminal::DurableAgentError;
 use crate::runtime::{
-    DurableActorCommandEffect, DurableCommandEnvelope, OperationId, ToolExecutionResult,
-    TurnRecoveryOperationId,
+    DurableActorCommandEffect, OperationId, ToolExecutionResult, TurnRecoveryOperationId,
 };
 use crate::{
     AgentError, AgentErrorKind, DriverState, DurableCommandDisposition, DurableCommandRecord,
@@ -317,17 +316,14 @@ pub(crate) fn working_lifecycle_for_root(
                     else {
                         return None;
                     };
+                    let command = ledger.operation_command(record)?;
                     if record.class() != OperationClass::Prepared
-                        || !ledger.commands().into_iter().any(|command| {
-                            command.turn_id() == Some(*turn)
-                                && is_accepted_root(command)
-                                && command.command_component().bytes() == record.request().bytes()
-                        })
+                        || command.turn_id() != Some(*turn)
+                        || !is_accepted_root(command)
                     {
                         return None;
                     }
-                    let envelope: DurableCommandEnvelope =
-                        serde_json::from_slice(record.request().bytes()).ok()?;
+                    let envelope = command.envelope()?;
                     let follow_up =
                         super::feed_views::command_frame(&mut envelope.canonical_input.as_slice())?
                             == b"follow-up";
@@ -642,8 +638,7 @@ fn completed_provider_response(record: &DurableOperationRecord) -> bool {
 /// Whether a command admitted a root turn.
 pub(in crate::runtime) fn is_accepted_root(command: &DurableCommandRecord) -> bool {
     command.disposition() == DurableCommandDisposition::Accepted
-        && serde_json::from_slice::<DurableCommandEnvelope>(command.command_component().bytes())
-            .is_ok_and(|envelope| matches!(envelope.effect, DurableActorCommandEffect::Root))
+        && matches!(command.effect(), Some(DurableActorCommandEffect::Root))
 }
 
 /// Whether an operation is the accepted steer queued for `turn_id`.
@@ -653,20 +648,17 @@ pub(in crate::runtime) fn pending_steering(
     turn_id: TurnId,
 ) -> bool {
     record.turn() == Some(turn_id)
-        && checkpoint.ledger().commands().into_iter().any(|command| {
-            command.turn_id() == Some(turn_id)
-                && command.disposition() == DurableCommandDisposition::Accepted
-                && command.command_component().bytes() == record.request().bytes()
-                && serde_json::from_slice::<DurableCommandEnvelope>(
-                    command.command_component().bytes(),
-                )
-                .is_ok_and(|envelope| {
-                    matches!(
-                        envelope.effect,
-                        DurableActorCommandEffect::SteerQueued { .. }
+        && checkpoint
+            .ledger()
+            .operation_command(record)
+            .is_some_and(|command| {
+                command.turn_id() == Some(turn_id)
+                    && command.disposition() == DurableCommandDisposition::Accepted
+                    && matches!(
+                        command.effect(),
+                        Some(DurableActorCommandEffect::SteerQueued { .. })
                     )
-                })
-        })
+            })
 }
 
 /// Whether a prepared command operation is a root queued behind `active_turn`.
@@ -683,11 +675,10 @@ pub(in crate::runtime) fn queued_root(
     };
     *turn_id != active_turn
         && record.class() == OperationClass::Prepared
-        && checkpoint.ledger().commands().into_iter().any(|command| {
-            command.turn_id() == Some(*turn_id)
-                && is_accepted_root(command)
-                && record.request().bytes() == command.command_component().bytes()
-        })
+        && checkpoint
+            .ledger()
+            .operation_command(record)
+            .is_some_and(|command| command.turn_id() == Some(*turn_id) && is_accepted_root(command))
 }
 
 pub(super) fn effect_operation_intent_digest(

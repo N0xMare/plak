@@ -172,6 +172,31 @@ impl RuntimeOperationLedger {
         Some(self.operations[index].record())
     }
 
+    /// The operation an accepted command admitted, while the ledger keeps it.
+    pub(crate) fn command_operation(
+        &self,
+        command: &DurableCommandRecord,
+    ) -> Option<&DurableOperationRecord> {
+        command
+            .op()
+            .and_then(|op| self.operation(op))
+            .filter(|record| matches!(record.kind(), DurableOperationKind::Command { .. }))
+    }
+
+    /// The command that admitted a command operation.
+    pub(crate) fn operation_command(
+        &self,
+        record: &DurableOperationRecord,
+    ) -> Option<&DurableCommandRecord> {
+        if !matches!(record.kind(), DurableOperationKind::Command { .. }) {
+            return None;
+        }
+        self.commands
+            .iter()
+            .map(Arc::as_ref)
+            .find(|command| command.op() == Some(record.operation_id()))
+    }
+
     pub(crate) fn command_count(&self) -> usize {
         self.commands.len()
     }
@@ -330,8 +355,8 @@ impl RuntimeOperationLedger {
             proof.owned.iter().all(|turn| {
                 let Some(root) = proof.source.operations.iter().find(|record| matches!(record.kind(), DurableOperationKind::Command { turn_id: Some(bound) } if bound == turn)) else { return false; };
                 self.operation(root.operation_id()).is_some()
-                    && proof.source.commands.iter().find(|command| command.turn_id() == Some(*turn) && command.command_component().bytes() == root.request().bytes())
-                        .is_some_and(|command| self.commands.contains(command))
+                    && proof.source.operation_command(root.record())
+                        .is_some_and(|command| command.turn_id() == Some(*turn) && self.commands.iter().any(|kept| kept.as_ref() == command))
             })
         })
     }

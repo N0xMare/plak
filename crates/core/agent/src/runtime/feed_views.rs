@@ -71,8 +71,9 @@ fn command_kind(mut canonical: &[u8]) -> Result<FeedCommandKind, AgentError> {
 }
 
 fn command_envelope(record: &DurableCommandRecord) -> Result<DurableCommandEnvelope, AgentError> {
-    serde_json::from_slice(record.command_component().bytes())
-        .map_err(|_| integrity("durable command receipt bytes could not be reconstructed"))
+    record
+        .envelope()
+        .ok_or_else(|| integrity("durable command receipt bytes could not be reconstructed"))
 }
 
 /// What an effect's committed call block says about the call.
@@ -127,14 +128,7 @@ pub(crate) fn command_operation_id(
 ) -> Option<u64> {
     successor
         .ledger()
-        .operations()
-        .into_iter()
-        // The command's operation was just appended: search newest first.
-        .rev()
-        .find(|record| {
-            matches!(record.kind(), crate::DurableOperationKind::Command { .. })
-                && record.request().bytes() == command.command_component().bytes()
-        })
+        .command_operation(command)
         .map(DurableOperationRecord::operation_id)
 }
 
@@ -307,12 +301,14 @@ pub(crate) fn command_operation(
     else {
         return Ok(CommandOperation::Other);
     };
-    let commands = successor.ledger().commands();
-    let Some(command) = commands.into_iter().find(|command| {
-        command.turn_id() == Some(*turn_id)
-            && command.disposition() == DurableCommandDisposition::Accepted
-            && command.command_component().bytes() == record.request().bytes()
-    }) else {
+    let Some(command) = successor
+        .ledger()
+        .operation_command(record)
+        .filter(|command| {
+            command.turn_id() == Some(*turn_id)
+                && command.disposition() == DurableCommandDisposition::Accepted
+        })
+    else {
         return Ok(CommandOperation::Other);
     };
     match command_envelope(command)?.effect {
@@ -458,25 +454,19 @@ fn operation_call(
                     .cloned()
             })))
         }
-        crate::DurableOperationKind::Command { turn_id: Some(_) } => {
-            checkpoint
-                .and_then(|state| {
-                    state.ledger().commands().into_iter().find(|command| {
-                        command.command_component().bytes() == record.request().bytes()
-                    })
-                })
-                .map(command_envelope)
-                .transpose()?
-                .filter(|envelope| {
-                    matches!(
-                        envelope.effect,
-                        DurableActorCommandEffect::SteerQueued { .. }
-                    )
-                })
-                .map(|envelope| steer_text(&envelope.canonical_input))
-                .transpose()?
-                .map(FeedOperationCall::Steer)
-        }
+        crate::DurableOperationKind::Command { turn_id: Some(_) } => checkpoint
+            .and_then(|state| state.ledger().operation_command(record))
+            .map(command_envelope)
+            .transpose()?
+            .filter(|envelope| {
+                matches!(
+                    envelope.effect,
+                    DurableActorCommandEffect::SteerQueued { .. }
+                )
+            })
+            .map(|envelope| steer_text(&envelope.canonical_input))
+            .transpose()?
+            .map(FeedOperationCall::Steer),
         _ => None,
     })
 }

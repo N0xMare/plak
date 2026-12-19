@@ -840,6 +840,17 @@ struct DurableCommandEnvelope {
     rejection: Option<DurableControlRejection>,
 }
 
+impl crate::DurableCommandRecord {
+    /// The receipt's envelope, or `None` when its bytes are not one.
+    fn envelope(&self) -> Option<DurableCommandEnvelope> {
+        serde_json::from_slice(self.command_component().bytes()).ok()
+    }
+
+    fn effect(&self) -> Option<DurableActorCommandEffect> {
+        self.envelope().map(|envelope| envelope.effect)
+    }
+}
+
 mod command_bytes {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use serde::{Deserialize, Deserializer, Serializer};

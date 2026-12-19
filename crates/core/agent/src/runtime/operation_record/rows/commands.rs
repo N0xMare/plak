@@ -3,9 +3,8 @@
 //! because both commands name the same turn.
 
 use super::{
-    AgentError, BTreeMap, BTreeSet, CommandId, DurableCommandDisposition, DurableCommandRecord,
-    Kind, Record, RootId, RowDelta, RuntimeOperationLedger, State, Stored, corrupt, encode,
-    is_accepted_root,
+    AgentError, BTreeSet, CommandId, DurableCommandDisposition, DurableCommandRecord, Kind, Record,
+    RootId, RowDelta, RuntimeOperationLedger, State, Stored, corrupt, encode, is_accepted_root,
 };
 use crate::session::rows::{AttemptPhase, CommandRow, OpenRoot};
 
@@ -33,39 +32,6 @@ fn counter(ledger: &RuntimeOperationLedger, command: &DurableCommandRecord) -> u
         .map_or(0, |(_, count)| count)
 }
 
-// Command inputs exclude caller ids. Pair equal inputs in allocation order,
-// newest first, because retention can discard old finalized control operations.
-fn associations(ledger: &RuntimeOperationLedger) -> BTreeMap<u64, &Record> {
-    let mut requests = BTreeMap::<_, Vec<_>>::new();
-    for record in ledger.operations() {
-        if matches!(record.kind(), Kind::Command { .. }) {
-            requests
-                .entry(record.request().bytes())
-                .or_default()
-                .push(record);
-        }
-    }
-    ledger
-        .commands()
-        .into_iter()
-        .rev()
-        .filter_map(|command| {
-            if command.disposition() == DurableCommandDisposition::Rejected {
-                return None;
-            }
-            let matches = requests.get_mut(command.command_component().bytes())?;
-            let index = if is_accepted_root(command) {
-                matches
-                    .iter()
-                    .rposition(|r| r.root() == command.turn_id().map(RootId::Turn))?
-            } else {
-                matches.len().checked_sub(1)?
-            };
-            Some((command.sequence(), matches.remove(index)))
-        })
-        .collect()
-}
-
 pub(super) fn append(
     rows: &mut Vec<RowDelta>,
     before: &RuntimeOperationLedger,
@@ -85,9 +51,12 @@ pub(super) fn append(
             ));
         }
     }
-    let associated = associations(ledger);
     for command in commands {
-        let operation = associated.get(&command.sequence()).copied();
+        // Retention may have dropped a finalized control's operation.
+        let operation = command
+            .op()
+            .and_then(|op| ledger.operation(op))
+            .filter(|record| matches!(record.kind(), Kind::Command { .. }));
         let retired = counter(ledger, command);
         if command.sequence() <= last
             && counter(before, command) == retired

@@ -68,12 +68,13 @@ pub(super) fn abandonment_fold(
     };
     require_readable_provider_records(ledger, turn_id)?;
     let root_command = root_turn_command(ledger, turn_id)?;
-    let root_dispatched = ledger.operations().into_iter().any(|record| {
-        matches!(record.kind(), DurableOperationKind::Command { turn_id: Some(bound) }
+    let root_dispatched = ledger
+        .command_operation(root_command)
+        .is_some_and(|record| {
+            matches!(record.kind(), DurableOperationKind::Command { turn_id: Some(bound) }
             if *bound == turn_id)
-            && record.request().bytes() == root_command.command_component().bytes()
-            && record.class() == OperationClass::Dispatched
-    });
+                && record.class() == OperationClass::Dispatched
+        });
     let mut provider_operations = Vec::with_capacity(obligations.len());
     let mut settled_operations = Vec::with_capacity(obligations.len());
     let mut uncommitted_effect_operations = Vec::new();
@@ -214,9 +215,8 @@ pub(super) fn abandonment_fold(
                         record.state(),
                         DurableOperationState::Prepared | DurableOperationState::Dispatched
                     )
-                    && root_turn_command(ledger, turn_id).is_ok_and(|command| {
-                        record.request().bytes() == command.command_component().bytes()
-                    })
+                    && root_turn_command(ledger, turn_id)
+                        .is_ok_and(|command| command.op() == Some(record.operation_id()))
             })
     });
     let tool_round_completed = match root_operation {

@@ -1,15 +1,15 @@
 use super::{
     ActorCommandEffect, AgentError, AgentErrorKind, Arc, BTreeMap, CommandAck, CommandId,
     CommandLedgerEntry, CompiledProviderConfiguration, Digest, DigestDomain, DriverState,
-    DurableCommandDisposition, DurableCommandEnvelope, DurableCommandRecord, DurableOperationKind,
-    DurableOperationState, DurableTerminalResultRecord, FrozenToolExposureDescriptor,
-    FrozenToolProjectionDescriptorV2, FrozenToolRegistry, FrozenToolRegistryDescriptor,
-    LanguageModel, RuntimeLifecycle, RuntimeOperationLedger, RuntimeRevalidationWitness,
-    RuntimeWorkingRoot, TOOL_EXPOSURE_DESCRIPTOR_CODEC_REVISION,
-    TOOL_EXPOSURE_DESCRIPTOR_V2_CODEC_REVISION, TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION,
-    TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION, TerminalRecordRejection, Timestamp,
-    ToolBindingError, ToolExecutorBindings, ToolPresentation, ToolRuntime, WorkspacePolicy,
-    actor_command_effect, control_error_from_durable, read_terminal_result_record,
+    DurableCommandDisposition, DurableCommandRecord, DurableOperationKind, DurableOperationState,
+    DurableTerminalResultRecord, FrozenToolExposureDescriptor, FrozenToolProjectionDescriptorV2,
+    FrozenToolRegistry, FrozenToolRegistryDescriptor, LanguageModel, RuntimeLifecycle,
+    RuntimeOperationLedger, RuntimeRevalidationWitness, RuntimeWorkingRoot,
+    TOOL_EXPOSURE_DESCRIPTOR_CODEC_REVISION, TOOL_EXPOSURE_DESCRIPTOR_V2_CODEC_REVISION,
+    TOOL_REGISTRY_DESCRIPTOR_CODEC_REVISION, TOOL_REGISTRY_DESCRIPTOR_V2_CODEC_REVISION,
+    TerminalRecordRejection, Timestamp, ToolBindingError, ToolExecutorBindings, ToolPresentation,
+    ToolRuntime, WorkspacePolicy, actor_command_effect, control_error_from_durable,
+    read_terminal_result_record,
 };
 
 pub(in crate::runtime) fn runtime_revalidation_witness(
@@ -73,13 +73,12 @@ pub(in crate::runtime) fn rehydrate_runtime_indexes(
                 "durable command identity could not be reconstructed",
             )
         })?;
-        let envelope: DurableCommandEnvelope =
-            serde_json::from_slice(record.command_component().bytes()).map_err(|_| {
-                AgentError::new(
-                    AgentErrorKind::Session,
-                    "durable command receipt bytes could not be reconstructed",
-                )
-            })?;
+        let envelope = record.envelope().ok_or_else(|| {
+            AgentError::new(
+                AgentErrorKind::Session,
+                "durable command receipt bytes could not be reconstructed",
+            )
+        })?;
         let reconstructed = Digest::sha256(DigestDomain::Blob, 1, &[&envelope.canonical_input])
             .map_err(|_| {
                 AgentError::new(
@@ -129,9 +128,8 @@ pub(in crate::runtime) fn rehydrate_runtime_indexes(
         // Queued follow-up roots have receipts but no terminal yet; the reopen's
         // abandonment publisher closes them before ordinary admission resumes.
         let queued_followup = active_turn.is_some_and(|turn_id| {
-            ledger.operations().into_iter().any(|operation| {
-                operation.request().bytes() == record.command_component().bytes()
-                    && crate::runtime::operation_record::queued_root(authority, operation, turn_id)
+            ledger.command_operation(record).is_some_and(|operation| {
+                crate::runtime::operation_record::queued_root(authority, operation, turn_id)
             })
         });
         let terminal = if matches!(effect, ActorCommandEffect::Root)
@@ -177,7 +175,7 @@ pub(in crate::runtime) fn terminal_record_for_command(
     // changed shape.
     let mut rejection = None;
     let terminal = ledger
-        .operations()
+        .command_operation(command)
         .into_iter()
         .filter(|operation| {
             matches!(
@@ -185,7 +183,7 @@ pub(in crate::runtime) fn terminal_record_for_command(
                 DurableOperationKind::Command {
                     turn_id: Some(operation_turn)
                 } if *operation_turn == turn_id
-            ) && operation.request().bytes() == command.command_component().bytes()
+            )
         })
         .find_map(|operation| match operation.state() {
             DurableOperationState::Finalized(evidence) => {

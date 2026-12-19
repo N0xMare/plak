@@ -27,7 +27,7 @@ use crate::runtime::operation_record::{
 use crate::runtime::terminal::{
     DurableTerminalResultRecord, TerminalRecordRejection, read_terminal_result_record,
 };
-use crate::runtime::{CommandLedgerEntry, DurableCommandEnvelope, OperationId, ToolPresentation};
+use crate::runtime::{CommandLedgerEntry, OperationId, ToolPresentation};
 use crate::tool_runtime::ToolRuntime;
 use crate::{
     ActorCommandEffect, AgentError, AgentErrorKind, BindingReference, CommandAck, CommandId,

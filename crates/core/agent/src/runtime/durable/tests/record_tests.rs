@@ -168,7 +168,8 @@ fn an_earlier_candidates_terminal_record_reopens_and_a_broken_one_says_why() -> 
         runtime_component(RuntimeComponentKind::Command, command_bytes.clone())?,
         DurableCommandDisposition::Accepted,
         None,
-    )?;
+    )?
+    .with_op(1)?;
     let terminal_bytes = |usage: TurnUsage| -> TestResult<Vec<u8>> {
         let pending = PendingTerminalResultRecord {
             remedy: None,

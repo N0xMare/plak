@@ -108,7 +108,7 @@ pub(super) fn validate_hosted_frame(
         || command.disposition() != DurableCommandDisposition::Accepted
         || !matches!(root_operation.kind(), DurableOperationKind::Command { turn_id: Some(id) } if id == turn_id)
         || root_operation.class() != OperationClass::Dispatched
-        || root_operation.request().bytes() != command.command_component().bytes()
+        || command.op() != Some(root_operation.operation_id())
     {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     }

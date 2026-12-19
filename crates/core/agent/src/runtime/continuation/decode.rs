@@ -102,7 +102,7 @@ pub(in crate::runtime) fn decode_await_effect_decision_continuation(
             } if *operation_turn == *turn_id
         )
         || root_operation.class() != OperationClass::Dispatched
-        || root_operation.request().bytes() != root_command.command_component().bytes()
+        || root_command.op() != Some(root_operation.operation_id())
     {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     }

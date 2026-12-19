@@ -26,7 +26,7 @@ pub(in crate::runtime) fn retirement_fixture(
     decision: RoundDecision,
 ) -> TestResult<(RuntimeOperationLedger, TurnId)> {
     let turn = TurnId::try_from(uuid::Uuid::from_u128(0x99))?;
-    let command = super::super::tests::root_command(1, turn)?;
+    let command = super::super::tests::root_command(1, turn)?.with_op(1)?;
     let root = DurableOperationRecord::new(
         1,
         DurableOperationKind::Command {
@@ -578,15 +578,15 @@ fn retirement_pins_three_failed_pairs_latest_success_and_distinct_harness_pair()
 fn retirement_keeps_receipt_controls_and_owned_roots_outside_the_window() -> TestResult {
     let (ledger, turn) = retirement_fixture(100, RoundDecision::Continue)?;
     let owned = TurnId::try_from(uuid::Uuid::from_u128(0x900))?;
-    let receipt = super::super::tests::root_command(2, owned)?;
+    let receipt = super::super::tests::root_command(2, owned)?.with_op(2)?;
     let mut commands = vec![ledger.commands()[0].clone(), receipt.clone()];
     for sequence in 3..=260 {
         commands.push(super::super::tests::rejected_command(sequence)?);
     }
     let latest = TurnId::try_from(uuid::Uuid::from_u128(0x905))?;
-    commands[3] = super::super::tests::root_command(4, latest)?;
-    commands[2] = steering_receipt(3, turn)?;
-    commands[259] = steering_receipt(260, turn)?;
+    commands[3] = super::super::tests::root_command(4, latest)?.with_op(4)?;
+    commands[2] = steering_receipt(3, turn)?.with_op(3)?;
+    commands[259] = steering_receipt(260, turn)?.with_op(20)?;
     let records = ledger
         .operations()
         .into_iter()
@@ -714,7 +714,7 @@ fn steering_receipt(sequence: u64, turn_id: TurnId) -> TestResult<crate::Durable
 #[test]
 fn retirement_keeps_steering_references_and_their_receipts_beyond_the_window() -> TestResult {
     let (ledger, turn) = retirement_fixture(100, RoundDecision::Continue)?;
-    let control = steering_receipt(2, turn)?;
+    let control = steering_receipt(2, turn)?.with_op(2)?;
     let mut commands = vec![ledger.commands()[0].clone(), control.clone()];
     for sequence in 3..=260 {
         commands.push(super::super::tests::rejected_command(sequence)?);

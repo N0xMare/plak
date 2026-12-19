@@ -157,9 +157,8 @@ pub(crate) fn operation_rows(
                 || ledger.commands().into_iter().any(|c| {
                     c.turn_id() == Some(*turn)
                         && is_accepted_root(c)
-                        && ledger.operations().into_iter().any(|r| {
+                        && ledger.command_operation(c).is_some_and(|r| {
                             matches!(r.kind(), Kind::Command { turn_id: Some(id) } if id == turn)
-                                && r.request().bytes() == c.command_component().bytes()
                                 && !matches!(r.state(), State::Finalized(_))
                         })
                 })
@@ -328,6 +327,10 @@ impl RuntimeOperationLedger {
                 {
                     return Err(corrupt());
                 }
+                let receipt = match row.op {
+                    Some(op) => Box::new(receipt.with_op(op).map_err(|_| corrupt())?),
+                    None => receipt,
+                };
                 if retired != 0 {
                     if !is_accepted_root(&receipt) {
                         return Err(corrupt());

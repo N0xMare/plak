@@ -765,7 +765,7 @@ fn an_unsettled_idle_control_is_dropped_on_reopen_and_kept_live() -> TestResult 
     // Idle admission publishes the control's receipt with its operation
     // still prepared, working on the run's turn until completion folds it.
     let prior = quiescent("idle-control")?;
-    let receipt = command_record("shutdown", 1)?;
+    let receipt = command_record("shutdown", 1)?.with_op(1)?;
     let control = DurableOperationRecord::new(
         1,
         DurableOperationKind::Command { turn_id: None },

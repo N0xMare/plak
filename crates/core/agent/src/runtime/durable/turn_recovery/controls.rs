@@ -6,7 +6,7 @@ use super::{
     RuntimeComponentKind, RuntimeOperationLedger, SessionStoreError, TurnId, runtime_component,
     runtime_manifest_error,
 };
-use crate::runtime::{DurableActorCommandEffect, DurableCommandEnvelope};
+use crate::runtime::DurableActorCommandEffect;
 
 pub(super) const STEERING_NOT_APPLIED: &[u8] = b"steering-not-applied-turn-ended";
 
@@ -16,25 +16,23 @@ pub(super) fn same_turn_control(
     turn_id: TurnId,
 ) -> bool {
     matches!(record.kind(), DurableOperationKind::Command { turn_id: Some(bound) } if *bound == turn_id)
-        && ledger.commands().into_iter().any(|command| {
+        && ledger.operation_command(record).is_some_and(|command| {
             command.turn_id() == Some(turn_id)
                 && command.disposition() == DurableCommandDisposition::Accepted
-                && command.command_component().bytes() == record.request().bytes()
-                && serde_json::from_slice::<DurableCommandEnvelope>(record.request().bytes())
-                    .is_ok_and(|envelope| {
-                        envelope.version == 1
-                            && envelope.rejection.is_none()
-                            && matches!(
-                                envelope.effect,
-                                DurableActorCommandEffect::SteerQueued { position: 1.. }
-                                    | DurableActorCommandEffect::CancelRequested
-                                    | DurableActorCommandEffect::CancelAlreadyRequested
-                                    | DurableActorCommandEffect::CancelAlreadyTerminal
-                                    | DurableActorCommandEffect::EffectDecisionAllowed
-                                    | DurableActorCommandEffect::EffectDecisionDenied
-                                    | DurableActorCommandEffect::Shutdown
-                            )
-                    })
+                && command.envelope().is_some_and(|envelope| {
+                    envelope.version == 1
+                        && envelope.rejection.is_none()
+                        && matches!(
+                            envelope.effect,
+                            DurableActorCommandEffect::SteerQueued { position: 1.. }
+                                | DurableActorCommandEffect::CancelRequested
+                                | DurableActorCommandEffect::CancelAlreadyRequested
+                                | DurableActorCommandEffect::CancelAlreadyTerminal
+                                | DurableActorCommandEffect::EffectDecisionAllowed
+                                | DurableActorCommandEffect::EffectDecisionDenied
+                                | DurableActorCommandEffect::Shutdown
+                        )
+                })
         })
 }
 
@@ -44,13 +42,11 @@ pub(in crate::runtime) fn has_unapplied_steering(
 ) -> bool {
     ledger.operations().into_iter().any(|record| {
         same_turn_control(ledger, record, turn_id)
-            && serde_json::from_slice::<DurableCommandEnvelope>(record.request().bytes()).is_ok_and(
-                |envelope| {
-                    matches!(
-                        envelope.effect,
-                        DurableActorCommandEffect::SteerQueued { .. }
-                    )
-                },
+            && matches!(
+                ledger
+                    .operation_command(record)
+                    .and_then(crate::DurableCommandRecord::effect),
+                Some(DurableActorCommandEffect::SteerQueued { .. })
             )
             && matches!(record.state(),
                 DurableOperationState::Finalized(evidence)
@@ -82,13 +78,12 @@ pub(super) fn settle_control(
     record: &DurableOperationRecord,
     checkpoint_id: CheckpointId,
 ) -> Result<RuntimeOperationLedger, AgentError> {
-    let steering = serde_json::from_slice::<DurableCommandEnvelope>(record.request().bytes())
-        .is_ok_and(|envelope| {
-            matches!(
-                envelope.effect,
-                DurableActorCommandEffect::SteerQueued { .. }
-            )
-        });
+    let steering = matches!(
+        ledger
+            .operation_command(record)
+            .and_then(crate::DurableCommandRecord::effect),
+        Some(DurableActorCommandEffect::SteerQueued { .. })
+    );
     let evidence = runtime_component(
         RuntimeComponentKind::Operation,
         if steering {

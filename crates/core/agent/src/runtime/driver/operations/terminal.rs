@@ -384,6 +384,7 @@ impl Driver {
                 DurableCommandDisposition::Accepted,
                 None,
             )
+            .and_then(|command| command.with_op(cancel_operation.0))
             .map_err(runtime_manifest_error)?;
             let cancel_operation = DurableOperationRecord::new(
                 cancel_operation.0,

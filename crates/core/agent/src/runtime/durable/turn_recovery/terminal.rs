@@ -46,15 +46,14 @@ pub(super) fn local_terminal_from_ledger(
     require_readable_provider_records(ledger, *turn_id)?;
     let root_command = root_turn_command(ledger, *turn_id)?;
     let root_operation = ledger
-        .operations()
-        .into_iter()
-        .find(|record| {
+        .command_operation(root_command)
+        .filter(|record| {
             matches!(
                 record.kind(),
                 DurableOperationKind::Command {
                     turn_id: Some(operation_turn)
                 } if operation_turn == turn_id
-            ) && record.request().bytes() == root_command.command_component().bytes()
+            )
         })
         .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
     if !allow_uncertain_siblings && root_operation.class() == OperationClass::Dispatched {

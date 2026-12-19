@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::DurableCommandEnvelope;
 use crate::runtime::control::{
     command_binding, command_canonical_bytes, control_error_from_durable, durable_rejection,
     rejection_code,
@@ -334,7 +335,10 @@ fn a_pending_frame_and_a_queued_turn_preserve_settled_and_folded_effects() -> Te
     let turn = TurnId::try_from(uuid::Uuid::from_u128(101))?;
     let queued = TurnId::try_from(uuid::Uuid::from_u128(102))?;
     let attempt = AttemptId::try_from(uuid::Uuid::from_u128(103))?;
-    let commands = vec![root_command(1, turn)?, root_command(2, queued)?];
+    let commands = vec![
+        root_command(1, turn)?.with_op(1)?,
+        root_command(2, queued)?.with_op(2)?,
+    ];
     let mut operations = vec![];
     for command in &commands {
         let mut transitions = vec![DurableOperationTransition::new(
@@ -414,7 +418,7 @@ fn closing_a_turn_writes_its_exact_result_and_usage_only_once() -> TestResult {
     use crate::session::rows::{OpenRoot, RootRow, RowDelta};
     use crate::state_fixture::fixture_with_history_and_ledger;
     let turn = TurnId::try_from(uuid::Uuid::from_u128(111))?;
-    let command = root_command(1, turn)?;
+    let command = root_command(1, turn)?.with_op(1)?;
     let root = ModelOperationRoot::Turn(turn);
     let open = OpenRoot {
         root: RootRow {
@@ -500,7 +504,7 @@ fn closing_a_turn_writes_its_exact_result_and_usage_only_once() -> TestResult {
 fn retired_attempt_counter_is_root_bound_and_reconstructive() -> TestResult {
     let turn = TurnId::try_from(uuid::Uuid::from_u128(0x29))?;
     let foreign = TurnId::try_from(uuid::Uuid::from_u128(0x2a))?;
-    let command = root_command(1, turn)?;
+    let command = root_command(1, turn)?.with_op(1)?;
     let root = DurableOperationRecord::new(
         1,
         DurableOperationKind::Command {

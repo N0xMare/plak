@@ -20,9 +20,7 @@ use crate::runtime::round_classification::{
     output_limit_retry_eligible, round_failure_action,
 };
 use crate::runtime::terminal::DurableAgentError;
-use crate::runtime::{
-    AbandonedTurnClaim, DurableActorCommandEffect, DurableCommandEnvelope, OperationId,
-};
+use crate::runtime::{AbandonedTurnClaim, DurableActorCommandEffect, OperationId};
 use crate::{
     AgentError, DurableOperationKind, DurableOperationState, DurableOperationTransition,
     RuntimeComponentKind, SessionStoreError,
@@ -79,8 +77,9 @@ pub(in crate::runtime) async fn recover_relay_round(
         if !super::controls::same_turn_control(ledger, command, fold.turn_id) {
             continue;
         }
-        let Ok(envelope) =
-            serde_json::from_slice::<DurableCommandEnvelope>(command.request().bytes())
+        let Some(envelope) = ledger
+            .operation_command(command)
+            .and_then(crate::DurableCommandRecord::envelope)
         else {
             continue;
         };

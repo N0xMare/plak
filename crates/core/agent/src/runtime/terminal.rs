@@ -1363,9 +1363,8 @@ fn terminal_published_here(
     let Some(turn_id) = command.turn_id() else {
         return Ok(false);
     };
-    let matching_terminal = ledger.operations().into_iter().any(|operation| {
+    let matching_terminal = ledger.command_operation(command).is_some_and(|operation| {
         matches!(operation.kind(), crate::DurableOperationKind::Command { turn_id: Some(turn) } if *turn == turn_id)
-            && operation.request().bytes() == command.command_component().bytes()
             && operation.is_folded()
     });
     if !matching_terminal {
@@ -1525,6 +1524,8 @@ mod exact_terminal_tests {
             DurableCommandDisposition::Accepted,
             None,
         )
+        .unwrap()
+        .with_op(1)
         .unwrap();
         let operation = DurableOperationRecord::new(
             1,

@@ -56,6 +56,8 @@ pub(in crate::runtime::durable::turn_recovery) fn with_control(
         .max()
         .ok_or("records")?
         + 1;
+    let steer = commands.pop().ok_or("steer")?.with_op(next)?;
+    commands.push(steer);
     let evidence = runtime_component(
         RuntimeComponentKind::Operation,
         b"steering-applied".to_vec(),
