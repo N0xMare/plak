@@ -22,8 +22,9 @@ mod owner;
 pub mod retention;
 
 pub use message::{
-    Bind, Hello, HostFrame, LineStatus, OWNER_FLOOR_QUERY_LIMIT, Operation, OwnerFloor, Refusal,
-    Request, RequestClass, RunnerFrame, StoppedForeground, StreamEvent, StreamFrame, TransferOwner,
+    Bind, BoundedId, Hello, HostFrame, JOB_TERMINALS_PAGE_SIZE, JobStatus, LineStatus,
+    OWNER_FLOOR_QUERY_LIMIT, Operation, OwnerFloor, Refusal, Request, RequestClass, RunnerFrame,
+    StopReason, StoppedForeground, StreamEvent, StreamFrame, TerminalJob, TransferOwner,
     UnpromotedProcess, WireError, capabilities, verbs,
 };
 pub use owner::LineOwner;

@@ -3,49 +3,23 @@
 
 use serde::{Deserialize, Serialize};
 
+// The native `JobTerminals` frame shares these frozen encodings.
+pub use super::message::{
+    BoundedId as Id, JOB_TERMINALS_PAGE_SIZE as PAGE_SIZE, JobStatus as Status, StopReason,
+    TerminalJob as Job,
+};
+
 /// Current endpoint version; the initial version has no version-zero speaker.
 pub const VERSION: u32 = 1;
 /// Body bound, checked before allocating a received frame.
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 /// Maximum bytes returned by a read or submitted by a write.
 pub const MAX_BYTES: usize = 64 * 1024;
-/// Inventory page size, not a drainer-count limit.
-pub const PAGE_SIZE: usize = 64;
 
 /// Whether this build speaks the endpoint version.
 #[must_use]
 pub const fn admits(version: u32) -> bool {
     version == VERSION || (VERSION > 1 && version == VERSION - 1)
-}
-
-/// Bounded, nonempty identity with no controls or filesystem interpretation.
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
-pub struct Id(String);
-
-impl TryFrom<String> for Id {
-    type Error = &'static str;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        if value.is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
-            return Err("invalid retention identity");
-        }
-        Ok(Self(value))
-    }
-}
-
-impl From<Id> for String {
-    fn from(value: Id) -> Self {
-        value.0
-    }
-}
-
-impl Id {
-    /// Opaque identity text.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
 }
 
 /// Frozen owner-CAS vocabulary, independent of native `LineOwner`.
@@ -94,44 +68,6 @@ pub struct Hello {
     pub origin: Origin,
 }
 
-/// Frozen stop attribution.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StopReason {
-    /// Model request.
-    Model,
-    /// User request.
-    User,
-    /// Session release.
-    SessionExit,
-    /// Owning attempt ended.
-    AttemptEnded,
-    /// Original construction-bound cap expired.
-    HardCap,
-}
-
-/// Original-worker outcome; unknown never authorizes a replacement start.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Status {
-    /// Still supervised.
-    Running {},
-    /// Natural terminal outcome.
-    Exited {
-        /// Exit code if available.
-        code: Option<i32>,
-    },
-    /// Explicit stop.
-    Stopped {
-        /// Attribution.
-        reason: StopReason,
-    },
-    /// Ownership relinquished, not proof of death.
-    Released {},
-    /// No exact outcome.
-    OutcomeUnknown {},
-}
-
 /// Frozen process-poll outcome, distinct from summarized job status.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
@@ -159,32 +95,6 @@ pub enum ProcessStatus {
     Failed {},
     /// Cleanup remains uncertain.
     CleanupUnresolved {},
-}
-
-/// Frozen job snapshot; session identity remains original-worker-qualified.
-#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Job {
-    /// Hex-encoded allocation, never a PID.
-    pub session: Id,
-    /// Per-line monotonic number.
-    pub number: u32,
-    /// Bounded presentation, never executable input.
-    pub command: String,
-    /// Original UTC start, milliseconds.
-    pub started_at_ms: u64,
-    /// Display attribution, never authority.
-    pub attribution: String,
-    /// Original elapsed duration; relays do not restart caps.
-    pub elapsed_ms: u64,
-    /// Current outcome.
-    pub status: Status,
-    /// Original-worker terminal proof, not a claim that an unknown child died.
-    pub terminal: bool,
-    /// Bounded retained output tail.
-    pub output: String,
-    /// Original allocation generation.
-    pub owner_generation: u64,
 }
 
 /// One line and direct-original provenance.
@@ -448,16 +358,6 @@ pub struct Reply {
     pub id: Id,
     /// Exact answer.
     pub answer: Answer,
-}
-
-impl std::fmt::Debug for Job {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Job")
-            .field("number", &self.number)
-            .field("session", &self.session)
-            .field("status", &self.status)
-            .finish_non_exhaustive()
-    }
 }
 
 impl std::fmt::Debug for Record {

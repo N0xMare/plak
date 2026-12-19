@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocol::retention::{Job, PAGE_SIZE};
+use crate::protocol::{JOB_TERMINALS_PAGE_SIZE, TerminalJob};
 use plakous_tools::{JobStatus, JoinedProcessOutputCursor};
 
 async fn populate(sessions: &RunnerSessions, count: u32) -> plakous_tools::JoinedProcessSessionId {
@@ -55,7 +55,7 @@ async fn wait_for_terminal_job(sessions: &RunnerSessions, number: u32) {
     .unwrap();
 }
 
-async fn all_terminals(service: &RunnerService, owner: &LineOwner) -> Vec<Job> {
+async fn all_terminals(service: &RunnerService, owner: &LineOwner) -> Vec<TerminalJob> {
     let mut collected = Vec::new();
     let mut after = 0;
     loop {
@@ -132,7 +132,7 @@ async fn job_terminals_pages_are_complete_original_and_leave_jobs_and_output_unc
         1,
     );
     let sessions = RunnerSessions::new(&backend, &environment, owner);
-    let count = u32::try_from(PAGE_SIZE + 1).unwrap();
+    let count = u32::try_from(JOB_TERMINALS_PAGE_SIZE + 1).unwrap();
     let first = populate(&sessions, count).await;
     add_live_job(&sessions, count + 1).await;
     let before = sessions.jobs().await.unwrap();

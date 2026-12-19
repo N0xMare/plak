@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocol::retention::{Id, Job, PAGE_SIZE, Status};
+use crate::protocol::{BoundedId, JOB_TERMINALS_PAGE_SIZE, JobStatus, TerminalJob};
 
 fn owner() -> LineOwner {
     LineOwner {
@@ -10,15 +10,15 @@ fn owner() -> LineOwner {
     }
 }
 
-fn job(number: u32) -> Job {
-    Job {
-        session: Id::try_from(format!("{number:032x}")).unwrap(),
+fn job(number: u32) -> TerminalJob {
+    TerminalJob {
+        session: BoundedId::try_from(format!("{number:032x}")).unwrap(),
         number,
         command: "completed".into(),
         started_at_ms: 1,
         attribution: "agent".into(),
         elapsed_ms: 1,
-        status: Status::Exited { code: Some(0) },
+        status: JobStatus::Exited { code: Some(0) },
         terminal: true,
         output: format!("output-{number}"),
         owner_generation: 1,
@@ -50,7 +50,7 @@ async fn job_terminals_join_all_pages_without_claiming_or_acknowledging_effects(
     };
     assert_eq!(after, 0);
     assert_eq!(read_owner, owner());
-    let boundary = u32::try_from(PAGE_SIZE).unwrap();
+    let boundary = u32::try_from(JOB_TERMINALS_PAGE_SIZE).unwrap();
     client.inner.receive(
         RunnerFrame::JobTerminals {
             request_id,
@@ -106,7 +106,7 @@ async fn job_terminals_refuse_owner_drift_partial_pages_and_nonoriginal_outcomes
             row.terminal = false;
         }
         if fault == "unknown" {
-            row.status = Status::OutcomeUnknown {};
+            row.status = JobStatus::OutcomeUnknown {};
         }
         if fault == "interrupted" {
             lock(&client.inner.state).questions.remove(&request_id);

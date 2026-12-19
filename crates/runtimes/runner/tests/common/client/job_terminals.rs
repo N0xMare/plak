@@ -1,6 +1,6 @@
 //! Original-worker proofs, never an observation interpreted as consumption.
 use super::{InspectionAnswer, LineOwner, RunnerClient, RunnerFailure, lock};
-use crate::protocol::retention::{Job, PAGE_SIZE, Status};
+use crate::protocol::{JOB_TERMINALS_PAGE_SIZE, JobStatus, TerminalJob};
 
 const MAX_ROWS: usize = 4096;
 
@@ -10,7 +10,10 @@ impl RunnerClient {
     /// # Errors
     /// Refuses inspection/qualification, owner drift, incomplete/malformed pages or interrupted reads.
     #[doc(hidden)]
-    pub async fn job_terminals(&self, owner: &LineOwner) -> Result<Vec<Job>, RunnerFailure> {
+    pub async fn job_terminals(
+        &self,
+        owner: &LineOwner,
+    ) -> Result<Vec<TerminalJob>, RunnerFailure> {
         if self.inner.qualification || self.inner.bind.inspect {
             return Err(RunnerFailure::NotSent(
                 "job terminals require a normal bound host".into(),
@@ -34,7 +37,7 @@ impl RunnerClient {
         &self,
         expected: &LineOwner,
         after: u32,
-    ) -> Result<(Vec<Job>, Option<u32>), RunnerFailure> {
+    ) -> Result<(Vec<TerminalJob>, Option<u32>), RunnerFailure> {
         let id = self.inner.next_id("terminals");
         let (waiter, answer) = tokio::sync::oneshot::channel();
         {
@@ -81,19 +84,24 @@ impl Drop for Question<'_> {
     }
 }
 
-fn validate_page(after: u32, jobs: &[Job], next: Option<u32>) -> Result<(), RunnerFailure> {
+fn validate_page(after: u32, jobs: &[TerminalJob], next: Option<u32>) -> Result<(), RunnerFailure> {
     let mut previous = after;
     for job in jobs {
         if job.number <= previous
             || !job.terminal
-            || matches!(job.status, Status::Running {} | Status::OutcomeUnknown {})
+            || matches!(
+                job.status,
+                JobStatus::Running {} | JobStatus::OutcomeUnknown {}
+            )
         {
             return Err(incomplete());
         }
         previous = job.number;
     }
-    if jobs.len() > PAGE_SIZE
-        || next.is_some_and(|next| jobs.len() != PAGE_SIZE || next != previous || next <= after)
+    if jobs.len() > JOB_TERMINALS_PAGE_SIZE
+        || next.is_some_and(|next| {
+            jobs.len() != JOB_TERMINALS_PAGE_SIZE || next != previous || next <= after
+        })
     {
         return Err(incomplete());
     }

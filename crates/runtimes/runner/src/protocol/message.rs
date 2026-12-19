@@ -383,6 +383,113 @@ pub struct OwnerFloor {
 /// Maximum number of explicitly named lines in one owner-floor read.
 pub const OWNER_FLOOR_QUERY_LIMIT: usize = 256;
 
+/// At most this many rows answer one [`HostFrame::JobTerminals`] read.
+pub const JOB_TERMINALS_PAGE_SIZE: usize = 64;
+
+/// Bounded, nonempty identity with no controls or filesystem interpretation.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct BoundedId(String);
+
+impl TryFrom<String> for BoundedId {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
+            return Err("invalid retention identity");
+        }
+        Ok(Self(value))
+    }
+}
+
+impl From<BoundedId> for String {
+    fn from(value: BoundedId) -> Self {
+        value.0
+    }
+}
+
+impl BoundedId {
+    /// Opaque identity text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// Why a job was stopped.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopReason {
+    /// Model request.
+    Model,
+    /// User request.
+    User,
+    /// Session release.
+    SessionExit,
+    /// Owning attempt ended.
+    AttemptEnded,
+    /// Original construction-bound cap expired.
+    HardCap,
+}
+
+/// A job's outcome; unknown never authorizes a replacement start.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum JobStatus {
+    /// Still supervised.
+    Running {},
+    /// Natural terminal outcome.
+    Exited {
+        /// Exit code if available.
+        code: Option<i32>,
+    },
+    /// Explicit stop.
+    Stopped {
+        /// Attribution.
+        reason: StopReason,
+    },
+    /// Ownership relinquished, not proof of death.
+    Released {},
+    /// No exact outcome.
+    OutcomeUnknown {},
+}
+
+/// One job row of a [`RunnerFrame::JobTerminals`] page.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalJob {
+    /// Hex-encoded allocation, never a PID.
+    pub session: BoundedId,
+    /// Per-line monotonic number.
+    pub number: u32,
+    /// Bounded presentation, never executable input.
+    pub command: String,
+    /// Original UTC start, milliseconds.
+    pub started_at_ms: u64,
+    /// Display attribution, never authority.
+    pub attribution: String,
+    /// Original elapsed duration; relays do not restart caps.
+    pub elapsed_ms: u64,
+    /// Current outcome.
+    pub status: JobStatus,
+    /// Original-worker terminal proof, not a claim that an unknown child died.
+    pub terminal: bool,
+    /// Bounded retained output tail.
+    pub output: String,
+    /// Original allocation generation.
+    pub owner_generation: u64,
+}
+
+impl std::fmt::Debug for TerminalJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Job")
+            .field("number", &self.number)
+            .field("session", &self.session)
+            .field("status", &self.status)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Frames the host sends.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -576,8 +683,8 @@ pub enum RunnerFrame {
         request_id: String,
         /// The unchanged accepted witness.
         owner: LineOwner,
-        /// At most [`crate::protocol::retention::PAGE_SIZE`] terminal rows.
-        jobs: Vec<crate::protocol::retention::Job>,
+        /// At most [`JOB_TERMINALS_PAGE_SIZE`] terminal rows.
+        jobs: Vec<TerminalJob>,
         /// Last returned job number when more rows remain.
         next: Option<u32>,
     },

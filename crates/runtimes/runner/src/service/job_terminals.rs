@@ -1,7 +1,6 @@
 //! Normal-host proof reads neither transfer native ownership nor consume a job.
 use super::{RunnerFrame, RunnerService, lock, refused};
-use crate::protocol::retention::{Job, PAGE_SIZE, Status};
-use crate::protocol::{LineOwner, Refusal};
+use crate::protocol::{JOB_TERMINALS_PAGE_SIZE, JobStatus, LineOwner, Refusal, TerminalJob};
 
 const TAIL_BYTES: usize = 4096;
 
@@ -44,8 +43,8 @@ impl RunnerService {
         .unwrap_or_else(|_| Err(unavailable()))
         .map(|mut jobs| {
             jobs.retain(|job| job.number > after);
-            let more = jobs.len() > PAGE_SIZE;
-            jobs.truncate(PAGE_SIZE);
+            let more = jobs.len() > JOB_TERMINALS_PAGE_SIZE;
+            jobs.truncate(JOB_TERMINALS_PAGE_SIZE);
             let next = more.then(|| jobs.last().map(|job| job.number)).flatten();
             RunnerFrame::JobTerminals {
                 request_id: request_id.clone(),
@@ -62,7 +61,7 @@ impl RunnerService {
         host: &str,
         instance: &str,
         owner: &LineOwner,
-    ) -> Result<Vec<Job>, Refusal> {
+    ) -> Result<Vec<TerminalJob>, Refusal> {
         self.require_terminal_owner(host, owner)?;
         let native = lock(&self.inner.lines)
             .get(&(host.into(), owner.line.clone()))
@@ -98,7 +97,10 @@ impl RunnerService {
                     .map_err(|_| unavailable())?;
                 for job in fresh {
                     if job.terminal
-                        && !matches!(job.status, Status::Running {} | Status::OutcomeUnknown {})
+                        && !matches!(
+                            job.status,
+                            JobStatus::Running {} | JobStatus::OutcomeUnknown {}
+                        )
                         && let Some(current) = jobs.insert(job.number, job.clone())
                         && current != job
                     {
@@ -112,7 +114,12 @@ impl RunnerService {
         self.require_terminal_owner(host, owner)?;
         let mut jobs: Vec<_> = jobs
             .into_values()
-            .filter(|job| !matches!(job.status, Status::Running {} | Status::OutcomeUnknown {}))
+            .filter(|job| {
+                !matches!(
+                    job.status,
+                    JobStatus::Running {} | JobStatus::OutcomeUnknown {}
+                )
+            })
             .collect();
         for job in &mut jobs {
             if job.output.len() > TAIL_BYTES {

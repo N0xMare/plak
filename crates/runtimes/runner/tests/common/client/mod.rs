@@ -139,7 +139,7 @@ enum InspectionAnswer {
     Lines(Vec<LineStatus>),
     JobTerminals {
         owner: LineOwner,
-        jobs: Vec<crate::protocol::retention::Job>,
+        jobs: Vec<crate::protocol::TerminalJob>,
         next: Option<u32>,
     },
 }
