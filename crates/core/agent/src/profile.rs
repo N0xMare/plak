@@ -539,6 +539,7 @@ pub(crate) fn decode_canonical_compiler_inputs(
     Ok(inputs)
 }
 
+#[cfg(test)]
 pub(crate) fn canonical_plan_bytes(plan: &ResolvedHarnessPlan) -> Result<Vec<u8>, ProfileError> {
     serde_json::to_vec(&*plan.inner).map_err(|error| ProfileError::Serialization {
         reason: error.to_string(),

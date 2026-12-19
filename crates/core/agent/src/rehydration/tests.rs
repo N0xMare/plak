@@ -1,4 +1,5 @@
 use super::*;
+use crate::profile::canonical_plan_bytes;
 use crate::{
     CompilerModelFacts, CompilerRuntimeFacts, CompilerToolFacts, FeatureSupportFact,
     HarnessProfileId, HarnessProfileSpecBuilder,
@@ -33,6 +34,19 @@ fn fixture() -> Result<
     ),
     Box<dyn std::error::Error>,
 > {
+    fixture_with_tools(vec!["read_file".to_owned()])
+}
+
+fn fixture_with_tools(
+    tool_names: Vec<String>,
+) -> Result<
+    (
+        HarnessProfileSpec,
+        HarnessCompilerInputs,
+        ResolvedHarnessPlan,
+    ),
+    Box<dyn std::error::Error>,
+> {
     let digest = |domain, tag: &'static [u8]| Digest::sha256(domain, 1, &[tag]);
     let spec = HarnessProfileSpecBuilder::new()
         .id(HarnessProfileId::new("codec.fixture")?)
@@ -51,10 +65,8 @@ fn fixture() -> Result<
         FeatureSupportFact::Unsupported,
         FeatureSupportFact::Unsupported,
     );
-    let tools = CompilerToolFacts::new(
-        digest(DigestDomain::ToolDefinition, b"tools")?,
-        vec!["read_file".to_owned()],
-    )?;
+    let tools =
+        CompilerToolFacts::new(digest(DigestDomain::ToolDefinition, b"tools")?, tool_names)?;
     let runtime = CompilerRuntimeFacts::new(
         digest(DigestDomain::ExecutionEnvironment, b"environment")?,
         crate::MAX_INSTRUCTION_BYTES,
@@ -145,6 +157,40 @@ fn configuration_ids_cannot_be_missing_swapped_or_tampered()
 }
 
 #[test]
+fn inputs_that_compile_to_another_plan_are_a_plan_mismatch()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (spec, inputs, plan) = fixture()?;
+    let (_, other_inputs, other_plan) =
+        fixture_with_tools(vec!["read_file".to_owned(), "write_file".to_owned()])?;
+    assert_ne!(other_plan.plan_digest(), plan.plan_digest());
+    let mut envelope = HarnessPlanComponentEnvelope::capture(&spec, &inputs, &plan, 1)?;
+    // Valid inputs for a different plan: they decode and compile, but not
+    // to the recorded digest.
+    envelope.manifest.compiler_input_bytes = canonical_compiler_input_bytes(&other_inputs)?;
+    assert_eq!(
+        rehydrate_harness_plan(&envelope.encode()?, 1)?,
+        mismatch(HarnessPlanMismatch::Plan)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_tampered_stored_plan_digest_is_a_plan_mismatch() -> Result<(), Box<dyn std::error::Error>> {
+    let (spec, inputs, plan) = fixture()?;
+    let (_, _, other_plan) =
+        fixture_with_tools(vec!["read_file".to_owned(), "write_file".to_owned()])?;
+    let mut envelope = HarnessPlanComponentEnvelope::capture(&spec, &inputs, &plan, 1)?;
+    // The integrity digest is recomputed by encode, so only the comparison
+    // against the recompiled plan can catch this.
+    envelope.manifest.resolved_plan_digest = *other_plan.plan_digest();
+    assert_eq!(
+        rehydrate_harness_plan(&envelope.encode()?, 1)?,
+        mismatch(HarnessPlanMismatch::Plan)
+    );
+    Ok(())
+}
+
+#[test]
 fn pre_configuration_component_encodings_are_not_decoded() -> Result<(), Box<dyn std::error::Error>>
 {
     let (spec, inputs, plan) = fixture()?;
@@ -186,11 +232,11 @@ fn decoder_refuses_unknown_versions_tags_corruption_and_trailing_bytes()
     let (spec, inputs, plan) = fixture()?;
     let bytes = HarnessPlanComponentEnvelope::capture(&spec, &inputs, &plan, 1)?.encode()?;
     let mut wire: serde_json::Value = serde_json::from_slice(&bytes)?;
-    wire[1] = 3.into();
+    wire[1] = 2.into();
     let unknown_version = serde_json::to_vec(&wire)?;
     assert_eq!(
         rehydrate_harness_plan(&unknown_version, 1),
-        Err(HarnessManifestCodecError::UnsupportedEnvelopeVersion { found: 3 })
+        Err(HarnessManifestCodecError::UnsupportedEnvelopeVersion { found: 2 })
     );
     wire[1] = HARNESS_PLAN_COMPONENT_FORMAT_VERSION.into();
     wire[2] = 7.into();
@@ -260,11 +306,11 @@ fn oversized_input_is_rejected_before_parsing() {
 fn golden_bytes_and_manifest_digest() -> Result<(), Box<dyn std::error::Error>> {
     let (spec, inputs, plan) = fixture()?;
     let bytes = HarnessPlanComponentEnvelope::capture(&spec, &inputs, &plan, 7)?.encode()?;
-    assert!(bytes.starts_with(br#"["PLAKHPC",2,1,{"#));
+    assert!(bytes.starts_with(br#"["PLAKHPC",3,1,{"#));
     let digest = Digest::sha256(DigestDomain::Blob, 1, &[&bytes])?;
     assert_eq!(
         hex(digest.bytes()),
-        "fd1cbcbd1979386ae271ebf9195a84f317d17c103bb35517291dad44cc523566"
+        "31cdc644a86b71bdde1d998fc5bc2372b6dedd191121fe374a38312a2270acde"
     );
     Ok(())
 }

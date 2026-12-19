@@ -14,15 +14,15 @@ use crate::profile::{
     HARNESS_PROFILE_ENCODING_VERSION, HARNESS_PROFILE_SCHEMA_VERSION,
     HARNESS_STRATEGY_CATALOG_REVISION, HarnessCompilerInputs, HarnessProfileCompiler,
     HarnessProfileSpec, ProfileError, RESOLVED_HARNESS_PLAN_ENCODING_VERSION, ResolvedHarnessPlan,
-    canonical_compiler_input_bytes, canonical_plan_bytes, canonical_profile_bytes,
-    decode_canonical_compiler_inputs, decode_canonical_profile,
+    canonical_compiler_input_bytes, canonical_profile_bytes, decode_canonical_compiler_inputs,
+    decode_canonical_profile,
 };
 
 /// Application/runtime-policy interpretation bound into the harness-plan
 /// component. Frozen; a change bumps the runtime format epoch instead.
 pub const RUNTIME_POLICY_REVISION: u32 = 5;
 /// Canonical JSON envelope format emitted by this codec.
-pub const HARNESS_PLAN_COMPONENT_FORMAT_VERSION: u32 = 2;
+pub const HARNESS_PLAN_COMPONENT_FORMAT_VERSION: u32 = 3;
 /// Hard limit for one encoded envelope.
 pub(crate) const MAX_HARNESS_PLAN_COMPONENT_BYTES: usize = 2 * 1024 * 1024;
 
@@ -31,7 +31,6 @@ const ENVELOPE_KIND: u8 = 1;
 const MANIFEST_DIGEST_VERSION: u32 = 1;
 const MAX_PROFILE_BYTES: usize = 256 * 1024;
 const MAX_INPUT_BYTES: usize = 512 * 1024;
-const MAX_PLAN_BYTES: usize = 1024 * 1024;
 
 /// Reconstructible neutral facts for one harness plan, not a session snapshot.
 #[derive(Clone, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -48,13 +47,11 @@ pub struct HarnessPlanComponentManifest {
     profile_bytes: Vec<u8>,
     #[serde(with = "canonical_json")]
     compiler_input_bytes: Vec<u8>,
-    #[serde(with = "canonical_json")]
-    resolved_plan_bytes: Vec<u8>,
     profile_digest: Digest,
     resolved_plan_digest: Digest,
 }
 
-// These three codecs already emit JSON. Embed their exact bytes without
+// These two codecs already emit JSON. Embed their exact bytes without
 // charging a second encoding against the plan's envelope limit.
 mod canonical_json {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -94,10 +91,6 @@ impl fmt::Debug for HarnessPlanComponentManifest {
             .field(
                 "compiler_input_bytes",
                 &format_args!("<{} bytes>", self.compiler_input_bytes.len()),
-            )
-            .field(
-                "resolved_plan_bytes",
-                &format_args!("<{} bytes>", self.resolved_plan_bytes.len()),
             )
             .field("profile_digest", &self.profile_digest)
             .field("resolved_plan_digest", &self.resolved_plan_digest)
@@ -152,13 +145,12 @@ impl HarnessPlanComponentEnvelope {
         }
         let profile_bytes = canonical_profile_bytes(profile)?;
         let compiler_input_bytes = canonical_compiler_input_bytes(inputs)?;
-        let resolved_plan_bytes = canonical_plan_bytes(plan)?;
-        check_component_bounds(&profile_bytes, &compiler_input_bytes, &resolved_plan_bytes)?;
+        check_component_bounds(&profile_bytes, &compiler_input_bytes)?;
 
+        // The plan digest covers the plan's whole canonical encoding, so an
+        // equal digest is an equal plan.
         let reproduced = HarnessProfileCompiler::new().compile(profile, inputs)?;
-        if reproduced.plan_digest() != plan.plan_digest()
-            || canonical_plan_bytes(&reproduced)? != resolved_plan_bytes
-        {
+        if reproduced.plan_digest() != plan.plan_digest() {
             return Err(HarnessManifestCodecError::InconsistentPlan);
         }
         Ok(Self {
@@ -172,7 +164,6 @@ impl HarnessPlanComponentEnvelope {
                 resolved_plan_encoding_version: RESOLVED_HARNESS_PLAN_ENCODING_VERSION,
                 profile_bytes,
                 compiler_input_bytes,
-                resolved_plan_bytes,
                 profile_digest: profile.content_digest()?,
                 resolved_plan_digest: *plan.plan_digest(),
             },
@@ -257,7 +248,7 @@ pub(crate) enum HarnessPlanMismatch {
     /// Deterministic recompilation failed under the recorded requirements.
     #[error("recorded harness plan cannot be recompiled")]
     Recompilation,
-    /// Recompilation did not reproduce the recorded plan identity and bytes.
+    /// Recompilation did not reproduce the recorded plan identity.
     #[error("recompiled harness plan does not exactly match the recorded plan")]
     Plan,
 }
@@ -339,9 +330,7 @@ pub(crate) fn rehydrate_harness_plan(
     let Ok(plan) = HarnessProfileCompiler::new().compile(&profile, &inputs) else {
         return Ok(mismatch(HarnessPlanMismatch::Recompilation));
     };
-    if plan.plan_digest() != &manifest.resolved_plan_digest
-        || canonical_plan_bytes(&plan)? != manifest.resolved_plan_bytes
-    {
+    if plan.plan_digest() != &manifest.resolved_plan_digest {
         return Ok(mismatch(HarnessPlanMismatch::Plan));
     }
     Ok(HarnessPlanReadiness::Exact(plan))
@@ -357,11 +346,7 @@ fn encode_manifest(
     if manifest.runtime_policy_version == 0 {
         return Err(HarnessManifestCodecError::ZeroRuntimePolicyVersion);
     }
-    check_component_bounds(
-        &manifest.profile_bytes,
-        &manifest.compiler_input_bytes,
-        &manifest.resolved_plan_bytes,
-    )?;
+    check_component_bounds(&manifest.profile_bytes, &manifest.compiler_input_bytes)?;
     if manifest.profile_encoding_version == 0
         || manifest.compiler_input_encoding_version == 0
         || manifest.resolved_plan_encoding_version == 0
@@ -427,15 +412,8 @@ fn digest_manifest_bytes(bytes: &[u8]) -> Result<Digest, HarnessManifestCodecErr
     .map_err(|error| HarnessManifestCodecError::Profile(error.into()))
 }
 
-fn check_component_bounds(
-    profile: &[u8],
-    inputs: &[u8],
-    plan: &[u8],
-) -> Result<(), HarnessManifestCodecError> {
-    if profile.len() > MAX_PROFILE_BYTES
-        || inputs.len() > MAX_INPUT_BYTES
-        || plan.len() > MAX_PLAN_BYTES
-    {
+fn check_component_bounds(profile: &[u8], inputs: &[u8]) -> Result<(), HarnessManifestCodecError> {
+    if profile.len() > MAX_PROFILE_BYTES || inputs.len() > MAX_INPUT_BYTES {
         return Err(HarnessManifestCodecError::ComponentTooLarge);
     }
     Ok(())
