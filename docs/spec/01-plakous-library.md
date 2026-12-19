@@ -4619,8 +4619,8 @@ the epoch-42 cut and older stores are refused in place (chapter 00), so the
 agent decodes none of them. The stored encodings keep only names that change
 at a later format cut:
 
-- `ToolPresentationMode::{LocalComposition, LocalCompositionOnly}` and
-  `ToolCallerLineage::LocalProgrammatic` in the model crate;
+- `ToolPresentationMode::{LocalComposition, LocalCompositionOnly}` in the
+  model crate;
 - `FeedOperationKind::CodeCell` and `FeedCallerLineage::LocalProgrammatic`;
 - the `interpreter` member of the context column, always `null`, and the
   always-absent `parent_call_id` of tool caller lineage.

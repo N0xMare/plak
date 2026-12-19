@@ -343,14 +343,6 @@ fn caller_lineage_is_closed_and_independent_from_execution_owner()
         NamespaceId::new("hosted.program")?,
         "program-call-7",
     )?;
-    let local_programmatic = ToolCallerLineage::local_programmatic(
-        41,
-        7,
-        "cell-7",
-        3,
-        CallId::try_from(Uuid::from_u128(23))?,
-        1,
-    )?;
     let local = ToolCallBlock::new(
         CallId::try_from(Uuid::from_u128(20))?,
         ToolName::new("local_lookup")?,
@@ -366,7 +358,7 @@ fn caller_lineage_is_closed_and_independent_from_execution_owner()
             server: McpServerId::new("remote-catalog")?,
         },
         ToolCallState::Pending,
-        ToolCorrelation::new(Some("remote-21".into()), None, local_programmatic.clone())?,
+        ToolCorrelation::new(Some("remote-21".into()), None, programmatic.clone())?,
         r#"{"query":"mcp"}"#,
     )?;
     let hosted = ToolCallBlock::new(
@@ -381,11 +373,7 @@ fn caller_lineage_is_closed_and_independent_from_execution_owner()
     )?;
 
     assert_eq!(local.correlation().caller_lineage(), &programmatic);
-    assert_eq!(mcp.correlation().caller_lineage(), &local_programmatic);
-    assert!(matches!(
-        local_programmatic,
-        ToolCallerLineage::LocalProgrammatic { depth: 1, .. }
-    ));
+    assert_eq!(mcp.correlation().caller_lineage(), &programmatic);
     assert_eq!(
         hosted.correlation().caller_lineage(),
         &ToolCallerLineage::Direct
@@ -402,43 +390,22 @@ fn caller_lineage_is_closed_and_independent_from_execution_owner()
     assert!(
         ToolCallerLineage::provider_programmatic(NamespaceId::new("hosted.program")?, "").is_err()
     );
-    assert!(
-        ToolCallerLineage::local_programmatic(
-            41,
-            7,
-            "cell-7",
-            3,
-            CallId::try_from(Uuid::from_u128(24))?,
-            0,
-        )
-        .is_err()
-    );
+    // The retired local-composition lineage no longer decodes.
+    let retired = serde_json::json!({"local_programmatic": {
+        "evaluation_operation_id": 41,
+        "interpreter_generation": 7,
+        "cell_id": "cell-7",
+        "request_sequence": 3,
+        "child_call_id": CallId::try_from(Uuid::from_u128(24))?,
+        "depth": 1
+    }});
+    assert!(serde_json::from_value::<ToolCallerLineage>(retired).is_err());
     let obsolete = serde_json::json!({
         "remote_call_id": null,
         "container_id": null,
         "caller_id": "untyped"
     });
     assert!(serde_json::from_value::<ToolCorrelation>(obsolete).is_err());
-    Ok(())
-}
-
-#[test]
-fn local_programmatic_lineage_requires_generation_and_cell()
--> Result<(), Box<dyn std::error::Error>> {
-    let call_id = CallId::try_from(Uuid::from_u128(24))?;
-    assert!(ToolCallerLineage::local_programmatic(41, 0, "cell-7", 3, call_id, 1).is_err());
-    assert!(ToolCallerLineage::local_programmatic(41, 7, "", 3, call_id, 1).is_err());
-
-    let lineage = ToolCallerLineage::local_programmatic(41, 7, "cell-7", 3, call_id, 1)?;
-    let mut missing_generation = serde_json::to_value(lineage)?;
-    missing_generation
-        .as_object_mut()
-        .expect("lineage object")
-        .get_mut("local_programmatic")
-        .and_then(Value::as_object_mut)
-        .expect("local lineage fields")
-        .remove("interpreter_generation");
-    assert!(serde_json::from_value::<ToolCallerLineage>(missing_generation).is_err());
     Ok(())
 }
 

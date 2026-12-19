@@ -176,18 +176,6 @@ impl ToolCallerLineageView {
                 nested_ordinal: None,
                 depth: None,
             },
-            ToolCallerLineage::LocalProgrammatic {
-                cell_id,
-                request_sequence,
-                depth,
-                ..
-            } => Self {
-                class: ToolCallerClass::LocalProgrammatic,
-                cell_id: Some(Arc::from(cell_id.as_str())),
-                parent_call_id: None,
-                nested_ordinal: Some(*request_sequence),
-                depth: Some(*depth),
-            },
             ToolCallerLineage::Direct => Self::direct(),
         }
     }

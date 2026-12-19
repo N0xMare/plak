@@ -84,19 +84,6 @@ fn call_view(call: &ToolCallBlock) -> EffectView {
                 execution_id: execution_id.clone(),
             }
         }
-        &ToolCallerLineage::LocalProgrammatic {
-            evaluation_operation_id,
-            ref cell_id,
-            request_sequence,
-            depth,
-            ..
-        } => FeedCallerLineage::LocalProgrammatic {
-            evaluation_operation_id,
-            parent_call_id: None,
-            cell_id: cell_id.clone(),
-            request_sequence,
-            depth,
-        },
     };
     EffectView {
         exposed_name: call.exposed_name().clone(),

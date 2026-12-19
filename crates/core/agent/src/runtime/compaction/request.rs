@@ -94,9 +94,7 @@ pub(in crate::runtime) fn total_context_window_tokens(rule: CapacityRule) -> Opt
 }
 
 /// Occupied tokens at the tool-group boundary: the context measure of the
-/// post-tool live head, whose whole-request `estimate` also counts committed
-/// nested local-composition observations that cannot enter canonical history
-/// (`local_programmatic` is rejected at the provider wire).
+/// post-tool live head's whole-request `estimate`.
 ///
 /// `None` until a completed round has anchored the measure: an unanchored
 /// whole-request estimate never schedules a compaction by itself (spec 01,

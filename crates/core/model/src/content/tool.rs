@@ -55,21 +55,6 @@ pub enum ToolCallerLineage {
         /// Exact provider execution identity that emitted the nested call.
         execution_id: String,
     },
-    /// A Plakous-local evaluator called a configured tool through the private driver.
-    LocalProgrammatic {
-        /// Durable operation identity of the one owning evaluation.
-        evaluation_operation_id: u64,
-        /// Exact interpreter generation that emitted the nested call.
-        interpreter_generation: u64,
-        /// Exact evaluator cell identity that emitted the nested call.
-        cell_id: String,
-        /// Driver-assigned acceptance sequence within that evaluation.
-        request_sequence: u32,
-        /// Canonical child tool-call identity derived from the frozen edge.
-        child_call_id: CallId,
-        /// Independent local-composition recursion depth.
-        depth: u16,
-    },
 }
 
 #[derive(Deserialize)]
@@ -79,14 +64,6 @@ enum ToolCallerLineageWire {
     ProviderProgrammatic {
         kind: NamespaceId,
         execution_id: String,
-    },
-    LocalProgrammatic {
-        evaluation_operation_id: u64,
-        interpreter_generation: u64,
-        cell_id: String,
-        request_sequence: u32,
-        child_call_id: CallId,
-        depth: u16,
     },
 }
 
@@ -100,78 +77,11 @@ impl<'de> Deserialize<'de> for ToolCallerLineage {
             ToolCallerLineageWire::ProviderProgrammatic { kind, execution_id } => {
                 Self::provider_programmatic(kind, execution_id).map_err(serde::de::Error::custom)
             }
-            ToolCallerLineageWire::LocalProgrammatic {
-                evaluation_operation_id,
-                interpreter_generation,
-                cell_id,
-                request_sequence,
-                child_call_id,
-                depth,
-            } => Self::local_programmatic(
-                evaluation_operation_id,
-                interpreter_generation,
-                cell_id,
-                request_sequence,
-                child_call_id,
-                depth,
-            )
-            .map_err(serde::de::Error::custom),
         }
     }
 }
 
 impl ToolCallerLineage {
-    /// Creates validated local-programmatic caller lineage.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when an owning operation, interpreter generation, request
-    /// sequence, or depth is zero, or when the cell identity is empty or oversized.
-    pub fn local_programmatic(
-        evaluation_operation_id: u64,
-        interpreter_generation: u64,
-        cell_id: impl Into<String>,
-        request_sequence: u32,
-        child_call_id: CallId,
-        depth: u16,
-    ) -> Result<Self, ContentError> {
-        if evaluation_operation_id == 0 {
-            return Err(ContentError::Empty {
-                field: "local programmatic evaluation operation ID",
-            });
-        }
-        if interpreter_generation == 0 {
-            return Err(ContentError::Empty {
-                field: "local programmatic interpreter generation",
-            });
-        }
-        let cell_id = cell_id.into();
-        ensure_nonempty(&cell_id, "local programmatic cell ID")?;
-        ensure_maximum(
-            cell_id.len(),
-            "local programmatic cell ID",
-            MAX_CORRELATION_ID_BYTES,
-        )?;
-        if request_sequence == 0 {
-            return Err(ContentError::Empty {
-                field: "local programmatic request sequence",
-            });
-        }
-        if depth == 0 {
-            return Err(ContentError::Empty {
-                field: "local programmatic depth",
-            });
-        }
-        Ok(Self::LocalProgrammatic {
-            evaluation_operation_id,
-            interpreter_generation,
-            cell_id,
-            request_sequence,
-            child_call_id,
-            depth,
-        })
-    }
-
     /// Creates validated provider-programmatic caller lineage.
     ///
     /// # Errors
@@ -195,7 +105,7 @@ impl ToolCallerLineage {
     #[must_use]
     pub const fn provider_programmatic_kind(&self) -> Option<&NamespaceId> {
         match self {
-            Self::Direct | Self::LocalProgrammatic { .. } => None,
+            Self::Direct => None,
             Self::ProviderProgrammatic { kind, .. } => Some(kind),
         }
     }

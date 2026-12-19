@@ -15,25 +15,10 @@ fn history_positions_do_not_shift_with_the_page() {
     );
 }
 
-#[test]
-fn transcript_keeps_a_history_cell_identity_without_a_parent() {
-    for item in project_items(&committed("exec"), 0) {
-        for part in item.parts().iter().skip(1) {
-            let (SessionTranscriptPart::ToolCall { lineage, .. }
-            | SessionTranscriptPart::ToolResult { lineage, .. }) = part
-            else {
-                unreachable!()
-            };
-            assert_eq!(lineage.cell_id(), Some("cell-7"));
-            assert_eq!(lineage.parent_call_id(), None);
-        }
-    }
-}
-
 use plakous_model::{
     CanonicalHistory, ConversationView, HistorySegment, HistorySegmentKind, TextBlock,
-    ToolCallBlock, ToolCallState, ToolCallerLineage, ToolCorrelation, ToolExecutionOwner,
-    ToolResultBlock, ToolResultKind, ToolResultPart, WorkingProjection,
+    ToolCallBlock, ToolCallState, ToolCorrelation, ToolExecutionOwner, ToolResultBlock,
+    ToolResultKind, ToolResultPart, WorkingProjection,
 };
 
 fn id<T: std::str::FromStr>(value: u16) -> T
@@ -45,20 +30,14 @@ where
         .unwrap()
 }
 
-/// One committed tool exchange: a marker call with three cell-owned calls,
-/// and their results.
+/// One committed tool exchange: a marker call with three more calls, and
+/// their results.
 fn committed(name: &str) -> Vec<ConversationItem> {
     let mut calls = Vec::new();
     let mut results = Vec::new();
     for index in 0..4 {
         let call_id = id(index + 1);
-        let lineage = if index == 0 {
-            ToolCallerLineage::Direct
-        } else {
-            ToolCallerLineage::local_programmatic(41, 7, "cell-7", u32::from(index), call_id, 1)
-                .unwrap()
-        };
-        let correlation = ToolCorrelation::new(None, None, lineage).unwrap();
+        let correlation = ToolCorrelation::default();
         calls.push(ContentBlock::ToolCall(
             ToolCallBlock::new(
                 call_id,
