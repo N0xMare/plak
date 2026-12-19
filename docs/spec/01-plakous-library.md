@@ -3056,10 +3056,18 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   A signal bounds the shutdown at 15 seconds
   (`plakous::runner::daemon::STOP_CLEANUP_BOUND`), even when a configured
   cleanup duration is longer, so a service manager's stop timeout holds; a
-  second signal delivered after the first ends it at once. A job stopped so leaves no terminal: to its
-  host it is a job of an earlier instance, of unknown outcome. The uplink's
-  transient systemd unit uses `KillMode=mixed`, so a unit stop signals only
-  the daemon. The stdio bridge connects or starts once
+  second signal delivered after the first ends it at once. A job stopped so
+  leaves no terminal: to its host it is a job of an earlier instance, of
+  unknown outcome. The uplink's transient systemd unit uses
+  `KillMode=mixed`, so a unit stop signals only the daemon. The daemon
+  records its PID in the lock file as soon as it holds the lock.
+  `plak-runner stop` walks every protocol's build directory; for each lock
+  another process holds it sends SIGTERM to the recorded PID and waits for
+  the lock's release, 5 seconds past the cleanup bound, and it reports a
+  lock nobody holds as a daemon already gone, signalling nothing. It fails
+  naming any daemon still holding its lock after the wait. A daemon of a
+  protocol before 11 stops no job on the signal; `stop` says its jobs keep
+  running. The stdio bridge connects or starts once
   and waits for listen; flush every daemon answer even if host input ended. Bind
   refusal reaches the host before failed calls return, then the bridge exits
   without waiting for stdin. Serve, connect and ps refuse overlong paths before
@@ -3151,7 +3159,8 @@ The at-most-once law depends on which process restarted.
   daemon holds. The new daemon reports no terminal for it, answers a
   replayed key it never saw with `NotSeen`, and the host replays no call to
   another instance, so nothing runs twice. The old daemon keeps its jobs
-  and unread terminals under its own idle rule until its operator stops it.
+  and unread terminals under its own idle rule until its operator stops it
+  (`plak-runner stop`).
 
 Every potentially effectful invocation follows one small protocol: validate ->
 authorize or approve -> commit a started row -> dispatch -> commit the result.

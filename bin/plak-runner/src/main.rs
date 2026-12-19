@@ -63,6 +63,8 @@ enum Command {
     },
     /// The lines and jobs this machine's daemon holds.
     Ps,
+    /// Stop this machine's runner daemon of every protocol, with its jobs.
+    Stop,
     /// This runner home, its build, its edge uplink and its daemon.
     Status,
 }
@@ -156,6 +158,7 @@ fn run(command: Command) -> plakd_runner::Result<()> {
             bridged
         }
         Command::Ps => runtime.block_on(machine::ps(&machine, &mut stdout)),
+        Command::Stop => machine::stop(&machine, &mut stdout),
         Command::Status => runtime.block_on(status(&machine, &mut stdout)),
         Command::Allow { .. } | Command::EdgeKey { .. } => Ok(()),
     }

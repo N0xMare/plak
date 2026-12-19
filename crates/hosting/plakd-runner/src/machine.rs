@@ -21,6 +21,9 @@ use plakous::tools::{
 use crate::home::{self, RunnerHome, RunnerToml, host_id, private_directory};
 use crate::{Failure, Result};
 
+mod stop;
+pub use stop::stop;
+
 /// How long `connect` waits for a daemon it started to listen.
 pub const START_WAIT: Duration = Duration::from_secs(10);
 

@@ -20,6 +20,7 @@ Cloudflare Access, so pairing answers `501` and runner presence reads unknown.
 | `edge-key generate <file> [--replace]` | Creates a private endpoint key and prints its public key. `--replace` atomically replaces an existing key. |
 | `edge-key public <file>` | Prints the public key of an existing key file. |
 | `ps` | The lines and jobs this machine's daemon holds. |
+| `stop` | Stops this machine's runner daemon of every protocol and waits for each to exit; a daemon of this build stops its jobs first. |
 | `status` | The runner home, its build and protocol, `runner.toml` and its root and host counts, the edge relay URL, then `ps`. |
 
 `plak-runner runner <verb>` is accepted as the same verb.
@@ -136,8 +137,8 @@ a separate transient service (systemd 254 or newer), so restarting the uplink
 does not stop the daemon or its jobs. Under launchd on macOS, set
 `AbandonProcessGroup` to true or supervise `plak-runner serve` separately.
 SIGTERM or Ctrl-C stops the daemon and every job it runs, within 15 seconds;
-a second signal, sent once the first has arrived, ends that cleanup at once. Hosts then report those jobs as of
-unknown outcome.
+a second signal, sent once the first has arrived, ends that cleanup at once.
+Hosts then report those jobs as of unknown outcome.
 
 ### 4. Pair
 
@@ -247,30 +248,29 @@ finish, and are never run again. Before such an upgrade, let jobs finish
 until `plak-runner ps` lists none.
 
 An old daemon that still holds jobs or unread results keeps running, and the
-new build's `plak-runner ps` and `status` do not see it. Each daemon writes its
-process ID to `run/s.lock` in its protocol's build directory,
-`$PLAK_HOME/runner/builds/v<protocol>-<key>/`, and leaves it there when it
-exits, so the system may since have given that ID to another process. Stop an
-old daemon only once its jobs have finished: `pgrep -P <pid>` lists the
-processes it still runs. For example, protocol 10's, signalled only if it is
-still a runner daemon:
+new build's `plak-runner ps` and `status` do not see it. `plak-runner stop`
+stops the daemon of every protocol in the runner home, the old one included:
 
 ```sh
-for lock in ~/.plak/runner/builds/v10-*/run/s.lock; do
-  pid="$(cat "$lock")"
-  case "$(ps -o args= -p "$pid")" in
-    *plak-runner*serve*) kill "$pid" ;;
-  esac
-done
+plak-runner stop
 ```
 
+It sends SIGTERM to each running daemon and waits up to 20 seconds for it to
+exit, then says which daemons it stopped and which were already gone. A
+daemon that is still running after the wait makes it fail, naming its process
+ID. Each daemon records its process ID in `run/s.lock` in its protocol's
+build directory, `$PLAK_HOME/runner/builds/v<protocol>-<key>/`, and holds a
+lock on that file while it runs, so `stop` signals only a daemon that still
+holds it and never a process that has since been given a dead daemon's ID.
+
 A daemon built before the daemon handled the stop signal, as every protocol
-10 daemon was, exits at once on it and stops none of its jobs. A job it
-still runs keeps running on its own, with no time limit, and no host can read
-its output or stop it any more. Each job leads its own process group, so stop
-one that `pgrep -P` listed with `kill -- -<job pid>`. Results no host has read are lost. The
-socket file and lock stay behind, and the next daemon of that protocol
-replaces them.
+10 daemon was, exits at once on it and stops none of its jobs; `stop` cannot
+change that and says so. Stop such a daemon only once its jobs have finished:
+`pgrep -P <pid>`, with the process ID from its `s.lock`, lists the processes
+it still runs. A job it leaves keeps running on its own, with no time limit,
+and no host can read its output or stop it any more. Each job leads its own
+process group, so stop one with `kill -- -<job pid>`. Results no host has
+read are lost.
 
 Each hosted line opens its own relay channel. One uplink serves at most 128
 channels at once; `PLAK_RUNNER_EDGE_CHANNELS` sets 1 to 128, and the uplink

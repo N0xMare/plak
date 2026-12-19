@@ -183,12 +183,14 @@ pub async fn serve_socket(
             .open(socket.with_extension("lock"))?
     };
     take_lock(&lock, socket).await?;
+    // The lock file names its holder, so an operator, `plak-runner stop` or
+    // a harness can find the daemon that serves a socket; the lock proves
+    // the name current. Recorded first, so it is stale only for as long as
+    // this takes.
+    record_lock_holder(&lock)?;
     // Construction may predate the incumbent's last durable transfer. Only
     // exclusive native custody makes its final floors safe to cache.
     service.reload_owner_floors()?;
-    // The lock file names its holder, so an operator or a harness can find
-    // the daemon that serves a socket; the lock proves the name current.
-    record_lock_holder(&lock)?;
     if std::fs::symlink_metadata(socket).is_ok() {
         // A daemon that died left its socket behind.
         std::fs::remove_file(socket)?;
