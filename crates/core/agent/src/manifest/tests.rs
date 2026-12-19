@@ -755,6 +755,48 @@ fn hydration_derives_working_obligations_from_an_open_workflow() -> TestResult {
     Ok(())
 }
 
+/// Pins current behaviour, not a settled rule. For an idle `Shutdown` this
+/// is a known defect: its receipt says it was accepted, yet after a reopen
+/// nothing carries it out (and live, an idle shutdown is refused as
+/// Internal). It stays pinned until the owner decides whether
+/// `Agent::shutdown_with_id` is fixed or removed; do not port it as intended.
+#[test]
+fn an_unsettled_idle_control_is_dropped_on_reopen_and_kept_live() -> TestResult {
+    // Idle admission publishes the control's receipt with its operation
+    // still prepared, working on the run's turn until completion folds it.
+    let prior = quiescent("idle-control")?;
+    let receipt = command_record("shutdown", 1)?;
+    let control = DurableOperationRecord::new(
+        1,
+        DurableOperationKind::Command { turn_id: None },
+        component(RuntimeComponentKind::Operation, b"command-v1")?,
+        vec![DurableOperationTransition::new(
+            id(12)?,
+            DurableOperationState::Prepared,
+        )],
+    )?;
+    let ledger = RuntimeOperationLedger::new(vec![receipt.clone()], vec![control.clone()])?;
+    let lifecycle = crate::runtime::operation_record::working_lifecycle_for_root(
+        RuntimeOperationRoot::Turn(id(77)?),
+        &ledger,
+    )?;
+    let state = manifest(prior.provenance.clone(), Some((lifecycle, ledger)))?;
+    assert_eq!(state.ledger().operations(), [&control]);
+    let mut rows = opened(&state)?;
+    for delta in crate::runtime::operation_record::operation_rows(&prior, &state)? {
+        let RowDelta::Command(command) = delta else {
+            return Err("an idle control writes only its command row".into());
+        };
+        rows.commands.push(command);
+    }
+    let reopened = DriverState::from_rows(&rows)?;
+    assert_eq!(reopened.ledger().operation_count(), 0);
+    assert_eq!(reopened.ledger().commands(), [&receipt]);
+    assert_eq!(reopened.kind(), HeadKind::Quiescent);
+    assert_eq!(reopened.lifecycle(), &RuntimeLifecycle::Quiescent);
+    Ok(())
+}
+
 #[test]
 fn historical_view_does_not_expose_the_live_continuation() -> TestResult {
     let state = working()?.with_open_root(Some(OpenRoot {
