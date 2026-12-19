@@ -1366,7 +1366,7 @@ fn terminal_published_here(
     let matching_terminal = ledger.operations().into_iter().any(|operation| {
         matches!(operation.kind(), crate::DurableOperationKind::Command { turn_id: Some(turn) } if *turn == turn_id)
             && operation.request().bytes() == command.command_component().bytes()
-            && matches!(operation.state(), crate::DurableOperationState::Finalized(_))
+            && operation.is_folded()
     });
     if !matching_terminal {
         return Ok(false);
@@ -1477,10 +1477,7 @@ pub(crate) fn history_prunable_at(checkpoint: &DriverState) -> bool {
                 !matches!(
                     operation.kind(),
                     crate::DurableOperationKind::Compaction { .. }
-                ) || matches!(
-                    operation.state(),
-                    crate::DurableOperationState::Finalized(_)
-                )
+                ) || operation.is_folded()
             })
 }
 

@@ -1,10 +1,9 @@
 use super::{
     Actor, AgentError, AgentErrorKind, AgentEventKind, Arc, AssertUnwindSafe, BTreeSet,
-    ConversationItem, Driver, DriverRestoredStartup, DurableOperationState, EventContext,
-    FutureExt, HistorySegmentKind, ModelError, ModelErrorPhase, ModelOperationRoot, OperationId,
-    Ordering, PromptCommand, Provenance, QueuedSteering, RestoredContinuationFrame,
-    RestoredEffectDecision, SessionStoreError, TerminalProposal, TurnResult, actor_panic_error,
-    remove_known_turn,
+    ConversationItem, Driver, DriverRestoredStartup, EventContext, FutureExt, HistorySegmentKind,
+    ModelError, ModelErrorPhase, ModelOperationRoot, OperationId, Ordering, PromptCommand,
+    Provenance, QueuedSteering, RestoredContinuationFrame, RestoredEffectDecision,
+    SessionStoreError, TerminalProposal, TurnResult, actor_panic_error, remove_known_turn,
 };
 
 impl Driver {
@@ -52,7 +51,7 @@ impl Driver {
             .ledger()
             .operations()
             .into_iter()
-            .filter(|record| !matches!(record.state(), DurableOperationState::Finalized(_)))
+            .filter(|record| !record.is_folded())
             .map(|record| OperationId(record.operation_id()))
             .collect::<BTreeSet<_>>();
         self.steering = frame

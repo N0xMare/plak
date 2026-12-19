@@ -6,6 +6,7 @@ use super::{
     history_segment_kind, provider_terminal_state, runtime_component, runtime_manifest_error,
     working_lifecycle,
 };
+use crate::runtime::operation_record::OperationClass;
 
 impl Driver {
     pub(in crate::runtime::driver) async fn transition_operation(
@@ -346,7 +347,7 @@ impl Driver {
         let terminal = provider_terminal_state(
             attempt,
             outcome,
-            matches!(record.state(), DurableOperationState::Dispatched),
+            record.class() == OperationClass::Dispatched,
             expected_provider_dispatch(record),
         )?;
         plan.transitions.push((operation_id, terminal));

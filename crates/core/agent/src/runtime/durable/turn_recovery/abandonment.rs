@@ -9,10 +9,11 @@ use super::{
     RuntimeWorkingRoot, SessionStoreError, TERMINAL_RESULT_RECORD_VERSION, TextBlock,
     TurnFoldFacts, TurnId, TurnRow, TurnUsage, abandoned_turn_entry_id, abandonment_rows, controls,
     encode_pending_terminal_record, finalized_operation_evidence, in_turn_compaction,
-    is_accepted_root, last_root_turn, operation_turn_id, provider_outcome, replay,
-    runtime_component, runtime_manifest_error, terminal_record_for_command,
+    is_accepted_root, last_root_turn, provider_outcome, replay, runtime_component,
+    runtime_manifest_error, terminal_record_for_command,
 };
 use crate::runtime::continuation::{RestoredContinuationFrame, decode_restored_continuation};
+use crate::runtime::operation_record::OperationClass;
 
 /// Reads the one plan that abandons a working root turn.
 ///
@@ -71,7 +72,7 @@ pub(super) fn abandonment_fold(
         matches!(record.kind(), DurableOperationKind::Command { turn_id: Some(bound) }
             if *bound == turn_id)
             && record.request().bytes() == root_command.command_component().bytes()
-            && matches!(record.state(), DurableOperationState::Dispatched)
+            && record.class() == OperationClass::Dispatched
     });
     let mut provider_operations = Vec::with_capacity(obligations.len());
     let mut settled_operations = Vec::with_capacity(obligations.len());
@@ -162,7 +163,7 @@ pub(super) fn abandonment_fold(
             compaction_operations.push(OperationId(record.operation_id()));
             continue;
         }
-        if operation_turn_id(record) != Some(turn_id) {
+        if record.turn() != Some(turn_id) {
             return Err(refuse(
                 "abandoning a turn requires every obligation to be its own",
             ));
@@ -243,8 +244,7 @@ pub(super) fn abandonment_fold(
         })
         && root_operation.is_some_and(|operation| {
             ledger.operations().into_iter().any(|record| {
-                record.operation_id() == operation.0
-                    && matches!(record.state(), DurableOperationState::Dispatched)
+                record.operation_id() == operation.0 && record.class() == OperationClass::Dispatched
             })
         });
     if provider_operations.is_empty()
@@ -269,8 +269,7 @@ pub(super) fn abandonment_fold(
         .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
     let (root_operation, root) = if let Some(operation) = root_operation {
         let prepared = ledger.operations().into_iter().any(|record| {
-            record.operation_id() == operation.0
-                && matches!(record.state(), DurableOperationState::Prepared)
+            record.operation_id() == operation.0 && record.class() == OperationClass::Prepared
         });
         (
             operation,
@@ -322,7 +321,7 @@ pub(super) fn root_is_only_turn_operation(
     root: OperationId,
 ) -> bool {
     ledger.operations().into_iter().all(|record| {
-        operation_turn_id(record) != Some(turn_id)
+        record.turn() != Some(turn_id)
             || record.operation_id() == root.0
             || controls::same_turn_control(ledger, record, turn_id)
     })
@@ -349,7 +348,7 @@ pub(super) fn require_readable_provider_records(
     turn_id: TurnId,
 ) -> Result<(), AgentError> {
     for record in ledger.operations() {
-        if operation_turn_id(record) == Some(turn_id) {
+        if record.turn() == Some(turn_id) {
             provider_outcome(record)?;
         }
     }

@@ -5,10 +5,11 @@ use super::{
     RecoveryAction, RecoveryObligationKind, RoundDecision, RuntimeComponentKind, RuntimeLifecycle,
     RuntimeOperationLedger, RuntimeWorkingRoot, SessionStoreError, TERMINAL_RESULT_RECORD_VERSION,
     TurnId, TurnUsage, WorkingRecoveryPhase, controls, decode_pending_terminal_record,
-    encode_pending_terminal_record, operation_turn_id, pending_steering, provider_outcome, replay,
+    encode_pending_terminal_record, pending_steering, provider_outcome, replay,
     require_readable_provider_records, root_turn_command, runtime_component,
     terminal_record_for_command, terminal_siblings, uncertain_process_state,
 };
+use crate::runtime::operation_record::OperationClass;
 use crate::runtime::terminal::response_segment;
 use plakous_model::ModelErrorKind;
 
@@ -56,9 +57,7 @@ pub(super) fn local_terminal_from_ledger(
             ) && record.request().bytes() == root_command.command_component().bytes()
         })
         .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-    if !allow_uncertain_siblings
-        && matches!(root_operation.state(), DurableOperationState::Dispatched)
-    {
+    if !allow_uncertain_siblings && root_operation.class() == OperationClass::Dispatched {
         return landed_terminal_recovery_fold(checkpoint, root_command, root_operation, *turn_id);
     }
     if !allow_uncertain_siblings
@@ -72,12 +71,8 @@ pub(super) fn local_terminal_from_ledger(
             "working checkpoint is outside local terminal finalization scope",
         ));
     }
-    let root_finalized = matches!(root_operation.state(), DurableOperationState::Finalized(_));
-    let root_recorded = root_finalized
-        || matches!(
-            root_operation.state(),
-            DurableOperationState::Completed(_) | DurableOperationState::ProvenNotDispatched(_)
-        );
+    let root_finalized = root_operation.is_folded();
+    let root_recorded = root_finalized || root_operation.class() == OperationClass::Settled;
     if allow_uncertain_siblings && !root_recorded {
         return Err(AgentError::new(
             AgentErrorKind::OutcomeUnknown,
@@ -112,7 +107,7 @@ pub(super) fn local_terminal_from_ledger(
         }
         if allow_uncertain_siblings
             && root_recorded
-            && operation_turn_id(record) == Some(*turn_id)
+            && record.turn() == Some(*turn_id)
             && terminal_siblings::uncertain_evidence(record, obligation)?.is_some()
         {
             operations.push(OperationId(record.operation_id()));
@@ -138,11 +133,8 @@ pub(super) fn local_terminal_from_ledger(
             ) => root_finalized,
             _ => false,
         };
-        if operation_turn_id(record) != Some(*turn_id)
-            || !matches!(
-                record.state(),
-                DurableOperationState::Completed(_) | DurableOperationState::ProvenNotDispatched(_)
-            )
+        if record.turn() != Some(*turn_id)
+            || record.class() != OperationClass::Settled
             || !local_kind
         {
             return Err(AgentError::new(
@@ -266,21 +258,15 @@ fn landed_terminal_recovery_fold(
         OperationId(provider.operation_id()),
     ];
     for record in &records {
-        if operations.contains(&OperationId(record.operation_id()))
-            || matches!(record.state(), DurableOperationState::Finalized(_))
-        {
+        if operations.contains(&OperationId(record.operation_id())) || record.is_folded() {
             continue;
         }
-        if operation_turn_id(record) != Some(turn_id) {
+        if record.turn() != Some(turn_id) {
             return Err(refusal());
         }
         let settles = if controls::same_turn_control(ledger, record, turn_id) {
             pending_steering(checkpoint, record, turn_id)
-                || matches!(
-                    record.state(),
-                    DurableOperationState::Completed(_)
-                        | DurableOperationState::ProvenNotDispatched(_)
-                )
+                || record.class() == OperationClass::Settled
         } else {
             match (record.kind(), record.state()) {
                 (
@@ -412,12 +398,7 @@ pub(super) fn terminal_turn_usage(
             "recovered turn usage overflows its counters",
         )
     };
-    let dispatched = |record: &DurableOperationRecord| {
-        record
-            .transitions()
-            .iter()
-            .any(|transition| matches!(transition.state(), DurableOperationState::Dispatched))
-    };
+    let dispatched = |record: &DurableOperationRecord| record.dispatches().next().is_some();
     let mut usage = TurnUsage::default();
     usage
         .record_retired_local_tool_attempts(ledger.retired_attempts(turn_id))
@@ -425,7 +406,7 @@ pub(super) fn terminal_turn_usage(
     for record in ledger
         .operations()
         .iter()
-        .filter(|record| operation_turn_id(record) == Some(turn_id))
+        .filter(|record| record.turn() == Some(turn_id))
     {
         match record.kind() {
             DurableOperationKind::Provider {

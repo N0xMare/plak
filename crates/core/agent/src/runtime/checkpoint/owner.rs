@@ -679,7 +679,7 @@ pub(in crate::runtime) fn uncommitted_tool_calls(
     // Unfinished effects in the ledger count too. Finalized operations
     // already committed their semantic exchange and must not be rolled back.
     for record in manifest.ledger().operations() {
-        if matches!(record.state(), crate::DurableOperationState::Finalized(_)) {
+        if record.is_folded() {
             continue;
         }
         if let crate::DurableOperationKind::Effect {

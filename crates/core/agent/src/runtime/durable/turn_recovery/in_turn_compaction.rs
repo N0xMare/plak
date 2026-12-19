@@ -39,7 +39,7 @@ pub(super) fn committed_since_round(
                             matches!(provider.kind(), DurableOperationKind::Provider {
                                 root: ModelOperationRoot::SessionWorkflow(bound), ..
                             } if bound == workflow_id)
-                                && matches!(provider.state(), DurableOperationState::Finalized(_))
+                                && provider.is_folded()
                         })
                 })
     })

@@ -1,9 +1,10 @@
+use crate::runtime::operation_record::OperationClass;
 use std::sync::Arc;
 use std::time::Duration;
 
 use plakous_model::{
     CancellationToken, Clock, LanguageModel, ModelErrorKind, ModelJournalRecovery,
-    PreparedCallRecord, PreparedRoundRecord, WorkingProjection,
+    PreparedRoundRecord, WorkingProjection,
 };
 
 use super::{AbandonedRoot, DecisionBarrier, RootClosure, recovery_telemetry, replay};
@@ -50,7 +51,7 @@ pub(in crate::runtime) async fn recover_relay_round(
     let checkpoint = owner.checkpoint();
     let ledger = checkpoint.ledger();
     let Some(record) = replay::newest_round(ledger, fold.turn_id)
-        .filter(|record| matches!(record.state(), DurableOperationState::Dispatched))
+        .filter(|record| record.class() == OperationClass::Dispatched)
     else {
         return Ok(false);
     };
@@ -87,16 +88,15 @@ pub(in crate::runtime) async fn recover_relay_round(
             DurableActorCommandEffect::CancelRequested | DurableActorCommandEffect::Shutdown => {
                 return Ok(false);
             }
-            DurableActorCommandEffect::SteerQueued { .. }
-                if !matches!(command.state(), DurableOperationState::Finalized(_)) =>
-            {
+            DurableActorCommandEffect::SteerQueued { .. } if !command.is_folded() => {
                 steering.push(OperationId(command.operation_id()));
             }
             _ => {}
         }
     }
-    let prepared: PreparedCallRecord = serde_json::from_slice(record.request().bytes())
-        .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
+    let prepared = record
+        .prepared()
+        .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
     let projection: PreparedRoundRecord = prepared.round_record();
     if projection.route() != checkpoint.binding().route()
         || projection.dialect() != checkpoint.binding().protocol()
@@ -147,19 +147,12 @@ pub(in crate::runtime) async fn recover_relay_round(
     let state = match recovered {
         ModelJournalRecovery::Unknown => return Ok(false),
         ModelJournalRecovery::Unclaimed => {
-            if record
-                .transitions()
-                .iter()
-                .filter(|transition| {
-                    matches!(transition.state(), DurableOperationState::Dispatched)
-                })
-                .any(|transition| {
-                    transition.relay_transmission().is_none()
-                        || transition.relay_retry().is_some_and(|retry| {
-                            retry != plakous_model::ModelDispatchRetry::ProvenUnsent
-                        })
-                })
-            {
+            if record.dispatches().any(|dispatch| {
+                dispatch.transmission.is_none()
+                    || dispatch.retry.is_some_and(|retry| {
+                        retry != plakous_model::ModelDispatchRetry::ProvenUnsent
+                    })
+            }) {
                 return Ok(false);
             }
             DurableOperationState::ProvenNotDispatched(runtime_component(

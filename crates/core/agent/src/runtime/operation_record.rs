@@ -24,10 +24,12 @@ use std::collections::BTreeSet;
 
 mod headroom;
 mod provider_outcome;
+mod reader;
 mod rows;
 pub(super) use headroom::{
     BATCH_HEADROOM_REFUSAL, TOOL_REQUEST_RECORD_RESERVATION, has_operation_headroom,
 };
+pub(crate) use reader::{OperationClass, OperationFold};
 pub(crate) use rows::operation_rows;
 mod retirement;
 
@@ -57,11 +59,9 @@ pub(in crate::runtime) fn recorded_relay_locator(
     record: &DurableOperationRecord,
 ) -> Result<Option<(plakous_model::ModelJournalLocator, TurnBudgets, bool)>, AgentError> {
     let Some(component) = record
-        .transitions()
-        .iter()
-        .rev()
-        .find(|transition| matches!(transition.state(), DurableOperationState::Dispatched))
-        .and_then(crate::DurableOperationTransition::relay_transmission)
+        .dispatches()
+        .last()
+        .and_then(|dispatch| dispatch.transmission)
     else {
         return Ok(None);
     };
@@ -275,7 +275,7 @@ pub(crate) fn working_lifecycle_for_root(
     for record in ledger
         .operations()
         .into_iter()
-        .filter(|record| !matches!(record.state(), DurableOperationState::Finalized(_)))
+        .filter(|record| !record.is_folded())
     {
         if matches!(
             (record.kind(), record.state()),
@@ -286,7 +286,7 @@ pub(crate) fn working_lifecycle_for_root(
         ) {
             continue;
         }
-        let Some(record_root) = operation_root(record) else {
+        let Some(record_root) = record.root() else {
             continue;
         };
         active_root = Some(match active_root {
@@ -317,7 +317,7 @@ pub(crate) fn working_lifecycle_for_root(
                     else {
                         return None;
                     };
-                    if !matches!(record.state(), DurableOperationState::Prepared)
+                    if record.class() != OperationClass::Prepared
                         || !ledger.commands().into_iter().any(|command| {
                             command.turn_id() == Some(*turn)
                                 && is_accepted_root(command)
@@ -547,7 +547,7 @@ pub(super) fn retain_quiescent_ledger_with_anchor(
     let mut unsettled_turns = operations
         .iter()
         .filter_map(|record| {
-            if matches!(record.state(), DurableOperationState::Finalized(_)) {
+            if record.is_folded() {
                 return None;
             }
             match record.kind() {
@@ -586,14 +586,13 @@ pub(super) fn retain_quiescent_ledger_with_anchor(
         .iter()
         .rev()
         .find(|record| {
-            matches!(record.state(), DurableOperationState::Finalized(_))
-                && matches!(record.kind(), DurableOperationKind::Provider { .. })
+            record.is_folded() && matches!(record.kind(), DurableOperationKind::Provider { .. })
         })
         .map(|record| record.operation_id());
     let latest_harness = crate::runtime::compaction::instruction::latest_harness_fold(ledger)
         .map(|(compaction, provider, _)| [compaction.operation_id(), provider.operation_id()]);
     let base = |record: &DurableOperationRecord| {
-        !matches!(record.state(), DurableOperationState::Finalized(_))
+        !record.is_folded()
             || Some(record.operation_id()) == last_operation
             || record.operation_id() >= last_turn_start
             || Some(record.operation_id()) == latest_response
@@ -653,7 +652,7 @@ pub(in crate::runtime) fn pending_steering(
     record: &DurableOperationRecord,
     turn_id: TurnId,
 ) -> bool {
-    operation_turn_id(record) == Some(turn_id)
+    record.turn() == Some(turn_id)
         && checkpoint.ledger().commands().into_iter().any(|command| {
             command.turn_id() == Some(turn_id)
                 && command.disposition() == DurableCommandDisposition::Accepted
@@ -683,23 +682,12 @@ pub(in crate::runtime) fn queued_root(
         return false;
     };
     *turn_id != active_turn
-        && matches!(record.state(), DurableOperationState::Prepared)
+        && record.class() == OperationClass::Prepared
         && checkpoint.ledger().commands().into_iter().any(|command| {
             command.turn_id() == Some(*turn_id)
                 && is_accepted_root(command)
                 && record.request().bytes() == command.command_component().bytes()
         })
-}
-
-pub(super) fn operation_turn_id(record: &DurableOperationRecord) -> Option<TurnId> {
-    operation_root(record).and_then(ModelOperationRoot::turn_id)
-}
-
-fn operation_root(record: &DurableOperationRecord) -> Option<ModelOperationRoot> {
-    record
-        .kind()
-        .operation_root()
-        .or_else(|| command_operation_turn_id(record).map(ModelOperationRoot::Turn))
 }
 
 pub(super) fn effect_operation_intent_digest(

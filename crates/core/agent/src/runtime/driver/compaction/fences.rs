@@ -7,7 +7,6 @@ use super::{
     paid_fold_failed_since_last_round,
 };
 use crate::input::UserInput;
-use crate::runtime::compaction::record::compaction_checkpoint_id;
 use crate::runtime::compaction::request::{
     compaction_recency_ceiling, native_compaction_facet_enrolled,
     native_compaction_scheduling_reserve, scheduling_input_headroom,
@@ -17,13 +16,14 @@ use crate::runtime::compaction::{CompactOrigin, DurableCompactionIdentity, Fence
 use crate::runtime::driver::Driver;
 use crate::runtime::durable::DurableSessionAddress;
 use crate::runtime::observation::compaction_session_event_outcome;
+use crate::runtime::operation_record::OperationFold;
 use crate::runtime::{ArtifactTransition, OperationId, PromptCommand};
 use crate::{
     AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentCompactionReason, AgentError,
     AgentErrorKind, AgentEventKind, CompactionEventOutcome, CompactionEventReason,
     CompactionMeasure, CompactionMeasurement, CompactionVerdict, DurableOperationKind,
-    DurableOperationState, EventContext, MAX_RUNTIME_RECORDS, MeasuredFit,
-    SEGMENT_PRESSURE_SEGMENTS, SEGMENT_REFUSAL_SEGMENTS, TelemetryObservationKind,
+    EventContext, MAX_RUNTIME_RECORDS, MeasuredFit, SEGMENT_PRESSURE_SEGMENTS,
+    SEGMENT_REFUSAL_SEGMENTS, TelemetryObservationKind,
 };
 use plakous_model::{
     ContextHistoryPlan, ContextStatus, ConversationItem, ModelError, ModelErrorKind,
@@ -82,23 +82,18 @@ impl Driver {
         let mut consecutive_failures = 0;
         let mut rounds = 0;
         for record in &operations[start..] {
-            if !matches!(record.state(), DurableOperationState::Finalized(_)) {
+            if !record.is_folded() {
                 continue;
             }
             match record.kind() {
                 DurableOperationKind::Provider {
-                    root: ModelOperationRoot::SessionWorkflow(workflow),
+                    root: ModelOperationRoot::SessionWorkflow(_),
                     ..
                 } => {
-                    let Some(finalization) = record.transitions().last() else {
-                        return;
-                    };
-                    if compaction_checkpoint_id(*workflow, b"success").ok()
-                        == Some(finalization.checkpoint_id())
-                    {
+                    if record.fold().ok().flatten() == Some(OperationFold::CompactionApplied) {
                         consecutive_failures = 0;
                         rounds = 0;
-                    } else if failed_paid_fold(*workflow, record) {
+                    } else if failed_paid_fold(record) {
                         failures += 1;
                         consecutive_failures += 1;
                         rounds = 0;

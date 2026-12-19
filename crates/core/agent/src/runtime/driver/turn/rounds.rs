@@ -8,10 +8,10 @@ use super::{
     RoundClassificationError, RoundClassificationInput, RoundDecision, RoundRequest,
     RuntimeComponentKind, RuntimeContinuation, SessionStoreError, SettledRound, TextBlock, TurnId,
     TurnResult, Usage, apply_completed_model_round_occupancy, cancelled_error, classify_round,
-    operation_turn_id, output_limit_retry_eligible, output_limit_retry_note,
-    provider_artifact_transition, resolve_model_operation, round_failure_action, runtime_component,
-    runtime_manifest_error,
+    output_limit_retry_eligible, output_limit_retry_note, provider_artifact_transition,
+    resolve_model_operation, round_failure_action, runtime_component, runtime_manifest_error,
 };
+use crate::runtime::operation_record::OperationClass;
 
 impl Driver {
     /// A `Continue` round in one commit: the provider's outcome record and the
@@ -101,9 +101,7 @@ impl Driver {
         let provider = ledger
             .operation(provider_operation.0)
             .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-        if operation_turn_id(provider) != Some(turn_id)
-            || !matches!(provider.state(), DurableOperationState::Dispatched)
-        {
+        if provider.turn() != Some(turn_id) || provider.class() != OperationClass::Dispatched {
             return Err(AgentError::from_store(SessionStoreError::corrupt()));
         }
         plan.transitions.push((
@@ -114,10 +112,7 @@ impl Driver {
             let prior = ledger
                 .operation(prior_continuation.0)
                 .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-            if !matches!(
-                prior.state(),
-                DurableOperationState::ContinuationRequired(_)
-            ) {
+            if prior.class() != OperationClass::ContinuationRequired {
                 return Err(AgentError::from_store(SessionStoreError::corrupt()));
             }
             plan.finalize.insert(prior_continuation);
@@ -127,15 +122,12 @@ impl Driver {
             .into_iter()
             .filter(|record| {
                 Some(OperationId(record.operation_id())) != prior_continuation
-                    && operation_turn_id(record) == Some(turn_id)
+                    && record.turn() == Some(turn_id)
                     && matches!(
                         record.kind(),
                         DurableOperationKind::ServerPauseContinuation { .. }
                     )
-                    && matches!(
-                        record.state(),
-                        DurableOperationState::ContinuationRequired(_)
-                    )
+                    && record.class() == OperationClass::ContinuationRequired
             })
             .map(|record| (record.operation_id(), record.request().clone()))
             .collect::<Vec<_>>();

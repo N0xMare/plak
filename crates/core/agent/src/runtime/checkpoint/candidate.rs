@@ -10,6 +10,7 @@ use crate::manifest::{
     RuntimeContextTransitionKind,
 };
 use crate::runtime::continuation::runtime_manifest_error;
+use crate::runtime::operation_record::OperationClass;
 use crate::runtime::operation_record::operation_rows;
 use crate::{
     AgentError, AgentErrorKind, CheckpointId, DriverState, HeadKind, RuntimeCanonicalState,
@@ -337,7 +338,7 @@ fn counter_successor_ok(
                 crate::DurableOperationState::Prepared | crate::DurableOperationState::Dispatched,
             ) => true,
             (Some(before), crate::DurableOperationState::Dispatched) => {
-                matches!(before.state(), crate::DurableOperationState::Prepared)
+                before.class() == OperationClass::Prepared
             }
             _ => false,
         }

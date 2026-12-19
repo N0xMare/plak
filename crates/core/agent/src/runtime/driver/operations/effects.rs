@@ -1,3 +1,4 @@
+use crate::runtime::operation_record::OperationClass;
 use crate::{DriverState, ReconstructiveComponent};
 
 use super::{
@@ -183,7 +184,7 @@ impl Driver {
                 )
             })?;
         if !matches!(effect.kind(), DurableOperationKind::Effect { .. })
-            || !matches!(effect.state(), DurableOperationState::Prepared)
+            || effect.class() != OperationClass::Prepared
         {
             return Err(AgentError::new(
                 AgentErrorKind::InvalidInput,

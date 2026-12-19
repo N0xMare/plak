@@ -21,7 +21,6 @@ use crate::runtime::driver::operations::{CommitPlan, TurnConsequence};
 use crate::runtime::driver::{Driver, RoundRequest, ToolBatchResult};
 use crate::runtime::operation_record::{
     DecidedRemedy, FailTurnShape, ProviderAttemptResult, ProviderOutcome, RoundDecision,
-    operation_turn_id,
 };
 use crate::runtime::round_classification::{
     HostedRoundDisposition, RoundClassificationError, RoundClassificationInput, classify_round,

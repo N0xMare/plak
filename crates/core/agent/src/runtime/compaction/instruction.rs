@@ -51,7 +51,7 @@ pub(in crate::runtime) fn latest_harness_fold(
         let DurableOperationKind::Compaction { workflow_id } = compaction.kind() else {
             continue;
         };
-        if !matches!(compaction.state(), DurableOperationState::Finalized(_)) {
+        if !compaction.is_folded() {
             continue;
         }
         let Ok(request) =
@@ -66,7 +66,7 @@ pub(in crate::runtime) fn latest_harness_fold(
             matches!(record.kind(), DurableOperationKind::Provider {
                 root: ModelOperationRoot::SessionWorkflow(root), ..
             } if root == workflow_id)
-                && matches!(record.state(), DurableOperationState::Finalized(_))
+                && record.is_folded()
         }) else {
             continue;
         };

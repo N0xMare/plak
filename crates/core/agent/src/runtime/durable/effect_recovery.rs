@@ -400,22 +400,12 @@ fn effect_obligation_is_evidence_required(lifecycle: &RuntimeLifecycle, operatio
     })
 }
 
-fn recorded_claim(record: &DurableOperationRecord) -> Option<Digest> {
-    record.transitions().iter().rev().find_map(|transition| {
-        if let DurableOperationState::Claimed(evidence) = transition.state() {
-            Some(evidence.integrity())
-        } else {
-            None
-        }
-    })
-}
-
 fn effect_evidence_matches_ledger(
     record: &DurableOperationRecord,
     claim_digest: Option<Digest>,
     dispatched: bool,
 ) -> bool {
-    let prior_claim = recorded_claim(record);
+    let prior_claim = record.claim_digest();
     match record.state() {
         DurableOperationState::Prepared => claim_digest.is_none() && prior_claim.is_none(),
         DurableOperationState::Claimed(evidence) => Some(evidence.integrity()) == claim_digest,
@@ -556,7 +546,7 @@ fn validate_retained_effect(
     };
     let decoded = decode_effect_call(record)?;
     if matches!(decoded, EffectRequest::Undispatched(_))
-        || recorded_claim(record) != request.claim_digest
+        || record.claim_digest() != request.claim_digest
     {
         return Err(AgentError::from_store(SessionStoreError::IdentityConflict));
     }

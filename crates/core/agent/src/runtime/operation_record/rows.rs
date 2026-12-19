@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{is_accepted_root, operation_root};
+use super::is_accepted_root;
 use crate::session::rows::{Frame, FrameKind, OpenedRows, RootId, RowDelta};
 use crate::{
     AgentError, AgentErrorKind, CommandId, DriverState, DurableCommandDisposition,
@@ -103,7 +103,7 @@ fn close(
         RootId::SessionWorkflow(workflow) => {
             let mut terminal = None;
             for record in ledger.operations() {
-                if operation_root(record) != Some(root) {
+                if record.root() != Some(root) {
                     continue;
                 }
                 let State::Finalized(evidence) = record.state() else {
@@ -354,7 +354,7 @@ impl RuntimeOperationLedger {
                     )
                     .map_err(|_| corrupt())?;
                     // An idle control cannot create turn debt on reopen.
-                    if (root.is_some() && operation_root(&operation) == root)
+                    if (root.is_some() && operation.root() == root)
                         || is_accepted_root(&receipt)
                         || matches!(operation.state(), State::Finalized(_))
                     {
@@ -402,7 +402,7 @@ impl RuntimeOperationLedger {
             if let Some(frame) = &open.frame {
                 let record: Record = decode(&frame.bytes)?;
                 if frame.kind != frame_kind(&record)?
-                    || operation_root(&record) != root
+                    || record.root() != root
                     || !matches!(record.state(), State::ContinuationRequired(_))
                 {
                     return Err(corrupt());

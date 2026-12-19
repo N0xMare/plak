@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use plakous_model::{
     Clock, CompiledProviderConfiguration, EntryId, IdGenerator, LanguageModel, ModelOperationRoot,
-    ModelResponse, PreparedCallRecord,
+    ModelResponse,
 };
 
 use super::turn_recovery::recovery_telemetry;
@@ -135,12 +135,13 @@ pub(in crate::runtime) fn decode_compaction_operations(
         }
         return Ok(DecodedCompactionWorkflow::OfflinePlaceholders {
             compaction,
-            resolved: matches!(record.state(), DurableOperationState::Finalized(_)),
+            resolved: record.is_folded(),
         });
     };
     let provider = provider.ok_or_else(|| integrity("compaction provider operation is absent"))?;
-    let prepared: PreparedCallRecord = serde_json::from_slice(provider.request().bytes())
-        .map_err(|_| integrity("prepared compaction recovery call is not reconstructive"))?;
+    let prepared = provider
+        .prepared()
+        .ok_or_else(|| integrity("prepared compaction recovery call is not reconstructive"))?;
     if &compaction_operation_component(&request)? != record.request()
         || &compaction_operation_component(&prepared)? != provider.request()
         || !matches!(request.version, 2 | 3)
@@ -225,10 +226,11 @@ pub(in crate::runtime) fn workflow_compaction_closure(
         reconstruct_compaction_cut(head, identity, &operations.request)?;
     }
     let pair = [operations.compaction.0, operations.provider.0];
-    if ledger.operations().into_iter().any(|record| {
-        !pair.contains(&record.operation_id())
-            && !matches!(record.state(), DurableOperationState::Finalized(_))
-    }) {
+    if ledger
+        .operations()
+        .into_iter()
+        .any(|record| !pair.contains(&record.operation_id()) && !record.is_folded())
+    {
         return Err(integrity("a working session workflow carries foreign debt"));
     }
     let state = |operation: u64| {

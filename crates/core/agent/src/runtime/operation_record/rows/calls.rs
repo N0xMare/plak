@@ -200,7 +200,7 @@ impl RuntimeOperationLedger {
         let mut last = 0;
         for (row, index) in rows.iter().zip(indices) {
             if row.op != first.op
-                || super::operation_root(&record) != Some(row.root)
+                || record.root() != Some(row.root)
                 || row.phase.number() <= last
                 || phase(&record, record.transitions()[index].state())? != Some(row.phase)
             {

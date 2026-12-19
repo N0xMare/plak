@@ -1168,13 +1168,7 @@ impl TurnResult {
                 root: plakous_model::ModelOperationRoot::Turn(turn), ..
             } if *turn == self.turn_id)
             })
-            .filter_map(|record| {
-                let bytes = record.request().bytes();
-                serde_json::from_slice::<plakous_model::PreparedCallRecord>(bytes)
-                    .map(|prepared| prepared.round_record())
-                    .or_else(|_| serde_json::from_slice(bytes))
-                    .ok()
-            })
+            .filter_map(|record| record.projection().ok())
             .find(|round| round.plan() == plan)?;
         round.output_limit()
     }

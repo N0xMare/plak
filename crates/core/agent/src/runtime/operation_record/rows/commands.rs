@@ -55,9 +55,9 @@ fn associations(ledger: &RuntimeOperationLedger) -> BTreeMap<u64, &Record> {
             }
             let matches = requests.get_mut(command.command_component().bytes())?;
             let index = if is_accepted_root(command) {
-                matches.iter().rposition(|r| {
-                    super::operation_root(r) == command.turn_id().map(RootId::Turn)
-                })?
+                matches
+                    .iter()
+                    .rposition(|r| r.root() == command.turn_id().map(RootId::Turn))?
             } else {
                 matches.len().checked_sub(1)?
             };
@@ -104,12 +104,7 @@ pub(super) fn append(
             op: operation.map(Record::operation_id),
             record: encode(&Stored::Command {
                 receipt: Box::new(command.clone()),
-                operation: operation.map(|record| {
-                    (
-                        super::super::operation_turn_id(record),
-                        record.transitions().to_vec(),
-                    )
-                }),
+                operation: operation.map(|record| (record.turn(), record.transitions().to_vec())),
                 retired,
             })?,
         }));

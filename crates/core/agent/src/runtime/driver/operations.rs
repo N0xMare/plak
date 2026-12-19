@@ -23,8 +23,8 @@ use crate::runtime::observation::{
 };
 use crate::runtime::operation_record::{
     FailTurnShape, ProviderOutcome, RoundDecision, effect_operation_intent_digest,
-    ledger_needs_retention, operation_turn_id, provider_outcome, provider_terminal_state,
-    retain_quiescent_ledger, working_lifecycle, working_lifecycle_for_root,
+    ledger_needs_retention, provider_outcome, provider_terminal_state, retain_quiescent_ledger,
+    working_lifecycle, working_lifecycle_for_root,
 };
 use crate::runtime::terminal::{
     DurableAgentError, DurableTerminalOutcome, DurableTerminalResultRecord,
@@ -46,8 +46,8 @@ use crate::{
 use plakous_model::{
     Actor, AttemptId, CanonicalHistory, ContentBlock, ContextStatusKind, ConversationItem,
     ConversationView, Digest, EntryId, HistorySegment, HistorySegmentKind, ModelError,
-    ModelErrorKind, ModelErrorPhase, ModelOperationRoot, ModelRequest, ModelResponse,
-    PreparedCallRecord, Provenance, ProviderState, RequestMetadata, TurnId,
+    ModelErrorKind, ModelErrorPhase, ModelOperationRoot, ModelRequest, ModelResponse, Provenance,
+    ProviderState, RequestMetadata, TurnId,
 };
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -98,7 +98,7 @@ fn settled_turn_operations(
 ) -> Result<Vec<OperationId>, AgentError> {
     let mut operations = Vec::new();
     for record in ledger.operations() {
-        if operation_turn_id(record) != Some(turn_id) {
+        if record.turn() != Some(turn_id) {
             continue;
         }
         match record.state() {
@@ -254,11 +254,9 @@ impl TerminalPromptTail {
 /// The prepared call and attempt a provider dispatch rejection must match.
 fn expected_provider_dispatch(record: &DurableOperationRecord) -> Option<(Digest, AttemptId)> {
     match record.kind() {
-        DurableOperationKind::Provider { attempt_id, .. } => {
-            serde_json::from_slice::<PreparedCallRecord>(record.request().bytes())
-                .ok()
-                .map(|prepared| (prepared.identity(), *attempt_id))
-        }
+        DurableOperationKind::Provider { attempt_id, .. } => record
+            .prepared()
+            .map(|prepared| (prepared.identity(), *attempt_id)),
         _ => None,
     }
 }

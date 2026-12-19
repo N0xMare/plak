@@ -45,8 +45,7 @@ use crate::runtime::durable::{
     AbandonedRoot, AbandonedTurnRecoveryFold, LocalTerminalRecoveryFold,
 };
 use crate::runtime::operation_record::{
-    RoundDecision, is_accepted_root, operation_turn_id, pending_steering, provider_outcome,
-    working_lifecycle,
+    RoundDecision, is_accepted_root, pending_steering, provider_outcome, working_lifecycle,
 };
 use crate::runtime::terminal::{
     DurableAgentError, DurableTerminalOutcome, PendingTerminalResultRecord,

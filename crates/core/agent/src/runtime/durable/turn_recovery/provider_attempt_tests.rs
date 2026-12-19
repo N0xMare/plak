@@ -17,7 +17,7 @@ async fn recovery_terminal_counts_failed_and_retried_attempts_once() -> TestResu
         .iter()
         .find(|record| matches!(record.kind(), DurableOperationKind::Provider { .. }))
         .ok_or("provider")?;
-    let turn_id = operation_turn_id(provider).ok_or("turn")?;
+    let turn_id = provider.turn().ok_or("turn")?;
     let DurableOperationState::Completed(evidence) = provider.state() else {
         return Err("completed".into());
     };

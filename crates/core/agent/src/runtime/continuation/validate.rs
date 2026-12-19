@@ -2,11 +2,12 @@ use super::{
     Actor, AgentError, AttemptId, CompiledProviderConfiguration, ContinuationBindingReference,
     ContinuationRoot, Digest, DriverState, DurableCommandDisposition, DurableOperationKind,
     DurableOperationState, ModelOperationRoot, ModelRequest, ModelResponse, OperationId,
-    PreparedCallRecord, Provenance, ProviderOutcome, ReconstructiveComponent, RoundDecision,
-    RuntimeLifecycle, RuntimeModelAuthority, RuntimeOperationLedger, RuntimeWorkingRoot,
-    SessionStoreError, ValidatedRequestPlan, ValidationMode, WorkingProjection,
+    Provenance, ProviderOutcome, ReconstructiveComponent, RoundDecision, RuntimeLifecycle,
+    RuntimeModelAuthority, RuntimeOperationLedger, RuntimeWorkingRoot, SessionStoreError,
+    ValidatedRequestPlan, ValidationMode, WorkingProjection,
 };
 use crate::DurableOperationRecord;
+use crate::runtime::operation_record::OperationClass;
 use crate::runtime::operation_record::ResponseProvenance;
 
 /// Rebuilds the plan a continuation frame's provider response was validated
@@ -37,8 +38,7 @@ pub(in crate::runtime) fn restore_frame_plan(
     if !matches!(record.kind(), DurableOperationKind::Provider { .. }) {
         return Err(corrupt());
     }
-    let prepared: PreparedCallRecord =
-        serde_json::from_slice(record.request().bytes()).map_err(|_| corrupt())?;
+    let prepared = record.prepared().ok_or_else(corrupt)?;
     let projection = prepared.projection();
     let evidence = prepared.authority_evidence();
     let stable = configuration.effective().authority();
@@ -107,7 +107,7 @@ pub(super) fn validate_hosted_frame(
         || command.binding() != root.binding
         || command.disposition() != DurableCommandDisposition::Accepted
         || !matches!(root_operation.kind(), DurableOperationKind::Command { turn_id: Some(id) } if id == turn_id)
-        || !matches!(root_operation.state(), DurableOperationState::Dispatched)
+        || root_operation.class() != OperationClass::Dispatched
         || root_operation.request().bytes() != command.command_component().bytes()
     {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
@@ -238,7 +238,7 @@ fn proven_previous_response(
         if matched.is_some() {
             return None;
         }
-        let prepared: PreparedCallRecord = serde_json::from_slice(record.request().bytes()).ok()?;
+        let prepared = record.prepared()?;
         let source = prepared.authority_evidence();
         // The sealed effective configuration binds the stable descriptor semantics.
         // Comparing historical freshness timestamps would lose attribution on reopen;

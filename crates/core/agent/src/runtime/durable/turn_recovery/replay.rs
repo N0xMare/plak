@@ -5,8 +5,9 @@
 
 use super::{
     AgentError, DurableOperationKind, DurableOperationRecord, DurableOperationState, OperationId,
-    RuntimeOperationLedger, TurnId, controls, operation_turn_id,
+    RuntimeOperationLedger, TurnId, controls,
 };
+use crate::runtime::operation_record::OperationClass;
 use crate::runtime::operation_record::{ProviderOutcome, RoundDecision, provider_outcome};
 use plakous_model::ModelOperationRoot;
 
@@ -92,15 +93,14 @@ pub(in crate::runtime) fn closing_round_boundary(
 ) -> Result<Option<RoundBoundary>, AgentError> {
     let records = ledger.operations();
     if !records.iter().any(|record| {
-        record.operation_id() == root.0
-            && matches!(record.state(), DurableOperationState::Dispatched)
+        record.operation_id() == root.0 && record.class() == OperationClass::Dispatched
     }) {
         return Ok(None);
     }
     let Some((provider, outcome)) = newest_decision(ledger, turn_id)? else {
         return Ok(None);
     };
-    if !matches!(provider.state(), DurableOperationState::Finalized(_)) {
+    if !provider.is_folded() {
         return Ok(None);
     }
     let boundary = match outcome.decision {
@@ -111,10 +111,10 @@ pub(in crate::runtime) fn closing_round_boundary(
     let closed = records.iter().all(|record| {
         record.operation_id() == root.0
             || closing.is_some_and(|closing| record.operation_id() == closing.0)
-            || matches!(record.state(), DurableOperationState::Finalized(_))
+            || record.is_folded()
             || controls::same_turn_control(ledger, record, turn_id)
             || (boundary == RoundBoundary::Tool
-                && operation_turn_id(record) == Some(turn_id)
+                && record.turn() == Some(turn_id)
                 && matches!(record.kind(), DurableOperationKind::ProcessSession { .. })
                 && matches!(
                     record.state(),
@@ -131,7 +131,7 @@ pub(in crate::runtime) fn closing_round_boundary(
 ///
 /// A record whose outcome does not decode is typed integrity.
 pub(super) fn retained_round(record: &DurableOperationRecord) -> Result<bool, AgentError> {
-    if !matches!(record.state(), DurableOperationState::Finalized(_)) {
+    if !record.is_folded() {
         return Ok(false);
     }
     Ok(provider_outcome(record)?.is_some_and(|outcome| {
@@ -170,8 +170,7 @@ pub(in crate::runtime) fn unsent_decision(
 ) -> Result<Option<UnsentDecision>, AgentError> {
     let records = ledger.operations();
     if !records.iter().any(|record| {
-        record.operation_id() == root.0
-            && matches!(record.state(), DurableOperationState::Dispatched)
+        record.operation_id() == root.0 && record.class() == OperationClass::Dispatched
     }) {
         return Ok(None);
     }
@@ -179,7 +178,7 @@ pub(in crate::runtime) fn unsent_decision(
         return Ok(None);
     };
     let relay = crate::runtime::operation_record::recorded_relay_locator(provider)?.is_some();
-    let finalized = matches!(provider.state(), DurableOperationState::Finalized(_));
+    let finalized = provider.is_folded();
     let completed = matches!(provider.state(), DurableOperationState::Completed(_));
     let decision = provider_outcome(provider)?.map(|outcome| outcome.decision);
     let unsent = match decision {
@@ -203,8 +202,7 @@ pub(in crate::runtime) fn unsent_decision(
     let closed = records.iter().all(|record| {
         record.operation_id() == root.0
             || controls::same_turn_control(ledger, record, turn_id)
-            || (record.operation_id() < provider.operation_id()
-                && matches!(record.state(), DurableOperationState::Finalized(_)))
+            || (record.operation_id() < provider.operation_id() && record.is_folded())
             || record.operation_id() == provider.operation_id()
     });
     Ok(closed.then_some(unsent))

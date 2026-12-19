@@ -40,8 +40,8 @@ use crate::{
 use plakous_model::{
     Actor, AttemptId, CompiledProviderConfiguration, ConversationItem, Digest, DigestDomain,
     EntryId, FinishReason, LanguageModel, ModelOperationRoot, ModelRequest, ModelResponse,
-    PreparedCallRecord, Provenance, RuntimeModelAuthority, Timestamp, ToolCallBlock, TurnId,
-    ValidatedRequestPlan, ValidationMode, WorkingProjection,
+    Provenance, RuntimeModelAuthority, Timestamp, ToolCallBlock, TurnId, ValidatedRequestPlan,
+    ValidationMode, WorkingProjection,
 };
 use plakous_tools::{
     FrozenToolExposureDescriptor, FrozenToolProjectionDescriptorV2, FrozenToolRegistry,

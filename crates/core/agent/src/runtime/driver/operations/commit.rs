@@ -1,8 +1,9 @@
 use super::{
     AgentError, AgentErrorKind, Arc, ArtifactTransition, BTreeSet, CommitPlan, Driver, DriverState,
     DurableOperationKind, DurableOperationState, DurableOperationTransition, TurnId,
-    operation_turn_id, runtime_manifest_error, settled_turn_operations, working_lifecycle,
+    runtime_manifest_error, settled_turn_operations, working_lifecycle,
 };
+use crate::runtime::operation_record::OperationClass;
 
 impl Driver {
     /// A plan for the next atomic successor of the current authority.
@@ -84,18 +85,12 @@ impl Driver {
             || required.iter().any(|operation_id| {
                 !ledger.operations().into_iter().any(|record| {
                     record.operation_id() == operation_id.0
-                        && operation_turn_id(record) == Some(turn_id)
-                        && (matches!(
-                            record.state(),
-                            DurableOperationState::Completed(_)
-                                | DurableOperationState::ProvenNotDispatched(_)
-                        ) || (matches!(
-                            record.kind(),
-                            DurableOperationKind::ServerPauseContinuation { .. }
-                        ) && matches!(
-                            record.state(),
-                            DurableOperationState::ContinuationRequired(_)
-                        )))
+                        && record.turn() == Some(turn_id)
+                        && (record.class() == OperationClass::Settled
+                            || (matches!(
+                                record.kind(),
+                                DurableOperationKind::ServerPauseContinuation { .. }
+                            ) && record.class() == OperationClass::ContinuationRequired))
                 })
             })
         {
@@ -120,10 +115,7 @@ impl Driver {
                         if matches!(
                             record.kind(),
                             DurableOperationKind::ServerPauseContinuation { .. }
-                        ) || !matches!(
-                            record.state(),
-                            DurableOperationState::ContinuationRequired(_)
-                        ) =>
+                        ) || record.class() != OperationClass::ContinuationRequired =>
                     {
                         Some(evidence)
                     }

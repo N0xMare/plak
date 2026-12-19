@@ -1,7 +1,6 @@
 //! Driver-owned compaction dispatch, controls and durable publication.
 
 use crate::runtime::PromptCommand;
-use crate::runtime::compaction::record::compaction_checkpoint_id;
 use crate::runtime::compaction::request::{
     admitted_compaction_runtime, compact_runtime_endpoint_error,
 };
@@ -14,11 +13,12 @@ use crate::runtime::durable::DurableSessionAddress;
 use crate::runtime::observation::{
     compaction_event_reason, compaction_session_event_outcome, compaction_telemetry_tokens,
 };
+use crate::runtime::operation_record::OperationFold;
 use crate::{
     AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentCompactionReason, AgentError,
     AgentErrorKind, AgentSessionEndpointError, CompactionEventOutcome, CompactionMeasurement,
     ContextEvaluationAudit, DriverState, DurableOperationKind, DurableOperationRecord,
-    DurableOperationState, RuntimeLifecycle, TelemetryObservationKind,
+    RuntimeLifecycle, TelemetryObservationKind,
 };
 use plakous_model::{
     ContextStatus, ContextStatusKind, ConversationView, Digest, ModelCacheAffinity, ModelError,
@@ -106,23 +106,12 @@ impl TurnCompactionOutcome {
 
 /// A finalized compaction provider record that failed after dispatch, so it
 /// was billed and did not commit.
-fn failed_paid_fold(workflow: crate::SessionWorkflowId, record: &DurableOperationRecord) -> bool {
-    record.transitions().last().is_some_and(|finalization| {
-        compaction_checkpoint_id(workflow, b"failed").ok() == Some(finalization.checkpoint_id())
-    }) && possibly_billed(record)
+fn failed_paid_fold(record: &DurableOperationRecord) -> bool {
+    record.fold().ok().flatten() == Some(OperationFold::CompactionFailed) && possibly_billed(record)
 }
 
 fn possibly_billed(record: &DurableOperationRecord) -> bool {
-    record
-        .transitions()
-        .iter()
-        .any(|transition| matches!(transition.state(), DurableOperationState::Dispatched))
-        && !record.transitions().iter().any(|transition| {
-            matches!(
-                transition.state(),
-                DurableOperationState::ProvenNotDispatched(_)
-            )
-        })
+    record.dispatches().next().is_some() && !record.proven_not_dispatched()
 }
 
 /// Whether `checkpoint`'s newest finalized provider call is a fold that failed
@@ -141,14 +130,14 @@ pub(crate) fn ledger_paid_fold_failed_since_last_round(
 ) -> bool {
     let operations = ledger.operations();
     for record in operations.iter().rev() {
-        if !matches!(record.state(), DurableOperationState::Finalized(_)) {
+        if !record.is_folded() {
             continue;
         }
         match record.kind() {
             DurableOperationKind::Provider {
-                root: ModelOperationRoot::SessionWorkflow(workflow),
+                root: ModelOperationRoot::SessionWorkflow(_),
                 ..
-            } => return failed_paid_fold(*workflow, record),
+            } => return failed_paid_fold(record),
             DurableOperationKind::Provider { .. } => return false,
             _ => {}
         }

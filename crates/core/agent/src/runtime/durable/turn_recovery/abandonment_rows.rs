@@ -12,7 +12,8 @@ use crate::runtime::continuation::{
     runtime_manifest_error,
 };
 use crate::runtime::durable::{AbandonedRoot, AbandonedTurnRecoveryFold};
-use crate::runtime::operation_record::{operation_turn_id, pending_steering};
+use crate::runtime::operation_record::OperationClass;
+use crate::runtime::operation_record::pending_steering;
 use crate::runtime::terminal::{
     DurableAgentError, DurableTerminalOutcome, PendingTerminalResultRecord,
     TERMINAL_RESULT_RECORD_VERSION, encode_pending_terminal_record, finalized_operation_evidence,
@@ -139,7 +140,7 @@ fn asking_round_completed(facts: &TurnFoldFacts<'_>, effect: &DurableOperationRe
         matches!(provider.kind(),
             DurableOperationKind::Provider { attempt_id: provider_attempt, .. }
             if provider_attempt == attempt_id)
-            && operation_turn_id(provider) == Some(facts.turn_id)
+            && provider.turn() == Some(facts.turn_id)
             && matches!(provider.state(), DurableOperationState::Completed(_))
     })
 }
@@ -176,7 +177,7 @@ pub(super) fn abandonment_segment(facts: &ClosureFacts<'_>) -> Result<HistorySeg
     }
     if claim == AbandonedTurnClaim::CompactionNotApplied
         && source.ledger().operations().into_iter().any(|record| {
-            operation_turn_id(record) == Some(turn_id)
+            record.turn() == Some(turn_id)
                 && replay::retained_round(record).is_ok_and(|retained| retained)
         })
     {
@@ -292,7 +293,7 @@ pub(super) fn finalize_retained_operations(
             ledger = controls::settle_control(&ledger, record, checkpoint_id)?;
             continue;
         }
-        if matches!(record.state(), DurableOperationState::DecisionRequired(_)) {
+        if record.class() == OperationClass::DecisionRequired {
             ledger = close_unmade_decision(&ledger, source, operation.0, checkpoint_id)?;
             continue;
         }
@@ -316,11 +317,11 @@ pub(super) fn finalize_retained_operations(
                 .map_err(runtime_manifest_error)?;
             continue;
         }
-        if matches!(record.state(), DurableOperationState::Prepared) {
+        if record.class() == OperationClass::Prepared {
             ledger = finalize_not_started(&ledger, record, checkpoint_id, history_identity)?;
             continue;
         }
-        if matches!(record.state(), DurableOperationState::Dispatched)
+        if record.class() == OperationClass::Dispatched
             && pending_steering(source, record, fold.turn_id)
         {
             ledger = ledger

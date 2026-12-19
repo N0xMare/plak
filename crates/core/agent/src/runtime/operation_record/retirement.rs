@@ -3,10 +3,10 @@
 use super::{
     AgentError, AgentErrorKind, COMMAND_RETENTION_WINDOW, DurableOperationKind,
     DurableOperationRecord, DurableOperationState, ModelOperationRoot, RuntimeOperationLedger,
-    TurnId, is_accepted_root, operation_turn_id, recorded_provider_response,
+    TurnId, is_accepted_root, recorded_provider_response,
 };
 use crate::manifest::RetentionAnchor;
-use crate::runtime::compaction::record::compaction_checkpoint_id;
+use crate::runtime::operation_record::OperationFold;
 use std::collections::{BTreeMap, BTreeSet};
 mod dependencies;
 mod selection;
@@ -23,10 +23,10 @@ pub(in crate::runtime) fn has_retirement_boundary(
     staged.operations().iter().any(|record| {
         // An in-cell process join is a nested settlement, not a round boundary.
         !matches!(record.kind(), DurableOperationKind::ProcessSession { .. })
-            && matches!(record.state(), DurableOperationState::Finalized(_))
+            && record.is_folded()
             && prior
                 .operation(record.operation_id())
-                .is_none_or(|before| !matches!(before.state(), DurableOperationState::Finalized(_)))
+                .is_none_or(|before| !before.is_folded())
     })
 }
 
@@ -125,8 +125,7 @@ fn retained_command_sequences(
         .operations()
         .into_iter()
         .filter(|record| {
-            matches!(record.kind(), DurableOperationKind::Command { .. })
-                && !matches!(record.state(), DurableOperationState::Finalized(_))
+            matches!(record.kind(), DurableOperationKind::Command { .. }) && !record.is_folded()
         })
         .map(|record| record.request().bytes())
         .collect::<BTreeSet<_>>();
@@ -156,11 +155,9 @@ fn removed_attempts(
         .iter()
         .filter(|record| {
             retained.operation(record.operation_id()).is_none()
-                && operation_turn_id(record) == Some(turn)
+                && record.turn() == Some(turn)
                 && matches!(record.kind(), DurableOperationKind::Effect { .. })
-                && record.transitions().iter().any(|transition| {
-                    matches!(transition.state(), DurableOperationState::Dispatched)
-                })
+                && record.dispatches().next().is_some()
         })
         .try_fold(0_u64, |sum, _| sum.checked_add(1).ok_or_else(corrupt))
 }
@@ -203,7 +200,7 @@ pub(in crate::runtime) fn validate_live_retirement(
         if retained.operation(record.operation_id()).is_none()
             && (record.operation_id() >= p
                 || pins.contains(&record.operation_id())
-                || !matches!(record.state(), DurableOperationState::Finalized(_)))
+                || !record.is_folded())
         {
             return Err(corrupt());
         }
@@ -276,7 +273,7 @@ fn frontier(
         .map(|record| record.operation_id());
     for record in &records {
         if record.operation_id() >= p
-            || !matches!(record.state(), DurableOperationState::Finalized(_))
+            || !record.is_folded()
             || matches!(record.kind(), DurableOperationKind::ProcessSession { .. })
             || matches!(record.kind(), DurableOperationKind::Command { .. })
                 && (Some(record.operation_id()) == root
@@ -336,28 +333,18 @@ fn provider_pins(
         {
             response = Some(record.operation_id());
         }
-        if !matches!(record.state(), DurableOperationState::Finalized(_)) {
+        if !record.is_folded() {
             continue;
         }
         finalized = Some(record.operation_id());
         if let ModelOperationRoot::SessionWorkflow(workflow) = provider_root {
-            let checkpoint = record
-                .transitions()
-                .last()
-                .ok_or_else(corrupt)?
-                .checkpoint_id();
-            if compaction_checkpoint_id(*workflow, b"success")? == checkpoint {
+            let fold = record.fold()?;
+            if fold == Some(OperationFold::CompactionApplied) {
                 success = Some(*workflow);
             } else if record.operation_id() > root
-                && compaction_checkpoint_id(*workflow, b"failed")? == checkpoint
-                && record
-                    .transitions()
-                    .iter()
-                    .any(|t| matches!(t.state(), DurableOperationState::Dispatched))
-                && !record
-                    .transitions()
-                    .iter()
-                    .any(|t| matches!(t.state(), DurableOperationState::ProvenNotDispatched(_)))
+                && fold == Some(OperationFold::CompactionFailed)
+                && record.dispatches().next().is_some()
+                && !record.proven_not_dispatched()
             {
                 workflows.insert(*workflow);
             }

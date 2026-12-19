@@ -7,6 +7,7 @@ use super::{
     WorkingRecoveryPhase, collect_local_calls, provider_outcome, restore_frame_plan,
     validate_hosted_frame,
 };
+use crate::runtime::operation_record::OperationClass;
 
 pub(in crate::runtime) fn decode_await_effect_decision_continuation(
     manifest: &DriverState,
@@ -100,7 +101,7 @@ pub(in crate::runtime) fn decode_await_effect_decision_continuation(
                 turn_id: Some(operation_turn)
             } if *operation_turn == *turn_id
         )
-        || !matches!(root_operation.state(), DurableOperationState::Dispatched)
+        || root_operation.class() != OperationClass::Dispatched
         || root_operation.request().bytes() != root_command.command_component().bytes()
     {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
@@ -153,11 +154,8 @@ pub(in crate::runtime) fn decode_await_effect_decision_continuation(
                         && *attempt_id == frame.attempt_id
                         && *call_id == call.call_id()
                         && usize::try_from(*source_index).ok() == Some(index)
-                ) || !matches!(
-                    operation.state(),
-                    DurableOperationState::Completed(_)
-                        | DurableOperationState::ProvenNotDispatched(_)
-                ) {
+                ) || operation.class() != OperationClass::Settled
+                {
                     return Err(AgentError::from_store(SessionStoreError::corrupt()));
                 }
             }

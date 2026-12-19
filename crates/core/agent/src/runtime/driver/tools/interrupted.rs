@@ -4,6 +4,7 @@ use super::{
     ModelResponse, OperationId, PromptCommand, SessionStoreError, ToolCallBlock,
     ToolExecutionResult, canonicalize_observed_tool_execution, tool_operation_terminal_state,
 };
+use crate::runtime::operation_record::OperationClass;
 
 impl Driver {
     /// Closes the exchange of a batch that stopped with `error` and returns the
@@ -99,7 +100,7 @@ impl Driver {
         for (index, (call, result_entry_id)) in calls.iter().zip(result_entry_ids).enumerate() {
             let outcome = effects.remove(&index);
             let item = if let Some(record) = outcome {
-                if matches!(record.state(), DurableOperationState::Prepared) {
+                if record.class() == OperationClass::Prepared {
                     let operation_id = OperationId(record.operation_id());
                     let terminal = tool_operation_terminal_state(
                         &Err(interruption.clone()),

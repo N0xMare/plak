@@ -9,9 +9,10 @@ use super::{
     RuntimeOperationLedger, TERMINAL_RESULT_RECORD_VERSION, TerminalPromptTail, TurnConsequence,
     TurnId, TurnUsage, cancelled_error, encode_pending_terminal_record,
     encode_terminal_result_record, failure_preserves_artifact, failure_prompt_tail,
-    finalized_operation_evidence, operation_turn_id, provider_outcome, runtime_component,
-    runtime_manifest_error, trailing_prompt, working_lifecycle_for_root,
+    finalized_operation_evidence, provider_outcome, runtime_component, runtime_manifest_error,
+    trailing_prompt, working_lifecycle_for_root,
 };
+use crate::runtime::operation_record::OperationClass;
 
 impl Driver {
     /// The consequence commit of a turn's end (spec 01 §3.5 items 1b and 2):
@@ -136,13 +137,11 @@ impl Driver {
             .ledger()
             .operation(baton.0)
             .is_some_and(|record| {
-                matches!(
-                    record.state(),
-                    DurableOperationState::ContinuationRequired(_)
-                ) && matches!(
-                    record.kind(),
-                    DurableOperationKind::ServerPauseContinuation { .. }
-                )
+                record.class() == OperationClass::ContinuationRequired
+                    && matches!(
+                        record.kind(),
+                        DurableOperationKind::ServerPauseContinuation { .. }
+                    )
             });
         open.then_some(baton)
     }
@@ -203,9 +202,7 @@ impl Driver {
         let authority = self.authority.checkpoint();
         let mut newest = None;
         for record in authority.ledger().operations() {
-            if operation_turn_id(record) != Some(turn_id)
-                || matches!(record.state(), DurableOperationState::Finalized(_))
-            {
+            if record.turn() != Some(turn_id) || record.is_folded() {
                 continue;
             }
             if let Some(ProviderOutcome {
@@ -336,7 +333,7 @@ impl Driver {
                 DurableOperationKind::Command {
                     turn_id: Some(root_turn)
                 } if *root_turn == turn_id
-            ) || !matches!(record.state(), DurableOperationState::Prepared)
+            ) || record.class() != OperationClass::Prepared
             {
                 return Err(AgentError::new(
                     AgentErrorKind::Internal,
@@ -480,7 +477,7 @@ impl Driver {
             .into_iter()
             .filter(|record| {
                 record.operation_id() != root_operation.0
-                    && operation_turn_id(record) == Some(turn_id)
+                    && record.turn() == Some(turn_id)
                     && matches!(record.kind(), DurableOperationKind::Command { .. })
                     && matches!(
                         record.state(),
@@ -502,7 +499,7 @@ impl Driver {
                         )
                     })?,
                 )?;
-                let state = if matches!(record.state(), DurableOperationState::Prepared) {
+                let state = if record.class() == OperationClass::Prepared {
                     DurableOperationState::ProvenNotDispatched(evidence)
                 } else {
                     DurableOperationState::Completed(evidence)

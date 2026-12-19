@@ -897,9 +897,8 @@ impl Driver {
                 .operation(operation.0)
                 .is_some_and(|record| {
                     !record
-                        .transitions()
-                        .iter()
-                        .any(|transition| transition.relay_transmission().is_some())
+                        .dispatches()
+                        .any(|dispatch| dispatch.transmission.is_some())
                 })
         {
             let _ = ack.send(());
