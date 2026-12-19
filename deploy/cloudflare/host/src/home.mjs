@@ -280,7 +280,14 @@ export class Home extends DurableObject {
         this.#failures = new RedeliveryFailures(ctx.storage);
         this.#ready = ctx.blockConcurrencyWhile(async () => {
             initSync({ module: wasm });
-            this.#activation = new HomeActivation(sqlHost(ctx.storage), crypto.randomUUID(), now());
+            try {
+                this.#activation = new HomeActivation(sqlHost(ctx.storage), crypto.randomUUID(), now());
+            } catch (error) {
+                // Ingress answers callers a bare 503; the reason, such as
+                // storage older than this build reads, is for the operator.
+                console.error(`home admission failed: ${String(error?.message ?? error)}`);
+                throw error;
+            }
             const result = JSON.parse(this.#activation.admission());
             result.revision = BigInt(result.revision);
             if (result.kind === "retry_later") {

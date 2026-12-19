@@ -627,8 +627,9 @@ pub struct LineObject {
     runtime: Arc<WasmRuntime>,
 }
 
-/// Activation reply: an object, the stored revision this build cannot read,
-/// or the refusal of an epoch-41 store, which only erasing ends.
+/// Activation reply: an object, the newer stored revision this build cannot
+/// read yet, or the refusal of storage this build never reads, which only
+/// erasing ends.
 #[wasm_bindgen]
 pub struct LineAdmission {
     object: Option<LineObject>,
@@ -636,10 +637,7 @@ pub struct LineAdmission {
     pub revision: Option<u64>,
     #[wasm_bindgen(readonly)]
     pub supported_revision: Option<u64>,
-    /// The session store is from an earlier runtime format epoch; the
-    /// worker reads this under its epoch-41 name.
-    #[wasm_bindgen(readonly)]
-    pub epoch_41: bool,
+    refusal: Option<String>,
 }
 
 #[wasm_bindgen]
@@ -647,6 +645,14 @@ impl LineAdmission {
     /// Takes the admitted object.
     pub fn take(&mut self) -> Option<LineObject> {
         self.object.take()
+    }
+
+    /// Why this build refused the line's storage for good: a session store
+    /// from an earlier runtime epoch or line storage below the revision
+    /// it reads. The session must be deleted.
+    #[wasm_bindgen(getter)]
+    pub fn refusal(&self) -> Option<String> {
+        self.refusal.clone()
     }
 }
 
@@ -690,18 +696,20 @@ impl LineObject {
                     object: None,
                     revision: Some(stored),
                     supported_revision: Some(readable),
-                    epoch_41: false,
+                    refusal: None,
                 });
             }
-            Err(ObjectError::Protocol(line::LEGACY_RUNTIME_REFUSAL)) => {
+            Err(error) => {
+                let Some(refusal) = line::refusal(&error) else {
+                    return Err(js_error(error));
+                };
                 return Ok(LineAdmission {
                     object: None,
                     revision: None,
                     supported_revision: None,
-                    epoch_41: true,
+                    refusal: Some(refusal),
                 });
             }
-            Err(error) => return Err(js_error(error)),
         };
         codemode::sweep(&database).map_err(js_error)?;
         let runtime = WasmRuntime::new();
@@ -743,7 +751,7 @@ impl LineObject {
             object: Some(Self { actor, runtime }),
             revision: None,
             supported_revision: None,
-            epoch_41: false,
+            refusal: None,
         })
     }
 
@@ -766,16 +774,15 @@ impl LineObject {
         self.actor.object().generation()
     }
 
-    /// Applies one envelope and returns the delivery JSON. Committed work
-    /// is driven in the background.
-    /// The fenced receipt a line whose session store is from an earlier
-    /// runtime format epoch answers `envelope` with. The worker still calls
-    /// it by its epoch-41 name.
-    pub fn epoch_41_delivery(envelope: &str) -> Result<String, JsError> {
+    /// The fenced receipt a line whose storage admission refused answers
+    /// `envelope` with.
+    pub fn refused_delivery(envelope: &str) -> Result<String, JsError> {
         let envelope: Envelope = serde_json::from_str(envelope).map_err(js_error)?;
-        serde_json::to_string(&line::legacy_runtime_delivery(&envelope)).map_err(js_error)
+        serde_json::to_string(&line::refused_delivery(&envelope)).map_err(js_error)
     }
 
+    /// Applies one envelope and returns the delivery JSON. Committed work
+    /// is driven in the background.
     pub fn receive(&self, envelope: &str, ack: f64) -> Result<String, JsError> {
         let envelope: Envelope = serde_json::from_str(envelope).map_err(js_error)?;
         #[expect(

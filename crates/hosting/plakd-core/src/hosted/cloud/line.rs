@@ -473,6 +473,7 @@ pub fn admit<S: Sql>(tx: &S, id: String, now: i64) -> Result<Object> {
     refuse_legacy_runtime(tx)?;
     let revision = LINE_STORE_REVISION;
     let admission = super::sql::admit_in(tx, LINE_APP, revision, revision, |tx, step| {
+        super::sql::refuse_older(step, LINE_STORE_REVISION)?;
         Object::schema(tx, step)?;
         schema(tx, step)
     })?;
@@ -495,25 +496,33 @@ const EPOCH_41_TABLES: &str = "'session_sql_proof', 'runtime_writer', 'runtime_o
     'runtime_object_bytes', 'runtime_object_chunks'";
 
 /// The refusal of a line whose session store is from an earlier runtime
-/// format epoch than this build's. Such a line serves nothing, but its tree
-/// may still erase it.
+/// format epoch than this build reads in place.
 pub const LEGACY_RUNTIME_REFUSAL: &str = "this line's session store is from an earlier runtime \
-                                          format epoch, which no build reads in place";
+                                          format epoch, which this build does not read; the \
+                                          session must be deleted";
 
-/// What a line whose session store is from an earlier epoch answers each
-/// delivery, having written nothing: fenced, so its sender settles the
-/// message as refused instead of retrying it forever, and a deleted
-/// session's tree can erase it.
+/// The sentence of a line whose storage [`admit`] refused for good: a
+/// session store from an earlier runtime epoch, or line storage below
+/// [`LINE_STORE_REVISION`]. Such a line serves nothing, but its tree may
+/// still erase it. `None` for any other failure.
 #[must_use]
-pub fn legacy_runtime_delivery(envelope: &Envelope) -> Delivery {
-    Delivery::Receipt(Receipt {
-        proto: LINE_REVISION.min(envelope.proto),
-        admitted_revision: LINE_REVISION,
-        stream: envelope.stream.clone(),
-        seq: envelope.seq,
-        msg_id: envelope.msg_id.clone(),
-        settlement: Settlement::Fenced,
-    })
+pub fn refusal(error: &Error) -> Option<String> {
+    match error {
+        Error::Protocol(reason) if *reason == LEGACY_RUNTIME_REFUSAL => Some((*reason).to_owned()),
+        Error::Sql(super::sql::Error::OlderRevision { stored, supported }) => Some(
+            super::sql::older_revision_refusal("line", *stored, *supported),
+        ),
+        _ => None,
+    }
+}
+
+/// What a line whose storage [`admit`] refused answers each delivery,
+/// having written nothing: fenced, so its sender settles the message as
+/// refused instead of retrying it forever, and a deleted session's tree
+/// can erase it.
+#[must_use]
+pub fn refused_delivery(envelope: &Envelope) -> Delivery {
+    super::protocol::fenced_delivery(envelope, LINE_REVISION)
 }
 
 /// Refuses an object whose session store is from an earlier runtime format

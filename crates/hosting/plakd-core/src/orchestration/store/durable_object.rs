@@ -7,7 +7,8 @@ use std::sync::{
 };
 
 use crate::hosted::cloud::sql::{
-    Admission, Bind, Database, Error, SchemaStep, Sql, admit_in, sql_i64,
+    Admission, Bind, Database, Error, SchemaStep, Sql, admit_in, older_revision_refusal,
+    refuse_older, sql_i64,
 };
 use crate::orchestration::tree::{PersistedTree, ProductAgentTree, TreeStoreError, fence_revision};
 
@@ -47,6 +48,7 @@ impl<D: Database + Send + Sync> DoTreeStore<D> {
         }
         let (admission, component) = database.transaction(|tx| {
             let admission = admit_in::<_, TreeStoreError>(tx, APP, FORMAT, FORMAT, |tx, step| {
+                refuse_older(step, FORMAT)?;
                 admit_tree(tx, step, &tree_id, transport_objects)?;
                 transport_schema(tx, step)
             })?;
@@ -353,6 +355,13 @@ impl From<Error> for TreeStoreError {
                 detail: format!(
                     "tree store revision {stored} exceeds readable revision {readable}"
                 ),
+            },
+            Error::OlderRevision { stored, supported } => Self {
+                kind: crate::orchestration::tree::TreeStoreErrorKind::OlderRevision {
+                    stored,
+                    supported,
+                },
+                detail: older_revision_refusal("tree", stored, supported),
             },
             Error::Shape | Error::Admission => bad_schema(),
             _ => super::write_error(error, "could not access coordinator tree SQL"),

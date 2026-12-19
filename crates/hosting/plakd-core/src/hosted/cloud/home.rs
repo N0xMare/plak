@@ -124,6 +124,7 @@ impl Home {
     pub fn open(database: &impl Database, candidate_id: &str, now: i64) -> Result<Self> {
         database.transaction(|tx| {
             let admission = admit_in(tx, KEY, WRITE_REVISION, READABLE_REVISION, |tx, step| {
+                super::sql::refuse_older(step, WRITE_REVISION)?;
                 Object::schema(tx, step)?;
                 match step {
                     SchemaStep::Create(WRITE_REVISION) => {

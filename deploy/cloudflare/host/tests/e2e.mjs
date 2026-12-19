@@ -21,11 +21,39 @@ async function stored(ctx) {
 // Every Line this isolate activated, by object name.
 const lineNames = new Set();
 
+// Sets the storage revision the object's next admission reads.
+async function plantRevision(ctx, revision) {
+    const bytes = new Uint8Array(8);
+    new DataView(bytes.buffer).setBigUint64(0, BigInt(revision));
+    ctx.storage.sql.exec("UPDATE cloud_admission SET schema_revision = ?", bytes.buffer);
+    await ctx.storage.sync();
+}
+
 export class Tree extends WorkerTree {
     // Whether line facts wait before the tree applies them.
     #factsHeld = false;
 
     stored() { return stored(this.ctx); }
+
+    /** Leaves the store at `revision`, with its alarm due in `ms`. */
+    async testRefuse(revision, ms) {
+        await plantRevision(this.ctx, revision);
+        await this.ctx.storage.setAlarm(Date.now() + ms);
+    }
+
+    /** Every table row and storage key, as one comparable string. */
+    async testContents() {
+        const sql = this.ctx.storage.sql;
+        const bytes = (_key, value) => (value instanceof ArrayBuffer ? [...new Uint8Array(value)] : value);
+        const tables = [...sql.exec("SELECT name FROM sqlite_schema WHERE type='table'"
+            + " AND substr(name,1,7)<>'sqlite_' AND substr(name,1,4)<>'_cf_' ORDER BY name")].map(row => row.name);
+        const rows = tables.map(name => [name,
+            [...sql.exec(`SELECT * FROM "${name}"`)].map(row => JSON.stringify(row, bytes)).sort()]);
+        return JSON.stringify({ rows, keys: [...await this.ctx.storage.list()] });
+    }
+
+    /** Resets the object, so the next call admits its store again. */
+    testReset() { this.ctx.abort("e2e tree reset"); }
 
     /** Holds or releases the facts lines deliver, so the tree projects a line's head late. */
     holdFacts(held) { this.#factsHeld = held; }
@@ -51,6 +79,9 @@ export class Line extends WorkerLine {
         return this.ctx.storage.sql.exec("SELECT count(*) AS count FROM sqlite_schema WHERE name='runtime_writer'")
             .one().count === 1;
     }
+
+    /** Sets the store revision the next admission reads. */
+    testPlantRevision(revision) { return plantRevision(this.ctx, revision); }
 
     /** Resets the object, so the next call admits its store again. */
     testReset() { this.ctx.abort("e2e line reset"); }
@@ -1427,46 +1458,137 @@ export const refused = {
     },
 };
 
+// Creates a session, lets `refuse` leave its Tree or root Line on storage
+// this build refuses and name it, resets that object, deletes the session
+// and checks that each object named in `erased` holds no storage.
+// Creates a session and returns its wire client, its creation reply, its
+// root line's object name and a factory for each of its Tree and root Line
+// stubs. A reset breaks the stubs that reached the object, so each use
+// opens one.
+async function openSession(env) {
+    const home = objectStub(env.HOME, "home");
+    const put = await home.admin(owner(), { kind: "putSettings", expectedRevision: "0" },
+        new Response(JSON.stringify(SETTINGS)).body);
+    check(put.status === 204, "settings pushed", put.status);
+    check((await home.admin(owner(), { kind: "testRunnerPin", runner: "remote" },
+        new Response(JSON.stringify(pin)).body)).status === 204, "runner pin staged");
+    const client = wireClient(await openSocket(home));
+    client.hello();
+    await client.read(frame => frame.frame === "welcome", "welcome");
+    client.req(1, { op: "new_session", request_id: crypto.randomUUID(),
+        runner: { name: "remote", runner_id: pin.machine }, workspace: "/work" });
+    const created = (await client.read(frame => frame.id === 1, "created")).outcome.ok;
+    check(created?.answer === "created", "session created", created);
+    for (const end = Date.now() + 10_000; lineNames.size === 0 && Date.now() < end;) await sleep(50);
+    check(lineNames.size === 1, "the root line started", [...lineNames]);
+    const [name] = lineNames;
+    const line = () => objectStub(env.LINE, name);
+    const tree = () => objectStub(env.TREE, "tree:" + created.node.tree_id);
+    return { client, created, name, line, tree };
+}
+
+// An object that cannot answer reads as unanswered, not as a hang.
+function readStored(stub) {
+    return Promise.race([stub.stored().catch(error => ({ error: String(error) })),
+        sleep(5_000).then(() => ({ error: "no answer" }))]);
+}
+
+const holdsNothing = ({ tables, keys, alarm }) => tables === 0 && keys === 0 && alarm === null;
+
+// Reads each named stub until all hold nothing or `ms` passed.
+async function untilErased(stubs, ms = 30_000) {
+    let left;
+    for (const end = Date.now() + ms; ; await sleep(250)) {
+        left = Object.fromEntries(await Promise.all(Object.entries(stubs)
+            .map(async ([kind, stub]) => [kind, await readStored(stub())])));
+        if (Object.values(left).every(holdsNothing) || Date.now() > end) return left;
+    }
+}
+
+async function deleteSession(client, created) {
+    client.req(2, { op: "delete_session", session: created.session });
+    check((await client.read(frame => frame.id === 2, "delete receipt")).outcome.ok?.answer === "deleted",
+        "the session is deleted");
+}
+
+// Creates a session, lets `refuse` leave its root Line on storage this
+// build refuses, resets the line, checks that it answers its admission with
+// `reason`, deletes the session and checks that the Tree and the Line hold
+// no storage.
+async function deleteRefusedLine(env, refuse, reason, what) {
+    const { client, created, line, tree } = await openSession(env);
+    await refuse(line());
+    await line().testReset().catch(() => { /* The reset breaks this call. */ });
+    const admission = await line().admission();
+    check(admission.kind === "refused" && admission.reason === reason, "the line answers its refusal", admission);
+    await deleteSession(client, created);
+    const left = await untilErased({ tree, line });
+    check(Object.values(left).every(holdsNothing), what, left);
+    client.socket.close(1000);
+}
+
 // A session whose root line's store is epoch 41, which no build admits,
 // still deletes: the line fences what its tree sends it, so the tree's
 // close settles, and erases its storage on the tree's `forget`.
 export const legacy = {
     async test(_ctrl, env) {
-        const home = objectStub(env.HOME, "home");
-        const put = await home.admin(owner(), { kind: "putSettings", expectedRevision: "0" },
-            new Response(JSON.stringify(SETTINGS)).body);
-        check(put.status === 204, "settings pushed", put.status);
-        check((await home.admin(owner(), { kind: "testRunnerPin", runner: "remote" },
-            new Response(JSON.stringify(pin)).body)).status === 204, "runner pin staged");
-        const client = wireClient(await openSocket(home));
-        client.hello();
-        await client.read(frame => frame.frame === "welcome", "welcome");
-        client.req(1, { op: "new_session", request_id: crypto.randomUUID(),
-            runner: { name: "remote", runner_id: pin.machine }, workspace: "/work" });
-        const created = (await client.read(frame => frame.id === 1, "created")).outcome.ok;
-        check(created?.answer === "created", "session created", created);
-        for (const end = Date.now() + 10_000; lineNames.size === 0 && Date.now() < end;) await sleep(50);
-        check(lineNames.size === 1, "the root line started", [...lineNames]);
-        const [name] = lineNames;
-        check(await objectStub(env.LINE, name).testPlantEpoch41(), "the line holds an epoch-41 store");
-        await objectStub(env.LINE, name).testReset().catch(() => { /* The reset breaks this call. */ });
-        // An object that cannot answer reads as unanswered, not as a hang.
-        const read = stub => Promise.race([stub.stored().catch(error => ({ error: String(error) })),
-            sleep(5_000).then(() => ({ error: "no answer" }))]);
-
-        client.req(2, { op: "delete_session", session: created.session });
-        check((await client.read(frame => frame.id === 2, "delete receipt")).outcome.ok?.answer === "deleted",
-            "the session is deleted");
-        const tree = objectStub(env.TREE, "tree:" + created.node.tree_id);
-        const empty = ({ tables, keys, alarm }) => tables === 0 && keys === 0 && alarm === null;
-        let left;
-        for (const end = Date.now() + 30_000; ; await sleep(250)) {
-            left = { tree: await read(tree), line: await read(objectStub(env.LINE, name)) };
-            if (Object.values(left).every(empty) || Date.now() > end) break;
-        }
-        check(Object.values(left).every(empty), "a deleted epoch-41 session's objects hold no storage", left);
-        client.socket.close(1000);
+        await deleteRefusedLine(env, async line => {
+            check(await line.testPlantEpoch41(), "the line holds an epoch-41 store");
+        }, "this line's session store is from an earlier runtime format epoch, which this build does not read;"
+            + " the session must be deleted",
+        "a deleted epoch-41 session's objects hold no storage");
         console.log("e2e: a session whose line is epoch 41 deleted and erased its Tree and Line");
+    },
+};
+
+// A root line stored below the revision this build reads is refused the
+// same way: its session deletes, and the tree erases it.
+export const olderline = {
+    async test(_ctrl, env) {
+        await deleteRefusedLine(env, line => line.testPlantRevision(9),
+            "this line's storage is at revision 9, older than revision 10, the oldest this build reads;"
+                + " the session must be deleted",
+            "a deleted session's older line and its tree hold no storage");
+        console.log("e2e: a session whose line is at an older revision deleted and erased its Tree and Line");
+    },
+};
+
+// A tree stored below the format this build reads fences what it is sent
+// and writes nothing, its alarm writes nothing and re-arms nothing, it
+// closes for deletion at once and erases itself on `forget`. It does not
+// read its lines, so its line keeps its storage.
+export const oldertree = {
+    async test(_ctrl, env) {
+        const { client, created, name, line, tree } = await openSession(env);
+        await tree().testRefuse(1, 300);
+        await tree().testReset().catch(() => { /* The reset breaks this call. */ });
+        const contents = await tree().testContents();
+        const stream = { src: name, dst: "tree:" + created.node.tree_id };
+        const envelope = { proto: 1, stream, seq: 1, msg_id: "e2e-refused-tree", expect: {}, body: {} };
+        const [delivery] = await tree().deliver(stream, [envelope], 0);
+        check(delivery?.kind === "receipt" && delivery.body.settlement?.kind === "fenced"
+            && delivery.body.proto === 1 && delivery.body.admitted_revision === 1
+            && delivery.body.seq === 1 && delivery.body.msg_id === "e2e-refused-tree",
+        "a refused tree answers a delivery fenced", delivery);
+        check(await tree().testContents() === contents, "the fenced delivery wrote nothing");
+        let stored;
+        for (const end = Date.now() + 10_000; ; await sleep(100)) {
+            stored = await readStored(tree());
+            if (stored.alarm === null || Date.now() > end) break;
+        }
+        check(stored.alarm === null, "the refused tree's alarm ran", stored);
+        await sleep(500);
+        stored = await readStored(tree());
+        check(stored.alarm === null && stored.tables > 0 && await tree().testContents() === contents,
+            "the refused tree's alarm wrote nothing and re-armed nothing", stored);
+
+        await deleteSession(client, created);
+        const left = await untilErased({ tree });
+        check(holdsNothing(left.tree), "a deleted session's older tree holds no storage", left);
+        const kept = await readStored(line());
+        check(kept.tables > 0, "the refused tree left its line's storage", kept);
+        client.socket.close(1000);
+        console.log("e2e: a session whose tree is at an older format fenced, deleted and erased only its Tree");
     },
 };
 

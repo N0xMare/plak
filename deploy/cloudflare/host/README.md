@@ -104,8 +104,14 @@ and checks retained attach, gap repair, and draft replay.
 `Line` admits through one storage admission (app `line`) that covers the line
 tables and the object protocol kernel, then takes its session store over.
 Its storage is revision 10 (`LINE_STORE_REVISION`), written directly at the
-format cut: a line stored at an earlier revision is refused, and revision 10
-is a rollback barrier for builds that read only older ones. Home
+format cut: a line stored at an earlier revision is refused with both
+revisions named, answers every delivery fenced and is erased when its
+session is deleted, and revision 10 is a rollback barrier for builds that
+read only older ones. A tree stored below its format is refused the same
+way and erases only itself: it does not read its lines, so their storage
+and any runner copies and pins stay, and its delete does not wait for an
+active turn. Deploy a format cut only when no Tree or Line storage exists.
+Home
 storage is revision 5: revision 2 adds `home_session_override`,
 `home_usage_event` and `home_blob`; revision 3 adds `home_history_turn`, its
 FTS5 index `home_history_fts` and the read-only views `sessions_v`,

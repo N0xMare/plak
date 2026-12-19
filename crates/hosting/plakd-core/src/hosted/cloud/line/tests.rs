@@ -1676,7 +1676,8 @@ fn an_earlier_epoch_store_is_refused_before_admission_changes_anything() {
 }
 
 /// The line store is written at its revision directly: a store at the
-/// revision before it is refused without a write, not migrated.
+/// revision before it is refused without a write, not migrated, and its
+/// refusal names both revisions.
 #[test]
 fn an_earlier_store_revision_is_refused_unchanged() {
     use crate::hosted::cloud::sql::Bind::U64;
@@ -1695,9 +1696,15 @@ fn an_earlier_store_revision_is_refused_unchanged() {
     })
     .unwrap();
     let before = dump(&path);
-    assert!(
-        db.transaction(|tx| admit(tx, line_object(&line_id()), 1_000))
-            .is_err()
+    let refused = db
+        .transaction(|tx| admit(tx, line_object(&line_id()), 1_000))
+        .unwrap_err();
+    assert_eq!(
+        refusal(&refused).as_deref(),
+        Some(
+            "this line's storage is at revision 9, older than revision 10, the oldest this \
+             build reads; the session must be deleted"
+        )
     );
     assert_eq!(dump(&path), before);
 }

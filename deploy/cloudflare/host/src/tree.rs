@@ -3,7 +3,7 @@ use std::sync::Arc;
 use js_sys::Function;
 use plakd_core::TreeStoreErrorKind;
 use plakd_core::runner::RunnerRoute;
-use plakd_core::tree::{TreeCoordinator, VcsHost};
+use plakd_core::tree::{TreeCoordinator, VcsHost, refused_delivery};
 use wasm_bindgen::JsValue;
 use wasm_bindgen::prelude::{JsError, wasm_bindgen};
 
@@ -16,6 +16,7 @@ pub struct TreeBinding {
     coordinator: Option<TreeCoordinator<DoDatabase>>,
     revision: u64,
     readable: Option<u64>,
+    refusal: Option<String>,
 }
 
 #[wasm_bindgen]
@@ -31,6 +32,15 @@ impl TreeBinding {
                         coordinator: None,
                         revision: stored,
                         readable: Some(readable),
+                        refusal: None,
+                    });
+                }
+                TreeStoreErrorKind::OlderRevision { stored, .. } => {
+                    return Ok(Self {
+                        coordinator: None,
+                        revision: stored,
+                        readable: None,
+                        refusal: Some(error.detail),
                     });
                 }
                 _ => return Err(error.into()),
@@ -40,6 +50,7 @@ impl TreeBinding {
             revision: coordinator.schema_revision(),
             coordinator: Some(coordinator),
             readable: None,
+            refusal: None,
         })
     }
 
@@ -68,7 +79,16 @@ impl TreeBinding {
             revision: self.revision,
             generation: self.coordinator.as_ref().map(TreeCoordinator::generation),
             supported_revision: self.readable,
+            refusal: self.refusal.clone(),
         }
+    }
+
+    /// The fenced receipts a tree whose store this build refused answers
+    /// `batch` with, as JSON.
+    #[expect(clippy::unused_self, reason = "the worker holds only the binding")]
+    pub fn refused_deliveries(&self, batch: &str) -> Result<String, JsError> {
+        let batch: Vec<_> = decode(batch)?;
+        encode(batch.iter().map(refused_delivery).collect::<Vec<_>>())
     }
 
     pub fn deliver(
@@ -237,4 +257,15 @@ pub struct AdmissionReply {
     pub generation: Option<u64>,
     #[wasm_bindgen(readonly)]
     pub supported_revision: Option<u64>,
+    refusal: Option<String>,
+}
+
+#[wasm_bindgen]
+impl AdmissionReply {
+    /// Why this build refused the tree's store for good. The session must
+    /// be deleted.
+    #[wasm_bindgen(getter)]
+    pub fn refusal(&self) -> Option<String> {
+        self.refusal.clone()
+    }
 }

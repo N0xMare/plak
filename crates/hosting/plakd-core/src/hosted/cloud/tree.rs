@@ -537,4 +537,4 @@ pub struct TreeProjection<T> {
 pub type LineDeltas = TreeProjection<Vec<Value>>;
 
 mod coordinator;
-pub use coordinator::{ForkSource, TreeCoordinator, VcsHost};
+pub use coordinator::{ForkSource, TreeCoordinator, VcsHost, refused_delivery};

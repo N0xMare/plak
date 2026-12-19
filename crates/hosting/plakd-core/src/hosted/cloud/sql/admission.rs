@@ -54,6 +54,34 @@ pub enum SchemaStep {
     MigrateTo(u64),
 }
 
+/// Refuses stored storage below `oldest`, the oldest revision the caller
+/// reads in place. Admission validates stored storage at its own revision
+/// before it migrates or writes anything, so refusing that step leaves the
+/// store unchanged.
+///
+/// # Errors
+/// Returns [`Error::OlderRevision`] for storage below `oldest`.
+pub const fn refuse_older(step: SchemaStep, oldest: u64) -> Result<(), Error> {
+    match step {
+        SchemaStep::Validate(stored) if stored < oldest => Err(Error::OlderRevision {
+            stored,
+            supported: oldest,
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// The sentence a Tree or Line refused by [`refuse_older`] answers with:
+/// the revision it holds, the oldest this build reads, and that only
+/// deleting its session ends it.
+#[must_use]
+pub fn older_revision_refusal(object: &str, stored: u64, supported: u64) -> String {
+    format!(
+        "this {object}'s storage is at revision {stored}, older than revision {supported}, the \
+         oldest this build reads; the session must be deleted"
+    )
+}
+
 /// Whether each named object exists with exactly this DDL. Other objects
 /// in the catalog are the caller's to judge.
 ///

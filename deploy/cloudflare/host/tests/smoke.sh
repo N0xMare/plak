@@ -90,6 +90,11 @@ workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:re
 # A session whose root line's store is epoch 41 still deletes and erases.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:legacy"
+# So does one whose root line or tree is stored below the revision it reads.
+rm -rf "$line/durable" && mkdir "$line/durable"
+workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:olderline"
+rm -rf "$line/durable" && mkdir "$line/durable"
+workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:oldertree"
 # A gateway outage longer than the refusal bound holds root prompts visibly.
 rm -rf "$line/durable" && mkdir "$line/durable"
 workerd test --verbose -d "disk=$line/durable" "$line/e2e.capnp" "config:host:outage"

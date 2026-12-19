@@ -75,9 +75,9 @@ pub mod home {
 
 pub mod line {
     pub use crate::hosted::cloud::line::{
-        CompactAdmission, DeliveryRetry, ExportReply, LEGACY_RUNTIME_REFUSAL, LINE_STORE_REVISION,
-        LineBinding, LineExport, LineHistory, Phase, QueueEdit, admit, host_instance,
-        legacy_runtime_delivery, seed_fixture,
+        CompactAdmission, DeliveryRetry, ExportReply, LINE_STORE_REVISION, LineBinding, LineExport,
+        LineHistory, Phase, QueueEdit, admit, host_instance, refusal, refused_delivery,
+        seed_fixture,
     };
 
     pub mod actor {
@@ -149,6 +149,6 @@ pub mod runner {
 
 pub mod tree {
     pub use crate::hosted::cloud::tree::{
-        ForkSource, HistorySeed, LineDeltas, TreeCoordinator, VcsHost,
+        ForkSource, HistorySeed, LineDeltas, TreeCoordinator, VcsHost, refused_delivery,
     };
 }

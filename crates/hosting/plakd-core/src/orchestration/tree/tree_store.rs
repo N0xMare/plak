@@ -38,6 +38,14 @@ pub enum TreeStoreErrorKind {
     Corrupt,
     /// The command's message identity is already pending or settled.
     MessageIdInUse,
+    /// The store is older than the oldest revision this build reads; it is
+    /// refused for good, and only deleting its session ends it.
+    OlderRevision {
+        /// Stored format revision.
+        stored: u64,
+        /// Oldest supported format revision.
+        supported: u64,
+    },
     /// The store was opened by a newer build and could not be admitted.
     NewerRevision {
         /// Stored format revision.

@@ -330,6 +330,45 @@ fn fenced_is_terminal_and_ack_reconciles_transactionally() {
     assert_eq!(sender.enqueue("tree", "new work").seq, 2);
 }
 
+/// An object whose storage was refused for good answers with
+/// `fenced_delivery`; its sender settles the message on that receipt and
+/// reconciles it as fenced, instead of retrying it.
+#[test]
+fn a_refused_objects_fenced_receipt_settles_its_sender() {
+    let sender = Instance::at("line", RevisionCodec::initial(2));
+    let envelope = sender.enqueue("tree", "effect");
+    assert_eq!(envelope.proto, 2);
+    let fenced = receipt(fenced_delivery(&envelope, 3));
+    assert_eq!(fenced.proto, 2);
+    assert_eq!(fenced.admitted_revision, 3);
+    assert_eq!(fenced.settlement, Settlement::Fenced);
+    assert_eq!(
+        (fenced.stream.clone(), fenced.seq, fenced.msg_id.as_str()),
+        (envelope.stream.clone(), envelope.seq, "effect")
+    );
+
+    assert_eq!(sender.acknowledge(&fenced), Acknowledgement::Settled);
+    assert_eq!(sender.pending("tree"), []);
+    assert_eq!(sender.watermark("tree"), envelope.seq);
+    assert_eq!(
+        sender.sequence_log(concat!(
+            "SELECT ",
+            sql_i64!("seq"),
+            " FROM settled ORDER BY rowid"
+        )),
+        [envelope.seq]
+    );
+    let reconciled = sender
+        .db
+        .transaction::<_, sql::Error>(|tx| {
+            tx.optional("SELECT id FROM reconciled", &[], |row| {
+                Ok(row.text(0)?.to_owned())
+            })
+        })
+        .unwrap();
+    assert_eq!(reconciled.as_deref(), Some("effect"));
+}
+
 #[test]
 fn pruned_sequence_returns_already_applied_even_with_an_old_watermark() {
     let sender = Instance::open("line");

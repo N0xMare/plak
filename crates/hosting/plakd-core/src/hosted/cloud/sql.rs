@@ -4,7 +4,9 @@ mod admission;
 #[cfg(test)]
 mod native;
 
-pub use admission::{Admission, SchemaStep, admit_in, has_schema};
+pub use admission::{
+    Admission, SchemaStep, admit_in, has_schema, older_revision_refusal, refuse_older,
+};
 #[cfg(test)]
 pub use native::{NativeDatabase, NativeTransaction};
 
@@ -31,13 +33,27 @@ pub enum Error {
         /// Highest revision supported by this build.
         readable: u64,
     },
+    /// The stored schema is older than the oldest revision this build reads.
+    OlderRevision {
+        /// Revision found in the admission row.
+        stored: u64,
+        /// Oldest revision this build reads.
+        supported: u64,
+    },
     /// The instance no longer owns this database.
     Fenced,
 }
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "hosted SQLite: {self:?}")
+        match self {
+            Self::OlderRevision { stored, supported } => write!(
+                f,
+                "hosted SQLite: storage at revision {stored} is older than revision \
+                 {supported}, the oldest this build reads"
+            ),
+            _ => write!(f, "hosted SQLite: {self:?}"),
+        }
     }
 }
 

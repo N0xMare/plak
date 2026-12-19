@@ -449,6 +449,68 @@ async fn a_reopened_store_reads_each_attempt_column_into_its_own_field() {
     assert_eq!(reloaded, &attempt);
 }
 
+/// A store below the tree's format is refused before admission writes,
+/// with both revisions named.
+#[test]
+fn an_older_tree_store_is_refused_unchanged() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("coordinator.sqlite3");
+    drop(open(&path));
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection
+        .execute(
+            "UPDATE cloud_admission SET schema_revision=?1",
+            [1_u64.to_be_bytes().to_vec()],
+        )
+        .unwrap();
+    let dump = |connection: &rusqlite::Connection| {
+        let mut rows = Vec::new();
+        let names: Vec<String> = connection
+            .prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for name in names {
+            let mut statement = connection
+                .prepare(&format!("SELECT * FROM \"{name}\" ORDER BY 1"))
+                .unwrap();
+            let width = statement.column_count();
+            let table: Vec<Vec<rusqlite::types::Value>> = statement
+                .query_map([], |row| (0..width).map(|index| row.get(index)).collect())
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            rows.push((name, table));
+        }
+        rows
+    };
+    let before = dump(&connection);
+
+    let refused = crate::hosted::cloud::tree::TreeCoordinator::open(
+        ROOT.to_owned(),
+        NativeDatabase::new(rusqlite::Connection::open(&path).unwrap()),
+        10,
+    );
+    let Err(error) = refused else {
+        panic!("an older tree store was admitted");
+    };
+    assert_eq!(
+        error.kind,
+        crate::orchestration::tree::TreeStoreErrorKind::OlderRevision {
+            stored: 1,
+            supported: 2
+        }
+    );
+    assert_eq!(
+        error.detail,
+        "this tree's storage is at revision 1, older than revision 2, the oldest this build \
+         reads; the session must be deleted"
+    );
+    assert_eq!(dump(&connection), before);
+}
+
 #[tokio::test]
 async fn an_unknown_effect_receipt_is_terminal() {
     let directory = tempfile::tempdir().unwrap();

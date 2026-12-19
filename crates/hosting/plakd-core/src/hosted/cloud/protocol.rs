@@ -94,6 +94,21 @@ pub enum Delivery {
     RetryLater,
 }
 
+/// The fenced receipt an object whose storage was refused for good answers
+/// `envelope` with, having written nothing: its sender settles the message
+/// instead of retrying it forever. `revision` is the object's wire revision.
+#[must_use]
+pub fn fenced_delivery(envelope: &Envelope, revision: u32) -> Delivery {
+    Delivery::Receipt(Receipt {
+        proto: revision.min(envelope.proto),
+        admitted_revision: revision,
+        stream: envelope.stream.clone(),
+        seq: envelope.seq,
+        msg_id: envelope.msg_id.clone(),
+        settlement: Settlement::Fenced,
+    })
+}
+
 /// The result of offering a receipt to the sender.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Acknowledgement {

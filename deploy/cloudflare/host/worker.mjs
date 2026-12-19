@@ -10,7 +10,8 @@ export { Home } from "./src/home.mjs";
 
 /** @typedef {{kind: "admitted", revision: bigint, generation: bigint}} Admitted */
 /** @typedef {{kind: "retry_later", revision: bigint, supportedRevision: bigint}} RetryLater */
-/** @typedef {Admitted | RetryLater} Admission */
+/** @typedef {{kind: "refused", revision?: bigint, reason: string}} Refused */
+/** @typedef {Admitted | RetryLater | Refused} Admission */
 /** @typedef {{src: string, dst: string}} Stream */
 /** @typedef {{proto: number, stream: Stream, seq: number, msg_id: string, expect: unknown, body: unknown}} Envelope */
 
@@ -19,8 +20,6 @@ export { Home } from "./src/home.mjs";
 const FORGET = "plak:forget";
 const FORGET_RETRY_MS = 2_000;
 const FORGOTTEN = Object.freeze({ kind: "forgotten" });
-const EPOCH_41 = Object.freeze({ kind: "epoch_41",
-    reason: "this line's session store is epoch 41, which no build reads in place; export its settled sessions and import them" });
 // The KV record of a directory revision Home has not acknowledged and when
 // the alarm publishes it again.
 const OWED = "plak:publication_owed";
@@ -34,7 +33,9 @@ const PAIRED_MS = 10_000;
 
 function admissionReply(result) {
     try {
-        const { revision, generation, supported_revision: supportedRevision } = result;
+        const { revision, generation, supported_revision: supportedRevision, refusal } = result;
+        // Storage this build never reads: only deleting the session ends it.
+        if (refusal !== undefined) return { kind: "refused", revision, reason: refusal };
         return supportedRevision === undefined
             ? { kind: "admitted", revision, generation }
             : { kind: "retry_later", revision, supportedRevision };
@@ -107,6 +108,9 @@ export class Tree extends DurableObject {
 
     async #deliver(stream, batch, ack) {
         const { tree, admission } = await this.#ready;
+        // A refused store writes nothing and fences every delivery, so its
+        // senders settle instead of retrying.
+        if (admission.kind === "refused") return tree.refused_deliveries(batch);
         if (admission.kind !== "admitted") return { kind: "retry_later" };
         if (!Number.isSafeInteger(ack) || ack < 0) throw new Error("invalid tree delivery sequence");
         if (batch === "[]") return "[]";
@@ -150,7 +154,7 @@ export class Tree extends DurableObject {
     /** The admitted tree activation; throws while the tree is not admitted. */
     async #admitted() {
         const { tree, admission } = await this.#ready;
-        if (admission.kind !== "admitted") throw new Error("Tree not admitted");
+        if (admission.kind !== "admitted") throw new Error(admission.reason ?? "Tree not admitted");
         return tree;
     }
 
@@ -196,6 +200,9 @@ export class Tree extends DurableObject {
     }
 
     async closeForDelete() {
+        // A refused store does not read its lines or their turns, so its
+        // delete does not wait for an active turn.
+        if ((await this.#ready).admission.kind === "refused") return true;
         const tree = await this.#admitted();
         const closed = Boolean(tree.close_for_delete(BigInt(Date.now())));
         if (closed) await this.#armFallback();
@@ -207,7 +214,16 @@ export class Tree extends DurableObject {
      * alarm erases each line's storage and then this object's.
      */
     async forget() {
-        const { admission } = await this.#ready;
+        const { tree, admission } = await this.#ready;
+        // A refused store does not read its lines, so it erases only itself:
+        // their storage and any runner copies and pins stay.
+        if (admission.kind === "refused") {
+            this.#ready = Promise.resolve({ admission: FORGOTTEN });
+            tree.free();
+            await this.ctx.storage.deleteAlarm();
+            await this.ctx.storage.deleteAll();
+            return FORGOTTEN;
+        }
         if (admission.kind !== "admitted") return admission;
         await this.ctx.storage.put(FORGET, true);
         await this.#armFallback();
@@ -233,6 +249,7 @@ export class Tree extends DurableObject {
     // stream's later deliveries wait for its earlier ones.
     async alarm() {
         const { tree, admission } = await this.#ready;
+        // An unadmitted tree, refused or newer, does nothing and re-arms nothing.
         if (admission.kind !== "admitted") return;
         await this.#armFallback();
         let published;
@@ -585,7 +602,7 @@ export class Line extends DurableObject {
                     return { admission: { kind: "retry_later", revision: reply.revision,
                         supportedRevision: reply.supported_revision } };
                 }
-                if (reply.epoch_41) return { admission: EPOCH_41 };
+                if (reply.refusal !== undefined) return { admission: { kind: "refused", reason: reply.refusal } };
                 const object = reply.take();
                 this.#object = object;
                 object.wake();
@@ -598,16 +615,17 @@ export class Line extends DurableObject {
     }
 
     // Runs one call over the current activation, admitting one after a
-    // release. No activation is released while a call is in flight. An
-    // epoch-41 store refuses every call but those that answer it: a
-    // delivery is fenced, and `forget` erases it.
-    async #call(work, answersEpoch41 = false) {
+    // release. No activation is released while a call is in flight. A
+    // refused store refuses every call but those that answer it: a
+    // delivery is fenced, `forget` erases it and an alarm does nothing.
+    async #call(work, answersRefusal = false) {
         // An erased line admits nothing again in this activation.
         if (this.#forgotten) return work({ admission: FORGOTTEN });
         this.#calls++;
         try {
             const active = await (this.#active ??= this.#admit());
-            if (active.admission === EPOCH_41 && !answersEpoch41) throw new Error(EPOCH_41.reason);
+            const { admission } = active;
+            if (admission.kind === "refused" && !answersRefusal) throw new Error(admission.reason);
             return await work(active);
         } finally {
             this.#calls--;
@@ -762,9 +780,9 @@ export class Line extends DurableObject {
         };
     }
 
-    /** @returns {Promise<Admission>} */
+    /** @returns {Promise<Admission>} A refused line answers its refusal. */
     admission() {
-        return this.#call(({ admission }) => admission);
+        return this.#call(({ admission }) => admission, true);
     }
 
     /**
@@ -775,12 +793,12 @@ export class Line extends DurableObject {
      */
     deliver(stream, batch, ack = 0) {
         return this.#call(({ object, admission }) => {
-            if (!object && admission !== EPOCH_41) return admission;
+            if (!object && admission.kind !== "refused") return admission;
             if (stream?.dst !== this.#id || !Number.isSafeInteger(ack) || ack < 0) {
                 throw new Error("misrouted line stream");
             }
             if (!object) {
-                return batch.map(envelope => JSON.parse(LineObject.epoch_41_delivery(JSON.stringify(envelope))));
+                return batch.map(envelope => JSON.parse(LineObject.refused_delivery(JSON.stringify(envelope))));
             }
             const deliveries = [];
             for (const envelope of batch) {
@@ -815,17 +833,18 @@ export class Line extends DurableObject {
     }
 
     async alarm() {
-        await this.#call(({ object }) => object?.alarm());
+        // A refused line does nothing and re-arms nothing.
+        await this.#call(({ object }) => object?.alarm(), true);
     }
 
     /**
      * Its tree's session was deleted: once the line ended, clears its alarm
-     * and erases its storage. A closing line answers `busy`. An epoch-41
+     * and erases its storage. A closing line answers `busy`. A refused
      * store, which never admits, is erased as it is.
      */
     forget() {
         return this.#call(async ({ object, admission }) => {
-            if (!object && admission !== EPOCH_41) return admission;
+            if (!object && admission.kind !== "refused") return admission;
             if (object && !object.ended()) return { kind: "busy" };
             this.#forgotten = true;
             this.#free();

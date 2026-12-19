@@ -402,8 +402,10 @@ to the tree at once rather than after the line's redelivery backoff; Home
 waits briefly for either to close the tree. Once
 both pass, Home commits the deletion, removing the session's directory row,
 history and lifecycle state. Only after that commit does Home
-ask the tree to forget itself, which erases the tree and its lines. If that
-request fails, the session stays deleted and the object storage is kept.
+ask the tree to forget itself, which erases the tree and its lines, except
+for a Tree refused under a format cut (section 4.8), which erases only
+itself. If that request fails, the session stays deleted and the object
+storage is kept.
 
 ### 2.6 Intents, views, and the projector
 
@@ -1302,9 +1304,17 @@ actors and is not a second runtime.
   Already committed messages do not change revision; settle in-flight
   messages and receipts before retiring their wire revision. Storage
   admission refuses revisions newer than the build reads and never lowers a
-  written revision. A declared format cut with no live Tree or Line may
-  raise their write revision in one deploy, reading no earlier revision, so
-  an object stored at an earlier one is refused.
+  written revision. A declared format cut with no live Home, Tree or Line
+  below the new oldest revision may stop reading the earlier revisions of
+  those stores, and may raise the Tree and Line write revisions, in one
+  deploy. Admission then refuses an object stored at an earlier revision
+  before it writes, naming the stored revision and the oldest it reads. A
+  refused Tree or Line answers every delivery fenced, lets its session be
+  deleted and erases its storage on `forget`; its alarm does nothing and
+  does not re-arm. A refused Tree does not read its lines: its delete does
+  not wait for an active turn, and `forget` erases only the Tree, so its
+  lines' storage and any runner copies and pins stay. A refused Home serves
+  nothing and writes its refusal to the Worker log.
 - **Generations and timers.** Each class uses the owning store's admission
   identity and storage revision, including for the protocol kernel's
   tables; the protocol codec revision is separate. The runner host instance

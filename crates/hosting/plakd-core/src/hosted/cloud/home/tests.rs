@@ -735,7 +735,24 @@ fn a_home_below_revision_five_is_refused_unchanged() {
         .unwrap()
     };
     let before = catalog();
-    assert!(Home::open(&db, "ignored-id", 10).is_err());
+    let Err(refused) = Home::open(&db, "ignored-id", 10) else {
+        panic!("a revision-4 home was admitted");
+    };
+    assert!(
+        matches!(
+            refused,
+            Error::Sql(crate::hosted::cloud::sql::Error::OlderRevision {
+                stored: 4,
+                supported: 5
+            })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        "object SQL: hosted SQLite: storage at revision 4 is older than revision 5, the oldest \
+         this build reads"
+    );
     assert_eq!(catalog(), before);
 }
 

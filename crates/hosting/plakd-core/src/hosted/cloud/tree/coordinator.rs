@@ -37,9 +37,22 @@ pub use vcs::VcsHost;
 
 type Result<T> = std::result::Result<T, TreeStoreError>;
 const BATCH_LIMIT: usize = 32;
+/// The tree object's wire revision.
+const TREE_REVISION: u32 = 1;
 /// The identity prefix of a line's session notices; the rest is the SHA-256
 /// of the message ID and the text, so one message posts each text once.
 const LINE_NOTICE: &str = "plak:line-notice:";
+
+/// What a tree whose store [`TreeCoordinator::open`] refused as
+/// [`TreeStoreErrorKind::OlderRevision`] answers each delivery, having
+/// written nothing: fenced, so its sender settles the message instead of
+/// retrying it forever.
+///
+/// [`TreeStoreErrorKind::OlderRevision`]: crate::orchestration::tree::TreeStoreErrorKind::OlderRevision
+#[must_use]
+pub fn refused_delivery(envelope: &Envelope) -> Delivery {
+    crate::hosted::cloud::protocol::fenced_delivery(envelope, TREE_REVISION)
+}
 
 /// Coordinator held only for the current Durable Object activation.
 pub struct TreeCoordinator<D> {
@@ -59,7 +72,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             tree_id.clone(),
             database,
             format!("tree:{tree_id}"),
-            RevisionCodec::initial(1),
+            RevisionCodec::initial(TREE_REVISION),
             now,
         )?;
         let coordinator = Self {

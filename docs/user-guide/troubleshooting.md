@@ -207,6 +207,11 @@ Worker answers `retry_later` and refuses to open it. Home, Tree and Line
 objects stored at an earlier revision are refused, not migrated. Roll forward. Keep a settings export (`GET /admin/settings`) before
 deploying a schema change.
 
+A refused Home answers every request `503`. The Worker log names the stored
+revision and the oldest this build reads in a line that starts with
+`home admission failed:`. Read it with `wrangler tail` on Cloudflare, or in
+the output of `run.sh` on a self-hosted host.
+
 Session stores are at runtime epoch 42, the last declared format cut. A store
 written at epoch 41 or older is refused in place and never migrated. Its
 sessions do not cross either: the upgraded host restores only version 16
