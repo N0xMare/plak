@@ -277,10 +277,10 @@ database file. Its persisted state is the object storage of section 2.2,
 versioned three ways:
 
 - **Runtime sessions.** Line objects store runtime sessions under chapter
-  00's runtime rules: the same schema, format epochs and current-and-previous
-  epoch reads. A runtime format epoch cut is declared there. At the epoch-43
-  cut a line whose storage holds an epoch-42 session cannot open it; its
-  settled session crosses through the export document (section 2.5.1).
+  00's runtime rules, which declare format epochs and their cuts. A line
+  whose session store is older than the oldest epoch the build reads in
+  place is refused before admission writes anything: it answers every
+  delivery fenced, and its tree may still erase it.
 - **Object stores and the object protocol.** Each changes revision in two
   phases (section 4.8): a build that introduces revision N+1 reads N and N+1
   but writes N, and a later deploy raises the write revision. Admission
@@ -421,7 +421,8 @@ withdraws every other unconsumed batch of the session with its mail unread
 (section 4.2).
 
 The creation intent owns id, workspace, title, lineage and construction.
-The record's node is written once. The root profile is frozen in the tree's genesis epoch.
+Branch facts and their requests create successors. The record's node is
+written once. The root profile is frozen in the tree's genesis epoch.
 Freeze root tools once, at first runtime
 create for the exact template tuple, and copy them to successors without
 rewriting. The runner identity copy is display only. Lifecycle flags and
@@ -455,6 +456,14 @@ that join. Acceptance consumes the exact revision. Rejection unlocks it; an
 edit creates a new drainable revision. Only an unresolved submission locks
 an item. Decisions use the join; writes use raw state. Permanently bind a
 submission id to kind, exact bytes, time, revision and target.
+
+**Successors.** The source cursor transaction joins a rebind or fork's
+branch fact and publishes binding, notices and successor intents together.
+Seed exact target views at the branch unless retention or a refused seed
+needs a rebuild; never overwrite an existing cursor or take later source
+work. Replay never rewinds a projected target. A refused page publishes
+nothing. A deleted target with a retained identity settles without
+resurrection.
 
 **Row provenance.** Each persisted field has exactly one source: (a) a feed
 record including its commit stamp, (b) a bounded checkpoint read, (c) an
@@ -853,8 +862,8 @@ authenticated `/wire` WebSocket (section 4.5). Wire values belong to
 shared envelope to its `wire` module;
 they are vocabulary, not authority. Home decodes each text message exactly
 as one protocol 14 frame (`crates/hosting/plakd-core/src/hosted/cloud/home/wire.rs`)
-and admits, queues and routes it in `crates/hosting/plakd-core/src/hosted/cloud/home/socket.rs`.
-The Cloudflare object carries the frames. The [protocol 14 contract](../protocol/14/README.md) describes
+and the Worker's socket code in `deploy/cloudflare/host/src/wire.mjs` carries
+the frames. The [protocol 14 contract](../protocol/14/README.md) describes
 newest-first history, retained replay, keyed appends, addressed repair and
 attachment loss accounting.
 

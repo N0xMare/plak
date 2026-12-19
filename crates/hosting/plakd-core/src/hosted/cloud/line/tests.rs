@@ -1623,7 +1623,7 @@ fn an_epoch_41_store_is_refused_before_admission_changes_anything() {
         let before = dump(&path);
         let refused = db.transaction(|tx| admit(tx, line_object(&line_id()), 1_000));
         assert!(
-            matches!(&refused, Err(Error::Protocol(reason)) if reason.contains("epoch 41")),
+            matches!(&refused, Err(Error::Protocol(reason)) if *reason == LEGACY_RUNTIME_REFUSAL),
             "{:?}",
             refused.err()
         );
@@ -1631,123 +1631,75 @@ fn an_epoch_41_store_is_refused_before_admission_changes_anything() {
     }
 }
 
+/// A session store whose recorded epoch is below this build's is refused
+/// before admission writes, as an epoch-41 one is; one at this build's
+/// epoch is admitted.
 #[test]
-fn a_revision_one_store_migrates_to_the_runner_tables() {
-    use crate::hosted::cloud::sql::Bind::U64;
+fn an_earlier_epoch_store_is_refused_before_admission_changes_anything() {
+    let current = i64::from(plakous::sessions::RUNTIME_FORMAT_EPOCH);
+    let dir = tempfile::tempdir().unwrap();
+    for admitted in [true, false] {
+        let path = dir.path().join(format!("line-{admitted}.sqlite"));
+        // The session store writes its own DDL and row, at this build's
+        // epoch; its CHECK admits no earlier one, so the test lowers the
+        // recorded epoch past it.
+        drop(plakous::sessions::SessionBackend::sqlite(&path).unwrap());
+        let db = NativeDatabase::hosted(Connection::open(&path).unwrap());
+        if admitted {
+            db.transaction(|tx| admit(tx, line_object(&line_id()), 0))
+                .unwrap();
+        }
+        db.transaction(|tx| {
+            tx.run("PRAGMA ignore_check_constraints=ON", &[])?;
+            tx.run("UPDATE store_meta SET format_epoch=?1", &[I64(current - 1)])?;
+            tx.run("PRAGMA ignore_check_constraints=OFF", &[])?;
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+        let before = dump(&path);
+        let refused = db.transaction(|tx| admit(tx, line_object(&line_id()), 1_000));
+        assert!(
+            matches!(&refused, Err(Error::Protocol(reason)) if *reason == LEGACY_RUNTIME_REFUSAL),
+            "{:?}",
+            refused.err()
+        );
+        assert_eq!(dump(&path), before, "admitted: {admitted}");
 
-    let mut line = Line::new();
-    line.create();
-    // Model a store written by the revision-1 build.
-    line.tx(|p| {
-        p.sql().run("DROP TABLE line_drain", &[])?;
-        p.sql().run("DROP TABLE line_instruction", &[])?;
-        p.sql().run("DROP TABLE line_compact", &[])?;
-        p.sql().run("DROP TABLE line_queue", &[])?;
-        p.sql().run("DROP TABLE line_steer", &[])?;
-        p.sql().run("DROP TABLE line_runner_part", &[])?;
-        p.sql().run("DROP TABLE line_runner_effect", &[])?;
-        p.sql().run("DROP TABLE line_runner_host", &[])?;
-        p.sql().run("DROP TABLE line_runner", &[])?;
-        p.sql().run("DROP TABLE line_topology", &[])?;
-        p.sql().run(TOPOLOGY_V1_SCHEMA[0].1, &[])?;
-        p.sql()
-            .run("INSERT INTO line_topology VALUES('topology:old','{}')", &[])?;
-        p.sql()
-            .run("UPDATE cloud_admission SET schema_revision=?1", &[U64(1)])?;
-        Ok(())
-    });
-    line.restart(10);
-    let revision = line.tx(|p| {
-        Ok(p.sql()
-            .optional("SELECT schema_revision FROM cloud_admission", &[], |row| {
-                row.u64(0)
-            })?)
-    });
-    assert_eq!(revision, Some(LINE_STORE_REVISION));
-    assert_eq!(line.tx(|p| runner::calls(p)), Vec::new());
-    assert!(
-        line.tx(|p| state(p)).is_some(),
-        "line state survives migration"
-    );
-    // An earlier receipt names no turn, so it is kept as a cell's would be.
-    let kept = line.tx(|p| {
-        Ok(p.sql().optional(
-            "SELECT reply FROM line_topology WHERE call='topology:old' AND command IS NULL",
-            &[],
-            |row| Ok(row.text(0)?.to_owned()),
-        )?)
-    });
-    assert_eq!(kept.as_deref(), Some("{}"));
+        db.transaction(|tx| {
+            tx.run("UPDATE store_meta SET format_epoch=?1", &[I64(current)])?;
+            Ok::<_, Error>(())
+        })
+        .unwrap();
+        db.transaction(|tx| admit(tx, line_object(&line_id()), 2_000))
+            .unwrap();
+    }
 }
 
+/// The line store is written at its revision directly: a store at the
+/// revision before it is refused without a write, not migrated.
 #[test]
-fn a_revision_five_store_moves_its_shell_calls_into_the_verb_journal() {
+fn an_earlier_store_revision_is_refused_unchanged() {
     use crate::hosted::cloud::sql::Bind::U64;
-    use plakous::runner::protocol::{Operation, Request, RequestClass};
 
-    let mut line = Line::new();
-    line.create();
-    // Model a store written by the revision-5 build, with one claimed shell
-    // call.
-    let claim = plakous::model::Digest::sha256(
-        plakous::model::DigestDomain::ToolDefinition,
-        1,
-        &[b"claim"],
-    )
-    .unwrap();
-    let claim_text = serde_json::to_string(&claim).unwrap();
-    line.tx(|p| {
-        p.sql().run("DROP TABLE line_runner_part", &[])?;
-        p.sql().run("DROP TABLE line_runner_effect", &[])?;
-        p.sql().run("DROP TABLE line_runner_host", &[])?;
-        p.sql().run("DROP TABLE line_topology", &[])?;
-        p.sql().run(TOPOLOGY_V1_SCHEMA[0].1, &[])?;
-        p.sql().run(CALL_SCHEMA[0].1, &[])?;
-        p.sql().run(
-            "INSERT INTO line_runner_call VALUES('call','attempt',?1,'runner-1',7,?2,NULL,0,0)",
-            &[
-                Text(
-                    &serde_json::to_string(&Request {
-                        request_id: "line:x:1.1".into(),
-                        class: RequestClass::EffectCall {
-                            call_id: "call".into(),
-                            attempt_id: "attempt".into(),
-                        },
-                        owner: None,
-                        deadline_ms: Some(1),
-                        digest: "d".into(),
-                        replay: false,
-                        age_ms: None,
-                        operation: Operation {
-                            verb: "process.execute".into(),
-                            payload: Value::Null,
-                        },
-                    })
-                    .unwrap(),
-                ),
-                Text(&claim_text),
-            ],
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("line.sqlite");
+    let db = NativeDatabase::hosted(Connection::open(&path).unwrap());
+    db.transaction(|tx| admit(tx, line_object(&line_id()), 0))
+        .unwrap();
+    db.transaction(|tx| {
+        tx.run(
+            "UPDATE cloud_admission SET schema_revision=?1",
+            &[U64(LINE_STORE_REVISION - 1)],
         )?;
-        p.sql()
-            .run("UPDATE cloud_admission SET schema_revision=?1", &[U64(5)])?;
-        Ok(())
-    });
-    line.restart(10);
-    let calls = line.tx(|p| runner::calls(p));
-    assert_eq!(calls.len(), 1);
-    assert_eq!(
-        (
-            calls[0].call.as_str(),
-            calls[0].verb.as_str(),
-            calls[0].claimed_at
-        ),
-        ("call", "process.execute", 7)
+        Ok::<_, Error>(())
+    })
+    .unwrap();
+    let before = dump(&path);
+    assert!(
+        db.transaction(|tx| admit(tx, line_object(&line_id()), 1_000))
+            .is_err()
     );
-    // Its claim survives, so recovery can still prove the call.
-    assert_eq!(calls[0].claim, Some(claim));
-    // Still runner work: unanswered, so it is replayed after the reset.
-    assert_eq!(line.tx(|p| runner::unsettled(p)).len(), 1);
-    assert_eq!(line.tx(|p| runner::host(p)), runner::HostRecord::default());
+    assert_eq!(dump(&path), before);
 }
 
 #[test]

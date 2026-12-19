@@ -31,9 +31,6 @@ use crate::hosted::cloud::tree::{NestedCallFact, NestedCallStep};
 /// Snapshot bytes per SQLite row, below the object's row bound.
 const PART_BYTES: usize = 1024 * 1024;
 
-const TABLE: &str = "CREATE TABLE IF NOT EXISTS line_code_cells(call TEXT NOT NULL, \
-    part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY(call, part)) STRICT";
-
 /// The cell session's records in the object's SQLite, by session key.
 pub struct CellJournal<D>(D);
 
@@ -47,7 +44,6 @@ impl<D> CellJournal<D> {
 impl<D: Database + Send + Sync> CellStore for CellJournal<D> {
     fn save(&self, call: &str, bytes: &[u8]) -> Result<(), CellStoreError> {
         Ok(self.0.transaction(|tx| {
-            tx.run(TABLE, &[])?;
             tx.run(
                 "DELETE FROM line_code_cells WHERE call=?1",
                 &[Bind::Text(call)],
@@ -65,7 +61,6 @@ impl<D: Database + Send + Sync> CellStore for CellJournal<D> {
     fn load(&self, call: &str) -> Result<Option<Vec<u8>>, CellStoreError> {
         let mut bytes = Vec::new();
         self.0.transaction(|tx| {
-            tx.run(TABLE, &[])?;
             tx.visit(
                 "SELECT bytes FROM line_code_cells WHERE call=?1 ORDER BY part",
                 &[Bind::Text(call)],
@@ -80,7 +75,6 @@ impl<D: Database + Send + Sync> CellStore for CellJournal<D> {
 
     fn remove(&self, call: &str) {
         let _ = self.0.transaction(|tx| {
-            tx.run(TABLE, &[])?;
             tx.run(
                 "DELETE FROM line_code_cells WHERE call=?1",
                 &[Bind::Text(call)],
@@ -96,14 +90,6 @@ impl<D: Database + Send + Sync> CellStore for CellJournal<D> {
 /// forgets a cell it no longer has a use for.
 pub fn sweep(database: &impl Database) -> Result<(), Error> {
     database.transaction(|tx| {
-        let stored = tx.optional(
-            "SELECT name FROM sqlite_schema WHERE type='table' AND name='line_code_cells'",
-            &[],
-            |_| Ok(()),
-        )?;
-        if stored.is_none() {
-            return Ok(());
-        }
         let mut foreign = Vec::new();
         tx.visit("SELECT DISTINCT call FROM line_code_cells", &[], |row| {
             let call = row.text(0)?;

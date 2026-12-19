@@ -61,17 +61,9 @@ use plakous::model::TextBlock;
 
 /// Revision of the line's message bodies.
 pub const LINE_REVISION: u32 = 1;
-/// Revision of the line's storage. Revision 2 adds the runner placement and
-/// effect-call journal; revision 3 adds the mid-turn steer table; revision 4
-/// adds queued follow-up revisions and the manual compaction journal;
-/// revision 5 adds the queue drain pause and host-instruction turns;
-/// revision 6 keys the runner journal by verb and freezes the line's runner
-/// facts; revision 7 journals each call's claim evidence and bounds the job
-/// watch; revision 8 keeps an unsettled call's large request or answer in
-/// ordered parts; revision 9 names the turn of each model topology call, so
-/// consumed receipts are reaped. Earlier stores migrate in place at
-/// admission.
-pub const LINE_STORE_REVISION: u64 = 9;
+/// Revision of the line's storage, written directly at the format cut: a
+/// line stored at an earlier revision is refused.
+pub const LINE_STORE_REVISION: u64 = 10;
 /// The single drive timer's key.
 const DRIVE: &str = "line";
 /// How often an unsettled line wakes to keep its work alive or retry it.
@@ -316,6 +308,19 @@ impl LineState {
     }
 }
 
+/// Every line table. `line_topology`'s `command` names the turn whose
+/// model call a receipt answers, and is null for a Code Mode cell's nested
+/// call: a model call's receipt is reaped when its turn settles, a cell's
+/// once the cell stored its answer, and every one when the line closes.
+/// `line_queue` keeps a queued follow-up's revision once an operator changed
+/// it (absent means 1); `line_drain` holds a row while queued follow-ups
+/// wait for the operator, naming a fresh prompt admitted ahead of them.
+/// `line_runner_part` keeps the ordered parts of an unsettled call's large
+/// request or answer, whose `line_runner_effect` column holds its stand-in.
+/// `line_composition` and `line_mcp` freeze what a line resolved when it was
+/// first built, `line_code_cells` keeps the Code Mode cell session's
+/// records, and `line_delivery_retry` the consecutive failed outbox
+/// deliveries, so the redelivery backoff outlives an activation.
 const SCHEMA: &[(&str, &str)] = &[
     (
         "line_state",
@@ -353,54 +358,23 @@ const SCHEMA: &[(&str, &str)] = &[
         "CREATE TABLE line_command(
         command TEXT PRIMARY KEY, text_sha TEXT NOT NULL) WITHOUT ROWID",
     ),
-];
-
-/// The topology receipts of revisions 1 to 8, which revision 9 rebuilds.
-const TOPOLOGY_V1_SCHEMA: &[(&str, &str)] = &[(
-    "line_topology",
-    "CREATE TABLE line_topology(
-        call TEXT PRIMARY KEY, reply TEXT) WITHOUT ROWID",
-)];
-
-/// The topology receipts revision 9 keeps. `command` names the turn whose
-/// model call a receipt answers, and is null for a Code Mode cell's nested
-/// call: a model call's receipt is reaped when its turn settles, a cell's
-/// once the cell stored its answer, and every one when the line closes.
-const TOPOLOGY_SCHEMA: &[(&str, &str)] = &[(
-    "line_topology",
-    "CREATE TABLE line_topology(
+    (
+        "line_topology",
+        "CREATE TABLE line_topology(
         call TEXT PRIMARY KEY, reply TEXT, command TEXT) WITHOUT ROWID",
-)];
-
-/// The runner placement revision 2 adds.
-const PLACEMENT_SCHEMA: &[(&str, &str)] = &[(
-    "line_runner",
-    "CREATE TABLE line_runner(
+    ),
+    (
+        "line_runner",
+        "CREATE TABLE line_runner(
         singleton INTEGER PRIMARY KEY CHECK(singleton=1), runner TEXT NOT NULL,
         root TEXT NOT NULL, cwd TEXT NOT NULL)",
-)];
-
-/// The one-call effect journal revision 2 adds and revision 6 replaces.
-const CALL_SCHEMA: &[(&str, &str)] = &[(
-    "line_runner_call",
-    "CREATE TABLE line_runner_call(
-        call TEXT NOT NULL, attempt TEXT NOT NULL, request TEXT NOT NULL, runner TEXT NOT NULL,
-        claimed_at INTEGER NOT NULL, claim TEXT, answer TEXT, acked INTEGER NOT NULL,
-        consumed INTEGER NOT NULL, PRIMARY KEY(call,attempt)) WITHOUT ROWID",
-)];
-
-/// Tables revision 3 adds.
-const STEER_SCHEMA: &[(&str, &str)] = &[(
-    "line_steer",
-    "CREATE TABLE line_steer(
+    ),
+    (
+        "line_steer",
+        "CREATE TABLE line_steer(
         command TEXT PRIMARY KEY, ord INTEGER NOT NULL UNIQUE, target_turn TEXT NOT NULL,
         text TEXT NOT NULL, applied INTEGER NOT NULL) WITHOUT ROWID",
-)];
-
-/// Tables revision 4 adds: a queued follow-up's revision once an operator
-/// changed it (absent means 1), and the manual compaction journal, whose
-/// operation is recorded before it is dispatched.
-const QUEUE_SCHEMA: &[(&str, &str)] = &[
+    ),
     (
         "line_queue",
         "CREATE TABLE line_queue(
@@ -412,12 +386,6 @@ const QUEUE_SCHEMA: &[(&str, &str)] = &[
         operation TEXT PRIMARY KEY, ord INTEGER NOT NULL UNIQUE, source TEXT,
         outcome TEXT) WITHOUT ROWID",
     ),
-];
-
-/// Tables revision 5 adds: the queue drain pause (a row means queued
-/// follow-ups wait for the operator; `admit` names a fresh prompt admitted
-/// ahead of them) and the turns that start as host instructions.
-const DRAIN_SCHEMA: &[(&str, &str)] = &[
     (
         "line_drain",
         "CREATE TABLE line_drain(
@@ -427,33 +395,6 @@ const DRAIN_SCHEMA: &[(&str, &str)] = &[
         "line_instruction",
         "CREATE TABLE line_instruction(command TEXT PRIMARY KEY) WITHOUT ROWID",
     ),
-];
-
-/// Tables revision 6 adds: the runner journal keyed by verb as well, since
-/// one coding tool call may run several runner operations, and the facts a
-/// line freezes about its runner (its descriptor and prompt sources) with
-/// what its job watch needs across activations. It replaces
-/// `line_runner_call`, whose rows move over as `process.execute` calls.
-const JOURNAL_SCHEMA: &[(&str, &str)] = &[
-    (
-        "line_runner_effect",
-        "CREATE TABLE line_runner_effect(
-        call TEXT NOT NULL, attempt TEXT NOT NULL, verb TEXT NOT NULL, request TEXT NOT NULL,
-        runner TEXT NOT NULL, claimed_at INTEGER NOT NULL, answer TEXT, acked INTEGER NOT NULL,
-        consumed INTEGER NOT NULL, PRIMARY KEY(call,attempt,verb)) WITHOUT ROWID",
-    ),
-    (
-        "line_runner_host",
-        "CREATE TABLE line_runner_host(
-        singleton INTEGER PRIMARY KEY CHECK(singleton=1), descriptor TEXT, sources TEXT,
-        accepted TEXT, watched TEXT NOT NULL, woken TEXT NOT NULL, watch_ms INTEGER NOT NULL)",
-    ),
-];
-
-/// Tables revision 7 rebuilds: each journaled call keeps the session's claim
-/// evidence for its tool call's effect, which recovery offers back, and the
-/// job watch keeps when it started and its consecutive runner failures.
-const CLAIM_SCHEMA: &[(&str, &str)] = &[
     (
         "line_runner_effect",
         "CREATE TABLE line_runner_effect(
@@ -468,132 +409,51 @@ const CLAIM_SCHEMA: &[(&str, &str)] = &[
         accepted TEXT, watched TEXT NOT NULL, woken TEXT NOT NULL, watch_ms INTEGER NOT NULL,
         watch_since INTEGER NOT NULL, watch_failures INTEGER NOT NULL)",
     ),
-];
-
-/// The table revision 8 adds: the ordered parts of an unsettled call's large
-/// request or answer, whose `line_runner_effect` column holds its stand-in.
-const PART_SCHEMA: &[(&str, &str)] = &[(
-    "line_runner_part",
-    "CREATE TABLE line_runner_part(
+    (
+        "line_runner_part",
+        "CREATE TABLE line_runner_part(
         call TEXT NOT NULL, attempt TEXT NOT NULL, verb TEXT NOT NULL, slot TEXT NOT NULL,
         part INTEGER NOT NULL, bytes BLOB NOT NULL,
         PRIMARY KEY(call,attempt,verb,slot,part)) WITHOUT ROWID",
-)];
-
-// First and last revision that creates or validates each table shape.
-fn tables(revision: u64) -> Result<impl Iterator<Item = &'static (&'static str, &'static str)>> {
-    let latest = LINE_STORE_REVISION;
-    if !(1..=latest).contains(&revision) {
-        return Err(Error::Protocol("unknown line store revision"));
-    }
-    Ok([
-        (1..=latest, SCHEMA),
-        (1..=8, TOPOLOGY_V1_SCHEMA),
-        (9..=latest, TOPOLOGY_SCHEMA),
-        (2..=latest, PLACEMENT_SCHEMA),
-        (2..=5, CALL_SCHEMA),
-        (3..=latest, STEER_SCHEMA),
-        (4..=latest, QUEUE_SCHEMA),
-        (5..=latest, DRAIN_SCHEMA),
-        (6..=6, JOURNAL_SCHEMA),
-        (7..=latest, CLAIM_SCHEMA),
-        (8..=latest, PART_SCHEMA),
-    ]
-    .into_iter()
-    .filter(move |(range, _)| range.contains(&revision))
-    .flat_map(|(_, tables)| tables))
-}
+    ),
+    (
+        "line_composition",
+        "CREATE TABLE line_composition(
+        singleton TEXT PRIMARY KEY NOT NULL CHECK(singleton='line'),
+        composition TEXT NOT NULL) STRICT",
+    ),
+    (
+        "line_mcp",
+        "CREATE TABLE line_mcp(
+        singleton TEXT PRIMARY KEY NOT NULL CHECK(singleton='line'),
+        listings TEXT NOT NULL) STRICT",
+    ),
+    (
+        "line_code_cells",
+        "CREATE TABLE line_code_cells(
+        call TEXT NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL,
+        PRIMARY KEY(call, part)) STRICT",
+    ),
+    (
+        "line_delivery_retry",
+        "CREATE TABLE line_delivery_retry(
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1), failures INTEGER NOT NULL) STRICT",
+    ),
+];
 
 fn schema<S: Sql>(tx: &S, step: SchemaStep) -> Result<()> {
     match step {
-        SchemaStep::Create(revision) => {
-            for (_, ddl) in tables(revision)? {
+        SchemaStep::Create(LINE_STORE_REVISION) => {
+            for (_, ddl) in SCHEMA {
                 tx.run(ddl, &[])?;
             }
         }
-        SchemaStep::MigrateTo(2) => {
-            for (_, ddl) in PLACEMENT_SCHEMA.iter().chain(CALL_SCHEMA) {
-                tx.run(ddl, &[])?;
-            }
-        }
-        SchemaStep::MigrateTo(revision @ (3..=5 | 8)) => {
-            for (_, ddl) in match revision {
-                3 => STEER_SCHEMA,
-                4 => QUEUE_SCHEMA,
-                5 => DRAIN_SCHEMA,
-                _ => PART_SCHEMA,
-            } {
-                tx.run(ddl, &[])?;
-            }
-        }
-        SchemaStep::MigrateTo(6) => {
-            for (_, ddl) in JOURNAL_SCHEMA {
-                tx.run(ddl, &[])?;
-            }
-            // The shell tool's calls were each one `process.execute`. Their
-            // claims move over at revision 7, which drops the old journal.
-            tx.run(
-                "INSERT INTO line_runner_effect SELECT call,attempt,'process.execute',request,
-                 runner,claimed_at,answer,acked,consumed FROM line_runner_call",
-                &[],
-            )?;
-        }
-        SchemaStep::MigrateTo(7) => {
-            for (name, _) in CLAIM_SCHEMA {
-                tx.run(&format!("ALTER TABLE {name} RENAME TO {name}_v6"), &[])?;
-            }
-            for (_, ddl) in CLAIM_SCHEMA {
-                tx.run(ddl, &[])?;
-            }
-            tx.run(
-                "INSERT INTO line_runner_effect SELECT call,attempt,verb,request,runner,
-                 claimed_at,answer,acked,consumed,NULL FROM line_runner_effect_v6",
-                &[],
-            )?;
-            // A store that came up from revision 5 still holds the shell
-            // tool's journal, whose claims recovery needs for its calls.
-            let shell = tx.optional(
-                "SELECT name FROM sqlite_schema WHERE type='table' AND name='line_runner_call'",
-                &[],
-                |_| Ok(()),
-            )?;
-            if shell.is_some() {
-                tx.run(
-                    "UPDATE line_runner_effect SET claim=(SELECT old.claim FROM line_runner_call
-                     old WHERE old.call=line_runner_effect.call
-                     AND old.attempt=line_runner_effect.attempt)
-                     WHERE verb='process.execute'",
-                    &[],
-                )?;
-                tx.run("DROP TABLE line_runner_call", &[])?;
-            }
-            tx.run(
-                "INSERT INTO line_runner_host SELECT singleton,descriptor,sources,accepted,
-                 watched,woken,watch_ms,0,0 FROM line_runner_host_v6",
-                &[],
-            )?;
-            for (name, _) in CLAIM_SCHEMA {
-                tx.run(&format!("DROP TABLE {name}_v6"), &[])?;
-            }
-        }
-        // Earlier receipts name no turn: each is kept as a cell's would be.
-        SchemaStep::MigrateTo(9) => {
-            tx.run("ALTER TABLE line_topology RENAME TO line_topology_v8", &[])?;
-            for (_, ddl) in TOPOLOGY_SCHEMA {
-                tx.run(ddl, &[])?;
-            }
-            tx.run(
-                "INSERT INTO line_topology SELECT call,reply,NULL FROM line_topology_v8",
-                &[],
-            )?;
-            tx.run("DROP TABLE line_topology_v8", &[])?;
-        }
-        SchemaStep::Validate(revision) => {
-            if !super::sql::has_schema(tx, tables(revision)?)? {
+        SchemaStep::Validate(LINE_STORE_REVISION) => {
+            if !super::sql::has_schema(tx, SCHEMA)? {
                 return Err(Error::Protocol("unexpected line schema"));
             }
         }
-        SchemaStep::MigrateTo(_) => return Err(Error::Protocol("no line migration")),
+        _ => return Err(Error::Protocol("unsupported line store revision")),
     }
     Ok(())
 }
@@ -634,16 +494,18 @@ pub fn admit<S: Sql>(tx: &S, id: String, now: i64) -> Result<Object> {
 const EPOCH_41_TABLES: &str = "'session_sql_proof', 'runtime_writer', 'runtime_objects',
     'runtime_object_bytes', 'runtime_object_chunks'";
 
-/// The refusal of a line whose session store is epoch 41. Such a line
-/// serves nothing, but its tree may still erase it.
-pub const EPOCH_41_REFUSAL: &str = "this line's session store is epoch 41, which no build reads in \
-                                    place; export its settled sessions and import them";
+/// The refusal of a line whose session store is from an earlier runtime
+/// format epoch than this build's. Such a line serves nothing, but its tree
+/// may still erase it.
+pub const LEGACY_RUNTIME_REFUSAL: &str = "this line's session store is from an earlier runtime \
+                                          format epoch, which no build reads in place";
 
-/// What a line whose store is epoch 41 answers each delivery, having
-/// written nothing: fenced, so its sender settles the message as refused
-/// instead of retrying it forever, and a deleted session's tree can erase it.
+/// What a line whose session store is from an earlier epoch answers each
+/// delivery, having written nothing: fenced, so its sender settles the
+/// message as refused instead of retrying it forever, and a deleted
+/// session's tree can erase it.
 #[must_use]
-pub fn epoch_41_delivery(envelope: &Envelope) -> Delivery {
+pub fn legacy_runtime_delivery(envelope: &Envelope) -> Delivery {
     Delivery::Receipt(Receipt {
         proto: LINE_REVISION.min(envelope.proto),
         admitted_revision: LINE_REVISION,
@@ -654,20 +516,34 @@ pub fn epoch_41_delivery(envelope: &Envelope) -> Delivery {
     })
 }
 
-/// Refuses an object whose session store is epoch 41 before admission
-/// changes anything: the store's own refusal comes only after the line was
-/// admitted, its timers rebuilt and its cells swept. Reads only.
+/// Refuses an object whose session store is from an earlier runtime format
+/// epoch before admission changes anything: the store's own refusal comes
+/// only after the line was admitted, its timers rebuilt and its cells swept.
+/// An epoch-41 store is known by its tables, a later one by its recorded
+/// epoch. Reads only.
 fn refuse_legacy_runtime<S: Sql>(tx: &S) -> Result<()> {
-    let legacy = tx.optional(
+    let found = |sql: &str, binds: &[super::sql::Bind<'_>]| tx.optional(sql, binds, |_| Ok(()));
+    let epoch_41 = found(
         &format!(
             "SELECT name FROM sqlite_schema WHERE type='table'
              AND name IN ({EPOCH_41_TABLES}) LIMIT 1"
         ),
         &[],
-        |_| Ok(()),
     )?;
-    if legacy.is_some() {
-        return Err(Error::Protocol(EPOCH_41_REFUSAL));
+    let stored = found(
+        "SELECT name FROM sqlite_schema WHERE type='table' AND name='store_meta'",
+        &[],
+    )?;
+    let earlier = if stored.is_some() {
+        found(
+            "SELECT 'earlier' FROM store_meta WHERE format_epoch<?1",
+            &[I64(i64::from(plakous::sessions::RUNTIME_FORMAT_EPOCH))],
+        )?
+    } else {
+        None
+    };
+    if epoch_41.is_some() || earlier.is_some() {
+        return Err(Error::Protocol(LEGACY_RUNTIME_REFUSAL));
     }
     Ok(())
 }
@@ -1631,11 +1507,6 @@ pub fn clear_configure_retry<S: Sql>(protocol: &ObjectTransaction<'_, S>) -> Res
     Ok(())
 }
 
-/// Consecutive failed outbox deliveries, beside the line store: the
-/// redelivery backoff outlives an activation released on its alarm.
-const DELIVERY_RETRY: &str = "CREATE TABLE IF NOT EXISTS line_delivery_retry(\
-    singleton INTEGER PRIMARY KEY CHECK(singleton=1), failures INTEGER NOT NULL) STRICT";
-
 /// One activation's view of the line's stored delivery failure count, which
 /// a host's [`actor::LineHost::delivery_failed`] and
 /// [`actor::LineHost::delivery_settled`] keep.
@@ -1652,7 +1523,6 @@ impl DeliveryRetry {
         self.settled.set(false);
         database
             .transaction(|tx| {
-                tx.run(DELIVERY_RETRY, &[])?;
                 tx.run(
                     "INSERT INTO line_delivery_retry VALUES(1,1) \
                      ON CONFLICT(singleton) DO UPDATE SET failures=failures+1",
@@ -1677,14 +1547,7 @@ impl DeliveryRetry {
             return;
         }
         let _ = database.transaction(|tx| {
-            let stored = tx.optional(
-                "SELECT name FROM sqlite_schema WHERE type='table' AND name='line_delivery_retry'",
-                &[],
-                |_| Ok(()),
-            )?;
-            if stored.is_some() {
-                tx.run("DELETE FROM line_delivery_retry", &[])?;
-            }
+            tx.run("DELETE FROM line_delivery_retry", &[])?;
             Ok::<_, super::sql::Error>(())
         });
     }

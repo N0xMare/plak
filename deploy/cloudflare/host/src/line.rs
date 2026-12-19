@@ -636,6 +636,8 @@ pub struct LineAdmission {
     pub revision: Option<u64>,
     #[wasm_bindgen(readonly)]
     pub supported_revision: Option<u64>,
+    /// The session store is from an earlier runtime format epoch; the
+    /// worker reads this under its epoch-41 name.
     #[wasm_bindgen(readonly)]
     pub epoch_41: bool,
 }
@@ -691,7 +693,7 @@ impl LineObject {
                     epoch_41: false,
                 });
             }
-            Err(ObjectError::Protocol(line::EPOCH_41_REFUSAL)) => {
+            Err(ObjectError::Protocol(line::LEGACY_RUNTIME_REFUSAL)) => {
                 return Ok(LineAdmission {
                     object: None,
                     revision: None,
@@ -766,11 +768,12 @@ impl LineObject {
 
     /// Applies one envelope and returns the delivery JSON. Committed work
     /// is driven in the background.
-    /// The fenced receipt a line whose store is epoch 41 answers
-    /// `envelope` with.
+    /// The fenced receipt a line whose session store is from an earlier
+    /// runtime format epoch answers `envelope` with. The worker still calls
+    /// it by its epoch-41 name.
     pub fn epoch_41_delivery(envelope: &str) -> Result<String, JsError> {
         let envelope: Envelope = serde_json::from_str(envelope).map_err(js_error)?;
-        serde_json::to_string(&line::epoch_41_delivery(&envelope)).map_err(js_error)
+        serde_json::to_string(&line::legacy_runtime_delivery(&envelope)).map_err(js_error)
     }
 
     pub fn receive(&self, envelope: &str, ack: f64) -> Result<String, JsError> {

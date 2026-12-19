@@ -78,8 +78,9 @@ values matter in a long session, write them to a file the later steps read.
 
 ## Home storage upgrades are forward-only
 
-Home storage revision 5 and Line storage revision 9 cannot be read by an
-older Worker. A deploy that
+Home storage revision 5, Tree storage revision 2 and Line storage revision 10
+cannot be read by an older Worker, and earlier Tree and Line revisions are
+refused, not migrated. A deploy that
 upgrades it cannot be rolled back; keep a settings export before deploying.
 
 Session stores are at runtime epoch 42, the last declared format cut. A store

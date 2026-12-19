@@ -243,14 +243,7 @@ pub async fn configure<H: SetupHost>(
         None => Followed::Row(api_row_mode(account.vertical(), &binding.model)),
     };
     let line = construct::resolve(settings, binding, account.clone(), followed).map_err(refused)?;
-    // Pin composition and discovery in one transaction so a new line defers
-    // its optional tools for life while an older line keeps presenting them.
-    let (_, deferring) = composition::pin_with_discovery(
-        database,
-        line.composition,
-        matches!(followed, Followed::Row(_)),
-    )
-    .map_err(transient)?;
+    composition::pin(database, line.composition).map_err(transient)?;
     if let Some(efforts) = efforts
         && !line.effort.is_some_and(|effort| efforts.contains(&effort))
     {
@@ -392,16 +385,8 @@ pub async fn configure<H: SetupHost>(
         );
         candidates.push(candidate.tool);
     }
-    // A line that defers splits its candidates by the template's exposure;
-    // an older line presents them all, as it always did.
-    let (eager, deferred) = if deferring {
-        partition_by_exposure(candidates, &line_tools.exposure(template))
-    } else {
-        let all = candidates
-            .into_iter()
-            .map(|tool| tool.registration().clone());
-        (all.collect(), Vec::new())
-    };
+    // The line splits its candidates by the template's exposure.
+    let (eager, deferred) = partition_by_exposure(candidates, &line_tools.exposure(template));
     for registration in eager {
         let name = registration.name().as_str().to_owned();
         if let Some(tool) = mcp_nested.remove(&name) {

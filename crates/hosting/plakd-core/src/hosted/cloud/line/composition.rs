@@ -1,11 +1,6 @@
-//! The composition a line resolved when it was first built. A line keeps it
-//! for its life, so a catalog, settings or build change never changes a
-//! live line's tools.
-//!
-//! The record is one row of a table outside the line store's revisions, as
-//! the host's cell journal is: a build that does not read it ignores it. A
-//! line whose session exists without a record was built before lines
-//! recorded one, when `plakous-default` always resolved to Direct.
+//! The composition and MCP listings a line resolved when it was first
+//! built. A line keeps them for its life, so a catalog, settings or build
+//! change never changes a live line's tools.
 
 use std::collections::BTreeMap;
 
@@ -14,15 +9,10 @@ use serde_json::Value;
 use super::super::sql::{Bind, Database, Error, Sql};
 use plakd_wire_types::CompositionSelection;
 
-const TABLE: &str = "CREATE TABLE IF NOT EXISTS line_composition(\
-    singleton TEXT PRIMARY KEY NOT NULL CHECK(singleton='line'), \
-    composition TEXT NOT NULL) STRICT";
-
 fn stored(
     tx: &impl Sql,
     initial: Option<CompositionSelection>,
 ) -> Result<Option<CompositionSelection>, Error> {
-    tx.run(TABLE, &[])?;
     if let Some(composition) = initial {
         tx.run(
             "INSERT OR IGNORE INTO line_composition VALUES('line',?1)",
@@ -45,41 +35,18 @@ pub fn pinned<D: Database>(database: &D) -> Result<Option<CompositionSelection>,
     database.transaction(|tx| stored(tx, None))
 }
 
-const DISCOVERY: &str = "CREATE TABLE IF NOT EXISTS line_discovery(\
-    singleton TEXT PRIMARY KEY NOT NULL CHECK(singleton='line'), \
-    exposure TEXT NOT NULL CHECK(exposure IN ('deferred','eager'))) STRICT";
-
-/// Records `composition` and whether the line defers optional tools in one
-/// transaction, keeping whichever values the line recorded first.
+/// Records `composition` unless the line recorded one already, and returns
+/// the one it keeps.
 ///
 /// # Errors
 /// Returns a failed SQL operation, or a shape error for a record this build
 /// cannot read.
-pub fn pin_with_discovery<D: Database>(
+pub fn pin<D: Database>(
     database: &D,
     composition: CompositionSelection,
-    deferring: bool,
-) -> Result<(CompositionSelection, bool), Error> {
-    let exposure = if deferring { "deferred" } else { "eager" };
-    database.transaction(|tx| {
-        let composition = stored(tx, Some(composition))?.ok_or(Error::Shape)?;
-        tx.run(DISCOVERY, &[])?;
-        tx.run(
-            "INSERT OR IGNORE INTO line_discovery VALUES('line',?1)",
-            &[Bind::Text(exposure)],
-        )?;
-        tx.optional(
-            "SELECT exposure FROM line_discovery WHERE singleton='line'",
-            &[],
-            |row| Ok((composition, row.text(0)? == "deferred")),
-        )?
-        .ok_or(Error::Shape)
-    })
+) -> Result<CompositionSelection, Error> {
+    database.transaction(|tx| stored(tx, Some(composition))?.ok_or(Error::Shape))
 }
-
-const MCP_LISTINGS: &str = "CREATE TABLE IF NOT EXISTS line_mcp(\
-    singleton TEXT PRIMARY KEY NOT NULL CHECK(singleton='line'), \
-    listings TEXT NOT NULL) STRICT";
 
 /// The MCP server tool listings this line pinned at creation, if it pinned
 /// them. Reopen rebuilds its bound MCP tools from this map so a later
@@ -91,7 +58,6 @@ const MCP_LISTINGS: &str = "CREATE TABLE IF NOT EXISTS line_mcp(\
 /// not decode.
 pub fn pinned_mcp<D: Database>(database: &D) -> Result<Option<BTreeMap<String, Value>>, Error> {
     database.transaction(|tx| {
-        tx.run(MCP_LISTINGS, &[])?;
         tx.optional(
             "SELECT listings FROM line_mcp WHERE singleton='line'",
             &[],
@@ -140,7 +106,6 @@ pub fn set_mcp<D: Database>(database: &D, listings: &BTreeMap<String, Value>) ->
         return Err(Error::Limit);
     }
     database.transaction(|tx| {
-        tx.run(MCP_LISTINGS, &[])?;
         tx.run(
             "INSERT OR REPLACE INTO line_mcp VALUES('line',?1)",
             &[Bind::Text(&encoded)],
@@ -154,46 +119,28 @@ mod tests {
     use super::*;
     use crate::hosted::cloud::sql::NativeDatabase;
 
+    /// A database admitted as a line, so it holds the line's tables.
+    fn line() -> Result<NativeDatabase, Box<dyn std::error::Error>> {
+        let database = NativeDatabase::hosted(rusqlite::Connection::open_in_memory()?);
+        database.transaction(|tx| super::super::admit(tx, "line:test".to_owned(), 0))?;
+        Ok(database)
+    }
+
     /// The first recorded composition stays, read back as text through the
     /// adapter that refuses raw integer cells.
     #[test]
     fn a_line_keeps_the_first_composition_it_records() -> Result<(), Box<dyn std::error::Error>> {
-        let database = NativeDatabase::hosted(rusqlite::Connection::open_in_memory()?);
+        let database = line()?;
         assert_eq!(pinned(&database)?, None);
         assert_eq!(
-            pin_with_discovery(&database, CompositionSelection::Direct, false)?.0,
+            pin(&database, CompositionSelection::Direct)?,
             CompositionSelection::Direct
         );
         assert_eq!(
-            pin_with_discovery(&database, CompositionSelection::CodeModeJs, false)?.0,
+            pin(&database, CompositionSelection::CodeModeJs)?,
             CompositionSelection::Direct
         );
         assert_eq!(pinned(&database)?, Some(CompositionSelection::Direct));
-        Ok(())
-    }
-
-    /// A new line pins composition and deferred discovery together; an older
-    /// line keeps its first recorded pair for life.
-    #[test]
-    fn a_line_keeps_the_first_discovery_it_records() -> Result<(), Box<dyn std::error::Error>> {
-        let fresh = NativeDatabase::hosted(rusqlite::Connection::open_in_memory()?);
-        assert_eq!(
-            pin_with_discovery(&fresh, CompositionSelection::CodeModeJs, true)?,
-            (CompositionSelection::CodeModeJs, true)
-        );
-        assert_eq!(
-            pin_with_discovery(&fresh, CompositionSelection::Direct, false)?,
-            (CompositionSelection::CodeModeJs, true)
-        );
-        let older = NativeDatabase::hosted(rusqlite::Connection::open_in_memory()?);
-        assert_eq!(
-            pin_with_discovery(&older, CompositionSelection::Direct, false)?,
-            (CompositionSelection::Direct, false)
-        );
-        assert_eq!(
-            pin_with_discovery(&older, CompositionSelection::CodeModeJs, true)?,
-            (CompositionSelection::Direct, false)
-        );
         Ok(())
     }
 
@@ -201,7 +148,7 @@ mod tests {
     /// tool surface it created the session with.
     #[test]
     fn a_line_round_trips_pinned_mcp_listings() -> Result<(), Box<dyn std::error::Error>> {
-        let db = NativeDatabase::hosted(rusqlite::Connection::open_in_memory()?);
+        let db = line()?;
         assert_eq!(pinned_mcp(&db)?, None);
         let mut listings = BTreeMap::new();
         listings.insert("lebop".to_owned(), serde_json::json!([{"name": "search"}]));
@@ -222,7 +169,7 @@ mod tests {
         let refused = pin_listing(&mut pinned, "huge", tool(MAX_PINNED_MCP_BYTES / 2)).unwrap_err();
         assert!(refused.contains("mcp server huge"), "{refused}");
         assert_eq!(pinned.keys().collect::<Vec<_>>(), ["half", "small"]);
-        let db = NativeDatabase::hosted(rusqlite::Connection::open_in_memory()?);
+        let db = line()?;
         set_mcp(&db, &pinned)?;
         pinned.insert("huge".to_owned(), tool(MAX_PINNED_MCP_BYTES));
         assert!(matches!(set_mcp(&db, &pinned), Err(Error::Limit)));

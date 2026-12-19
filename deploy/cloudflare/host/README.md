@@ -103,17 +103,18 @@ and checks retained attach, gap repair, and draft replay.
 
 `Line` admits through one storage admission (app `line`) that covers the line
 tables and the object protocol kernel, then takes its session store over.
-Its storage is revision 9 (`LINE_STORE_REVISION`, whose comment lists what
-each revision adds); earlier stores migrate in place at admission, and each
-revision is a rollback barrier for builds that read only older ones. Home
+Its storage is revision 10 (`LINE_STORE_REVISION`), written directly at the
+format cut: a line stored at an earlier revision is refused, and revision 10
+is a rollback barrier for builds that read only older ones. Home
 storage is revision 5: revision 2 adds `home_session_override`,
 `home_usage_event` and `home_blob`; revision 3 adds `home_history_turn`, its
 FTS5 index `home_history_fts` and the read-only views `sessions_v`,
 `history_turns_v` and `usage_events_v`; revision 4 records when a control
 request settled; revision 5 keeps the lines' MCP tool listings. The session store is the
-facade's epoch-42 row store. Epoch 42 is the last declared format cut: a store
-at epoch 41 or older is refused in place, never migrated, and its settled
-sessions cross to a current host by export and import; each activation's open takes the next writer
+facade's epoch-42 row store. Epoch 42 is the last declared format cut: a line
+whose session store is from an earlier epoch is refused before admission,
+never migrated, and answers every delivery fenced; each activation's open
+takes the next writer
 generation, which fences the previous one. Admission fails closed without the
 `GATEWAY_KEY` secret. Its runner host instance is `<object key>:<generation>`.
 The object is named `line:<line id>`, where the line id is the genesis branch
@@ -552,7 +553,9 @@ trial. The offline proof does not qualify any VPC deployment.
 ## Schema migrations
 
 `Home` durable object storage upgrades in place from any earlier revision to
-revision `5`; `Line` storage, to revision `8`. Each bump is **forward-only**:
+revision `5`. `Tree` storage is written at revision `2` and `Line` storage at
+revision `10` directly, at the format cut; an object stored at an earlier
+revision is refused. Each bump is **forward-only**:
 once an object activates on a newer Worker, an older Worker that reads only an
 earlier revision refuses to open its storage until rolled forward again. Keep
 a settings export before deploying a schema bump.

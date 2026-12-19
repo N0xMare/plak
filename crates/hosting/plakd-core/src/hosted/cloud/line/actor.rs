@@ -1489,15 +1489,6 @@ impl<H: LineHost> LineActor<H> {
         setup: &SetupTimes,
     ) -> Result<std::result::Result<AgentBuilder, Step>> {
         let binding = &state.binding;
-        // A session created before lines recorded their composition bound
-        // `plakous-default` as Direct, and keeps it.
-        if state.created {
-            super::composition::pin_with_discovery(
-                self.host.database(),
-                CompositionSelection::Direct,
-                false,
-            )?;
-        }
         let since = self.host.now_ms();
         let tools = Box::pin(self.tools()).await;
         setup.add("tools", since, self.host.now_ms());

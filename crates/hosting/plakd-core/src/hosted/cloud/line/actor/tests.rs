@@ -350,40 +350,16 @@ async fn configure_now(actor: &LineActor<FakeHost>) {
     actor.drive().await;
 }
 
-/// A line whose session exists without a recorded composition was built
-/// before lines recorded one, when `plakous-default` always bound Direct:
-/// its next configure records Direct, so a catalog that now enrolls its row
-/// does not change its tools. A line yet to create its session records
-/// nothing before its host resolves it.
+/// A line yet to create its session records no composition before its
+/// host resolves it.
 #[tokio::test(flavor = "current_thread")]
-async fn a_line_built_before_recording_keeps_direct() {
+async fn a_line_records_no_composition_before_its_host_resolves_it() {
     use crate::hosted::cloud::line::composition;
-    use plakd_wire_types::CompositionSelection;
     let (_open, gate) = oneshot::channel();
     let fresh = actor(gate);
     configure_now(&fresh).await;
     assert_eq!(fresh.host().configures.get(), 1);
     assert_eq!(composition::pinned(fresh.host().database()).unwrap(), None);
-
-    let (_open, gate) = oneshot::channel();
-    let built = actor(gate);
-    // The store the earlier build wrote: a created session, no record.
-    built
-        .transaction(|protocol| super::super::record_created(protocol))
-        .unwrap();
-    let state = built.state().unwrap().unwrap();
-    assert!(
-        built
-            .configure(&state, &SetupTimes::default())
-            .await
-            .unwrap()
-            .is_err()
-    );
-    assert_eq!(built.host().configures.get(), 1);
-    assert_eq!(
-        composition::pinned(built.host().database()).unwrap(),
-        Some(CompositionSelection::Direct)
-    );
 }
 
 /// A prompt that waits on a failing configure tells the tree once, with

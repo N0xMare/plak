@@ -75,9 +75,9 @@ pub mod home {
 
 pub mod line {
     pub use crate::hosted::cloud::line::{
-        CompactAdmission, DeliveryRetry, EPOCH_41_REFUSAL, ExportReply, LINE_STORE_REVISION,
-        LineBinding, LineExport, LineHistory, Phase, QueueEdit, admit, epoch_41_delivery,
-        host_instance, seed_fixture,
+        CompactAdmission, DeliveryRetry, ExportReply, LEGACY_RUNTIME_REFUSAL, LINE_STORE_REVISION,
+        LineBinding, LineExport, LineHistory, Phase, QueueEdit, admit, host_instance,
+        legacy_runtime_delivery, seed_fixture,
     };
 
     pub mod actor {

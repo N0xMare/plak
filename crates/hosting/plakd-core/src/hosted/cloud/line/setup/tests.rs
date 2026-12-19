@@ -249,8 +249,13 @@ fn settings() -> HostedSettings {
 /// refusing it.
 #[tokio::test(flavor = "current_thread")]
 async fn a_native_host_configures_a_line_up_to_its_gateway() {
+    let db = NativeDatabase::hosted(rusqlite::Connection::open_in_memory().unwrap());
+    crate::hosted::cloud::sql::Database::transaction(&db, |tx| {
+        super::super::admit(tx, "line:test".to_owned(), 0)
+    })
+    .unwrap();
     let host = Host {
-        db: NativeDatabase::hosted(rusqlite::Connection::open_in_memory().unwrap()),
+        db,
         sent: Arc::default(),
         cells: Cell::new(0),
     };
