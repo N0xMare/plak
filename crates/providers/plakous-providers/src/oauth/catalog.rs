@@ -199,10 +199,7 @@ impl Catalog {
     }
 }
 fn valid_id(s: &str) -> bool {
-    !s.is_empty()
-        && s.len() <= 128
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':' | b'/'))
+    plakous_model::validate_identifier(s).is_ok()
 }
 fn version(s: &str) -> Option<[u64; 3]> {
     if s.len() > 64 || !s.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
