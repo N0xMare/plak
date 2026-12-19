@@ -49,20 +49,21 @@ pub trait HomeHost {
     /// Wall time in Unix milliseconds.
     fn now_ms(&self) -> i64;
 
-    /// The connection saved on `socket`, or none when it has none.
-    fn attachment(&self, socket: &Self::Socket) -> Option<Connection>;
+    /// The text last saved on `socket`, or none when it has none.
+    fn attachment(&self, socket: &Self::Socket) -> Result<Option<String>>;
 
-    /// Saves `connection` on `socket`, so it outlives hibernation.
-    fn save(&self, socket: &Self::Socket, connection: &Connection);
+    /// Saves `connection`, a [`Connection`]'s JSON, on `socket`, so it
+    /// outlives hibernation.
+    fn save(&self, socket: &Self::Socket, connection: &str) -> Result<()>;
 
     /// The bytes `socket` has buffered, or none when it is not open.
-    fn buffered(&self, socket: &Self::Socket) -> Option<u64>;
+    fn buffered(&self, socket: &Self::Socket) -> Result<Option<u64>>;
 
     /// Sends `frames` on an open `socket`, in order.
-    fn send(&self, socket: &Self::Socket, frames: &[String]);
+    fn send(&self, socket: &Self::Socket, frames: &[String]) -> Result<()>;
 
     /// Closes `socket` with `code` and `reason`.
-    fn close(&self, socket: &Self::Socket, code: u16, reason: &str);
+    fn close(&self, socket: &Self::Socket, code: u16, reason: &str) -> Result<()>;
 
     /// The turn `tree`'s root runs, if any.
     fn root_turn<'a>(&'a self, tree: &'a str) -> LocalFuture<'a, Result<Option<String>>>;
@@ -144,7 +145,7 @@ pub trait HomeHost {
 pub trait HomeBinding: HomeHost {
     /// Sends the directory change of `tree` to the connections that watch
     /// the directory or show `tree`.
-    fn directory_changed(&self, tree: &str);
+    fn directory_changed(&self, tree: &str) -> Result<()>;
 
     /// Each paired runner's known presence, by name; unknown is left out.
     fn runner_presence(&self) -> LocalFuture<'_, Result<BTreeMap<String, bool>>>;
@@ -194,7 +195,7 @@ pub trait HomeBinding: HomeHost {
     ) -> LocalFuture<'a, Result<String>>;
 
     /// Tells the other connections attached to `tree` that it was released.
-    fn released(&self, socket: &Self::Socket, tree: &str);
+    fn released(&self, socket: &Self::Socket, tree: &str) -> Result<()>;
 
     /// Reserves and delivers a fork of an idle root.
     fn fork<'a>(
@@ -369,15 +370,17 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     /// binding still routes itself.
     ///
     /// # Errors
-    /// Fails, after any answer, when a request without an id fails.
+    /// Fails, after any answer and with the connection saved, when a
+    /// request without an id fails or a failed request's refusal cannot be
+    /// sent, and when the socket's connection cannot be read or saved.
     pub async fn route(&self, socket: &H::Socket, line: &str, hello: bool) -> Result<bool> {
-        let Some(mut connection) = self.host.attachment(socket) else {
+        let Some(mut connection) = self.connection(socket)? else {
             return Ok(true);
         };
         if hello {
-            self.hello(socket, &mut connection, line)?;
-            self.host.save(socket, &connection);
-            return Ok(true);
+            // The work's error comes first; the connection is saved anyway.
+            let outcome = self.hello(socket, &mut connection, line);
+            return outcome.and(self.save(socket, &connection)).map(|()| true);
         }
         let (id, step) = frames::request(line)?;
         let Step::Here(request) = step else {
@@ -396,16 +399,14 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
             (Ok(()), _) => Ok(true),
             (Err(error), None) => Err(error),
             // A connection that lost its answer rereads or recovers on reconnect.
-            (Err(_), Some(id)) => {
-                if !answered {
-                    let refused = frames::reply_refused(id)?;
-                    self.send(socket, &mut connection, &[refused])?;
-                }
-                Ok(true)
-            }
+            (Err(_), Some(id)) if !answered => frames::reply_refused(id)
+                .map_err(Error::from)
+                .and_then(|refused| self.send(socket, &mut connection, &[refused]))
+                .map(|_| true),
+            (Err(_), Some(_)) => Ok(true),
         };
-        self.host.save(socket, &connection);
-        outcome
+        let saved = self.save(socket, &connection);
+        outcome.and_then(|routed| saved.map(|()| routed))
     }
 
     /// Drops what a closed `socket` was uploading.
@@ -413,10 +414,15 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     /// # Errors
     /// Fails when the uploads cannot be dropped.
     pub fn closed(&self, socket: &H::Socket) -> Result<()> {
-        let Some(connection) = self.host.attachment(socket) else {
+        // Only the connection id need be readable to find its uploads.
+        let Some(text) = self.host.attachment(socket)? else {
             return Ok(());
         };
-        self.run(|home| home.forget_uploads(&connection.conn))
+        let saved: Value = serde_json::from_str(&text)?;
+        let Some(conn) = saved.get("conn").and_then(Value::as_str) else {
+            return Ok(());
+        };
+        self.run(|home| home.forget_uploads(conn))
     }
 
     /// Drops uploads left behind past their expiry.
@@ -433,12 +439,23 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     /// # Errors
     /// Fails when the refusal cannot be encoded or admission cannot be read.
     pub fn hello_timeout(&self, socket: &H::Socket) -> Result<()> {
-        let Some(mut connection) = self.host.attachment(socket) else {
+        let Some(mut connection) = self.connection(socket)? else {
             return Ok(());
         };
-        self.hello(socket, &mut connection, "")?;
-        self.host.save(socket, &connection);
-        Ok(())
+        let outcome = self.hello(socket, &mut connection, "");
+        outcome.and(self.save(socket, &connection))
+    }
+
+    /// The connection saved on `socket`, or none when it has none.
+    fn connection(&self, socket: &H::Socket) -> Result<Option<Connection>> {
+        let Some(text) = self.host.attachment(socket)? else {
+            return Ok(None);
+        };
+        Ok(Some(serde_json::from_str(&text)?))
+    }
+
+    fn save(&self, socket: &H::Socket, connection: &Connection) -> Result<()> {
+        self.host.save(socket, &serde_json::to_string(connection)?)
     }
 
     fn hello(&self, socket: &H::Socket, connection: &mut Connection, line: &str) -> Result<()> {
@@ -451,7 +468,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
             }
             Err(refused) => {
                 if self.send(socket, connection, &[refused])? {
-                    self.host.close(socket, 1008, "");
+                    self.host.close(socket, 1008, "")?;
                 }
             }
         }
@@ -466,12 +483,12 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
         connection: &mut Connection,
         frames: &[String],
     ) -> Result<bool> {
-        let Some(buffered) = self.host.buffered(socket) else {
+        let Some(buffered) = self.host.buffered(socket)? else {
             return Ok(false);
         };
         let now = self.host.now_ms();
         if !self.allows(connection, now)? {
-            self.host.close(socket, 1008, "access revoked");
+            self.host.close(socket, 1008, "access revoked")?;
             return Ok(false);
         }
         let bytes = frames.iter().map(|frame| frame.len() as u64).sum::<u64>();
@@ -491,10 +508,10 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
         )]
         let over_rate = connection.output_bytes > MAX_OUTPUT_RATE as f64;
         if bytes > MAX_OUTPUT || buffered.saturating_add(bytes) > MAX_OUTPUT || over_rate {
-            self.host.close(socket, 1008, "output queue full");
+            self.host.close(socket, 1008, "output queue full")?;
             return Ok(false);
         }
-        self.host.send(socket, frames);
+        self.host.send(socket, frames)?;
         Ok(true)
     }
 
@@ -684,7 +701,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
             }
             Request::Close { text, code } => {
                 if self.send(&[text])? {
-                    self.sockets.host.close(self.socket, code, "");
+                    self.sockets.host.close(self.socket, code, "")?;
                 }
             }
             Request::Watch { include_archived } => {
@@ -777,7 +794,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                         session,
                         title,
                     } => {
-                        self.sockets.host.directory_changed(&tree_id);
+                        self.sockets.host.directory_changed(&tree_id)?;
                         self.ok(wire::Answer::Renamed { session, title })?;
                     }
                     LifecycleResult::UnknownSession => {
@@ -803,7 +820,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                         session,
                         archived,
                     } => {
-                        self.sockets.host.directory_changed(&tree_id);
+                        self.sockets.host.directory_changed(&tree_id)?;
                         self.ok(wire::Answer::ArchiveUpdated { session, archived })?;
                     }
                     _ => {
@@ -1037,7 +1054,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                 let _ = host.forget(&tree_id).await;
                 let _ = host.release_import(&tree_id).await;
                 self.release(&tree)?;
-                host.directory_changed(&tree_id);
+                host.directory_changed(&tree_id)?;
                 self.ok(wire::Answer::Deleted { session })?;
             }
             LifecycleResult::Busy => {
@@ -1238,7 +1255,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
             self.send(&[frame])?;
             self.connection.node = None;
         }
-        self.sockets.host.released(self.socket, tree);
+        self.sockets.host.released(self.socket, tree)?;
         Ok(())
     }
 

@@ -14,10 +14,7 @@ use super::super::{
     CloseNode, DirectoryProjection, Home, IngressIdentity, NewSession, PairingChange, PairingProof,
     RunnerPin, SessionCreation, SessionStop, StagedImageInput, StopSession, SubmitSession,
 };
-use super::{
-    Connection, ForkRequest, HomeBinding, HomeHost, HomeSockets, NodeRequest, ProcessStop,
-    Submitted,
-};
+use super::{ForkRequest, HomeBinding, HomeHost, HomeSockets, NodeRequest, ProcessStop, Submitted};
 use crate::hosted::cloud::Stream;
 use crate::hosted::cloud::line::QueueEdit;
 use crate::hosted::cloud::line::actor::LocalFuture;
@@ -55,6 +52,8 @@ struct Host {
     /// What each operation answers in turn, the last one repeating; an
     /// operation without one fails.
     object_answers: RefCell<BTreeMap<String, Vec<Option<Value>>>>,
+    /// The synchronous platform operations that throw.
+    fails: RefCell<Vec<&'static str>>,
 }
 
 impl HomeHost for Host {
@@ -69,30 +68,38 @@ impl HomeHost for Host {
         self.now.get()
     }
 
-    fn attachment(&self, (): &()) -> Option<Connection> {
-        serde_json::from_str(self.attachment.borrow().as_deref()?).ok()
+    fn attachment(&self, (): &()) -> Result<Option<String>> {
+        self.fail("attachment")?;
+        Ok(self.attachment.borrow().clone())
     }
 
-    fn save(&self, (): &(), connection: &Connection) {
-        *self.attachment.borrow_mut() = Some(serde_json::to_string(connection).unwrap());
+    fn save(&self, (): &(), connection: &str) -> Result<()> {
+        self.fail("save")?;
+        *self.attachment.borrow_mut() = Some(connection.to_owned());
+        Ok(())
     }
 
-    fn buffered(&self, (): &()) -> Option<u64> {
-        self.buffered.get()
+    fn buffered(&self, (): &()) -> Result<Option<u64>> {
+        self.fail("buffered")?;
+        Ok(self.buffered.get())
     }
 
-    fn send(&self, (): &(), frames: &[String]) {
+    fn send(&self, (): &(), frames: &[String]) -> Result<()> {
+        self.fail("send")?;
         let mut sent = self.sent.borrow_mut();
         sent.extend(
             frames
                 .iter()
                 .map(|frame| serde_json::from_str(frame).unwrap()),
         );
+        Ok(())
     }
 
-    fn close(&self, (): &(), code: u16, reason: &str) {
+    fn close(&self, (): &(), code: u16, reason: &str) -> Result<()> {
+        self.fail("close")?;
         *self.closed.borrow_mut() = Some((code, reason.to_owned()));
         self.buffered.set(None);
+        Ok(())
     }
 
     fn root_turn<'a>(&'a self, _: &'a str) -> LocalFuture<'a, Result<Option<String>>> {
@@ -207,8 +214,10 @@ impl HomeHost for Host {
 }
 
 impl HomeBinding for Host {
-    fn directory_changed(&self, tree: &str) {
+    fn directory_changed(&self, tree: &str) -> Result<()> {
+        self.fail("directory_changed")?;
         self.changed.borrow_mut().push(tree.to_owned());
+        Ok(())
     }
 
     fn runner_presence(&self) -> LocalFuture<'_, Result<BTreeMap<String, bool>>> {
@@ -280,8 +289,10 @@ impl HomeBinding for Host {
         })
     }
 
-    fn released(&self, (): &(), tree: &str) {
+    fn released(&self, (): &(), tree: &str) -> Result<()> {
+        self.fail("released")?;
         self.released.borrow_mut().push(tree.to_owned());
+        Ok(())
     }
 
     fn fork<'a>(
@@ -302,6 +313,13 @@ impl HomeBinding for Host {
 }
 
 impl Host {
+    fn fail(&self, operation: &str) -> Result<()> {
+        if self.fails.borrow().contains(&operation) {
+            return Err(Error::Protocol("the platform threw"));
+        }
+        Ok(())
+    }
+
     fn object_read(&self, operation: &str, arguments: Value) -> Result<Option<String>> {
         self.object_reads
             .borrow_mut()
@@ -404,6 +422,7 @@ fn sockets(extra: Value) -> HomeSockets<Host> {
         submitted: RefCell::new(Vec::new()),
         object_reads: RefCell::new(Vec::new()),
         object_answers: RefCell::new(BTreeMap::new()),
+        fails: RefCell::new(Vec::new()),
     };
     HomeSockets::new(Rc::new(home), host, "build".to_owned())
 }
@@ -1045,6 +1064,48 @@ async fn a_closed_connection_and_expired_uploads_leave_no_chunks() {
     sockets.host().now.set(NOW + 10 * 60 * 1000);
     sockets.sweep().unwrap();
     assert_eq!(uploads(&sockets), 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_connection_that_cannot_be_read_or_saved_fails_its_route() {
+    let ping = request(2, &json!({"op": "ping"}));
+    let answer = json!({"frame":"response","id":2,"outcome":{"ok":{"answer":"pong"}}});
+
+    // A saved connection Home cannot read fails each call unanswered, but
+    // its uploads still go when the socket closes.
+    let unreadable = attached(None);
+    unreadable
+        .route(&(), &chunk("b1", 0, b"img", false), false)
+        .await
+        .unwrap();
+    *unreadable.host().attachment.borrow_mut() = Some(json!({"conn": "c"}).to_string());
+    assert!(unreadable.route(&(), &ping, false).await.is_err());
+    assert!(unreadable.hello_timeout(&()).is_err());
+    assert_eq!(sent(&unreadable), Vec::<Value>::new());
+    assert_eq!(*unreadable.host().closed.borrow(), None);
+    unreadable.closed(&()).unwrap();
+    assert_eq!(uploads(&unreadable), 0);
+
+    let platform = sockets(json!({"generation": "1"}));
+    platform.host().fails.borrow_mut().push("attachment");
+    assert!(platform.route(&(), &ping, false).await.is_err());
+    assert!(platform.closed(&()).is_err());
+
+    // A request whose refusal cannot be sent either fails, with what it
+    // changed saved first.
+    let unsent = sockets(json!({"generation": "1"}));
+    unsent.host().fails.borrow_mut().push("send");
+    assert!(unsent.route(&(), &ping, false).await.is_err());
+    assert!(saved(&unsent)["outputBytes"].as_f64().unwrap() > 0.0);
+
+    // A connection that cannot be saved fails after its answer.
+    let unsaved = sockets(json!({"generation": "1"}));
+    unsaved.host().fails.borrow_mut().push("save");
+    assert!(unsaved.route(&(), &ping, false).await.is_err());
+    assert_eq!(sent(&unsaved), [answer]);
+    let hello =
+        json!({"frame": "hello", "proto": 14, "binary_id": "client", "caps": []}).to_string();
+    assert!(unsaved.route(&(), &hello, true).await.is_err());
 }
 
 #[tokio::test(flavor = "current_thread")]

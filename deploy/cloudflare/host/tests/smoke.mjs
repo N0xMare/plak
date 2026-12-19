@@ -70,6 +70,14 @@ export class Home extends inspectable(WorkerHome) {
 
     alarmDeadline() { return this.ctx.storage.getAlarm(); }
 
+    /** Leaves each welcomed socket a connection Home cannot read. */
+    breakConnections() {
+        for (const socket of this.ctx.getWebSockets()) {
+            const state = socket.deserializeAttachment();
+            if (state?.generation) socket.serializeAttachment({ ...state, outputAt: "broken" });
+        }
+    }
+
     uploadParts() {
         return this.ctx.storage.sql.exec("SELECT count(*) AS count FROM home_wire_upload").one().count;
     }
@@ -1496,5 +1504,22 @@ export const refresh = {
         check(released.ok?.answer === "released", "release: " + JSON.stringify(released));
         await client.read(frame => frame.frame === "detached" && frame.attachment === attachment);
         await peer.read(frame => frame.frame === "detached" && frame.attachment === peerAttachment);
+    },
+};
+
+// A request Home routes but cannot answer closes the socket, as a failed
+// delivery, rather than leaving it waiting.
+export const wireFaults = {
+    async test(_ctrl, env) {
+        const home = objectStub(env.HOME, "home");
+        const client = wireClient(await openSocket(home));
+        client.hello();
+        await client.read(frame => frame.frame === "welcome");
+        await home.breakConnections();
+        const closed = wireClosed(client.socket);
+        client.req(1, { op: "ping" });
+        const { code, reason } = await closed;
+        check(code === 1011 && reason === "wire delivery failed", `unreadable connection closed ${code} ${reason}`);
+        check(!client.frames.some(frame => frame.id === 1), "nothing answered the request");
     },
 };

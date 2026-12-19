@@ -102,7 +102,7 @@ export class WireSockets {
             directoryChanged: tree => home.notifyDirectory(tree),
             runnerPresence: async () => encode(await home.runnerPresence()),
             optionAccounts: async () => encode(await home.optionAccounts()),
-            rootTurn: tree => this.#tree(tree).rootTurn(),
+            rootTurn: async tree => this.#tree(tree).rootTurn(),
             editQueue: async (line, edit) => encode(await objectStub(env.LINE, line).editQueue(JSON.parse(edit))),
             sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
             call: async (binding, name, method, args) => {
@@ -198,7 +198,8 @@ export class WireSockets {
     }
 
     #helloTimeout(socket) {
-        this.sockets.hello_timeout(socket);
+        try { this.sockets.hello_timeout(socket); }
+        catch { if (socket.readyState === WebSocket.OPEN) socket.close(1011, "wire delivery failed"); }
     }
 
     async retry() {
@@ -655,8 +656,9 @@ export class WireSockets {
             else if (routed) await this.sockets.route(socket, queued.message, hello);
             else await this.#dispatch(socket, state, op);
         } catch (error) {
-            if (op.id === null) throw error;
-            if (!routed && !op.answered) this.#reply(socket, state, op.id, "refused");
+            // Home answers what it routes; failing that, the socket closes.
+            if (op.id === null || routed) throw error;
+            if (!op.answered) this.#reply(socket, state, op.id, "refused");
         } finally {
             if (!routed) socket.serializeAttachment(state);
         }

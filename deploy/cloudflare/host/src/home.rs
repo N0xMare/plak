@@ -5,8 +5,7 @@ use base64::Engine as _;
 use js_sys::{Array, Function, Promise};
 use plakd_core::digest_parts;
 use plakd_core::home::socket::{
-    Connection, ForkRequest, HomeBinding, HomeHost, HomeSockets, NodeRequest, ProcessStop,
-    Submitted,
+    ForkRequest, HomeBinding, HomeHost, HomeSockets, NodeRequest, ProcessStop, Submitted,
 };
 use plakd_core::home::wire;
 use plakd_core::home::{
@@ -31,6 +30,8 @@ use wasm_bindgen_futures::JsFuture;
 use crate::database::{DoDatabase, DoTransaction};
 
 type JsResult<T> = std::result::Result<T, JsError>;
+/// What a platform import answered, or what it threw.
+type JsCall<T> = std::result::Result<T, JsValue>;
 
 enum Request {
     New(NewSession, WorkspaceVerdict, String, String),
@@ -664,19 +665,19 @@ extern "C" {
     /// The Home class's socket callbacks.
     pub type HomePlatform;
     /// The connection saved on `socket`, as JSON text, or none.
-    #[wasm_bindgen(method)]
-    fn attachment(this: &HomePlatform, socket: &JsValue) -> Option<String>;
-    #[wasm_bindgen(method)]
-    fn save(this: &HomePlatform, socket: &JsValue, connection: &str);
+    #[wasm_bindgen(method, catch)]
+    fn attachment(this: &HomePlatform, socket: &JsValue) -> JsCall<Option<String>>;
+    #[wasm_bindgen(method, catch)]
+    fn save(this: &HomePlatform, socket: &JsValue, connection: &str) -> JsCall<()>;
     /// The bytes `socket` buffers, or none when it is not open.
-    #[wasm_bindgen(method)]
-    fn buffered(this: &HomePlatform, socket: &JsValue) -> Option<f64>;
-    #[wasm_bindgen(method)]
-    fn send(this: &HomePlatform, socket: &JsValue, frames: Array);
-    #[wasm_bindgen(method)]
-    fn close(this: &HomePlatform, socket: &JsValue, code: u16, reason: &str);
-    #[wasm_bindgen(method, js_name = directoryChanged)]
-    fn directory_changed(this: &HomePlatform, tree: &str);
+    #[wasm_bindgen(method, catch)]
+    fn buffered(this: &HomePlatform, socket: &JsValue) -> JsCall<Option<f64>>;
+    #[wasm_bindgen(method, catch)]
+    fn send(this: &HomePlatform, socket: &JsValue, frames: Array) -> JsCall<()>;
+    #[wasm_bindgen(method, catch)]
+    fn close(this: &HomePlatform, socket: &JsValue, code: u16, reason: &str) -> JsCall<()>;
+    #[wasm_bindgen(method, catch, js_name = directoryChanged)]
+    fn directory_changed(this: &HomePlatform, tree: &str) -> JsCall<()>;
     /// Each runner's presence by name, as JSON text.
     #[wasm_bindgen(method, js_name = runnerPresence)]
     fn runner_presence(this: &HomePlatform) -> Promise;
@@ -712,8 +713,8 @@ extern "C" {
     /// The wire reply kind of a process stop (JSON).
     #[wasm_bindgen(method, js_name = stopProcesses)]
     fn stop_processes(this: &HomePlatform, identity: &str, stop: &str) -> Promise;
-    #[wasm_bindgen(method)]
-    fn released(this: &HomePlatform, socket: &JsValue, tree: &str);
+    #[wasm_bindgen(method, catch)]
+    fn released(this: &HomePlatform, socket: &JsValue, tree: &str) -> JsCall<()>;
     #[wasm_bindgen(method, js_name = releaseImport)]
     fn release_import(this: &HomePlatform, tree: &str) -> Promise;
 }
@@ -739,14 +740,16 @@ impl HomeHost for SocketHost {
         js_sys::Date::now() as i64
     }
 
-    fn attachment(&self, socket: &JsValue) -> Option<Connection> {
-        serde_json::from_str(&self.platform.attachment(socket)?).ok()
+    fn attachment(&self, socket: &JsValue) -> Result<Option<String>> {
+        self.platform
+            .attachment(socket)
+            .map_err(|_| Error::Protocol("a socket's connection could not be read"))
     }
 
-    fn save(&self, socket: &JsValue, connection: &Connection) {
-        if let Ok(text) = serde_json::to_string(connection) {
-            self.platform.save(socket, &text);
-        }
+    fn save(&self, socket: &JsValue, connection: &str) -> Result<()> {
+        self.platform
+            .save(socket, connection)
+            .map_err(|_| Error::Protocol("a socket's connection could not be saved"))
     }
 
     #[expect(
@@ -754,20 +757,28 @@ impl HomeHost for SocketHost {
         clippy::cast_sign_loss,
         reason = "a socket buffer is a non-negative integer below 2^53"
     )]
-    fn buffered(&self, socket: &JsValue) -> Option<u64> {
-        self.platform.buffered(socket).map(|bytes| bytes as u64)
+    fn buffered(&self, socket: &JsValue) -> Result<Option<u64>> {
+        let bytes = self
+            .platform
+            .buffered(socket)
+            .map_err(|_| Error::Protocol("a socket's buffer could not be read"))?;
+        Ok(bytes.map(|bytes| bytes as u64))
     }
 
-    fn send(&self, socket: &JsValue, frames: &[String]) {
+    fn send(&self, socket: &JsValue, frames: &[String]) -> Result<()> {
         let array = Array::new_with_length(u32::try_from(frames.len()).unwrap_or(u32::MAX));
         for (at, frame) in (0..).zip(frames) {
             array.set(at, JsValue::from_str(frame));
         }
-        self.platform.send(socket, array);
+        self.platform
+            .send(socket, array)
+            .map_err(|_| Error::Protocol("a socket's frames could not be sent"))
     }
 
-    fn close(&self, socket: &JsValue, code: u16, reason: &str) {
-        self.platform.close(socket, code, reason);
+    fn close(&self, socket: &JsValue, code: u16, reason: &str) -> Result<()> {
+        self.platform
+            .close(socket, code, reason)
+            .map_err(|_| Error::Protocol("a socket could not be closed"))
     }
 
     fn edit_queue<'a>(
@@ -891,8 +902,10 @@ impl HomeHost for SocketHost {
 }
 
 impl HomeBinding for SocketHost {
-    fn directory_changed(&self, tree: &str) {
-        self.platform.directory_changed(tree);
+    fn directory_changed(&self, tree: &str) -> Result<()> {
+        self.platform
+            .directory_changed(tree)
+            .map_err(|_| Error::Protocol("the directory change could not be sent"))
     }
 
     fn runner_presence(&self) -> LocalFuture<'_, Result<BTreeMap<String, bool>>> {
@@ -967,8 +980,10 @@ impl HomeBinding for SocketHost {
         })
     }
 
-    fn released(&self, socket: &JsValue, tree: &str) {
-        self.platform.released(socket, tree);
+    fn released(&self, socket: &JsValue, tree: &str) -> Result<()> {
+        self.platform
+            .released(socket, tree)
+            .map_err(|_| Error::Protocol("the release could not be sent"))
     }
 
     fn fork<'a>(
