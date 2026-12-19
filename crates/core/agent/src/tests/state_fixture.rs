@@ -363,7 +363,6 @@ fn fixture_with_context(
                 .then(|| id::<CheckpointId>(19_999_u128.saturating_add(checkpoint_number)))
                 .transpose()?,
             branch_revision: u64::try_from(checkpoint_number)?,
-            fork: None,
             line: plakous_model::LineId::started_by(id::<BranchId>(2)?),
             line_generation: 1,
         },

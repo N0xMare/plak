@@ -123,7 +123,6 @@ async fn full_settled_ledger_reclaims_capacity_after_durable_reopen() -> TestRes
             checkpoint_id,
             parent_checkpoint_id: Some(topology.checkpoint_id),
             branch_revision,
-            fork: topology.fork,
             line: topology.line,
             line_generation: topology.line_generation,
         },

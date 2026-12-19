@@ -554,7 +554,6 @@ fn manifest_with_bounds(
             checkpoint_id: id(3)?,
             parent_checkpoint_id: Some(id(4)?),
             branch_revision: 5,
-            fork: None,
             line: LineId::started_by(id(2)?),
             line_generation: 1,
         },
@@ -776,25 +775,6 @@ fn lifecycle_rejects_invalid_or_excess_obligations() -> TestResult {
             Err(StateError::InvalidLifecycle)
         );
     }
-    Ok(())
-}
-
-/// The retired interpreter slot stays in the stored context column as
-/// `null` until the format cut; a stored observation no longer opens.
-#[test]
-fn retired_interpreter_slot_stays_null_in_the_context_column() -> TestResult {
-    let checkpoint = manifest(
-        ProducerProvenance::new("plakous", "observation-build", "offline")?,
-        None,
-    )?;
-    let context = checkpoint.context_bytes()?;
-    assert!(String::from_utf8(context.clone())?.contains("\"interpreter\":null"));
-    let mut rows = opened(&checkpoint)?;
-    assert_eq!(DriverState::from_rows(&rows)?.context_bytes()?, context);
-    rows.session.context = String::from_utf8(context)?
-        .replace("\"interpreter\":null", "\"interpreter\":{\"generation\":7}")
-        .into_bytes();
-    assert!(DriverState::from_rows(&rows).is_err());
     Ok(())
 }
 
@@ -1738,7 +1718,7 @@ fn a_round_tripped_records_absent_field_shape_is_frozen() -> TestResult {
     )?;
     let context: serde_json::Value = serde_json::from_slice(&checkpoint.context_bytes()?)?;
     assert_eq!(
-        context.get("fork"),
+        context["context"].get("transition"),
         Some(&serde_json::Value::Null),
         "an absent field that has always been written as null must stay null, \
          or every record already on disk stops round tripping"
@@ -1746,6 +1726,8 @@ fn a_round_tripped_records_absent_field_shape_is_frozen() -> TestResult {
     // And the record the encoder produces is readable by the decoder that
     // enforces the round trip.
     DriverState::from_rows(&opened(&checkpoint)?)?;
+    // The context carries no fork lineage, which nothing ever set.
+    assert_eq!(context.get("fork"), None);
 
     // Added later: omitted when absent, so older bytes re-encode unchanged.
     let usage = crate::TurnUsage::default();

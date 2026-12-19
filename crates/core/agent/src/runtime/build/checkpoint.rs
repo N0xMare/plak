@@ -392,7 +392,6 @@ pub(in crate::runtime) fn initial_memory_checkpoint(
             checkpoint_id,
             parent_checkpoint_id: None,
             branch_revision: 0,
-            fork: None,
             line,
             line_generation,
         },

@@ -10,11 +10,6 @@ impl RuntimeTopology {
         if self.line_generation != 1
             || self.line.as_uuid() != self.branch_id.as_uuid()
             || self.parent_checkpoint_id == Some(self.checkpoint_id)
-            || self.fork.is_some_and(|fork| {
-                fork.session_id == self.session_id
-                    && fork.branch_id == self.branch_id
-                    && fork.checkpoint_id == self.checkpoint_id
-            })
         {
             return Err(StateError::InvalidTopology);
         }

@@ -4523,8 +4523,7 @@ at a later format cut:
 - `ToolPresentationMode::{LocalComposition, LocalCompositionOnly}` in the
   model crate;
 - `FeedOperationKind::CodeCell` and `FeedCallerLineage::LocalProgrammatic`;
-- the `interpreter` member of the context column, always `null`, and the
-  always-absent `parent_call_id` of tool caller lineage.
+- the always-absent `parent_call_id` of tool caller lineage.
 
 Creating or reopening a session refuses with `IncompatibleSession` when its
 provider configuration names a non-Direct tool mode (`holds_retired_composition`

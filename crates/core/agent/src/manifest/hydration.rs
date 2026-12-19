@@ -10,10 +10,9 @@ use plakous_model::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    DriverState, ForkLineage, JobLedger, JobRow, LiveRoot, ModelRouteBinding, NamedState,
-    ProducerProvenance, ReconstructiveComponent, RuntimeCanonicalState, RuntimeContextState,
-    RuntimeLifecycle, RuntimeOperationLedger, RuntimeTopology, StateError, ToolBindings, json,
-    parse,
+    DriverState, JobLedger, JobRow, LiveRoot, ModelRouteBinding, NamedState, ProducerProvenance,
+    ReconstructiveComponent, RuntimeCanonicalState, RuntimeContextState, RuntimeLifecycle,
+    RuntimeOperationLedger, RuntimeTopology, StateError, ToolBindings, json, parse,
 };
 use crate::runtime::operation_record::working_lifecycle_for_root;
 use crate::session::rows::{JobRow as StoredJob, JobWrite, NamedStateWrite, OpenedRows, RowDelta};
@@ -34,12 +33,8 @@ struct SessionBinding {
 #[serde(deny_unknown_fields)]
 struct SessionContext {
     parent: Option<CheckpointId>,
-    fork: Option<ForkLineage>,
     context: RuntimeContextState,
     working: WorkingProjection,
-    // The retired interpreter observation slot. It is always null; it stays
-    // until the next format cut so stored context bytes do not change.
-    interpreter: Option<()>,
     // A consumed job leaves no row, but its number must never be reused.
     next_job: u32,
 }
@@ -71,10 +66,8 @@ impl DriverState {
     pub(crate) fn context_bytes(&self) -> Result<Vec<u8>, AgentError> {
         json(&SessionContext {
             parent: self.topology.parent_checkpoint_id,
-            fork: self.topology.fork,
             context: self.canonical.context.clone(),
             working: self.canonical.working.clone(),
-            interpreter: None,
             next_job: self.jobs.next_id(),
         })
         .map_err(incompatible)
@@ -92,7 +85,6 @@ impl DriverState {
             checkpoint_id: session.head.checkpoint,
             parent_checkpoint_id: context.parent,
             branch_revision: session.head.revision.get(),
-            fork: context.fork,
             line: session.line,
             line_generation: session.line_generation,
         };

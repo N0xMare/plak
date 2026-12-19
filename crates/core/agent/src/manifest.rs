@@ -385,19 +385,6 @@ pub enum DurableOperationKind {
     },
 }
 
-/// Exact branch source recorded for a forked checkpoint lineage.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct ForkLineage {
-    /// Source session.
-    pub session_id: SessionId,
-    /// Source branch.
-    pub branch_id: BranchId,
-    /// Exact source checkpoint.
-    pub checkpoint_id: CheckpointId,
-    /// Exact source branch revision.
-    pub branch_revision: u64,
-}
-
 /// Session, branch and line identities of the current driver head.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RuntimeTopology {
@@ -411,8 +398,6 @@ pub struct RuntimeTopology {
     pub parent_checkpoint_id: Option<CheckpointId>,
     /// Independent branch revision.
     pub branch_revision: u64,
-    /// Exact fork lineage, if this branch was forked.
-    pub fork: Option<ForkLineage>,
     /// The agent line this branch belongs to, fixed for the branch's life.
     pub line: LineId,
     /// The line generation of this branch. A line has one head, the branch
