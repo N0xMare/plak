@@ -262,6 +262,63 @@ fn an_overlong_daemon_socket_is_refused_before_a_daemon_starts() {
 }
 
 #[test]
+fn runner_state_refuses_linked_builds() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let home = RunnerHome::of(root.path(), &version());
+    std::fs::create_dir(home.root()).unwrap();
+    std::os::unix::fs::symlink(outside.path(), home.root().join("builds")).unwrap();
+    let result = home.prepare_build();
+    assert!(outside.path().read_dir().unwrap().next().is_none());
+    assert!(result.is_err());
+
+    // A link above the home, such as macOS's /var or a linked $HOME, is not
+    // the runner's to refuse.
+    let linked = outside.path().join("linked");
+    std::os::unix::fs::symlink(tempfile::tempdir_in(root.path()).unwrap().keep(), &linked).unwrap();
+    RunnerHome::of(&linked, &version()).prepare_build().unwrap();
+}
+
+#[test]
+fn runner_state_closes_existing_builds() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::tempdir().unwrap();
+    let home = RunnerHome::of(root.path(), &version());
+    let builds = home.root().join("builds");
+    std::fs::create_dir_all(&builds).unwrap();
+    std::fs::set_permissions(&builds, std::fs::Permissions::from_mode(0o755)).unwrap();
+    home.prepare_build().unwrap();
+    assert_eq!(
+        builds.metadata().unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+}
+
+#[test]
+fn runner_state_refuses_linked_logs_before_chmod() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::tempdir().unwrap();
+    let home = RunnerHome::of(root.path(), &version());
+    let build = home.prepare_build().unwrap();
+    let target = root.path().join("target");
+    std::fs::write(&target, "").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let log = home.log_path();
+    for link in [
+        std::os::unix::fs::symlink::<&Path, &Path>,
+        std::fs::hard_link,
+    ] {
+        link(&target, &log).unwrap();
+        assert!(open_log(&build).is_err());
+        assert_eq!(
+            target.metadata().unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        std::fs::remove_file(&log).unwrap();
+    }
+}
+
+#[test]
 fn machine_build_identity_is_atomic_and_cannot_be_reinterpreted() {
     let directory = tempfile::tempdir().unwrap();
     let paths = directory.path().to_path_buf();

@@ -2,9 +2,11 @@
 //! with its `runner.toml`, its stable runner id, the owner floors, the
 //! private socket directory and the detached daemon's log.
 
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::fs::File;
+use std::io::{self, Read as _, Write as _};
+use std::path::{Component, Path, PathBuf};
 
+use rustix::fs::{self, Mode, OFlags};
 use serde::Deserialize;
 
 use plakous::runner::protocol::VersionTriple;
@@ -96,30 +98,34 @@ impl RunnerHome {
     /// Pins the protocol before opening any mutable state: builds of one
     /// protocol share it, and a shortened filesystem-key collision fails
     /// closed rather than sharing owner floors.
-    pub fn prepare_build(&self) -> crate::Result<()> {
-        prepare_build(&self.build_directory(), &self.version)
+    pub fn prepare_build(&self) -> crate::Result<File> {
+        let path = self.build_directory();
+        let directory = private_directory(&path, &self.root)
+            .map_err(|error| Failure::new(format!("{}: {error}", path.display())))?;
+        prepare_build(&directory, &self.version)?;
+        Ok(directory)
     }
 }
 
-fn prepare_build(directory: &Path, version: &VersionTriple) -> crate::Result<()> {
-    use std::os::unix::fs::OpenOptionsExt as _;
-    private_directory(directory)?;
-    let path = directory.join("version.json");
-    let identity_lock = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(directory.join("version.lock"))
-        .map_err(|error| Failure::new(error.to_string()))?;
+fn prepare_build(directory: &File, version: &VersionTriple) -> crate::Result<()> {
+    let identity_lock = File::from(
+        fs::openat(
+            directory,
+            "version.lock",
+            OFlags::WRONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .map_err(|error| Failure::new(error.to_string()))?,
+    );
     identity_lock
         .lock()
         .map_err(|error| Failure::new(error.to_string()))?;
-    match std::fs::read(&path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+    match read_at(directory, Path::new("version.json")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let bytes =
                 serde_json::to_vec(version).map_err(|error| Failure::new(error.to_string()))?;
-            write_private(&path, &bytes)?;
+            write_private(directory, Path::new("version.json"), &bytes)
+                .map_err(|error| Failure::new(error.to_string()))?;
         }
         Ok(bytes) => {
             let recorded = serde_json::from_slice::<VersionTriple>(&bytes).ok();
@@ -144,7 +150,7 @@ impl RunnerHome {
         let path = self.config_path();
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(RunnerToml::default());
             }
             Err(error) => {
@@ -215,8 +221,7 @@ impl RunnerHome {
             crate::edge::public_key(key)
                 .map_err(|_| Failure::new("invalid runner edge public key"))?;
         }
-        private_directory(&self.root)?;
-        let directory = std::fs::File::open(&self.root).map_err(|error| {
+        let directory = private_directory(&self.root, &self.root).map_err(|error| {
             Failure::new(format!("runner consent could not be opened: {error}"))
         })?;
         directory.lock().map_err(|error| {
@@ -225,7 +230,7 @@ impl RunnerHome {
         let path = self.config_path();
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
             Err(error) => {
                 return Err(Failure::new(format!(
                     "{} could not be read: {error}",
@@ -267,7 +272,9 @@ impl RunnerHome {
         if changed {
             let updated = document.to_string();
             parse_config(&updated)?;
-            write_private(&path, updated.as_bytes())?;
+            write_private(&directory, Path::new("runner.toml"), updated.as_bytes()).map_err(
+                |error| Failure::new(format!("{} could not be written: {error}", path.display())),
+            )?;
         }
         Ok(changed)
     }
@@ -307,7 +314,8 @@ fn read_or_create_id(directory: &Path, name: &str, prefix: &str) -> crate::Resul
     if let Some(id) = read_id(&path)? {
         return Ok(id);
     }
-    private_directory(directory)?;
+    let parent =
+        private_directory(directory, directory).map_err(|error| Failure::new(error.to_string()))?;
     let id = format!("{prefix}{}", uuid::Uuid::new_v4().hyphenated());
     // Written whole and synced under a name no other first use shares, then
     // linked into place, which fails when a concurrent first use won: a crash
@@ -315,17 +323,15 @@ fn read_or_create_id(directory: &Path, name: &str, prefix: &str) -> crate::Resul
     let staged = directory.join(format!(".{name}.{}", uuid::Uuid::new_v4().simple()));
     let linked = stage_and_link(&staged, &path, format!("{id}\n").as_bytes());
     let _ = std::fs::remove_file(&staged);
-    let created = |error: std::io::Error| {
+    let created = |error: io::Error| {
         Failure::new(format!("{} could not be created: {error}", path.display()))
     };
     match linked {
         Ok(()) => {
-            std::fs::File::open(directory)
-                .and_then(|directory| directory.sync_all())
-                .map_err(created)?;
+            parent.sync_all().map_err(created)?;
             Ok(id)
         }
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             read_id(&path)?.ok_or_else(|| Failure::new(format!("{} vanished", path.display())))
         }
         Err(error) => Err(created(error)),
@@ -342,7 +348,7 @@ fn read_id(path: &Path) -> crate::Result<Option<String>> {
             }
             Ok(Some(id))
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(Failure::new(format!(
             "{} could not be read: {error}",
             path.display()
@@ -352,7 +358,7 @@ fn read_id(path: &Path) -> crate::Result<Option<String>> {
 
 /// Creates `staged` (mode 0600, never an existing file), writes and syncs
 /// `bytes`, then links it as `path`.
-fn stage_and_link(staged: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn stage_and_link(staged: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
@@ -362,70 +368,87 @@ fn stage_and_link(staged: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<(
     std::fs::hard_link(staged, path)
 }
 
-/// Creates `directory` with mode 0700, or closes an existing one of this
-/// user's to everyone else.
-pub fn private_directory(directory: &Path) -> crate::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    let failed = |error: std::io::Error| {
-        Failure::new(format!(
-            "{} could not be made private: {error}",
-            directory.display()
-        ))
-    };
-    builder.create(directory).map_err(failed)?;
-    check_private_directory(directory)
+/// Opens `path`, creating missing directories with mode 0700. Each directory
+/// at or below `private_root` must be a real directory of this user's and is
+/// closed to everyone else; shared ancestors above it are left unchanged.
+pub(crate) fn private_directory(path: &Path, private_root: &Path) -> io::Result<File> {
+    use std::os::unix::fs::MetadataExt as _;
+    let mut directory =
+        private_fs::open_directory(Path::new(if path.is_absolute() { "/" } else { "." }))?;
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component);
+        let name = match component {
+            Component::RootDir | Component::CurDir => continue,
+            Component::Normal(name) => name,
+            _ => return Err(io::ErrorKind::InvalidInput.into()),
+        };
+        // Links above the private root are the system's or the user's, such
+        // as macOS's /var; at and below it they are refused.
+        let private = current.starts_with(private_root);
+        let flags = OFlags::RDONLY
+            | OFlags::DIRECTORY
+            | OFlags::CLOEXEC
+            | if private {
+                OFlags::NOFOLLOW
+            } else {
+                OFlags::empty()
+            };
+        let open = || fs::openat(&directory, name, flags, Mode::empty());
+        directory = match open() {
+            Err(rustix::io::Errno::NOENT) => {
+                match fs::mkdirat(&directory, name, Mode::RWXU) {
+                    Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                open()?
+            }
+            result => result?,
+        }
+        .into();
+        if private {
+            let metadata = directory.metadata()?;
+            if metadata.uid() != rustix::process::geteuid().as_raw() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("{} belongs to another user", current.display()),
+                ));
+            }
+            if metadata.mode() & 0o7777 != 0o700 {
+                fs::fchmod(&directory, Mode::RWXU)?;
+            }
+        }
+    }
+    Ok(directory)
 }
 
-fn check_private_directory(directory: &Path) -> crate::Result<()> {
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-    let failed = |error: std::io::Error| {
-        Failure::new(format!(
-            "{} could not be made private: {error}",
-            directory.display()
-        ))
-    };
-    let metadata = std::fs::symlink_metadata(directory).map_err(failed)?;
-    if !metadata.is_dir() {
-        return Err(Failure::new(format!(
-            "{} is not a directory",
-            directory.display()
-        )));
-    }
-    // The owner is who may speak on a socket there: never another user.
-    if metadata.uid() != rustix::process::geteuid().as_raw() {
-        return Err(Failure::new(format!(
-            "{} belongs to another user",
-            directory.display()
-        )));
-    }
-    if metadata.mode() & 0o077 != 0 {
-        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))
-            .map_err(failed)?;
-    }
-    Ok(())
+pub(crate) fn read_at(directory: &File, name: &Path) -> io::Result<Vec<u8>> {
+    let mut file = File::from(fs::openat(
+        directory,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::empty(),
+    )?);
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
-/// Writes `bytes` to `path` (mode 0600) through a temporary file in the
-/// same directory.
-pub fn write_private(path: &Path, bytes: &[u8]) -> crate::Result<()> {
-    let write = || -> Result<(), private_fs::WriteError> {
-        let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        let directory = private_fs::open_directory(parent)?;
-        let name = path
-            .file_name()
-            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
-        let temporary = stage_name(parent);
-        private_fs::write_at(&directory, name, temporary.as_ref(), bytes, |_| Ok(()))
-    };
-    write()
-        .map_err(|error| Failure::new(format!("{} could not be written: {error}", path.display())))
+pub(crate) fn write_private(directory: &File, name: &Path, bytes: &[u8]) -> io::Result<()> {
+    let temporary = stage_name(directory);
+    private_fs::write_at(
+        directory,
+        name.as_os_str(),
+        temporary.as_ref(),
+        bytes,
+        |_| Ok(()),
+    )
+    .map_err(io::Error::other)
 }
 
 /// A private staging file beside `parent`'s published files, after a
 /// best-effort sweep of day-old staging files a crash left behind.
-fn stage_name(parent: &Path) -> String {
+fn stage_name(parent: &File) -> String {
     const PREFIX: &str = ".runner-write-";
     sweep_stale(parent, |name| {
         name.strip_prefix(PREFIX).is_some_and(|suffix| {
@@ -438,8 +461,7 @@ fn stage_name(parent: &Path) -> String {
 
 /// Removes at most 64 of this user's private regular files in `directory`
 /// whose names `matches` and that were last changed over a day ago.
-fn sweep_stale(directory: &Path, matches: impl Fn(&str) -> bool) {
-    use std::os::unix::fs::MetadataExt as _;
+fn sweep_stale(directory: &File, matches: impl Fn(&str) -> bool) {
     const MIN_AGE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
     let Some(cutoff) = std::time::SystemTime::now().checked_sub(MIN_AGE) else {
         return;
@@ -449,24 +471,24 @@ fn sweep_stale(directory: &Path, matches: impl Fn(&str) -> bool) {
     };
     let cutoff = i64::try_from(cutoff.as_secs()).unwrap_or(i64::MAX);
     let uid = rustix::process::geteuid().as_raw();
-    let Ok(entries) = std::fs::read_dir(directory) else {
+    let Ok(entries) = fs::Dir::read_from(directory) else {
         return;
     };
     let mut removed = 0;
     for entry in entries.take(4096).map_while(Result::ok) {
-        if !entry.file_name().to_str().is_some_and(&matches) {
+        let name = entry.file_name();
+        if !name.to_str().is_ok_and(&matches) {
             continue;
         }
-        let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else {
+        let Ok(metadata) = fs::statat(directory, name, fs::AtFlags::SYMLINK_NOFOLLOW) else {
             continue;
         };
-        if metadata.file_type().is_file()
-            && metadata.uid() == uid
-            && !rustix::fs::Mode::from_raw_mode((metadata.mode() & 0o7777) as rustix::fs::RawMode)
-                .intersects(rustix::fs::Mode::RWXG | rustix::fs::Mode::RWXO)
-            && metadata.mtime() < cutoff
-            && metadata.ctime() < cutoff
-            && std::fs::remove_file(entry.path()).is_ok()
+        if fs::FileType::from_raw_mode(metadata.st_mode) == fs::FileType::RegularFile
+            && metadata.st_uid == uid
+            && !Mode::from_raw_mode(metadata.st_mode).intersects(Mode::RWXG | Mode::RWXO)
+            && metadata.st_mtime < cutoff
+            && metadata.st_ctime < cutoff
+            && fs::unlinkat(directory, name, fs::AtFlags::empty()).is_ok()
         {
             removed += 1;
             if removed == 64 {
@@ -491,7 +513,7 @@ pub fn admitted(roots: &[PathBuf], protected: &[PathBuf], candidate: &Path) -> b
     if !candidate.is_absolute()
         || candidate
             .components()
-            .any(|component| matches!(component, std::path::Component::ParentDir))
+            .any(|component| matches!(component, Component::ParentDir))
     {
         return false;
     }

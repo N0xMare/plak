@@ -90,11 +90,11 @@ fn another_users_directory_is_never_private() {
     if rustix::process::geteuid().is_root() {
         return;
     }
-    let refused = private_directory(Path::new("/usr")).unwrap_err();
+    let path = Path::new("/usr");
+    let refused = private_directory(path, path).unwrap_err();
     assert!(
-        refused.message().contains("belongs to another user"),
-        "{}",
-        refused.message()
+        refused.to_string().contains("belongs to another user"),
+        "{refused}"
     );
 }
 

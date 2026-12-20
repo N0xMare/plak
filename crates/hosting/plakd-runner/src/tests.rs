@@ -530,8 +530,9 @@ fn owner_floors_outlive_a_restart_and_an_unrecorded_owner_is_not_accepted() {
     transferred(&mut restarted, &owner(2, 2));
     assert!(restarted.owner(HOST, &newer.line).unwrap().1);
 
-    let missing = home.path().join("missing/owners.json");
-    let floors = crate::FileOwnerFloors::open(missing).unwrap();
+    let blocked = home.path().join("blocked.json");
+    let floors = crate::FileOwnerFloors::open(&blocked).unwrap();
+    std::os::unix::fs::symlink(&path, blocked).unwrap();
     let mut refusing = Tables::with_floors(std::sync::Arc::new(floors));
     assert!(matches!(
         refusing.transfer(HOST, INSTANCE, "t".into(), None, owner(1, 1)),
@@ -730,6 +731,25 @@ fn an_expired_lease_orphans_only_its_instance_lines() {
     tables.orphan(HOST, SIBLING);
     assert_eq!(tables.owner(HOST, "line-1"), Some((held, true)));
     assert_eq!(tables.owner(HOST, "line-2"), Some((sibling_line, false)));
+}
+
+#[test]
+fn runner_state_ignores_a_link_at_the_old_floor_staging_path() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("owners.json");
+    let target = home.path().join("target");
+    std::fs::write(&target, "keep").unwrap();
+    std::os::unix::fs::symlink(
+        &target,
+        path.with_extension(format!("tmp-{}", std::process::id())),
+    )
+    .unwrap();
+    let floors = crate::FileOwnerFloors::open(path).unwrap();
+    transferred(
+        &mut Tables::with_floors(std::sync::Arc::new(floors)),
+        &owner(1, 1),
+    );
+    assert_eq!(std::fs::read_to_string(target).unwrap(), "keep");
 }
 
 /// A transfer the runner floored and then lost the acknowledgement of, in a

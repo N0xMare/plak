@@ -6,7 +6,8 @@
 //! sibling process of the host cannot take the line by presenting it.
 
 use std::collections::BTreeMap;
-use std::io::{self, Write as _};
+use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -26,6 +27,7 @@ pub struct Floor {
 
 /// Owner floors in one JSON file, replaced atomically on every change.
 pub struct FileOwnerFloors {
+    directory: File,
     path: PathBuf,
     floors: Mutex<BTreeMap<String, BTreeMap<String, Floor>>>,
 }
@@ -39,20 +41,29 @@ impl FileOwnerFloors {
     /// an earlier format: the error names the file and the remedy. There is
     /// no fallback, since dropping floors silently would drop the fence they
     /// keep.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn open(path: impl Into<PathBuf>) -> io::Result<Self> {
         let path = path.into();
-        let floors = Self::read(&path, true)?;
+        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        Self::open_at(crate::home::private_directory(parent, parent)?, path)
+    }
+
+    pub(crate) fn open_at(directory: File, path: PathBuf) -> io::Result<Self> {
+        let floors = Self::read(&directory, &path, true)?;
         Ok(Self {
+            directory,
             path,
             floors: Mutex::new(floors),
         })
     }
 
     fn read(
+        directory: &File,
         path: &Path,
         missing_ok: bool,
     ) -> io::Result<BTreeMap<String, BTreeMap<String, Floor>>> {
-        match std::fs::read(path) {
+        let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        match crate::home::read_at(directory, Path::new(name)) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -80,7 +91,7 @@ impl FileOwnerFloors {
 
     pub(crate) fn reload(&self) -> io::Result<()> {
         let mut floors = self.floors.lock().unwrap_or_else(PoisonError::into_inner);
-        *floors = Self::read(&self.path, floors.is_empty())?;
+        *floors = Self::read(&self.directory, &self.path, floors.is_empty())?;
         Ok(())
     }
 
@@ -102,30 +113,12 @@ impl FileOwnerFloors {
         next.entry(host.to_owned())
             .or_default()
             .insert(floor.owner.line.clone(), floor.clone());
-        write_atomically(
-            &self.path,
+        crate::home::write_private(
+            &self.directory,
+            Path::new(self.path.file_name().ok_or(io::ErrorKind::InvalidInput)?),
             &serde_json::to_vec(&next).map_err(io::Error::other)?,
         )?;
         *floors = next;
         Ok(())
     }
-}
-
-/// Writes `bytes` to `path` through a synced temporary file in the same
-/// directory, then syncs the directory, so a crash leaves the old file or
-/// the new one.
-pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let directory = path.parent().unwrap_or_else(|| Path::new("."));
-    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
-    {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let mut file = options.open(&temporary)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-    std::fs::rename(&temporary, path)?;
-    std::fs::File::open(directory)?.sync_all()
 }

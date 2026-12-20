@@ -16,7 +16,7 @@ use plakous::tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, RunnerId,
 };
 
-use crate::home::{self, RunnerHome, RunnerToml, host_id, private_directory};
+use crate::home::{self, RunnerHome, RunnerToml, host_id};
 use crate::{Failure, Result};
 
 mod stop;
@@ -82,8 +82,7 @@ pub async fn serve(machine: &Machine) -> Result<()> {
             home.config_path().display()
         )));
     };
-    private_directory(home.root())?;
-    home.prepare_build()?;
+    let build = home.prepare_build()?;
     let excluded = machine.home.clone();
     refuse_unsafe_roots(&home, &config, &excluded)?;
     if first.canonicalize().is_err()
@@ -115,7 +114,7 @@ pub async fn serve(machine: &Machine) -> Result<()> {
     let workspace_catalog =
         crate::WorkspaceCatalog::machine(config.roots.clone(), &excluded, config.copies.is_some())
             .map_err(|error| Failure::new(format!("runner workspace policy: {error:?}")))?;
-    let floors = FileOwnerFloors::open(home.floors_path())
+    let floors = FileOwnerFloors::open_at(build, home.floors_path())
         .map_err(|error| Failure::new(error.to_string()))?;
     let service = RunnerService::start(
         environment,
@@ -313,8 +312,6 @@ pub(crate) fn start_daemon(
     config: &RunnerToml,
     edge: bool,
 ) -> std::io::Result<()> {
-    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
-
     let executable = std::env::current_exe()?;
     let user_home = config
         .home
@@ -327,10 +324,7 @@ pub(crate) fn start_daemon(
             .or_else(crate::environment::inherited_path)
             .unwrap_or_else(|| "/usr/bin:/bin".to_owned()),
     };
-    private_directory(home.root())
-        .map_err(|error| std::io::Error::other(error.message().to_owned()))?;
-    home.prepare_build()
-        .map_err(|error| std::io::Error::other(error.message().to_owned()))?;
+    let build = home.prepare_build().map_err(std::io::Error::other)?;
     let mut command = std::process::Command::new(executable);
     command
         .arg(SERVE_ARGUMENT)
@@ -343,14 +337,7 @@ pub(crate) fn start_daemon(
     if edge && cfg!(target_os = "linux") && crate::environment::service_managed() {
         return start_managed_edge_daemon(home, &command);
     }
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(home.log_path())?;
-    // An older log keeps the mode it was created with.
-    log.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    command.stderr(log);
+    command.stderr(open_log(&build)?);
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         let mut child = tokio::process::Command::from(command).spawn()?;
@@ -367,6 +354,33 @@ pub(crate) fn start_daemon(
             });
         Ok(())
     }
+}
+
+fn open_log(build: &std::fs::File) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{self, FileType, Mode, OFlags};
+    let mode = Mode::RUSR | Mode::WUSR;
+    let log = fs::openat(
+        build,
+        "serve.log",
+        OFlags::WRONLY
+            | OFlags::CREATE
+            | OFlags::APPEND
+            | OFlags::NOFOLLOW
+            | OFlags::NONBLOCK
+            | OFlags::CLOEXEC,
+        mode,
+    )?;
+    let stat = fs::fstat(&log)?;
+    if stat.st_uid != rustix::process::geteuid().as_raw()
+        || FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+        || stat.st_nlink != 1
+    {
+        return Err(std::io::Error::other(
+            "serve.log must be an owned single-link regular file",
+        ));
+    }
+    fs::fchmod(&log, mode)?;
+    Ok(log.into())
 }
 
 fn start_managed_edge_daemon(
