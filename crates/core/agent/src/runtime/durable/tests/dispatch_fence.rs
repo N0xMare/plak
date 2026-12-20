@@ -160,15 +160,36 @@ async fn a_mutating_call_cut_at_each_unsettled_phase_reopens_without_running() -
             }),
             "recovery recorded a run after {phase:?}"
         );
-        // Every phase the cut held survives, the dispatch fence included,
-        // and recovery adds only the unknown outcome and the fold.
+        let state = if started {
+            crate::feed::FeedOperationState::OutcomeUnknown
+        } else {
+            crate::feed::FeedOperationState::ProvenNotDispatched
+        };
+        assert!(
+            lock_mutex(&store.feed_records)
+                .iter()
+                .flat_map(crate::feed::FeedRecord::facts)
+                .any(|fact| {
+                    matches!(fact, crate::feed::FeedFact::OperationAdvanced {
+                        operation_id, state: actual, ..
+                    } if *operation_id == effect && *actual == state)
+                }),
+            "cut after {phase:?}"
+        );
         let mut expected = vec![PhaseKind::Prepared];
         expected.extend(match phase {
             PhaseKind::Prepared => vec![],
             PhaseKind::Claimed => vec![PhaseKind::Claimed],
             _ => vec![PhaseKind::Claimed, PhaseKind::Dispatched],
         });
-        expected.extend([PhaseKind::Unresolved, PhaseKind::Folded]);
+        expected.push(if started {
+            PhaseKind::Unresolved
+        } else {
+            PhaseKind::Settled {
+                not_dispatched: true,
+            }
+        });
+        expected.push(PhaseKind::Folded);
         assert_eq!(closed.phase_kinds(), expected, "cut after {phase:?}");
         reopened.shutdown().await?;
         assert!(

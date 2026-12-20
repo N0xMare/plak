@@ -282,13 +282,30 @@ pub(super) fn finalize_retained_operations(
             ledger = close_unmade_decision(&ledger, source, operation.0)?;
             continue;
         }
-        if matches!(record.kind(), DurableOperationKind::Effect { .. })
+        if let DurableOperationKind::Effect {
+            turn_id, call_id, ..
+        } = record.kind()
             && matches!(
                 record.class(),
                 OperationClass::Prepared | OperationClass::Claimed
             )
         {
-            ledger = close_as_unobserved(&ledger, *operation, false)?;
+            let report = CallReport::effect(
+                super::abandoned_call_entry_id(*turn_id, *call_id)?,
+                &Err(AgentError::new(
+                    AgentErrorKind::Cancelled,
+                    "tool was not started",
+                )),
+            )?;
+            ledger = ledger
+                .advance(
+                    operation.0,
+                    [
+                        Phase::Call(CallPhase::settled(report, true)),
+                        Phase::Call(CallPhase::Folded(Fold::Kept)),
+                    ],
+                )
+                .map_err(runtime_manifest_error)?;
             continue;
         }
         if record.class() == OperationClass::Prepared {

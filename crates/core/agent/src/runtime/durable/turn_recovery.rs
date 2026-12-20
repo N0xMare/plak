@@ -467,6 +467,17 @@ fn abandoned_round(
         .map_err(|_| corrupt())
 }
 
+fn abandoned_call_entry_id(
+    turn: TurnId,
+    call: plakous_model::CallId,
+) -> Result<EntryId, AgentError> {
+    recovery_entry_id(&[
+        b"plakous-agent/abandoned-call-entry-v1",
+        turn.as_uuid().as_bytes(),
+        call.as_uuid().as_bytes(),
+    ])
+}
+
 fn recovered_tool_result(
     turn: TurnId,
     call: &plakous_model::ToolCallBlock,
@@ -494,11 +505,7 @@ fn recovered_tool_result(
             error.clone().into_error()?.message().to_owned(),
         ),
         None => {
-            let entry = recovery_entry_id(&[
-                b"plakous-agent/abandoned-call-entry-v1",
-                turn.as_uuid().as_bytes(),
-                call.call_id().as_uuid().as_bytes(),
-            ])?;
+            let entry = abandoned_call_entry_id(turn, call.call_id())?;
             let name = call.exposed_name().as_str();
             let message = if effect
                 .is_some_and(|record| record.phase_kinds().contains(&PhaseKind::Dispatched))
