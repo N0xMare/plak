@@ -209,23 +209,26 @@ mod tests {
 
     #[test]
     fn namespace_reservation_guard_fences_evidence_cleanup() {
+        use rustix::fs::{FlockOperation, flock};
+
         let common = tempfile::tempdir().unwrap();
         let digest = "0123456789abcdef".to_owned() + &"1".repeat(48);
         let guard = super::reserve(common.path(), &digest).unwrap();
         let competing = std::fs::File::open(common.path().join("plak-namespaces")).unwrap();
-        assert!(
-            rustix::fs::flock(
-                &competing,
-                rustix::fs::FlockOperation::NonBlockingLockExclusive
-            )
-            .is_err()
+        assert_eq!(
+            flock(&competing, FlockOperation::NonBlockingLockExclusive),
+            Err(rustix::io::Errno::WOULDBLOCK)
         );
         drop(guard);
-        rustix::fs::flock(
-            &competing,
-            rustix::fs::FlockOperation::NonBlockingLockExclusive,
-        )
-        .unwrap();
+        // A sibling test's fork can hold the same open file description until
+        // exec closes its copy. Wait for release with a bound on a leaked lock.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(flock(&competing, FlockOperation::LockExclusive));
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(30))
+            .expect("namespace lock was not released")
+            .unwrap();
     }
 
     #[test]
