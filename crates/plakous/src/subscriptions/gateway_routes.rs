@@ -544,9 +544,7 @@ impl GatewayCodexCatalog {
                 retrieval: Arc::new(crate::responses_retrieval::CodexRetrievalPort::new(
                     retrieval,
                 )),
-                image_gen: Some(Arc::new(crate::responses_images::CodexImagePort::new(
-                    images,
-                ))),
+                image_gen: Some(Arc::new(crate::responses_images::codex(images))),
             },
         };
         Ok(route)

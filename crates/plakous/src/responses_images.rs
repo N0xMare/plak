@@ -13,20 +13,113 @@ use plakous_providers::codec::side::{
 
 use crate::retrieval_outcome::error_of;
 
-#[cfg(feature = "openai")]
-mod openai;
-#[cfg(feature = "openai")]
-pub use openai::OpenAiImagePort;
+/// Image generation bound to one route's model and edit limits.
+pub struct ImagePort<E> {
+    executor: Arc<E>,
+    model: &'static str,
+    flavor: ResponsesImageFlavor,
+}
 
+trait Generate: Send + Sync + 'static {
+    fn run(
+        &self,
+        request: &ResponsesImageRequest,
+        control: OperationContext,
+    ) -> impl Future<Output = Result<Vec<u8>, plakous_providers::codec::side::SideError>> + Send;
+}
+
+impl<E: Generate> ImageGenPort for ImagePort<E> {
+    fn max_edit_images(&self) -> usize {
+        self.flavor.max_edit_images()
+    }
+
+    fn takes_size(&self) -> bool {
+        self.flavor.takes_size()
+    }
+
+    fn generate(&self, request: ImageGenRequest, control: OperationContext) -> ImageGenFuture {
+        let executor = Arc::clone(&self.executor);
+        let request = lowered(self.model, self.flavor, request);
+        Box::pin(async move {
+            executor
+                .run(&request, control)
+                .await
+                .map_err(|error| error_of(&error))
+        })
+    }
+}
+
+#[cfg(any(feature = "openai", feature = "codex"))]
+use plakous_providers::routes::openai_api::OpenAiImages;
+
+#[cfg(any(feature = "openai", feature = "codex"))]
+impl Generate for OpenAiImages {
+    async fn run(
+        &self,
+        request: &ResponsesImageRequest,
+        control: OperationContext,
+    ) -> Result<Vec<u8>, plakous_providers::codec::side::SideError> {
+        self.generate(request, control.cancellation()).await
+    }
+}
+
+/// OpenAI API image generation.
+#[cfg(feature = "openai")]
+pub type OpenAiImagePort = ImagePort<OpenAiImages>;
+
+#[cfg(feature = "openai")]
+impl OpenAiImagePort {
+    /// Wraps the session's images executor.
+    #[must_use]
+    pub fn new(images: OpenAiImages) -> Self {
+        Self {
+            executor: Arc::new(images),
+            model: plakous_providers::routes::openai_api::OPENAI_IMAGE_MODEL,
+            flavor: ResponsesImageFlavor::OpenAi,
+        }
+    }
+}
+
+// Codex uses the same executor as OpenAI, but a different model and edit limit.
 #[cfg(feature = "codex")]
-mod codex;
-#[cfg(feature = "codex")]
-pub use codex::CodexImagePort;
+pub(crate) fn codex(images: OpenAiImages) -> ImagePort<OpenAiImages> {
+    ImagePort {
+        executor: Arc::new(images),
+        model: plakous_providers::routes::codex_oauth::CODEX_IMAGE_MODEL,
+        flavor: ResponsesImageFlavor::Codex,
+    }
+}
 
 #[cfg(any(feature = "xai", feature = "grok"))]
-mod xai;
+use plakous_providers::routes::xai_api::XaiImages;
+
+/// xAI API and SuperGrok image generation.
 #[cfg(any(feature = "xai", feature = "grok"))]
-pub use xai::XaiImagePort;
+pub type XaiImagePort = ImagePort<XaiImages>;
+
+#[cfg(any(feature = "xai", feature = "grok"))]
+impl Generate for XaiImages {
+    async fn run(
+        &self,
+        request: &ResponsesImageRequest,
+        control: OperationContext,
+    ) -> Result<Vec<u8>, plakous_providers::codec::side::SideError> {
+        self.generate(request, control.cancellation()).await
+    }
+}
+
+#[cfg(any(feature = "xai", feature = "grok"))]
+impl XaiImagePort {
+    /// Wraps the session's images executor.
+    #[must_use]
+    pub fn new(images: XaiImages) -> Self {
+        Self {
+            executor: Arc::new(images),
+            model: plakous_providers::routes::xai_api::XAI_IMAGE_MODEL,
+            flavor: ResponsesImageFlavor::Xai,
+        }
+    }
+}
 
 /// One image request on the route body.
 fn lowered(

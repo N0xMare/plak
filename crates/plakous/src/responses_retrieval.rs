@@ -1,55 +1,69 @@
 //! The neutral retrieval port over the OpenAI API, Codex, xAI API and
 //! SuperGrok side-request executors.
 
-use crate::retrieval_outcome::{error_of, outcome};
-use std::future::Future;
-use std::sync::Arc;
+use crate::retrieval_outcome::{HostedRetrieval, Retrieve, error_of};
 
 use plakous_tools::{
-    OperationContext, RetrievalError, RetrievalErrorKind, RetrievalFuture, RetrievalKind,
-    RetrievalPort, RetrievalRequest,
+    OperationContext, RetrievalError, RetrievalErrorKind, RetrievalKind, RetrievalRequest,
 };
 
-use plakous_providers::codec::side::{
-    ResponsesRetrievalQuery, Retrieved as ResponsesRetrievalOutcome,
-    SideError as ResponsesRetrievalError,
-};
+use plakous_providers::codec::side::{ResponsesRetrievalQuery, Retrieved};
 
 #[cfg(any(feature = "openai", feature = "codex"))]
-mod openai;
-#[cfg(feature = "openai")]
-pub use openai::OpenAiRetrievalPort;
+use plakous_providers::routes::openai_api::OpenAiRetrieval;
+/// Hosted web search for OpenAI.
+#[cfg(any(feature = "openai", feature = "codex"))]
+pub type OpenAiRetrievalPort = HostedRetrieval<OpenAiRetrieval>;
 /// The Codex subscription's executor is the OpenAI API's, so is its port.
 #[cfg(feature = "codex")]
-pub use openai::OpenAiRetrievalPort as CodexRetrievalPort;
+pub use OpenAiRetrievalPort as CodexRetrievalPort;
 
-#[cfg(any(feature = "xai", feature = "grok"))]
-mod xai;
-#[cfg(any(feature = "xai", feature = "grok"))]
-pub use xai::XaiRetrievalPort;
+#[cfg(any(feature = "openai", feature = "codex"))]
+impl Retrieve for OpenAiRetrieval {
+    const KINDS: &'static [RetrievalKind] = &[RetrievalKind::WebSearch];
 
-fn run<F, Fut>(kinds: &[RetrievalKind], request: RetrievalRequest, retrieve: F) -> RetrievalFuture
-where
-    F: FnOnce(ResponsesRetrievalQuery) -> Fut + Send + 'static,
-    Fut: Future<Output = Result<ResponsesRetrievalOutcome, ResponsesRetrievalError>> + Send,
-{
-    let served = kinds.contains(&request.kind());
-    Box::pin(async move {
-        if !served {
-            return Err(RetrievalError::new(
-                RetrievalErrorKind::Unsupported,
-                "this route does not serve this retrieval",
-            ));
-        }
-        let query = query(request)?;
-        retrieve(query)
+    async fn run(
+        &self,
+        request: RetrievalRequest,
+        control: OperationContext,
+    ) -> Result<Retrieved, RetrievalError> {
+        self.retrieve(query(Self::KINDS, request)?, control.cancellation())
             .await
-            .map(outcome)
             .map_err(|error| error_of(&error))
-    })
+    }
 }
 
-fn query(request: RetrievalRequest) -> Result<ResponsesRetrievalQuery, RetrievalError> {
+#[cfg(any(feature = "xai", feature = "grok"))]
+use plakous_providers::routes::xai_api::XaiRetrieval;
+/// Hosted web and X search for xAI and SuperGrok.
+#[cfg(any(feature = "xai", feature = "grok"))]
+pub type XaiRetrievalPort = HostedRetrieval<XaiRetrieval>;
+
+#[cfg(any(feature = "xai", feature = "grok"))]
+impl Retrieve for XaiRetrieval {
+    const KINDS: &'static [RetrievalKind] = &[RetrievalKind::WebSearch, RetrievalKind::PostSearch];
+
+    async fn run(
+        &self,
+        request: RetrievalRequest,
+        control: OperationContext,
+    ) -> Result<Retrieved, RetrievalError> {
+        self.retrieve(query(Self::KINDS, request)?, control.cancellation())
+            .await
+            .map_err(|error| error_of(&error))
+    }
+}
+
+fn query(
+    kinds: &[RetrievalKind],
+    request: RetrievalRequest,
+) -> Result<ResponsesRetrievalQuery, RetrievalError> {
+    if !kinds.contains(&request.kind()) {
+        return Err(RetrievalError::new(
+            RetrievalErrorKind::Unsupported,
+            "this route does not serve this retrieval",
+        ));
+    }
     match request {
         RetrievalRequest::WebSearch {
             query,
@@ -82,17 +96,20 @@ fn query(request: RetrievalRequest) -> Result<ResponsesRetrievalQuery, Retrieval
 #[cfg(test)]
 mod tests {
     use super::*;
-    use plakous_providers::codec::side::SideErrorKind as ResponsesRetrievalErrorKind;
+    use plakous_providers::codec::side::{SideError, SideErrorKind};
 
-    #[tokio::test]
-    async fn requests_and_errors_map_onto_the_side_request() {
+    #[test]
+    fn requests_and_errors_map_onto_the_side_request() {
         assert_eq!(
-            query(RetrievalRequest::PostSearch {
-                query: "q".to_owned(),
-                handles: vec!["h".to_owned()],
-                from_date: None,
-                to_date: Some("2026-10-14".to_owned()),
-            }),
+            query(
+                &[RetrievalKind::PostSearch],
+                RetrievalRequest::PostSearch {
+                    query: "q".to_owned(),
+                    handles: vec!["h".to_owned()],
+                    from_date: None,
+                    to_date: Some("2026-10-14".to_owned()),
+                }
+            ),
             Ok(ResponsesRetrievalQuery::PostSearch {
                 query: "q".to_owned(),
                 handles: vec!["h".to_owned()],
@@ -105,19 +122,16 @@ mod tests {
             prompt: None,
         };
         assert_eq!(
-            query(fetch.clone()).map_err(|error| error.kind()),
+            query(&[RetrievalKind::PageFetch], fetch.clone()).map_err(|error| error.kind()),
             Err(RetrievalErrorKind::Unsupported)
         );
-        let refused = run(&[RetrievalKind::WebSearch], fetch, |_| async {
-            Ok(ResponsesRetrievalOutcome::default())
-        })
-        .await;
+        let refused = query(&[RetrievalKind::WebSearch], fetch);
         assert_eq!(
             refused.map_err(|error| error.kind()),
             Err(RetrievalErrorKind::Unsupported)
         );
-        let mapped = error_of(&ResponsesRetrievalError::new(
-            ResponsesRetrievalErrorKind::Unauthorized,
+        let mapped = error_of(&SideError::new(
+            SideErrorKind::Unauthorized,
             "side request authority is not current",
         ));
         assert_eq!(mapped.kind(), RetrievalErrorKind::Unauthorized);
