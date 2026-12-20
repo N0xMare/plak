@@ -638,6 +638,10 @@ async function testLocalIngress(accessToken) {
     const bearer = value => ({ headers: { authorization: "Bearer " + value } });
     const cookie = value => ({ headers: { cookie: "theme=dark; plak_local=" + value } });
 
+    const assets = { ASSETS: { fetch: () => Response.redirect(origin + "/index.html", 308) } };
+    const asset = await expect(send("/on-origin", cookie(browserToken), assets), 308, "local asset redirect");
+    check(asset.headers.get("location") === origin + "/index.html", "local redirect retains location");
+
     const settings = await expect(send("/api/settings", bearer(browserToken)), 200, "local browser bearer");
     check((await settings.json()).principals[0] === "local@localhost", "local browser principal");
     await expect(send("/api/settings", cookie(browserToken)), 200, "local browser cookie");

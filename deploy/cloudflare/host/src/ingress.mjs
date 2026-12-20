@@ -132,8 +132,7 @@ async function serveAssets(request, assets, url) {
         } catch {
             return refuse("origin", 404);
         }
-        if (destination.protocol !== "https:" || destination.origin !== url.origin
-            || destination.username || destination.password) return refuse("origin", 404);
+        if (destination.origin !== url.origin) return refuse("origin", 404);
         retained.set("location", destination.href);
     }
     // A missing script can come back as a successful HTML SPA fallback.
