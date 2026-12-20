@@ -620,6 +620,11 @@ impl GatewayAccounts {
         if keep_account {
             pending.keep_signed_in_account();
         }
+        let warning = if pending.replaced_unusable_record() {
+            BoundedText::new("Removed an unusable login locally. The old grant may still be active at the provider.").ok()
+        } else {
+            None
+        };
         let instructions = pending.instructions();
         let method = match instructions.completion() {
             NativeLoginCompletion::DeviceCode => LoginMethod::DeviceCode,
@@ -664,7 +669,7 @@ impl GatewayAccounts {
                 authorize_url,
                 user_code,
                 expires_in_ms,
-                warning: None,
+                warning,
             },
             Err(refusal) => refused(refusal),
         }
@@ -1051,6 +1056,40 @@ mod tests {
 
     fn account(text: &str) -> GatewayAccount {
         GatewayAccount::new(text.to_owned()).unwrap()
+    }
+
+    #[test]
+    fn local_login_warns_when_retiring_an_old_record() {
+        use crate::tests::gateway_seed;
+        use plakd_accounts::home::SecretHome as _;
+
+        let (_dir, home) = crate::tests::home();
+        let mut accounts = crate::tests::open_accounts(&home);
+        let state = home.home().join("state");
+        let provider = NativeProvider::Claude;
+        let notice = NativeSubscriptions::notice(provider).unwrap();
+        gateway_seed::seed(&state, provider, None, notice.reviewed_at() + 3600);
+        let path = gateway_seed::primary_record(&state, provider);
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let (prefix, _) = notice.profile_id().rsplit_once(".compat.").unwrap();
+        record["profile_id"] = serde_json::json!(format!("{prefix}.compat.2020-01-01.r1"));
+        std::fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
+        accounts.subscriptions = accounts.subscriptions.with_clock(std::sync::Arc::new(
+            plakous::model::FixedClock::new(
+                plakous::model::Timestamp::new(notice.reviewed_at() + 60, 0).unwrap(),
+            ),
+        ));
+        let response = accounts.login_start(
+            &Principal::LocalAdmin,
+            account("claude"),
+            notice.notice_revision(),
+            false,
+        );
+        let AdminResponse::Challenge { warning, .. } = response else {
+            panic!("expected a challenge, got {response:?}");
+        };
+        assert!(warning.unwrap().as_str().contains("grant"));
     }
 
     #[test]
