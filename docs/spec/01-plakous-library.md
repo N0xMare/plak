@@ -730,8 +730,11 @@ closes it at the turn boundary in one commit, under the Recovery reserve:
   lost.
 - A paid compaction without a committed successor closes as not applied
   (Section 10.5), possibly billed, and is never redispatched.
-- Unapplied steers settle unapplied, pending approvals close as not started,
-  and queued roots that never started cancel.
+- Unapplied steers settle unapplied and queued roots that never started cancel.
+- Reopen restores a pending effect decision by default because it cannot tell
+  a lost owner from one that released the turn. With
+  `closing_effect_decision_barriers(cause)`, it closes the guarded effect as
+  not started if it can abandon the turn; otherwise it restores the decision.
 
 The terminal is `Cancelled` with the strongest closure claim, in order
 `RunningTool`, `ModelRequest`, `CompactionNotApplied`, `ToolRoundCompleted`,
