@@ -44,10 +44,6 @@ cloudflare-host:
     source tools/gate/dev-tools-prefix.sh; \
     PATH="$(plak_dev_tools_prefix "$(pwd -P)")/bin:$PATH" sh deploy/cloudflare/host/tests/smoke.sh
 
-[doc("compatibility no-op (placement ceilings retired)")]
-tighten-ceilings:
-    python3 tools/gate/check_workspace.py --tighten-ceilings
-
 [positional-arguments]
 [doc("regenerate derived pins and fixtures (omit parts to regenerate all)")]
 regenerate *PARTS:

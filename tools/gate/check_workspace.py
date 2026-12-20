@@ -2620,13 +2620,10 @@ def main() -> int:
         for name, feature in PORTABLE_FEATURE_LIBRARIES:
             print(name, feature)
         return 0
-    if sys.argv[1:] == ["--tighten-ceilings"]:
-        print("no placement ceilings to tighten")
-        return 0
     if sys.argv[1:] in ([], ["--full-scan"]):
         return _check_workspace(ROOT)
     print(
-        "usage: check_workspace.py [--standalone-packages | --wasm-libraries | --tighten-ceilings | --full-scan]",
+        "usage: check_workspace.py [--standalone-packages | --wasm-libraries | --full-scan]",
         file=sys.stderr,
     )
     return 2
