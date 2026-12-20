@@ -141,6 +141,51 @@ async fn crash_at_the_decision(
 }
 
 #[tokio::test]
+async fn an_unpublished_decision_reopens_as_not_started() -> TestResult {
+    for close in [false, true] {
+        let directory = tempfile::tempdir()?;
+        let batch = DecisionBatch::new(directory.path(), 1, &[0x6000])?;
+        let store = Arc::new(TestCreateStore::recording_snapshots());
+        let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
+        let command = CommandId::new("root:unpublished")?;
+        let mut address = crash_at_the_decision(&sessions, &batch, "unpublished", &command).await?;
+        address.checkpoint_id = lock_mutex(&store.accepted_commits)
+            .iter()
+            .map(|(head, _)| head)
+            .find(|head| {
+                head.ledger().operations().into_iter().any(|record| {
+                    record.decision_continuation().is_some()
+                        && record.class() == OperationClass::Prepared
+                })
+            })
+            .ok_or("missing prepared decision")?
+            .id();
+        store.rewind(address.checkpoint_id)?;
+        let mut builder = batch.builder()?;
+        if close {
+            builder =
+                builder.closing_effect_decision_barriers(crate::AbandonmentCause::ProcessLost);
+        }
+        let DurableRuntimeOpen::Opened(agent) =
+            sessions.open("open:unpublished", address, builder).await?
+        else {
+            return Err(format!("unpublished decision stranded the turn (close={close})").into());
+        };
+        assert!(
+            agent
+                .abandoned_turn()
+                .is_some_and(crate::runtime::AbandonedTurnReport::nothing_started)
+        );
+        let results = committed_tool_result_texts(&agent.checkpoint());
+        assert_eq!(results.len(), 1);
+        assert!(results[0].contains("not started"));
+        assert_eq!(batch.ran(), [] as [u128; 0]);
+        agent.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn closing_a_decision_keeps_the_clipped_prefix_and_remaining_budget() -> TestResult {
     use crate::runtime::continuation::ContinuationToolSlot;
 

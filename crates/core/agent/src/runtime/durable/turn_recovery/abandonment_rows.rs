@@ -7,7 +7,9 @@ use super::{
     terminal_turn_usage, unsent_decision,
 };
 use crate::runtime::LedgerOperation;
-use crate::runtime::continuation::{decode_restored_continuation, runtime_manifest_error};
+use crate::runtime::continuation::{
+    decision_frame, decode_restored_continuation, runtime_manifest_error,
+};
 use crate::runtime::durable::{AbandonedRoot, AbandonedTurnRecoveryFold};
 use crate::runtime::operation_record::typed::{
     CallPhase, CallReport, CommandPhase, CommandReport, Fold, NotApplied, Phase, PhaseKind,
@@ -45,7 +47,7 @@ pub(super) enum TurnRow {
 
 /// The facts about the abandoned turn every row reads.
 pub(super) struct TurnFoldFacts<'a> {
-    pub(super) ledger: &'a RuntimeOperationLedger,
+    pub(super) source: &'a DriverState,
     pub(super) turn_id: TurnId,
     pub(super) tool_batch: Option<plakous_model::AttemptId>,
     /// The decision operation of the effect-decision barrier this open
@@ -75,7 +77,11 @@ pub(super) fn turn_row(
     match (obligation.kind(), obligation.action()) {
         (Kind::Command, Action::ProvenNotDispatched)
             if root_open
-                && root_is_only_turn_operation(facts.ledger, facts.turn_id, OperationId(id)) =>
+                && root_is_only_turn_operation(
+                    facts.source.ledger(),
+                    facts.turn_id,
+                    OperationId(id),
+                ) =>
         {
             Some(TurnRow::Root)
         }
@@ -118,17 +124,16 @@ pub(super) fn turn_row(
         {
             Some(TurnRow::Settled)
         }
-        (Kind::EffectDecision, action) if facts.closed_decision == Some(id) => {
-            decision_row(action, record.class())
+        (Kind::EffectDecision, Action::ProvenNotDispatched)
+            if record.class() == OperationClass::Prepared
+                && decision_frame(facts.source, &facts.turn_id, record)
+                    .is_ok_and(|frame| Some(frame.attempt_id) == facts.tool_batch) =>
+        {
+            Some(TurnRow::EffectUnrun)
         }
-        _ => None,
-    }
-}
-
-fn decision_row(action: RecoveryAction, class: OperationClass) -> Option<TurnRow> {
-    match (action, class) {
-        (RecoveryAction::RestoreEffectDecision, OperationClass::DecisionRequired)
-        | (RecoveryAction::ProvenNotDispatched, OperationClass::Prepared) => {
+        (Kind::EffectDecision, Action::RestoreEffectDecision)
+            if facts.closed_decision == Some(id) =>
+        {
             Some(TurnRow::EffectUnrun)
         }
         _ => None,
@@ -481,31 +486,6 @@ fn dispatched_root_cancellation(facts: &ClosureFacts<'_>) -> &'static str {
         }
         _ => {
             "the turn was abandoned after the process was lost; the tool its last round asked for never started"
-        }
-    }
-}
-
-#[cfg(test)]
-mod decision_row_tests {
-    use super::*;
-
-    /// Only an unmade decision folds as an unrun effect. A decided one (here
-    /// owing finalization) has no row, so a closing open restores or refuses
-    /// rather than calling the effect it authorized unrun.
-    #[test]
-    fn only_an_unmade_decision_folds_as_an_unrun_effect() {
-        assert_eq!(
-            decision_row(
-                RecoveryAction::ProvenNotDispatched,
-                OperationClass::Prepared
-            ),
-            Some(TurnRow::EffectUnrun)
-        );
-        for class in [OperationClass::Settled, OperationClass::Folded] {
-            assert_eq!(
-                decision_row(RecoveryAction::FinalizationRequired, class),
-                None
-            );
         }
     }
 }

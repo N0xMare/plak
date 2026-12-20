@@ -1,7 +1,7 @@
 //! Persisted continuation codecs and exact runtime reconstruction.
 
 mod decode;
-pub(super) use decode::decode_restored_continuation;
+pub(super) use decode::{decision_frame, decode_restored_continuation};
 mod validate;
 pub(super) use validate::previous_response;
 #[cfg(test)]

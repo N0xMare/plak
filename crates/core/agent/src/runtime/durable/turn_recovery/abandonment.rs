@@ -94,7 +94,7 @@ pub(super) fn abandonment_fold(
         super::DecisionBarrier::Restore => None,
     };
     let facts = TurnFoldFacts {
-        ledger,
+        source: checkpoint,
         turn_id,
         tool_batch: replay::completed_tool_batch(ledger, turn_id),
         closed_decision,

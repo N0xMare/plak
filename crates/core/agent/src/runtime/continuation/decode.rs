@@ -40,10 +40,19 @@ pub(in crate::runtime) fn decode_restored_continuation(
     if decision_record.class() != OperationClass::DecisionRequired {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     }
+    decision_frame(manifest, turn_id, decision_record).cloned()
+}
+
+/// The decision's frame exists from preparation, before publication grants
+/// authority to restore it as a pending decision.
+pub(in crate::runtime) fn decision_frame<'a>(
+    manifest: &DriverState,
+    turn_id: &super::TurnId,
+    decision_record: &'a crate::runtime::LedgerOperation,
+) -> Result<&'a AwaitEffectDecisionV1, AgentError> {
     let RuntimeContinuation::AwaitEffectDecisionV1(frame) = decision_record
         .decision_continuation()
         .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
-    let frame = AwaitEffectDecisionV1::clone(frame);
     let pending_index = usize::try_from(frame.pending_index)
         .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
     if frame.root.turn_id != *turn_id
