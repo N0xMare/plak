@@ -34,12 +34,19 @@ impl Driver {
         projection_receipt: Option<ToolProjectionReceiptV2>,
         pending: PendingEffectDecision,
     ) -> Result<TurnResult, AgentError> {
+        let (provider_request, provider_response) = {
+            let checkpoint = self.authority.checkpoint();
+            (
+                frame.provider_request(&checkpoint)?,
+                frame.provider_response(&checkpoint)?,
+            )
+        };
         let provider_plan = self.restore_frame_plan(
             frame.provider_operation,
-            &frame.provider_request,
+            &provider_request,
             frame.provider_plan_digest,
         )?;
-        self.validate_provider_state_source(&provider_plan, &frame.provider_response)?;
+        self.validate_provider_state_source(&provider_plan, &provider_response)?;
         let observation_budget_before_batch = self.observation_budget;
         let execution = Box::pin(self.resume_restored_batch(
             command,
@@ -70,14 +77,14 @@ impl Driver {
                     &calls,
                     &result_entry_ids,
                     frame.provider_operation,
-                    &frame.provider_response,
+                    &provider_response,
                     Some(&frame.slots),
                     error,
                 ))
                 .await);
             }
         };
-        let mut batch = frame.provider_response.output().to_vec();
+        let mut batch = provider_response.output().to_vec();
         batch.extend(execution.items);
         let mut operations = execution.operations;
         operations.push(frame.provider_operation);
@@ -86,7 +93,7 @@ impl Driver {
             frame.attempt_id,
             batch,
             operations,
-            provider_artifact_transition(&frame.provider_response),
+            provider_artifact_transition(&provider_response),
         )
         .await?;
         let _ = self.apply_steering(command).await?;
@@ -144,7 +151,6 @@ impl Driver {
             result_entry_ids: &result_entry_ids,
             provider_operation: frame.provider_operation,
             provider_plan,
-            provider_response: &frame.provider_response,
         };
         let mut progress = ToolBatchProgress::settled(items, operations);
         let audit_identity = ToolAuditIdentity::from_invocation(&invocation);

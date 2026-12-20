@@ -180,6 +180,50 @@ async fn a_restored_decision_runs_the_calls_after_it_once_in_order() -> TestResu
     Ok(())
 }
 
+/// A paused frame's slots must be the calls its round's stored response
+/// holds: an attempt whose response names other tools, with the same call
+/// ids and plan, is not restored: the open leaves the checkpoint for
+/// recovery and runs nothing more.
+#[tokio::test]
+async fn a_decision_whose_attempt_names_other_calls_refuses_restore() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let batch = DecisionBatch::new(directory.path(), 3, &[0x6001])?;
+    let store = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
+    let command = CommandId::new("root:decision-tampered")?;
+    let address = crash_at_the_decision(&sessions, &batch, "decision-tampered", &command).await?;
+    assert_eq!(batch.ran(), [0x6000]);
+    let mut tampered = 0;
+    {
+        let mut state = lock_mutex(&store.state);
+        let open = state
+            .live
+            .as_mut()
+            .and_then(|rows| rows.open_root.as_mut())
+            .ok_or("the paused root's rows")?;
+        for body in open.attempts.iter_mut().filter_map(|row| row.body.as_mut()) {
+            let text = std::str::from_utf8(body)?;
+            if text.contains("ToolCalls") && text.contains("\"probe\"") {
+                *body = text.replace("\"probe\"", "\"other\"").into_bytes();
+                tampered += 1;
+            }
+        }
+    }
+    assert_eq!(tampered, 1, "one settled tool-call round");
+    let opened = sessions
+        .open("open:decision-tampered", address, batch.builder()?)
+        .await?;
+    let DurableRuntimeOpen::RecoveryRequired {
+        address: unchanged, ..
+    } = opened
+    else {
+        return Err("a frame whose calls differ from its attempt restored".into());
+    };
+    assert_eq!(unchanged, address);
+    assert_eq!(batch.ran(), [0x6000]);
+    Ok(())
+}
+
 /// The batch-headroom refusal applies to a restored batch's remaining calls:
 /// once the ledger nears its bound, the rest of the batch is refused before
 /// it is journaled, and a further reopen reads the same settled turn.

@@ -970,13 +970,14 @@ async fn a_restored_frame_refuses_a_foreign_model_account_plan_or_operation() ->
     let manifest = checkpoint.as_ref();
     let frame = decode_restored_continuation(&checkpoint)
         .map_err(|error| format!("{:?} {}", error.kind(), error.message()))?;
+    let provider_request = frame.provider_request(manifest)?;
     let restore =
         |configuration: &CompiledProviderConfiguration, operation: OperationId, digest: Digest| {
             crate::runtime::continuation::restore_frame_plan(
                 configuration,
                 manifest,
                 operation,
-                &frame.provider_request,
+                &provider_request,
                 digest,
             )
         };

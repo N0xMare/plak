@@ -466,7 +466,6 @@ impl Driver {
                 result_entry_ids.clone(),
                 provider_operation,
                 &provider_plan,
-                &response,
             ))
             .await;
             let execution = match execution {

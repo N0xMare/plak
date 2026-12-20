@@ -1066,7 +1066,7 @@ fn construction_identities(
             topology.session_id,
             topology.branch_id,
             match restored_frame {
-                Some(frame) => frame.provider_request.metadata().run_id(),
+                Some(frame) => frame.request_metadata.run_id(),
                 None => RunId::generate(builder.clock.as_ref(), builder.ids.as_ref())
                     .map_err(|err| AgentError::from_identity(&err))?,
             },

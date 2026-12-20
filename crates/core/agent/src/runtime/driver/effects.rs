@@ -354,9 +354,8 @@ impl Driver {
                     .map_err(|_| AgentError::from_store(crate::SessionStoreError::corrupt()))?,
                 attempt_id,
                 provider_operation: continuation.provider_operation,
-                provider_request: continuation.provider_plan.request().clone(),
+                request_metadata: continuation.provider_plan.request().metadata(),
                 provider_plan_digest: continuation.provider_plan.digest(),
-                provider_response: continuation.provider_response.clone(),
                 working,
                 steering: self
                     .steering

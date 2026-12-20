@@ -185,9 +185,11 @@ pub(in crate::runtime) struct AwaitEffectDecisionV1 {
     pub(in crate::runtime) request_anchor: Option<Digest>,
     pub(in crate::runtime) attempt_id: AttemptId,
     pub(in crate::runtime) provider_operation: OperationId,
-    pub(in crate::runtime) provider_request: ModelRequest,
+    // The paused round's request is rebuilt from the checkpoint the frame
+    // pauses at, and its response read from the attempt that holds it: the
+    // frame keeps only what neither records.
+    pub(in crate::runtime) request_metadata: plakous_model::RequestMetadata,
     pub(in crate::runtime) provider_plan_digest: Digest,
-    pub(in crate::runtime) provider_response: ModelResponse,
     pub(in crate::runtime) working: WorkingProjection,
     pub(in crate::runtime) steering: Vec<ContinuationSteering>,
     pub(in crate::runtime) slots: Vec<ContinuationToolSlot>,
@@ -200,6 +202,37 @@ pub(in crate::runtime) struct AwaitEffectDecisionV1 {
         crate::runtime::observation::budget::ObservationBudget,
     pub(in crate::runtime) model_admission_reference: ContinuationBindingReference,
     pub(in crate::runtime) policy_reference: ContinuationBindingReference,
+}
+
+impl AwaitEffectDecisionV1 {
+    /// The request the paused round sent: the checkpoint's stable prefix and
+    /// committed conversation, which a decision barrier leaves unchanged,
+    /// under the frame's request metadata. Its plan digest is checked by
+    /// [`restore_frame_plan`].
+    pub(in crate::runtime) fn provider_request(
+        &self,
+        manifest: &DriverState,
+    ) -> Result<ModelRequest, AgentError> {
+        ModelRequest::from_parts(
+            manifest.canonical().stable_prefix().clone(),
+            manifest.canonical().projection(),
+            self.request_metadata,
+        )
+        .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))
+    }
+
+    /// The response the paused round received, as its attempt recorded it.
+    pub(in crate::runtime) fn provider_response(
+        &self,
+        manifest: &DriverState,
+    ) -> Result<ModelResponse, AgentError> {
+        manifest
+            .ledger()
+            .operation(self.provider_operation.0)
+            .and_then(provider_outcome)
+            .and_then(|outcome| outcome.response().cloned())
+            .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))
+    }
 }
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
@@ -290,7 +323,6 @@ pub(in crate::runtime) struct DurableAgentConfig {
 pub(in crate::runtime) struct ToolBatchContinuation<'a> {
     pub(in crate::runtime) provider_operation: OperationId,
     pub(in crate::runtime) provider_plan: &'a ValidatedRequestPlan,
-    pub(in crate::runtime) provider_response: &'a ModelResponse,
     pub(in crate::runtime) calls: &'a [ToolCallBlock],
     pub(in crate::runtime) result_entry_ids: &'a [EntryId],
     pub(in crate::runtime) items: &'a [Option<ConversationItem>],

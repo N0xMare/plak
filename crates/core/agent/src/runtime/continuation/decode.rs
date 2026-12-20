@@ -67,7 +67,6 @@ pub(in crate::runtime) fn decode_restored_continuation(
                 && *attempt_id == frame.attempt_id
                 && *call_id == frame.decision.call_id()
         )
-        || frame.provider_response.plan_digest() != frame.provider_plan_digest
         || frame.working != WorkingProjection::default()
         || frame.model_admission_reference
             != ContinuationBindingReference::from(manifest.binding().admission().reference())
@@ -103,12 +102,9 @@ pub(in crate::runtime) fn decode_restored_continuation(
         manifest.provider_configuration(),
         manifest,
         frame.provider_operation,
-        &frame.provider_request,
+        &frame.provider_request(manifest)?,
         frame.provider_plan_digest,
     )?;
-    if frame.provider_response.validate_for_commit().is_err() {
-        return Err(AgentError::from_store(SessionStoreError::corrupt()));
-    }
     let provider_record = manifest
         .ledger()
         .operation(frame.provider_operation.0)
@@ -121,9 +117,25 @@ pub(in crate::runtime) fn decode_restored_continuation(
         } if *provider_turn == *turn_id && *attempt_id == frame.attempt_id
     ) || !provider_record.completed()
         || !provider_outcome(provider_record).is_some_and(|outcome| {
-            outcome.response() == Some(&frame.provider_response)
-                && outcome.decision == RoundDecision::ToolBatch
+            outcome.response().is_some_and(|response| {
+                response.plan_digest() == frame.provider_plan_digest
+                    && response.validate_for_commit().is_ok()
+            }) && outcome.decision == RoundDecision::ToolBatch
         })
+    {
+        return Err(AgentError::from_store(SessionStoreError::corrupt()));
+    }
+    // The frame no longer copies the response, so its slots must be exactly
+    // the calls the attempt's response holds, in order.
+    let response = frame.provider_response(manifest)?;
+    let calls = crate::runtime::operation_record::collect_local_calls(
+        &response,
+        &manifest.canonical().projection(),
+    )
+    .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
+    if calls
+        .into_iter()
+        .ne(frame.slots.iter().map(ContinuationToolSlot::call))
     {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));
     }

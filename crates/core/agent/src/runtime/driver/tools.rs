@@ -106,7 +106,6 @@ impl Driver {
         result_entry_ids: Vec<EntryId>,
         provider_operation: OperationId,
         provider_plan: &ValidatedRequestPlan,
-        provider_response: &ModelResponse,
     ) -> Result<ToolBatchResult, AgentError> {
         self.check_dispatch_allowed(command)?;
         let batch = ToolBatchInput {
@@ -116,7 +115,6 @@ impl Driver {
             result_entry_ids: &result_entry_ids,
             provider_operation,
             provider_plan,
-            provider_response,
         };
         let progress = ToolBatchProgress::settled(vec![None; calls.len()], Vec::new());
         Box::pin(self.continue_tool_batch(batch, progress, 0)).await
@@ -644,7 +642,6 @@ impl Driver {
             result_entry_ids,
             provider_operation,
             provider_plan,
-            provider_response,
             ..
         } = batch;
         if !progress.read_only.is_empty() {
@@ -659,7 +656,6 @@ impl Driver {
         let continuation = ToolBatchContinuation {
             provider_operation,
             provider_plan,
-            provider_response,
             calls,
             result_entry_ids,
             items: &progress.items,
@@ -1446,7 +1442,6 @@ pub(in crate::runtime::driver) struct ToolBatchInput<'a> {
     pub(in crate::runtime::driver) result_entry_ids: &'a [EntryId],
     pub(in crate::runtime::driver) provider_operation: OperationId,
     pub(in crate::runtime::driver) provider_plan: &'a ValidatedRequestPlan,
-    pub(in crate::runtime::driver) provider_response: &'a ModelResponse,
 }
 
 /// Source-ordered results, the pending read-only group and the batch's
