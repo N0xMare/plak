@@ -518,6 +518,13 @@ pub(crate) fn private_directory_at(
         Ok(()) | Err(rustix::io::Errno::EXIST) => {}
         Err(error) => return Err(error.into()),
     }
+    open_private_directory_at(parent, directory)
+}
+
+pub(crate) fn open_private_directory_at(
+    parent: impl std::os::fd::AsFd,
+    directory: &Path,
+) -> io::Result<File> {
     let handle = File::from(fs::openat(
         parent,
         directory,

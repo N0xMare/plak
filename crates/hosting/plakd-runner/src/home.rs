@@ -438,7 +438,14 @@ pub(crate) fn open_private_append(directory: &File, name: &Path) -> io::Result<F
             | OFlags::CLOEXEC,
         mode,
     )?;
-    let stat = fs::fstat(&file)?;
+    let file = File::from(file);
+    check_private_file(&file, name)?;
+    fs::fchmod(&file, mode)?;
+    Ok(file)
+}
+
+pub(crate) fn check_private_file(file: &File, name: &Path) -> io::Result<()> {
+    let stat = fs::fstat(file)?;
     if stat.st_uid != rustix::process::geteuid().as_raw()
         || fs::FileType::from_raw_mode(stat.st_mode) != fs::FileType::RegularFile
         || stat.st_nlink != 1
@@ -448,8 +455,7 @@ pub(crate) fn open_private_append(directory: &File, name: &Path) -> io::Result<F
             name.display()
         )));
     }
-    fs::fchmod(&file, mode)?;
-    Ok(file.into())
+    Ok(())
 }
 
 fn read_text_at(directory: &File, name: &str) -> io::Result<String> {

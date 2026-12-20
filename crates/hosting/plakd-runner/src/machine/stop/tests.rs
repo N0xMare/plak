@@ -9,7 +9,7 @@ fn daemon(builds: &Path, protocol: u32, mut program: Command) -> Child {
     let run = builds.join(format!("v{protocol}-0123456789ab/run"));
     std::fs::create_dir_all(&run).unwrap();
     let lock = run.join("s.lock");
-    let file = std::fs::File::create(&lock).unwrap();
+    let file = File::create(&lock).unwrap();
     file.lock().unwrap();
     let child = program.stdin(Stdio::from(file)).spawn().unwrap();
     drop(program);
@@ -19,7 +19,7 @@ fn daemon(builds: &Path, protocol: u32, mut program: Command) -> Child {
 
 fn stopped(builds: &Path, wait: Duration) -> (Result<()>, String) {
     let mut out = Vec::new();
-    let result = stop_daemons(builds, wait, &mut out);
+    let result = stop_daemons(builds.parent().unwrap(), wait, &mut out);
     (result, String::from_utf8(out).unwrap())
 }
 
@@ -30,13 +30,44 @@ fn sleeper() -> Command {
 }
 
 #[test]
+fn stop_refuses_links_to_another_runner_home() {
+    let root = tempfile::tempdir().unwrap();
+    let machine = |name| Machine {
+        home: root.path().join(name),
+        version: crate::protocol::VersionTriple::current("test", "debug"),
+        host_instance: String::new(),
+    };
+    let local = machine("local");
+    let other = machine("other");
+    let mut child = daemon(&other.runner_home().root().join("builds"), 11, sleeper());
+    let lock = Path::new("runner/builds/v11-0123456789ab/run/s.lock");
+    for part in lock.ancestors().filter(|path| !path.as_os_str().is_empty()) {
+        let link = local.home.join(part);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(other.home.join(part), &link).unwrap();
+        let result = stop(&local, &mut Vec::new());
+        assert!(child.try_wait().unwrap().is_none(), "{}", part.display());
+        assert!(result.is_err());
+        std::fs::remove_dir_all(&local.home).unwrap();
+    }
+    let link = local.home.join(lock);
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::fs::hard_link(other.home.join(lock), &link).unwrap();
+    assert!(stop(&local, &mut Vec::new()).is_err());
+    assert!(child.try_wait().unwrap().is_none());
+    std::fs::remove_file(link).unwrap();
+    stop(&other, &mut Vec::new()).unwrap();
+    assert!(!child.wait().unwrap().success());
+}
+
+#[test]
 fn stop_reads_the_pid_from_the_lock_it_checked() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("s.lock");
     std::fs::write(&path, "123").unwrap();
-    let holder = std::fs::File::open(&path).unwrap();
+    let holder = File::open(&path).unwrap();
     holder.lock().unwrap();
-    let file = std::fs::File::open(&path).unwrap();
+    let file = File::open(&path).unwrap();
     assert!(held(&file).unwrap());
     std::fs::rename(&path, root.path().join("old")).unwrap();
     std::fs::write(&path, "456").unwrap();
@@ -110,7 +141,7 @@ fn running_daemons_of_every_protocol_are_stopped() {
     result.unwrap();
     for protocol in [10, 11] {
         let lock = builds.join(format!("v{protocol}-0123456789ab/run/s.lock"));
-        assert!(!held(&std::fs::File::open(lock).unwrap()).unwrap());
+        assert!(!held(&File::open(lock).unwrap()).unwrap());
     }
     assert_eq!(
         out,
