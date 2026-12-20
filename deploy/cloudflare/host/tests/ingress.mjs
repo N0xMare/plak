@@ -71,6 +71,15 @@ export async function testIngress() {
                 const path = new URL(request.url).pathname;
                 assetPaths.push(path);
                 if (path === "/off-origin") return Response.redirect("https://other.example.test/");
+                if (path === "/userinfo") {
+                    const location = new URL("/index.html", request.url);
+                    location.username = "user";
+                    return new Response(null, { status: 308, headers: { location: location.href } });
+                }
+                if (path === "/blob") {
+                    const location = "blob:" + new URL(request.url).origin + "/index";
+                    return new Response(null, { status: 308, headers: { location } });
+                }
                 if (path === "/on-origin") return new Response(null, { status: 308, headers: { location: "/index.html" } });
                 if (path === "/service-worker.js") {
                     check(!request.headers.has("if-none-match"), "worker check must see the current asset");
@@ -221,6 +230,10 @@ export async function testIngress() {
     check(certReads === 1, "a warm isolate reuses the imported signing key");
     const offOrigin = await expect(route("/off-origin", browser, get), 404, "off-origin redirect");
     check(!offOrigin.headers.has("location"), "redirect target is not exposed");
+    for (const path of ["/userinfo", "/blob"]) {
+        const refused = await expect(route(path, browser, get), 404, "unsafe same-origin redirect " + path);
+        check(!refused.headers.has("location"), "unsafe redirect target is not exposed " + path);
+    }
     const onOrigin = await expect(route("/on-origin", browser, get), 308, "same-origin redirect");
     check(onOrigin.headers.get("location") === origin + "/index.html", "safe redirect retains location");
     // A reload of a client route reaches the assets fallback only after Access.
