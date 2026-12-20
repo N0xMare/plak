@@ -666,12 +666,30 @@ fn decision_runtime_binding_for(
 ) -> TestResult<SessionRuntimeBinding> {
     let (descriptor, authority) = scripted_authority(descriptor, account)?;
     let registry = one_tool_registry()?;
+    decision_binding(
+        workspace,
+        descriptor,
+        authority,
+        model,
+        registry,
+        LocalDurabilityDisposition::Ephemeral,
+    )
+}
+
+fn decision_binding(
+    workspace: Arc<WorkspacePolicy>,
+    descriptor: ResolvedModelDescriptor,
+    authority: RuntimeModelAuthority,
+    model: Arc<DecisionModel>,
+    registry: FrozenToolRegistry,
+    durability: LocalDurabilityDisposition,
+) -> TestResult<SessionRuntimeBinding> {
     let configured = crate::test_model::configured_model(
         model,
         descriptor,
         authority,
         registry.definitions().iter().cloned(),
-        LocalDurabilityDisposition::Ephemeral,
+        durability,
         OutputBoundDisposition::Enforced(
             NonZeroU32::new(128).ok_or("nonzero session output bound")?,
         ),
@@ -738,6 +756,18 @@ fn sqlite_test_sessions(path: &Path) -> TestResult<AgentSessions> {
 }
 
 fn one_tool_registry() -> TestResult<FrozenToolRegistry> {
+    probe_registry(
+        ToolEffect::ReadOnly,
+        Arc::new(plakous_test_support::ScriptedTool::new([
+            ToolOutcome::success_text("ok"),
+        ])),
+    )
+}
+
+fn probe_registry(
+    effect: ToolEffect,
+    tool: Arc<plakous_test_support::ScriptedTool>,
+) -> TestResult<FrozenToolRegistry> {
     let definition = ToolDefinition::new(
         ToolName::new("probe")?,
         "1.0.0",
@@ -751,17 +781,15 @@ fn one_tool_registry() -> TestResult<FrozenToolRegistry> {
         }))?,
         ToolOutputContract::portable_model_content(),
         ToolConcurrency::Serial,
-        ToolEffect::ReadOnly,
+        effect,
     )?;
     let mut registry = ToolRegistryBuilder::default();
     registry.register(ToolRegistration::new(
         RegisteredToolId::new("probe.registration")?,
         ToolExecutorId::new("probe.executor")?,
         plakous_tools::ToolExecutorBindingIdentity::new(1, &[b"probe.executor"])?,
-        definition.clone(),
-        Arc::new(plakous_test_support::ScriptedTool::new([
-            ToolOutcome::success_text("ok"),
-        ])),
+        definition,
+        tool,
     ))?;
     Ok(registry.freeze())
 }
@@ -2118,14 +2146,11 @@ async fn recover_effect_evidence_on_quiescent_session_returns_not_required() -> 
     Ok(())
 }
 
-#[tokio::test]
-async fn facade_open_restores_a_working_decision_and_cleans_driver_registration() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let descriptor = descriptor()?;
-    let account = b"decision-working-account";
-    let (descriptor, authority) = scripted_authority(descriptor, account)?;
-    let model = Arc::new(DecisionModel {
+fn decision_model(
+    descriptor: &ResolvedModelDescriptor,
+    authority: RuntimeModelAuthority,
+) -> TestResult<Arc<DecisionModel>> {
+    Ok(Arc::new(DecisionModel {
         scripted: Arc::new(
             plakous_test_support::ScriptedModel::new(descriptor.clone(), [])
                 .with_runtime_authority(authority)
@@ -2133,30 +2158,19 @@ async fn facade_open_restores_a_working_decision_and_cleans_driver_registration(
         ),
         calls: AtomicUsize::new(0),
         tool_call: 0,
-    });
-    let memory = memory_store()?;
-    let store = Probe::new(memory, Cut::DecisionRequired);
-    let sessions = AgentSessions::new(SessionBackend::from_store(
-        store.clone(),
-        RuntimeDurability::Disabled,
-    ))?;
-    let CreateSessionOutcome::Created { session, .. } = sessions
-        .create(CreateSessionRequest::new(
-            SessionOperationId::new("create:decision-working")?,
-            decision_runtime_binding_for(
-                Arc::clone(&workspace),
-                descriptor.clone(),
-                account,
-                Arc::clone(&model),
-            )?,
-        ))
-        .await?;
+    }))
+}
+
+async fn lose_owner_at_decision(
+    session: OpenedSession,
+    store: &Probe,
+) -> TestResult<(SessionLocator, TurnId)> {
     let original = session.agent().prompt("ask for a decision").await?;
     let original_turn = original.id();
-    let working = session.locator();
+    let session_id = session.locator().session_id();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if let Ok(rows) = store.open(working.session_id()).await
+            if let Ok(rows) = store.open(session_id).await
                 && DriverState::from_rows(&rows).is_ok_and(|head| {
                     matches!(
                         head.lifecycle(),
@@ -2185,9 +2199,140 @@ async fn facade_open_restores_a_working_decision_and_cleans_driver_registration(
         "{:?}",
         interrupted.outcome()
     );
-    assert_eq!(model.calls.load(Ordering::Acquire), 1);
+    let working = session.locator();
     let _ = session.release().await;
     store.resume_commits();
+    Ok((working, original_turn))
+}
+
+#[tokio::test]
+async fn a_replaced_workspace_root_refuses_a_decision_but_allows_abandonment() -> TestResult {
+    use crate::sessions::feed::{FeedTerminalOutcome, FeedTerminalRequest};
+    use plakous_agent::{AbandonedTurnClaim, AbandonmentCause};
+    use std::os::unix::fs::MetadataExt;
+
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("workspace");
+    std::fs::create_dir(&root)?;
+    let (descriptor, authority) = scripted_authority(descriptor()?, b"decision-root")?;
+    let model = decision_model(&descriptor, authority.clone())?;
+    let tool = Arc::new(plakous_test_support::ScriptedTool::new([
+        ToolOutcome::success_text("ok"),
+    ]));
+    let registry = probe_registry(ToolEffect::Mutating, tool.clone())?;
+    let binding = || -> TestResult<_> {
+        decision_binding(
+            Arc::new(WorkspacePolicy::host(&root, ".")?),
+            descriptor.clone(),
+            authority.clone(),
+            model.clone(),
+            registry.clone(),
+            LocalDurabilityDisposition::DurableRequired,
+        )
+    };
+    let store = Probe::new(
+        Arc::new(SqliteRowStore::open(
+            &directory.path().join("decision.sqlite3"),
+            MemoryStoreLimits::default(),
+        )?),
+        Cut::DecisionRequired,
+    );
+    let sessions = AgentSessions::new(SessionBackend::from_store(
+        store.clone(),
+        RuntimeDurability::Required,
+    ))?;
+    let CreateSessionOutcome::Created { session, .. } = sessions
+        .create(CreateSessionRequest::new(
+            SessionOperationId::new("create:root")?,
+            binding()?,
+        ))
+        .await?;
+    let (working, turn_id) = lose_owner_at_decision(session, &store).await?;
+
+    // Allocate the replacement before removing the original to prevent inode reuse.
+    let old = root.metadata()?;
+    let replacement = directory.path().join("replacement");
+    std::fs::create_dir(&replacement)?;
+    std::fs::rename(replacement, &root)?;
+    let new = root.metadata()?;
+    assert_ne!((old.dev(), old.ino()), (new.dev(), new.ino()));
+    let refused = sessions
+        .open(OpenSessionRequest::new(
+            SessionOperationId::new("open:root")?,
+            working,
+            binding()?,
+        ))
+        .await
+        .expect_err("a replacement root must not inherit the decision");
+    assert!(
+        refused
+            .to_string()
+            .contains("persisted tool authorization binding is not exact"),
+        "{refused}"
+    );
+    assert_eq!(tool.captured().len(), 0);
+
+    let OpenSessionOutcome::Opened { session, .. } = sessions
+        .open(
+            OpenSessionRequest::new(SessionOperationId::new("close:root")?, working, binding()?)
+                .closing_effect_decision_barriers(AbandonmentCause::ProcessLost),
+        )
+        .await?
+    else {
+        return Err("closing open left the decision pending".into());
+    };
+    let report = session
+        .agent()
+        .abandoned_turn()
+        .ok_or("missing abandonment")?;
+    assert_eq!(report.claim(), AbandonedTurnClaim::NothingStarted);
+    assert_eq!(report.cause(), AbandonmentCause::ProcessLost);
+    let terminal = session.locator();
+    let FeedTerminalOutcome::Terminal(read) = sessions
+        .feed_terminal(FeedTerminalRequest {
+            session: terminal.session_id(),
+            branch: terminal.branch_id(),
+            checkpoint: terminal.checkpoint_id(),
+            turn_id,
+        })
+        .await?
+    else {
+        return Err("missing terminal for the paused turn".into());
+    };
+    assert_eq!(read.abandoned_turn(), Some(report));
+    assert_eq!(model.calls.load(Ordering::Acquire), 1);
+    let next = session.agent().prompt("continue").await?.result().await?;
+    assert!(matches!(next.outcome(), TurnResultOutcome::Completed(_)));
+    session.release().await?;
+    assert_eq!(tool.captured().len(), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn facade_open_restores_a_working_decision_and_cleans_driver_registration() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let account = b"decision-working-account";
+    let (descriptor, authority) = scripted_authority(descriptor()?, account)?;
+    let model = decision_model(&descriptor, authority)?;
+    let store = Probe::new(memory_store()?, Cut::DecisionRequired);
+    let sessions = AgentSessions::new(SessionBackend::from_store(
+        store.clone(),
+        RuntimeDurability::Disabled,
+    ))?;
+    let CreateSessionOutcome::Created { session, .. } = sessions
+        .create(CreateSessionRequest::new(
+            SessionOperationId::new("create:decision-working")?,
+            decision_runtime_binding_for(
+                Arc::clone(&workspace),
+                descriptor.clone(),
+                account,
+                Arc::clone(&model),
+            )?,
+        ))
+        .await?;
+    let (working, original_turn) = lose_owner_at_decision(session, &store).await?;
+    assert_eq!(model.calls.load(Ordering::Acquire), 1);
 
     let open_operation = SessionOperationId::new("open:decision-working")?;
     let OpenSessionOutcome::RestoredWorking {

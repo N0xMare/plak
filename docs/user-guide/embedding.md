@@ -193,6 +193,13 @@ reserved for the runtime's unpaid continuation of a failed fold. External
 compaction submissions with it return a typed invalid-input refusal before
 writing the ledger.
 
+If your policy paused a tool for approval and the workspace root's device or
+inode changed, normal reopen refuses to restore the decision even at the
+same path. To abandon the turn without running the tool, use a new
+operation ID and `OpenSessionRequest::closing_effect_decision_barriers`
+with `AbandonmentCause::ProcessLost` after owner loss or `Interrupted` after
+a planned handoff.
+
 Take a turn's `TurnEvents` to stream observations; the final `TurnResult`, not
 an event, is terminal authority. Observation loss must not replace the result.
 `TurnResult::text()` returns the final response's concatenated text, if any.
