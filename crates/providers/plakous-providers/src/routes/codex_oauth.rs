@@ -29,7 +29,8 @@ pub const OPENAI_CHATGPT_ORIGIN: &str = "https://chatgpt.com/";
 pub const OPENAI_CODEX_RESPONSES_PROTOCOL_ID: &str = "openai.codex.responses";
 pub const OPENAI_CODEX_SUBSCRIPTION_ROUTE_ID: &str = "openai.codex_subscription";
 pub const OPENAI_CODEX_RESPONSES_PATH: &str = "/backend-api/codex/responses";
-pub const OPENAI_CODEX_REFERENCE_CLIENT_VERSION: &str = "0.177.3";
+pub const OPENAI_CODEX_REFERENCE_CLIENT_VERSION: &str = "0.177.4";
+const REVIEWED_UNIX: u64 = 1_797_724_800;
 pub const OPENAI_CODEX_COMPATIBILITY_PROFILE_ID: &str = "openai.codex.compat.2026-07-31.r1";
 pub const OPENAI_CODEX_SOURCE_REVISION: &str = "c4f2746c43a3ab87c2978657d7f2c274546e97fe";
 pub const CODEX_IMAGE_MODEL: &str = "gpt-image-2";
@@ -88,7 +89,7 @@ pub const CODEX_OAUTH: RouteSpec = RouteSpec {
         accounting_revision: "responses-exact-wire-accounting-v3",
         ..OPENAI_API.record
     },
-    review_due_unix: 1_797_033_600 + 90 * 86400,
+    review_due_unix: REVIEWED_UNIX + 90 * 86_400,
 };
 #[cfg(feature = "openai-native-auth")]
 static LITE: RouteSpec = RouteSpec {

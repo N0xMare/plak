@@ -61,7 +61,7 @@ pub struct CodexCatalogSnapshot {
 }
 impl CodexCatalogSnapshot {
     pub fn revision() -> String {
-        format!("58a34cdec07973026e933ce8ee6d436df11d22b9/{VERSION}")
+        format!("50c90d2e9294930c2a5ee77eb106498f1e2a096e/{VERSION}")
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

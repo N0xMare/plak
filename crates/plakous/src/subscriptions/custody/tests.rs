@@ -65,6 +65,7 @@ fn fixture_reply(request: &[u8]) -> (&'static str, Vec<u8>) {
 fn catalog_body() -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({"models": [{
         "slug": MODEL, "visibility": "list", "priority": 1,
+        "minimal_client_version": plakous_providers::routes::codex_oauth::OPENAI_CODEX_REFERENCE_CLIENT_VERSION,
         "supported_in_api": true, "tool_mode": "direct",
         "supported_reasoning_levels": [{"effort": "low"}],
         "shell_type": "shell_command", "input_modalities": ["text"],
@@ -634,7 +635,10 @@ async fn a_gateway_catalog_writes_no_host_or_gateway_snapshot() -> TestResult {
     let live = host.model_catalog(NativeProvider::Codex).await?;
     let requests = upstream.take();
     assert_eq!(requests.len(), 1);
-    assert!(requests[0].starts_with(b"GET /backend-api/codex/models?"));
+    assert!(
+        requests[0]
+            .starts_with(b"GET /backend-api/codex/models?client_version=0.177.4 HTTP/1.1\r\n")
+    );
     assert!(live.models().iter().any(|model| model.exact_id() == MODEL));
     assert_eq!(live.publication_skipped(), None);
     assert!(!host_state.exists());

@@ -542,7 +542,7 @@ impl LineSettings {
 }
 
 /// The OpenAI API models enrolled as `CodeModeOnly`: the reviewed API
-/// models, each `code_mode_only` in the Codex `rust-v0.177.3` reference
+/// models, each `code_mode_only` in the Codex `rust-v0.177.4` reference
 /// catalog. An API key reads no authenticated catalog, so this table is the
 /// row's tool mode; `plakous-default` binds such a row to `code-mode-js`.
 pub const OPENAI_API_CODE_MODE_ONLY: &[&str] = &[

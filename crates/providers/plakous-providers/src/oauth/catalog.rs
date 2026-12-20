@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-const CODEX_VERSION: &str = "0.177.3";
+const CODEX_VERSION: &str = "0.177.4";
 pub(crate) const TTL: u64 = 6 * 60 * 60;
 pub(crate) const LIMIT: usize = 2 * 1024 * 1024;
 

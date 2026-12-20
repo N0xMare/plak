@@ -17,7 +17,7 @@ pub const CODEX_OAUTH_PROFILE: CompatibilityProfile = CompatibilityProfile {
     source_revision: SOURCE,
     secondary_source_revision: None,
     notice_revision: "openai.codex.compat.notice.2026-07-31.r1",
-    reviewed_at: 1_797_033_600,
+    reviewed_at: super::REVIEWED_UNIX,
     review_due_at: CODEX_OAUTH.review_due_unix,
     kill_switch_revision: "openai.codex.compat.kill.2026-07-31.r1",
     killed: false,
