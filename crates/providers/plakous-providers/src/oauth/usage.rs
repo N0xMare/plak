@@ -81,7 +81,7 @@ fn claude_headers() -> HeaderMap {
     let mut headers = headers("claude");
     for (name, value) in [
         ("content-type", "application/json"),
-        ("user-agent", "claude-cli/2.1.341 (external, cli)"),
+        ("user-agent", "claude-cli/2.1.346 (external, cli)"),
         ("anthropic-beta", "oauth-2025-04-20"),
         ("anthropic-dangerous-direct-browser-access", "true"),
         ("x-app", "cli"),
