@@ -5,9 +5,9 @@ anthropic-beta: claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-
 user-agent: claude-cli/2.1.341 (external, cli)
 anthropic-dangerous-direct-browser-access: true
 x-app: cli
-x-stainless-arch: x64
+x-stainless-arch: <arch>
 x-stainless-lang: js
-x-stainless-os: Linux
+x-stainless-os: <os>
 x-stainless-package-version: 0.128.0
 x-stainless-retry-count: 0
 x-stainless-runtime: node
@@ -29,9 +29,9 @@ anthropic-beta: claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-
 user-agent: claude-cli/2.1.341 (external, cli)
 anthropic-dangerous-direct-browser-access: true
 x-app: cli
-x-stainless-arch: x64
+x-stainless-arch: <arch>
 x-stainless-lang: js
-x-stainless-os: Linux
+x-stainless-os: <os>
 x-stainless-package-version: 0.128.0
 x-stainless-retry-count: 0
 x-stainless-runtime: node

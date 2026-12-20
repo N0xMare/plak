@@ -1,10 +1,12 @@
 //! Golden files: normalization, comparison and blessing.
 //!
-//! A golden records only portable bytes. Three things are rewritten before
+//! A golden records only portable bytes. Four things are rewritten before
 //! comparison, and nothing else:
 //!
 //! - a credential value the harness injected becomes `<credential:NAME>`,
 //!   where `NAME` is the header (field) that carried it;
+//! - Stainless architecture and OS labels become placeholders after checking
+//!   their exact values against the build target;
 //! - a loopback authority (`127.0.0.1:PORT`) becomes `<loopback>`, and this
 //!   crate's version becomes `<version>`, so a release bump keeps every
 //!   golden;
@@ -101,6 +103,23 @@ pub fn requests(captured: &[Vec<u8>], secrets: &[&str]) -> TestResult<String> {
             let value = value.trim_start();
             let value = if secrets.iter().any(|secret| value.contains(secret)) {
                 format!("<credential:{}>", name.to_ascii_lowercase())
+            } else if name == "x-stainless-arch" {
+                let arch = match std::env::consts::ARCH {
+                    "x86_64" => "x64",
+                    "aarch64" => "arm64",
+                    other => other,
+                };
+                assert_eq!(value, arch, "{name}");
+                "<arch>".to_owned()
+            } else if name == "x-stainless-os" {
+                let os = match std::env::consts::OS {
+                    "linux" => "Linux",
+                    "macos" => "MacOS",
+                    "windows" => "Windows",
+                    other => other,
+                };
+                assert_eq!(value, os, "{name}");
+                "<os>".to_owned()
             } else {
                 canon.text(value)
             };
