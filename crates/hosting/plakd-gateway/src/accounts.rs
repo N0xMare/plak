@@ -716,11 +716,9 @@ impl GatewayAccounts {
             return Err(AdminRefusal::Unavailable {});
         }
         // Both explicit replacement and ordinary login can retire a record.
-        let keep_account = match (caller.is_local_admin(), status.stored()) {
-            (true, _) | (_, Stored::Absent) => false,
-            (false, Stored::Usable(_)) => true,
-            (false, Stored::Unusable) => return Err(AdminRefusal::LocalAdminRequired {}),
-        };
+        if !caller.is_local_admin() && matches!(status.stored(), Stored::Unusable) {
+            return Err(AdminRefusal::LocalAdminRequired {});
+        }
         if status.credential == Some(NativeAuthStatus::WrittenByNewerBuild) {
             if !replace_newer {
                 return Err(AdminRefusal::WrittenByNewerBuild {});
@@ -730,20 +728,30 @@ impl GatewayAccounts {
             })
             .map_err(rejected)?;
         }
-        let mut pending = self
-            .call_store(account, |subscriptions, provider| async move {
-                subscriptions
-                    .acknowledge_exact(provider, notice_revision)
-                    .await?;
+        #[cfg(test)]
+        if let Some(hook) = tests::AFTER_PREFLIGHT.take() {
+            hook();
+        }
+        self.call_store(account, |subscriptions, provider| async move {
+            subscriptions
+                .acknowledge_exact(provider, notice_revision)
+                .await?;
+            if caller.is_local_admin() {
                 subscriptions
                     .begin_login(provider, NativeLoginMode::Remote)
                     .await
-            })
-            .map_err(rejected)?;
-        if keep_account {
-            pending.keep_signed_in_account();
-        }
-        Ok(pending)
+            } else {
+                subscriptions
+                    .begin_login_preserving_account(provider, NativeLoginMode::Remote)
+                    .await
+            }
+        })
+        .map_err(|error| match error {
+            AccountError::Subscription(NativeSubscriptionError::AccountReplacementRefused) => {
+                AdminRefusal::LocalAdminRequired {}
+            }
+            _ => rejected(error),
+        })
     }
 
     fn login_complete(
@@ -1079,13 +1087,44 @@ mod tests {
         );
     }
 
+    thread_local! {
+        pub(super) static AFTER_PREFLIGHT: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    }
+
     #[test]
-    fn only_local_login_can_retire_an_unusable_record_and_warns() {
+    fn remote_login_cannot_retire_a_refresh_quarantined_after_preflight() {
+        use plakous::auth::{
+            CredentialSlotId, PrivateCredentialStore, SubscriptionIntegrationProfileId,
+        };
+        let (_dir, home) = crate::tests::home();
+        let (mut accounts, path) = seeded_claude(&home);
+        let notice = NativeSubscriptions::notice(NativeProvider::Claude).unwrap();
+        let store = PrivateCredentialStore::open_slot(
+            &path,
+            SubscriptionIntegrationProfileId::new(notice.profile_id()).unwrap(),
+            CredentialSlotId::new("primary").unwrap(),
+        )
+        .unwrap();
+        let claim = store
+            .begin_refresh(&store.load().unwrap().unwrap())
+            .unwrap()
+            .start();
+        let before = store.load().unwrap();
+        AFTER_PREFLIGHT.set(Some(Box::new(move || drop(claim))));
+        let caller =
+            Principal::Caller(plakous::gateway::protocol::scope::CallerId::new("remote").unwrap());
+        let response =
+            accounts.login_start(&caller, account("claude"), notice.notice_revision(), false);
+        assert!(AFTER_PREFLIGHT.take().is_none());
+        assert_eq!(store.load().unwrap(), before);
+        assert_eq!(response, refused(AdminRefusal::LocalAdminRequired {}));
+    }
+
+    fn seeded_claude(home: &AccountHome) -> (GatewayAccounts, std::path::PathBuf) {
         use crate::tests::gateway_seed;
         use plakd_accounts::home::SecretHome as _;
 
-        let (_dir, home) = crate::tests::home();
-        let mut accounts = crate::tests::open_accounts(&home);
+        let mut accounts = crate::tests::open_accounts(home);
         let state = home.home().join("state");
         let provider = NativeProvider::Claude;
         let notice = NativeSubscriptions::notice(provider).unwrap();
@@ -1096,6 +1135,14 @@ mod tests {
                 plakous::model::Timestamp::new(notice.reviewed_at() + 60, 0).unwrap(),
             ),
         ));
+        (accounts, path)
+    }
+
+    #[test]
+    fn only_local_login_can_retire_an_unusable_record_and_warns() {
+        let (_dir, home) = crate::tests::home();
+        let (mut accounts, path) = seeded_claude(&home);
+        let notice = NativeSubscriptions::notice(NativeProvider::Claude).unwrap();
         let caller =
             Principal::Caller(plakous::gateway::protocol::scope::CallerId::new("remote").unwrap());
         let mut record: serde_json::Value =

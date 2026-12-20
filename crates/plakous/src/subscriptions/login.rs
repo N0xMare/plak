@@ -117,16 +117,6 @@ impl PendingNativeLogin {
         self.inner.instructions()
     }
 
-    /// Holds this login to the provider account the slot's record named when
-    /// the login started: when the new login names another account,
-    /// completion fails with
-    /// [`NativeSubscriptionError::AccountReplacementRefused`] before the
-    /// record is written. Call it only for a slot that was signed in, or
-    /// unusable, when the login began; an empty slot has no account to keep.
-    pub fn keep_signed_in_account(&mut self) {
-        self.inner.keep_signed_in_account();
-    }
-
     /// Validates a paste without consuming pending authority or provider I/O.
     ///
     /// # Errors
@@ -287,18 +277,61 @@ impl NativeSubscriptions {
         provider: NativeProvider,
         mode: NativeLoginMode,
     ) -> Result<PendingNativeLogin, NativeSubscriptionError> {
+        self.begin_login_with_policy(provider, mode, true).await
+    }
+
+    /// Starts a login into a vacant slot or for the same provider account.
+    ///
+    /// # Errors
+    /// As for [`Self::begin_login`], but refuses to retire a login or clear recovery.
+    pub async fn begin_login_preserving_account(
+        &self,
+        provider: NativeProvider,
+        mode: NativeLoginMode,
+    ) -> Result<PendingNativeLogin, NativeSubscriptionError> {
+        self.begin_login_with_policy(provider, mode, false).await
+    }
+
+    async fn begin_login_with_policy(
+        &self,
+        provider: NativeProvider,
+        mode: NativeLoginMode,
+        allow_retirement: bool,
+    ) -> Result<PendingNativeLogin, NativeSubscriptionError> {
         route!(
             provider,
             {
                 let lock = self.acquire_compatibility_lock(provider).await?;
-                let replaced_unusable = self.retire_unusable_login(provider, &lock).await?;
-                let pending = super::vertical::require_vertical(provider)?
+                let (replaced_unusable, keep_account) = if allow_retirement {
+                    (self.retire_unusable_login(provider, &lock).await?, false)
+                } else {
+                    let keep = match self.status_unlocked(provider).await {
+                        Ok(status) => match status.credential() {
+                            NativeAuthStatus::SignedOut | NativeAuthStatus::Revoked => false,
+                            NativeAuthStatus::Ready
+                            | NativeAuthStatus::RefreshRequired
+                            | NativeAuthStatus::Refreshing => true,
+                            _ => return Err(NativeSubscriptionError::AccountReplacementRefused),
+                        },
+                        Err(
+                            NativeSubscriptionError::CredentialProfileChanged
+                            | NativeSubscriptionError::CredentialWrittenByNewerBuild,
+                        ) => return Err(NativeSubscriptionError::AccountReplacementRefused),
+                        Err(error) => return Err(error),
+                    };
+                    (false, keep)
+                };
+                let mut pending = super::vertical::require_vertical(provider)?
                     .begin_login(self, mode, replaced_unusable)
                     .await?;
+                if keep_account {
+                    pending.inner.keep_signed_in_account();
+                }
                 lock.verify()?;
                 Ok(pending)
             },
-            mode
+            mode,
+            allow_retirement
         )
     }
 
