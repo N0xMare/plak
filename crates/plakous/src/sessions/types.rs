@@ -1,12 +1,10 @@
 //! Typed session requests, outcomes and read-only reports.
 
 use super::{
-    AgentSessionsError, BranchId, CheckpointId, CompactionSummary, ContextStatus, Digest,
-    DriverState, DurableSessionAddress, EffectiveProviderConfigurationId, FromStr,
-    MAX_OPERATION_ID_BYTES, ModelAdapterProfileId, ModelFamilyId, ModelId, OpenedSession,
-    ProtocolId, RecoveredTurnHandle, RecoveryAction, RecoveryObligation, RouteId, RuntimeLifecycle,
-    SelectedProviderConfigurationId, SessionId, SessionRuntimeBinding, Timestamp, ToolExecutorId,
-    ToolOutcome, WorkingRecoveryPhase, fmt,
+    AgentSessionsError, CompactionSummary, ContextStatus, Digest, DriverState,
+    EffectiveProviderConfigurationId, FromStr, MAX_OPERATION_ID_BYTES, ModelId, OpenedSession,
+    ProtocolId, RecoveredTurnHandle, RouteId, RuntimeLifecycle, SelectedProviderConfigurationId,
+    SessionId, SessionRuntimeBinding, ToolExecutorId, ToolOutcome, fmt,
 };
 use plakous_agent::UserInput;
 mod binding;
@@ -21,47 +19,10 @@ use plakous_agent::internal::FeedSeq;
 #[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SessionOperationId(String);
 
-/// Exact current session, branch, and checkpoint address.
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-#[allow(
-    clippy::struct_field_names,
-    reason = "the suffix distinguishes three opaque identity domains in the wire tuple"
-)]
-pub struct SessionLocator {
-    pub(super) session_id: SessionId,
-    pub(super) branch_id: BranchId,
-    pub(super) checkpoint_id: CheckpointId,
-}
-
-impl SessionLocator {
-    pub(super) const fn from_durable(address: DurableSessionAddress) -> Self {
-        Self::new(
-            address.session_id(),
-            address.branch_id(),
-            address.checkpoint_id(),
-        )
-    }
-
-    pub(super) const fn durable(self) -> DurableSessionAddress {
-        DurableSessionAddress::new(self.session_id, self.branch_id, self.checkpoint_id)
-    }
-}
-
-fn parse_locator_part<T>(part: Option<&str>) -> Result<T, AgentSessionsError>
-where
-    T: FromStr,
-{
-    part.ok_or_else(invalid_locator)?
-        .parse()
-        .map_err(|_| invalid_locator())
-}
-
-fn invalid_locator() -> AgentSessionsError {
-    AgentSessionsError::new(
-        AgentSessionsErrorKind::InvalidInput,
-        "session locator is not three valid opaque identities",
-    )
-}
+pub use plakous_agent::internal::{
+    RecoveryAction as SessionRecoveryAction, SessionLocator,
+    WorkingRecoveryPhase as SessionRecoveryPhase,
+};
 
 /// Request to atomically create and attach one durable session.
 #[derive(Debug)]
@@ -204,86 +165,18 @@ pub struct SessionTargetBinding {
     pub(super) account_binding: Digest,
 }
 
-/// Redaction-safe exact historical model binding.
-#[derive(Clone, Eq, PartialEq)]
+/// Protocol of the historical model binding.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionBindingReport {
     pub(super) protocol: ProtocolId,
-    pub(super) route: RouteId,
-    pub(super) model: ModelId,
-    pub(super) reported_model: Option<ModelId>,
-    pub(super) model_family: Option<ModelFamilyId>,
-    pub(super) adapter: ModelAdapterProfileId,
-    pub(super) binding: Digest,
-    pub(super) selected_provider_configuration: SelectedProviderConfigurationId,
-    pub(super) effective_provider_configuration: EffectiveProviderConfigurationId,
-    pub(super) descriptor_evidence: Digest,
-    pub(super) account_authority: String,
-    pub(super) account_reference: String,
-    pub(super) account_revision: u64,
-    pub(super) profile_authority: String,
-    pub(super) profile_reference: String,
-    pub(super) profile_revision: u64,
-    pub(super) admission_observed_at: Timestamp,
-    pub(super) admission_valid_until: Option<Timestamp>,
-    pub(super) admission_evidence: Digest,
 }
 
 impl SessionBindingReport {
     pub(super) fn from_checkpoint(checkpoint: &DriverState) -> Self {
-        let binding = checkpoint.binding();
-        let configuration = checkpoint.provider_configuration();
         Self {
-            protocol: binding.protocol().clone(),
-            route: binding.route().clone(),
-            model: binding.requested_model().clone(),
-            reported_model: binding.reported_model().cloned(),
-            model_family: binding.model_family().cloned(),
-            adapter: binding.adapter().clone(),
-            binding: binding.model_binding(),
-            selected_provider_configuration: configuration.selected_identity(),
-            effective_provider_configuration: configuration.effective_identity(),
-            descriptor_evidence: binding.descriptor().integrity(),
-            account_authority: binding.account().authority().to_owned(),
-            account_reference: binding.account().subject().to_owned(),
-            account_revision: binding.account().revision(),
-            profile_authority: binding.profile().authority().to_owned(),
-            profile_reference: binding.profile().subject().to_owned(),
-            profile_revision: binding.profile().revision(),
-            admission_observed_at: binding.admission().observed_at(),
-            admission_valid_until: binding.admission().valid_until(),
-            admission_evidence: binding.admission().evidence().integrity(),
+            protocol: checkpoint.binding().protocol().clone(),
         }
     }
-}
-
-/// Closed public recovery phase.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum SessionRecoveryPhase {
-    /// Provider/command dispatch evidence is unresolved.
-    DispatchEvidence,
-    /// Approval/tool effect evidence is unresolved.
-    EffectReconciliation,
-    /// Proven outcomes await terminal folding.
-    Finalization,
-    /// A proven pre-dispatch effect decision can be restored exactly.
-    EffectDecision,
-}
-
-/// Closed public recovery action.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum SessionRecoveryAction {
-    /// Obtain provider-owned evidence for the exact attempt.
-    ProviderEvidenceRequired,
-    /// Obtain executor-owned evidence for the exact effect.
-    EffectEvidenceRequired,
-    /// Terminalize only with exact proof of non-dispatch.
-    ProvenNotDispatched,
-    /// Fold an already proven outcome.
-    FinalizationRequired,
-    /// Restore only the exact pre-dispatch control-plane decision capability.
-    RestoreEffectDecision,
 }
 
 /// One exact unresolved operation report.
@@ -315,35 +208,18 @@ impl RecoveryRequiredReport {
         else {
             return None;
         };
-        let obligations = obligations.iter().copied().map(obligation_report).collect();
+        let obligations = obligations
+            .iter()
+            .map(|obligation| RecoveryObligationReport {
+                operation_id: obligation.operation_id(),
+                action: obligation.action(),
+            })
+            .collect();
         Some(Self {
             locator,
-            phase: recovery_phase_report(*recovery_phase),
+            phase: *recovery_phase,
             obligations,
         })
-    }
-}
-
-pub(super) fn recovery_phase_report(phase: WorkingRecoveryPhase) -> SessionRecoveryPhase {
-    match phase {
-        WorkingRecoveryPhase::DispatchEvidence => SessionRecoveryPhase::DispatchEvidence,
-        WorkingRecoveryPhase::EffectReconciliation => SessionRecoveryPhase::EffectReconciliation,
-        WorkingRecoveryPhase::Finalization => SessionRecoveryPhase::Finalization,
-        WorkingRecoveryPhase::EffectDecision => SessionRecoveryPhase::EffectDecision,
-    }
-}
-
-pub(super) fn obligation_report(obligation: RecoveryObligation) -> RecoveryObligationReport {
-    let action = match obligation.action() {
-        RecoveryAction::ProviderEvidenceRequired => SessionRecoveryAction::ProviderEvidenceRequired,
-        RecoveryAction::EffectEvidenceRequired => SessionRecoveryAction::EffectEvidenceRequired,
-        RecoveryAction::ProvenNotDispatched => SessionRecoveryAction::ProvenNotDispatched,
-        RecoveryAction::FinalizationRequired => SessionRecoveryAction::FinalizationRequired,
-        RecoveryAction::RestoreEffectDecision => SessionRecoveryAction::RestoreEffectDecision,
-    };
-    RecoveryObligationReport {
-        operation_id: obligation.operation_id(),
-        action,
     }
 }
 

@@ -740,7 +740,7 @@ fn recovery_report(
         SessionRecoveryPhase::DispatchEvidence => "dispatch_evidence",
         SessionRecoveryPhase::EffectReconciliation => "effect_reconciliation",
         SessionRecoveryPhase::Finalization => "finalization",
-        _ => "unknown",
+        SessionRecoveryPhase::EffectDecision => "effect_decision",
     };
     let obligations = recovery
         .obligations()
@@ -751,7 +751,7 @@ fn recovery_report(
                 SessionRecoveryAction::EffectEvidenceRequired => "effect_evidence_required",
                 SessionRecoveryAction::ProvenNotDispatched => "proven_not_dispatched",
                 SessionRecoveryAction::FinalizationRequired => "finalization_required",
-                _ => "unknown",
+                SessionRecoveryAction::RestoreEffectDecision => "restore_effect_decision",
             };
             (obligation.operation_id(), action.to_owned())
         })

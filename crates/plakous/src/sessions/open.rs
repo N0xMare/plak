@@ -1,8 +1,8 @@
 use super::{
     AgentErrorKind, AgentSessions, AgentSessionsError, AgentSessionsErrorKind,
-    CreateSessionOutcome, CreateSessionRequest, DurableRuntimeOpen, DurableSessionAddress,
-    DurableSessionRuntime, OpenSessionOutcome, OpenSessionRequest, SessionLocator,
-    SessionOperationId, agent_store_origin, runtime_can_restore_phase, runtime_error,
+    CreateSessionOutcome, CreateSessionRequest, DurableRuntimeOpen, DurableSessionRuntime,
+    OpenSessionOutcome, OpenSessionRequest, SessionLocator, SessionOperationId, agent_store_origin,
+    runtime_can_restore_phase, runtime_error,
 };
 
 impl AgentSessions {
@@ -21,7 +21,6 @@ impl AgentSessions {
         self.runtime
             .accepted_create(operation_id.as_str())
             .await
-            .map(|address| address.map(SessionLocator::from_durable))
             .map_err(|error| runtime_error(&error))
     }
 
@@ -34,7 +33,6 @@ impl AgentSessions {
         operation_id: &SessionOperationId,
     ) -> Result<SessionLocator, AgentSessionsError> {
         DurableSessionRuntime::genesis_address_for(operation_id.as_str())
-            .map(SessionLocator::from_durable)
             .map_err(|error| runtime_error(&error))
     }
 
@@ -165,14 +163,9 @@ impl AgentSessions {
         // another open of the same session even with a different operation ID.
         let _reservation = self.drivers.reserve(&operation_id)?;
         let _session = self.drivers.reserve_session(locator.session_id)?;
-        let address = DurableSessionAddress::new(
-            locator.session_id,
-            locator.branch_id,
-            locator.checkpoint_id,
-        );
         match Box::pin(
             self.runtime
-                .open(operation_id.as_str(), address, runtime.builder),
+                .open(operation_id.as_str(), locator, runtime.builder),
         )
         .await
         {

@@ -4,7 +4,7 @@
 //! row store, writer generation, and backend representation
 //! remain private to this service.
 //!
-//! Low-level persistence and the private driver locator are deliberately
+//! Low-level persistence is deliberately
 //! absent. Fork and rebind publication is read from the change feed, not a
 //! separate cross-store receipt reconciliation API.
 
@@ -22,17 +22,15 @@ use plakous_agent::internal::facade_support::{
 use plakous_agent::internal::rows::{OpenedRows, RowStore, SessionState};
 use plakous_agent::internal::{
     ArchiveSession, DeleteSession, DurableEffectEvidenceRecoveryOutcome,
-    DurableEffectEvidenceRecoveryRequest, DurableRuntimeOpen, DurableSessionAddress,
-    DurableSessionRuntime, RecoveryAction, RecoveryObligation, RuntimeLifecycle,
-    WorkingRecoveryPhase,
+    DurableEffectEvidenceRecoveryRequest, DurableRuntimeOpen, DurableSessionRuntime,
+    RuntimeLifecycle,
 };
 use plakous_agent::{
     Agent, AgentBuilder, AgentError, AgentErrorKind, RecoveredTurnHandle, UserInput,
 };
 use plakous_model::{
-    BranchId, CallId, CheckpointId, ContextStatus, Digest, EffectiveProviderConfigurationId,
-    ModelAdapterProfileId, ModelFamilyId, ModelId, ProtocolId, RouteId,
-    SelectedProviderConfigurationId, SessionId, Timestamp, ToolName,
+    CallId, ContextStatus, Digest, EffectiveProviderConfigurationId, ModelAdapterProfileId,
+    ModelId, ProtocolId, RouteId, SelectedProviderConfigurationId, SessionId, ToolName,
 };
 use plakous_tools::{ToolExecutorId, ToolOutcome};
 
@@ -100,6 +98,7 @@ mod types;
 pub use attached::OpenedSession;
 pub use error::{AgentSessionsError, SessionStoreAdmission, SessionStorePressure};
 use error::{runtime_error, store_error};
+pub use plakous_agent::internal::InvalidSessionLocator;
 use registry::{DriverRegistry, SessionBranchKey};
 pub use types::{
     AgentSessionsErrorKind, ArchiveSessionReport, CompactReason, CompactSessionOutcome,
@@ -439,9 +438,8 @@ fn validate_compaction_operation_id(
 
 fn validate_compaction_source(
     expected: SessionLocator,
-    source: DurableSessionAddress,
+    source: SessionLocator,
 ) -> Result<SessionLocator, AgentSessionsError> {
-    let source = SessionLocator::from_durable(source);
     if source != expected {
         return Err(AgentSessionsError::new(
             AgentSessionsErrorKind::Integrity,
@@ -453,11 +451,10 @@ fn validate_compaction_source(
 
 fn validate_compaction_publication(
     expected: SessionLocator,
-    source: DurableSessionAddress,
-    target: DurableSessionAddress,
+    source: SessionLocator,
+    target: SessionLocator,
 ) -> Result<(SessionLocator, SessionLocator), AgentSessionsError> {
     let source = validate_compaction_source(expected, source)?;
-    let target = SessionLocator::from_durable(target);
     if (target.session_id, target.branch_id) != (expected.session_id, expected.branch_id) {
         return Err(AgentSessionsError::new(
             AgentSessionsErrorKind::Integrity,

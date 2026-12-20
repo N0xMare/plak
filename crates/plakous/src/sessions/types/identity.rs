@@ -1,7 +1,6 @@
 use super::{
-    AgentSessionsError, AgentSessionsErrorKind, BranchId, CheckpointId, FromStr,
-    MAX_OPERATION_ID_BYTES, SessionId, SessionLocator, SessionOperationId, fmt, invalid_locator,
-    parse_locator_part,
+    AgentSessionsError, AgentSessionsErrorKind, FromStr, MAX_OPERATION_ID_BYTES,
+    SessionOperationId, fmt,
 };
 
 impl SessionOperationId {
@@ -54,61 +53,5 @@ impl FromStr for SessionOperationId {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         Self::new(value)
-    }
-}
-
-impl SessionLocator {
-    /// Creates an exact semantic locator.
-    #[must_use]
-    pub const fn new(
-        session_id: SessionId,
-        branch_id: BranchId,
-        checkpoint_id: CheckpointId,
-    ) -> Self {
-        Self {
-            session_id,
-            branch_id,
-            checkpoint_id,
-        }
-    }
-    /// Returns the session identity.
-    #[must_use]
-    pub const fn session_id(self) -> SessionId {
-        self.session_id
-    }
-    /// Returns the independent branch identity.
-    #[must_use]
-    pub const fn branch_id(self) -> BranchId {
-        self.branch_id
-    }
-    /// Returns the exact immutable checkpoint identity.
-    #[must_use]
-    pub const fn checkpoint_id(self) -> CheckpointId {
-        self.checkpoint_id
-    }
-}
-
-impl fmt::Display for SessionLocator {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "{}/{}/{}",
-            self.session_id, self.branch_id, self.checkpoint_id
-        )
-    }
-}
-
-impl FromStr for SessionLocator {
-    type Err = AgentSessionsError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        let mut parts = value.split('/');
-        let session_id = parse_locator_part(parts.next())?;
-        let branch_id = parse_locator_part(parts.next())?;
-        let checkpoint_id = parse_locator_part(parts.next())?;
-        if parts.next().is_some() {
-            return Err(invalid_locator());
-        }
-        Ok(Self::new(session_id, branch_id, checkpoint_id))
     }
 }

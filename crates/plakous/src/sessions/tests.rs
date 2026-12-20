@@ -44,9 +44,9 @@ fn export_requires_terminal_process_evidence() {
 use crate::sessions::store::{MemoryStoreLimits, SqliteRowStore};
 use plakous_agent::{AgentRequestPolicy, TurnResultOutcome};
 use plakous_model::{
-    Actor, Capability, CapabilityConstraints, CapabilitySet, ContentBlock, ContextStatusKind,
-    ConversationItem, DigestDomain, EntryId, FactProvenance, FactSource, FeatureSupport,
-    FinishDetails, FinishReason, FixedClock, GenerationLimits, LanguageModel,
+    Actor, BranchId, Capability, CapabilityConstraints, CapabilitySet, CheckpointId, ContentBlock,
+    ContextStatusKind, ConversationItem, DigestDomain, EntryId, FactProvenance, FactSource,
+    FeatureSupport, FinishDetails, FinishReason, FixedClock, GenerationLimits, LanguageModel,
     LocalDurabilityDisposition, ModelAdapterProfileId, ModelError, ModelErrorKind, ModelFamilyId,
     ModelPreparationContext, ModelPreparationError, ModelPreparationErrorKind, ModelResponse,
     OutputBoundDisposition, PreparedCallRecord, PreparedModelCall, Provenance, ReasoningPolicy,
@@ -1752,12 +1752,14 @@ fn operation_and_locator_are_portable_and_exact() -> Result<(), Box<dyn std::err
     assert!(SessionOperationId::new("x".repeat(MAX_OPERATION_ID_BYTES)).is_ok());
     assert!(SessionOperationId::new("x".repeat(MAX_OPERATION_ID_BYTES + 1)).is_err());
 
-    let locator: SessionLocator = concat!(
+    let wire = concat!(
         "00000000-0000-0000-0000-000000000001/",
         "00000000-0000-0000-0000-000000000002/",
         "00000000-0000-0000-0000-000000000003"
-    )
-    .parse()?;
+    );
+    let locator: SessionLocator = wire.parse()?;
+    assert_eq!(locator.to_string(), wire);
+    assert!(format!("{wire}/").parse::<SessionLocator>().is_err());
     assert_eq!(locator.to_string().parse::<SessionLocator>()?, locator);
     assert!("not/a/locator".parse::<SessionLocator>().is_err());
     assert!(

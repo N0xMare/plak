@@ -36,40 +36,6 @@ impl Default for StoreTimeouts {
     }
 }
 
-impl DurableSessionAddress {
-    /// Creates an exact session, branch, and immutable-checkpoint address.
-    #[must_use]
-    pub const fn new(
-        session_id: SessionId,
-        branch_id: BranchId,
-        checkpoint_id: CheckpointId,
-    ) -> Self {
-        Self {
-            session_id,
-            branch_id,
-            checkpoint_id,
-        }
-    }
-
-    /// Returns the session identity.
-    #[must_use]
-    pub const fn session_id(self) -> SessionId {
-        self.session_id
-    }
-
-    /// Returns the independent branch identity.
-    #[must_use]
-    pub const fn branch_id(self) -> BranchId {
-        self.branch_id
-    }
-
-    /// Returns the exact immutable checkpoint identity.
-    #[must_use]
-    pub const fn checkpoint_id(self) -> CheckpointId {
-        self.checkpoint_id
-    }
-}
-
 impl fmt::Debug for DurableRuntimeOpen {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

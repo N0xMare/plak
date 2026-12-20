@@ -380,7 +380,7 @@ fn recovery_report(
         SessionRecoveryPhase::DispatchEvidence => RecoveryPhase::DispatchEvidence,
         SessionRecoveryPhase::EffectReconciliation => RecoveryPhase::EffectReconciliation,
         SessionRecoveryPhase::Finalization => RecoveryPhase::Finalization,
-        _ => return Err("unknown public recovery phase".into()),
+        SessionRecoveryPhase::EffectDecision => return Err("unexpected effect decision".into()),
     };
     let obligations = recovery
         .obligations()
@@ -395,7 +395,9 @@ fn recovery_report(
                 }
                 SessionRecoveryAction::ProvenNotDispatched => RecoveryAction::ProvenNotDispatched,
                 SessionRecoveryAction::FinalizationRequired => RecoveryAction::FinalizationRequired,
-                _ => return Err("unknown public recovery action"),
+                SessionRecoveryAction::RestoreEffectDecision => {
+                    return Err("unexpected effect decision restoration");
+                }
             };
             Ok(RecoveryFact {
                 operation_id: obligation.operation_id(),

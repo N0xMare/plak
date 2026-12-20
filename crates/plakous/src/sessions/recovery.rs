@@ -1,7 +1,7 @@
 use super::{
     AgentSessions, AgentSessionsError, DurableEffectEvidenceRecoveryOutcome,
     DurableEffectEvidenceRecoveryRequest, RecoverEffectEvidenceOutcome,
-    RecoverEffectEvidenceRequest, SessionLocator, runtime_error, validate_compaction_publication,
+    RecoverEffectEvidenceRequest, runtime_error, validate_compaction_publication,
     validate_compaction_source,
 };
 
@@ -31,7 +31,7 @@ impl AgentSessions {
         } = request;
         let request = DurableEffectEvidenceRecoveryRequest::new(
             operation_id.as_str(),
-            locator.durable(),
+            locator,
             recovery_operation,
             evidence.claim_digest,
             evidence.was_dispatched(),
@@ -61,9 +61,7 @@ impl AgentSessions {
             DurableEffectEvidenceRecoveryOutcome::RecoveryRequired(address) => {
                 RecoverEffectEvidenceOutcome::RecoveryRequired {
                     operation_id,
-                    recovery: self
-                        .load_recovery_required(SessionLocator::from_durable(address))
-                        .await?,
+                    recovery: self.load_recovery_required(address).await?,
                 }
             }
         })

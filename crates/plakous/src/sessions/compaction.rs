@@ -1,12 +1,11 @@
-use super::feed::{FeedChange, FeedFact, FeedLocator, FeedWorkflowKind, FeedWorkflowOutcome};
+use super::feed::{FeedChange, FeedFact, FeedWorkflowKind, FeedWorkflowOutcome};
 use super::{
     AgentCompactSessionOutcome, AgentCompactSessionRequest, AgentCompactionReason,
     AgentSessionEndpointError, AgentSessions, AgentSessionsError, AgentSessionsErrorKind,
     CompactReason, CompactSessionOutcome, CompactSessionRequest, ContextQuery,
-    ContextStatusRequest, DurableSessionAddress, SessionBranchKey, SessionContextStatus,
-    SessionContextStatusKind, SessionLocator, SessionOperationId, SessionWorkflowUnavailable,
-    compaction_pending_user_input, validate_compaction_operation_id,
-    validate_compaction_publication,
+    ContextStatusRequest, SessionBranchKey, SessionContextStatus, SessionContextStatusKind,
+    SessionLocator, SessionOperationId, SessionWorkflowUnavailable, compaction_pending_user_input,
+    validate_compaction_operation_id, validate_compaction_publication,
 };
 
 impl AgentSessions {
@@ -196,9 +195,9 @@ impl AgentSessions {
                             source: from,
                             target: to,
                             ..
-                        } if feed_address(*to) == target
-                            && ((primary && feed_address(*from) == source)
-                                || (replacement && feed_address(*from) == prior)) =>
+                        } if *to == target
+                            && ((primary && *from == source)
+                                || (replacement && *from == prior)) =>
                         {
                             return Some(CompactSessionOutcome::Compacted {
                                 operation_id: operation_id.clone(),
@@ -260,10 +259,8 @@ impl AgentSessions {
                         feed_seq,
                     });
                 }
-                let raw_source =
-                    DurableSessionAddress::new(locator.session_id, locator.branch_id, source);
-                let raw_target =
-                    DurableSessionAddress::new(locator.session_id, locator.branch_id, target);
+                let raw_source = SessionLocator::new(locator.session_id, locator.branch_id, source);
+                let raw_target = SessionLocator::new(locator.session_id, locator.branch_id, target);
                 let (source, target) =
                     validate_compaction_publication(locator, raw_source, raw_target)?;
                 CompactSessionOutcome::Compacted {
@@ -353,8 +350,4 @@ impl AgentSessions {
             }
         })
     }
-}
-
-fn feed_address(locator: FeedLocator) -> SessionLocator {
-    SessionLocator::new(locator.session_id, locator.branch_id, locator.checkpoint_id)
 }

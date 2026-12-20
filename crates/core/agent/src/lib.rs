@@ -27,6 +27,7 @@ mod executor;
 mod facade_support;
 mod feed;
 mod input;
+mod locator;
 mod manifest;
 mod profile;
 mod rehydration;
@@ -148,6 +149,7 @@ pub mod internal {
     pub use crate::input::{
         MAX_USER_IMAGE_BYTES, MAX_USER_IMAGES, MAX_USER_MESSAGE_BYTES, UserInput, UserPart,
     };
+    pub use crate::locator::{InvalidSessionLocator, SessionLocator};
     pub use crate::manifest::{
         CompactionProvenance, DriverState, DurableCommandDisposition, DurableCommandRecord,
         DurableOperationKind, JobRow, JobTerminal, JobTerminalStatus, LineJobTerminal, NamedState,

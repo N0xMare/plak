@@ -77,16 +77,7 @@ impl FeedSeq {
     }
 }
 
-/// One exact checkpoint address inside a runtime session.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq, Serialize)]
-pub struct FeedLocator {
-    /// Runtime session.
-    pub session_id: SessionId,
-    /// Branch.
-    pub branch_id: BranchId,
-    /// Checkpoint on that branch.
-    pub checkpoint_id: CheckpointId,
-}
+pub use crate::locator::SessionLocator as FeedLocator;
 
 /// Whether an advanced head may resume ordinarily or is recovery-only.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

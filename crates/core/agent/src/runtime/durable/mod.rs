@@ -95,17 +95,7 @@ pub(in crate::runtime) mod bootstrap;
 #[cfg(test)]
 pub(in crate::runtime) mod tests;
 
-/// Exact semantic address accepted by the high-level durable runtime seam.
-#[allow(
-    clippy::struct_field_names,
-    reason = "the exact topology address deliberately preserves each opaque identity's full role"
-)]
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct DurableSessionAddress {
-    pub(in crate::runtime) session_id: SessionId,
-    pub(in crate::runtime) branch_id: BranchId,
-    pub(in crate::runtime) checkpoint_id: CheckpointId,
-}
+pub use crate::locator::SessionLocator as DurableSessionAddress;
 
 /// Whether an exact open of a checkpoint would construct its runtime.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
