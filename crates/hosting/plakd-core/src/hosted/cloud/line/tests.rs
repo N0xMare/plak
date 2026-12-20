@@ -1631,11 +1631,11 @@ fn an_epoch_41_store_is_refused_before_admission_changes_anything() {
     }
 }
 
-/// A session store whose recorded epoch is below this build's is refused
-/// before admission writes, as an epoch-41 one is; one at this build's
-/// epoch is admitted.
+/// Admission refuses epochs below the oldest supported one before writing
+/// and accepts the current epoch.
 #[test]
 fn an_earlier_epoch_store_is_refused_before_admission_changes_anything() {
+    let oldest = i64::from(plakous::sessions::OLDEST_RUNTIME_FORMAT_EPOCH);
     let current = i64::from(plakous::sessions::RUNTIME_FORMAT_EPOCH);
     let dir = tempfile::tempdir().unwrap();
     for admitted in [true, false] {
@@ -1651,7 +1651,7 @@ fn an_earlier_epoch_store_is_refused_before_admission_changes_anything() {
         }
         db.transaction(|tx| {
             tx.run("PRAGMA ignore_check_constraints=ON", &[])?;
-            tx.run("UPDATE store_meta SET format_epoch=?1", &[I64(current - 1)])?;
+            tx.run("UPDATE store_meta SET format_epoch=?1", &[I64(oldest - 1)])?;
             tx.run("PRAGMA ignore_check_constraints=OFF", &[])?;
             Ok::<_, Error>(())
         })
