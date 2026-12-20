@@ -53,15 +53,9 @@ pub fn is_api_key_account(account: &str) -> bool {
 #[must_use]
 pub fn is_mcp_key_account(account: &str) -> bool {
     account.len() <= 32
-        && account.strip_prefix("mcp-").is_some_and(|server| {
-            server
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_lowercase)
-                && server
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        })
+        && account
+            .strip_prefix("mcp-")
+            .is_some_and(plakous::model::is_path_label)
 }
 
 #[must_use]

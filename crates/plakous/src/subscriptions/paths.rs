@@ -55,13 +55,7 @@ impl SubscriptionPaths {
     ) -> Result<Self, NativeSubscriptionError> {
         let state_root = state_root.into();
         validate_state_root(&state_root)?;
-        let bytes = application.as_bytes();
-        if bytes.len() > 32
-            || !bytes.first().is_some_and(u8::is_ascii_lowercase)
-            || !bytes
-                .iter()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
-        {
+        if !plakous_model::is_path_label(application) {
             return Err(NativeSubscriptionError::UnsafeStorage);
         }
         Ok(Self {
@@ -90,14 +84,7 @@ impl SubscriptionPaths {
         provider: NativeProvider,
         name: &str,
     ) -> Result<Self, NativeSubscriptionError> {
-        if name.is_empty()
-            || name.len() > 32
-            || name == "default"
-            || !name.as_bytes()[0].is_ascii_lowercase()
-            || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        {
+        if name == "default" || !plakous_model::is_path_label(name) {
             return Err(NativeSubscriptionError::AuthenticationBinding);
         }
         #[cfg(not(any(feature = "codex", feature = "grok", feature = "claude")))]

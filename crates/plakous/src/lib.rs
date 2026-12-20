@@ -460,6 +460,8 @@ pub mod api_key {
 /// artifact sealing stay behind their owning provider/family boundaries.
 /// Deterministic repository fixtures are absent as well.
 pub mod model {
+    #[doc(hidden)]
+    pub use plakous_model::is_path_label;
     pub use plakous_model::{
         Actor, AttemptId, AudioBlock, BlockCompleted, BlockStart, BlockStarted, BranchId,
         CANONICAL_ITEM_PREFIX_DIGEST_REVISION, CONTEXT_PLANNER_POLICY_REVISION,

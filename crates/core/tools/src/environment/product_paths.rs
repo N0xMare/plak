@@ -3,7 +3,6 @@
 use super::{ExecutionEnvironmentError, ExecutionEnvironmentErrorKind};
 
 const DEFAULT_APPLICATION: &str = "plakous";
-const MAX_APPLICATION_BYTES: usize = 32;
 
 /// Names an embedding product gives its home, its state and the temporary
 /// entries the host backend creates for it.
@@ -26,13 +25,7 @@ impl ProductPaths {
     /// Rejects a name that is not 1 to 32 bytes of a lowercase ASCII letter
     /// followed by lowercase ASCII letters, digits or hyphens.
     pub fn for_application(application: &str) -> Result<Self, ExecutionEnvironmentError> {
-        let bytes = application.as_bytes();
-        let valid = bytes.len() <= MAX_APPLICATION_BYTES
-            && bytes.first().is_some_and(u8::is_ascii_lowercase)
-            && bytes
-                .iter()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-');
-        if !valid {
+        if !plakous_model::is_path_label(application) {
             return Err(ExecutionEnvironmentError::new(
                 ExecutionEnvironmentErrorKind::Workspace,
                 "product application name is invalid",

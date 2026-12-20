@@ -135,13 +135,7 @@ impl AccountName {
     /// lowercase letters, digits or hyphens. `default` is reserved and refused.
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
-        ((1..=32).contains(&name.len())
-            && name != "default"
-            && name.as_bytes()[0].is_ascii_lowercase()
-            && name
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'))
-        .then(|| Self(name.to_owned()))
+        (name != "default" && plakous::model::is_path_label(name)).then(|| Self(name.to_owned()))
     }
 }
 

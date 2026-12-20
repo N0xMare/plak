@@ -1749,8 +1749,9 @@ fn operation_and_locator_are_portable_and_exact() -> Result<(), Box<dyn std::err
     let operation: SessionOperationId = "product:session:create:42".parse()?;
     assert_eq!(operation.as_str(), "product:session:create:42");
     assert!(SessionOperationId::new("contains space").is_err());
-    assert!(SessionOperationId::new("x".repeat(MAX_OPERATION_ID_BYTES)).is_ok());
-    assert!(SessionOperationId::new("x".repeat(MAX_OPERATION_ID_BYTES + 1)).is_err());
+    assert!(SessionOperationId::new("a/b").is_err());
+    assert!(SessionOperationId::new("x".repeat(128)).is_ok());
+    assert!(SessionOperationId::new("x".repeat(129)).is_err());
 
     let wire = concat!(
         "00000000-0000-0000-0000-000000000001/",

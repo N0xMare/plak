@@ -62,9 +62,7 @@ impl RuntimeAdmissionWitness {
         if revision == 0
             || kind.is_empty()
             || kind.len() > MAX_RUNTIME_ADMISSION_WITNESS_KIND_BYTES
-            || !kind.bytes().all(|byte| {
-                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':' | b'/')
-            })
+            || !kind.bytes().all(crate::identity::is_identifier_byte)
             || payload.is_empty()
             || payload.len() > MAX_RUNTIME_ADMISSION_WITNESS_BYTES
         {

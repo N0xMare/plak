@@ -1,7 +1,4 @@
-use super::{
-    AgentSessionsError, AgentSessionsErrorKind, FromStr, MAX_OPERATION_ID_BYTES,
-    SessionOperationId, fmt,
-};
+use super::{AgentSessionsError, AgentSessionsErrorKind, FromStr, SessionOperationId, fmt};
 
 impl SessionOperationId {
     /// Creates a bounded portable workflow identity.
@@ -12,12 +9,7 @@ impl SessionOperationId {
     /// identifier characters.
     pub fn new(value: impl Into<String>) -> Result<Self, AgentSessionsError> {
         let value = value.into();
-        if value.is_empty()
-            || value.len() > MAX_OPERATION_ID_BYTES
-            || !value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._:-".contains(&byte))
-        {
+        if value.contains('/') || plakous_model::validate_identifier(&value).is_err() {
             return Err(AgentSessionsError::new(
                 AgentSessionsErrorKind::InvalidInput,
                 "session operation identity is not a bounded portable identifier",

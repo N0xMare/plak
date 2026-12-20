@@ -115,8 +115,6 @@ const fn runtime_can_restore_phase(phase: SessionRecoveryPhase) -> bool {
     matches!(phase, SessionRecoveryPhase::EffectDecision)
 }
 
-const MAX_OPERATION_ID_BYTES: usize = 128;
-
 /// Exact current runtime construction request.
 ///
 /// The builder is never allowed to replace persisted history, plan, model, or

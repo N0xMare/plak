@@ -34,12 +34,7 @@ impl std::fmt::Debug for NamedSecret {
 /// A named secret's name: `[a-z][a-z0-9-]{0,31}`. Configuration names a
 /// secret by this, never by its value.
 pub fn validate_secret_name(name: &str) -> Result<(), String> {
-    let valid = (1..=32).contains(&name.len())
-        && name.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
-    if valid {
+    if plakous::model::is_path_label(name) {
         Ok(())
     } else {
         Err(format!(

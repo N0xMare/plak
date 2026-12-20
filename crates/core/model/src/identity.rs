@@ -416,6 +416,17 @@ impl ModelOperationRoot {
     }
 }
 
+/// A portable path label: `[a-z][a-z0-9-]{0,31}`. Reserved names are caller policy.
+#[doc(hidden)]
+#[must_use]
+pub fn is_path_label(value: &str) -> bool {
+    value.len() <= 32
+        && value.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
 /// Reports whether `byte` belongs to the portable identifier alphabet.
 pub(crate) const fn is_identifier_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':' | b'/')

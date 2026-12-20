@@ -17,6 +17,9 @@ layer = "host"
 class = "repository-only"
 neutral = false
 
+[dependencies]
+plakous.workspace = true
+
 # Account identity is portable (the hosted Worker parses it too); the home's
 # files are native only.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -24,7 +27,6 @@ rustix = { workspace = true, features = ["fs", "process"] }
 zeroize.workspace = true
 # `api-keys`: the API-key store's staging sweep and fingerprints; `usage`:
 # the model's allowance types. A runner machine needs neither.
-plakous = { workspace = true, features = ["auth"], optional = true }
 plakd-wire-types = { workspace = true, optional = true }
 time = { version = "0.3", features = ["formatting", "local-offset"], optional = true }
 getrandom = { workspace = true, optional = true }
@@ -37,10 +39,10 @@ tempfile.workspace = true
 [features]
 # The home's API-key store (`secrets/<account>.key` and the named API
 # shelves), for the host and the credential gateway.
-api-keys = ["dep:plakous", "dep:getrandom", "dep:sha2"]
+api-keys = ["plakous/auth", "dep:getrandom", "dep:sha2"]
 # The Usage projection of one native subscription allowance read, shared by
 # the host's Usage surfaces and the credential gateway's allowance answer.
-usage = ["dep:plakous", "dep:plakd-wire-types", "dep:time"]
+usage = ["dep:plakd-wire-types", "dep:time"]
 
 [lints]
 workspace = true
