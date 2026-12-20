@@ -220,7 +220,11 @@ Recorded `InvalidInput` covers empty input, noncanonical text, exceeded count,
 raw-image or encoded-message limits, unrecognized or mismatched image formats,
 and absent supported image capability. No resize, silent drop or dispatch
 follows refusal. The message identifies the relevant bound or route/model.
-`crates/core/agent/src/input.rs` owns the numerical limits.
+`crates/core/agent/src/input.rs` owns the numerical limits. The command
+receipt also bounds admission: it stores the canonical input, text as base64
+and each image as its digest, within 4 MiB, so about 3 MiB of text. A command
+whose receipt would exceed that is refused as `InvalidInput` without a receipt,
+and admission continues.
 An admitted input lowers to one ordered item with inline media bytes; pending
 measurement counts the same parts as admission. Tool-result images follow
 Section 8.2, not these rules.

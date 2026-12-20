@@ -300,3 +300,228 @@ async fn tool_turn_cost_at_a_thousand_prompts() -> TestResult {
     );
     Ok(())
 }
+
+/// A command whose input exceeds its stored receipt's 4 MiB bound (about
+/// 3 MiB of text, which the receipt holds as base64) is refused as invalid
+/// input before anything is stored: the head, the feed and the receipts stay
+/// as they were, the session keeps admitting, and the same command id at a
+/// fitting size then completes.
+#[tokio::test]
+async fn a_command_too_large_for_its_receipt_is_refused_and_admission_continues() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
+    let descriptor = durable_test_descriptor("test.route")?;
+    let model = Arc::new(
+        ArtifactModel::new(
+            descriptor.clone(),
+            artifact_authority(&descriptor, 1)?,
+            0,
+            0xad_3100,
+            false,
+        )
+        .with_tool_first(),
+    );
+    let tool = Arc::new(HeldTool::default());
+    let store = Arc::new(TestCreateStore::default());
+    let runtime = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
+    let agent = runtime
+        .create(
+            "create:oversized-receipt",
+            session_update_builder(workspace, model.clone(), held_probe_registry(tool.clone())?)?,
+        )
+        .await?;
+    let session = agent.checkpoint().topology().session_id;
+    let oversized = || "a".repeat(3 * 1024 * 1024 + 4096);
+    let id = |name: &str| CommandId::new(format!("oversized:{name}"));
+    // Submits `command`, requires an InvalidInput refusal and that the head,
+    // the feed tail and the receipts did not move.
+    let refuse = |command: TurnCommand| {
+        let (agent, store) = (&agent, &store);
+        async move {
+            let command_id = command.command_id().as_str().to_owned();
+            let (head, tail) = (
+                agent.checkpoint().id(),
+                store.feed_tail(session).await?.tail(),
+            );
+            let receipts = agent.checkpoint().ledger().commands().len();
+            let kind = match agent.command(command).await {
+                Err(error) => error.kind(),
+                Ok(submission) => submission
+                    .acknowledgement()
+                    .rejection()
+                    .map(ControlError::kind)
+                    .ok_or("an oversized command was admitted")?,
+            };
+            assert_eq!(kind, ControlErrorKind::InvalidInput, "{command_id}");
+            let checkpoint = agent.checkpoint();
+            assert_eq!(checkpoint.id(), head, "{command_id} moved the head");
+            assert_eq!(
+                store.feed_tail(session).await?.tail(),
+                tail,
+                "{command_id} appended to the feed"
+            );
+            assert_eq!(checkpoint.ledger().commands().len(), receipts);
+            assert!(
+                checkpoint
+                    .ledger()
+                    .commands()
+                    .into_iter()
+                    .all(|receipt| receipt.command_id() != command_id),
+                "{command_id} left a receipt"
+            );
+            TestResult::Ok(())
+        }
+    };
+
+    refuse(TurnCommand::Start {
+        command_id: id("start")?,
+        input: oversized().into(),
+    })
+    .await?;
+    refuse(TurnCommand::StartInstruction {
+        command_id: id("instruction")?,
+        text: oversized(),
+    })
+    .await?;
+    let refused = {
+        let (head, tail) = (
+            agent.checkpoint().id(),
+            store.feed_tail(session).await?.tail(),
+        );
+        let receipts = agent.checkpoint().ledger().commands().len();
+        let refused = agent
+            .prompt(oversized())
+            .await
+            .err()
+            .ok_or("an oversized prompt was admitted")?;
+        let checkpoint = agent.checkpoint();
+        assert_eq!(checkpoint.id(), head, "oversized prompt moved the head");
+        assert_eq!(
+            store.feed_tail(session).await?.tail(),
+            tail,
+            "oversized prompt appended to the feed"
+        );
+        assert_eq!(
+            checkpoint.ledger().commands().len(),
+            receipts,
+            "oversized prompt left a receipt"
+        );
+        refused
+    };
+    assert_eq!(refused.kind(), AgentErrorKind::InvalidInput, "{refused:?}");
+
+    let turn = agent.prompt("read").await?;
+    wait_for_scheduler_fact(&tool.started).await;
+    let turn_id = turn.turn_id;
+    refuse(TurnCommand::FollowUp {
+        command_id: id("follow-up")?,
+        target_turn_id: turn_id,
+        input: oversized().into(),
+    })
+    .await?;
+    refuse(TurnCommand::Steer {
+        command_id: id("steer")?,
+        turn_id,
+        input: oversized().into(),
+    })
+    .await?;
+    refuse(TurnCommand::Steer {
+        command_id: id("wrong-turn-steer")?,
+        turn_id: TurnId::try_from(uuid::Uuid::from_u128(0xad_31ff))?,
+        input: oversized().into(),
+    })
+    .await?;
+    let refused = {
+        let (head, tail) = (
+            agent.checkpoint().id(),
+            store.feed_tail(session).await?.tail(),
+        );
+        let receipts = agent.checkpoint().ledger().commands().len();
+        let refused = turn
+            .control()
+            .steer(oversized())
+            .await
+            .err()
+            .ok_or("an oversized steer was accepted")?;
+        let checkpoint = agent.checkpoint();
+        assert_eq!(checkpoint.id(), head, "oversized steer moved the head");
+        assert_eq!(
+            store.feed_tail(session).await?.tail(),
+            tail,
+            "oversized steer appended to the feed"
+        );
+        assert_eq!(
+            checkpoint.ledger().commands().len(),
+            receipts,
+            "oversized steer left a receipt"
+        );
+        refused
+    };
+    assert_eq!(
+        refused.kind(),
+        ControlErrorKind::InvalidInput,
+        "{refused:?}"
+    );
+
+    // The same ids at a fitting size are admitted and complete.
+    let accepted = |submission: &crate::TurnSubmission| {
+        assert_eq!(
+            submission.acknowledgement().disposition(),
+            CommandAckDisposition::Accepted
+        );
+    };
+    let steer = agent
+        .command(TurnCommand::Steer {
+            command_id: id("steer")?,
+            turn_id,
+            input: "queued instruction".into(),
+        })
+        .await?;
+    accepted(&steer);
+    let follow_up = agent
+        .command(TurnCommand::FollowUp {
+            command_id: id("follow-up")?,
+            target_turn_id: turn_id,
+            input: "after".into(),
+        })
+        .await?;
+    accepted(&follow_up);
+    tool.release.store(true, Ordering::Release);
+    assert!(matches!(
+        turn.result().await?.outcome(),
+        TurnResultOutcome::Completed(_)
+    ));
+    let completed = |result: TurnResult| {
+        assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
+    };
+    completed(
+        follow_up
+            .into_turn()
+            .ok_or("the follow-up started no turn")?
+            .result()
+            .await?,
+    );
+    for command in [
+        TurnCommand::Start {
+            command_id: id("start")?,
+            input: "start".into(),
+        },
+        TurnCommand::StartInstruction {
+            command_id: id("instruction")?,
+            text: "instruction".to_owned(),
+        },
+    ] {
+        let submission = agent.command(command).await?;
+        accepted(&submission);
+        completed(
+            submission
+                .into_turn()
+                .ok_or("the retry started no turn")?
+                .result()
+                .await?,
+        );
+    }
+    agent.prompt("again").await?.result().await?;
+    agent.shutdown().await?;
+    Ok(())
+}

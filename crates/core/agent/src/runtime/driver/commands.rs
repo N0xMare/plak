@@ -830,6 +830,13 @@ impl Driver {
                 );
             }
             Err(error) => {
+                if error.kind() == AgentErrorKind::InvalidInput {
+                    return self.unrecorded_rejection(
+                        command_id,
+                        Some(turn_id),
+                        invalid_command(&error),
+                    );
+                }
                 if let Some(refusal) = ordinary_capacity_refusal(&error) {
                     return self.unrecorded_rejection(
                         command_id,
@@ -1084,6 +1091,9 @@ impl Driver {
     ) -> ActorCommandReply {
         // An ordinary refusal is definite and changed nothing; only an
         // unpublished settlement needs the recovery gate.
+        if error.kind() == AgentErrorKind::InvalidInput {
+            return self.unrecorded_rejection(command_id, turn_id, invalid_command(error));
+        }
         if let Some(refusal) = ordinary_capacity_refusal(error) {
             return self.unrecorded_rejection(
                 command_id,
@@ -1322,6 +1332,11 @@ fn storage_pressure_rejection(refusal: &SessionStoreError) -> ControlError {
             format!("new work was refused under storage pressure: {refusal}"),
         ),
     }
+}
+
+/// A command the receipt bound refuses before anything is stored.
+fn invalid_command(error: &AgentError) -> ControlError {
+    ControlError::new(ControlErrorKind::InvalidInput, error.message())
 }
 
 #[cfg(test)]

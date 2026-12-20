@@ -238,7 +238,17 @@ impl Driver {
                 Some(operation_id) => record.with_op(operation_id.0),
                 None => Ok(record),
             })
-            .map_err(runtime_manifest_error)?;
+            .map_err(|error| match error {
+                // The receipt stores the command's canonical input: an input
+                // too large for it is refused before anything is stored. Text
+                // is held as base64, so the 4 MiB bound admits about 3 MiB of
+                // text.
+                crate::StateError::ComponentSize => AgentError::new(
+                    AgentErrorKind::InvalidInput,
+                    "command input exceeds the 4 MiB bound of its stored receipt",
+                ),
+                other => runtime_manifest_error(other),
+            })?;
             let mut ledger = manifest
                 .ledger()
                 .append_command(record)
