@@ -19,7 +19,7 @@ impl Reader {
     }
 
     fn spawn_with(
-        pipe: std::io::PipeReader,
+        pipe: impl AsFd + Read + Send + 'static,
         window: u64,
         stop: ReaderStop,
     ) -> Result<Self, Box<dyn std::error::Error>> {
@@ -175,11 +175,9 @@ fn a_burst_keeps_its_order_and_the_newest_window() -> TestResult {
 #[test]
 fn an_idle_reader_does_not_wake() -> TestResult {
     let (pipe, writer) = std::io::pipe()?;
-    let reader = Reader::spawn(pipe, 4096)?;
-    std::thread::sleep(Duration::from_millis(100));
-    let before = reader_switches("plak-joined-out")?;
-    std::thread::sleep(Duration::from_millis(500));
-    let woken = reader_switches("plak-joined-out")? - before;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let reader = Reader::spawn_with(IdlePipe(pipe, Some(tx)), 4096, ReaderStop::new())?;
+    let woken = reader_switches(rx.recv_timeout(LIVENESS)?)?;
     reader.stop.stop();
     reader.join()?;
     drop(writer);
@@ -193,6 +191,7 @@ fn an_idle_reader_does_not_wake() -> TestResult {
 #[test]
 fn an_idle_bounded_output_reader_does_not_wake() -> TestResult {
     let (pipe, writer) = std::io::pipe()?;
+    let (tx, rx) = std::sync::mpsc::channel();
     let output = Arc::new(Mutex::new(HostProcessOutput::default()));
     let exceeded = Arc::new(AtomicBool::new(false));
     let failed = Arc::new(AtomicBool::new(false));
@@ -206,7 +205,7 @@ fn an_idle_bounded_output_reader_does_not_wake() -> TestResult {
         Duration::from_secs(4),
     )?;
     let thread = spawn_output_reader(
-        pipe,
+        IdlePipe(pipe, Some(tx)),
         HostProcessStream::Stdout,
         Arc::clone(&output),
         Arc::clone(&exceeded),
@@ -214,10 +213,7 @@ fn an_idle_bounded_output_reader_does_not_wake() -> TestResult {
         Arc::clone(&stop),
         limits,
     )?;
-    std::thread::sleep(Duration::from_millis(100));
-    let before = reader_switches("plak-process-st")?;
-    std::thread::sleep(Duration::from_millis(500));
-    let woken = reader_switches("plak-process-st")? - before;
+    let woken = reader_switches(rx.recv_timeout(LIVENESS)?)?;
     stop.stop();
     assert!(
         super::super::join_thread_until(thread, Instant::now() + LIVENESS),
@@ -269,29 +265,43 @@ fn a_stop_wakes_a_bounded_output_reader_blocked_on_an_idle_pipe() -> TestResult 
     Ok(())
 }
 
-/// Voluntary context switches of this process's output reader threads.
+/// Identify the reader on its first read. Parallel jobs use the same thread
+/// name and can start or exit between samples.
 #[cfg(target_os = "linux")]
-fn reader_switches(thread_name: &str) -> Result<u64, Box<dyn std::error::Error>> {
-    let mut switches = 0;
-    for task in fs::read_dir("/proc/self/task")? {
-        let task = task?.path();
-        // The kernel keeps 15 bytes of a thread name. A thread that exits
-        // between the listing and the read is not a reader.
-        let (Ok(comm), Ok(status)) = (
-            fs::read_to_string(task.join("comm")),
-            fs::read_to_string(task.join("status")),
-        ) else {
-            continue;
-        };
-        if comm.trim_end() != thread_name {
-            continue;
+struct IdlePipe(
+    std::io::PipeReader,
+    Option<std::sync::mpsc::Sender<nix::unistd::Pid>>,
+);
+
+#[cfg(target_os = "linux")]
+impl AsFd for IdlePipe {
+    fn as_fd(&self) -> std::os::fd::BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Read for IdlePipe {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(tx) = self.1.take() {
+            let _ = tx.send(nix::unistd::gettid());
         }
-        switches += status
+        self.0.read(buf)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn reader_switches(tid: nix::unistd::Pid) -> Result<u64, Box<dyn std::error::Error>> {
+    let path = format!("/proc/self/task/{tid}/status");
+    let switches = || -> Result<u64, Box<dyn std::error::Error>> {
+        Ok(fs::read_to_string(&path)?
             .lines()
             .find_map(|line| line.strip_prefix("voluntary_ctxt_switches:"))
             .ok_or("no voluntary_ctxt_switches")?
             .trim()
-            .parse::<u64>()?;
-    }
-    Ok(switches)
+            .parse()?)
+    };
+    let before = switches()?;
+    std::thread::sleep(Duration::from_millis(500));
+    Ok(switches()? - before)
 }
