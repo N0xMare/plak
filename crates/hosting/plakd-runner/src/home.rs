@@ -292,7 +292,9 @@ pub fn host_id(home: &Path) -> crate::Result<String> {
 
 /// Read-only upgrade qualification must not mint a missing home identity.
 pub fn existing_host_id(home: &Path) -> crate::Result<String> {
-    let host_id = read_id(&home.join("host-id"))?.ok_or_else(|| {
+    let directory =
+        private_fs::open_directory(home).map_err(|error| Failure::new(error.to_string()))?;
+    let host_id = read_id(&directory, "host-id")?.ok_or_else(|| {
         Failure::new("host upgrade requires the source home's existing host identity")
     })?;
     validate_host_id(&host_id)?;
@@ -311,18 +313,16 @@ pub fn validate_host_id(host_id: &str) -> crate::Result<()> {
 
 fn read_or_create_id(directory: &Path, name: &str, prefix: &str) -> crate::Result<String> {
     let path = directory.join(name);
-    if let Some(id) = read_id(&path)? {
-        return Ok(id);
-    }
     let parent =
         private_directory(directory, directory).map_err(|error| Failure::new(error.to_string()))?;
+    if let Some(id) = read_id(&parent, name)? {
+        return Ok(id);
+    }
     let id = format!("{prefix}{}", uuid::Uuid::new_v4().hyphenated());
     // Written whole and synced under a name no other first use shares, then
     // linked into place, which fails when a concurrent first use won: a crash
     // leaves no partial id, and every racer returns the id the file holds.
-    let staged = directory.join(format!(".{name}.{}", uuid::Uuid::new_v4().simple()));
-    let linked = stage_and_link(&staged, &path, format!("{id}\n").as_bytes());
-    let _ = std::fs::remove_file(&staged);
+    let linked = stage_and_link(&parent, name, format!("{id}\n").as_bytes());
     let created = |error: io::Error| {
         Failure::new(format!("{} could not be created: {error}", path.display()))
     };
@@ -331,41 +331,42 @@ fn read_or_create_id(directory: &Path, name: &str, prefix: &str) -> crate::Resul
             parent.sync_all().map_err(created)?;
             Ok(id)
         }
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            read_id(&path)?.ok_or_else(|| Failure::new(format!("{} vanished", path.display())))
-        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => read_id(&parent, name)?
+            .ok_or_else(|| Failure::new(format!("{} vanished", path.display()))),
         Err(error) => Err(created(error)),
     }
 }
 
-/// The id `path` holds, or `None` when there is no file yet.
-fn read_id(path: &Path) -> crate::Result<Option<String>> {
-    match std::fs::read_to_string(path) {
+fn read_id(directory: &File, name: &str) -> crate::Result<Option<String>> {
+    match read_text_at(directory, name) {
         Ok(text) => {
             let id = text.trim().to_owned();
             if id.is_empty() {
-                return Err(Failure::new(format!("{} is empty", path.display())));
+                return Err(Failure::new(format!("{name} is empty")));
             }
             Ok(Some(id))
         }
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(Failure::new(format!(
-            "{} could not be read: {error}",
-            path.display()
-        ))),
+        Err(error) => Err(Failure::new(format!("{name} could not be read: {error}"))),
     }
 }
 
-/// Creates `staged` (mode 0600, never an existing file), writes and syncs
-/// `bytes`, then links it as `path`.
-fn stage_and_link(staged: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(staged)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    std::fs::hard_link(staged, path)
+fn stage_and_link(directory: &File, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let staged = format!(".{name}.{}", uuid::Uuid::new_v4().simple());
+    let mut file = File::from(fs::openat(
+        directory,
+        &staged,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?);
+    let result = (|| -> io::Result<()> {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::linkat(directory, &staged, directory, name, fs::AtFlags::empty())?;
+        Ok(())
+    })();
+    let _ = fs::unlinkat(directory, &staged, fs::AtFlags::empty());
+    result
 }
 
 /// Opens `path`, creating missing directories with mode 0700. Each directory
@@ -447,6 +448,11 @@ pub(crate) fn open_private_append(directory: &File, name: &Path) -> io::Result<F
     }
     fs::fchmod(&file, mode)?;
     Ok(file.into())
+}
+
+fn read_text_at(directory: &File, name: &str) -> io::Result<String> {
+    String::from_utf8(read_at(directory, Path::new(name))?)
+        .map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
 pub(crate) fn read_at(directory: &File, name: &Path) -> io::Result<Vec<u8>> {

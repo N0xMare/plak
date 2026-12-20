@@ -5,6 +5,20 @@ use super::*;
 const RACE_HOME: &str = "PLAK_TEST_HOST_ID_RACE_HOME";
 const RACE_CHILD: &str = "home::tests::host_id_race_child";
 
+#[test]
+fn runner_state_identity_stays_in_the_open_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("runner");
+    let moved = root.path().join("moved");
+    let directory = private_directory(&home, &home).unwrap();
+    std::fs::rename(&home, &moved).unwrap();
+    std::os::unix::fs::symlink(root.path(), &home).unwrap();
+    stage_and_link(&directory, "runner-id", b"id").unwrap();
+    assert!(!root.path().join("runner-id").exists());
+    assert_eq!(std::fs::read(moved.join("runner-id")).unwrap(), b"id");
+    assert_eq!(moved.read_dir().unwrap().count(), 1);
+}
+
 /// The second process of the race: waits for the go file, then makes or
 /// reads the home's host id and prints it.
 #[test]
