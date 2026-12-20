@@ -32,7 +32,6 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, watch};
 
 use crate::connection::{FrameStream, fits, write_frames};
-use crate::floors::OwnerFloors;
 use crate::state::{Admission, OpKey, Tables};
 use crate::streams::{
     Credit, INITIAL_CREDIT, Outbound, StreamEnds, Window, receive_stream, send_stream,
@@ -76,8 +75,7 @@ pub struct RunnerService {
 
 struct Inner {
     environment: ExecutionEnvironment,
-    changes_git_enabled: bool,
-    workspaces: Option<Arc<WorkspaceFactory>>,
+    policy: Policy,
     /// Environments registered for workspaces other than the default one,
     /// by root and cwd as requests name them.
     registered: Mutex<HashMap<(PathBuf, PathBuf), ExecutionEnvironment>>,
@@ -86,16 +84,8 @@ struct Inner {
     hello: Hello,
     dead: Duration,
     owner_lease: Duration,
-    lease_clock: Option<Arc<RunnerLeaseClock>>,
     capacity: JoinedProcessHostCapacity,
     tables: Mutex<Tables>,
-    /// Which hosts may bind; `None` admits every host.
-    hosts_allowed: Option<Arc<HostAllowlist>>,
-    /// Which paths a probe answers about; `None` admits every path.
-    probe_paths: Option<Arc<PathAdmission>>,
-    /// The host identity of this machine's own product home: an inspection
-    /// under it is a local `plak runner ps` and sees every host's lines.
-    local_host: Option<String>,
     /// Each host instance's current connection: a key's answer goes to the
     /// instance that last sent the key, so an answer that outlives its
     /// connection reaches that instance's reconnection.
@@ -173,62 +163,69 @@ impl Default for RunnerLimits {
     }
 }
 
-/// Answers whether a host identity may bind, asked at every bind so a
-/// pairing made while the runner runs takes effect at once.
-pub type HostAllowlist = dyn Fn(&str) -> bool + Send + Sync;
+#[cfg(any(test, feature = "test-support"))]
+use crate::fixture::RunnerOptions;
 
-/// Answers whether a probe may answer about a path.
-pub type PathAdmission = dyn Fn(&Path) -> bool + Send + Sync;
+pub(crate) enum Policy {
+    Machine {
+        home: crate::home::RunnerHome,
+        scope: plakous::tools::ExecutionEnvironmentScope,
+        roots: Vec<PathBuf>,
+        protected: Vec<PathBuf>,
+        local_host: String,
+    },
+    #[cfg(any(test, feature = "test-support"))]
+    Fixture(RunnerOptions),
+}
 
-/// Suspend-excluding, nondecreasing monotonic lease time. Embedders can supply
-/// a controlled clock for authority-loss tests; production defaults to `Instant`.
-pub type RunnerLeaseClock = dyn Fn() -> Instant + Send + Sync;
+impl Policy {
+    fn paired(&self, host: &str) -> bool {
+        match self {
+            // Pairings made while the daemon runs take effect at the next bind.
+            Self::Machine { home, .. } => home
+                .config()
+                .is_ok_and(|config| config.hosts.iter().any(|allowed| allowed == host)),
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Fixture(options) => options
+                .paired_host
+                .as_ref()
+                .is_none_or(|allowed| allowed == host),
+        }
+    }
 
-/// Makes the environment of a workspace a request names, by root and cwd,
-/// the first time one does: a runner serves every workspace it can open.
-pub type WorkspaceFactory =
-    dyn Fn(&Path, &Path) -> Result<ExecutionEnvironment, ExecutionEnvironmentError> + Send + Sync;
+    fn probe(&self, payload: Value) -> ServeFuture {
+        match self {
+            Self::Machine {
+                roots, protected, ..
+            } => serve_probe(payload, &|path| {
+                crate::home::admitted(roots, protected, path)
+            }),
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Fixture(options) => serve_probe(payload, &|path| {
+                options
+                    .probe_root
+                    .as_ref()
+                    .is_none_or(|root| path.starts_with(root))
+            }),
+        }
+    }
 
-/// What a runner serves beyond its default environment.
-#[derive(Clone, Default)]
-pub struct RunnerOptions {
-    /// The embedding build's Git CLI gate. Product callers pass the existing
-    /// compile-time gate, never a client or environment value. Defaults closed.
-    pub changes_git_enabled: bool,
-    /// Explicit lease clock; absent uses the platform's suspend-excluding clock.
-    pub lease_clock: Option<Arc<RunnerLeaseClock>>,
-    /// Stable physical-machine identity; unknown identities cannot be paired for placement.
-    pub machine_id: Option<String>,
-    /// Runner-owned effective workspace consent and bounded discovery.
-    pub workspace_catalog: Option<Arc<crate::WorkspaceCatalog>>,
-    /// Its bounds.
-    pub limits: RunnerLimits,
-    /// Environments for other workspaces; without it, a request naming
-    /// another workspace is refused.
-    pub workspaces: Option<Arc<WorkspaceFactory>>,
-    /// The verbs the embedding program answers.
-    pub extension: Option<Arc<dyn RunnerExtension>>,
-    /// Which hosts may bind; without it every host may.
-    pub hosts: Option<Arc<HostAllowlist>>,
-    /// Which paths a workspace probe answers about; without it every path.
-    pub probe_paths: Option<Arc<PathAdmission>>,
-    /// The host identity of the runner machine's own product home. An
-    /// inspecting connection under it sees every host's lines in full;
-    /// any other sees only its own host's, with job commands and output
-    /// redacted.
-    pub local_host: Option<String>,
-    /// Where accepted owners are recorded; without it a restart forgets
-    /// them.
-    pub floors: Option<Arc<dyn OwnerFloors>>,
-    /// The `PATH` and `HOME` the runner's processes start with, announced
-    /// in its hello.
-    pub path: Option<String>,
-    /// See [`Self::path`].
-    pub home: Option<String>,
-    /// The runner's own secret store, which a service's named runner
-    /// secrets are read from; without it a service that names one is
-    /// refused.
-    pub secrets: Option<Arc<RunnerSecretResolver>>,
+    fn workspace(&self, root: &Path, cwd: &Path) -> Result<ExecutionEnvironment, ServeFailure> {
+        match self {
+            Self::Machine {
+                scope,
+                roots,
+                protected,
+                ..
+            } => crate::machine::admitted_environment(*scope, roots, protected, root, cwd),
+            #[cfg(any(test, feature = "test-support"))]
+            Self::Fixture(options) => options
+                .workspaces
+                .as_ref()
+                .ok_or(ServeFailure::Unsupported)?(root, cwd),
+        }
+        .map_err(|error| environment_failure(&error))
+    }
 }
 
 impl RunnerService {
@@ -236,50 +233,25 @@ impl RunnerService {
         lock(&self.inner.tables).reload_floors()
     }
 
-    /// A new runner instance answering from `environment`, with the default
-    /// limits.
-    ///
-    /// # Errors
-    ///
-    /// Refuses the reserved `local` runner id.
-    pub fn new(
+    pub(crate) fn start(
         environment: ExecutionEnvironment,
         identity: RunnerIdentity,
+        policy: Policy,
+        workspace_catalog: Option<Arc<crate::WorkspaceCatalog>>,
+        extension: Option<Arc<dyn RunnerExtension>>,
+        secrets: Option<Arc<RunnerSecretResolver>>,
+        tables: Tables,
     ) -> Result<Self, ExecutionEnvironmentError> {
-        Self::with_limits(environment, identity, RunnerLimits::default())
-    }
-
-    /// A new runner instance answering from `environment` within `limits`.
-    ///
-    /// # Errors
-    ///
-    /// Refuses the reserved `local` runner id.
-    pub fn with_limits(
-        environment: ExecutionEnvironment,
-        identity: RunnerIdentity,
-        limits: RunnerLimits,
-    ) -> Result<Self, ExecutionEnvironmentError> {
-        Self::with_options(
-            environment,
-            identity,
-            RunnerOptions {
-                limits,
-                ..RunnerOptions::default()
-            },
-        )
-    }
-
-    /// A new runner instance answering from `environment` with `options`.
-    ///
-    /// # Errors
-    ///
-    /// Refuses the reserved `local` runner id.
-    pub fn with_options(
-        environment: ExecutionEnvironment,
-        identity: RunnerIdentity,
-        options: RunnerOptions,
-    ) -> Result<Self, ExecutionEnvironmentError> {
-        let limits = options.limits;
+        let (limits, machine_id, path, home) = match &policy {
+            Policy::Machine { .. } => (
+                RunnerLimits::default(),
+                crate::machine_id().ok(),
+                crate::inherited_path(),
+                crate::inherited_home(),
+            ),
+            #[cfg(any(test, feature = "test-support"))]
+            Policy::Fixture(options) => (options.limits, options.machine_id.clone(), None, None),
+        };
         let descriptor = runner_descriptor(&environment, identity.runner_id.clone())?;
         let mut hello = Hello {
             version: identity.version,
@@ -287,20 +259,17 @@ impl RunnerService {
             runner_id: identity.runner_id.as_str().to_owned(),
             instance: uuid::Uuid::new_v4().to_string(),
             boot_id: identity.boot_id,
-            machine_id: options.machine_id,
+            machine_id,
             descriptor,
             capabilities: vec![
                 capabilities::WORKSPACE_VERBS.to_owned(),
                 capabilities::STREAMS.to_owned(),
             ],
-            path: options.path,
-            home: options.home,
+            path,
+            home,
             job_bound: limits.job_bound,
         };
-        let tables = options
-            .floors
-            .map_or_else(Tables::default, Tables::with_floors);
-        if options.workspace_catalog.is_some() {
+        if workspace_catalog.is_some() {
             hello
                 .capabilities
                 .push(capabilities::WORKSPACE_DIRECTORIES.into());
@@ -308,24 +277,19 @@ impl RunnerService {
         Ok(Self {
             inner: Arc::new(Inner {
                 environment,
-                changes_git_enabled: options.changes_git_enabled,
-                workspaces: options.workspaces,
+                policy,
                 registered: Mutex::default(),
-                extension: options.extension,
-                secrets: options.secrets,
+                extension,
+                secrets,
                 hello,
                 dead: limits.dead,
                 owner_lease: limits.owner_lease,
-                lease_clock: options.lease_clock,
                 capacity: job_capacity(usize::try_from(limits.job_bound).unwrap_or(usize::MAX)),
                 tables: Mutex::new(tables),
-                hosts_allowed: options.hosts,
-                probe_paths: options.probe_paths,
-                local_host: options.local_host,
                 hosts: Mutex::default(),
                 leases: Mutex::default(),
                 foreground: foreground::Authority::default(),
-                workspace_catalog: options.workspace_catalog,
+                workspace_catalog,
                 next_connection: AtomicU64::new(0),
                 links: Mutex::default(),
                 closing: AtomicBool::new(false),
@@ -397,7 +361,7 @@ impl RunnerService {
             return;
         }
         if bind.inspect {
-            let everyone = self.inner.local_host.as_deref() == Some(bind.host_id.as_str());
+            let everyone = matches!(&self.inner.policy, Policy::Machine { local_host, .. } if local_host == &bind.host_id);
             self.serve_read_only(
                 &mut reader,
                 &sender,
@@ -409,12 +373,7 @@ impl RunnerService {
             closer.cancel();
             return;
         }
-        if self
-            .inner
-            .hosts_allowed
-            .as_ref()
-            .is_some_and(|allowed| !allowed(&bind.host_id))
-        {
+        if !self.inner.policy.paired(&bind.host_id) {
             let _ = sender.send(refused(
                 None,
                 Refusal::NotPaired {
@@ -638,10 +597,14 @@ impl RunnerService {
     }
 
     fn lease_now(&self) -> Instant {
-        self.inner
-            .lease_clock
-            .as_ref()
-            .map_or_else(Instant::now, |clock| clock())
+        match &self.inner.policy {
+            Policy::Machine { .. } => Instant::now(),
+            #[cfg(any(test, feature = "test-support"))]
+            Policy::Fixture(options) => options
+                .lease_clock
+                .as_ref()
+                .map_or_else(Instant::now, |clock| clock()),
+        }
     }
 
     /// The line table: every line of `host` that holds sessions here, or of
@@ -977,10 +940,7 @@ impl RunnerService {
                 let line = request.owner.map(|owner| owner.line);
                 self.serve_environment(&host, line.as_deref(), verb, payload, control)
             }
-            RunnerVerbFamily::Probe => match &self.inner.probe_paths {
-                Some(admits) => serve_probe(payload, admits.as_ref()),
-                None => serve_probe(payload, &|_| true),
-            },
+            RunnerVerbFamily::Probe => self.inner.policy.probe(payload),
             RunnerVerbFamily::Extension => self.serve_extension(verb, payload),
             RunnerVerbFamily::Sessions if verb == RunnerVerb::JobsWatch => {
                 let line = request.owner.map_or_default(|owner| owner.line);
@@ -1114,13 +1074,6 @@ impl RunnerService {
         payload: Value,
         control: OperationContext,
     ) -> ServeFuture {
-        if verb == RunnerVerb::WorkspaceChanges && !self.inner.changes_git_enabled {
-            use plakous::tools::changes::{ChangesAnswer, ChangesRefusal};
-            return Box::pin(std::future::ready(
-                serde_json::to_value(ChangesAnswer::Refused(ChangesRefusal::VcsUnavailable))
-                    .map_err(|_| ServeFailure::Unsupported),
-            ));
-        }
         // A bound line keeps the root it bound, so its effects refuse once
         // that root is replaced while a new line there gets the new one.
         let bound = line.and_then(|line| {
@@ -1142,12 +1095,10 @@ impl RunnerService {
         let Some((root, cwd)) = requested_workspace(payload) else {
             return Ok(default.clone());
         };
-        // With a factory, every named workspace is admitted by it, the
-        // default one included.
-        let Some(workspaces) = &self.inner.workspaces else {
-            // The default environment refuses another workspace.
+        #[cfg(any(test, feature = "test-support"))]
+        if matches!(&self.inner.policy, Policy::Fixture(options) if options.workspaces.is_none()) {
             return Ok(default.clone());
-        };
+        }
         let mut registered = lock(&self.inner.registered);
         // A root deleted and recreated at the same path is another root:
         // its environment is made again rather than pinning the old one.
@@ -1156,7 +1107,7 @@ impl RunnerService {
         {
             return Ok(environment.clone());
         }
-        let environment = workspaces(&root, &cwd).map_err(|error| environment_failure(&error))?;
+        let environment = self.inner.policy.workspace(&root, &cwd)?;
         registered.insert((root, cwd), environment.clone());
         Ok(environment)
     }

@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, reason = "isolated runner restart fixture")]
 
 use super::*;
+use crate::fixture::WorkspaceFactory;
 use crate::{ClientWindows, Loopback};
 use plakous_tools::internal::runner::{
     RunnerCall, RunnerSessions, runner_environment, runner_environment_validated,

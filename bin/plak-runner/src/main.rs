@@ -108,10 +108,6 @@ fn machine() -> plakd_runner::Result<Machine> {
         home: plakd_runner::product_home().map_err(plakd_runner::Failure::new)?,
         version: VersionTriple::current(SOURCE_REVISION, FLAVOR),
         host_instance: uuid::Uuid::new_v4().to_string(),
-        binary_id: || None,
-        lease_clock: |_| None,
-        daemon_environment: Vec::new,
-        serve_arguments: &["serve"],
     })
 }
 
@@ -261,7 +257,7 @@ mod tests {
         let mut machine = machine().unwrap();
         machine.home = PathBuf::from("/plak");
         assert!(matches!(
-            Cli::try_parse_from(["plak-runner"].iter().chain(machine.serve_arguments)),
+            Cli::try_parse_from(["plak-runner", machine::SERVE_ARGUMENT]),
             Ok(Cli {
                 command: Command::Serve
             })

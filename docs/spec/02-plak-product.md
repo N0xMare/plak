@@ -53,7 +53,7 @@ The dependency boundary is chapter 00's crate-set rule and chapter 06
 section 3. `plakd-core` and the Worker crate use the facade for runtime
 work; neither calls providers directly, runs a second inference loop, or
 rebuilds canonical history from displayed text. Hosted runner and gateway
-integrations use `plakous::runner` and `plakous::gateway`.
+integrations use `plakous::runner::protocol` and `plakous::gateway`.
 
 `crates/hosting/plakd-core/src/hosted/` owns line settings, the binding and
 account vocabulary, the route capability registry, tool planning, product

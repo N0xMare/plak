@@ -135,9 +135,9 @@ Provider selectors enable only their wire codecs; native auth is a separate
 selection. The facade's `openai-compat` capability is off by default and has a
 standalone compile witness. The host binds it only when locally configured.
 
-The facade's optional `runner` integration selects `plakous-runner/native`
-and is included in `full`. Without that native feature, `plakous-runner`
-has empty defaults and exposes only the portable `protocol` module.
+The facade's optional `runner-protocol` feature, included in `full`, exposes
+only the portable `plakous-runner` protocol. The native execution service
+belongs to the repository-only `plakd-runner` crate.
 
 Git and JJ support are always present in `plak-runner`; each drives its
 own CLI. The `plak` command line is the one client that ships; no terminal

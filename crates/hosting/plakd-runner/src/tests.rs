@@ -435,11 +435,8 @@ fn a_keys_answer_and_acknowledgement_belong_to_the_instance_that_last_sent_it() 
     assert!(!tables.holds_unacknowledged(now));
 }
 
-struct RefusingFloors;
-
 #[test]
 fn owner_floor_query_reloads_without_orphaning_owners_or_forgetting_live_effects() {
-    use crate::floors::OwnerFloors as _;
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("floors.json");
     let floors = std::sync::Arc::new(crate::floors::FileOwnerFloors::open(&path).unwrap());
@@ -477,20 +474,6 @@ fn owner_floor_query_reloads_without_orphaning_owners_or_forgetting_live_effects
     assert!(tables.read_owner_floor(HOST, &head.line).is_err());
     assert!(tables.holds_unacknowledged(now));
     assert_eq!(tables.owner(HOST, &head.line), Some((head, true)));
-}
-
-impl crate::floors::OwnerFloors for RefusingFloors {
-    fn reload(&self) -> std::io::Result<()> {
-        Ok(())
-    }
-
-    fn load(&self) -> Vec<(String, crate::floors::Floor)> {
-        Vec::new()
-    }
-
-    fn record(&self, _: &str, _: &crate::floors::Floor) -> std::io::Result<()> {
-        Err(std::io::Error::other("disk full"))
-    }
 }
 
 #[test]
@@ -547,7 +530,9 @@ fn owner_floors_outlive_a_restart_and_an_unrecorded_owner_is_not_accepted() {
     transferred(&mut restarted, &owner(2, 2));
     assert!(restarted.owner(HOST, &newer.line).unwrap().1);
 
-    let mut refusing = Tables::with_floors(std::sync::Arc::new(RefusingFloors));
+    let missing = home.path().join("missing/owners.json");
+    let floors = crate::FileOwnerFloors::open(missing).unwrap();
+    let mut refusing = Tables::with_floors(std::sync::Arc::new(floors));
     assert!(matches!(
         refusing.transfer(HOST, INSTANCE, "t".into(), None, owner(1, 1)),
         RunnerFrame::TransferRefused { .. }

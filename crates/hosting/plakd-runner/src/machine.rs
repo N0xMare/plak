@@ -4,15 +4,13 @@
 //! lists what it holds. The executable that embeds this module names itself
 //! and its build through [`Machine`].
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::daemon;
-use crate::{
-    FileOwnerFloors, RunnerIdentity, RunnerLeaseClock, RunnerLimits, RunnerOptions, RunnerService,
-};
+use crate::floors::FileOwnerFloors;
+use crate::service::{Policy, RunnerIdentity, RunnerService};
 use plakous::runner::protocol::{Bind, LineStatus, VersionTriple};
 use plakous::tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, RunnerId,
@@ -26,6 +24,7 @@ pub use stop::stop;
 
 /// How long `connect` waits for a daemon it started to listen.
 pub const START_WAIT: Duration = Duration::from_secs(10);
+pub const SERVE_ARGUMENT: &str = "serve";
 
 /// The executable a runner machine runs, and the product home it serves.
 #[derive(Clone)]
@@ -36,14 +35,6 @@ pub struct Machine {
     pub version: VersionTriple,
     /// This process's host instance, the one every bind it makes names.
     pub host_instance: String,
-    /// This executable's id when it is already known, without hashing.
-    pub binary_id: fn() -> Option<String>,
-    /// The gate's lease clock for a runner home root; `None` in products.
-    pub lease_clock: fn(&Path) -> Option<Arc<RunnerLeaseClock>>,
-    /// Gate-only variables a detached daemon inherits; empty in products.
-    pub daemon_environment: fn() -> Vec<(&'static str, OsString)>,
-    /// The arguments that make this executable serve the machine runner.
-    pub serve_arguments: &'static [&'static str],
 }
 
 impl Machine {
@@ -71,7 +62,7 @@ impl Machine {
                 .map_err(|error| Failure::new(format!("runner id: {error}")))?,
             version: self.version.clone(),
             boot_id: boot_id(),
-            binary_id: (self.binary_id)(),
+            binary_id: None,
         })
     }
 }
@@ -120,39 +111,26 @@ pub async fn serve(machine: &Machine) -> Result<()> {
             .map_err(Failure::new)?
             .join(plakd_accounts::APPLICATION),
     ];
-    let workspace_roots = roots.clone();
-    let workspace_protected = protected.clone();
-    let workspaces = Arc::new(move |root: &Path, cwd: &Path| {
-        admitted_environment(scope, &workspace_roots, &workspace_protected, root, cwd)
-    });
     let extension = vcs_extension(&config, protected.clone());
     let workspace_catalog =
         crate::WorkspaceCatalog::machine(config.roots.clone(), &excluded, config.copies.is_some())
             .map_err(|error| Failure::new(format!("runner workspace policy: {error:?}")))?;
-    let probe_paths =
-        Arc::new(move |candidate: &Path| home::admitted(&roots, &protected, candidate));
-    let hosts = host_allowlist(home.clone());
     let floors = FileOwnerFloors::open(home.floors_path())
         .map_err(|error| Failure::new(error.to_string()))?;
-    let service = RunnerService::with_options(
+    let service = RunnerService::start(
         environment,
         machine.identity(home.runner_id()?)?,
-        RunnerOptions {
-            lease_clock: (machine.lease_clock)(home.root()),
-            machine_id: crate::machine_id().ok(),
-            workspace_catalog: Some(Arc::new(workspace_catalog)),
-            changes_git_enabled: true,
-            limits: RunnerLimits::default(),
-            workspaces: Some(workspaces),
-            extension: Some(extension),
-            hosts: Some(hosts),
-            probe_paths: Some(probe_paths),
-            local_host: Some(host_id(&machine.home)?),
-            secrets: Some(Arc::new(runner_secret(machine.home.clone()))),
-            floors: Some(Arc::new(floors)),
-            path: crate::environment::inherited_path(),
-            home: crate::environment::inherited_home(),
+        Policy::Machine {
+            home,
+            scope,
+            roots,
+            protected,
+            local_host: host_id(&machine.home)?,
         },
+        Some(Arc::new(workspace_catalog)),
+        Some(extension),
+        Some(Arc::new(runner_secret(machine.home.clone()))),
+        crate::state::Tables::with_floors(Arc::new(floors)),
     )
     .map_err(|error| Failure::new(format!("the runner did not start: {error}")))?;
     match daemon::serve_socket(service, &socket, config.idle_exit(), stop).await {
@@ -185,14 +163,6 @@ fn stop_signals() -> Result<tokio::sync::mpsc::Receiver<()>> {
         }
     });
     Ok(stop)
-}
-
-fn host_allowlist(home: RunnerHome) -> Arc<dyn Fn(&str) -> bool + Send + Sync> {
-    Arc::new(move |host_id| {
-        // Pairings made while the daemon runs take effect at the next bind.
-        home.config()
-            .is_ok_and(|config| config.hosts.iter().any(|allowed| allowed == host_id))
-    })
 }
 
 /// The environment a runner serves `root` with when a request names no
@@ -231,7 +201,7 @@ fn host_environment(
 }
 
 /// An environment for an existing `root` the runner admits.
-fn admitted_environment(
+pub(crate) fn admitted_environment(
     scope: ExecutionEnvironmentScope,
     roots: &[PathBuf],
     protected: &[PathBuf],
@@ -363,12 +333,11 @@ pub(crate) fn start_daemon(
         .map_err(|error| std::io::Error::other(error.message().to_owned()))?;
     let mut command = std::process::Command::new(executable);
     command
-        .args(machine.serve_arguments)
+        .arg(SERVE_ARGUMENT)
         .env_clear()
         .env("PATH", path)
         .env("HOME", user_home)
         .env("PLAK_HOME", &machine.home)
-        .envs((machine.daemon_environment)())
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null());
     if edge && cfg!(target_os = "linux") && crate::environment::service_managed() {

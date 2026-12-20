@@ -90,10 +90,7 @@ fn service_options(root: &Path, instructions: bool, floors: Option<&Path>) -> Ru
         RunnerOptions {
             machine_id: Some(MACHINE.into()),
             extension: instructions.then(|| Arc::new(Instructions) as Arc<dyn RunnerExtension>),
-            floors: floors.map(|path| {
-                Arc::new(plakd_runner::FileOwnerFloors::open(path).unwrap())
-                    as Arc<dyn plakd_runner::OwnerFloors>
-            }),
+            floors: floors.map(|path| Arc::new(plakd_runner::FileOwnerFloors::open(path).unwrap())),
             ..RunnerOptions::default()
         },
     )

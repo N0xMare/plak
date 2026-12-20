@@ -2707,9 +2707,9 @@ instead (refresh preparation, chapter 03 Section 6.8).
 
 **Runner protocol v11.** `plakous_runner::protocol` owns native framing and
 wire types; `crates/runtimes/runner/src/protocol/mod.rs` owns the version
-and bind triple. With `native`, the package serves an `ExecutionEnvironment`
-on the runner. Official hosting uses the hidden
-`plakous::runner` seam. Native includes a private-socket daemon and the
+and bind triple. Official hosting and the native runner use the hidden
+`plakous::runner::protocol` seam. `plakd-runner` serves an
+`ExecutionEnvironment` on the runner and owns the private-socket daemon and
 stdio bridge (chapter 02 Section 3.4). The independently versioned edge
 carrier wraps the same frame stream in authenticated records (chapter 04
 §2.9); its version and protocol label bind the handshake.
@@ -3004,7 +3004,7 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   Same-instance link loss within lease does not terminate foreground work.
   Failed termination remains pending; no idle exit while foreground or cleanup
   remains. The nondecreasing lease clock excludes suspend; production uses
-  `Instant` unless the embedding supplies `RunnerOptions::lease_clock`.
+  `Instant`.
 - On the hosted host each binding object is one host instance named by its
   object key and generation (chapter 02 §4.8). A line object's instance
   holds exactly its own line and issues that line's effect calls, owner
@@ -3057,7 +3057,7 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   once and runs that shutdown, which stops every job (SIGTERM to its process
   group, SIGKILL after 1 second), removes the socket and releases the lock.
   A signal bounds the shutdown at 15 seconds
-  (`plakous::runner::daemon::STOP_CLEANUP_BOUND`), even when a configured
+  (`plakd_runner::daemon::STOP_CLEANUP_BOUND`), even when a configured
   cleanup duration is longer, so a service manager's stop timeout holds; a
   second signal delivered after the first ends it at once. A job stopped so
   leaves no terminal: to its host it is a job of an earlier instance, of

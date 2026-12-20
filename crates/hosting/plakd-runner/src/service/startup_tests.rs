@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, reason = "isolated daemon startup fixtures")]
 
 use super::*;
-use crate::{FileOwnerFloors, Floor, OwnerFloors, RunnerIdentity, RunnerOptions};
+use crate::{FileOwnerFloors, Floor, RunnerIdentity, RunnerOptions};
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
 use std::path::Path;
 use std::sync::Arc;

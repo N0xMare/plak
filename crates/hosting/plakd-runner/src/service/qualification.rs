@@ -4,9 +4,7 @@ use super::{RunnerService, context};
 use crate::protocol::{Refusal, Request, RequestClass, VersionTriple};
 use plakous::model::CancellationToken;
 use plakous::tools::ToolPreempt;
-use plakous::tools::runner::{
-    RunnerVerb, ServeFailure, environment_failure, requested_workspace, serve, serve_probe,
-};
+use plakous::tools::runner::{RunnerVerb, ServeFailure, requested_workspace, serve};
 use serde_json::Value;
 use tokio::sync::watch;
 
@@ -29,12 +27,7 @@ impl RunnerService {
                 runner: self.inner.hello.version.clone(),
             });
         }
-        let paired = self
-            .inner
-            .hosts_allowed
-            .as_ref()
-            .is_some_and(|allowed| allowed(host));
-        (!paired).then(|| Refusal::NotPaired {
+        (!self.inner.policy.paired(host)).then(|| Refusal::NotPaired {
             host_id: host.to_owned(),
         })
     }
@@ -50,24 +43,14 @@ impl RunnerService {
             RunnerVerb::WorkspaceOptions | RunnerVerb::WorkspaceValidate => {
                 crate::catalog::serve(self.inner.workspace_catalog.clone(), verb, payload).await
             }
-            RunnerVerb::ProbeWorkspace => match &self.inner.probe_paths {
-                Some(admits) => serve_probe(payload, admits.as_ref()).await,
-                None => Err(ServeFailure::Unsupported),
-            },
+            RunnerVerb::ProbeWorkspace => self.inner.policy.probe(payload).await,
             RunnerVerb::ReadInstructions => match &self.inner.extension {
                 Some(extension) => extension.serve(verb, payload).await,
                 None => Err(ServeFailure::Unsupported),
             },
             RunnerVerb::ReadWorkspace => {
-                let environment = match requested_workspace(&payload) {
-                    Some((root, cwd)) => match &self.inner.workspaces {
-                        Some(workspaces) => {
-                            workspaces(&root, &cwd).map_err(|error| environment_failure(&error))?
-                        }
-                        None => return Err(ServeFailure::Unsupported),
-                    },
-                    None => return Err(ServeFailure::Unsupported),
-                };
+                let (root, cwd) = requested_workspace(&payload).ok_or(ServeFailure::Unsupported)?;
+                let environment = self.inner.policy.workspace(&root, &cwd)?;
                 serve(&environment, verb.as_str(), payload, control).await
             }
             _ => Err(ServeFailure::Unsupported),

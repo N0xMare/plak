@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::protocol::{LineOwner, Refusal, Request, RequestClass, RunnerFrame};
 use plakous::tools::runner::RunnerVerb;
 
-use crate::floors::{Floor, OwnerFloors};
+use crate::floors::{FileOwnerFloors, Floor};
 
 /// How long an answered or tombstoned key is kept without an acknowledgement.
 pub(crate) const RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
@@ -101,7 +101,7 @@ pub(crate) struct Tables {
     ops: HashMap<(String, OpKey), Op>,
     /// Where accepted owners are recorded before they are accepted, so a
     /// restart never accepts an owner older than one it accepted before.
-    floors: Option<Arc<dyn OwnerFloors>>,
+    floors: Option<Arc<FileOwnerFloors>>,
 }
 
 impl Tables {
@@ -132,7 +132,7 @@ impl Tables {
     }
 
     /// Tables whose owners start from `floors`' record.
-    pub(crate) fn with_floors(floors: Arc<dyn OwnerFloors>) -> Self {
+    pub(crate) fn with_floors(floors: Arc<FileOwnerFloors>) -> Self {
         let owners = floors
             .load()
             .into_iter()

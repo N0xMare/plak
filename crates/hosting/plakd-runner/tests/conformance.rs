@@ -136,35 +136,6 @@ mod changes {
     }
 
     #[tokio::test]
-    async fn changes_are_unavailable_when_the_runner_build_gate_is_closed() {
-        let root = tempfile::tempdir().unwrap();
-        let closed = RunnerService::new(
-            host(root.path()),
-            RunnerIdentity {
-                runner_id: RunnerId::new("loopback").unwrap(),
-                version: version(),
-                boot_id: "boot-1".into(),
-                binary_id: None,
-            },
-        )
-        .unwrap();
-        let link = Loopback::join(closed, bind("changes-disabled"), windows())
-            .await
-            .unwrap();
-        let payload = json!({"root": root.path(), "cwd": root.path(), "request": {"query": "status", "repository": null}});
-        let value = link
-            .backend()
-            .link()
-            .call(RunnerCall::unkeyed(RunnerVerb::WorkspaceChanges, payload))
-            .await
-            .unwrap();
-        assert_eq!(
-            serde_json::from_value::<ChangesAnswer>(value).unwrap(),
-            ChangesAnswer::Refused(ChangesRefusal::VcsUnavailable)
-        );
-    }
-
-    #[tokio::test]
     async fn paired_changes_dispatches_build_reads_and_refuses_free_options() {
         let root = tempfile::tempdir().unwrap();
         let link = Loopback::join(service(root.path()), bind("changes"), windows())
@@ -911,17 +882,13 @@ fn version() -> VersionTriple {
 }
 
 fn service(root: &Path) -> RunnerService {
-    RunnerService::with_options(
+    RunnerService::new(
         host(root),
         RunnerIdentity {
             runner_id: RunnerId::new("loopback").unwrap(),
             version: version(),
             boot_id: "boot-1".into(),
             binary_id: None,
-        },
-        crate::RunnerOptions {
-            changes_git_enabled: true,
-            ..crate::RunnerOptions::default()
         },
     )
     .unwrap()

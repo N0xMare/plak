@@ -35,11 +35,15 @@ mod wire;
 use catalog::WorkspaceCatalog;
 #[cfg(all(not(test), feature = "test-support"))]
 pub use fixture::{ClientWindows, Loopback};
-pub use floors::{FileOwnerFloors, Floor, OwnerFloors};
+#[cfg(any(test, feature = "test-support"))]
+pub use fixture::{RunnerLeaseClock, RunnerOptions};
+#[cfg(any(test, feature = "test-support"))]
+pub use floors::{FileOwnerFloors, Floor};
 use machine_id::machine_id;
 #[cfg(test)]
 use plakous::tools::runner::RunnerServices;
-pub use service::{RunnerIdentity, RunnerLeaseClock, RunnerLimits, RunnerOptions, RunnerService};
+#[cfg(any(test, feature = "test-support"))]
+pub use service::{RunnerIdentity, RunnerLimits, RunnerService};
 
 pub mod edge;
 mod environment;

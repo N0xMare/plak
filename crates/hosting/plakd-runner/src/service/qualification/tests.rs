@@ -4,7 +4,7 @@ use crate::protocol::{
     Bind, HostFrame, LineOwner, Operation, RunnerFrame, StreamFrame, TransferOwner, frame,
 };
 use crate::service::lock;
-use crate::{FileOwnerFloors, OwnerFloors, RunnerIdentity, RunnerOptions, WorkspaceCatalog};
+use crate::{FileOwnerFloors, RunnerIdentity, RunnerOptions, WorkspaceCatalog};
 use plakous_tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, RunnerId,
 };
@@ -48,8 +48,8 @@ impl Fixture {
                 binary_id: None,
             },
             RunnerOptions {
-                hosts: Some(Arc::new(|host| host == "paired")),
-                probe_paths: Some(Arc::new(move |path| path.starts_with(&probe_root))),
+                paired_host: Some("paired".into()),
+                probe_root: Some(probe_root),
                 workspace_catalog: Some(catalog),
                 floors: Some(floors.clone()),
                 ..RunnerOptions::default()

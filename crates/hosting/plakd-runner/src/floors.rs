@@ -24,27 +24,6 @@ pub struct Floor {
     pub holder: String,
 }
 
-/// Where a runner records accepted owners.
-pub trait OwnerFloors: Send + Sync {
-    /// Refreshes external records after exclusive daemon custody is acquired.
-    ///
-    /// # Errors
-    ///
-    /// Durable records cannot be read; activation must not use the old cache.
-    fn reload(&self) -> io::Result<()>;
-
-    /// Every recorded floor, with its host.
-    fn load(&self) -> Vec<(String, Floor)>;
-
-    /// Records `floor` as `host`'s floor for its line. It returns only once
-    /// the record is durable; the runner accepts the owner after that.
-    ///
-    /// # Errors
-    ///
-    /// The record cannot be written.
-    fn record(&self, host: &str, floor: &Floor) -> io::Result<()>;
-}
-
 /// Owner floors in one JSON file, replaced atomically on every change.
 pub struct FileOwnerFloors {
     path: PathBuf,
@@ -92,21 +71,20 @@ impl FileOwnerFloors {
         }
     }
 
+    #[cfg(test)]
     /// The file.
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
     }
-}
 
-impl OwnerFloors for FileOwnerFloors {
-    fn reload(&self) -> io::Result<()> {
+    pub(crate) fn reload(&self) -> io::Result<()> {
         let mut floors = self.floors.lock().unwrap_or_else(PoisonError::into_inner);
         *floors = Self::read(&self.path, floors.is_empty())?;
         Ok(())
     }
 
-    fn load(&self) -> Vec<(String, Floor)> {
+    pub(crate) fn load(&self) -> Vec<(String, Floor)> {
         let floors = self.floors.lock().unwrap_or_else(PoisonError::into_inner);
         floors
             .iter()
@@ -118,7 +96,7 @@ impl OwnerFloors for FileOwnerFloors {
             .collect()
     }
 
-    fn record(&self, host: &str, floor: &Floor) -> io::Result<()> {
+    pub(crate) fn record(&self, host: &str, floor: &Floor) -> io::Result<()> {
         let mut floors = self.floors.lock().unwrap_or_else(PoisonError::into_inner);
         let mut next = floors.clone();
         next.entry(host.to_owned())

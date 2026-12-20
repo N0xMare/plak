@@ -2,6 +2,7 @@
 //! No reconnect, replay, journal or background owner recovery.
 
 use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,7 +14,29 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::connection::FrameStream;
 use crate::protocol::{Bind, Hello, HostFrame, RunnerFrame, TransferOwner, frame};
-use crate::{RunnerService, wire};
+use crate::service::Policy;
+use crate::state::Tables;
+use crate::{RunnerIdentity, RunnerLimits, RunnerService, wire};
+use plakous::tools::runner::{RunnerExtension, RunnerSecretResolver};
+use plakous::tools::{ExecutionEnvironment, ExecutionEnvironmentError};
+
+pub type RunnerLeaseClock = dyn Fn() -> std::time::Instant + Send + Sync;
+pub type WorkspaceFactory =
+    dyn Fn(&Path, &Path) -> Result<ExecutionEnvironment, ExecutionEnvironmentError> + Send + Sync;
+
+#[derive(Default)]
+pub struct RunnerOptions {
+    pub machine_id: Option<String>,
+    pub limits: RunnerLimits,
+    pub workspaces: Option<Arc<WorkspaceFactory>>,
+    pub paired_host: Option<String>,
+    pub probe_root: Option<PathBuf>,
+    pub lease_clock: Option<Arc<RunnerLeaseClock>>,
+    pub workspace_catalog: Option<Arc<crate::WorkspaceCatalog>>,
+    pub extension: Option<Arc<dyn RunnerExtension>>,
+    pub secrets: Option<Arc<RunnerSecretResolver>>,
+    pub floors: Option<Arc<crate::FileOwnerFloors>>,
+}
 
 pub struct ClientWindows {
     timeout: Duration,
@@ -146,4 +169,67 @@ async fn exchange(
         send(writer, HostFrame::Ack { request_id }).await?;
     }
     answer
+}
+
+impl RunnerService {
+    /// A new runner instance answering from `environment`, with the default
+    /// limits.
+    ///
+    /// # Errors
+    ///
+    /// Refuses the reserved `local` runner id.
+    pub fn new(
+        environment: ExecutionEnvironment,
+        identity: RunnerIdentity,
+    ) -> Result<Self, ExecutionEnvironmentError> {
+        Self::with_limits(environment, identity, RunnerLimits::default())
+    }
+
+    /// A new runner instance answering from `environment` within `limits`.
+    ///
+    /// # Errors
+    ///
+    /// Refuses the reserved `local` runner id.
+    pub fn with_limits(
+        environment: ExecutionEnvironment,
+        identity: RunnerIdentity,
+        limits: RunnerLimits,
+    ) -> Result<Self, ExecutionEnvironmentError> {
+        Self::with_options(
+            environment,
+            identity,
+            RunnerOptions {
+                limits,
+                ..RunnerOptions::default()
+            },
+        )
+    }
+
+    /// A new runner instance answering from `environment` with `options`.
+    ///
+    /// # Errors
+    ///
+    /// Refuses the reserved `local` runner id.
+    pub fn with_options(
+        environment: ExecutionEnvironment,
+        identity: RunnerIdentity,
+        mut options: RunnerOptions,
+    ) -> Result<Self, ExecutionEnvironmentError> {
+        let catalog = options.workspace_catalog.take();
+        let extension = options.extension.take();
+        let secrets = options.secrets.take();
+        let tables = options
+            .floors
+            .take()
+            .map_or_else(Tables::default, Tables::with_floors);
+        Self::start(
+            environment,
+            identity,
+            Policy::Fixture(options),
+            catalog,
+            extension,
+            secrets,
+            tables,
+        )
+    }
 }

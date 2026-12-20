@@ -74,7 +74,7 @@ pub fn protocol_key(version: &VersionTriple) -> String {
 mod triple_tests {
     use super::*;
     use crate::protocol::LineOwner;
-    use crate::{FileOwnerFloors, Floor, OwnerFloors};
+    use crate::{FileOwnerFloors, Floor};
 
     #[test]
     fn builds_of_one_protocol_share_a_daemon_key() {
