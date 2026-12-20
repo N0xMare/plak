@@ -248,6 +248,7 @@ pub(super) fn authenticated(
     let mut headers = match kind {
         "claude" => claude_headers(),
         "codex" if !catalog => headers("usage"),
+        #[cfg(feature = "xai")]
         "grok" => {
             let mut headers = if catalog {
                 headers(kind)
@@ -255,7 +256,10 @@ pub(super) fn authenticated(
                 HeaderMap::new()
             };
             headers.insert("x-xai-token-auth", HeaderValue::from_static("xai-grok-cli"));
-            headers.insert("x-grok-client-version", HeaderValue::from_static("1.0.106"));
+            headers.insert(
+                "x-grok-client-version",
+                HeaderValue::from_static(crate::routes::supergrok_oauth::REFERENCE_CLIENT_VERSION),
+            );
             headers.insert(
                 "x-grok-client-mode",
                 HeaderValue::from_static("interactive"),

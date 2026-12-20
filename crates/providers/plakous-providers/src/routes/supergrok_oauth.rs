@@ -45,8 +45,9 @@ pub const MODELS_PATH: &str = "/v1/models";
 /// Every credential header, in injection order: the bearer and the account
 /// subject the catalog and billing reads carry.
 pub const CREDENTIAL_HEADERS: &[&str] = &["authorization", "x-userid"];
-/// The Grok Build version the client headers claim.
-pub const REFERENCE_CLIENT_VERSION: &str = "1.0.106";
+/// Version gate captured on Grok Build 1.0.116 (d45bc0d81417) Responses
+/// requests. Plakous keeps its own user agent and client identifier.
+pub const REFERENCE_CLIENT_VERSION: &str = "1.0.116";
 /// The reviewed lowering revision, with images inside tool results.
 pub const ADAPTER_REVISION: &str = "plakous-xai-responses-adapter-v10-tool-images";
 /// The canonical projection revision.
@@ -301,6 +302,8 @@ mod tests {
         );
         let billing = pinned(UPSTREAM_PINS, "GET", ORIGIN, usage::USAGE_PATH).unwrap();
         assert_eq!(billing.credential_headers, CREDENTIAL_HEADERS);
+        #[cfg(all(feature = "gateway-client", not(target_arch = "wasm32")))]
+        assert_eq!(usage_probe().headers["x-grok-client-version"], "1.0.116");
         assert!(pinned(UPSTREAM_PINS, "GET", ORIGIN, "/v1/billing").is_none());
         for path in [IMAGE_GENERATIONS_PATH, IMAGE_EDITS_PATH] {
             let images = pinned(UPSTREAM_PINS, "POST", ORIGIN, path).unwrap();

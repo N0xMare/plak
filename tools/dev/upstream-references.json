@@ -14,8 +14,8 @@
   },
   "grok": {
     "source": {"kind": "grok-channel", "stable_url": "https://x.ai/cli/stable"},
-    "version": "1.0.106",
-    "reviewed_at": "2026-12-11",
+    "version": "1.0.116",
+    "reviewed_at": "2026-12-20",
     "binding": {"file": "crates/providers/plakous-providers/src/routes/supergrok_oauth.rs", "selector": "const REFERENCE_CLIENT_VERSION"}
   }
 }
