@@ -44,10 +44,15 @@ pub(super) fn newest_decision(
 
 /// P is `Completed` with a `ToolBatch` decision: the round asked the harness
 /// for tools, and their exchange was never promoted.
-pub(super) fn completed_tool_batch(ledger: &RuntimeOperationLedger, turn_id: TurnId) -> bool {
-    newest_decision(ledger, turn_id).is_some_and(|(record, outcome)| {
-        record.completed() && outcome.decision == RoundDecision::ToolBatch
-    })
+pub(super) fn completed_tool_batch(
+    ledger: &RuntimeOperationLedger,
+    turn_id: TurnId,
+) -> Option<plakous_model::AttemptId> {
+    let (record, outcome) = newest_decision(ledger, turn_id)?;
+    let DurableOperationKind::Provider { attempt_id, .. } = record.kind() else {
+        return None;
+    };
+    (record.completed() && outcome.decision == RoundDecision::ToolBatch).then_some(*attempt_id)
 }
 
 /// The round boundary a dispatched root rests on when P is `Finalized` with

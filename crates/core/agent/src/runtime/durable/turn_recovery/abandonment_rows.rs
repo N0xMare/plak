@@ -47,7 +47,7 @@ pub(super) enum TurnRow {
 pub(super) struct TurnFoldFacts<'a> {
     pub(super) ledger: &'a RuntimeOperationLedger,
     pub(super) turn_id: TurnId,
-    pub(super) root_dispatched: bool,
+    pub(super) tool_batch: Option<plakous_model::AttemptId>,
     /// The decision operation of the effect-decision barrier this open
     /// closes, when it closes one.
     pub(super) closed_decision: Option<u64>,
@@ -84,8 +84,11 @@ pub(super) fn turn_row(
         {
             Some(TurnRow::Root)
         }
+        // Even a root that already delivered RecoveryRequired can owe a batch.
         (Kind::Effect, Action::FinalizationRequired)
-            if completed && facts.root_dispatched && asking_round_completed(facts, record) =>
+            if completed
+                && matches!(record.kind(), DurableOperationKind::Effect { attempt_id, .. }
+                if Some(*attempt_id) == facts.tool_batch) =>
         {
             Some(TurnRow::CompletedUnadded)
         }
@@ -130,20 +133,6 @@ fn decision_row(action: RecoveryAction, class: OperationClass) -> Option<TurnRow
         }
         _ => None,
     }
-}
-
-/// Whether the turn's provider round that asked for this effect completed.
-fn asking_round_completed(facts: &TurnFoldFacts<'_>, effect: &LedgerOperation) -> bool {
-    let DurableOperationKind::Effect { attempt_id, .. } = effect.kind() else {
-        return false;
-    };
-    facts.ledger.operations().into_iter().any(|provider| {
-        matches!(provider.kind(),
-            DurableOperationKind::Provider { attempt_id: provider_attempt, .. }
-            if provider_attempt == attempt_id)
-            && provider.turn() == Some(facts.turn_id)
-            && provider.completed()
-    })
 }
 
 /// What a closure knows about the abandonment it writes.

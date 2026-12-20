@@ -521,6 +521,14 @@ async fn unknown_group_member_remains_uncertain_while_its_siblings_settle() -> T
     else {
         return Err("uncertain group did not reopen to its exact recovery result".into());
     };
+    let head = reopened.checkpoint();
+    let results = committed_tool_result_texts(&head);
+    assert_eq!(results.len(), 3);
+    assert!(results[0].contains("may have acted") && results[0].contains("not retried"));
+    assert_eq!(results[1..], ["6001", "6002"]);
+    assert!(matches!(head.canonical().history().segments().iter().last()
+        .and_then(|segment| segment.items().last()).map(ConversationItem::blocks),
+        Some([ContentBlock::Text(note)]) if note.text().contains("Check the workspace")));
     let duplicate = reopened
         .start(command, input)
         .await?

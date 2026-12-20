@@ -96,7 +96,7 @@ pub(super) fn abandonment_fold(
     let facts = TurnFoldFacts {
         ledger,
         turn_id,
-        root_dispatched,
+        tool_batch: replay::completed_tool_batch(ledger, turn_id),
         closed_decision,
     };
     let mut barrier_closed = false;
@@ -186,7 +186,7 @@ pub(super) fn abandonment_fold(
     // landed round that did not ask the harness for a tool — text only, or a
     // provider-hosted call the provider already ran — keeps its own recovery
     // rule.
-    let asked_for_a_tool = replay::completed_tool_batch(ledger, turn_id);
+    let asked_for_a_tool = facts.tool_batch.is_some();
     let root_without_work = root_operation.is_some_and(|operation| {
         root_is_only_turn_operation(ledger, turn_id, operation)
             && ledger.operations().into_iter().any(|record| {
