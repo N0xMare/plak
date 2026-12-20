@@ -755,6 +755,30 @@ async fn a_dropped_refresh_waiter_still_records_the_outcome() {
     }
 }
 
+#[cfg(feature = "anthropic-native-auth")]
+#[tokio::test]
+async fn claude_reads_the_baseline_before_issuing_a_challenge() {
+    use crate::routes::claude_oauth::{ClaudeClientDeviceId, ClaudeNativeAuthManager};
+
+    let dir = seed("claude");
+    let path = dir.path().join("credential.json");
+    let manager = ClaudeNativeAuthManager::open_selected_slot(
+        &path,
+        CredentialSlotId::new("primary").unwrap(),
+        CustodySlot::new("claude").unwrap(),
+        test_endpoint().await.unwrap().client,
+        &ClaudeClientDeviceId::new("a".repeat(64)).unwrap(),
+    )
+    .unwrap();
+    fs::write(path, br#"{"format_version":999}"#).unwrap();
+    assert!(matches!(
+        manager.begin_login().await,
+        Err(crate::routes::claude_oauth::ClaudeNativeAuthError::Store(
+            crate::auth::PrivateStoreError::WrittenByNewerBuild
+        ))
+    ));
+}
+
 /// Keeping the signed-in Claude account admits a new grant lineage for the
 /// same account UUID and refuses another account's login.
 #[tokio::test]

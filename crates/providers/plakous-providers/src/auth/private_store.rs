@@ -331,6 +331,9 @@ impl PrivateCredentialStore {
         policy: LoginReplacement,
     ) -> Result<CredentialFence, PrivateStoreError> {
         let Some(expected) = expected else {
+            if policy == LoginReplacement::SameAccount {
+                return Err(PrivateStoreError::AccountReplacementRefused);
+            }
             self.initialize_selected(&replacement)?;
             return Ok(replacement.into_fence());
         };

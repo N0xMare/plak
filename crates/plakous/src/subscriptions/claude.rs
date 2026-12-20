@@ -73,16 +73,12 @@ impl Dialect for Manager {
         Ok(self)
     }
 
-    fn begin(
-        self: Arc<Self>,
-        _: NativeLoginMode,
-    ) -> impl Future<Output = super::online::StartedLogin> {
-        std::future::ready(
-            self.0
-                .begin_login()
-                .map(|login| Box::new(login) as _)
-                .map_err(map_claude_error),
-        )
+    async fn begin(self: Arc<Self>, _: NativeLoginMode) -> super::online::StartedLogin {
+        self.0
+            .begin_login()
+            .await
+            .map(|login| Box::new(login) as _)
+            .map_err(map_claude_error)
     }
 }
 

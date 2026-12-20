@@ -264,6 +264,11 @@ fn a_same_account_login_refuses_another_account_before_writing()
     let fixture = Fixture::new()?;
     let slot = CredentialSlotId::new("primary")?;
     let store = PrivateCredentialStore::open_slot(&fixture.path, fixture.profile.clone(), slot)?;
+    let first = fixture.record(1, CredentialStatus::Ready, b"account-a")?;
+    assert_eq!(
+        store.save_login(None, first, LoginReplacement::SameAccount),
+        Err(PrivateStoreError::AccountReplacementRefused)
+    );
     store.initialize_selected(&fixture.record(1, CredentialStatus::Ready, b"account-a")?)?;
     let before = store.load()?.ok_or("missing selected account")?;
     let other = CredentialRecord::new(

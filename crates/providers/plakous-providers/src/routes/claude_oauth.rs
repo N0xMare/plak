@@ -537,7 +537,7 @@ pub enum ClaudeNativeAuthError {
 /// One pending paste-code Claude login.
 #[cfg(all(feature = "anthropic-native-auth", not(target_arch = "wasm32")))]
 pub struct ClaudeOAuthLogin {
-    core: Arc<crate::oauth::OAuthCore>,
+    login: crate::oauth::Login,
     attempt: crate::oauth::pkce::Attempt,
     url: String,
     state: String,
@@ -581,12 +581,7 @@ impl ClaudeOAuthLogin {
             .attempt
             .pasted(input)
             .map_err(ClaudeNativeAuthError::Login)?;
-        Ok(self
-            .core
-            .begin_login()
-            .await?
-            .complete(authorization, self.replacement)
-            .await?)
+        Ok(self.login.complete(authorization, self.replacement).await?)
     }
 }
 
@@ -839,9 +834,9 @@ impl ClaudeNativeAuthManager {
     /// Starts a paste-code login for this process's own store.
     ///
     /// # Errors
-    /// `NotReady` under another custodian.
+    /// `NotReady` under another custodian, or the store's refusal to read the baseline.
     #[cfg(all(feature = "anthropic-native-auth", not(target_arch = "wasm32")))]
-    pub fn begin_login(&self) -> Result<ClaudeOAuthLogin, ClaudeNativeAuthError> {
+    pub async fn begin_login(&self) -> Result<ClaudeOAuthLogin, ClaudeNativeAuthError> {
         let Custody::Local(core) = &self.custody else {
             return Err(ClaudeNativeAuthError::NotReady);
         };
@@ -857,7 +852,7 @@ impl ClaudeNativeAuthManager {
             })
             .ok_or(ClaudeNativeAuthError::InvalidStoredCredential)?;
         Ok(ClaudeOAuthLogin {
-            core: Arc::clone(core),
+            login: core.begin_login().await?,
             attempt,
             url,
             state,

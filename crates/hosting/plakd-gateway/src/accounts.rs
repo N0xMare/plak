@@ -69,11 +69,27 @@ struct OfflineStatus {
     credential: Option<NativeAuthStatus>,
 }
 
-/// What a logout finds stored.
+/// What login and logout find stored.
 enum Stored {
     Absent,
     Usable(CompatibilityStatus),
     Unusable,
+}
+
+impl OfflineStatus {
+    fn stored(self) -> Stored {
+        match self.credential {
+            Some(NativeAuthStatus::SignedOut | NativeAuthStatus::Revoked) => Stored::Absent,
+            Some(
+                NativeAuthStatus::Ready
+                | NativeAuthStatus::Refreshing
+                | NativeAuthStatus::RefreshRequired,
+            ) if self.compatibility != CompatibilityStatus::Inactive => {
+                Stored::Usable(self.compatibility)
+            }
+            _ => Stored::Unusable,
+        }
+    }
 }
 
 /// One login in flight, bound to the caller and account that started it.
@@ -600,27 +616,13 @@ impl GatewayAccounts {
         if let Err(refusal) = self.attempts.check_start(&account) {
             return refused(refusal);
         }
-        // Captured before the login can retire an unusable record: a remote
-        // admin may only re-login the account this slot held (spec 04 §2.11).
-        let keep_account = !caller.is_local_admin() && self.signed_in(&parsed);
-        let prepared = self.prepare_login(&parsed, notice_revision, replace_newer);
-        let pending = prepared.and_then(|()| {
-            self.call_store(&parsed, |subscriptions, provider| async move {
-                subscriptions
-                    .begin_login(provider, NativeLoginMode::Remote)
-                    .await
-            })
-            .map_err(|_| AdminRefusal::ProviderRejected {})
-        });
+        let pending = self.prepare_login(caller, &parsed, notice_revision, replace_newer);
         // Forget the slot the login prepared.
         self.login = None;
-        let mut pending = match pending {
+        let pending = match pending {
             Ok(pending) => pending,
             Err(refusal) => return refused(refusal),
         };
-        if keep_account {
-            pending.keep_signed_in_account();
-        }
         let warning = if pending.replaced_unusable_record() {
             BoundedText::new("Removed an unusable login locally. The old grant may still be active at the provider.").ok()
         } else {
@@ -681,10 +683,11 @@ impl GatewayAccounts {
     /// record only when asked.
     fn prepare_login(
         &mut self,
+        caller: &Principal,
         account: &AccountRef,
         notice_revision: &str,
         replace_newer: bool,
-    ) -> Result<(), AdminRefusal> {
+    ) -> Result<PendingNativeLogin, AdminRefusal> {
         let rejected = |_| AdminRefusal::ProviderRejected {};
         let provider =
             subscription_provider(account.vertical()).ok_or(AdminRefusal::ProviderRejected {})?;
@@ -699,13 +702,25 @@ impl GatewayAccounts {
             })
             .map_err(rejected)?;
         self.login = Some((account.clone(), selected));
-        let status = self.offline_status(account).map_err(rejected)?;
+        let status = self.offline_status(account).map_err(|error| {
+            if caller.is_local_admin() {
+                rejected(error)
+            } else {
+                AdminRefusal::LocalAdminRequired {}
+            }
+        })?;
         if !matches!(
             status.compatibility,
             CompatibilityStatus::Required | CompatibilityStatus::Current
         ) {
             return Err(AdminRefusal::Unavailable {});
         }
+        // Both explicit replacement and ordinary login can retire a record.
+        let keep_account = match (caller.is_local_admin(), status.stored()) {
+            (true, _) | (_, Stored::Absent) => false,
+            (false, Stored::Usable(_)) => true,
+            (false, Stored::Unusable) => return Err(AdminRefusal::LocalAdminRequired {}),
+        };
         if status.credential == Some(NativeAuthStatus::WrittenByNewerBuild) {
             if !replace_newer {
                 return Err(AdminRefusal::WrittenByNewerBuild {});
@@ -715,11 +730,20 @@ impl GatewayAccounts {
             })
             .map_err(rejected)?;
         }
-        let revision = notice_revision.to_owned();
-        self.call_store(account, |subscriptions, provider| async move {
-            subscriptions.acknowledge_exact(provider, &revision).await
-        })
-        .map_err(rejected)
+        let mut pending = self
+            .call_store(account, |subscriptions, provider| async move {
+                subscriptions
+                    .acknowledge_exact(provider, notice_revision)
+                    .await?;
+                subscriptions
+                    .begin_login(provider, NativeLoginMode::Remote)
+                    .await
+            })
+            .map_err(rejected)?;
+        if keep_account {
+            pending.keep_signed_in_account();
+        }
+        Ok(pending)
     }
 
     fn login_complete(
@@ -877,17 +901,6 @@ impl GatewayAccounts {
         .map_err(AccountError::Subscription)
     }
 
-    /// Whether the slot holds a login: anything but signed out or revoked.
-    /// A record this build cannot read counts as signed in.
-    fn signed_in(&self, account: &AccountRef) -> bool {
-        self.offline_status(account).map_or(true, |status| {
-            !matches!(
-                status.credential,
-                Some(NativeAuthStatus::SignedOut | NativeAuthStatus::Revoked)
-            )
-        })
-    }
-
     fn stored(&self, account: &AccountRef) -> Result<Stored, AccountError> {
         let status = match self.offline_status(account) {
             Ok(status) => status,
@@ -897,16 +910,7 @@ impl GatewayAccounts {
             )) => return Ok(Stored::Unusable),
             Err(error) => return Err(error),
         };
-        let inactive = status.compatibility == CompatibilityStatus::Inactive;
-        Ok(match status.credential {
-            Some(NativeAuthStatus::SignedOut | NativeAuthStatus::Revoked) => Stored::Absent,
-            Some(
-                NativeAuthStatus::Ready
-                | NativeAuthStatus::Refreshing
-                | NativeAuthStatus::RefreshRequired,
-            ) if !inactive => Stored::Usable(status.compatibility),
-            _ => Stored::Unusable,
-        })
+        Ok(status.stored())
     }
 
     fn access_token_expired(&self, account: &AccountRef) -> Result<bool, AccountError> {
@@ -1076,7 +1080,7 @@ mod tests {
     }
 
     #[test]
-    fn local_login_warns_when_retiring_an_old_record() {
+    fn only_local_login_can_retire_an_unusable_record_and_warns() {
         use crate::tests::gateway_seed;
         use plakd_accounts::home::SecretHome as _;
 
@@ -1087,16 +1091,34 @@ mod tests {
         let notice = NativeSubscriptions::notice(provider).unwrap();
         gateway_seed::seed(&state, provider, None, notice.reviewed_at() + 3600);
         let path = gateway_seed::primary_record(&state, provider);
-        let mut record: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        let (prefix, _) = notice.profile_id().rsplit_once(".compat.").unwrap();
-        record["profile_id"] = serde_json::json!(format!("{prefix}.compat.2020-01-01.r1"));
-        std::fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
         accounts.subscriptions = accounts.subscriptions.with_clock(std::sync::Arc::new(
             plakous::model::FixedClock::new(
                 plakous::model::Timestamp::new(notice.reviewed_at() + 60, 0).unwrap(),
             ),
         ));
+        let caller =
+            Principal::Caller(plakous::gateway::protocol::scope::CallerId::new("remote").unwrap());
+        let mut record: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let (prefix, _) = notice.profile_id().rsplit_once(".compat.").unwrap();
+        record["profile_id"] = serde_json::json!(format!("{prefix}.compat.2020-01-01.r1"));
+        for (bytes, replace) in [
+            (br#"{"format_version":999}"#.to_vec(), true),
+            (serde_json::to_vec(&record).unwrap(), false),
+        ] {
+            std::fs::write(&path, &bytes).unwrap();
+            let response = accounts.login_start(
+                &caller,
+                account("claude"),
+                notice.notice_revision(),
+                replace,
+            );
+            assert!(
+                std::fs::read(&path).unwrap() == bytes,
+                "remote login changed the record"
+            );
+            assert_eq!(response, refused(AdminRefusal::LocalAdminRequired {}));
+        }
         let response = accounts.login_start(
             &Principal::LocalAdmin,
             account("claude"),
@@ -1141,7 +1163,10 @@ mod tests {
     fn an_empty_slot_is_not_signed_in() {
         let (_dir, home) = crate::tests::home();
         let accounts = crate::tests::open_accounts(&home);
-        assert!(!accounts.signed_in(&"claude".parse().unwrap()));
+        assert!(matches!(
+            accounts.stored(&"claude".parse().unwrap()),
+            Ok(Stored::Absent)
+        ));
     }
 
     /// A default account is never removed, and a removal reaches the admin
