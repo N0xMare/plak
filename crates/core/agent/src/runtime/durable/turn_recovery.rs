@@ -454,13 +454,13 @@ fn abandoned_round(
             let slot = frame.map(|frame| &frame.slots[index]);
             items.push(match slot {
                 Some(ContinuationToolSlot::Completed { item, .. }) => item.clone(),
-                Some(slot) if effect.is_none() => recovery_failure(
-                    slot.result_entry_id(),
+                _ => recovered_tool_result(
+                    turn,
                     call,
-                    format!("{} was not started", call.exposed_name().as_str()),
+                    effect,
+                    slot.map(ContinuationToolSlot::result_entry_id),
                     &mut budget,
                 )?,
-                _ => recovered_tool_result(turn, call, effect, &mut budget)?,
             });
         }
     }
@@ -484,30 +484,41 @@ fn recovered_tool_result(
     turn: TurnId,
     call: &plakous_model::ToolCallBlock,
     effect: Option<&LedgerOperation>,
+    reserved_entry: Option<EntryId>,
     budget: &mut ObservationBudget,
 ) -> Result<ConversationItem, AgentError> {
     use crate::runtime::driver::execution::canonicalize_tool_execution;
+    use crate::runtime::observation::{
+        canonical_tool_result_item, clip_tool_result, normalized_tool_failure,
+    };
     use crate::runtime::operation_record::typed::{CallOp, CallReport, PhaseKind};
+    use plakous_tools::{ToolRuntimeError, ToolRuntimeErrorKind};
 
     let report = effect
         .and_then(|record| record.operation().as_call())
         .and_then(CallOp::report);
-    let (entry, message) = match report {
+    match report {
         Some(CallReport::Effect {
             result_entry,
             result: Ok(execution),
-        }) => {
-            return canonicalize_tool_execution(*result_entry, *execution.clone(), budget);
-        }
+        }) => canonicalize_tool_execution(*result_entry, *execution.clone(), budget),
         Some(CallReport::Effect {
             result_entry,
             result: Err(error),
-        }) => (
-            *result_entry,
-            error.clone().into_error()?.message().to_owned(),
-        ),
+        }) => {
+            let error = ToolRuntimeError::new(
+                ToolRuntimeErrorKind::Execution,
+                error.clone().into_error()?.message(),
+            );
+            let (result, _) = clip_tool_result(normalized_tool_failure(call, &error)?, budget)?;
+            canonical_tool_result_item(*result_entry, result)
+        }
         None => {
-            let entry = abandoned_call_entry_id(turn, call.call_id())?;
+            // A dispatch warning must survive even when tool output exhausted the round.
+            let entry = match (reserved_entry, effect) {
+                (Some(entry), None) => entry,
+                _ => abandoned_call_entry_id(turn, call.call_id())?,
+            };
             let name = call.exposed_name().as_str();
             let message = if effect
                 .is_some_and(|record| record.phase_kinds().contains(&PhaseKind::Dispatched))
@@ -516,27 +527,11 @@ fn recovered_tool_result(
             } else {
                 format!("{name} was not started")
             };
-            (entry, message)
+            let error = ToolRuntimeError::new(ToolRuntimeErrorKind::Execution, message);
+            canonical_tool_result_item(entry, normalized_tool_failure(call, &error)?)
         }
-        Some(_) => return Err(AgentError::from_store(SessionStoreError::corrupt())),
-    };
-    recovery_failure(entry, call, message, budget)
-}
-
-fn recovery_failure(
-    entry: EntryId,
-    call: &plakous_model::ToolCallBlock,
-    message: String,
-    budget: &mut ObservationBudget,
-) -> Result<ConversationItem, AgentError> {
-    use crate::runtime::observation::{
-        canonical_tool_result_item, clip_tool_result, normalized_tool_failure,
-    };
-    use plakous_tools::{ToolRuntimeError, ToolRuntimeErrorKind};
-
-    let error = ToolRuntimeError::new(ToolRuntimeErrorKind::Execution, message);
-    let (result, _) = clip_tool_result(normalized_tool_failure(call, &error)?, budget)?;
-    canonical_tool_result_item(entry, result)
+        Some(_) => Err(AgentError::from_store(SessionStoreError::corrupt())),
+    }
 }
 
 fn abandonment_closure_state(

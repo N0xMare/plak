@@ -190,9 +190,10 @@ async fn closing_a_decision_keeps_the_clipped_prefix_and_remaining_budget() -> T
     use crate::runtime::continuation::ContinuationToolSlot;
 
     let directory = tempfile::tempdir()?;
-    let mut batch = DecisionBatch::new(directory.path(), 2, &[0x6001])?;
+    let mut batch = DecisionBatch::new(directory.path(), 3, &[0x6001])?;
     batch.tool = Arc::new(plakous_test_support::ScriptedTool::new([
         ToolOutcome::success_text("x".repeat(16_000)),
+        ToolOutcome::success_text("y".repeat(16_000)),
         ToolOutcome::outcome_unknown_text("uncertain write"),
     ]));
     batch.registry = mutating_tool_registry_over(batch.tool.clone())?;
@@ -230,10 +231,19 @@ async fn closing_a_decision_keeps_the_clipped_prefix_and_remaining_budget() -> T
     let ContinuationToolSlot::Completed { item, .. } = &paused.1.slots[0] else {
         return Err("missing completed prefix".into());
     };
-    for cut in [
-        terminal.checkpoint().id(),
-        second_dispatch(&store)?,
-        paused.0,
+    let interrupted =
+        "tool invocation failed: probe was interrupted; it may have acted and was not retried";
+    let unstarted = "tool invocation failed: probe was not started";
+    for (cut, suffix) in [
+        (
+            terminal.checkpoint().id(),
+            [
+                crate::runtime::prompts::PLAKOUS_RUNTIME_OBSERVATION_EXHAUSTED,
+                interrupted,
+            ],
+        ),
+        (second_dispatch(&store)?, [interrupted, unstarted]),
+        (paused.0, [unstarted, unstarted]),
     ] {
         store.rewind(cut)?;
         let address = DurableSessionAddress::new(original.session_id(), original.branch_id(), cut);
@@ -248,7 +258,7 @@ async fn closing_a_decision_keeps_the_clipped_prefix_and_remaining_budget() -> T
         };
         let head = agent.checkpoint();
         let texts = committed_tool_result_texts(&head);
-        assert_eq!(texts.len(), 2);
+        assert_eq!(texts.len(), 3);
         assert!(
             texts[0].contains("omitted"),
             "recovered {} bytes",
@@ -261,11 +271,8 @@ async fn closing_a_decision_keeps_the_clipped_prefix_and_remaining_budget() -> T
                 .iter()
                 .any(|result| result == item)
         );
-        assert_eq!(
-            texts[1],
-            crate::runtime::prompts::PLAKOUS_RUNTIME_OBSERVATION_EXHAUSTED
-        );
-        assert_eq!(batch.ran(), [0x6000, 0x6001]);
+        assert_eq!(texts[1..], suffix);
+        assert_eq!(batch.ran(), [0x6000, 0x6001, 0x6002]);
         agent.shutdown().await?;
     }
     Ok(())
