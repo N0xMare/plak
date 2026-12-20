@@ -83,7 +83,7 @@ cannot be read by an older Worker, and earlier Home, Tree and Line revisions
 are refused, not migrated. A deploy that
 upgrades it cannot be rolled back; keep a settings export before deploying.
 
-Session stores are at runtime epoch 42, the last declared format cut. A store
-written at epoch 41 or older is refused in place, not migrated, and its
+Session stores are at runtime epoch 43, the last declared format cut. A store
+written at epoch 42 or older is refused in place, not migrated, and its
 sessions do not cross: a current host restores only version 16 session
 exports, and builds that read the older store write version 15.

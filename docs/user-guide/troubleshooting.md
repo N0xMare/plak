@@ -212,8 +212,8 @@ revision and the oldest this build reads in a line that starts with
 `home admission failed:`. Read it with `wrangler tail` on Cloudflare, or in
 the output of `run.sh` on a self-hosted host.
 
-Session stores are at runtime epoch 42, the last declared format cut. A store
-written at epoch 41 or older is refused in place and never migrated. Its
+Session stores are at runtime epoch 43, the last declared format cut. A store
+written at epoch 42 or older is refused in place and never migrated. Its
 sessions do not cross either: the upgraded host restores only version 16
 session exports (`plak import`), and builds that read the older store write
 version 15.

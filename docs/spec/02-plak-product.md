@@ -140,12 +140,12 @@ table layouts and revision numbers are owned by the stores in
 
 - **Line.** One storage admission covers the line tables and the object
   protocol kernel; the line then takes its runtime session store over. The
-  session store is the facade's epoch-42 row store (`sessions-wasm-sql`)
+  session store is the facade's epoch-43 row store (`sessions-wasm-sql`)
   over the object's own SQLite (chapter 01 section 5.2): one session, with
   history chunked below the platform's row limit. Each activation's open
   takes the next writer generation and every write checks it, so a write
-  of an earlier activation fails. Storage that still holds epoch-41 tables
-  is refused as unsupported.
+  of an earlier activation fails. Storage that holds epoch-41 tables or a
+  store older than `OLDEST_RUNTIME_FORMAT_EPOCH` is refused as unsupported.
 - **Tree.** The tree store owns nodes, attempts, mail and the product rows
   of section 2.6. The tree admits through its tree store.
 - **Home.** Home keeps the home identity, settings revisions, runner pins,

@@ -118,7 +118,7 @@ storage is revision 5: revision 2 adds `home_session_override`,
 FTS5 index `home_history_fts` and the read-only views `sessions_v`,
 `history_turns_v` and `usage_events_v`; revision 4 records when a control
 request settled; revision 5 keeps the lines' MCP tool listings. The session store is the
-facade's epoch-42 row store. Epoch 42 is the last declared format cut: a line
+facade's epoch-43 row store. Epoch 43 is the last declared format cut: a line
 whose session store is from an earlier epoch is refused before admission,
 never migrated, and answers every delivery fenced; each activation's open
 takes the next writer
