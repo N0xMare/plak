@@ -211,47 +211,49 @@ fn an_epoch_41_store_is_refused_unchanged() -> TestResult {
     Ok(())
 }
 
+fn refused_with_pending_wal(sql: &str) -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("runtime.sqlite3");
+    let store = file_store(dir.path())?;
+    seeded(&store, 0x180)?;
+    drop(store);
+    let c = Connection::open(&path)?;
+    c.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )?;
+    c.execute_batch(sql)?;
+    drop(c);
+    let files = || -> TestResult<(Vec<u8>, Vec<u8>)> {
+        let wal = dir.path().join("runtime.sqlite3-wal");
+        Ok((std::fs::read(&path)?, std::fs::read(wal)?))
+    };
+    let before = files()?;
+    assert!(before.1.len() > 32, "expected frames after the WAL header");
+    refused(
+        SqliteRowStore::open(&path, limits()),
+        SessionStoreError::UnsupportedSchema,
+    )?;
+    assert!(before == files()?, "refusal wrote after {sql}");
+    Ok(())
+}
+
+#[test]
+fn a_current_header_with_a_legacy_table_is_refused_unchanged() -> TestResult {
+    refused_with_pending_wal("DROP TABLE store_meta; CREATE TABLE runtime_objects (id INTEGER);")?;
+    refused_with_pending_wal("CREATE TABLE runtime_objects (id INTEGER);")
+}
+
 /// N13: an epoch-42 store, and an epoch-42 meta row under this revision's
 /// file identity, are refused without writing a byte.
 #[test]
 fn an_epoch_42_store_is_refused_and_its_bytes_stay_unchanged() -> TestResult {
     for user_version in [29, 30] {
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("runtime.sqlite3");
-        let store = file_store(dir.path())?;
-        seeded(&store, 0x180)?;
-        drop(store);
-        let c = Connection::open(&path)?;
-        c.set_db_config(
-            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-            true,
-        )?;
-        c.execute_batch(&format!(
+        refused_with_pending_wal(&format!(
             "PRAGMA ignore_check_constraints = ON;
              UPDATE store_meta SET format_epoch = 42, schema_rev = {user_version};
              PRAGMA user_version = {user_version};"
         ))?;
-        drop(c);
-        let files = || -> TestResult<(Vec<u8>, Vec<u8>)> {
-            let wal = dir.path().join("runtime.sqlite3-wal");
-            Ok((std::fs::read(&path)?, std::fs::read(wal)?))
-        };
-        let before = files()?;
-        assert!(before.1.len() > 32, "expected frames after the WAL header");
-        refused(
-            SqliteRowStore::open(&path, limits()),
-            SessionStoreError::UnsupportedSchema,
-        )?;
-        assert!(
-            before == files()?,
-            "user_version {user_version}: refusal wrote"
-        );
-        let meta: (i64, i64) = Connection::open(&path)?.query_row(
-            "SELECT format_epoch, generation FROM store_meta",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        assert_eq!(meta, (42, 1));
     }
     Ok(())
 }

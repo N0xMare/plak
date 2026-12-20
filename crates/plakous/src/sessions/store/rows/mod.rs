@@ -25,7 +25,7 @@ pub(super) use reads::{feed_tail, items, list, read_feed, rows_at, usage};
 pub(super) use reclaim::resume;
 pub(super) use schema::bootstrap;
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) use schema::check_format;
+pub(super) use schema::{check_format, reject_legacy_tables};
 pub(super) use topology::{archive, delete, prune, reclaim};
 
 /// Copies committed WAL frames into the database file without waiting on

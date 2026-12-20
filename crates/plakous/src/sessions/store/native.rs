@@ -137,6 +137,7 @@ impl SqliteRowStore {
             return Err(SessionStoreError::UnsupportedSchema);
         }
         if !fresh {
+            rows::reject_legacy_tables(&connection)?;
             rows::check_format(&connection)?;
         }
         drop(connection);

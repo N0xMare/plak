@@ -200,6 +200,22 @@ CREATE TABLE named_state (
 const EPOCH_41_TABLES: &str = "'session_sql_proof', 'runtime_writer', 'runtime_objects',
     'runtime_object_bytes', 'runtime_object_chunks'";
 
+pub(in crate::sessions::store) fn reject_legacy_tables<C: Sql>(c: &C) -> Result<()> {
+    let legacy = one(
+        c,
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table'
+             AND name IN ({EPOCH_41_TABLES}))"
+        ),
+        bind![],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if legacy == Some(true) {
+        return Err(SessionStoreError::UnsupportedSchema);
+    }
+    Ok(())
+}
+
 /// Creates the schema in a store without one, refuses another epoch, and
 /// takes the next writer generation. Every handle of an earlier open fails
 /// its next write.
@@ -208,18 +224,7 @@ pub(in crate::sessions::store) fn bootstrap<C: Sql>(
     seed: Option<&str>,
 ) -> Result<(u64, Option<String>)> {
     c.write(|c| {
-        let legacy = one(
-            c,
-            &format!(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table'
-                 AND name IN ({EPOCH_41_TABLES}))"
-            ),
-            bind![],
-            |row| row.get::<_, bool>(0),
-        )?;
-        if legacy == Some(true) {
-            return Err(SessionStoreError::UnsupportedSchema);
-        }
+        reject_legacy_tables(c)?;
         let present = one(
             c,
             "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'store_meta')",
