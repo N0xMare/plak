@@ -1205,28 +1205,6 @@ impl LedgerOperation {
         })
     }
 
-    /// A root command closed with a completed terminal: its command, root
-    /// operation, turn and answer. For read-only inspection outside the
-    /// runtime.
-    #[doc(hidden)]
-    #[must_use]
-    pub fn completed_terminal(&self) -> Option<(&str, u64, TurnId, &plakous_model::ModelResponse)> {
-        let Some(CommandPhase::Closed(CommandReport::Terminal(terminal))) =
-            self.operation.as_command()?.phases.last()
-        else {
-            return None;
-        };
-        match &terminal.outcome {
-            crate::runtime::terminal::DurableTerminalOutcome::Completed(response) => Some((
-                terminal.command_id.as_str(),
-                terminal.operation_id.0,
-                terminal.turn_id,
-                response,
-            )),
-            _ => None,
-        }
-    }
-
     pub(crate) fn class(&self) -> OperationClass {
         self.operation.class()
     }

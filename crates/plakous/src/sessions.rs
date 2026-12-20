@@ -73,6 +73,16 @@ mod store;
 pub mod test_support {
     #[cfg(not(target_arch = "wasm32"))]
     pub use super::store::{MemoryFeedLimits, MemoryStoreLimits, SqliteRowStore, commit_trace};
+
+    /// A required-durability backend over a store opened with test limits.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn sqlite_backend(store: std::sync::Arc<SqliteRowStore>) -> super::SessionBackend {
+        super::SessionBackend::from_store(
+            store,
+            plakous_agent::internal::RuntimeDurability::Required,
+        )
+    }
 }
 pub mod feed;
 pub use backend::{SessionBackend, SessionStoreBound};

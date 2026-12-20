@@ -457,9 +457,7 @@ fn completed_and_its_finalization_require_the_outcome_record() -> TestResult {
 }
 
 /// What the crash harness reads through the inspection accessors: each
-/// phase's state name, a round's settled decision and response, and a
-/// root's completed terminal, which a closed cancellation and an unclosed
-/// command are not.
+/// phase's state name and a round's settled decision and response.
 #[test]
 fn inspection_names_each_state_and_reads_only_settled_evidence() -> TestResult {
     use crate::runtime::operation_record::provider_outcome::test_support::outcome_record;
@@ -539,17 +537,8 @@ fn inspection_names_each_state_and_reads_only_settled_evidence() -> TestResult {
         ))
     };
     let completed = closed(terminal(DurableTerminalOutcome::Completed(
-        response.clone(),
+        crate::runtime::terminal::CompletedResponse::of(&response),
     )))?;
     assert_eq!(completed.newest_phase_name(), "folded");
-    assert_eq!(
-        completed.completed_terminal(),
-        Some(("root:inspection", 1, turn, &response))
-    );
-    let cancelled = closed(terminal(DurableTerminalOutcome::Cancelled(
-        DurableAgentError::from_error(&crate::runtime::terminal::cancelled_error())?,
-    )))?;
-    assert_eq!(cancelled.completed_terminal(), None);
-    assert_eq!(fx::dispatched_command(1, turn)?.completed_terminal(), None);
     Ok(())
 }

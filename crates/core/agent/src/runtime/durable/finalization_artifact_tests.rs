@@ -142,7 +142,7 @@ async fn artifact_finalization_parity(candidate_calls: usize) -> TestResult {
         if let Some((_, pending)) = &fold.synthesized {
             assert_eq!(pending.usage, result.usage());
             assert!(
-                matches!(pending.outcome, DurableTerminalOutcome::Completed(ref value) if value == response)
+                matches!(pending.outcome, DurableTerminalOutcome::Completed(ref value) if *value == crate::runtime::terminal::CompletedResponse::of(response))
             );
             let live_pending = live
                 .ledger()

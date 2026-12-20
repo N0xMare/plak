@@ -174,28 +174,31 @@ pub(super) fn local_terminal_from_ledger(
     }
     let mut provider_state = None;
     let output = match &pending.outcome {
-        DurableTerminalOutcome::Completed(response) => {
-            response
-                .validate_for_commit()
-                .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
-            let matching_providers = ledger
+        DurableTerminalOutcome::Completed(completed) => {
+            // The history does not hold the output yet: it comes from the
+            // one completed provider result the terminal names.
+            let matching_responses = ledger
                 .operations()
                 .into_iter()
                 .filter(|record| operations.contains(&OperationId(record.operation_id())))
                 .filter(|record| matches!(record.kind(), DurableOperationKind::Provider { .. }))
                 // Every provider record of the turn decoded above.
-                .filter(|record| {
-                    record.completed()
-                        && provider_outcome(record)
-                            .is_some_and(|outcome| outcome.response() == Some(response))
+                .filter(|record| record.completed())
+                .filter_map(provider_outcome)
+                .filter_map(|outcome| outcome.response().cloned())
+                .filter(|response| {
+                    crate::runtime::terminal::CompletedResponse::of(response) == *completed
                 })
                 .collect::<Vec<_>>();
-            if matching_providers.len() != 1 {
+            let [response] = matching_responses.as_slice() else {
                 return Err(AgentError::new(
                     AgentErrorKind::OutcomeUnknown,
                     "terminal response lacks one exact completed provider result",
                 ));
-            }
+            };
+            response
+                .validate_for_commit()
+                .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
             provider_state = response.provider_state().cloned();
             response.output().to_vec()
         }
@@ -299,7 +302,9 @@ fn landed_terminal_recovery_fold(
             } else {
                 let provider_state = response.provider_state().cloned();
                 (
-                    DurableTerminalOutcome::Completed(response.clone()),
+                    DurableTerminalOutcome::Completed(
+                        crate::runtime::terminal::CompletedResponse::of(&response),
+                    ),
                     Some(response),
                     (false, None),
                     provider_state,

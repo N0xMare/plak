@@ -480,8 +480,9 @@ match fresh preparation (Section 10.3).
 Persistence is rows. Each commit inserts the turn, history item, tool-call
 phase, paid-attempt and feed rows of one commit point and updates the
 session's head row, which carries its revision, binding and cache affinity;
-a turn's terminal row carries its usage. History, tool-call and feed rows are
-insert-only until prune or
+a turn's terminal row carries its usage, and a completed one names its
+answer's history items by entry id rather than copying them. History,
+tool-call and feed rows are insert-only until prune or
 delete; only the session, open turn, attempt settlement, provider state, job
 and named-state rows are updated. A branch opens from its session row plus
 the history items of its current compaction epoch. The feed names each turn

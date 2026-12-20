@@ -12,7 +12,7 @@ use std::sync::Arc;
 #[path = "root_terminal_answers.rs"]
 mod root_terminal_answers;
 
-pub use root_terminal_answers::{inspect_completed_root_answers, inspect_root_lifecycles};
+pub use root_terminal_answers::inspect_root_lifecycles;
 
 // Opening a row store takes the writer lock and advances its generation. Read
 // a single SQLite snapshot (including committed WAL frames), then run the real

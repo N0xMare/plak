@@ -46,7 +46,9 @@ impl Driver {
                     command_id: command_id.as_str().to_owned(),
                     turn_id,
                     operation_id,
-                    outcome: DurableTerminalOutcome::Completed(response.clone()),
+                    outcome: DurableTerminalOutcome::Completed(
+                        crate::runtime::terminal::CompletedResponse::of(response),
+                    ),
                     usage,
                 }
             }

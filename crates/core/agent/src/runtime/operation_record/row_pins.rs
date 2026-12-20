@@ -264,6 +264,54 @@ fn the_close_root_row_bytes_are_frozen() -> TestResult {
     )
 }
 
+/// A turn's completed terminal: the entry ids of its two output items and
+/// every other part of the response, whose items the history holds.
+#[test]
+fn the_completed_terminal_row_bytes_are_frozen() -> TestResult {
+    use crate::runtime::terminal::{CompletedResponse, DurableTerminalOutcome};
+    use plakous_model::{
+        Actor, ContentBlock, ConversationItem, Digest, DigestDomain, EntryId, FinishDetails,
+        FinishReason, ModelResponse, Provenance, TextBlock, Usage,
+    };
+    let turn = id::<TurnId>(0x09a1)?;
+    let receipt = root_command(1, turn)?.with_op(1)?;
+    let output = [0x09a3, 0x09a4]
+        .into_iter()
+        .map(|entry| {
+            Ok(ConversationItem::new(
+                id::<EntryId>(entry)?,
+                Actor::Assistant,
+                vec![ContentBlock::Text(TextBlock::new("answer", None)?)],
+                Provenance::ModelOutput,
+            )?)
+        })
+        .collect::<TestResult<Vec<_>>>()?;
+    let response = ModelResponse::new(
+        output,
+        FinishDetails::new(FinishReason::Stop, None),
+        Some(Usage::new(3, 5, 2, 1, 0)),
+        Some("response:pin".to_owned()),
+        Digest::sha256(DigestDomain::RequestPlan, 1, &[b"completed"])?,
+    );
+    let mut terminal = cancelled_terminal(1, turn, id::<CheckpointId>(0x09a2)?)?;
+    terminal.outcome = DurableTerminalOutcome::Completed(CompletedResponse::of(&response));
+    let closed = LedgerOperation::new(
+        ledger_fixtures::dispatched_command(1, turn)?
+            .operation()
+            .append([Phase::Command(CommandPhase::Closed(
+                CommandReport::Terminal(Box::new(terminal)),
+            ))])?,
+    );
+    let command = CommandId::new(receipt.command_id())?;
+    let ledger = RuntimeOperationLedger::new(vec![receipt], vec![closed])?;
+    let (terminal, usage) = close_bodies_of(&ledger, ModelOperationRoot::Turn(turn), &command)?;
+    check(
+        "completed_terminal",
+        include_str!("row_pins/completed_terminal.jsonl"),
+        [terminal, usage],
+    )
+}
+
 /// A round abandoned with its outcome unobserved and folded, and a round
 /// left unresolved with its relay journal reported unclaimed.
 #[test]

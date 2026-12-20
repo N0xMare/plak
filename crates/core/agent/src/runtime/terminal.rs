@@ -21,8 +21,8 @@ use crate::{
     ToolAuditIdentity, ToolCallObservation, ToolCallerLineageView, TurnUsage,
 };
 use plakous_model::{
-    CancellationToken, Digest, HistoryError, HistorySegment, ModelError, ModelErrorKind,
-    ModelResponse, TurnId, Usage,
+    CancellationToken, ConversationItem, Digest, EntryId, HistoryError, HistorySegment, ModelError,
+    ModelErrorKind, ModelResponse, TurnId, Usage,
 };
 use plakous_tools::{ToolOutcome, ToolOutcomeKind, ToolRuntimeError, ToolRuntimeErrorKind};
 use std::collections::BTreeMap;
@@ -1123,10 +1123,126 @@ pub(in crate::runtime) struct DurableTerminalResultRecord {
     reason = "the private canonical terminal codec retains the complete typed model response without a representation-changing indirection"
 )]
 pub(in crate::runtime) enum DurableTerminalOutcome {
-    Completed(ModelResponse),
+    Completed(CompletedResponse),
     Cancelled(DurableAgentError),
     Failed(DurableAgentError),
     RecoveryRequired(DurableAgentError),
+}
+
+/// A completed turn's model response without its output items: the history
+/// at the terminal's checkpoint holds them, so the terminal keeps their entry
+/// ids and every other part of the response. A response with no output (a
+/// refusal or length stop) stores `output: null`; a stored id list is never
+/// empty.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub(in crate::runtime) struct CompletedResponse {
+    #[serde(deserialize_with = "deserialize_completed_output")]
+    output: Option<Vec<EntryId>>,
+    finish: plakous_model::FinishDetails,
+    usage: Option<Usage>,
+    response_id: Option<String>,
+    plan_digest: Digest,
+    #[serde(
+        default,
+        skip_serializing_if = "plakous_model::ModelResponseMetadata::is_empty"
+    )]
+    metadata: plakous_model::ModelResponseMetadata,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider_state: Option<plakous_model::ProviderState>,
+}
+
+fn deserialize_completed_output<'de, D>(deserializer: D) -> Result<Option<Vec<EntryId>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let output = <Option<Vec<EntryId>> as serde::Deserialize>::deserialize(deserializer)?;
+    if matches!(output.as_deref(), Some([])) {
+        return Err(serde::de::Error::custom(
+            "completed response output id list must not be empty",
+        ));
+    }
+    Ok(output)
+}
+
+impl CompletedResponse {
+    pub(in crate::runtime) fn of(response: &ModelResponse) -> Self {
+        let output = response
+            .output()
+            .iter()
+            .map(ConversationItem::id)
+            .collect::<Vec<_>>();
+        Self {
+            output: (!output.is_empty()).then_some(output),
+            finish: response.finish().clone(),
+            usage: response.usage(),
+            response_id: response.response_id().map(str::to_owned),
+            plan_digest: response.plan_digest(),
+            metadata: response.metadata().clone(),
+            provider_state: response.provider_state().cloned(),
+        }
+    }
+
+    pub(in crate::runtime) const fn finish(&self) -> &plakous_model::FinishDetails {
+        &self.finish
+    }
+
+    /// The response with `output` as its items, which must carry exactly
+    /// this response's entry ids in order and make a committable response.
+    fn with_output(&self, output: Vec<ConversationItem>) -> Result<ModelResponse, AgentError> {
+        let corrupt = || AgentError::from_store(SessionStoreError::corrupt());
+        let ids = match &self.output {
+            Some(ids) if ids.is_empty() => return Err(corrupt()),
+            Some(ids) => ids.as_slice(),
+            None => &[],
+        };
+        if output
+            .iter()
+            .map(ConversationItem::id)
+            .ne(ids.iter().copied())
+        {
+            return Err(corrupt());
+        }
+        let response = ModelResponse::new(
+            output,
+            self.finish.clone(),
+            self.usage,
+            self.response_id.clone(),
+            self.plan_digest,
+        )
+        .with_metadata(self.metadata.clone());
+        let response = match &self.provider_state {
+            Some(state) => response.with_provider_state(state.clone()),
+            None => response,
+        };
+        response.validate_for_commit().map_err(|_| corrupt())?;
+        Ok(response)
+    }
+
+    /// The response as the history at its terminal's checkpoint holds it:
+    /// its output is that history's last segment, or nothing.
+    pub(in crate::runtime) fn rebuild(
+        &self,
+        checkpoint: &DriverState,
+    ) -> Result<ModelResponse, AgentError> {
+        let output = if self.output.is_none() {
+            Vec::new()
+        } else {
+            let segment = checkpoint
+                .canonical()
+                .history()
+                .segments()
+                .into_iter()
+                .last()
+                .ok_or_else(|| AgentError::from_store(SessionStoreError::corrupt()))?;
+            if segment.kind() != super::checkpoint::identity::history_segment_kind(segment.items())
+            {
+                return Err(AgentError::from_store(SessionStoreError::corrupt()));
+            }
+            segment.items().to_vec()
+        };
+        self.with_output(output)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -1323,7 +1439,7 @@ pub(in crate::runtime) fn terminal_turn_result(
         DurableTerminalOutcome::Completed(response) => {
             return Ok(completed_turn_result(
                 terminal.turn_id,
-                response,
+                response.rebuild(&checkpoint)?,
                 terminal.usage,
                 checkpoint,
             ));
