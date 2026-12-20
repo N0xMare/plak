@@ -59,7 +59,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
         let offset = i64::try_from(chunk.offset).unwrap_or(i64::MAX);
         self.sweep_uploads(now)?;
         let held = self.held(conn, id)?;
-        if held.complete || offset != held.bytes {
+        if held.complete || offset != held.bytes || (part.is_empty() && !chunk.last) {
             self.discard_uploads(conn, std::slice::from_ref(id))?;
             return Ok(vec![(id.clone(), BlobRefusal::Malformed)]);
         }

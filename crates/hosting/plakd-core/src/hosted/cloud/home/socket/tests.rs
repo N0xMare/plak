@@ -2356,6 +2356,16 @@ fn blob_refusals(sockets: &HomeSockets<Host>) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn an_empty_nonfinal_chunk_discards_its_blob() {
+    let sockets = attached(None);
+    for frame in [chunk("b", 0, b"a", false), chunk("b", 1, b"", false)] {
+        sockets.route(&0, &frame, false, false).await.unwrap();
+    }
+    assert_eq!(blob_refusals(&sockets), ["b:malformed"]);
+    assert_eq!(uploads(&sockets), 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn each_upload_bound_refuses_the_chunk_past_it() {
     const MIB: i64 = 1024 * 1024;
     let sockets = attached(None);
