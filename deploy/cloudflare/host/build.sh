@@ -39,6 +39,7 @@ if [ "$profile" = wasm-release ]; then
         -o "$bundle/plakd_cloudflare_bg.wasm"
 fi
 cp "$host/worker.mjs" "$host/adapters.mjs" "$host/gateway.mjs" "$bundle/"
+rm -rf "$bundle/src"
 mkdir -p "$bundle/src"
 cp "$host/src/ingress.mjs" "$host/src/access.mjs" "$host/src/home.mjs" "$bundle/src/"
 python3 - "$bundle" <<'PY'
