@@ -97,7 +97,7 @@ fn job(script: &str) -> JoinedProcessStartRequest {
         JoinedProcessCommand::literal("/bin/sh", ["-c".to_owned(), script.to_owned()]).unwrap(),
         ".",
         Vec::new(),
-        false,
+        true,
         JoinedProcessTerminalMode::Pipes,
     )
     .unwrap()
@@ -317,7 +317,9 @@ async fn runner_killed_mid_job_restarts_with_its_owner_floor() {
     let before = client.instance();
     let sessions = RunnerSessions::new(&backend, &environment, owner(2, 1));
     let id = sessions
-        .start(job("sleep 3"), effect(owner(2, 1), 1))
+        // The daemon owns the write end. SIGKILL gives the shell EOF rather
+        // than leaving a timed sleep running after the test exits.
+        .start(job("read -r line"), effect(owner(2, 1), 1))
         .await
         .unwrap();
     sessions.promote(id).await.unwrap();
@@ -476,7 +478,7 @@ async fn runner_restart_sibling_races_floor_owner() {
     let (holder, environment, backend) = connect(directory.path(), "instance-1", false).await;
     let sessions = RunnerSessions::new(&backend, &environment, owner(1, 1));
     let id = sessions
-        .start(job("sleep 3"), effect(owner(1, 1), 1))
+        .start(job("read -r line"), effect(owner(1, 1), 1))
         .await
         .unwrap();
     sessions.promote(id).await.unwrap();
