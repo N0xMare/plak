@@ -549,6 +549,11 @@ run_wasm_portability_checks() {
     echo "error: rustc target ${triple} is not installed for the pinned toolchain; run \`just dev-tools install\`" >&2
     return 1
   fi
+  if [[ $OSTYPE == darwin* ]]; then
+    local wasm_ar
+    wasm_ar=$(bash tools/gate/dev-tools.sh check-wasm-clang) || return 1
+    local -x AR_wasm32_unknown_unknown="$wasm_ar"
+  fi
   crates="$(python3 tools/gate/check_workspace.py --wasm-libraries)" || return 1
   if [[ -z "${crates//[[:space:]]/}" ]]; then
     echo "error: the portable crate set is empty" >&2

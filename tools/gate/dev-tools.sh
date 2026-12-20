@@ -76,15 +76,29 @@ install_crate() {
   CARGO_TARGET_DIR="$prefix/build" cargo install --locked --root "$prefix" --version "$version" "$crate"
 }
 
-# The hosted host links ring for the runner edge carrier, which compiles C
-# for wasm32: Apple's Clang lacks that target, so use an LLVM Clang there.
-require_wasm_clang() {
+# ring compiles C for wasm32. Apple's ar can succeed but discard the object.
+require_wasm_clang() (
   local cc=${CC_wasm32_unknown_unknown:-clang}
+  local object=/dev/null scratch ar
   command -v "$cc" >/dev/null 2>&1 \
     || fail "a Clang with the wasm32 target is required for plakd-cloudflare; set CC_wasm32_unknown_unknown"
-  printf 'int plak_wasm_probe;\n' | "$cc" --target=wasm32-unknown-unknown -x c -c -o /dev/null - 2>/dev/null \
+  if [[ $OSTYPE == darwin* ]]; then
+    scratch=$(mktemp -d)
+    trap 'rm -rf "$scratch"' EXIT
+    object="$scratch/probe.o"
+  fi
+  printf 'int plak_wasm_probe;\n' | "$cc" --target=wasm32-unknown-unknown -x c -c -o "$object" - 2>/dev/null \
     || fail "$cc cannot target wasm32-unknown-unknown; install LLVM Clang and set CC_wasm32_unknown_unknown"
-}
+  if [[ $OSTYPE == darwin* ]]; then
+    ar=${AR_wasm32_unknown_unknown:-$(rustc --print target-libdir)/../bin/llvm-ar}
+    command -v "$ar" >/dev/null 2>&1 \
+      || fail "wasm32 archiver $ar is unavailable; run just dev-tools install or set AR_wasm32_unknown_unknown to llvm-ar"
+    "$ar" crs "$scratch/probe.a" "$object" && "$ar" p "$scratch/probe.a" probe.o | cmp -s "$object" - \
+      || fail "$ar cannot archive wasm32 objects; unset AR_wasm32_unknown_unknown and run just dev-tools install"
+    # The macOS build scripts pass the checked path to cc-rs.
+    printf '%s\n' "$ar"
+  fi
+)
 
 case "${1:-check}" in
   check)
@@ -106,7 +120,7 @@ case "${1:-check}" in
     ;;
   check-cloudflare)
     [[ $# -eq 1 ]] || fail 'usage: dev-tools.sh check-cloudflare'
-    require_wasm_clang
+    require_wasm_clang >/dev/null
     [[ -n "$worker_version" && "$(workerd --version 2>/dev/null)" == "workerd $worker_version" ]] \
       || fail "workerd $worker_version is required; run just dev-tools install"
     [[ -n "$wasm_opt_version" && "$(wasm-opt --version 2>/dev/null)" == "wasm-opt version $wasm_opt_version (version_$wasm_opt_version)" ]] \
@@ -138,6 +152,10 @@ case "${1:-check}" in
     python3 tools/dev/jj-tools.py install "$prefix"
     command -v rustup >/dev/null 2>&1 || fail 'rustup is required to install the wasm32-unknown-unknown target; install the repository-pinned Rust toolchain'
     rustup target add wasm32-unknown-unknown
+    if [[ $OSTYPE == darwin* ]]; then
+      rustup component add llvm-tools
+      require_wasm_clang >/dev/null
+    fi
     printf 'Installed verification tools in %s/bin and the rustc target wasm32-unknown-unknown; the gates and just dev-tools deny use this prefix.\n' "$prefix"
     ;;
   -h|--help)

@@ -16,6 +16,10 @@ bindgen_version=$(awk '$1 == "wasm-bindgen-cli" { print $2 }' tools/gate/dev-too
 }
 
 triple=wasm32-unknown-unknown
+if [ "$(uname -s)" = Darwin ]; then
+    AR_wasm32_unknown_unknown=$(bash tools/gate/dev-tools.sh check-wasm-clang)
+    export AR_wasm32_unknown_unknown
+fi
 target_dir=${CARGO_TARGET_DIR:-"$root/target"}
 # A release-flavored build (what deploy.py ships) optimizes the module for
 # size to fit the platform's limit; any other build (the offline workerd

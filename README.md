@@ -89,8 +89,8 @@ plak-gateway caller add local-host --source 127.0.0.1/32 --key-out ~/host-key
 ```
 
 Run the host from a checkout. It needs Rust 1.100.0, `just`, and a Clang
-that targets wasm32 (on macOS, an LLVM Clang named by
-`CC_wasm32_unknown_unknown`). The first start builds the bundle; state
+that targets wasm32. On macOS, `just dev-tools install` supplies the
+wasm archiver and checks Clang. The first start builds the bundle; state
 persists in SQLite under `~/.local/state/plak-local`:
 
 ```sh

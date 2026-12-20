@@ -117,7 +117,8 @@ credential state. See [Providers and accounts](providers-and-accounts.md).
 The local host serves the same Worker bundle under the pinned `workerd`, with
 no Cloudflare account. It runs on macOS and glibc Linux. Building the bundle
 needs Rust 1.100.0, `just` and a Clang that targets
-`wasm32-unknown-unknown`; Apple's Clang lacks that target, so on macOS
+`wasm32-unknown-unknown`. On macOS, `just dev-tools install` installs
+Rust's `llvm-ar` and checks both tools. If your Clang lacks that target,
 install LLVM Clang and name it in `CC_wasm32_unknown_unknown`. From a
 checkout, install the pinned tools (they go into the checkout's
 `.dev-tools/bin`) and put them on `PATH`:
