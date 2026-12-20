@@ -17,7 +17,10 @@ use plakous_model::ContentBlock;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-async fn read_all(sessions: &AgentSessions, session: SessionId) -> TestResult<Vec<FeedRecord>> {
+pub(super) async fn read_all(
+    sessions: &AgentSessions,
+    session: SessionId,
+) -> TestResult<Vec<FeedRecord>> {
     let mut cursor = FeedCursor::start(session);
     let mut all = Vec::new();
     loop {

@@ -3,6 +3,8 @@
 
 use super::*;
 use crate::faux::{self, FauxModel, FauxReply};
+use crate::sessions::feed::{FeedFact, FeedOperationKind, FeedOperationState};
+use plakous_agent::internal::rows::CommandRow;
 use plakous_agent::{AgentConfig, CommandId, ControlErrorKind, TurnCommand};
 
 /// Tool rounds the first, multi-round turn runs before it answers.
@@ -137,12 +139,12 @@ async fn quiescent_retention_after_a_multi_round_turn_keeps_every_turn_completin
 /// multi-round turn's rounds, including those its close did not retain, and
 /// the turn still completes. Runs in a child with a low retirement mark.
 #[tokio::test]
-async fn mid_turn_retirement_over_an_earlier_multi_round_turn_completes() -> TestResult {
+async fn ledger_retirement_preserves_attempts_and_feed_across_reopen() -> TestResult {
     const CHILD: &str = "PLAK_TEST_OPERATION_RETIREMENT_CHILD";
     if std::env::var_os(CHILD).is_none() {
         let name = concat!(
             module_path!(),
-            "::mid_turn_retirement_over_an_earlier_multi_round_turn_completes"
+            "::ledger_retirement_preserves_attempts_and_feed_across_reopen"
         )
         .strip_prefix("plakous::")
         .ok_or("test name")?;
@@ -152,7 +154,7 @@ async fn mid_turn_retirement_over_an_earlier_multi_round_turn_completes() -> Tes
             .env("PLAK_TEST_LEDGER_RETIREMENT_HIGH_WATER", "16")
             .output()?;
         assert!(
-            output.status.success(),
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
             "{}\n{}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
@@ -186,5 +188,57 @@ async fn mid_turn_retirement_over_an_earlier_multi_round_turn_completes() -> Tes
         first_turn_rows.iter().all(|key| !remaining.contains(key)),
         "retirement kept the first turn's rounds: {remaining:?}"
     );
-    completed(&session, "after retirement").await
+    completed(&session, "after retirement").await?;
+    let head = session.release().await?;
+    let retained = progress_rows(&store, session_id).await?;
+    let before = feed::read_all(&sessions, session_id).await?;
+    let model = FauxModel::new([FauxReply::from(faux::text("reopened"))])?;
+    let OpenSessionOutcome::Opened { session, .. } = sessions
+        .open(OpenSessionRequest::new(
+            SessionOperationId::new("operation-retention:mid-turn:reopen")?,
+            head,
+            probe_binding(workspace, &model)?,
+        ))
+        .await?
+    else {
+        return Err("the retired ledger did not reopen".into());
+    };
+    completed(&session, "after reopen").await?;
+    session.release().await?;
+    let records = feed::read_all(&sessions, session_id).await?;
+    assert!(records.starts_with(&before));
+    let mut tools = Vec::new();
+    let mut attempts = std::collections::BTreeSet::new();
+    let mut rounds = Vec::new();
+    for (index, record) in records.iter().enumerate() {
+        assert_eq!(record.header().seq.get(), u64::try_from(index)? + 1);
+        for fact in record.facts() {
+            match fact {
+                FeedFact::TurnTerminal { usage, .. } => tools.push(usage.local_tool_attempts()),
+                FeedFact::OperationAdvanced {
+                    operation_id,
+                    kind: FeedOperationKind::ProviderAttempt { attempt_id },
+                    state: FeedOperationState::Dispatched,
+                    ..
+                } => {
+                    assert!(attempts.insert(*attempt_id));
+                    rounds.push(CommandRow::progress_key(*operation_id));
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(tools, [2, 16, 0, 0]);
+    assert_eq!(rounds.len(), 22);
+    // Each close retains its final provider attempt, even when older
+    // immutable phase rows have already been pruned.
+    assert_eq!(first_turn_rows, rounds[2..3]);
+    assert_eq!(remaining, rounds[19..20]);
+    assert!(retained.contains(&rounds[20]));
+    assert!(
+        progress_rows(&store, session_id)
+            .await?
+            .contains(&rounds[21])
+    );
+    Ok(())
 }
