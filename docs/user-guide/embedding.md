@@ -1,7 +1,9 @@
 # Embedding Plakous in your own Rust program
 
-Plakous is an embeddable single-agent library. The Plak host, `plak-gateway` and
-`plak-runner` are built on it. crates.io publication is paused while the
+Plakous runs one agent inside your Rust program. You can try the
+[offline examples](#examples) without a provider key, gateway, runner or
+host. For a complete workflow, depend on the `plakous` facade alone.
+crates.io publication is paused while the
 `codemode` engines, djs and micro-monty, are Git pins, so depend on
 `plakous` by Git at a release tag or on a source checkout by path.
 Use Rust **1.100.0** or later and edition **2024**. Supported platforms are Linux
@@ -23,8 +25,9 @@ unsupported combinations without switching routes.
 
 ## Features
 
-Defaults are empty. Agent, application, construction, model, tools, profiles
-and prompts are always available. Session workflows (including the feed)
+Defaults are empty. Agent, construction, model, tools, profiles, prompts and
+`faux` are always available, as is `application` on native targets.
+Session workflows (including the feed)
 need `store`, which includes the SQLite engine on native targets.
 
 | Feature | Adds |
@@ -44,9 +47,9 @@ need `store`, which includes the SQLite engine on native targets.
 | `web-fetch` | Local page fetching |
 | `external-agents` | `plakous::external_agents`: the Amp Threads client and the `external_agent_*` tool pack |
 | `wasm-runtime` | wasm32 only: `plakous::runtime::WasmRuntime` over the JavaScript host's timers and clocks |
-| `full` | Every supported feature above except the wasm32-only ones, plus the unsupported internal `gateway` and `runner` integrations |
+| `full` | All supported native features above, plus internal integrations outside the supported API |
 
-The always-on `application::run_once_until_signal` takes your cancellation
+On native targets, `application::run_once_until_signal` takes your cancellation
 future. It does not install Ctrl-C handling, open browsers or read terminal
 secrets; those are product adapters.
 
@@ -82,24 +85,37 @@ executable to build, ship or locate.
 
 ## Examples
 
-The repository examples use only the public facade (including `plakous::faux`
-for deterministic offline streaming, tool calls, and errors) plus the utility
-crates above. Run from the checkout root:
+Start with these deterministic examples from the checkout root. They use
+`plakous::faux` to script model responses. The last one checks that a
+[released session reopens with identical history](../../crates/plakous/examples/durable_session.rs).
 
 ```sh
 cargo run --locked -p plakous --example cancellation_shutdown
 cargo run --locked -p plakous --example direct_custom_tool --features sessions-sqlite
 cargo run --locked -p plakous --example durable_session --features sessions-sqlite
+```
+
+[provider_direct.rs](../../crates/plakous/examples/provider_direct.rs) uses
+OpenRouter. Run it without arguments to print usage without contacting the
+provider. **The second command makes live requests and may incur charges.**
+Pass the path to a private key file outside the checkout, never the key
+itself, and the exact model ID:
+
+```sh
+cargo run --locked -p plakous --example provider_direct --features openrouter
 cargo run --locked -p plakous --example provider_direct --features openrouter \
-  -- ./openrouter-key openai/gpt-4o-mini
+  -- "$HOME/.config/openrouter-key" openai/gpt-4o-mini
+```
+
+Do not use `with_plak_attribution` in your own app: those headers identify
+Plak product traffic.
+
+To try a local MCP server, supply a tool name, executable and any server arguments:
+
+```sh
 cargo run --locked -p plakous --example mcp_tools --features mcp \
   -- TOOL /path/to/mcp-server [server-args...]
 ```
-
-`provider_direct` uses a caller-supplied key-file path and one exact model
-literal. With no arguments it prints what it needs and dispatches nothing. Its
-live path is opt-in, not an offline test. Other embedders must not use
-`with_plak_attribution`: those headers identify Plak product traffic.
 
 `mcp_tools` starts an explicit stdio server, freezes one named tool and
 registers its pack without calling the tool or a model. Use the frozen
@@ -178,10 +194,10 @@ Store and workspace paths must not pass through a symlink; the store refuses
 them as storage unavailable. On macOS, `/tmp` and `/var` (and so the default
 temporary directory) are symlinks: canonicalize such a path first, as the
 examples do with `std::fs::canonicalize`.
-SQLite stores are format-epoch bound: old schemas/checkpoints are not migrated
-or decoded. The session export document is the cross-build carrier, supporting
-its current and immediately previous document version; a `SessionLocator` is
-not a cross-build export.
+This runtime opens only **epoch 43** stores. It does not migrate earlier
+stores, and hosted exports from before this cut cannot restore those
+sessions. A `SessionLocator` identifies a session in its store, not a portable
+copy. See [persisted versions](../spec/00-overview.md#persisted-versions).
 
 Within the same format/build, persist a locator with `to_string()` after
 release and recover it with `parse::<SessionLocator>()` on restart. Keep the

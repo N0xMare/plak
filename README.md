@@ -1,19 +1,27 @@
 # Plak and Plakous
 
-**Plakous** is an embeddable single-agent harness library in pure Rust, with
-no `unsafe` in project code, that also builds for WebAssembly. It follows
-Pi's minimal-harness approach: a six-tool coding core (`read`, `edit`,
-`write`, `bash`, `process_wait`, `process_stop`), in-process JavaScript
-(`djs`) and Python (`micro-monty`) Code Mode, deferred capabilities found
-through `tool_search`, Stage-1 observation masking before any paid
-compaction, and one wire codec per provider protocol behind exact-route auth.
+**Plak** runs coding agents in your own checkouts. Start a session from the
+`plak` CLI, ask an agent to run tests or edit files, then reconnect to read
+the transcript or queue more work. The hosted system can delegate tasks to
+other agents and expose sessions to another client through `plak mcp`.
 
-**Plak** is the durable coding-agent system built on Plakous. One actor host
-(`Home`, `Tree` and `Line` Durable Objects) runs on Cloudflare or locally
-under `workerd`; the self-hosted `plak-gateway` holds model credentials;
-paired `plak-runner` machines run the shell; and the `plak` command line and
-its `plak mcp` server drive sessions from a terminal, a script or another
-agent.
+**Plakous** is the single-agent Rust harness behind Plak. It supports
+multiple model providers and builds for native targets and WebAssembly.
+Embed it in your own application, register tools and decide whether to
+persist conversations. You don't need to deploy any Plak service.
+
+Plak separates coordination, credentials and execution so a shell command
+on a runner can't read the gateway's provider keys:
+
+- The **Cloudflare Workers host** coordinates sessions. Its Durable Objects
+  store session state, never provider credentials.
+- **`plak-gateway`** holds API keys and subscription logins on a separate
+  machine and relays requests for the accounts you authorize.
+- **`plak-runner`** connects out from each workspace machine and runs file
+  and shell tools there. The host needs no inbound access to your machine.
+
+[Run Plak](#run-plak) · [Embed Plakous in Rust](#embed-plakous-in-rust) ·
+[User guide](docs/user-guide/README.md)
 
 > **Security and isolation.** Agents run commands and change files with the
 > full authority of the user who runs `plak-runner`. There is no OS sandbox
@@ -23,14 +31,66 @@ agent.
 > recursion but share their host process. See the
 > [security model](docs/user-guide/known-limits-and-security-model.md).
 
-Releases are `0.0.x`: they carry no API, wire or persisted-format
-compatibility promise, and sessions cross builds through the versioned
-session export document. The Cloudflare host is a preview.
+## Run Plak
+
+On Linux x86_64 or Apple Silicon macOS, the tagged [installer](install.sh)
+puts all three executables in `~/.local/bin` without `sudo`. The host ships
+as source. Use the same release for the host, CLI, gateway and runners.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/N0xMare/plak/v0.0.7/install.sh | PLAK_VERSION=0.0.7 sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+**To run sessions**, use a Cloudflare host (preview). If you're setting one
+up, [connect the gateway](docs/user-guide/gateway.md#private-workers-vpc-binding),
+[deploy the host](deploy/cloudflare/host/README.md#deploying),
+[push settings](docs/user-guide/configuration.md#reading-and-pushing) and
+[pair a runner](docs/user-guide/runners.md#pair-a-runner-with-a-cloudflare-host).
+For an existing host, start with [CLI access](docs/user-guide/cli.md#configure-a-host).
+
+Save the Access client ID and secret on separate lines in a `0600` file.
+Replace the URL, file path, paired machine name and workspace below with
+your own. `plak run` sends a live model request and may incur charges.
+
+```sh
+plak host add team https://host.example.com --access-file ~/.config/plak/team.token --default
+plak status
+plak run --machine build --workspace /home/me/src/app "Run the tests and summarize failures"
+plak log --last --full
+```
+
+**To try the host locally**, follow [Getting started](docs/user-guide/getting-started.md).
+Local `workerd` lets you check gateway access, edit settings and connect a
+client without a Cloudflare account. It cannot pair runners or start sessions.
+
+## Embed Plakous in Rust
+
+With Rust 1.100.0, run this example from the checkout root. It uses
+`plakous::faux` to script deterministic answers without a provider account.
+[The example](crates/plakous/examples/durable_session.rs) creates a SQLite
+session, releases it and checks that reopening it preserves the conversation.
+
+```sh
+cargo run --locked -p plakous --example durable_session --features sessions-sqlite
+```
+
+In your own `Cargo.toml`, add the facade under `[dependencies]`. Default
+features are empty. Use a Git tag while crates.io publication is paused:
+
+```toml
+plakous = { git = "https://github.com/N0xMare/plak", tag = "v0.0.7", features = ["sessions-sqlite"] }
+```
+
+For a live model, [provider_direct.rs](crates/plakous/examples/provider_direct.rs)
+shows how to bind an exact OpenRouter model and run one turn. The
+[embedding guide](docs/user-guide/embedding.md#examples) covers the key-file
+argument, feature selection and custom tools.
 
 ## Design principles and architecture
 
-Plak splits authority three ways, so no single machine holds both model
-credentials and a shell:
+Plakous runs one agent at a time per line. Plak composes those lines into
+a tree and keeps the session available when the client disconnects.
 
 ```text
                  plak CLI / plak mcp / your client
@@ -56,138 +116,33 @@ credentials and a shell:
 - One owner drives each agent's loop, and every admitted root turn ends in
   exactly one terminal result.
 - Each provider protocol (Responses, Messages, Chat Completions) has one
-  codec, every route is one registry row over it, and auth is bound to the
-  exact route with no fallback.
-- Uncertain effects are never repeated: a model round that may have been
-  sent, or a runner command that may have run, settles as unknown instead of
-  being retried.
-- Optional tools stay out of the first prompt until the model searches for
-  them, which keeps the prompt prefix cache-stable.
+  codec. Authentication binds to the exact route with no fallback.
+- Recovery never blindly repeats a model request or shell command. A lost
+  model response can be recovered from the gateway; otherwise the request
+  is abandoned. An interrupted runner command can have an unknown outcome.
+- The coding core has six tools: `read`, `edit`, `write`, `bash`,
+  `process_wait` and `process_stop`. By default the model discovers optional
+  tools with `tool_search`. In Code Mode it calls tools from JavaScript or
+  Python cells through `exec` and checks progress with `wait`.
+- When the context window fills, Plakous can replace older tool outputs
+  with placeholders before paying a model to summarize the conversation.
 - Each Durable Object owns one kind of state and talks to the others only
   through receipted messages.
 
 The [architecture guide](docs/user-guide/architecture.md) covers the crate
 map, the turn lifecycle, tool presentation and where to customize.
 
-## Quickstart: self-host locally
+### Compatibility
 
-Supported platforms are Linux x86_64 and Apple Silicon macOS. Install `plak`,
-`plak-gateway` and `plak-runner` from the release (static musl builds on
-Linux; no `sudo`):
+This checkout uses **wire protocol 14** for clients and **runner protocol 11**
+for workspace machines. `plakous-runner` defines the portable protocol;
+`plakd-runner` owns the native daemon, uplink and `git`/`jj` workspaces.
+See [runner upgrades and shutdown](docs/user-guide/runners.md#versions-and-channels).
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/N0xMare/plak/v0.0.7/install.sh | PLAK_VERSION=0.0.7 sh
-```
-
-Start the gateway, add an account and issue the host a caller key:
-
-```sh
-plak-gateway init --tcp 127.0.0.1:7878
-plak-gateway serve                      # leave running; continue in another terminal
-plak-gateway key set openai             # or: plak-gateway login codex | claude | grok
-plak-gateway caller add local-host --source 127.0.0.1/32 --key-out ~/host-key
-```
-
-Run the host from a checkout. It needs Rust 1.100.0, `just`, and a Clang
-that targets wasm32. On macOS, `just dev-tools install` supplies the
-wasm archiver and checks Clang. The first start builds the bundle; state
-persists in SQLite under `~/.local/state/plak-local`:
-
-```sh
-git clone https://github.com/N0xMare/plak.git && cd plak
-just dev-tools install && export PATH="$PWD/.dev-tools/bin:$PATH"
-sh deploy/cloudflare/host/local/run.sh --gateway 7878 --gateway-key-file ~/host-key
-```
-
-Push a settings document as the owner, as shown in
-[Getting started](docs/user-guide/getting-started.md#push-settings), then
-connect the CLI:
-
-```sh
-plak host add local http://127.0.0.1:8788 \
-    --bearer-file ~/.local/state/plak-local/browser-token --default
-plak status
-```
-
-**The local host cannot pair runners yet**, so it cannot create sessions.
-Use it to configure settings, check the gateway and develop clients; run
-sessions on a [Cloudflare deployment](deploy/cloudflare/host/README.md#deploying)
-with a [paired runner](docs/user-guide/runners.md).
-
-## Quickstart: drive sessions with `plak` and `plak mcp`
-
-With a host that has a paired runner, `plak` runs prompts, waits for answers
-and reads transcripts, with short output and stable exit codes:
-
-```sh
-plak run --machine build --workspace /src/app "run the tests and summarize failures"
-plak send --last --queue "then add a regression test"
-plak log --last --full
-```
-
-`plak mcp` serves the same sessions to another agent as seven MCP tools on
-stdio:
-
-```sh
-claude mcp add plak -- plak mcp
-```
-
-See [the command line](docs/user-guide/cli.md). To write your own client,
-start with [Integrating](docs/user-guide/integrating.md); the host serves
-wire protocol 14 with no version negotiation.
-
-## Quickstart: embed Plakous in Rust
-
-Depend on the facade. Default features are empty; providers, coding tools,
-Code Mode, MCP and SQLite sessions are explicit choices. crates.io
-publication is paused while the Code Mode engines are Git pins, so depend on
-the release tag:
-
-```toml
-plakous = { git = "https://github.com/N0xMare/plak", tag = "v0.0.7", features = ["sessions-sqlite"] }
-```
-
-Build an agent over any configured model, create a durable session and run a
-turn:
-
-```rust
-use std::sync::Arc;
-
-use plakous::agent::AgentBuilder;
-use plakous::construction::AgentBuilderSessionExt;
-use plakous::model::ConfiguredLanguageModel;
-use plakous::sessions::{AgentSessions, CreateSessionOutcome, SessionBackend, SessionOperationId};
-use plakous::tools::{ToolRegistryBuilder, WorkspacePolicy};
-
-async fn run(model: ConfiguredLanguageModel, root: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
-    let builder = AgentBuilder::new(
-        model,
-        ToolRegistryBuilder::default().freeze(),
-        Arc::new(WorkspacePolicy::host(root, ".")?),
-    );
-    let sessions = AgentSessions::new(SessionBackend::sqlite(&root.join("sessions.sqlite3"))?)?;
-    let CreateSessionOutcome::Created { session, .. } = builder
-        .create_session(&sessions, SessionOperationId::new("create-1")?)
-        .await?
-    else {
-        return Err("session was not created".into());
-    };
-    let result = session.agent().prompt("summarize the failing tests").await?.result().await?;
-    println!("{}", result.text().unwrap_or_default());
-    let locator = session.release().await?; // persist locator.to_string() to reopen later
-    println!("reopen with {locator}");
-    Ok(())
-}
-```
-
-Run the complete version offline from a checkout:
-
-```sh
-cargo run --locked -p plakous --example durable_session --features sessions-sqlite
-```
-
-The [embedding guide](docs/user-guide/embedding.md) covers features,
-providers, Code Mode, durability and the other examples.
+The runtime opens only **epoch 43** stores. Older sessions cannot cross this
+format cut, even by export and import. Check the
+[persisted versions](docs/spec/00-overview.md#persisted-versions) before
+upgrading. Releases in the `0.0.x` series make no general compatibility promise.
 
 ## Documentation and development
 
@@ -196,6 +151,8 @@ providers, Code Mode, durability and the other examples.
   troubleshooting.
 - [Architecture](docs/user-guide/architecture.md): how the crates, trust
   boundaries and turns fit together.
+- [CLI and MCP](docs/user-guide/cli.md) and [client integration](docs/user-guide/integrating.md):
+  run sessions from a script, another agent or your own client.
 - [Behavioral specification](docs/spec/README.md): normative architecture,
   persistence, security and supported surfaces, starting from the
   [overview and crate map](docs/spec/00-overview.md).

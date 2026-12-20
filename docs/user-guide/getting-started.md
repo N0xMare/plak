@@ -1,16 +1,24 @@
 # Getting started
 
-This page sets up a self-hosted Plak host on one machine: install `plak`,
-`plak-gateway` and `plak-runner`, start the gateway, sign in to an account,
-run the local host against the gateway, push a settings document and connect
-the `plak` command line. For a Cloudflare deployment, follow the
-[host README](../../deploy/cloudflare/host/README.md#deploying) and then
-[Runners](runners.md) to pair a runner.
+Choose a path before installing:
 
-> The local host cannot pair runners yet: its pairing route answers `501`.
-> A hosted session needs a paired runner, so on the local host you can
-> configure settings, check the gateway and connect a wire client, but you
-> cannot create a session. Sessions need the Cloudflare deployment.
+- To **run your first prompt** on an existing Cloudflare host, install the
+  executables below, then [configure the CLI](cli.md#configure-a-host).
+  Ask the owner for a paired machine name and a workspace path on it.
+- To **host sessions**, set up a [private gateway](gateway.md#private-workers-vpc-binding),
+  [deploy on Cloudflare](../../deploy/cloudflare/host/README.md#deploying),
+  [configure access and templates](configuration.md#reading-and-pushing) and
+  [pair a runner](runners.md#pair-a-runner-with-a-cloudflare-host).
+- To **check the setup locally**, follow this page through `plak status`.
+  You'll run a gateway and the host in separate terminals and use a third
+  for the CLI. Local `workerd` cannot pair runners (`501`) or create sessions.
+  Leave `plak-runner` stopped and keep workspace machines separate from the
+  gateway. See the [security model](known-limits-and-security-model.md).
+
+Upgrading? This checkout uses wire protocol 14, runner protocol 11 and
+runtime epoch 43. Older stores and their exports cannot cross this cut.
+Read [persisted versions](../spec/00-overview.md#persisted-versions) and
+[runner upgrades](runners.md#versions-and-channels) first.
 
 ## Install the executables
 
@@ -22,6 +30,7 @@ platform. Use the script from the release tag you install, with
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/N0xMare/plak/v0.0.7/install.sh | PLAK_VERSION=0.0.7 sh
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
 For another release, change both version numbers. Without `PLAK_VERSION`
@@ -34,8 +43,9 @@ own installer.
 
 Each release unpacks into `~/.local/lib/plak/release/<version>-<triple>`, with
 `plak`, `plak-gateway` and `plak-runner` links in `~/.local/bin`. Nothing needs `sudo`.
-Put `~/.local/bin` on your `PATH`. Updating means running the installer again
-with the new version.
+Keep `~/.local/bin` on `PATH` in each terminal. The installer does not start
+services or install the host. Use the matching release tag for the host
+checkout. To try the current branch, build all three binaries from it instead.
 
 To remove the links and the unpacked releases, run from a checkout or the
 release tag's script:
@@ -60,8 +70,8 @@ cd plak
 cargo build --release --locked -p plak -p plak-gateway -p plak-runner
 ```
 
-The executables are `target/release/plak`, `target/release/plak-gateway` and
-`target/release/plak-runner`.
+From the checkout root in each terminal, run
+`export PATH="$PWD/target/release:$PATH"` to use these binaries.
 
 ## Start the gateway
 
@@ -90,8 +100,15 @@ plak-gateway check
 
 ## Sign in to an account
 
-Subscription accounts sign in through the running gateway. Each login first
-asks you to accept that account's compatibility notice:
+Choose **one account**. The settings and caller key below use the OpenAI API.
+Enter the key when prompted, with echo off:
+
+```sh
+plak-gateway key set openai
+```
+
+For a subscription instead, run just the matching command and accept the
+account's compatibility notice:
 
 ```sh
 plak-gateway login codex
@@ -103,14 +120,10 @@ Codex prints a URL and a one-time code and waits for you to approve it in a
 browser. Claude and Grok print a URL and read the provider's response, which
 you paste with echo off.
 
-API-key accounts store a key you type with echo off:
-
-```sh
-plak-gateway key set openai
-```
-
-`plak-gateway accounts` lists every account the gateway holds and its
-credential state. See [Providers and accounts](providers-and-accounts.md).
+Check the credential state with `plak-gateway accounts`. If you chose a
+different account, change `--relay` below and use a matching `account`,
+`model` and `effort` in [settings](#push-settings). See
+[hosted routes](providers-and-accounts.md#hosted-routes).
 
 ## Run the local host
 
@@ -120,8 +133,10 @@ needs Rust 1.100.0, `just` and a Clang that targets
 `wasm32-unknown-unknown`. On macOS, `just dev-tools install` installs
 Rust's `llvm-ar` and checks both tools. If your Clang lacks that target,
 install LLVM Clang and name it in `CC_wasm32_unknown_unknown`. From a
-checkout, install the pinned tools (they go into the checkout's
-`.dev-tools/bin`) and put them on `PATH`:
+checkout root, install the pinned tools and Wasm target. If you used
+`install.sh`, first clone the repository at the installed tag with
+`git clone --branch vX.Y.Z https://github.com/N0xMare/plak.git` (replace
+`vX.Y.Z`), then `cd plak`.
 
 ```sh
 just dev-tools install
@@ -132,10 +147,11 @@ Issue the host a caller key. Without `--relay` the key may relay every account
 the gateway holds; repeat `--relay <account>` to narrow it:
 
 ```sh
-plak-gateway caller add local-host --source 127.0.0.1/32 --key-out ~/host-key
+plak-gateway caller add local-host --source 127.0.0.1/32 --relay openai --key-out ~/host-key
 ```
 
-Start the host with that gateway port and key:
+Start the host with that gateway port and key. Leave it running and use
+another terminal for the remaining steps:
 
 ```sh
 sh deploy/cloudflare/host/local/run.sh --gateway 7878 --gateway-key-file ~/host-key
@@ -170,7 +186,8 @@ token and the separate owner token are `0600` files in the state directory:
 
 A first start has no settings, and the host admits no browser principal until
 the settings document names it. Write a settings document to `settings.json`.
-This minimal one has one root template on the OpenAI API account:
+This example uses one root template on the OpenAI API account. If you set
+`--principal`, replace `local@localhost` with that name.
 
 ```json
 {
@@ -219,9 +236,9 @@ owner token stays out of the process list. `If-Match: "0"` is the revision
 before the first push:
 
 ```sh
-state=~/.local/state/plak-local
+state="${XDG_STATE_HOME:-$HOME/.local/state}/plak-local"
 printf 'header = "Authorization: Bearer %s"\n' "$(cat "$state/owner-token")" |
-    curl -K - -X PUT -H 'If-Match: "0"' --data @settings.json http://127.0.0.1:8788/admin/settings
+    curl -i -K - -X PUT -H 'If-Match: "0"' --data @settings.json http://127.0.0.1:8788/admin/settings
 ```
 
 A successful push answers `204` with the new revision as its `ETag`. Read the
@@ -234,7 +251,7 @@ current document and its `ETag` with `GET /admin/settings`; send that tag as
 With settings pushed, the browser principal can read the gateway view:
 
 ```sh
-state=~/.local/state/plak-local
+state="${XDG_STATE_HOME:-$HOME/.local/state}/plak-local"
 printf 'header = "Authorization: Bearer %s"\n' "$(cat "$state/browser-token")" |
     curl -K - http://127.0.0.1:8788/api/gateway/status
 ```
@@ -250,8 +267,8 @@ Add the local host to `plak` with its browser token and make it the
 default:
 
 ```sh
-plak host add local http://127.0.0.1:8788 \
-    --bearer-file ~/.local/state/plak-local/browser-token --default
+state="${XDG_STATE_HOME:-$HOME/.local/state}/plak-local"
+plak host add local http://127.0.0.1:8788 --bearer-file "$state/browser-token" --default
 plak status
 ```
 

@@ -1,13 +1,22 @@
 # Runners
 
-A hosted session runs on a paired runner. The line's model runs in the host;
-its `bash` and file tools run on the runner machine, in the session's
-workspace, as the user who runs `plak-runner`. `plak-runner` holds no
-provider credential and runs no model. A Cloudflare host reaches a runner through the
-`runner-link` relay Worker; the runner dials out, so it needs no listener.
+Pair a machine to let a Cloudflare host work in its checkouts. The host runs
+the agent loop and calls the model through the gateway. `plak-runner` runs
+the file and shell tools in the selected workspace. It connects out through
+the `runner-link` relay Worker, so you don't need to open an inbound port.
 
-The local host cannot pair runners: its relay admits runners only through
-Cloudflare Access, so pairing answers `501` and runner presence reads unknown.
+**Choose the runner user before pairing.** Commands run with that user's
+full permissions, without an approval prompt. Workspace roots limit which
+directories a host may select, not what a command can access. Keep the
+gateway on a separate machine. See the [security model](known-limits-and-security-model.md).
+
+The local host cannot pair runners: pairing answers `501` and runner presence
+reads unknown. For Cloudflare, this guide assumes you [build from source](getting-started.md#build-from-source)
+at the current revision. If you installed a tagged release such as `v0.0.7`,
+follow the runner guide at that tag instead. Its protocol and commands may differ.
+
+Run `plak-runner status` as the runner user. Check the home path and runner
+protocol **11** before [pairing](#pair-a-runner-with-a-cloudflare-host).
 
 ## Verbs
 
@@ -20,7 +29,7 @@ Cloudflare Access, so pairing answers `501` and runner presence reads unknown.
 | `edge-key generate <file> [--replace]` | Creates a private endpoint key and prints its public key. `--replace` atomically replaces an existing key. |
 | `edge-key public <file>` | Prints the public key of an existing key file. |
 | `ps` | The lines and jobs this machine's daemon holds. |
-| `stop` | Stops this machine's runner daemon of every protocol and waits for each to exit; a daemon of this build stops its jobs first. |
+| `stop` | Stops daemons of **all protocols** in this runner home. See [shutdown and upgrades](#versions-and-channels) before stopping active jobs. |
 | `status` | The runner home, its build and protocol, `runner.toml` and its root and host counts, the edge relay URL, then `ps`. |
 
 `plak-runner runner <verb>` is accepted as the same verb.
@@ -99,16 +108,18 @@ then provision the secrets and deploy with `deploy.py secrets` and
 
 ### 3. The runner's key, token and consent
 
-On the runner machine, generate its own key and write the relay Access
-service token's client ID and client secret on two lines of a private file:
+On the runner machine, generate a separate key:
 
 ```sh
 mkdir -p ~/.plak/edge && chmod 700 ~/.plak/edge
+mkdir -p ~/.plak/runner
 plak-runner edge-key generate ~/.plak/edge/runner.key
 ```
 
-Keep the printed runner public key. Add the edge table to `runner.toml`, with
-absolute paths:
+Keep the printed runner public key for pairing. Save the runner's Access
+service token in `~/.plak/edge/access.token` (mode `0600`), client ID on the
+first line and client secret on the second. Edit `~/.plak/runner/runner.toml`
+to include both `roots` and `[edge]`. Replace the example paths and relay URL:
 
 ```toml
 roots = ["/home/me/src"]
@@ -119,11 +130,12 @@ key_file = "/home/me/.plak/edge/runner.key"
 token_file = "/home/me/.plak/edge/access.token"
 ```
 
-Then consent to the home, pinning the host's public key, and start the
-uplink:
+Set `HOME_ID` to the deployment's home ID and `HOST_PUBLIC_KEY` to the
+**host** public key from step 2. Pin it and leave the uplink running:
 
 ```sh
-plak-runner allow <home ID> --edge-key <host public key>
+plak-runner allow "$HOME_ID" --edge-key "$HOST_PUBLIC_KEY"
+plak-runner status
 plak-runner connect --edge
 ```
 
@@ -136,9 +148,6 @@ On Linux, under a systemd user service, the daemon it starts on demand runs as
 a separate transient service (systemd 254 or newer), so restarting the uplink
 does not stop the daemon or its jobs. Under launchd on macOS, set
 `AbandonProcessGroup` to true or supervise `plak-runner serve` separately.
-SIGTERM or Ctrl-C stops the daemon and every job it runs, within 15 seconds;
-a second signal, sent once the first has arrived, ends that cleanup at once.
-Hosts then report those jobs as of unknown outcome.
 
 ### 4. Pair
 
@@ -175,6 +184,11 @@ the pairing to it, keyed by the runner name, using the reply's `relay`,
 ```json
 {"build": {"relay": "wss://relay.example.com/v1/<deployment>/<machine fingerprint>/<home ID>", "runner_key": "<runner public key>", "runner_id": "<runner_id>", "machine_id": "<pin.machine>"}}
 ```
+
+After redeploying, [connect the CLI](cli.md#configure-a-host) and run
+`plak status`. Check that `build` is online. If `/home/me/src/app` exists on
+that machine, try `plak run --machine build --workspace /home/me/src/app
+"How do I run this project's tests?"`. This sends a live model request.
 
 `GET /api/runners/status` reports each paired runner's relay presence as
 `{name, runner_id, online, channels, channel_cap, load, roots}`; `online` is
@@ -233,11 +247,12 @@ placement; new sessions need a new pin.
 
 ## Versions and channels
 
-Runners bind on the runner protocol version; the source revision and build
-flavor in the bind are evidence only. A runner built before protocol binding
-still compares the exact triple: until every such runner is upgraded, build
-the host with `PLAK_SOURCE_REVISION` and `PLAK_HOSTED_FLAVOR` set to those
-runners' values. `plak-runner status` prints the runner's triple.
+### Upgrade a runner
+
+The host and runner must agree on the runner protocol. Current source
+builds use **runner protocol 11**. This is separate
+from the CLI's wire protocol 14. `plak-runner status` prints the protocol,
+source revision and build flavor. Only the protocol needs to match.
 
 An upgrade to a build of the same runner protocol keeps every job: the
 running daemon goes on serving, and the new build reaches it. A build of
@@ -247,9 +262,18 @@ old daemon still runs end as unknown in their sessions, even if they then
 finish, and are never run again. Before such an upgrade, let jobs finish
 until `plak-runner ps` lists none.
 
-An old daemon that still holds jobs or unread results keeps running, and the
-new build's `plak-runner ps` and `status` do not see it. `plak-runner stop`
-stops the daemon of every protocol in the runner home, the old one included:
+### Stop the daemons
+
+`plak-runner ps` and `status` see only the current protocol. A daemon from
+an earlier protocol can still hold jobs or unread results. **Before stopping
+it**, let those jobs finish and collect the results. Daemons predating
+protocol 11 exit without stopping their jobs. Check `pgrep -P <pid>` with
+the daemon PID from its `run/s.lock` to find children before shutdown.
+
+If you want the machine to stay offline, stop the `connect --edge` uplink
+and any supervisor that restarts it or `serve`. Otherwise a new bind can
+start a daemon again. With a current source build, stop **every protocol**
+in the current runner home with:
 
 ```sh
 plak-runner stop
@@ -263,14 +287,13 @@ build directory, `$PLAK_HOME/runner/builds/v<protocol>-<key>/`, and holds a
 lock on that file while it runs, so `stop` signals only a daemon that still
 holds it and never a process that has since been given a dead daemon's ID.
 
-A daemon built before the daemon handled the stop signal, as every protocol
-10 daemon was, exits at once on it and stops none of its jobs; `stop` cannot
-change that and says so. Stop such a daemon only once its jobs have finished:
-`pgrep -P <pid>`, with the process ID from its `s.lock`, lists the processes
-it still runs. A job it leaves keeps running on its own, with no time limit,
-and no host can read its output or stop it any more. Each job leads its own
-process group, so stop one with `kill -- -<job pid>`. Results no host has
-read are lost.
+On protocol 11, SIGTERM or Ctrl-C **to the daemon** stops its jobs within
+15 seconds. A second signal ends cleanup immediately. The host reports
+interrupted jobs as unknown. If `stop` warns that an older daemon left a
+job running, the host can no longer read its output or stop it. After
+confirming the job PID, use `kill -- -<job pid>` to stop its process group.
+
+### Relay channels
 
 Each hosted line opens its own relay channel. One uplink serves at most 128
 channels at once; `PLAK_RUNNER_EDGE_CHANNELS` sets 1 to 128, and the uplink
