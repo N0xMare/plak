@@ -374,6 +374,16 @@ async fn feed_call_returns_a_carried_call_and_its_result_whole() -> TestResult {
         .await?;
     let genesis = session.locator();
     let call_id = CallId::try_from(Uuid::from_u128(0xca11))?;
+    // Start inside the exchange and cross into the following answer.
+    let page = FeedItemsRequest {
+        session: genesis.session_id(),
+        branch: genesis.branch_id(),
+        checkpoint: genesis.checkpoint_id(),
+        first_ordinal: 4,
+        count: 2,
+        first_entry: Some(EntryId::try_from(Uuid::from_u128(0x14))?),
+        last_entry: Some(EntryId::try_from(Uuid::from_u128(0x15))?),
+    };
     let request = FeedCallRequest {
         session: genesis.session_id(),
         branch: genesis.branch_id(),
@@ -422,7 +432,12 @@ async fn feed_call_returns_a_carried_call_and_its_result_whole() -> TestResult {
             .map(|error| error.kind()),
         Some(AgentSessionsErrorKind::InvalidInput)
     );
+    session.agent().prompt("advance").await?.result().await?;
     session.release().await?;
+    assert!(matches!(
+        sessions.feed_items(page).await?,
+        FeedItemsOutcome::Items { .. }
+    ));
     Ok(())
 }
 

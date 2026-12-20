@@ -152,11 +152,8 @@ async fn appended_reads(
     Ok(reads)
 }
 
-/// Reads at the attached driver's head, and at the branch's earlier
-/// checkpoints, come from the driver's committed state without opening the
-/// session, and match the reads a released session serves from the store.
 #[tokio::test]
-async fn feed_reads_on_an_attached_branch_open_no_store_and_match_one_that_does() -> TestResult {
+async fn attached_and_released_item_reads_match_without_opening_the_session() -> TestResult {
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
     let store = Probe::new(memory_store()?, Cut::Observe);
@@ -195,10 +192,12 @@ async fn feed_reads_on_an_attached_branch_open_no_store_and_match_one_that_does(
     }
     assert_eq!(store.opens.load(Ordering::SeqCst), 0);
     session.release().await?;
+    store.reset();
     for (request, attached) in requests.iter().zip(&attached) {
         assert!(matches!(attached, FeedItemsOutcome::Items { .. }));
         assert_eq!(&sessions.feed_items(*request).await?, attached);
     }
-    assert_eq!(store.opens.load(Ordering::SeqCst), requests.len());
+    assert_eq!(store.opens.load(Ordering::SeqCst), 0);
+    assert_eq!(store.reads.load(Ordering::SeqCst), requests.len());
     Ok(())
 }

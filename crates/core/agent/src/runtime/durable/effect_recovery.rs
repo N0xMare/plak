@@ -84,7 +84,7 @@ impl DurableSessionRuntime {
                 Ok(RowsAt::Call { phases, at }) => {
                     validate_retained_effect(&phases, at, identity, &request)?;
                 }
-                Ok(RowsAt::Terminal(_) | RowsAt::Attempt(_)) => {
+                Ok(RowsAt::Terminal(_) | RowsAt::Attempt(_) | RowsAt::Items(_)) => {
                     return Err(AgentError::from_store(SessionStoreError::corrupt()));
                 }
                 Err(StoreCallError::Store(SessionStoreError::NotFound)) => {

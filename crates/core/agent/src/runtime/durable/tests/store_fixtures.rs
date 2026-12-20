@@ -826,6 +826,30 @@ impl RowStore for TestCreateStore {
                 }
             }
             Ok(match read.target {
+                RowTarget::Items {
+                    branch,
+                    first,
+                    count,
+                } => {
+                    let rows = state.at(read.at)?;
+                    if rows.session.branch != branch {
+                        return Err(SessionStoreError::Invalid(
+                            StoreInvalidReason::CheckpointCommitTopology,
+                        ));
+                    }
+                    if rows.session.history_epoch < state.pruned_epoch {
+                        return Err(SessionStoreError::Pruned);
+                    }
+                    RowsAt::Items(
+                        rows.history
+                            .iter()
+                            .flat_map(HistorySegment::items)
+                            .skip(usize::try_from(first).unwrap_or(usize::MAX))
+                            .take(usize::try_from(count).unwrap_or(usize::MAX))
+                            .cloned()
+                            .collect(),
+                    )
+                }
                 RowTarget::Terminal(_) => RowsAt::Terminal(None),
                 RowTarget::Call(_) => {
                     calls.sort_by_key(|row| row.phase.number());

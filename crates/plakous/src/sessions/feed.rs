@@ -708,21 +708,45 @@ impl AgentSessions {
         if !(1..=MAX_FEED_ITEMS).contains(&request.count) {
             return Err(not_held("a feed items read names between 1 and 4096 items"));
         }
-        let locator = SessionLocator::new(request.session, request.branch, request.checkpoint);
-        let Some(source) = self.feed_source(locator).await? else {
-            return Ok(FeedItemsOutcome::NotRetained);
-        };
         let count = usize::try_from(request.count).map_err(|_| invalid_rows())?;
-        let items: Vec<_> = source
-            .canonical()
-            .history()
-            .segments()
-            .iter()
-            .flat_map(plakous_model::HistorySegment::items)
-            .skip(usize::try_from(request.first_ordinal).unwrap_or(usize::MAX))
-            .take(count)
-            .cloned()
-            .collect();
+        let branch = SessionBranchKey::new(request.session, request.branch);
+        let items = if let Some(head) = self
+            .drivers
+            .checkpoint(branch)
+            .filter(|head| head.id() == request.checkpoint)
+        {
+            head.canonical()
+                .history()
+                .segments()
+                .iter()
+                .flat_map(plakous_model::HistorySegment::items)
+                .skip(usize::try_from(request.first_ordinal).unwrap_or(usize::MAX))
+                .take(count)
+                .cloned()
+                .collect()
+        } else {
+            match self
+                .store
+                .rows_at(RowsRead {
+                    session: request.session,
+                    at: request.checkpoint,
+                    target: RowTarget::Items {
+                        branch: request.branch,
+                        first: request.first_ordinal,
+                        count: request.count,
+                    },
+                })
+                .await
+            {
+                Ok(RowsAt::Items(items)) => items,
+                Ok(_) => return Err(invalid_rows()),
+                Err(SessionStoreError::Pruned) => return Ok(FeedItemsOutcome::NotRetained),
+                Err(SessionStoreError::Invalid(_)) => {
+                    return Err(not_held("the branch does not hold this feed checkpoint"));
+                }
+                Err(error) => return Err(store_error(error)),
+            }
+        };
         if items.len() != count
             || request
                 .first_entry

@@ -121,6 +121,15 @@ pub struct ItemsRead {
 /// What an exact row read selects.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RowTarget {
+    /// Exact item ordinals, including a start inside a segment.
+    Items {
+        /// Branch holding the checkpoint.
+        branch: BranchId,
+        /// Zero-based item offset.
+        first: u64,
+        /// Number of items requested.
+        count: u64,
+    },
     /// Every phase of one call.
     Call(u64),
     /// Every phase of one attempt, including the then-current locator.
@@ -152,8 +161,10 @@ pub struct RootTerminal {
 }
 
 /// The answer to a [`RowsRead`].
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum RowsAt {
+    /// The requested slice of committed items, truncated at history's end.
+    Items(Vec<plakous_model::ConversationItem>),
     /// The call's phases committed at or before the checkpoint.
     Call {
         /// The phases, in phase order.

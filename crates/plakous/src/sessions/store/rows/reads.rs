@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 
 use plakous_agent::internal::rows::{
-    FeedRows, ItemsRead, RootTerminal, RowTarget, RowsAt, RowsRead, SessionState,
+    FeedRows, ItemsRead, RootTerminal, RowTarget, RowsAt, RowsRead, SessionRow, SessionState,
 };
 use plakous_agent::internal::{
     FeedSeq, FeedTail, MAX_FEED_PAGE_BYTES, Page, SessionId, SessionQuery, SessionStoreError,
@@ -16,7 +16,7 @@ use plakous_model::{CheckpointId, HistorySegment};
 use super::Meta;
 use super::codec::{
     Body, Result, all, blob_at, corrupt, decode_record, decode_segment, int, int_at, load_session,
-    one, root_text, session_head, uint_at,
+    one, root_text, session_head, topology, uint_at,
 };
 use super::open::{ATTEMPT_COLUMNS, CALL_COLUMNS, decode_attempt, decode_call};
 use crate::sessions::store::sql::{MAX_SAFE_INTEGER, Sql, bind};
@@ -36,10 +36,7 @@ fn resolve<C: Sql>(c: &C, session: SessionId, at: CheckpointId) -> Result<(u64, 
     ))
 }
 
-fn readable<C: Sql>(
-    c: &C,
-    session: SessionId,
-) -> Result<plakous_agent::internal::rows::SessionRow> {
+fn readable<C: Sql>(c: &C, session: SessionId) -> Result<SessionRow> {
     match load_session(c, session, false)? {
         Some(row) if row.state != SessionState::Deleted => Ok(row),
         _ => Err(SessionStoreError::NotFound),
@@ -107,6 +104,18 @@ pub(super) fn live_segments<C: Sql>(
     Ok(Some(segments))
 }
 
+fn retained(c: &impl Sql, row: &SessionRow, epoch: u64) -> Result<bool> {
+    // Prune removes an earlier epoch's ordinal-0 heads before its other rows.
+    Ok(epoch == row.history_epoch
+        || one(
+            c,
+            "SELECT EXISTS(SELECT 1 FROM items WHERE session_id = ?1 AND epoch = ?2
+            AND ordinal = 0 AND part = 0)",
+            bind![row.session.to_string(), int(epoch)?],
+            |r| r.get::<_, bool>(0),
+        )? == Some(true))
+}
+
 pub(in crate::sessions::store) fn items<C: Sql>(
     c: &mut C,
     _meta: &Meta,
@@ -118,19 +127,8 @@ pub(in crate::sessions::store) fn items<C: Sql>(
             None => (row.feed.tail().get(), row.history_epoch),
             Some(at) => resolve(c, read.session, at)?,
         };
-        if epoch < row.history_epoch {
-            // Every epoch starts at ordinal 0, and prune removes an earlier
-            // epoch's ordinal-0 heads before any other of its rows.
-            let kept = one(
-                c,
-                "SELECT EXISTS(SELECT 1 FROM items WHERE session_id = ?1 AND epoch = ?2
-                    AND ordinal = 0 AND part = 0)",
-                bind![read.session.to_string(), int(epoch)?],
-                |r| r.get::<_, bool>(0),
-            )?;
-            if kept != Some(true) {
-                return Ok(None);
-            }
+        if !retained(c, &row, epoch)? {
+            return Ok(None);
         }
         live_segments(
             c,
@@ -143,16 +141,79 @@ pub(in crate::sessions::store) fn items<C: Sql>(
     })
 }
 
+fn item_range(
+    c: &impl Sql,
+    row: &SessionRow,
+    seq: u64,
+    epoch: u64,
+    first: u64,
+    count: u64,
+) -> Result<RowsAt> {
+    if !retained(c, row, epoch)? {
+        return Err(SessionStoreError::Pruned);
+    }
+    // Seek to the segment containing the first item, even when the page
+    // starts between a call and its result. Revisions keep ordinal boundaries.
+    let start = one(
+        c,
+        "SELECT ordinal FROM items WHERE session_id = ?1 AND epoch = ?2
+         AND ordinal <= ?3 AND part = 0 ORDER BY ordinal DESC LIMIT 1",
+        bind![
+            row.session.to_string(),
+            int(epoch)?,
+            int(first.min(MAX_SAFE_INTEGER.unsigned_abs()))?
+        ],
+        |r| r.get::<_, i64>(0),
+    )?
+    .unwrap_or(0);
+    let start = u64::try_from(start).map_err(|_| corrupt())?;
+    let segments = live_segments(
+        c,
+        row.session,
+        epoch,
+        seq,
+        start,
+        first.saturating_add(count),
+    )?
+    .ok_or(SessionStoreError::Pruned)?;
+    let history = plakous_model::CanonicalHistory::new(segments).map_err(|_| corrupt())?;
+    Ok(RowsAt::Items(
+        history
+            .segments()
+            .iter()
+            .flat_map(HistorySegment::items)
+            .skip(usize::try_from(first - start).unwrap_or(usize::MAX))
+            .take(usize::try_from(count).unwrap_or(usize::MAX))
+            .cloned()
+            .collect(),
+    ))
+}
+
 pub(in crate::sessions::store) fn rows_at<C: Sql>(
     c: &mut C,
     _meta: &Meta,
     read: &RowsRead,
 ) -> Result<RowsAt> {
     c.write(|c| {
-        readable(c, read.session)?;
-        let (seq, _) = resolve(c, read.session, read.at)?;
+        let row = readable(c, read.session)?;
+        let (seq, epoch) = if let RowTarget::Items { branch, .. } = read.target {
+            if branch != row.branch {
+                return Err(topology());
+            }
+            if read.at == row.head.checkpoint {
+                (row.feed.tail().get(), row.history_epoch)
+            } else {
+                resolve(c, read.session, read.at).map_err(|error| match error {
+                    SessionStoreError::NotFound => topology(),
+                    other => other,
+                })?
+            }
+        } else {
+            resolve(c, read.session, read.at)?
+        };
         let id = read.session.to_string();
         match read.target {
+            RowTarget::Items { first, count, .. } => item_range(c, &row, seq, epoch, first, count),
             RowTarget::Call(op) => Ok(RowsAt::Call {
                 phases: all(
                     c,
