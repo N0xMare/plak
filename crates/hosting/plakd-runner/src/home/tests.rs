@@ -113,6 +113,22 @@ fn another_users_directory_is_never_private() {
 }
 
 #[test]
+fn runner_state_config_defaults_only_when_missing() {
+    let root = tempfile::tempdir().unwrap();
+    let home = RunnerHome::of(root.path(), &VersionTriple::current("test", "debug"));
+    assert_eq!(home.config().unwrap().hosts, Vec::<String>::new());
+    assert!(!home.root().exists());
+    std::fs::create_dir(home.root()).unwrap();
+    assert_eq!(home.config().unwrap().hosts, Vec::<String>::new());
+    let host = uuid::Uuid::new_v4().to_string();
+    let target = root.path().join("target");
+    std::fs::write(&target, format!("hosts = ['{host}']")).unwrap();
+    std::os::unix::fs::symlink(target, home.config_path()).unwrap();
+    assert!(home.config().is_err());
+    assert!(home.allow(&host, None).is_err());
+}
+
+#[test]
 fn an_invalid_runner_toml_names_where_without_echoing_the_line() {
     for (text, at) in [
         (

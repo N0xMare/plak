@@ -148,7 +148,9 @@ impl RunnerHome {
     /// `runner.toml`, or the empty configuration when there is none.
     pub fn config(&self) -> crate::Result<RunnerToml> {
         let path = self.config_path();
-        let text = match std::fs::read_to_string(&path) {
+        let text = match private_fs::open_directory(&self.root)
+            .and_then(|directory| read_text_at(&directory, "runner.toml"))
+        {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(RunnerToml::default());
@@ -228,7 +230,7 @@ impl RunnerHome {
             Failure::new(format!("runner consent could not be locked: {error}"))
         })?;
         let path = self.config_path();
-        let text = match std::fs::read_to_string(&path) {
+        let text = match read_text_at(&directory, "runner.toml") {
             Ok(text) => text,
             Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
             Err(error) => {
