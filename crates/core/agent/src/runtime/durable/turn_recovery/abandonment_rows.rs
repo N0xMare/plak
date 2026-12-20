@@ -89,7 +89,15 @@ pub(super) fn turn_row(
         {
             Some(TurnRow::CompletedUnadded)
         }
-        (Kind::Effect, Action::EffectEvidenceRequired) if not_dispatched => {
+        (Kind::Effect, Action::FinalizationRequired) if not_dispatched => {
+            Some(TurnRow::EffectUnrun)
+        }
+        (Kind::Effect, Action::EffectEvidenceRequired)
+            if matches!(
+                record.class(),
+                OperationClass::Prepared | OperationClass::Claimed
+            ) =>
+        {
             Some(TurnRow::EffectUnrun)
         }
         (Kind::Effect, Action::EffectEvidenceRequired) => Some(TurnRow::EffectUncertain),
@@ -195,7 +203,7 @@ pub(super) fn abandonment_segment(facts: &ClosureFacts<'_>) -> Result<HistorySeg
                     "this turn was abandoned before its outstanding model request was sent. The gateway closed the unclaimed transmission; it was not retried."
                 }
                 replay::UnsentDecision::Continue => {
-                    "this turn was abandoned after its model round completed. The continuation was not applied or sent."
+                    "this turn was abandoned after its model round completed. The response remains in history; no next request was sent."
                 }
                 replay::UnsentDecision::Retry => {
                     "this turn was abandoned after its model request failed and a retry was decided. The decided retry was not sent and is not retried; the history before this point is unchanged."
@@ -224,8 +232,7 @@ pub(super) fn abandonment_segment(facts: &ClosureFacts<'_>) -> Result<HistorySeg
     if claim == AbandonedTurnClaim::RunningTool && completed_effect_only {
         return abandoned_turn_segment_with_note(
             turn_id,
-            "this turn was abandoned after a tool finished, but its result was not added \
-             to the conversation. It may have changed the workspace and is not retried. \
+            "this turn was abandoned after a tool finished. It may have changed the workspace and is not retried. \
              Check the workspace before relying on what came before this point.",
         );
     }
@@ -284,6 +291,15 @@ pub(super) fn finalize_retained_operations(
         }
         if record.class() == OperationClass::DecisionRequired {
             ledger = close_unmade_decision(&ledger, source, operation.0)?;
+            continue;
+        }
+        if matches!(record.kind(), DurableOperationKind::Effect { .. })
+            && matches!(
+                record.class(),
+                OperationClass::Prepared | OperationClass::Claimed
+            )
+        {
+            ledger = close_as_unobserved(&ledger, *operation, false)?;
             continue;
         }
         if record.class() == OperationClass::Prepared {
@@ -415,7 +431,7 @@ fn dispatched_root_cancellation(facts: &ClosureFacts<'_>) -> &'static str {
             "the turn was abandoned after its model request's outcome became uncertain"
         }
         AbandonedTurnClaim::RunningTool if completed_effect_only => {
-            "the turn was abandoned after a tool finished, but its result was not added to the conversation; it may have changed the workspace and is not retried"
+            "the turn was abandoned after a tool finished; it may have changed the workspace and is not retried"
         }
         AbandonedTurnClaim::RunningTool => {
             "the turn was abandoned after the process was lost while a tool was running"
@@ -433,7 +449,7 @@ fn dispatched_root_cancellation(facts: &ClosureFacts<'_>) -> &'static str {
             if unsent_decision(source, fold.turn_id, fold.root_operation)
                 == Some(replay::UnsentDecision::Continue) =>
         {
-            "the turn was abandoned before its continuation was applied or sent"
+            "the turn was abandoned before its next model request was sent"
         }
         AbandonedTurnClaim::NothingStarted
             if unsent_decision(source, fold.turn_id, fold.root_operation)

@@ -149,8 +149,8 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
         Cut::AfterEnd,
         Cut::AfterPublication,
         Cut::Replacement,
-        Cut::ToolBatch,
         Cut::Continue,
+        Cut::ToolBatch,
         Cut::Failure,
         Cut::Overflow,
         Cut::Retry,
@@ -380,19 +380,24 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
                         crate::runtime::operation_record::RoundDecision::ToolBatch
                             | crate::runtime::operation_record::RoundDecision::Continue
                     ));
-                } else {
-                    for output in response.as_ref().ok_or("journal response")?.output() {
-                        assert_eq!(
-                            head.canonical()
-                                .history()
-                                .segments()
-                                .iter()
-                                .flat_map(HistorySegment::items)
-                                .filter(|item| *item == output)
-                                .count(),
-                            1
-                        );
-                    }
+                }
+                let segments = head.canonical().history().segments();
+                for output in response.as_ref().ok_or("journal response")?.output() {
+                    assert_eq!(
+                        segments
+                            .iter()
+                            .flat_map(HistorySegment::items)
+                            .filter(|item| *item == output)
+                            .count(),
+                        1
+                    );
+                }
+                if matches!(cut, Cut::ToolBatch) {
+                    let exchange = segments.get(segments.len() - 2).ok_or("missing exchange")?;
+                    assert_eq!(exchange.kind(), HistorySegmentKind::ToolExchange);
+                    let results = committed_tool_result_texts(&head);
+                    assert_eq!(results.len(), 1);
+                    assert!(results[0].contains("not started"));
                 }
             }
             Cut::Failure | Cut::Overflow | Cut::Retry => {

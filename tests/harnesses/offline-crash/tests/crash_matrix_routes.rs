@@ -1,6 +1,6 @@
 //! Every cell asserts the reopen outcome class, the canonical history
 //! (byte-identical, identities aside, to the prefix a complete run produces,
-//! plus at most the abandonment note), that the physical evidence log is
+//! plus any interrupted result and the abandonment note), that the physical evidence log is
 //! identical before and after the probe (no redispatch), and the wire
 //! lowering. Assertions are matched on exact typed reports, never on prose.
 
@@ -26,7 +26,7 @@ use plakous::model::{
     ModelPreparationContext, ModelRequest, ModelResponse, ProtocolId, Provenance, RequestMetadata,
     ResolvedModelDescriptor, RouteId, RuntimeModelAuthority, SelectedProviderConfigurationId,
     Support, Timestamp, ToolConcurrency, ToolDefinition, ToolEffect, ToolInputContract,
-    ToolOutputContract,
+    ToolOutputContract, ToolResultKind, ToolResultPart,
 };
 use plakous::sessions::{
     AgentSessions, AgentSessionsErrorKind, CompactReason, CompactSessionOutcome,
@@ -1133,12 +1133,29 @@ fn is_note(item: &Value) -> bool {
     note_text(item).is_some_and(|text| text.contains(PROVIDER_NOTE) || text.contains(TOOL_NOTE))
 }
 
-/// The recovered history must be the prefix a complete run produced, plus at
-/// most the abandonment note as its last item.
+/// Compare through the last call. An interrupted tool has a failure instead
+/// of the complete run's result, immediately before the abandonment note.
 fn assert_history_is_a_prefix_of(complete: &[Value], recovered: &[Value]) -> TestResult {
     let (body, tail) = match recovered.split_last() {
         Some((last, body)) if is_note(last) => (body, Some(last)),
         _ => (recovered, None),
+    };
+    let body = if tail
+        .and_then(note_text)
+        .is_some_and(|text| text.contains(TOOL_NOTE))
+    {
+        let (result, prefix) = body.split_last().ok_or("missing interrupted result")?;
+        let item: ConversationItem = serde_json::from_value(result.clone())?;
+        let [ContentBlock::ToolResult(result)] = item.blocks() else {
+            return Err("expected an interrupted tool result".into());
+        };
+        assert_eq!(result.kind(), ToolResultKind::Failure);
+        assert!(
+            matches!(result.parts(), [ToolResultPart::Text(text)] if text.text().contains("may have acted") && text.text().contains("not retried"))
+        );
+        prefix
+    } else {
+        body
     };
     let complete: Vec<Value> = complete
         .iter()
@@ -1715,7 +1732,7 @@ fn direct_route_reopens_at_turn_and_effect_boundaries() -> TestResult {
             ),
             (
                 Cut::Boundary(EffectDispatch),
-                Expect::AbandonedTool(&[3], &[3], 2),
+                Expect::AbandonedTool(&[3], &[3], 4),
             ),
             (
                 Cut::Boundary(ProviderDispatchTwo),
@@ -1807,9 +1824,22 @@ fn parallel_effect_claims_publish_as_one_crash_fence() -> TestResult {
         else {
             return Err(format!("the {state} cut did not abandon the interrupted turn").into());
         };
-        assert_eq!(effects, [3, 4, 5]);
-        assert_eq!(items.len(), 2);
-        assert!(note.contains(TOOL_NOTE));
+        let dispatched = state == "dispatched";
+        assert_eq!(effects, if dispatched { vec![3, 4, 5] } else { vec![] });
+        assert_eq!(items.len(), 6);
+        assert_eq!(note.contains(TOOL_NOTE), dispatched);
+        let expected = if dispatched {
+            "may have acted"
+        } else {
+            "not started"
+        };
+        for item in &items[2..5] {
+            assert!(
+                item["blocks"][0]["ToolResult"]
+                    .to_string()
+                    .contains(expected)
+            );
+        }
         assert_eq!(
             fixture.evidence()?.0,
             evidence,
@@ -1829,7 +1859,7 @@ fn parallel_effect_claims_publish_as_one_crash_fence() -> TestResult {
 fn a_cut_inside_a_running_process_session_is_abandoned_and_the_orphan_is_reported() -> TestResult {
     run_cells(
         Scenario::Process,
-        &[(Cut::ProcessRunning, Expect::AbandonedTool(&[3], &[3], 2))],
+        &[(Cut::ProcessRunning, Expect::AbandonedTool(&[3], &[3], 4))],
     )
 }
 
@@ -1842,7 +1872,7 @@ fn clipped_growth_survives_reopen_without_replaying_the_effect() -> TestResult {
     for (boundary, expect) in [
         (
             CrashBoundary::EffectOutcome,
-            Expect::AbandonedTool(&[3], &[3], 2),
+            Expect::AbandonedTool(&[3], &[3], 4),
         ),
         (CrashBoundary::CheckpointReleased, Expect::Exact(8)),
     ] {

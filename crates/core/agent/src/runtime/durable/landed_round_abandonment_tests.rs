@@ -439,16 +439,9 @@ pub(in crate::runtime::durable) async fn completed_tool_round_cut(
         let before = cut.canonical().history().segments().to_vec();
         let after = head.canonical().history().segments().to_vec();
         assert_eq!(&after[..before.len()], before.as_slice());
-        assert_eq!(after.len(), before.len() + 1);
+        assert_eq!(after.len(), before.len() + 1 + usize::from(completed_debt));
         if completed_debt {
-            assert!(
-                after.last().ok_or("note")?.items().iter().all(|item| {
-                    item.blocks()
-                        .iter()
-                        .all(|block| matches!(block, ContentBlock::Text(_)))
-                }),
-                "recovery must not synthesize a tool result or provider output"
-            );
+            assert_eq!(after[before.len()].kind(), HistorySegmentKind::ToolExchange);
             for record in cut.ledger().operations() {
                 if matches!(record.kind(), DurableOperationKind::Effect { .. }) {
                     assert!(report.effects().contains(&record.operation_id()));
@@ -467,12 +460,7 @@ pub(in crate::runtime::durable) async fn completed_tool_round_cut(
             })
             .ok_or("text")?;
         if completed_debt {
-            assert_eq!(
-                note,
-                "this turn was abandoned after a tool finished, but its result was not added \
-                 to the conversation. It may have changed the workspace and is not retried. \
-                 Check the workspace before relying on what came before this point."
-            );
+            assert!(note.contains("after a tool finished"), "{note}");
         } else {
             assert!(
                 note.contains("tool round completed") && note.contains("before the next model"),
@@ -510,6 +498,7 @@ pub(in crate::runtime::durable) async fn completed_tool_round_cut(
 
 #[tokio::test]
 async fn completed_tool_round_boundary_is_abandoned_not_nothing_started() -> TestResult {
+    completed_tool_round_cut(SessionUpdateFixtureMode::JoinedForeground, true, true).await?;
     let cut =
         completed_tool_round_cut(SessionUpdateFixtureMode::JoinedForeground, true, false).await?;
     let fold = abandoned_turn_recovery_fold(&cut)?;

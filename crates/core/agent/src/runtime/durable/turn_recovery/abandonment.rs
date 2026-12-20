@@ -525,15 +525,13 @@ pub(in crate::runtime) const fn abandoned_turn_note(
         (AbandonedTurnClaim::RunningTool, AbandonmentCause::ProcessLost) => {
             "this turn was abandoned after the process was lost while a tool was \
              running. The tool's command may have run to completion and changed the \
-             workspace, and its result was never observed. No result from it is part \
-             of this history, and it is not retried. Check the workspace before \
+             workspace, and its result was never observed. It is not retried. Check the workspace before \
              relying on what came before this point."
         }
         (AbandonedTurnClaim::RunningTool, AbandonmentCause::Interrupted) => {
             "this turn stopped while a tool or process it started was still running, \
              and its completion could not be confirmed. The command may have run to \
-             completion and changed the workspace; its result was never observed. No \
-             result from it is part of this history, and it is not retried. Check the \
+             completion and changed the workspace; its result was never observed. It is not retried. Check the \
              workspace before relying on what came before this point."
         }
         (AbandonedTurnClaim::ModelRequest, AbandonmentCause::ProcessLost) => {
@@ -562,11 +560,11 @@ pub(in crate::runtime) const fn abandoned_turn_note(
         (AbandonedTurnClaim::NothingStarted, AbandonmentCause::ProcessLost) => {
             "this turn was abandoned after the process was lost. Exact evidence \
              proves the tool its last round asked for never started; nothing after \
-             that round ran. No result from that round is part of this history."
+             that round ran. The tool is not retried."
         }
         (AbandonedTurnClaim::NothingStarted, AbandonmentCause::Interrupted) => {
             "this turn stopped before anything it asked for started, so nothing ran \
-             and nothing was changed. No result from this turn is part of this history."
+             and nothing was changed. Nothing is retried."
         }
     }
 }

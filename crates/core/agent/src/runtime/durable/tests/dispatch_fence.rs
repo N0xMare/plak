@@ -131,10 +131,19 @@ async fn a_mutating_call_cut_at_each_unsettled_phase_reopens_without_running() -
             return Err(format!("cut after {phase:?} did not reopen").into());
         };
         let report = reopened.abandoned_turn().ok_or("abandonment report")?;
-        assert!(!report.nothing_started(), "cut after {phase:?}");
+        let started = matches!(phase, PhaseKind::Dispatched | PhaseKind::Unresolved);
+        assert_eq!(report.nothing_started(), !started, "cut after {phase:?}");
         // The closure drops the closed turn's calls from the ledger, as a
         // reopen of it would; the effect's phase rows keep how it ended.
         let head = reopened.checkpoint();
+        let results = committed_tool_result_texts(&head);
+        assert_eq!(results.len(), 1, "cut after {phase:?}");
+        let expected = if started {
+            "may have acted"
+        } else {
+            "not started"
+        };
+        assert!(results[0].contains(expected), "cut after {phase:?}");
         assert!(
             head.ledger().operation(effect).is_none(),
             "cut after {phase:?}"

@@ -92,8 +92,7 @@ pub(crate) const fn abandoned_turn_operator_detail(
         }
         (plakous::agent::AbandonedTurnClaim::RunningTool, _) => {
             "plakd: recovered an interrupted turn; a tool may have changed this workspace; \
-             its result was not added to the conversation and it is not retried - check \
-             the workspace before carrying on"
+             it is not retried - check the workspace before carrying on"
         }
         (plakous::agent::AbandonedTurnClaim::ModelRequest, _) => {
             "plakd: recovered an interrupted turn; its model request may have been processed \

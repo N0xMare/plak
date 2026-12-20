@@ -239,10 +239,10 @@ const EXPECTED_RUNTIME_CUTS: &[&str] = &[
     REQUEST_ONE,
     REQUEST_ONE,
     "abandoned[]:this turn was abandoned after the process was lost",
-    TOOL_RUNNING, // Prepared.
-    TOOL_RUNNING, // Claimed.
-    TOOL_RUNNING, // Dispatched.
-    "abandoned[3]:this turn was abandoned after a tool finished, but its result was not added to the conversation",
+    "abandoned[3]:this turn was abandoned after the process was lost", // Prepared.
+    "abandoned[3]:this turn was abandoned after the process was lost", // Claimed.
+    TOOL_RUNNING,                                                      // Dispatched.
+    "abandoned[3]:this turn was abandoned after a tool finished",
     "abandoned[]:this turn was abandoned after its tool round completed",
     REQUEST_TWO,
     REQUEST_TWO,

@@ -140,6 +140,51 @@ async fn crash_at_the_decision(
     Ok(address)
 }
 
+#[tokio::test]
+async fn crash_mid_batch_closes_calls_in_source_order_without_dispatch() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let batch = DecisionBatch::new(directory.path(), 3, &[0x6002])?;
+    let store = Arc::new(TestCreateStore::recording_snapshots());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
+    let command = CommandId::new("root:mid-batch")?;
+    let mut address = crash_at_the_decision(&sessions, &batch, "mid-batch", &command).await?;
+    address.checkpoint_id = lock_mutex(&store.accepted_commits)
+        .iter()
+        .map(|(head, _)| head)
+        .find(|head| {
+            head.ledger().operations().into_iter().any(|record| {
+                matches!(
+                    record.kind(),
+                    DurableOperationKind::Effect {
+                        source_index: 1,
+                        ..
+                    }
+                ) && record.class() == OperationClass::Dispatched
+            })
+        })
+        .ok_or("missing second dispatch")?
+        .id();
+    store.rewind(address.checkpoint_id)?;
+    let DurableRuntimeOpen::Opened(agent) = sessions
+        .open("open:mid-batch", address, batch.builder()?)
+        .await?
+    else {
+        return Err("interrupted batch did not close".into());
+    };
+    let results = committed_tool_result_texts(&agent.checkpoint());
+    assert_eq!(results.len(), 3);
+    assert_eq!(results[0], "ok");
+    assert!(
+        results[1].contains("probe")
+            && results[1].contains("may have acted")
+            && results[1].contains("not retried")
+    );
+    assert!(results[2].contains("not started"));
+    assert_eq!(batch.ran(), [0x6000, 0x6001]);
+    agent.shutdown().await?;
+    Ok(())
+}
+
 /// A restored effect decision with calls after it runs the rest of the batch
 /// in source order: the call before the pause is not run again, the approved
 /// call runs once and the call after it runs once.

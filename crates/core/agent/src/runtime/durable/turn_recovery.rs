@@ -41,6 +41,7 @@ use crate::runtime::continuation::{runtime_manifest_error, terminal_record_for_c
 use crate::runtime::durable::{
     AbandonedRoot, AbandonedTurnRecoveryFold, LocalTerminalRecoveryFold,
 };
+use crate::runtime::observation::budget::ObservationBudget;
 use crate::runtime::operation_record::typed::{CommandPhase, CommandReport, Operation, Phase};
 use crate::runtime::operation_record::{OperationClass, fold_phase};
 use crate::runtime::operation_record::{
@@ -317,15 +318,14 @@ fn last_root_turn(ledger: &RuntimeOperationLedger) -> Result<TurnId, AgentError>
 }
 
 fn abandoned_turn_entry_id(turn_id: TurnId) -> Result<EntryId, AgentError> {
-    let digest = Digest::sha256(
-        DigestDomain::ProviderOperation,
-        2,
-        &[
-            b"plakous-agent/abandoned-turn-entry-v1",
-            turn_id.as_uuid().as_bytes(),
-        ],
-    )
-    .map_err(|_| {
+    recovery_entry_id(&[
+        b"plakous-agent/abandoned-turn-entry-v1",
+        turn_id.as_uuid().as_bytes(),
+    ])
+}
+
+fn recovery_entry_id(parts: &[&[u8]]) -> Result<EntryId, AgentError> {
+    let digest = Digest::sha256(DigestDomain::ProviderOperation, 2, parts).map_err(|_| {
         AgentError::new(
             AgentErrorKind::Identity,
             "abandoned turn entry identity failed",
@@ -378,9 +378,120 @@ fn closure_facts<'a>(
     }
 }
 
-/// The note for one claim under one cause. Each asserts only its own claim:
-/// no billing warning where nothing reached a provider, and no workspace
-/// warning where no command could have run.
+/// Only the newest, still-unfolded round can owe history. Its response orders
+/// the calls, including those for which the driver never wrote an intent.
+fn abandoned_round(
+    source: &DriverState,
+    turn: TurnId,
+) -> Result<Option<HistorySegment>, AgentError> {
+    let ledger = source.ledger();
+    let Some((provider, outcome)) = replay::newest_decision(ledger, turn) else {
+        return Ok(None);
+    };
+    if !provider.completed()
+        || !matches!(
+            outcome.decision,
+            RoundDecision::ToolBatch | RoundDecision::Continue
+        )
+    {
+        return Ok(None);
+    }
+    let corrupt = || AgentError::from_store(SessionStoreError::corrupt());
+    let response = outcome.response().ok_or_else(corrupt)?;
+    if response.output().is_empty() {
+        return Ok(None);
+    }
+    let mut items = response.output().to_vec();
+    if outcome.decision == RoundDecision::ToolBatch {
+        let DurableOperationKind::Provider { attempt_id, .. } = provider.kind() else {
+            return Err(corrupt());
+        };
+        let calls = crate::runtime::operation_record::collect_local_calls(
+            response,
+            &source.canonical().projection(),
+        )
+        .map_err(|_| corrupt())?;
+        let mut effects = vec![None; calls.len()];
+        for record in ledger.operations() {
+            if let DurableOperationKind::Effect {
+                turn_id,
+                attempt_id: attempt,
+                call_id,
+                source_index,
+            } = record.kind()
+                && *turn_id == turn
+                && attempt == attempt_id
+            {
+                let index = *source_index as usize;
+                if calls
+                    .get(index)
+                    .is_none_or(|call| call.call_id() != *call_id)
+                    || effects[index].replace(record).is_some()
+                {
+                    return Err(corrupt());
+                }
+            }
+        }
+        let mut budget = ObservationBudget::default();
+        for (call, effect) in calls.into_iter().zip(effects) {
+            items.push(recovered_tool_result(turn, call, effect, &mut budget)?);
+        }
+    }
+    HistorySegment::new(history_segment_kind(&items), items)
+        .map(Some)
+        .map_err(|_| corrupt())
+}
+
+fn recovered_tool_result(
+    turn: TurnId,
+    call: &plakous_model::ToolCallBlock,
+    effect: Option<&LedgerOperation>,
+    budget: &mut ObservationBudget,
+) -> Result<ConversationItem, AgentError> {
+    use crate::runtime::driver::execution::canonicalize_tool_execution;
+    use crate::runtime::observation::{canonical_tool_result_item, normalized_tool_failure};
+    use crate::runtime::operation_record::typed::{CallOp, CallReport, PhaseKind};
+    use plakous_tools::{ToolRuntimeError, ToolRuntimeErrorKind};
+
+    let report = effect
+        .and_then(|record| record.operation().as_call())
+        .and_then(CallOp::report);
+    let (entry, message) = match report {
+        Some(CallReport::Effect {
+            result_entry,
+            result: Ok(execution),
+        }) => {
+            return canonicalize_tool_execution(*result_entry, *execution.clone(), budget);
+        }
+        Some(CallReport::Effect {
+            result_entry,
+            result: Err(error),
+        }) => (
+            *result_entry,
+            error.clone().into_error()?.message().to_owned(),
+        ),
+        None => {
+            let entry = recovery_entry_id(&[
+                b"plakous-agent/abandoned-call-entry-v1",
+                turn.as_uuid().as_bytes(),
+                call.call_id().as_uuid().as_bytes(),
+            ])?;
+            let name = call.exposed_name().as_str();
+            let message = if effect
+                .is_some_and(|record| record.phase_kinds().contains(&PhaseKind::Dispatched))
+            {
+                format!("{name} was interrupted; it may have acted and was not retried")
+            } else {
+                format!("{name} was not started")
+            };
+            (entry, message)
+        }
+        Some(_) => return Err(AgentError::from_store(SessionStoreError::corrupt())),
+    };
+    let error = ToolRuntimeError::new(ToolRuntimeErrorKind::Execution, message);
+    canonical_tool_result_item(entry, normalized_tool_failure(call, &error)?)
+}
+
 fn abandonment_closure_state(
     source: &DriverState,
     fold: AbandonedTurnRecoveryFold,
@@ -397,10 +508,13 @@ fn abandonment_closure_state(
         }
     }
     let facts = closure_facts(source, &fold, claim, abandonment_cause(&fold));
-    let history = source
-        .canonical()
-        .history()
-        .clone()
+    let mut history = source.canonical().history().clone();
+    if let Some(round) = abandoned_round(source, fold.turn_id)? {
+        history = history
+            .append(round)
+            .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
+    }
+    let history = history
         .append(abandonment_note(&facts, &ledger)?)
         .map_err(|_| AgentError::from_store(SessionStoreError::corrupt()))?;
     let ledger = abandonment_rows::close_uncertain_operations(ledger, &fold)?;
