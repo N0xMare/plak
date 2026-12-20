@@ -109,9 +109,10 @@ impl SqliteRowStore {
         }
         let lock = take_lock(path)?;
         let database = regular_file(path)?;
-        let mut connection = Connection::open_with_flags(
+        // Even closing a writable SQLite connection can checkpoint a pending WAL.
+        let connection = Connection::open_with_flags(
             path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .map_err(sqlite)?;
         let app: i64 = connection
@@ -135,10 +136,19 @@ impl SqliteRowStore {
         if (app, version) != identity {
             return Err(SessionStoreError::UnsupportedSchema);
         }
+        if !fresh {
+            rows::check_format(&connection)?;
+        }
+        drop(connection);
         if database.metadata().map_err(io_error)?.mode() & 0o077 != 0 {
             return Err(SessionStoreError::BackendUnavailable);
         }
         drop(database);
+        let mut connection = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(sqlite)?;
         connection.busy_timeout(BUSY_TIMEOUT).map_err(sqlite)?;
         // On an existing file this pragma rewrites the header, so only a
         // fresh file sets it; a refused store stays byte-identical.

@@ -222,25 +222,22 @@ fn an_epoch_42_store_is_refused_and_its_bytes_stay_unchanged() -> TestResult {
         seeded(&store, 0x180)?;
         drop(store);
         let c = Connection::open(&path)?;
+        c.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )?;
         c.execute_batch(&format!(
             "PRAGMA ignore_check_constraints = ON;
              UPDATE store_meta SET format_epoch = 42, schema_rev = {user_version};
-             PRAGMA user_version = {user_version};
-             PRAGMA wal_checkpoint(TRUNCATE);"
+             PRAGMA user_version = {user_version};"
         ))?;
         drop(c);
         let files = || -> TestResult<(Vec<u8>, Vec<u8>)> {
             let wal = dir.path().join("runtime.sqlite3-wal");
-            Ok((
-                std::fs::read(&path)?,
-                if wal.exists() {
-                    std::fs::read(wal)?
-                } else {
-                    Vec::new()
-                },
-            ))
+            Ok((std::fs::read(&path)?, std::fs::read(wal)?))
         };
         let before = files()?;
+        assert!(before.1.len() > 32, "expected frames after the WAL header");
         refused(
             SqliteRowStore::open(&path, limits()),
             SessionStoreError::UnsupportedSchema,

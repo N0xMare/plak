@@ -235,19 +235,7 @@ pub(in crate::sessions::store) fn bootstrap<C: Sql>(
                 crate::sessions::store::native::APPLICATION_ID,
             )).map_err(super::codec::map)?;
         }
-        let format = one(
-            c,
-            "SELECT format_epoch, schema_rev FROM store_meta WHERE id = 1",
-            bind![],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
-        )?;
-        // An epoch older than the oldest read in place is refused untouched.
-        let readable = i64::from(OLDEST_ROW_FORMAT_EPOCH)..=i64::from(ROW_FORMAT_EPOCH);
-        if !format.is_some_and(|(epoch, revision)| {
-            readable.contains(&epoch) && revision == i64::from(ROW_SCHEMA_REVISION)
-        }) {
-            return Err(SessionStoreError::UnsupportedSchema);
-        }
+        check_format(c)?;
         exactly_one(exec(
             c,
             "UPDATE store_meta SET generation = generation + 1 WHERE id = 1",
@@ -259,6 +247,22 @@ pub(in crate::sessions::store) fn bootstrap<C: Sql>(
         .ok_or_else(super::codec::corrupt)?;
         Ok((unsigned(generation)?, admit_seed(c, seed)?))
     })
+}
+
+pub(in crate::sessions::store) fn check_format<C: Sql>(c: &C) -> Result<()> {
+    let format = one(
+        c,
+        "SELECT format_epoch, schema_rev FROM store_meta WHERE id = 1",
+        bind![],
+        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+    )?;
+    let readable = i64::from(OLDEST_ROW_FORMAT_EPOCH)..=i64::from(ROW_FORMAT_EPOCH);
+    if !format.is_some_and(|(epoch, revision)| {
+        readable.contains(&epoch) && revision == i64::from(ROW_SCHEMA_REVISION)
+    }) {
+        return Err(SessionStoreError::UnsupportedSchema);
+    }
+    Ok(())
 }
 
 /// Records the Tree's reservation commitment, or checks it against the one
