@@ -114,6 +114,8 @@ pub async fn serve(machine: &Machine) -> Result<()> {
     let workspace_catalog =
         crate::WorkspaceCatalog::machine(config.roots.clone(), &excluded, config.copies.is_some())
             .map_err(|error| Failure::new(format!("runner workspace policy: {error:?}")))?;
+    let run = daemon::private_directory_at(&build, Path::new("run"))
+        .map_err(|error| Failure::new(error.to_string()))?;
     let floors = FileOwnerFloors::open_at(build, home.floors_path())
         .map_err(|error| Failure::new(error.to_string()))?;
     let service = RunnerService::start(
@@ -132,7 +134,7 @@ pub async fn serve(machine: &Machine) -> Result<()> {
         crate::state::Tables::with_floors(Arc::new(floors)),
     )
     .map_err(|error| Failure::new(format!("the runner did not start: {error}")))?;
-    match daemon::serve_socket(service, &socket, config.idle_exit(), stop).await {
+    match daemon::serve_socket_at(service, run, &socket, config.idle_exit(), stop).await {
         // One daemon per user and build is enough.
         Ok(()) | Err(daemon::DaemonError::AlreadyServing(_)) => Ok(()),
         Err(error) => Err(Failure::new(error.to_string())),

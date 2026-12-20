@@ -7,14 +7,17 @@
 //! The socket's name is keyed by the protocol version and the build's
 //! version triple, so two builds never answer each other's hosts.
 
+use std::ffi::OsStr;
+use std::fs::File;
 use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::protocol::VersionTriple;
+use rustix::fs::{self, AtFlags, Mode, OFlags};
 use sha2::{Digest as _, Sha256};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::{UnixSocket, UnixStream};
 
 use crate::service::RunnerService;
 
@@ -144,6 +147,18 @@ mod triple_tests {
 /// cleanup duration is longer (spec 01 §8.4).
 pub const STOP_CLEANUP_BOUND: Duration = Duration::from_secs(15);
 
+#[cfg(test)]
+pub(crate) async fn serve_socket(
+    service: RunnerService,
+    socket: &Path,
+    idle_grace: Duration,
+    stop: tokio::sync::mpsc::Receiver<()>,
+) -> Result<(), DaemonError> {
+    check_socket_path(socket)?;
+    let directory = private_directory(socket.parent().unwrap_or_else(|| Path::new(".")))?;
+    serve_socket_at(service, directory, socket, idle_grace, stop).await
+}
+
 /// Serves `service` on `socket` until the runner is idle for `idle_grace`:
 /// no connection with active work, no job or orphan, no unreported job
 /// terminal, no service and no unacknowledged answer (spec 01 §8.4). The
@@ -164,18 +179,17 @@ pub const STOP_CLEANUP_BOUND: Duration = Duration::from_secs(15);
 ///
 /// Another daemon already holds the lock, a path is unsafe, or the socket
 /// cannot be prepared.
-pub async fn serve_socket(
+pub(crate) async fn serve_socket_at(
     service: RunnerService,
+    directory: File,
     socket: &Path,
     idle_grace: Duration,
     mut stop: tokio::sync::mpsc::Receiver<()>,
 ) -> Result<(), DaemonError> {
-    check_socket_path(socket)?;
     let (parent, name) = socket
         .parent()
         .zip(socket.file_name())
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-    let directory = private_directory(parent)?;
     let lock =
         crate::home::open_private_append(&directory, &Path::new(name).with_extension("lock"))?;
     take_lock(&lock, socket).await?;
@@ -187,17 +201,37 @@ pub async fn serve_socket(
     // Construction may predate the incumbent's last durable transfer. Only
     // exclusive native custody makes its final floors safe to cache.
     service.reload_owner_floors()?;
-    if std::fs::symlink_metadata(socket).is_ok() {
-        // A daemon that died left its socket behind.
-        std::fs::remove_file(socket)?;
+    let held = directory.metadata()?;
+    // bind has no directory-relative form. Only serve if its path still
+    // names the directory in which we hold the lock.
+    let check_parent = || -> io::Result<()> {
+        let current = plakous_model::private_fs::open_directory(parent)?.metadata()?;
+        if (held.dev(), held.ino()) != (current.dev(), current.ino()) {
+            return Err(io::Error::other("runner socket directory changed"));
+        }
+        Ok(())
+    };
+    let listener = UnixSocket::new_stream()?;
+    let mode = Mode::RUSR | Mode::WUSR;
+    // Linux copies the socket's mode to the filesystem inode at bind.
+    #[cfg(target_os = "linux")]
+    fs::fchmod(&listener, mode).map_err(io::Error::from)?;
+    match fs::unlinkat(&directory, name, AtFlags::empty()) {
+        Ok(()) | Err(rustix::io::Errno::NOENT) => {}
+        Err(error) => return Err(io::Error::from(error).into()),
     }
-    let listener = UnixListener::bind(socket)?;
+    check_parent()?;
+    listener.bind(socket)?;
     // Declared after the lock, so the socket goes before the lock on every
     // exit: a daemon that takes the lock next finds no socket of this one.
-    let mut bound = BoundSocket::new(socket);
-    set_mode(socket, 0o600)?;
-    let endpoint = bound.identify()?;
-    let owner = directory.metadata()?.uid();
+    let mut bound = BoundSocket::new(&directory, name);
+    check_parent()?;
+    bound.identify()?;
+    #[cfg(not(target_os = "linux"))]
+    fs::chmodat(&directory, name, mode, AtFlags::SYMLINK_NOFOLLOW).map_err(io::Error::from)?;
+    // Match the system backlog requested by UnixListener::bind.
+    let listener = listener.listen(u32::MAX)?;
+    let owner = held.uid();
     let mut connections = tokio::task::JoinSet::new();
     let mut idle_since: Option<tokio::time::Instant> = None;
     let mut reported_unknown = false;
@@ -226,7 +260,7 @@ pub async fn serve_socket(
             }
             _ = connections.join_next(), if !connections.is_empty() => {}
             _ = tick.tick() => {
-                match same_endpoint(socket, &endpoint) {
+                match bound.same_endpoint(fs::CWD, socket) {
                     // Nobody can reach the daemon any more, but a vanished
                     // socket never stops a running job: it exits once none
                     // runs, leaving its unread terminals.
@@ -277,60 +311,61 @@ pub async fn serve_socket(
 /// endpoint has replaced it since. Before its identity is read, the path is
 /// still the one just bound under the caller's lock, so it is unlinked
 /// unconditionally.
-struct BoundSocket {
-    path: PathBuf,
-    identity: Option<std::fs::Metadata>,
+struct BoundSocket<'a> {
+    directory: &'a File,
+    name: &'a OsStr,
+    identity: Option<fs::Stat>,
 }
 
-impl BoundSocket {
-    fn new(path: &Path) -> Self {
+impl<'a> BoundSocket<'a> {
+    fn new(directory: &'a File, name: &'a OsStr) -> Self {
         Self {
-            path: path.to_path_buf(),
+            directory,
+            name,
             identity: None,
         }
     }
 
-    /// Records the bound socket's identity and returns it.
-    fn identify(&mut self) -> io::Result<std::fs::Metadata> {
-        let identity = std::fs::symlink_metadata(&self.path)?;
-        self.identity = Some(identity.clone());
-        Ok(identity)
+    fn identify(&mut self) -> io::Result<()> {
+        self.identity = Some(fs::statat(
+            self.directory,
+            self.name,
+            AtFlags::SYMLINK_NOFOLLOW,
+        )?);
+        Ok(())
     }
-}
 
-impl Drop for BoundSocket {
-    fn drop(&mut self) {
-        let ours = match &self.identity {
-            Some(identity) => matches!(same_endpoint(&self.path, identity), Ok(true)),
-            None => true,
+    fn same_endpoint(&self, directory: impl std::os::fd::AsFd, path: &Path) -> io::Result<bool> {
+        let Some(original) = &self.identity else {
+            return Ok(true);
         };
-        if ours {
-            let _ = std::fs::remove_file(&self.path);
+        match fs::statat(directory, path, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(current) => {
+                Ok((current.st_dev, current.st_ino) == (original.st_dev, original.st_ino))
+            }
+            Err(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => Ok(false),
+            Err(error) => Err(error.into()),
         }
     }
 }
 
-fn record_lock_holder(lock: &std::fs::File) -> io::Result<()> {
+impl Drop for BoundSocket<'_> {
+    fn drop(&mut self) {
+        if matches!(
+            self.same_endpoint(self.directory, Path::new(self.name)),
+            Ok(true)
+        ) {
+            let _ = fs::unlinkat(self.directory, self.name, AtFlags::empty());
+        }
+    }
+}
+
+fn record_lock_holder(lock: &File) -> io::Result<()> {
     use std::io::Write as _;
     let mut holder = lock;
     holder.set_len(0)?;
     write!(holder, "{}", std::process::id())?;
     holder.sync_all()
-}
-
-fn same_endpoint(socket: &Path, original: &std::fs::Metadata) -> io::Result<bool> {
-    match std::fs::symlink_metadata(socket) {
-        Ok(current) => Ok(current.dev() == original.dev() && current.ino() == original.ino()),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
-        {
-            Ok(false)
-        }
-        Err(error) => Err(error),
-    }
 }
 
 fn transient_accept(error: &io::Error) -> bool {
@@ -342,7 +377,7 @@ fn transient_accept(error: &io::Error) -> bool {
         .any(|code| Some(code.raw_os_error()) == error.raw_os_error())
 }
 
-async fn take_lock(lock: &std::fs::File, socket: &Path) -> Result<(), DaemonError> {
+async fn take_lock(lock: &File, socket: &Path) -> Result<(), DaemonError> {
     let deadline = tokio::time::Instant::now() + Duration::from_millis(250);
     loop {
         match lock.try_lock() {
@@ -470,18 +505,25 @@ pub fn check_socket_path(socket: &Path) -> io::Result<()> {
     ))
 }
 
-/// Creates `directory` (mode 0700) or checks an existing one is the
-/// caller's own and closed to everyone else.
-fn private_directory(directory: &Path) -> io::Result<std::fs::File> {
-    use std::os::unix::fs::DirBuilderExt as _;
-    let mut builder = std::fs::DirBuilder::new();
-    builder.mode(0o700);
-    match builder.create(directory) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error),
+#[cfg(test)]
+fn private_directory(directory: &Path) -> io::Result<File> {
+    private_directory_at(fs::CWD, directory)
+}
+
+pub(crate) fn private_directory_at(
+    parent: impl std::os::fd::AsFd,
+    directory: &Path,
+) -> io::Result<File> {
+    match fs::mkdirat(&parent, directory, Mode::RWXU) {
+        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+        Err(error) => return Err(error.into()),
     }
-    let handle = plakous_model::private_fs::open_directory(directory)?;
+    let handle = File::from(fs::openat(
+        parent,
+        directory,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
     let metadata = handle.metadata()?;
     if metadata.uid() != rustix::process::geteuid().as_raw() {
         return Err(io::Error::new(
@@ -490,20 +532,16 @@ fn private_directory(directory: &Path) -> io::Result<std::fs::File> {
         ));
     }
     if metadata.mode() & 0o7777 != 0o700 {
-        rustix::fs::fchmod(&handle, rustix::fs::Mode::RWXU)?;
+        fs::fchmod(&handle, Mode::RWXU)?;
     }
     Ok(handle)
-}
-
-fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "unit tests")]
 mod tests {
     use super::*;
+    use tokio::net::UnixListener;
 
     /// A stop channel no signal ever reaches.
     fn unstopped() -> tokio::sync::mpsc::Receiver<()> {
@@ -862,10 +900,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replacing_run_while_waiting_for_the_lock_refuses_bind() {
+        let root = tempfile::tempdir().unwrap();
+        let run = root.path().join("run");
+        std::fs::create_dir(&run).unwrap();
+        let socket = run.join("s.sock");
+        let probe = File::create(socket.with_extension("lock")).unwrap();
+        probe.lock().unwrap();
+        let serving = serve_socket(service(root.path()), &socket, Duration::ZERO, unstopped());
+        tokio::pin!(serving);
+        tokio::select! {
+            biased;
+            result = &mut serving => panic!("expected a lock wait: {result:?}"),
+            () = tokio::task::yield_now() => {}
+        }
+        std::fs::rename(&run, root.path().join("old")).unwrap();
+        std::fs::create_dir(&run).unwrap();
+        std::fs::write(&socket, "keep").unwrap();
+        probe.unlock().unwrap();
+        let result = serving.await;
+        assert_eq!(std::fs::read_to_string(&socket).unwrap(), "keep");
+        assert!(matches!(result, Err(DaemonError::Io(_))));
+    }
+
+    #[tokio::test]
     async fn a_start_waits_out_a_concurrent_lock_probe() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("runner.lock");
-        let probe = std::fs::File::create(&path).unwrap();
+        let probe = File::create(&path).unwrap();
         probe.lock().unwrap();
         let socket = directory.path().join("runner.sock");
         let service = RunnerService::new(
@@ -899,6 +961,7 @@ mod tests {
             result = &mut acquire => panic!("the daemon must first bind its socket: {result:?}"),
             () = async { while !socket.exists() { tokio::task::yield_now().await; } } => {}
         }
+        assert_eq!(socket.metadata().unwrap().mode() & 0o777, 0o600);
         assert!(matches!(
             probe.try_lock(),
             Err(std::fs::TryLockError::WouldBlock)
@@ -940,12 +1003,14 @@ mod tests {
     async fn a_bound_socket_is_unlinked_on_every_exit_unless_replaced() {
         let root = tempfile::tempdir().unwrap();
         let socket = root.path().join("s.sock");
+        let directory = File::open(root.path()).unwrap();
+        let name = socket.file_name().unwrap();
         let _listener = UnixListener::bind(&socket).unwrap();
-        drop(BoundSocket::new(&socket));
+        drop(BoundSocket::new(&directory, name));
         assert!(!socket.exists());
 
         let _listener = UnixListener::bind(&socket).unwrap();
-        let mut bound = BoundSocket::new(&socket);
+        let mut bound = BoundSocket::new(&directory, name);
         bound.identify().unwrap();
         // Kept linked elsewhere so the replacement cannot reuse its inode.
         std::fs::rename(&socket, root.path().join("old.sock")).unwrap();
