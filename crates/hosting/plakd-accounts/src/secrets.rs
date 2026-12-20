@@ -170,17 +170,30 @@ pub fn clear_api_key(paths: &dyn SecretHome, account: &str) -> Result<bool, ApiK
         return Err(format!("account `{account}` is not an API-key account").into());
     }
     refuse_env_override(account)?;
-    if let Some((vertical, name)) = named_shelf(account)? {
-        return remove_shelf_secret(paths, vertical, &name).map_err(Into::into);
-    }
-    let path = home::api_key_file(
-        paths.home(),
-        if account == "xai-api" { "xai" } else { account },
-    );
-    if !path.is_file() {
+    let home = paths.home();
+    let path = if let Some((vertical, name)) = named_shelf(account)? {
+        validate_secret_name(&name)?;
+        home::secret_shelf_file(home, vertical, &name)
+    } else {
+        home::api_key_file(home, if account == "xai-api" { "xai" } else { account })
+    };
+    let parent = path
+        .parent()
+        .ok_or_else(|| "API key file has no parent".to_owned())?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| "API key file has no name".to_owned())?;
+    let Some(directory) = private_read::directory(home, parent)? else {
         return Ok(false);
+    };
+    match rustix::fs::unlinkat(&directory, name, rustix::fs::AtFlags::empty()) {
+        Ok(()) => {}
+        Err(rustix::io::Errno::NOENT) => return Ok(false),
+        Err(_) => return Err("could not remove API key file".to_owned().into()),
     }
-    fs::remove_file(&path).map_err(|_| "could not remove API key file".to_owned())?;
+    directory.sync_all().map_err(|_| {
+        ApiKeyWriteError::OutcomeUnknown("could not sync the secrets directory".into())
+    })?;
     Ok(true)
 }
 
@@ -320,23 +333,6 @@ fn store_shelf_secret(
     home::ensure_secret_shelf_dir(paths, vertical)?;
     let path = home::secret_shelf_file(paths.home(), vertical, name);
     write_private_file(&path, value.as_bytes())
-}
-
-/// Removes one named key from `vertical`'s shelf. `false` when there was none.
-pub fn remove_shelf_secret(
-    paths: &dyn SecretHome,
-    vertical: Vertical,
-    name: &str,
-) -> Result<bool, String> {
-    validate_secret_name(name)?;
-    if !home::verify_secret_shelf_dir(paths.home(), vertical)? {
-        return Ok(false);
-    }
-    match fs::remove_file(home::secret_shelf_file(paths.home(), vertical, name)) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(_) => Err("could not remove the secret".to_owned()),
-    }
 }
 
 /// The key names stored on `vertical`'s shelf, sorted. Never a value.

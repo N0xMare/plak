@@ -26,6 +26,27 @@ fn every_account_remedy_names_the_gateway_command() {
 }
 
 #[test]
+fn clear_refuses_a_redirected_secrets_directory() {
+    let directory = tempdir().unwrap();
+    let paths = AccountHome::new(directory.path().join("home"));
+    let secrets = home::secrets_dir(paths.home());
+    let outside = directory.path().join("outside");
+    for account in ["amp", "openai/work"] {
+        set_api_key(&paths, account, zeroize::Zeroizing::new("fixture".into())).unwrap();
+    }
+    fs::rename(&secrets, &outside).unwrap();
+    std::os::unix::fs::symlink(&outside, &secrets).unwrap();
+    for account in ["amp", "openai/work"] {
+        assert!(clear_api_key(&paths, account).is_err());
+    }
+    fs::remove_file(&secrets).unwrap();
+    fs::rename(outside, secrets).unwrap();
+    for account in ["amp", "openai/work"] {
+        assert!(clear_api_key(&paths, account).unwrap());
+    }
+}
+
+#[test]
 fn named_api_keys_are_disjoint_from_defaults_and_siblings() {
     let directory = tempdir().unwrap();
     let paths = AccountHome::new(directory.path().join("home"));
