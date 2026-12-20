@@ -102,7 +102,10 @@ pub(in crate::runtime) fn decision_frame<'a>(
                 turn_id: Some(operation_turn)
             } if *operation_turn == *turn_id
         )
-        || root_operation.class() != OperationClass::Dispatched
+        // A resolved decision still supplies observations after its root
+        // delivered RecoveryRequired. It cannot authorize a restore.
+        || !(root_operation.class() == OperationClass::Dispatched
+            || (decision_record.is_folded() && root_operation.is_folded()))
         || root_command.op() != Some(root_operation.operation_id())
     {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));

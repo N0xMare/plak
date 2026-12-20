@@ -193,6 +193,7 @@ async fn closing_a_decision_keeps_the_clipped_prefix_and_remaining_budget() -> T
     let mut batch = DecisionBatch::new(directory.path(), 2, &[0x6001])?;
     batch.tool = Arc::new(plakous_test_support::ScriptedTool::new([
         ToolOutcome::success_text("x".repeat(16_000)),
+        ToolOutcome::outcome_unknown_text("uncertain write"),
     ]));
     batch.registry = mutating_tool_registry_over(batch.tool.clone())?;
     let builder = || -> TestResult<AgentBuilder> {
@@ -200,10 +201,10 @@ async fn closing_a_decision_keeps_the_clipped_prefix_and_remaining_budget() -> T
             .builder()?
             .config(AgentConfig::default().with_observation_budget_cap_bytes(Some(2_048))))
     };
-    let store = Arc::new(TestCreateStore::default());
-    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
+    let store = Arc::new(TestCreateStore::recording_snapshots());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
     let original = sessions.create("create:clipped", builder()?).await?;
-    let _turn = original.prompt("run the batch").await?;
+    let turn = original.prompt("run the batch").await?;
     let paused = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let head = original.checkpoint();
@@ -214,54 +215,64 @@ async fn closing_a_decision_keeps_the_clipped_prefix_and_remaining_budget() -> T
         }
     })
     .await?;
-    let address = DurableSessionAddress::new(original.session_id(), original.branch_id(), paused.0);
-    original.abort_driver_for_test();
+    turn.control()
+        .allow_effect(
+            paused.1.decision.clone(),
+            EffectDecisionAuditId::new("test:clipped")?,
+        )
+        .await?;
+    let terminal = turn.result().await?;
+    assert!(matches!(
+        terminal.outcome(),
+        TurnResultOutcome::RecoveryRequired(_)
+    ));
+    let _ = original.shutdown().await;
     let ContinuationToolSlot::Completed { item, .. } = &paused.1.slots[0] else {
         return Err("missing completed prefix".into());
     };
-    let DurableRuntimeOpen::Opened(agent) = sessions
-        .open(
-            "open:clipped",
-            address,
-            builder()?.closing_effect_decision_barriers(crate::AbandonmentCause::ProcessLost),
-        )
-        .await?
-    else {
-        return Err("decision was not closed".into());
-    };
-    let head = agent.checkpoint();
-    let texts = committed_tool_result_texts(&head);
-    assert_eq!(texts.len(), 2);
-    assert!(
-        texts[0].contains("omitted"),
-        "recovered {} bytes",
-        texts[0].len()
-    );
-    assert!(
-        head.canonical()
-            .projection()
-            .items()
-            .iter()
-            .any(|result| result == item)
-    );
-    assert_eq!(
-        texts[1],
-        crate::runtime::prompts::PLAKOUS_RUNTIME_OBSERVATION_EXHAUSTED
-    );
-    assert_eq!(batch.ran(), [0x6000]);
-    agent.shutdown().await?;
+    for cut in [
+        terminal.checkpoint().id(),
+        second_dispatch(&store)?,
+        paused.0,
+    ] {
+        store.rewind(cut)?;
+        let address = DurableSessionAddress::new(original.session_id(), original.branch_id(), cut);
+        let mut reopen = builder()?;
+        if cut == paused.0 {
+            reopen = reopen.closing_effect_decision_barriers(crate::AbandonmentCause::ProcessLost);
+        }
+        let DurableRuntimeOpen::Opened(agent) =
+            sessions.open("open:clipped", address, reopen).await?
+        else {
+            return Err("decision was not closed".into());
+        };
+        let head = agent.checkpoint();
+        let texts = committed_tool_result_texts(&head);
+        assert_eq!(texts.len(), 2);
+        assert!(
+            texts[0].contains("omitted"),
+            "recovered {} bytes",
+            texts[0].len()
+        );
+        assert!(
+            head.canonical()
+                .projection()
+                .items()
+                .iter()
+                .any(|result| result == item)
+        );
+        assert_eq!(
+            texts[1],
+            crate::runtime::prompts::PLAKOUS_RUNTIME_OBSERVATION_EXHAUSTED
+        );
+        assert_eq!(batch.ran(), [0x6000, 0x6001]);
+        agent.shutdown().await?;
+    }
     Ok(())
 }
 
-#[tokio::test]
-async fn crash_mid_batch_closes_calls_in_source_order_without_dispatch() -> TestResult {
-    let directory = tempfile::tempdir()?;
-    let batch = DecisionBatch::new(directory.path(), 3, &[0x6002])?;
-    let store = Arc::new(TestCreateStore::recording_snapshots());
-    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
-    let command = CommandId::new("root:mid-batch")?;
-    let mut address = crash_at_the_decision(&sessions, &batch, "mid-batch", &command).await?;
-    address.checkpoint_id = lock_mutex(&store.accepted_commits)
+fn second_dispatch(store: &TestCreateStore) -> TestResult<CheckpointId> {
+    Ok(lock_mutex(&store.accepted_commits)
         .iter()
         .map(|(head, _)| head)
         .find(|head| {
@@ -276,7 +287,18 @@ async fn crash_mid_batch_closes_calls_in_source_order_without_dispatch() -> Test
             })
         })
         .ok_or("missing second dispatch")?
-        .id();
+        .id())
+}
+
+#[tokio::test]
+async fn crash_mid_batch_closes_calls_in_source_order_without_dispatch() -> TestResult {
+    let directory = tempfile::tempdir()?;
+    let batch = DecisionBatch::new(directory.path(), 3, &[0x6002])?;
+    let store = Arc::new(TestCreateStore::recording_snapshots());
+    let sessions = DurableSessionRuntime::current(store.clone(), RuntimeDurability::Required)?;
+    let command = CommandId::new("root:mid-batch")?;
+    let mut address = crash_at_the_decision(&sessions, &batch, "mid-batch", &command).await?;
+    address.checkpoint_id = second_dispatch(&store)?;
     store.rewind(address.checkpoint_id)?;
     let DurableRuntimeOpen::Opened(agent) = sessions
         .open("open:mid-batch", address, batch.builder()?)

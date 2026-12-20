@@ -402,32 +402,9 @@ fn abandoned_round(
         return Ok(None);
     }
     let mut items = response.output().to_vec();
-    if matches!(
-        source.lifecycle(),
-        RuntimeLifecycle::Working {
-            recovery_phase: WorkingRecoveryPhase::EffectDecision,
-            ..
-        }
-    ) {
-        use crate::runtime::continuation::{ContinuationToolSlot, decode_restored_continuation};
+    if outcome.decision == RoundDecision::ToolBatch {
+        use crate::runtime::continuation::{ContinuationToolSlot, decision_frame};
 
-        let mut frame = decode_restored_continuation(source)?;
-        if frame.provider_operation.0 != provider.operation_id() {
-            return Err(corrupt());
-        }
-        // The completed prefix already spent its share of this round's budget.
-        for slot in frame.slots {
-            items.push(match slot {
-                ContinuationToolSlot::Completed { item, .. } => item,
-                _ => recovery_failure(
-                    slot.result_entry_id(),
-                    slot.call(),
-                    format!("{} was not started", slot.call().exposed_name().as_str()),
-                    &mut frame.observation_budget,
-                )?,
-            });
-        }
-    } else if outcome.decision == RoundDecision::ToolBatch {
         let DurableOperationKind::Provider { attempt_id, .. } = provider.kind() else {
             return Err(corrupt());
         };
@@ -437,7 +414,14 @@ fn abandoned_round(
         )
         .map_err(|_| corrupt())?;
         let mut effects = vec![None; calls.len()];
+        let mut latest_decision = None;
         for record in ledger.operations() {
+            if matches!(record.kind(), DurableOperationKind::EffectDecision {
+                turn_id, attempt_id: attempt, ..
+            } if *turn_id == turn && attempt == attempt_id)
+            {
+                latest_decision = Some(record);
+            }
             if let DurableOperationKind::Effect {
                 turn_id,
                 attempt_id: attempt,
@@ -457,9 +441,27 @@ fn abandoned_round(
                 }
             }
         }
-        let mut budget = ObservationBudget::default();
-        for (call, effect) in calls.into_iter().zip(effects) {
-            items.push(recovered_tool_result(turn, call, effect, &mut budget)?);
+        // Resolving a decision ends the pause, but its prefix has already
+        // spent part of the round's budget. Only later calls owe results.
+        let frame = latest_decision
+            .map(|record| decision_frame(source, &turn, record))
+            .transpose()?;
+        if frame.is_some_and(|frame| frame.provider_operation.0 != provider.operation_id()) {
+            return Err(corrupt());
+        }
+        let mut budget = frame.map_or_default(|frame| frame.observation_budget);
+        for (index, (call, effect)) in calls.into_iter().zip(effects).enumerate() {
+            let slot = frame.map(|frame| &frame.slots[index]);
+            items.push(match slot {
+                Some(ContinuationToolSlot::Completed { item, .. }) => item.clone(),
+                Some(slot) if effect.is_none() => recovery_failure(
+                    slot.result_entry_id(),
+                    call,
+                    format!("{} was not started", call.exposed_name().as_str()),
+                    &mut budget,
+                )?,
+                _ => recovered_tool_result(turn, call, effect, &mut budget)?,
+            });
         }
     }
     HistorySegment::new(history_segment_kind(&items), items)
