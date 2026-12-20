@@ -133,7 +133,7 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
                         owner: pkg(owner, dependency(fixture)),
                     }
                     expected_exemption = (
-                        (fixture, owner) != ("plakous-tools", "plakous")
+                        fixture != "plakous-tools"
                         and kind == "dev"
                         and not defaults
                         and requested == features
@@ -419,13 +419,13 @@ class CheckWorkspacePolicyTests(unittest.TestCase):
             checker._TreeNode(1, "tokio", "1.0.0", ("sync", "net"), False),
             checker._TreeNode(1, "rusqlite", "0.35.0", (), False),
             checker._TreeNode(1, "plakous-runner", "0.0.4", (), False),
-            checker._TreeNode(1, "plakous-runner", "0.0.4", ("native",), False),
+            checker._TreeNode(1, "plakd-runner", "0.0.4", (), False),
         ]
         findings = checker.closure_findings("plakous-model", "default", nodes)
         self.assertEqual(len(findings), 3, findings)
         self.assertTrue(any("tokio v1.0.0 feature net" in f for f in findings))
         self.assertTrue(any("rusqlite v0.35.0" in f for f in findings))
-        self.assertTrue(any("plakous-runner v0.0.4 feature native" in f for f in findings))
+        self.assertTrue(any("plakd-runner v0.0.4" in f for f in findings))
         self.assertFalse(any("libc" in f for f in findings))
 
     def test_supported_compile_fixture_validator_detects_manifest_and_file_drift(self) -> None:

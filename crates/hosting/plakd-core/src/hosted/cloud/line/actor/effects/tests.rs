@@ -22,12 +22,12 @@ use std::task::Poll;
 use futures_channel::{mpsc, oneshot};
 use futures_util::StreamExt as _;
 use futures_util::future::{Either, select};
+use plakd_runner::{RunnerIdentity, RunnerOptions, RunnerService};
 use plakous::agent::AgentBuilder;
 use plakous::model::{
     AttemptId, BranchId, CallId, CancellationToken, Digest, DigestDomain, LineId, RunId,
 };
 use plakous::runner::protocol::{LineOwner, VersionTriple};
-use plakous::runner::{RunnerIdentity, RunnerOptions, RunnerService};
 use plakous::sessions::{AgentSessions, OpenedSession, SessionBackend};
 use plakous::tools::runner::{
     RunnerBackend, RunnerCall, RunnerCallFuture, RunnerClass, RunnerExtension, RunnerFailure,
@@ -91,8 +91,8 @@ fn service_options(root: &Path, instructions: bool, floors: Option<&Path>) -> Ru
             machine_id: Some(MACHINE.into()),
             extension: instructions.then(|| Arc::new(Instructions) as Arc<dyn RunnerExtension>),
             floors: floors.map(|path| {
-                Arc::new(plakous::runner::FileOwnerFloors::open(path).unwrap())
-                    as Arc<dyn plakous::runner::OwnerFloors>
+                Arc::new(plakd_runner::FileOwnerFloors::open(path).unwrap())
+                    as Arc<dyn plakd_runner::OwnerFloors>
             }),
             ..RunnerOptions::default()
         },

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::protocol::{LineOwner, Refusal, Request, RequestClass, RunnerFrame};
-use plakous_tools::internal::runner::RunnerVerb;
+use plakous::tools::runner::RunnerVerb;
 
 use crate::floors::{Floor, OwnerFloors};
 

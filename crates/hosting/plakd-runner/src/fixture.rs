@@ -5,7 +5,7 @@ use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
-use plakous_tools::internal::runner::{
+use plakous::tools::runner::{
     RunnerBackend, RunnerCall, RunnerCallFuture, RunnerFailure, RunnerLink,
 };
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};

@@ -1360,7 +1360,9 @@ impl RunnerClient {
     ///
     /// # Errors
     /// Returns transport/protocol failure, never an empty synthetic catalog.
-    pub(crate) async fn workspace_options(&self) -> Result<crate::WorkspaceOptions, RunnerFailure> {
+    pub(crate) async fn workspace_options(
+        &self,
+    ) -> Result<crate::catalog::WorkspaceOptions, RunnerFailure> {
         self.workspace_read(RunnerVerb::WorkspaceOptions, serde_json::json!({}))
             .await
     }
@@ -1374,7 +1376,7 @@ impl RunnerClient {
         &self,
         path: &str,
         require_canonical: bool,
-    ) -> Result<Result<String, crate::WorkspaceRefusal>, RunnerFailure> {
+    ) -> Result<Result<String, crate::catalog::WorkspaceRefusal>, RunnerFailure> {
         self.workspace_read(
             RunnerVerb::WorkspaceValidate,
             serde_json::json!({ "path": path, "require_canonical": require_canonical }),

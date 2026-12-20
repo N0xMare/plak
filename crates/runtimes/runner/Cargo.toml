@@ -1,7 +1,7 @@
 [package]
 autotests = false
 name = "plakous-runner"
-description = "The Plakous runner protocol and native execution service"
+description = "The Plakous runner protocol"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,33 +17,11 @@ exclude.workspace = true
 layer = "engine"
 class = "published-internal"
 
-[features]
-default = []
-native = [
-    "dep:plakous-model",
-    "dep:plakous-tools",
-    "dep:rustix",
-    "dep:tokio",
-    "dep:uuid",
-]
-
 [dependencies]
-plakous-model = { workspace = true, optional = true }
-plakous-tools = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 serde_json_canonicalizer.workspace = true
 sha2.workspace = true
-tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "rt", "sync", "time"], optional = true }
-uuid = { workspace = true, features = ["v4"], optional = true }
-
-[target.'cfg(unix)'.dependencies]
-rustix = { workspace = true, features = ["fs", "process"], optional = true }
-
-[dev-dependencies]
-plakous-tools = { path = "../../core/tools", default-features = false, features = ["test-support"] }
-tempfile.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread", "sync", "time", "test-util"] }
 
 [lints]
 workspace = true

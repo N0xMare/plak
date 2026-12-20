@@ -279,24 +279,9 @@ pub mod construction;
 /// errors and captured requests, with no provider feature or credential.
 pub mod faux;
 
-/// Unsupported runner ends for official hosting (spec 01 §8.4): the runner
-/// service and its daemon, the host's link, and the wire protocol.
+/// Unsupported portable runner wire protocol (spec 01 §8.4).
 #[doc(hidden)]
-#[cfg(all(not(target_arch = "wasm32"), feature = "runner"))]
-pub mod runner {
-    pub use plakous_runner::*;
-}
-
-#[cfg(all(target_arch = "wasm32", feature = "runner"))]
-compile_error!("the native runner integration does not build for wasm32; select `runner-protocol`");
-
-/// Unsupported portable runner wire protocol (spec 01 §8.4) for hosts
-/// without the native link.
-#[doc(hidden)]
-#[cfg(all(
-    feature = "runner-protocol",
-    any(target_arch = "wasm32", not(feature = "runner"))
-))]
+#[cfg(feature = "runner-protocol")]
 pub mod runner {
     pub use plakous_runner::protocol;
 }
@@ -659,6 +644,10 @@ pub mod tools {
     /// node receives explicit services; no process-wide runner is selected.
     #[doc(hidden)]
     pub use plakous_tools::internal::runner;
+    #[doc(hidden)]
+    pub use plakous_tools::internal::{
+        live_foreground, stop_foreground_after_owner_loss, stop_matching_foreground,
+    };
     pub use plakous_tools::{
         AlwaysAllowPolicy, ArgumentLimits, CompiledSurface, Earned, EffectAuthorizationBinding,
         EffectDecision, EffectDecisionAuditId, EffectDecisionDisposition, EffectDecisionPrompt,
@@ -708,4 +697,6 @@ pub mod tools {
         ImageHeader, ImageNormalizationError, ImageNormalizer, ImageSniffError, PreparedImage,
         sniff_image,
     };
+    #[doc(hidden)]
+    pub use plakous_tools::{JoinedProcessHostCapacity, ServiceHandle, ServiceProcess};
 }

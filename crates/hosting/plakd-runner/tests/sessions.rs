@@ -7,9 +7,9 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
+use crate::protocol::{Bind, VersionTriple};
+use crate::{ClientWindows, Loopback, RunnerIdentity, RunnerLimits, RunnerService};
 use plakous_model::{AttemptId, BranchId, CallId, CancellationToken, LineId, RunId};
-use plakous_runner::protocol::{Bind, VersionTriple};
-use plakous_runner::{ClientWindows, Loopback, RunnerIdentity, RunnerLimits, RunnerService};
 use plakous_tools::internal::runner::{RunnerSessions, runner_environment};
 use plakous_tools::{
     ExecutionBackendErrorKind, ExecutionEnvironment, ExecutionEnvironmentConfig,
@@ -656,9 +656,9 @@ async fn a_service_reads_its_runner_secrets_on_the_runner_and_nowhere_else() {
             boot_id: "boot-1".into(),
             binary_id: None,
         },
-        plakous_runner::RunnerOptions {
+        crate::RunnerOptions {
             secrets: Some(std::sync::Arc::new(store)),
-            ..plakous_runner::RunnerOptions::default()
+            ..crate::RunnerOptions::default()
         },
     )
     .unwrap();

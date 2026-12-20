@@ -5,8 +5,8 @@
 use std::str::FromStr;
 use std::sync::Arc;
 
+use crate::{ClientWindows, Loopback, RunnerIdentity, RunnerService};
 use plakous::runner::protocol::{Bind, VersionTriple};
-use plakous::runner::{ClientWindows, Loopback, RunnerIdentity, RunnerService};
 use plakous_agent::internal::{EffectAuthorization, ToolExecutionControl, ToolRuntime};
 use plakous_model::{
     AttemptId, BranchId, CallId, CancellationToken, Clock, Digest, DigestDomain, LineId, RunId,

@@ -1,4 +1,5 @@
 [package]
+autotests = false
 name = "plakd-runner"
 publish = false
 description = "Internal runner-machine side of plakd: the runner home, daemon, edge uplink and VCS workspaces"
@@ -20,7 +21,7 @@ neutral = false
 [dependencies]
 # Only the native runner: no provider, credential, Code Mode or session store
 # crate reaches a runner machine.
-plakous = { workspace = true, features = ["coding-tools", "runner"] }
+plakous = { workspace = true, features = ["coding-tools", "runner-protocol"] }
 plakd-wire-types.workspace = true
 # Home resolution and private secret reads only; no API-key store.
 plakd-accounts.workspace = true
@@ -34,7 +35,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
 # Keep the library's bounded Upgrade parser and response validation. Its
 # older digest dependency implements the public RFC 6455 accept challenge;
@@ -49,12 +50,15 @@ webpki-roots.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+plakous-agent.workspace = true
+plakous-model.workspace = true
+plakous-tools = { workspace = true, features = ["test-support"] }
 plakous-test-support = { path = "../../../tests/support/plakous-test-support" }
 tokio = { workspace = true, features = ["test-util"] }
 tungstenite.workspace = true
 
 [features]
-# The runner edge carrier for the hosted carrier's interop test.
+# Native runner and carrier fixtures for host tests and the offline harness.
 test-support = []
 
 [lints]

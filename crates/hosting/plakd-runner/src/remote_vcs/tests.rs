@@ -1,8 +1,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::fixture::{ClientWindows, Loopback};
+use crate::{RunnerIdentity, RunnerOptions, RunnerService};
 use plakous::runner::protocol::{Bind, VersionTriple};
-use plakous::runner::{ClientWindows, Loopback, RunnerIdentity, RunnerOptions, RunnerService};
 use plakous::tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, RunnerId,
 };

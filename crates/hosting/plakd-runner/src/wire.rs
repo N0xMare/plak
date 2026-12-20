@@ -1,10 +1,10 @@
 //! Owner encoding, request building and answer mapping for the test runner hosts.
 
 use crate::protocol::{LineOwner, Operation, Refusal, Request, RequestClass, RunnerFrame};
-use plakous_tools::internal::runner::{RunnerCall, RunnerClass, RunnerFailure};
+use plakous::tools::runner::{RunnerCall, RunnerClass, RunnerFailure};
 use serde_json::Value;
 
-pub(super) fn wire_owner(owner: &plakous_tools::LineOwner) -> LineOwner {
+pub(super) fn wire_owner(owner: &plakous::tools::LineOwner) -> LineOwner {
     LineOwner {
         line: owner.line().to_string(),
         generation: owner.generation(),
@@ -57,7 +57,7 @@ pub(crate) fn request(
                 .seconds()
                 .saturating_mul(1000)
                 .saturating_add(u64::from(deadline.nanoseconds() / 1_000_000))
-                .saturating_sub(plakous_model::now_unix_millis())
+                .saturating_sub(plakous::model::now_unix_millis())
         }),
         digest: operation.digest().unwrap_or_default(),
         replay: false,

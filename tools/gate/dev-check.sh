@@ -669,20 +669,17 @@ run_group() {
     standalone)
       export CARGO_TARGET_DIR="$target_dir/standalone"
       local packages package targets standalone_failed=0
-      local -a standalone_features
       packages="$(python3 tools/gate/check_workspace.py --standalone-packages)"
       [[ -n "$packages" ]] || { echo 'standalone: empty package list' >&2; return 1; }
       while IFS= read -r package; do
         echo "== clippy: $package alone =="
         targets=(--lib --bins)
-        standalone_features=()
         if [[ "$package" == plak || "$package" == plak-gateway || "$package" == plak-runner ]]; then
           targets=(--bins)
         elif [[ "$package" == plakd-core || " ${supported_packages[*]} " == *" $package "* ]]; then
           targets=(--all-targets)
         fi
-        if [[ "$package" == plakous-runner ]]; then standalone_features=(--features native); fi
-        nice -n 5 cargo clippy --locked -p "$package" "${targets[@]}" ${standalone_features[@]+"${standalone_features[@]}"} ${target_args[@]+"${target_args[@]}"} -- -D warnings \
+        nice -n 5 cargo clippy --locked -p "$package" "${targets[@]}" ${target_args[@]+"${target_args[@]}"} -- -D warnings \
           || standalone_failed=1
       done <<<"$packages"
       run_wasm_portability_checks || standalone_failed=1

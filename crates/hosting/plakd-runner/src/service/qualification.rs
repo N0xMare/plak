@@ -2,9 +2,9 @@
 
 use super::{RunnerService, context};
 use crate::protocol::{Refusal, Request, RequestClass, VersionTriple};
-use plakous_model::CancellationToken;
-use plakous_tools::ToolPreempt;
-use plakous_tools::internal::runner::{
+use plakous::model::CancellationToken;
+use plakous::tools::ToolPreempt;
+use plakous::tools::runner::{
     RunnerVerb, ServeFailure, environment_failure, requested_workspace, serve, serve_probe,
 };
 use serde_json::Value;
@@ -48,7 +48,7 @@ impl RunnerService {
         let payload = request.operation.payload;
         match verb {
             RunnerVerb::WorkspaceOptions | RunnerVerb::WorkspaceValidate => {
-                crate::workspace::serve(self.inner.workspace_catalog.clone(), verb, payload).await
+                crate::catalog::serve(self.inner.workspace_catalog.clone(), verb, payload).await
             }
             RunnerVerb::ProbeWorkspace => match &self.inner.probe_paths {
                 Some(admits) => serve_probe(payload, admits.as_ref()).await,

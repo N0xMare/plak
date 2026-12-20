@@ -240,7 +240,7 @@ class TestProcessGuardTests(unittest.TestCase):
                 (ROOT / 'crates/runtimes/runner/src/protocol/mod.rs').read_text(),
             )[1]
         )
-        daemon = (ROOT / 'crates/runtimes/runner/src/daemon.rs').read_text()
+        daemon = (ROOT / 'crates/hosting/plakd-runner/src/daemon.rs').read_text()
         width = int(re.search(r'digest\[\.\.(\d+)\]', daemon)[1]) * 2
         triple = f'v{protocol}-' + 'f' * width
         # Read literal directory components from the production layout so an

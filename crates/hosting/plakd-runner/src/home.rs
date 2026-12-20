@@ -89,7 +89,7 @@ impl RunnerHome {
     pub fn build_directory(&self) -> PathBuf {
         self.root
             .join("builds")
-            .join(plakous::runner::daemon::protocol_key(&self.version))
+            .join(crate::daemon::protocol_key(&self.version))
     }
 
     /// Pins the protocol before opening any mutable state: builds of one

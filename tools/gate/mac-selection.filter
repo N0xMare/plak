@@ -1,7 +1,6 @@
 # parallel and durability: one union member per line
 package(=plakous-tools)
 (package(=plakous) & kind(lib) & test(/^packs::(files|process)::/))
-# Includes the daemon's socket path limit test and portable protocol fixtures.
 package(=plakous-runner)
 package(=plakd-wire-types)
 (package(=plakous-providers) & kind(lib) & test(/^transport::/))
@@ -9,7 +8,7 @@ package(=plakd-wire-types)
 (package(=plakous-providers) & test(/^auth::/))
 (package(=plakous) & kind(lib) & test(/^sessions::store::/))
 (package(=plakous) & binary(=store_integration))
-(package(=plakd-runner) & kind(lib) & test(/^(workspace|machine|home)::/))
+package(=plakd-runner)
 (package(=plakd-gateway) & kind(lib) & test(/^(secret_line|holder|service|tests)::/))
 package(=plakous-offline-crash-harness)
 package(=plakous-mcp-fake-server)

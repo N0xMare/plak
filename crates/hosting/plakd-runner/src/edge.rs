@@ -242,7 +242,7 @@ impl Intent {
         socket: &Path,
         start: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<tokio::net::UnixStream> {
-        plakous::runner::daemon::connect_or_start(
+        crate::daemon::connect_or_start(
             socket,
             || match self {
                 Self::Bind => start(),
@@ -261,8 +261,8 @@ pub async fn uplink(runner: &Machine) -> Result<()> {
     let socket = checked_socket(&home)?;
     let endpoint_config = endpoint(&home)
         .map_err(|_| Failure::new("runner edge configuration or consent is unavailable"))?;
-    let machine = plakous::runner::machine_id()
-        .map_err(|_| Failure::new("runner machine identity is unavailable"))?;
+    let machine =
+        crate::machine_id().map_err(|_| Failure::new("runner machine identity is unavailable"))?;
     if !endpoint_config.relay.matches_machine(&machine) {
         return Err(Failure::new(
             "runner edge URL does not identify this machine",

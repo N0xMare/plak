@@ -2,7 +2,7 @@
 //! the connection reads them one at a time.
 
 use crate::protocol::frame::{FrameError, FrameReader, decode, encode};
-use plakous_model::CancellationToken;
+use plakous::model::CancellationToken;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};

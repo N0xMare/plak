@@ -203,7 +203,6 @@ REQUIRED_DEPENDENCY_FEATURE_EDGES = {
     ("plakous", "xai", "plakous-providers/xai"),
     ("plakous", "openrouter", "plakous-providers/openrouter"),
     ("plakous", "openai-compat", "plakous-providers/openai-compat"),
-    ("plakous", "runner", "plakous-runner/native"),
     ("plakous", "image-decode", "plakous-image/normalize"),
     ("plak-gateway", "test-support", "plakd-gateway/test-support"),
     ("plakd-gateway", "test-support", "plakous/test-support"),

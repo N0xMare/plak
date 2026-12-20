@@ -3,7 +3,7 @@ use super::{RunnerFrame, RunnerService, lock, refused};
 use crate::protocol::{
     BoundedId, JOB_TERMINALS_PAGE_SIZE, JobStatus, LineOwner, Refusal, StopReason, TerminalJob,
 };
-use plakous_tools::internal::runner::hex;
+use plakous::tools::runner::hex;
 
 const TAIL_BYTES: usize = 4096;
 
@@ -89,12 +89,12 @@ impl RunnerService {
 }
 
 /// The terminal row of a job this runner ended.
-fn job(view: plakous_tools::JobView) -> Option<TerminalJob> {
-    use plakous_tools::JobStopReason;
+fn job(view: plakous::tools::JobView) -> Option<TerminalJob> {
+    use plakous::tools::JobStopReason;
     let status = match view.status {
-        plakous_tools::JobStatus::Running => JobStatus::Running {},
-        plakous_tools::JobStatus::Exited(code) => JobStatus::Exited { code },
-        plakous_tools::JobStatus::Stopped(reason) => JobStatus::Stopped {
+        plakous::tools::JobStatus::Running => JobStatus::Running {},
+        plakous::tools::JobStatus::Exited(code) => JobStatus::Exited { code },
+        plakous::tools::JobStatus::Stopped(reason) => JobStatus::Stopped {
             reason: match reason {
                 JobStopReason::Model => StopReason::Model,
                 JobStopReason::User => StopReason::User,
@@ -103,8 +103,8 @@ fn job(view: plakous_tools::JobView) -> Option<TerminalJob> {
                 JobStopReason::HardCap => StopReason::HardCap,
             },
         },
-        plakous_tools::JobStatus::Released => JobStatus::Released {},
-        plakous_tools::JobStatus::OutcomeUnknown => JobStatus::OutcomeUnknown {},
+        plakous::tools::JobStatus::Released => JobStatus::Released {},
+        plakous::tools::JobStatus::OutcomeUnknown => JobStatus::OutcomeUnknown {},
     };
     Some(TerminalJob {
         session: BoundedId::try_from(hex(&view.session_id)).ok()?,

@@ -25,7 +25,7 @@ doc = false
 # store or agent tree crate is in this build.
 [dependencies]
 plakd-runner.workspace = true
-plakous = { workspace = true, features = ["runner"] }
+plakous = { workspace = true, features = ["runner-protocol"] }
 clap = { workspace = true, features = ["derive"] }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 uuid = { workspace = true, features = ["v4"] }

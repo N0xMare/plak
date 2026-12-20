@@ -105,12 +105,12 @@ async fn shared_daemon_entry_starts_only_when_the_socket_is_absent() {
         assert!(listener.replace(Some(server)).is_none());
         Ok(())
     };
-    let stream = plakous::runner::daemon::connect_or_start(&path, start, Duration::from_secs(1))
+    let stream = crate::daemon::connect_or_start(&path, start, Duration::from_secs(1))
         .await
         .unwrap();
     let listening = listener.into_inner().unwrap();
     let accepted = listening.accept().await.unwrap().0;
-    let second = plakous::runner::daemon::connect_or_start(
+    let second = crate::daemon::connect_or_start(
         &path,
         || panic!("already running"),
         Duration::from_secs(1),
@@ -276,8 +276,8 @@ async fn authenticated_bind_starts_on_demand_and_config_revocation_closes_the_li
 
 #[tokio::test]
 async fn carrier_does_not_bypass_the_native_protocol_version() {
+    use crate::fixture::{ClientWindows, Loopback};
     use plakous::runner::protocol::{Hello, VersionTriple};
-    use plakous::runner::{ClientWindows, Loopback};
     let [host, runner] = two_keys();
     let route = relay("fixture-machine", HOME);
     let (a, b) = duplex(8192);
@@ -404,8 +404,9 @@ async fn forwards_the_real_host_frame_only_for_the_authenticated_home_with_conse
 
 #[tokio::test]
 async fn reconnect_preserves_and_reconciles_a_promoted_daemon_job() {
+    use crate::fixture::{ClientWindows, Loopback};
+    use crate::{RunnerIdentity, RunnerService};
     use plakous::runner::protocol::VersionTriple;
-    use plakous::runner::{ClientWindows, Loopback, RunnerIdentity, RunnerService};
     use plakous::tools::runner::RunnerSessions;
     use plakous::tools::{
         ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, JobStatus,

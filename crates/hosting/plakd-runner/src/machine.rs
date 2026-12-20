@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use plakous::runner::daemon;
-use plakous::runner::protocol::{Bind, LineStatus, VersionTriple};
-use plakous::runner::{
+use crate::daemon;
+use crate::{
     FileOwnerFloors, RunnerIdentity, RunnerLeaseClock, RunnerLimits, RunnerOptions, RunnerService,
 };
+use plakous::runner::protocol::{Bind, LineStatus, VersionTriple};
 use plakous::tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, RunnerId,
 };
@@ -126,12 +126,9 @@ pub async fn serve(machine: &Machine) -> Result<()> {
         admitted_environment(scope, &workspace_roots, &workspace_protected, root, cwd)
     });
     let extension = vcs_extension(&config, protected.clone());
-    let workspace_catalog = plakous::runner::WorkspaceCatalog::machine(
-        config.roots.clone(),
-        &excluded,
-        config.copies.is_some(),
-    )
-    .map_err(|error| Failure::new(format!("runner workspace policy: {error:?}")))?;
+    let workspace_catalog =
+        crate::WorkspaceCatalog::machine(config.roots.clone(), &excluded, config.copies.is_some())
+            .map_err(|error| Failure::new(format!("runner workspace policy: {error:?}")))?;
     let probe_paths =
         Arc::new(move |candidate: &Path| home::admitted(&roots, &protected, candidate));
     let hosts = host_allowlist(home.clone());
@@ -142,7 +139,7 @@ pub async fn serve(machine: &Machine) -> Result<()> {
         machine.identity(home.runner_id()?)?,
         RunnerOptions {
             lease_clock: (machine.lease_clock)(home.root()),
-            machine_id: plakous::runner::machine_id().ok(),
+            machine_id: crate::machine_id().ok(),
             workspace_catalog: Some(Arc::new(workspace_catalog)),
             changes_git_enabled: true,
             limits: RunnerLimits::default(),

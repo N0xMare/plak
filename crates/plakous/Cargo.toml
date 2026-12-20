@@ -55,8 +55,6 @@ coding-tools = ["dep:tokio", "tokio/macros", "tokio/sync"]
 # `external_agent_*` tool pack; with `gateway-client`, Amp through a credential
 # gateway. Builds for `wasm32-unknown-unknown`.
 external-agents = ["dep:futures-util", "dep:tokio", "dep:url", "tokio/sync"]
-# The native runner integration for official hosting (`plakous::runner`).
-runner = ["dep:plakous-runner", "plakous-runner/native"]
 # Only the portable runner wire protocol (`plakous::runner::protocol`), for
 # hosts without the native link, such as the hosted Worker.
 runner-protocol = ["dep:plakous-runner"]
@@ -75,7 +73,7 @@ full = [
     "openai",
     "openai-compat",
     "openrouter",
-    "runner",
+    "runner-protocol",
     "sessions-sqlite",
     "store",
     "xai",
@@ -203,10 +201,6 @@ required-features = ["mcp"]
 [[example]]
 name = "provider_direct"
 required-features = ["openrouter"]
-
-[[test]]
-name = "runner_reads"
-required-features = ["runner"]
 
 [[test]]
 name = "store_integration"

@@ -34,12 +34,12 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use plakous_model::{AttemptId, BranchId, CallId, CancellationToken, LineId, RunId};
-use plakous_runner::protocol::{Bind, VersionTriple};
-use plakous_runner::{
+use crate::protocol::{Bind, VersionTriple};
+use crate::{
     CallJournal, ClientWindows, FileCallJournal, FileOwnerFloors, RunnerClient, RunnerIdentity,
     RunnerLimits, RunnerOptions, RunnerService, daemon,
 };
+use plakous_model::{AttemptId, BranchId, CallId, CancellationToken, LineId, RunId};
 use plakous_tools::internal::runner::{
     RunnerBackend, RunnerFailure, RunnerSessions, runner_environment,
 };

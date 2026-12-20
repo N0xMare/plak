@@ -9,15 +9,13 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use plakous_model::{AttemptId, BranchId, CallId, CancellationToken, LineId, RunId};
-use plakous_runner::protocol::frame::{FrameReader, MAX_FRAME_BYTES, decode, encode};
-use plakous_runner::protocol::{
+use crate::protocol::frame::{FrameReader, MAX_FRAME_BYTES, decode, encode};
+use crate::protocol::{
     Bind, Hello, HostFrame, Operation, PROTOCOL_VERSION, Refusal, Request, RequestClass,
     RunnerFrame, StreamEvent, StreamFrame, TransferOwner, VersionTriple,
 };
-use plakous_runner::{
-    ClientWindows, ConnectError, Loopback, RunnerIdentity, RunnerLimits, RunnerService,
-};
+use crate::{ClientWindows, ConnectError, Loopback, RunnerIdentity, RunnerLimits, RunnerService};
+use plakous_model::{AttemptId, BranchId, CallId, CancellationToken, LineId, RunId};
 use plakous_tools::internal::runner::{
     RunnerBackend, RunnerCall, RunnerCallFuture, RunnerFailure, RunnerLink, RunnerOpenFuture,
     runner_environment,
@@ -218,8 +216,8 @@ mod model_reads {
     #[derive(Default)]
     struct Journal(AtomicUsize);
 
-    impl plakous_runner::CallJournal for Journal {
-        fn claim(&self, _: &plakous_runner::JournalEntry) -> std::io::Result<()> {
+    impl crate::CallJournal for Journal {
+        fn claim(&self, _: &crate::JournalEntry) -> std::io::Result<()> {
             self.0.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
@@ -228,7 +226,7 @@ mod model_reads {
             panic!("a model read must never be journaled or settled")
         }
 
-        fn pending(&self) -> std::io::Result<Vec<plakous_runner::JournalEntry>> {
+        fn pending(&self) -> std::io::Result<Vec<crate::JournalEntry>> {
             Ok(Vec::new())
         }
     }
@@ -337,7 +335,7 @@ mod model_reads {
         let hello = service(root.path()).hello().clone();
         let (link, mut first) = fake_runner(&hello).await;
         let journal = Arc::new(Journal::default());
-        let (client, _) = plakous_runner::RunnerClient::connect_journaled(
+        let (client, _) = crate::RunnerClient::connect_journaled(
             link,
             bind("instance-1"),
             placement_windows(),
@@ -347,10 +345,8 @@ mod model_reads {
         .unwrap();
         let tap = Tap::new(&client);
         let backend = RunnerBackend::new(hello.descriptor.clone(), Arc::new(tap.clone())).unwrap();
-        let services = plakous_runner::RunnerServices::new(
-            Arc::new(backend),
-            tokio::runtime::Handle::current(),
-        );
+        let services =
+            crate::RunnerServices::new(Arc::new(backend), tokio::runtime::Handle::current());
         let environment =
             runner_environment(scope(), root.path(), ".", config(), services.backend()).unwrap();
         let reading = tokio::spawn(environment.read_workspace(
@@ -416,10 +412,9 @@ mod model_reads {
         let root = tempfile::tempdir().unwrap();
         let mut hello = service(root.path()).hello().clone();
         let (link, mut first) = fake_runner(&hello).await;
-        let (client, _) =
-            plakous_runner::RunnerClient::connect(link, bind("instance-1"), windows())
-                .await
-                .unwrap();
+        let (client, _) = crate::RunnerClient::connect(link, bind("instance-1"), windows())
+            .await
+            .unwrap();
         let tap = Tap::new(&client);
         let backend =
             Arc::new(RunnerBackend::new(hello.descriptor.clone(), Arc::new(tap.clone())).unwrap());
@@ -450,7 +445,7 @@ mod review_call_keys {
 
     struct ReadLink {
         _root: tempfile::TempDir,
-        client: plakous_runner::RunnerClient,
+        client: crate::RunnerClient,
         tap: Tap,
         environment: ExecutionEnvironment,
         runner: Raw,
@@ -461,13 +456,10 @@ mod review_call_keys {
             let root = tempfile::tempdir().unwrap();
             let hello = service(root.path()).hello().clone();
             let (link, runner) = fake_runner(&hello).await;
-            let (client, _) = plakous_runner::RunnerClient::connect(
-                link,
-                bind("instance-1"),
-                ClientWindows::default(),
-            )
-            .await
-            .unwrap();
+            let (client, _) =
+                crate::RunnerClient::connect(link, bind("instance-1"), ClientWindows::default())
+                    .await
+                    .unwrap();
             let tap = Tap::new(&client);
             let backend =
                 Arc::new(RunnerBackend::new(hello.descriptor, Arc::new(tap.clone())).unwrap());
@@ -539,13 +531,10 @@ mod review_call_keys {
         let root = tempfile::tempdir().unwrap();
         let hello = service(root.path()).hello().clone();
         let (link, mut first) = fake_runner(&hello).await;
-        let (client, _) = plakous_runner::RunnerClient::connect(
-            link,
-            bind("instance-1"),
-            ClientWindows::default(),
-        )
-        .await
-        .unwrap();
+        let (client, _) =
+            crate::RunnerClient::connect(link, bind("instance-1"), ClientWindows::default())
+                .await
+                .unwrap();
         let reading =
             tokio::spawn(client.call(RunnerCall::unkeyed(RunnerVerb::ProbeWorkspace, json!({}))));
         let sent = first.next_request().await;
@@ -580,13 +569,10 @@ mod review_call_keys {
         let root = tempfile::tempdir().unwrap();
         let hello = service(root.path()).hello().clone();
         let (link, mut first) = fake_runner(&hello).await;
-        let (client, _) = plakous_runner::RunnerClient::connect(
-            link,
-            bind("instance-1"),
-            ClientWindows::default(),
-        )
-        .await
-        .unwrap();
+        let (client, _) =
+            crate::RunnerClient::connect(link, bind("instance-1"), ClientWindows::default())
+                .await
+                .unwrap();
         let tap = Tap::new(&client);
         let sessions = Arc::new(plakous_tools::internal::runner::RunnerSessions::from_link(
             Arc::new(tap.clone()),
@@ -716,10 +702,9 @@ mod review_call_keys {
         let root = tempfile::tempdir().unwrap();
         let mut hello = service(root.path()).hello().clone();
         let (link, mut first) = fake_runner(&hello).await;
-        let (client, _) =
-            plakous_runner::RunnerClient::connect(link, bind("instance-1"), windows())
-                .await
-                .unwrap();
+        let (client, _) = crate::RunnerClient::connect(link, bind("instance-1"), windows())
+            .await
+            .unwrap();
         let tap = Tap::new(&client);
         let sessions = Arc::new(plakous_tools::internal::runner::RunnerSessions::from_link(
             Arc::new(tap.clone()),
@@ -753,10 +738,9 @@ mod review_call_keys {
             let root = tempfile::tempdir().unwrap();
             let hello = service(root.path()).hello().clone();
             let (link, mut first) = fake_runner(&hello).await;
-            let (client, _) =
-                plakous_runner::RunnerClient::connect(link, bind("instance-1"), windows())
-                    .await
-                    .unwrap();
+            let (client, _) = crate::RunnerClient::connect(link, bind("instance-1"), windows())
+                .await
+                .unwrap();
             let sessions = plakous_tools::internal::runner::RunnerSessions::from_link(
                 Arc::new(client.clone()),
                 &host(root.path()),
@@ -857,7 +841,7 @@ mod review_call_keys {
                 boot_id: "boot".into(),
                 binary_id: None,
             },
-            plakous_runner::RunnerOptions {
+            crate::RunnerOptions {
                 extension: Some(delayed.clone()),
                 limits: RunnerLimits {
                     dead: Duration::from_secs(3600),
@@ -875,13 +859,10 @@ mod review_call_keys {
         });
         let (ack, acked) = tokio::sync::oneshot::channel();
         let relay = tokio::spawn(ack_relay(relay_host, relay_runner, ack));
-        let (client, _) = plakous_runner::RunnerClient::connect(
-            host,
-            bind("instance-1"),
-            ClientWindows::default(),
-        )
-        .await
-        .unwrap();
+        let (client, _) =
+            crate::RunnerClient::connect(host, bind("instance-1"), ClientWindows::default())
+                .await
+                .unwrap();
         let call = tokio::spawn(client.call(RunnerCall::tree(
             RunnerVerb::VcsEffect,
             json!({}),
@@ -938,9 +919,9 @@ fn service(root: &Path) -> RunnerService {
             boot_id: "boot-1".into(),
             binary_id: None,
         },
-        plakous_runner::RunnerOptions {
+        crate::RunnerOptions {
             changes_git_enabled: true,
-            ..plakous_runner::RunnerOptions::default()
+            ..crate::RunnerOptions::default()
         },
     )
     .unwrap()
@@ -1357,7 +1338,7 @@ async fn a_job_running_across_a_runner_restart_ends_unknown_and_never_runs_twice
         if let RunnerFrame::JobTerminals { jobs, .. } = &read
             && jobs.iter().any(|job| {
                 job.number == 1
-                    && job.status == plakous_runner::protocol::JobStatus::Exited { code: Some(0) }
+                    && job.status == crate::protocol::JobStatus::Exited { code: Some(0) }
             })
         {
             break;
@@ -1494,7 +1475,7 @@ async fn a_job_running_across_a_protocol_upgrade_ends_unknown_and_never_runs_twi
         if let RunnerFrame::JobTerminals { jobs, .. } = &read
             && jobs.iter().any(|job| {
                 job.number == 1
-                    && job.status == plakous_runner::protocol::JobStatus::Exited { code: Some(0) }
+                    && job.status == crate::protocol::JobStatus::Exited { code: Some(0) }
             })
         {
             break;
@@ -1562,10 +1543,10 @@ async fn a_job_running_across_a_protocol_upgrade_ends_unknown_and_never_runs_twi
 
 /// A host whose runner client is replaced when it is upgraded, over one
 /// backend and so one session mirror.
-struct Upgradable(Mutex<Arc<plakous_runner::RunnerClient>>);
+struct Upgradable(Mutex<Arc<crate::RunnerClient>>);
 
 impl Upgradable {
-    fn current(&self) -> Arc<plakous_runner::RunnerClient> {
+    fn current(&self) -> Arc<crate::RunnerClient> {
         Arc::clone(&self.0.lock().unwrap())
     }
 }
@@ -1581,14 +1562,11 @@ impl RunnerLink for Upgradable {
 }
 
 /// A host client bound to `service` as `bind`.
-async fn client(
-    service: &RunnerService,
-    bind: Bind,
-) -> Result<plakous_runner::RunnerClient, ConnectError> {
+async fn client(service: &RunnerService, bind: Bind) -> Result<crate::RunnerClient, ConnectError> {
     let (host, runner) = tokio::io::duplex(1 << 16);
     let service = service.clone();
     tokio::spawn(async move { service.serve_connection(runner).await });
-    plakous_runner::RunnerClient::connect(host, bind, windows())
+    crate::RunnerClient::connect(host, bind, windows())
         .await
         .map(|(client, _)| client)
 }
@@ -1643,7 +1621,7 @@ async fn a_runner_of_another_version_is_refused_before_any_request() {
     let root = tempfile::tempdir().unwrap();
     let mut other = bind("instance-1");
     other.version.protocol += 1;
-    let Err(plakous_runner::LoopbackError::Connect(error)) =
+    let Err(crate::LoopbackError::Connect(error)) =
         Loopback::join(service(root.path()), other, windows()).await
     else {
         panic!("another version binds");
@@ -1831,8 +1809,8 @@ impl Raw {
     }
 }
 
-fn wire_owner() -> plakous_runner::protocol::LineOwner {
-    plakous_runner::protocol::LineOwner {
+fn wire_owner() -> crate::protocol::LineOwner {
+    crate::protocol::LineOwner {
         line: LINE.into(),
         generation: 1,
         branch: BRANCH.into(),
@@ -1949,7 +1927,7 @@ async fn observations_need_an_owner_and_stray_stream_frames_change_nothing() {
             .hello()
             .capabilities
             .iter()
-            .any(|capability| capability == plakous_runner::protocol::capabilities::STREAMS)
+            .any(|capability| capability == crate::protocol::capabilities::STREAMS)
     );
     assert_eq!(service.hello().job_bound, 128);
     let read = operation(&service, root.path(), shell("true")).await;
@@ -2112,7 +2090,7 @@ async fn an_oversized_frame_from_the_runner_loses_the_link() {
         effect: Duration::from_secs(2),
         ..ClientWindows::default()
     };
-    let (client, _) = plakous_runner::RunnerClient::connect(host, bind("instance-1"), short)
+    let (client, _) = crate::RunnerClient::connect(host, bind("instance-1"), short)
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -2207,7 +2185,7 @@ async fn only_active_work_is_subject_to_the_dead_window_on_both_ends() {
             boot_id: "boot".into(),
             binary_id: None,
         },
-        plakous_runner::RunnerOptions {
+        crate::RunnerOptions {
             limits: RunnerLimits {
                 dead,
                 ..RunnerLimits::default()
@@ -2258,7 +2236,7 @@ async fn only_active_work_is_subject_to_the_dead_window_on_both_ends() {
     assert!(started.elapsed() >= dead);
 
     let (host_end, mut fake) = fake_runner(runner.hello()).await;
-    let (client, _) = plakous_runner::RunnerClient::connect(
+    let (client, _) = crate::RunnerClient::connect(
         host_end,
         bind("instance-2"),
         ClientWindows {
@@ -2308,7 +2286,7 @@ async fn a_half_closed_stream_is_active_but_a_fully_closed_stream_is_idle() {
     };
     for finish_output in [true, false] {
         let (stream, mut peer) = fake_runner(&hello).await;
-        let (client, _) = plakous_runner::RunnerClient::connect(stream, bind("instance"), windows)
+        let (client, _) = crate::RunnerClient::connect(stream, bind("instance"), windows)
             .await
             .unwrap();
         let opening = tokio::spawn({
@@ -2501,10 +2479,9 @@ async fn a_runner_stream_gap_aborts_the_stream_on_the_host() {
             }
         }
     });
-    let (client, _) =
-        plakous_runner::RunnerClient::connect(host_end, bind("instance-1"), windows())
-            .await
-            .unwrap();
+    let (client, _) = crate::RunnerClient::connect(host_end, bind("instance-1"), windows())
+        .await
+        .unwrap();
     let spawn = spawn_operation(&service(root.path()), root.path(), "/bin/cat", &[]).await;
     let (_, streams) = client
         .open(RunnerCall::unkeyed(
@@ -2535,8 +2512,8 @@ async fn a_runner_stream_gap_aborts_the_stream_on_the_host() {
 
 const OTHER_LINE: &str = "00000000-0000-0000-0000-0000000000a2";
 
-fn wire_owner_of(line: &str, fence: u64) -> plakous_runner::protocol::LineOwner {
-    plakous_runner::protocol::LineOwner {
+fn wire_owner_of(line: &str, fence: u64) -> crate::protocol::LineOwner {
+    crate::protocol::LineOwner {
         line: line.into(),
         fence,
         ..wire_owner()
@@ -2545,8 +2522,8 @@ fn wire_owner_of(line: &str, fence: u64) -> plakous_runner::protocol::LineOwner 
 
 fn transfer(
     control: &str,
-    from: Option<plakous_runner::protocol::LineOwner>,
-    to: plakous_runner::protocol::LineOwner,
+    from: Option<crate::protocol::LineOwner>,
+    to: crate::protocol::LineOwner,
 ) -> HostFrame {
     HostFrame::TransferOwner(TransferOwner {
         control_id: control.into(),
@@ -2567,7 +2544,7 @@ fn accepted(control: &str, _instance: &str) -> RunnerFrame {
 fn keyed_for(
     request_id: &str,
     call: &str,
-    owner: plakous_runner::protocol::LineOwner,
+    owner: crate::protocol::LineOwner,
     operation: &Operation,
 ) -> HostFrame {
     let HostFrame::Request(mut request) = keyed(request_id, call, operation, false) else {
@@ -2597,11 +2574,9 @@ fn floored_at(root: &Path, floors: &Path, version: VersionTriple) -> RunnerServi
             boot_id: "boot-1".into(),
             binary_id: None,
         },
-        plakous_runner::RunnerOptions {
-            floors: Some(Arc::new(
-                plakous_runner::FileOwnerFloors::open(floors).unwrap(),
-            )),
-            ..plakous_runner::RunnerOptions::default()
+        crate::RunnerOptions {
+            floors: Some(Arc::new(crate::FileOwnerFloors::open(floors).unwrap())),
+            ..crate::RunnerOptions::default()
         },
     )
     .unwrap()
@@ -2673,7 +2648,7 @@ async fn conformance_owned_requests_from_a_non_holder_are_not_transferred() {
         replay: false,
         age_ms: None,
         operation: Operation {
-            verb: plakous_runner::protocol::verbs::JOBS_STOP.into(),
+            verb: crate::protocol::verbs::JOBS_STOP.into(),
             payload: json!({ "grace_ms": 0 }),
         },
     });
@@ -2710,7 +2685,7 @@ async fn explicit_renewal_fences_expired_connections_and_superseded_holders() {
             boot_id: "boot-1".into(),
             binary_id: None,
         },
-        plakous_runner::RunnerOptions {
+        crate::RunnerOptions {
             limits: RunnerLimits {
                 owner_lease: lease,
                 ..RunnerLimits::default()
@@ -2798,7 +2773,7 @@ async fn idle_host_renews_from_the_advertised_lease_and_only_on_the_same_runner(
     let hello = service(root.path()).hello().clone();
     let (stream, mut peer) = fake_runner(&hello).await;
     let (client, _) =
-        plakous_runner::RunnerClient::connect(stream, bind("instance"), ClientWindows::default())
+        crate::RunnerClient::connect(stream, bind("instance"), ClientWindows::default())
             .await
             .unwrap();
     assert!(matches!(peer.next_host().await, HostFrame::Bind(_)));
@@ -2945,13 +2920,10 @@ async fn a_peer_of_another_protocol_is_refused_in_either_direction() {
         let mut runner = service.hello().clone();
         runner.version.protocol = protocol;
         let (stream, _peer) = fake_runner(&runner).await;
-        let refused = plakous_runner::RunnerClient::connect(
-            stream,
-            bind("current"),
-            ClientWindows::default(),
-        )
-        .await
-        .err();
+        let refused =
+            crate::RunnerClient::connect(stream, bind("current"), ClientWindows::default())
+                .await
+                .err();
         assert!(
             matches!(&refused, Some(ConnectError::VersionMismatch { runner }) if runner.protocol == protocol)
         );
@@ -2975,7 +2947,7 @@ async fn an_unanswered_renewal_starts_a_dead_window_on_an_idle_link() {
         dead: Duration::from_secs(4),
         ..ClientWindows::default()
     };
-    let (client, _) = plakous_runner::RunnerClient::connect(stream, bind("instance"), windows)
+    let (client, _) = crate::RunnerClient::connect(stream, bind("instance"), windows)
         .await
         .unwrap();
     let transfer = tokio::spawn({
@@ -3026,7 +2998,7 @@ async fn a_loopback_owner_call_survives_more_than_three_lease_periods() {
             boot_id: "boot".into(),
             binary_id: None,
         },
-        plakous_runner::RunnerOptions {
+        crate::RunnerOptions {
             limits: RunnerLimits {
                 owner_lease: Duration::from_secs(3),
                 ..RunnerLimits::default()
@@ -3040,7 +3012,7 @@ async fn a_loopback_owner_call_survives_more_than_three_lease_periods() {
     let (stream, peer) = tokio::io::duplex(65536);
     tokio::spawn(async move { service.serve_connection(peer).await });
     let (client, _) =
-        plakous_runner::RunnerClient::connect(stream, bind("holder"), ClientWindows::default())
+        crate::RunnerClient::connect(stream, bind("holder"), ClientWindows::default())
             .await
             .unwrap();
     for intent in ["first", "second"] {
@@ -3161,7 +3133,7 @@ async fn line_inspection_distinguishes_unsent_interrupted_and_refused_reads() {
     let hello = service(root.path()).hello().clone();
     for outcome in ["lost", "unanswered", "refused"] {
         let (stream, mut raw) = fake_runner(&hello).await;
-        let (client, _) = plakous_runner::RunnerClient::connect(
+        let (client, _) = crate::RunnerClient::connect(
             stream,
             bind("inspection-test"),
             ClientWindows {
@@ -3221,7 +3193,7 @@ async fn an_inspection_waiter_can_expire_before_the_wire_call_ends() {
         dead: Duration::from_secs(5),
         ..ClientWindows::default()
     };
-    let (client, _) = plakous_runner::RunnerClient::connect(stream, bind("instance"), windows)
+    let (client, _) = crate::RunnerClient::connect(stream, bind("instance"), windows)
         .await
         .unwrap();
     let _ = peer.next_host().await;
@@ -3284,7 +3256,7 @@ impl Raw {
     async fn fail(&mut self, request: &Request) {
         self.answer(&RunnerFrame::Error {
             request_id: request.request_id.clone(),
-            error: plakous_runner::protocol::WireError {
+            error: crate::protocol::WireError {
                 error: json!({
                     "kind": "io",
                     "message": "answered",
@@ -3301,13 +3273,13 @@ impl Raw {
 /// Records every link failure the client answers.
 #[derive(Clone)]
 struct Tap {
-    client: plakous_runner::RunnerClient,
+    client: crate::RunnerClient,
     failures: Arc<Mutex<Vec<RunnerFailure>>>,
     failed: Arc<tokio::sync::Notify>,
 }
 
 impl Tap {
-    fn new(client: &plakous_runner::RunnerClient) -> Self {
+    fn new(client: &crate::RunnerClient) -> Self {
         Self {
             client: client.clone(),
             failures: Arc::default(),
@@ -3448,10 +3420,9 @@ async fn a_model_effect_is_observed_past_its_window_while_its_link_is_lost() {
     let root = tempfile::tempdir().unwrap();
     let hello = service(root.path()).hello().clone();
     let (link, mut first) = fake_runner(&hello).await;
-    let (client, _) =
-        plakous_runner::RunnerClient::connect(link, bind("instance-1"), placement_windows())
-            .await
-            .unwrap();
+    let (client, _) = crate::RunnerClient::connect(link, bind("instance-1"), placement_windows())
+        .await
+        .unwrap();
     let tap = Tap::new(&client);
     let sessions = plakous_tools::internal::runner::RunnerSessions::from_link(
         Arc::new(tap.clone()),
@@ -3498,10 +3469,9 @@ async fn healthy_link_expiry_still_fixes_unknown_outcomes() {
     let root = tempfile::tempdir().unwrap();
     let hello = service(root.path()).hello().clone();
     let (link, mut runner) = fake_runner(&hello).await;
-    let (client, _) =
-        plakous_runner::RunnerClient::connect(link, bind("instance-1"), placement_windows())
-            .await
-            .unwrap();
+    let (client, _) = crate::RunnerClient::connect(link, bind("instance-1"), placement_windows())
+        .await
+        .unwrap();
     let tap = Tap::new(&client);
     let sessions = Arc::new(plakous_tools::internal::runner::RunnerSessions::from_link(
         Arc::new(tap.clone()),
@@ -3547,14 +3517,12 @@ async fn a_held_placement_rereads_a_lost_poll_and_sends_a_held_effect_once() {
     let root = tempfile::tempdir().unwrap();
     let hello = service(root.path()).hello().clone();
     let (link, mut first) = fake_runner(&hello).await;
-    let (client, _) =
-        plakous_runner::RunnerClient::connect(link, bind("instance-1"), placement_windows())
-            .await
-            .unwrap();
+    let (client, _) = crate::RunnerClient::connect(link, bind("instance-1"), placement_windows())
+        .await
+        .unwrap();
     let tap = Tap::new(&client);
     let backend = RunnerBackend::new(hello.descriptor.clone(), Arc::new(tap.clone())).unwrap();
-    let services =
-        plakous_runner::RunnerServices::new(Arc::new(backend), tokio::runtime::Handle::current());
+    let services = crate::RunnerServices::new(Arc::new(backend), tokio::runtime::Handle::current());
     let sessions = Arc::new(plakous_tools::internal::runner::RunnerSessions::from_link(
         services.backend().link(),
         &host(root.path()),
@@ -3626,10 +3594,9 @@ async fn a_refusal_after_rebinding_leaves_replayed_effects_unknown() {
     let root = tempfile::tempdir().unwrap();
     let hello = service(root.path()).hello().clone();
     let (link, mut first) = fake_runner(&hello).await;
-    let (client, _) =
-        plakous_runner::RunnerClient::connect(link, bind("instance-1"), placement_windows())
-            .await
-            .unwrap();
+    let (client, _) = crate::RunnerClient::connect(link, bind("instance-1"), placement_windows())
+        .await
+        .unwrap();
     let tap = Tap::new(&client);
     let sessions: Sessions = Arc::new(plakous_tools::internal::runner::RunnerSessions::from_link(
         Arc::new(tap.clone()),

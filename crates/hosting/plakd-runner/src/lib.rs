@@ -19,6 +19,28 @@
     )
 )]
 
+mod catalog;
+mod connection;
+mod daemon;
+mod floors;
+mod machine_id;
+use plakous::runner::protocol;
+#[cfg(any(test, feature = "test-support"))]
+mod fixture;
+mod service;
+mod state;
+mod streams;
+#[cfg(any(test, feature = "test-support"))]
+mod wire;
+use catalog::WorkspaceCatalog;
+#[cfg(all(not(test), feature = "test-support"))]
+pub use fixture::{ClientWindows, Loopback};
+pub use floors::{FileOwnerFloors, Floor, OwnerFloors};
+use machine_id::machine_id;
+#[cfg(test)]
+use plakous::tools::runner::RunnerServices;
+pub use service::{RunnerIdentity, RunnerLeaseClock, RunnerLimits, RunnerOptions, RunnerService};
+
 pub mod edge;
 mod environment;
 mod failure;
@@ -34,3 +56,37 @@ pub use failure::{Failure, Result};
 pub use plakd_accounts::{
     application_state_home, private_read, product_home, resolve_product_home, user_home,
 };
+#[cfg(test)]
+#[path = "../tests/common/client/mod.rs"]
+mod client;
+#[cfg(test)]
+#[path = "../tests/common/journal.rs"]
+mod journal;
+#[cfg(test)]
+#[path = "../tests/common/loopback.rs"]
+mod loopback;
+#[cfg(test)]
+#[path = "../tests/runner_reads.rs"]
+mod runner_reads;
+#[cfg(test)]
+pub use client::{ClientWindows, ConnectError, RecoveredCall, RunnerClient};
+#[cfg(test)]
+pub use journal::{CallJournal, FileCallJournal, JournalEntry};
+#[cfg(test)]
+pub use loopback::{Loopback, LoopbackError};
+#[cfg(test)]
+#[path = "../tests/conformance.rs"]
+mod conformance;
+#[cfg(test)]
+#[path = "../tests/foreground_authority.rs"]
+mod foreground_authority;
+#[cfg(test)]
+#[path = "../tests/link_faults.rs"]
+mod link_faults;
+#[cfg(test)]
+#[path = "../tests/sessions.rs"]
+mod sessions;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "unit tests")]
+mod tests;

@@ -1730,7 +1730,10 @@ dependencies = [
  "plakd-accounts",
  "plakd-wire-types",
  "plakous",
+ "plakous-agent",
+ "plakous-model",
  "plakous-test-support",
+ "plakous-tools",
  "ring",
  "rustix",
  "rustls",
@@ -1882,11 +1885,11 @@ name = "plakous-offline-crash-harness"
 version = "0.0.7"
 dependencies = [
  "futures-util",
+ "plakd-runner",
  "plakous",
  "plakous-agent",
  "plakous-model",
  "plakous-providers",
- "plakous-runner",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1944,16 +1947,10 @@ dependencies = [
 name = "plakous-runner"
 version = "0.0.7"
 dependencies = [
- "plakous-model",
- "plakous-tools",
- "rustix",
  "serde",
  "serde_json",
  "serde_json_canonicalizer",
  "sha2",
- "tempfile",
- "tokio",
- "uuid",
 ]
 
 [[package]]

@@ -1,8 +1,7 @@
 use super::*;
+use crate::fixture::{ClientWindows, Loopback};
+use crate::{RunnerIdentity, RunnerOptions, RunnerService, RunnerServices};
 use plakous::runner::protocol::{Bind, VersionTriple};
-use plakous::runner::{
-    ClientWindows, Loopback, RunnerIdentity, RunnerOptions, RunnerService, RunnerServices,
-};
 use plakous::tools::runner::{RunnerCall, RunnerFailure};
 use plakous::tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, RunnerId,

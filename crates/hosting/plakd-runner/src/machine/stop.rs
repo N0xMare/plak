@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use plakous::runner::daemon::STOP_CLEANUP_BOUND;
+use crate::daemon::STOP_CLEANUP_BOUND;
 use rustix::process::{Pid, Signal};
 
 use super::Machine;

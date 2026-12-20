@@ -14,15 +14,15 @@ use crate::protocol::{
     Bind, Hello, HostFrame, LineOwner, LineStatus, Refusal, Request, RequestClass, RunnerFrame,
     StreamFrame, VersionTriple, WireError, capabilities,
 };
-use plakous_model::{AttemptId, BranchId, CallId, CancellationToken, LineId, Timestamp};
-use plakous_tools::internal::runner::{
+use plakous::model::{AttemptId, BranchId, CallId, CancellationToken, LineId, Timestamp};
+use plakous::tools::runner::{
     RunnerExtension, RunnerSecretResolver, RunnerVerb, RunnerVerbFamily, ServeFailure, ServeFuture,
     check_workspace, decode_preempt, environment_failure, job_capacity, line_sessions,
     requested_workspace, runner_descriptor, serve, serve_failure, serve_jobs_watch, serve_probe,
     serve_service_spawn, serve_service_terminate, serve_sessions, service_spawned,
     terminated_service,
 };
-use plakous_tools::{
+use plakous::tools::{
     ExecutionEnvironment, ExecutionEnvironmentError, JoinedProcessHostCapacity,
     JoinedProcessSessions, OperationClass, OperationContext, RunnerId, ServiceHandle,
     ServiceProcess, ToolPreempt,
@@ -971,7 +971,7 @@ impl RunnerService {
         let payload = request.operation.payload;
         let served = match verb.family() {
             RunnerVerbFamily::Workspace => {
-                crate::workspace::serve(self.inner.workspace_catalog.clone(), verb, payload)
+                crate::catalog::serve(self.inner.workspace_catalog.clone(), verb, payload)
             }
             RunnerVerbFamily::Environment => {
                 let line = request.owner.map(|owner| owner.line);
@@ -1115,7 +1115,7 @@ impl RunnerService {
         control: OperationContext,
     ) -> ServeFuture {
         if verb == RunnerVerb::WorkspaceChanges && !self.inner.changes_git_enabled {
-            use plakous_tools::internal::changes::{ChangesAnswer, ChangesRefusal};
+            use plakous::tools::changes::{ChangesAnswer, ChangesRefusal};
             return Box::pin(std::future::ready(
                 serde_json::to_value(ChangesAnswer::Refused(ChangesRefusal::VcsUnavailable))
                     .map_err(|_| ServeFailure::Unsupported),
@@ -1351,7 +1351,7 @@ impl RunnerService {
             cleanup.spawn_blocking(move || {
                 let _ = sessions.stop_foreground();
                 let _ = sessions.stop_jobs(
-                    plakous_tools::JobStopReason::SessionExit,
+                    plakous::tools::JobStopReason::SessionExit,
                     Duration::from_secs(1),
                 );
             });
@@ -1430,7 +1430,7 @@ fn answer_frame(request_id: String, served: Result<Value, ServeFailure>) -> Runn
     RunnerFrame::Error {
         request_id,
         error: WireError {
-            error: plakous_tools::internal::runner::answer_too_large(),
+            error: plakous::tools::runner::answer_too_large(),
             proven_no_effect: false,
         },
     }
@@ -1458,7 +1458,7 @@ fn context(
         });
     }
     if let Some(remaining) = request.deadline_ms {
-        let deadline = plakous_model::now_unix_millis().saturating_add(remaining);
+        let deadline = plakous::model::now_unix_millis().saturating_add(remaining);
         control = control.with_budget(
             Timestamp::new(
                 deadline / 1000,
@@ -1470,8 +1470,8 @@ fn context(
     Ok(control)
 }
 
-pub(crate) fn line_owner(owner: &LineOwner) -> Result<plakous_tools::LineOwner, String> {
-    Ok(plakous_tools::LineOwner::new(
+pub(crate) fn line_owner(owner: &LineOwner) -> Result<plakous::tools::LineOwner, String> {
+    Ok(plakous::tools::LineOwner::new(
         LineId::from_str(&owner.line).map_err(|error| error.to_string())?,
         owner.generation,
         BranchId::from_str(&owner.branch).map_err(|error| error.to_string())?,

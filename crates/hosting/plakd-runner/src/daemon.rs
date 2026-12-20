@@ -526,17 +526,17 @@ mod tests {
 
     fn service(root: &Path) -> RunnerService {
         RunnerService::new(
-            plakous_tools::ExecutionEnvironment::host(
-                plakous_tools::ExecutionEnvironmentScope::Run(
+            plakous::tools::ExecutionEnvironment::host(
+                plakous::tools::ExecutionEnvironmentScope::Run(
                     "00000000-0000-0000-0000-000000000001".parse().unwrap(),
                 ),
                 root,
                 ".",
-                plakous_tools::ExecutionEnvironmentConfig::default(),
+                plakous::tools::ExecutionEnvironmentConfig::default(),
             )
             .unwrap(),
             crate::RunnerIdentity {
-                runner_id: plakous_tools::RunnerId::new("endpoint-test").unwrap(),
+                runner_id: plakous::tools::RunnerId::new("endpoint-test").unwrap(),
                 version: VersionTriple::current("test", "debug"),
                 boot_id: "boot".into(),
                 binary_id: None,
@@ -548,11 +548,11 @@ mod tests {
     /// Starts and promotes a job that runs `prelude`, records its process
     /// group's leader and sleeps; returns that leader.
     async fn sleeping_job(
-        port: &plakous_tools::internal::runner::RunnerSessions,
+        port: &plakous::tools::runner::RunnerSessions,
         root: &Path,
         prelude: &str,
     ) -> rustix::process::Pid {
-        use plakous_tools::{
+        use plakous::tools::{
             JoinedProcessCommand, JoinedProcessStartRequest, JoinedProcessTerminalMode,
             OperationClass, OperationContext,
         };
@@ -573,7 +573,7 @@ mod tests {
             JoinedProcessTerminalMode::Pipes,
         )
         .unwrap();
-        let control = OperationContext::new(plakous_model::CancellationToken::new()).with_class(
+        let control = OperationContext::new(plakous::model::CancellationToken::new()).with_class(
             OperationClass::EffectCall {
                 call_id: "00000000-0000-0000-0000-000000000006".parse().unwrap(),
                 attempt_id: "00000000-0000-0000-0000-000000000007".parse().unwrap(),
@@ -863,17 +863,17 @@ mod tests {
         probe.lock().unwrap();
         let socket = directory.path().join("runner.sock");
         let service = RunnerService::new(
-            plakous_tools::ExecutionEnvironment::host(
-                plakous_tools::ExecutionEnvironmentScope::Run(
+            plakous::tools::ExecutionEnvironment::host(
+                plakous::tools::ExecutionEnvironmentScope::Run(
                     "00000000-0000-0000-0000-000000000001".parse().unwrap(),
                 ),
                 directory.path(),
                 ".",
-                plakous_tools::ExecutionEnvironmentConfig::default(),
+                plakous::tools::ExecutionEnvironmentConfig::default(),
             )
             .unwrap(),
             crate::RunnerIdentity {
-                runner_id: plakous_tools::RunnerId::new("probe-test").unwrap(),
+                runner_id: plakous::tools::RunnerId::new("probe-test").unwrap(),
                 version: VersionTriple::current("test", "debug"),
                 boot_id: "boot".into(),
                 binary_id: None,
@@ -963,17 +963,17 @@ mod tests {
         private_directory(&ours.path().join("run")).unwrap();
         private_directory(&ours.path().join("run")).unwrap();
         let service = RunnerService::new(
-            plakous_tools::ExecutionEnvironment::host(
-                plakous_tools::ExecutionEnvironmentScope::Run(
-                    plakous_model::RunId::try_from(uuid::Uuid::new_v4()).unwrap(),
+            plakous::tools::ExecutionEnvironment::host(
+                plakous::tools::ExecutionEnvironmentScope::Run(
+                    plakous::model::RunId::try_from(uuid::Uuid::new_v4()).unwrap(),
                 ),
                 ours.path(),
                 ".",
-                plakous_tools::ExecutionEnvironmentConfig::default(),
+                plakous::tools::ExecutionEnvironmentConfig::default(),
             )
             .unwrap(),
             crate::RunnerIdentity {
-                runner_id: plakous_tools::RunnerId::new("daemon-test").unwrap(),
+                runner_id: plakous::tools::RunnerId::new("daemon-test").unwrap(),
                 version: VersionTriple::current("test", "debug"),
                 boot_id: "boot".into(),
                 binary_id: None,

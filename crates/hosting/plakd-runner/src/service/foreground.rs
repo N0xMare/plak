@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use crate::protocol::{LineOwner, RunnerFrame, StoppedForeground, TransferOwner};
-use plakous_tools::OperationContext;
-use plakous_tools::internal::runner::{RunnerVerb, ServeFuture, lost_process_owner};
+use plakous::tools::OperationContext;
+use plakous::tools::runner::{RunnerVerb, ServeFuture, lost_process_owner};
 use serde_json::Value;
 
 use super::{RunnerService, lock};
@@ -82,7 +82,7 @@ impl RunnerService {
     ) -> ServeFuture {
         let Some(owner) = owner else {
             return Box::pin(std::future::ready(Err(
-                plakous_tools::internal::runner::ServeFailure::Unsupported,
+                plakous::tools::runner::ServeFailure::Unsupported,
             )));
         };
         let service = self.clone();
@@ -122,8 +122,8 @@ impl RunnerService {
         instance: &str,
         line: &str,
         payload: Value,
-    ) -> Result<Value, plakous_tools::internal::runner::ServeFailure> {
-        use plakous_tools::internal::runner::ServeFailure;
+    ) -> Result<Value, plakous::tools::runner::ServeFailure> {
+        use plakous::tools::runner::ServeFailure;
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Stop {
@@ -140,11 +140,8 @@ impl RunnerService {
         let service = self.clone();
         let (host, instance, line) = (host.to_owned(), instance.to_owned(), line.to_owned());
         tokio::task::spawn_blocking(move || {
-            let stopped = plakous_tools::internal::stop_matching_foreground(
-                &sessions,
-                &stop.call_key,
-                stop.pid,
-            );
+            let stopped =
+                plakous::tools::stop_matching_foreground(&sessions, &stop.call_key, stop.pid);
             let reports = stopped
                 .stopped
                 .into_iter()
@@ -165,7 +162,7 @@ impl RunnerService {
                 }
             }
             if let Some(error) = stopped.failure {
-                return Err(plakous_tools::internal::runner::serve_failure(&error));
+                return Err(plakous::tools::runner::serve_failure(&error));
             }
             Ok(serde_json::json!({"stopped": reports}))
         })
@@ -185,7 +182,7 @@ impl RunnerService {
             .map(|(sessions, _)| sessions.clone());
         if let Some(sessions) = sessions {
             let stopped = tokio::task::spawn_blocking(move || {
-                plakous_tools::internal::stop_foreground_after_owner_loss(&sessions)
+                plakous::tools::stop_foreground_after_owner_loss(&sessions)
             })
             .await
             .map_err(|error| error.to_string())?;
@@ -308,7 +305,7 @@ impl RunnerService {
             if let Some((sessions, _)) =
                 lock(&self.inner.lines).get(&(host.to_owned(), owner.line.clone()))
             {
-                *unpromoted = plakous_tools::internal::live_foreground(sessions)
+                *unpromoted = plakous::tools::live_foreground(sessions)
                     .into_iter()
                     .map(|(call_key, pid)| crate::protocol::UnpromotedProcess { call_key, pid })
                     .collect();

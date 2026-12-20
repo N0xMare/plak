@@ -63,7 +63,6 @@ EXPECTED_FACADE_FEATURES = frozenset(
         "openai",
         "openai-compat",
         "openrouter",
-        "runner",
         "runner-protocol",
         "sessions-sqlite",
         "sessions-wasm-sql",
@@ -207,6 +206,7 @@ BANNED_NATIVE_CRATES = frozenset(
         "mio",
         "nix",
         "notify",
+        "plakd-runner",
         "portable-pty",
         "redox_syscall",
         "reqwest",
@@ -293,6 +293,7 @@ LAUNCH_DIRECTORY_NAMES = frozenset({"Services", "Home", "launch_directory"})
 PROCESS_SITES: set[SourceKey] = {
     ("plakd-gateway", "src/secret_line.rs"),
     ("plakd-runner", "src/machine.rs"),
+    ("plakd-runner", "src/machine_id.rs"),
     ("plakd-runner", "src/workspace/occupancy_vcs/git.rs"),
     ("plakd-runner", "src/workspace/occupancy_vcs/jj.rs"),
     ("plakd-runner", "src/workspace/occupancy_vcs/mint.rs"),
@@ -1753,8 +1754,6 @@ def parse_feature_tree(output: str) -> tuple[list[_TreeNode], list[str]]:
 def native_offense(node: _TreeNode) -> str | None:
     if node.name in BANNED_NATIVE_CRATES:
         return f"{node.name} v{node.version}"
-    if node.name == "plakous-runner" and "native" in node.features:
-        return f"{node.name} v{node.version} feature native"
     if node.name == "tokio":
         banned = sorted(set(node.features) & BANNED_TOKIO_FEATURES)
         if banned:
@@ -2367,7 +2366,6 @@ def dependency_cycle_errors(packages: dict[str, Package]) -> list[str]:
     # These exact dev edges compile existing fixtures against the actual
     # implementation. They are never part of a normal dependency closure.
     fixture_backedges = {
-        ("plakous-tools", "plakous-runner"): [],
         ("plakous-agent", "plakous"): ["coding-tools"],
         ("plakous-providers", "plakous"): ["store", "test-support"],
     }

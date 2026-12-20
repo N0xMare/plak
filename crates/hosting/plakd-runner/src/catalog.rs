@@ -744,10 +744,10 @@ struct ValidationRequest {
 
 pub(super) fn serve(
     catalog: Option<std::sync::Arc<WorkspaceCatalog>>,
-    verb: plakous_tools::internal::runner::RunnerVerb,
+    verb: plakous::tools::runner::RunnerVerb,
     payload: serde_json::Value,
-) -> plakous_tools::internal::runner::ServeFuture {
-    use plakous_tools::internal::runner::{RunnerVerb, ServeFailure};
+) -> plakous::tools::runner::ServeFuture {
+    use plakous::tools::runner::{RunnerVerb, ServeFailure};
     let Some(catalog) = catalog else {
         return Box::pin(std::future::ready(Err(ServeFailure::Unsupported)));
     };

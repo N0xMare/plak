@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use plakous_runner::protocol::{Bind, VersionTriple};
-use plakous_runner::{ClientWindows, RunnerClient, RunnerIdentity, RunnerLimits, RunnerService};
+use crate::protocol::{Bind, VersionTriple};
+use crate::{ClientWindows, RunnerClient, RunnerIdentity, RunnerLimits, RunnerService};
 use plakous_tools::internal::runner::{RunnerBackend, RunnerSessions, runner_environment};
 use plakous_tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope,
@@ -50,10 +50,7 @@ impl Fixture {
         Self::with_clock(lease, None)
     }
 
-    fn with_clock(
-        lease: Duration,
-        lease_clock: Option<Arc<plakous_runner::RunnerLeaseClock>>,
-    ) -> Self {
+    fn with_clock(lease: Duration, lease_clock: Option<Arc<crate::RunnerLeaseClock>>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let service = RunnerService::with_options(
             environment(root.path()),
@@ -63,13 +60,13 @@ impl Fixture {
                 boot_id: "boot".into(),
                 binary_id: None,
             },
-            plakous_runner::RunnerOptions {
+            crate::RunnerOptions {
                 lease_clock,
                 limits: RunnerLimits {
                     owner_lease: lease,
                     ..RunnerLimits::default()
                 },
-                ..plakous_runner::RunnerOptions::default()
+                ..crate::RunnerOptions::default()
             },
         )
         .unwrap();
@@ -285,7 +282,7 @@ fn transport(
     tokio::spawn(async move { service.serve_connection(runner).await });
     let relay = tokio::spawn(async move {
         if let Some(renewals) = renewals {
-            use plakous_runner::protocol::{RunnerFrame, frame};
+            use crate::protocol::{RunnerFrame, frame};
             use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
             let (mut reader, mut host) = tokio::io::split(from_host);
             let (mut runner, mut writer) = tokio::io::split(from_runner);

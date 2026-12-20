@@ -14,8 +14,8 @@ use std::task::Poll;
 use futures_channel::mpsc;
 use futures_util::StreamExt as _;
 use plakd_runner::remote_vcs::vcs_runner_extension;
+use plakd_runner::{RunnerIdentity, RunnerOptions, RunnerService};
 use plakous::runner::protocol::VersionTriple;
-use plakous::runner::{RunnerIdentity, RunnerOptions, RunnerService};
 use plakous::tools::runner::{RunnerExtension, RunnerVerb, ServeFailure, ServeFuture};
 use plakous::tools::{
     ExecutionEnvironment, ExecutionEnvironmentConfig, ExecutionEnvironmentScope, RunnerId,
