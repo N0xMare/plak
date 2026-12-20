@@ -19,7 +19,8 @@ pub fn inline_image_data_url(image: &ImageBlock) -> Option<String> {
     source.as_data_url().map(str::to_owned)
 }
 
-pub(crate) async fn prepare_tool_images(
+/// Applies route acceptance and bounded decoding before a tool result enters model history.
+pub async fn prepare_tool_images(
     mut outcome: ToolOutcome,
     environment: &ExecutionEnvironment,
     cancellation: &CancellationToken,
@@ -37,7 +38,7 @@ pub(crate) async fn prepare_tool_images(
         .filter(|session| session.accepts_images() && environment.tool_result_images())
         .and_then(crate::internal::VisualReadSession::normalizer);
     let Some(normalizer) = normalizer else {
-        return omit_images(outcome, "this tool's result carries text only here");
+        return omit_tool_images(outcome, "this tool's result carries text only here");
     };
     if outcome.images_prepared {
         return Ok(outcome);
@@ -80,7 +81,8 @@ pub(crate) async fn prepare_tool_images(
     replace_parts(outcome, parts).map(crate::internal::mark_tool_images_prepared)
 }
 
-pub(crate) fn omit_images(
+/// Omits images without changing a completed tool's semantic outcome.
+pub fn omit_tool_images(
     outcome: ToolOutcome,
     reason: &str,
 ) -> Result<ToolOutcome, ToolRuntimeError> {

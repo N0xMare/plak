@@ -20,7 +20,7 @@ pub mod changes {
     pub use crate::environment::changes::*;
 }
 
-pub use crate::outcome::images::inline_image_data_url;
+pub use crate::outcome::images::{inline_image_data_url, omit_tool_images, prepare_tool_images};
 pub use plakous_model::redaction as preview;
 
 /// The runner seam: a backend whose operations run on a runner, and the
@@ -809,14 +809,6 @@ pub const fn tool_images_prepared(outcome: &ToolOutcome) -> bool {
     outcome.images_prepared
 }
 
-/// Omits images without changing a completed tool's semantic outcome.
-pub fn omit_tool_images(
-    outcome: ToolOutcome,
-    reason: &str,
-) -> Result<ToolOutcome, ToolRuntimeError> {
-    crate::outcome::images::omit_images(outcome, reason)
-}
-
 /// Runs one decoder under the process-wide two-decoder bound.
 pub(crate) static IMAGE_DECODERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
@@ -866,15 +858,6 @@ pub fn install_tool_result_images(
     allowed: bool,
 ) -> ExecutionEnvironment {
     environment.with_tool_result_images(allowed)
-}
-
-/// Applies route acceptance and bounded decoding before a tool result enters model history.
-pub async fn prepare_tool_images(
-    outcome: ToolOutcome,
-    environment: &ExecutionEnvironment,
-    cancellation: &CancellationToken,
-) -> Result<ToolOutcome, ToolRuntimeError> {
-    crate::outcome::prepare_tool_images(outcome, environment, cancellation).await
 }
 
 /// Installs image-read facts the agent derived from its provider configuration.

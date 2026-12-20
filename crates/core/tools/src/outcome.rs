@@ -11,8 +11,6 @@ use crate::{ToolInvocation, ToolRuntimeError, ToolRuntimeErrorKind};
 
 pub(crate) mod images;
 
-pub(crate) use images::prepare_tool_images;
-
 /// Default maximum retained bytes across one tool outcome.
 pub const MAX_TOOL_OUTCOME_BYTES: usize = 1024 * 1024;
 /// Default maximum ordered parts across one tool outcome.
