@@ -9,6 +9,7 @@ use std::future::Future;
 use std::time::{Duration, Instant};
 
 use plakd_accounts::home::AccountHome;
+use plakd_accounts::secrets::ApiKeyWriteError;
 use plakd_accounts::{AccountRef, ServiceKey, Vertical};
 use plakous::application::ApplicationExecutor;
 use plakous::gateway::protocol::admin::{
@@ -460,7 +461,7 @@ impl GatewayAccounts {
             zeroize::Zeroizing::new(secret.to_owned()),
         ) {
             Ok(()) => changed(account.clone(), None),
-            Err(_) => refused(AdminRefusal::ProviderRejected {}),
+            Err(error) => refused(key_refusal(error, AdminRefusal::ProviderRejected {})),
         }
     }
 
@@ -470,7 +471,7 @@ impl GatewayAccounts {
         }
         match plakd_accounts::secrets::clear_api_key(&self.home, account.as_str()) {
             Ok(_) => changed(account.clone(), None),
-            Err(_) => refused(AdminRefusal::Unavailable {}),
+            Err(error) => refused(key_refusal(error, AdminRefusal::Unavailable {})),
         }
     }
 
@@ -571,7 +572,7 @@ impl GatewayAccounts {
         let removed = if parsed.vertical().is_api() {
             plakd_accounts::secrets::clear_api_key(&self.home, parsed.as_str())
                 .map(|_| ())
-                .map_err(|_| AdminRefusal::Unavailable {})
+                .map_err(|error| key_refusal(error, AdminRefusal::Unavailable {}))
         } else {
             self.call_store(&parsed, |subscriptions, provider| async move {
                 subscriptions.remove_signed_out_account(provider).await
@@ -938,6 +939,13 @@ fn is_service_key(account: &GatewayAccount) -> bool {
         || plakd_accounts::secrets::is_mcp_key_account(account.as_str())
 }
 
+fn key_refusal(error: ApiKeyWriteError, rejected: AdminRefusal) -> AdminRefusal {
+    match error {
+        ApiKeyWriteError::OutcomeUnknown(_) => AdminRefusal::OutcomeUnknown {},
+        ApiKeyWriteError::Refused(_) => rejected,
+    }
+}
+
 /// Refuses a key verb for an account whose key an environment variable
 /// overrides, or that holds no API key.
 fn key_account(account: &GatewayAccount) -> Result<(), AdminRefusal> {
@@ -1056,6 +1064,15 @@ mod tests {
 
     fn account(text: &str) -> GatewayAccount {
         GatewayAccount::new(text.to_owned()).unwrap()
+    }
+
+    #[test]
+    fn a_published_key_is_not_reported_as_rejected() {
+        let error = ApiKeyWriteError::OutcomeUnknown("directory sync failed".into());
+        assert_eq!(
+            key_refusal(error, AdminRefusal::ProviderRejected {}),
+            AdminRefusal::OutcomeUnknown {}
+        );
     }
 
     #[test]
