@@ -471,11 +471,14 @@ impl GatewayAccounts {
         if let Err(refusal) = key_account(account) {
             return refused(refusal);
         }
-        match plakd_accounts::secrets::set_api_key(
+        let result = plakd_accounts::secrets::set_api_key(
             &self.home,
             account.as_str(),
             zeroize::Zeroizing::new(secret.to_owned()),
-        ) {
+        );
+        #[cfg(test)]
+        let result = result.and_then(tests::after_publication);
+        match result {
             Ok(()) => changed(account.clone(), None),
             Err(error) => refused(key_refusal(error, AdminRefusal::ProviderRejected {})),
         }
@@ -485,7 +488,10 @@ impl GatewayAccounts {
         if let Err(refusal) = key_account(account) {
             return refused(refusal);
         }
-        match plakd_accounts::secrets::clear_api_key(&self.home, account.as_str()) {
+        let result = plakd_accounts::secrets::clear_api_key(&self.home, account.as_str());
+        #[cfg(test)]
+        let result = result.and_then(tests::after_publication);
+        match result {
             Ok(_) => changed(account.clone(), None),
             Err(error) => refused(key_refusal(error, AdminRefusal::Unavailable {})),
         }
@@ -585,12 +591,11 @@ impl GatewayAccounts {
         if !parsed.is_named() {
             return refused(AdminRefusal::DefaultNotRemovable {});
         }
-        let removed = if parsed.vertical().is_api() {
-            plakd_accounts::secrets::clear_api_key(&self.home, parsed.as_str())
-                .map(|_| ())
-                .map_err(|error| key_refusal(error, AdminRefusal::Unavailable {}))
-        } else {
-            self.call_store(&parsed, |subscriptions, provider| async move {
+        if parsed.vertical().is_api() {
+            return self.key_clear(account);
+        }
+        let removed = self
+            .call_store(&parsed, |subscriptions, provider| async move {
                 subscriptions.remove_signed_out_account(provider).await
             })
             .map_err(|error| match error {
@@ -598,8 +603,7 @@ impl GatewayAccounts {
                     AdminRefusal::AccountSignedIn {}
                 }
                 _ => AdminRefusal::Unavailable {},
-            })
-        };
+            });
         removed.map_or_else(refused, |()| changed(account.clone(), None))
     }
 
@@ -1081,13 +1085,47 @@ mod tests {
         GatewayAccount::new(text.to_owned()).unwrap()
     }
 
+    // The account store is a dependency, so inject its sync error at the
+    // return boundary after the real rename or unlink is visible.
+    pub(super) fn after_publication<T>(value: T) -> Result<T, ApiKeyWriteError> {
+        if crate::io_file::FAIL_SYNC.replace(false) {
+            return Err(ApiKeyWriteError::OutcomeUnknown(
+                "directory sync failed".into(),
+            ));
+        }
+        Ok(value)
+    }
+
     #[test]
-    fn a_published_key_is_not_reported_as_rejected() {
-        let error = ApiKeyWriteError::OutcomeUnknown("directory sync failed".into());
-        assert_eq!(
-            key_refusal(error, AdminRefusal::ProviderRejected {}),
-            AdminRefusal::OutcomeUnknown {}
-        );
+    fn key_verbs_report_unknown_outcome_after_publication() {
+        let (_dir, home) = crate::tests::home();
+        let mut accounts = crate::tests::open_accounts(&home);
+        let account = account("openai/work");
+        let set = || AdminRequest::KeySet {
+            account: account.clone(),
+            secret: SecretText::new(zeroize::Zeroizing::new("fixture".into())).unwrap(),
+        };
+        for request in [
+            set(),
+            AdminRequest::KeyClear {
+                account: account.clone(),
+            },
+            set(),
+            AdminRequest::Remove {
+                account: account.clone(),
+            },
+        ] {
+            let present = matches!(request, AdminRequest::KeySet { .. });
+            crate::io_file::FAIL_SYNC.set(true);
+            let response = accounts.call(&Principal::LocalAdmin, None, request);
+            assert_eq!(
+                plakd_accounts::secrets::resolve_api_key(&home, account.as_str())
+                    .unwrap()
+                    .is_some(),
+                present
+            );
+            assert_eq!(response, refused(AdminRefusal::OutcomeUnknown {}));
+        }
     }
 
     thread_local! {
