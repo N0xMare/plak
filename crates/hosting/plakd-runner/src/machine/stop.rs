@@ -119,11 +119,7 @@ fn stop_daemon(lock: &Path, wait: Duration) -> Result<Outcome> {
     if !held(&file).map_err(failure)? {
         return Ok(Outcome::Gone);
     }
-    let pid = std::fs::read_to_string(lock)
-        .ok()
-        .and_then(|text| text.trim().parse::<i32>().ok())
-        .filter(|pid| *pid > 1)
-        .ok_or_else(|| Failure::new(format!("{} names no runner process", lock.display())))?;
+    let pid = read_pid(&file, lock)?;
     if let Some(process) = Pid::from_raw(pid) {
         let _ = rustix::process::kill_process(process, Signal::TERM);
     }
@@ -135,6 +131,14 @@ fn stop_daemon(lock: &Path, wait: Duration) -> Result<Outcome> {
         std::thread::sleep(Duration::from_millis(50));
     }
     Ok(Outcome::Stopped { pid })
+}
+
+fn read_pid(file: &std::fs::File, lock: &Path) -> Result<i32> {
+    std::io::read_to_string(file)
+        .ok()
+        .and_then(|text| text.trim().parse::<i32>().ok())
+        .filter(|pid| *pid > 1)
+        .ok_or_else(|| Failure::new(format!("{} names no runner process", lock.display())))
 }
 
 /// Whether another process holds `file`'s lock; a lock taken here to find

@@ -30,6 +30,20 @@ fn sleeper() -> Command {
 }
 
 #[test]
+fn stop_reads_the_pid_from_the_lock_it_checked() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("s.lock");
+    std::fs::write(&path, "123").unwrap();
+    let holder = std::fs::File::open(&path).unwrap();
+    holder.lock().unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    assert!(held(&file).unwrap());
+    std::fs::rename(&path, root.path().join("old")).unwrap();
+    std::fs::write(&path, "456").unwrap();
+    assert_eq!(read_pid(&file, &path).unwrap(), 123);
+}
+
+#[test]
 fn no_daemon_is_reported_as_none_running() {
     let home = tempfile::tempdir().unwrap();
     let builds = home.path().join("builds");
