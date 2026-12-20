@@ -175,6 +175,14 @@ pub fn watch(
     })
 }
 
+/// The relay verdict and last reported roots for one runner pin.
+#[derive(Clone, Deserialize)]
+pub struct RunnerPresence {
+    runner_id: String,
+    online: Option<bool>,
+    roots: Option<Vec<String>>,
+}
+
 /// One account the credential gateway reported, with its readiness.
 #[derive(Deserialize)]
 pub struct GatewayAccount {
@@ -366,7 +374,7 @@ pub fn options(
     id: RequestId,
     settings: Option<&HostedSettings>,
     pins: &[(String, RunnerPin)],
-    presence: &BTreeMap<String, bool>,
+    presence: &BTreeMap<String, RunnerPresence>,
     accounts: Option<&[GatewayAccount]>,
     projections: Vec<DirectoryProjection>,
     workspace: Option<&WorkspaceProbe>,
@@ -408,13 +416,16 @@ pub fn options(
             recent.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then(a.path.cmp(&b.path)));
             recent.truncate(RECENT_WORKSPACE_LIMIT);
             let default_workspace = recent.first().map(|entry| entry.path.clone());
+            let seen = presence
+                .get(name)
+                .filter(|row| row.runner_id == pin.machine);
             v14::RunnerOptions {
                 runner: RunnerLabel {
                     name: name.clone(),
                     runner_id: pin.machine.clone(),
                 },
                 aliases: Vec::new(),
-                status: if presence.get(name) == Some(&false) {
+                status: if seen.and_then(|row| row.online) == Some(false) {
                     v14::RunnerStatus::Blocked {
                         reason: v14::PlacementReason::Draft(
                             PlacementReasonV14::RunnerUnreachable {
@@ -428,7 +439,7 @@ pub fn options(
                 },
                 checked_at: Some(now_secs),
                 blocked_since: None,
-                roots: None,
+                roots: seen.and_then(|row| row.roots.clone()),
                 default_workspace,
                 recent_workspaces: recent,
                 discovered_workspaces: Vec::new(),
@@ -822,7 +833,12 @@ mod tests {
             ("here".to_owned(), pin("m-here")),
             ("unprobed".to_owned(), pin("m-unprobed")),
         ];
-        let presence = BTreeMap::from([("away".to_owned(), false), ("here".to_owned(), true)]);
+        let presence = serde_json::from_value(json!({
+            "away": {"runner_id":"m-away", "online":false, "roots":["/work"]},
+            "here": {"runner_id":"m-here", "online":true, "roots":[]},
+            "unprobed": {"runner_id":"old", "online":false, "roots":["/old"]}
+        }))
+        .unwrap();
         let reply: Value = serde_json::from_str(
             &options(1, None, &pins, &presence, None, Vec::new(), None, 99).unwrap(),
         )
@@ -834,6 +850,9 @@ mod tests {
                 "phase": {"phase": "link_lost"}, "timed_out": false}})
         );
         assert_eq!(runners[0]["runner"]["runner_id"], "m-away");
+        assert_eq!(runners[0]["roots"], json!(["/work"]));
+        assert_eq!(runners[1]["roots"], json!([]));
+        assert!(runners[2]["roots"].is_null());
         assert_eq!(runners[1]["status"], json!({"status": "ready"}));
         assert_eq!(runners[2]["status"], json!({"status": "ready"}));
         // The blocked status round-trips through the wire type.

@@ -62,7 +62,7 @@ pub mod home {
     };
 
     pub mod wire {
-        pub use crate::hosted::cloud::home::wire::GatewayAccount;
+        pub use crate::hosted::cloud::home::wire::{GatewayAccount, RunnerPresence};
     }
 
     pub mod socket {

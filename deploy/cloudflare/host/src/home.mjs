@@ -504,14 +504,11 @@ export class Home extends DurableObject {
      */
     async #diagnostics() {
         const own = JSON.parse(this.#activation.diagnostics());
-        const pins = this.#runnerPins();
-        const keys = pins.slice(0, STORAGE_KEYS).map(({ name }) => ROOTS_KEY + name);
-        const [runners, gateway, failures, known] = await Promise.all([
-            runnerPresence(this.env, pins),
+        const [runners, gateway, failures] = await Promise.all([
+            this.#runnerRows(),
             readGatewayAccounts(this.env.GATEWAY, this.env.GATEWAY_KEY)
                 .catch(() => ({ ok: false, body: { gateway: "unreachable" } })),
             this.#failures.counts(),
-            keys.length ? this.ctx.storage.get(keys) : new Map(),
         ]);
         const { sessions, ...home } = own;
         return Response.json({
@@ -519,10 +516,7 @@ export class Home extends DurableObject {
             binary_id: binaryId,
             home,
             gateway: { reachable: gateway.ok, ...gateway.body },
-            runners: runners.map(row => {
-                const seen = known.get(ROOTS_KEY + row.name);
-                return { ...row, roots: seen?.machine === row.runner_id ? seen.roots : null };
-            }),
+            runners,
             sessions: sessions.map(row => ({ ...row, redelivery_failures: failures.get("tree:" + row.tree_id) ?? 0 })),
         });
     }
@@ -997,16 +991,22 @@ export class Home extends DurableObject {
         const admission = await this.#ready;
         if (admission.kind !== "admitted") return admission;
         if (!this.#allows(identity)) return { kind: "refused" };
+        const runners = await this.#runnerRows();
+        return Response.json({ checked_at: Date.now(), runners });
+    }
+
+    async #runnerRows() {
         const pins = this.#runnerPins();
-        const keys = pins.slice(0, 128).map(({ name }) => ROOTS_KEY + name);
-        const [runners, known] = await Promise.all([
-            runnerPresence(this.env, pins),
-            keys.length ? this.ctx.storage.get(keys) : new Map(),
-        ]);
-        return Response.json({ checked_at: Date.now(), runners: runners.map(row => {
-            const seen = known.get(ROOTS_KEY + row.name);
+        const reads = [];
+        for (let i = 0; i < pins.length; i += STORAGE_KEYS) {
+            const keys = pins.slice(i, i + STORAGE_KEYS).map(({ name }) => ROOTS_KEY + name);
+            reads.push(this.ctx.storage.get(keys));
+        }
+        const [runners, known] = await Promise.all([runnerPresence(this.env, pins), Promise.all(reads)]);
+        return runners.map((row, i) => {
+            const seen = known[Math.floor(i / STORAGE_KEYS)].get(ROOTS_KEY + row.name);
             return { ...row, roots: seen?.machine === row.runner_id ? seen.roots : null };
-        }) });
+        });
     }
 
     /**
@@ -1233,13 +1233,10 @@ export class Home extends DurableObject {
         return { kind };
     }
 
-    /** Wire `session_options`: each runner's known presence by name; unknown is left out. */
+    /** Wire `session_options`: presence and last reported roots by runner name. */
     async runnerPresence() {
-        const presence = {};
-        for (const { name, online } of await runnerPresence(this.env, this.#runnerPins())) {
-            if (online !== null) presence[name] = online;
-        }
-        return presence;
+        const rows = await this.#runnerRows();
+        return Object.fromEntries(rows.map(({ name, runner_id, online, roots }) => [name, { runner_id, online, roots }]));
     }
 
     /**

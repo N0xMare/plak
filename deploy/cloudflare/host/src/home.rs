@@ -894,7 +894,7 @@ impl HomeHost for SocketHost {
 }
 
 impl HomeBinding for SocketHost {
-    fn runner_presence(&self) -> LocalFuture<'_, Result<BTreeMap<String, bool>>> {
+    fn runner_presence(&self) -> LocalFuture<'_, Result<BTreeMap<String, wire::RunnerPresence>>> {
         Box::pin(read_json(self.platform.runner_presence()))
     }
 

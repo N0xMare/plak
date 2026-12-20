@@ -18,7 +18,7 @@ use super::{
 };
 
 pub(super) use directory::DirectoryWatch;
-pub use directory::{DirectoryRead, GatewayAccount, list, options, watch};
+pub use directory::{DirectoryRead, GatewayAccount, RunnerPresence, list, options, watch};
 pub(crate) use viewport::draft_accepted;
 pub(in crate::hosted::cloud) use viewport::{
     AgentCursor, HistoryRead, LineDelta, LiveText, Viewport,

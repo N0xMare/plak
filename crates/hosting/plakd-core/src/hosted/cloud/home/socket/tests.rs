@@ -57,7 +57,7 @@ struct Host {
     ids: Cell<u32>,
     /// Work spawned and not yet run.
     tasks: RefCell<Vec<LocalFuture<'static, ()>>>,
-    presence: BTreeMap<String, bool>,
+    presence: BTreeMap<String, wire::RunnerPresence>,
     /// The root turn each read answers, the last one repeating;
     /// [`UNREADABLE`] fails the read.
     root_turns: RefCell<Vec<Option<String>>>,
@@ -329,7 +329,7 @@ impl HomeHost for Host {
 }
 
 impl HomeBinding for Host {
-    fn runner_presence(&self) -> LocalFuture<'_, Result<BTreeMap<String, bool>>> {
+    fn runner_presence(&self) -> LocalFuture<'_, Result<BTreeMap<String, wire::RunnerPresence>>> {
         Box::pin(async {
             self.fail("runner_presence")?;
             Ok(self.presence.clone())
@@ -521,7 +521,10 @@ fn sockets(extra: Value) -> Rc<HomeSockets<Host>> {
         accepted: RefCell::new(Vec::new()),
         ids: Cell::new(0),
         tasks: RefCell::new(Vec::new()),
-        presence: BTreeMap::from([("away".to_owned(), false)]),
+        presence: serde_json::from_value(json!({
+            "away": {"runner_id":"m-away", "online":false, "roots":["/work"]}
+        }))
+        .unwrap(),
         root_turns: RefCell::new(vec![None]),
         outbox_on_close: Cell::new(false),
         edit_applies: Cell::new(Some(true)),
@@ -983,6 +986,7 @@ async fn list_and_options_answer_from_the_store_and_the_bindings_runner_presence
     assert_eq!(reply["id"], 6);
     let runner = &reply["outcome"]["ok"]["options"]["runners"][0];
     assert_eq!(runner["runner"]["runner_id"], "m-away");
+    assert_eq!(runner["roots"], json!(["/work"]));
     assert_eq!(runner["status"]["reason"]["reason"], "runner_unreachable");
 }
 

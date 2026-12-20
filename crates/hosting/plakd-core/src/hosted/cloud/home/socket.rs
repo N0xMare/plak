@@ -174,8 +174,8 @@ pub trait HomeHost: 'static {
 /// logic moves into this crate; a host that is not Cloudflare supplies
 /// them only until then.
 pub trait HomeBinding: HomeHost {
-    /// Each paired runner's known presence, by name; unknown is left out.
-    fn runner_presence(&self) -> LocalFuture<'_, Result<BTreeMap<String, bool>>>;
+    /// Each paired runner's presence and last reported roots, by name.
+    fn runner_presence(&self) -> LocalFuture<'_, Result<BTreeMap<String, frames::RunnerPresence>>>;
 
     /// The gateway's accounts and whether each is ready; none when the
     /// gateway is unconfigured, refuses or is slow.
