@@ -402,7 +402,32 @@ fn abandoned_round(
         return Ok(None);
     }
     let mut items = response.output().to_vec();
-    if outcome.decision == RoundDecision::ToolBatch {
+    if matches!(
+        source.lifecycle(),
+        RuntimeLifecycle::Working {
+            recovery_phase: WorkingRecoveryPhase::EffectDecision,
+            ..
+        }
+    ) {
+        use crate::runtime::continuation::{ContinuationToolSlot, decode_restored_continuation};
+
+        let mut frame = decode_restored_continuation(source)?;
+        if frame.provider_operation.0 != provider.operation_id() {
+            return Err(corrupt());
+        }
+        // The completed prefix already spent its share of this round's budget.
+        for slot in frame.slots {
+            items.push(match slot {
+                ContinuationToolSlot::Completed { item, .. } => item,
+                _ => recovery_failure(
+                    slot.result_entry_id(),
+                    slot.call(),
+                    format!("{} was not started", slot.call().exposed_name().as_str()),
+                    &mut frame.observation_budget,
+                )?,
+            });
+        }
+    } else if outcome.decision == RoundDecision::ToolBatch {
         let DurableOperationKind::Provider { attempt_id, .. } = provider.kind() else {
             return Err(corrupt());
         };
@@ -449,9 +474,7 @@ fn recovered_tool_result(
     budget: &mut ObservationBudget,
 ) -> Result<ConversationItem, AgentError> {
     use crate::runtime::driver::execution::canonicalize_tool_execution;
-    use crate::runtime::observation::{canonical_tool_result_item, normalized_tool_failure};
     use crate::runtime::operation_record::typed::{CallOp, CallReport, PhaseKind};
-    use plakous_tools::{ToolRuntimeError, ToolRuntimeErrorKind};
 
     let report = effect
         .and_then(|record| record.operation().as_call())
@@ -488,8 +511,23 @@ fn recovered_tool_result(
         }
         Some(_) => return Err(AgentError::from_store(SessionStoreError::corrupt())),
     };
+    recovery_failure(entry, call, message, budget)
+}
+
+fn recovery_failure(
+    entry: EntryId,
+    call: &plakous_model::ToolCallBlock,
+    message: String,
+    budget: &mut ObservationBudget,
+) -> Result<ConversationItem, AgentError> {
+    use crate::runtime::observation::{
+        canonical_tool_result_item, clip_tool_result, normalized_tool_failure,
+    };
+    use plakous_tools::{ToolRuntimeError, ToolRuntimeErrorKind};
+
     let error = ToolRuntimeError::new(ToolRuntimeErrorKind::Execution, message);
-    canonical_tool_result_item(entry, normalized_tool_failure(call, &error)?)
+    let (result, _) = clip_tool_result(normalized_tool_failure(call, &error)?, budget)?;
+    canonical_tool_result_item(entry, result)
 }
 
 fn abandonment_closure_state(

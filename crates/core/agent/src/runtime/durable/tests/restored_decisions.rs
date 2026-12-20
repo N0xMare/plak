@@ -141,6 +141,74 @@ async fn crash_at_the_decision(
 }
 
 #[tokio::test]
+async fn closing_a_decision_keeps_the_clipped_prefix_and_remaining_budget() -> TestResult {
+    use crate::runtime::continuation::ContinuationToolSlot;
+
+    let directory = tempfile::tempdir()?;
+    let mut batch = DecisionBatch::new(directory.path(), 2, &[0x6001])?;
+    batch.tool = Arc::new(plakous_test_support::ScriptedTool::new([
+        ToolOutcome::success_text("x".repeat(16_000)),
+    ]));
+    batch.registry = mutating_tool_registry_over(batch.tool.clone())?;
+    let builder = || -> TestResult<AgentBuilder> {
+        Ok(batch
+            .builder()?
+            .config(AgentConfig::default().with_observation_budget_cap_bytes(Some(2_048))))
+    };
+    let store = Arc::new(TestCreateStore::default());
+    let sessions = DurableSessionRuntime::current(store, RuntimeDurability::Required)?;
+    let original = sessions.create("create:clipped", builder()?).await?;
+    let _turn = original.prompt("run the batch").await?;
+    let paused = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let head = original.checkpoint();
+            if let Ok(frame) = decode_restored_continuation(&head) {
+                break (head.id(), frame);
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    let address = DurableSessionAddress::new(original.session_id(), original.branch_id(), paused.0);
+    original.abort_driver_for_test();
+    let ContinuationToolSlot::Completed { item, .. } = &paused.1.slots[0] else {
+        return Err("missing completed prefix".into());
+    };
+    let DurableRuntimeOpen::Opened(agent) = sessions
+        .open(
+            "open:clipped",
+            address,
+            builder()?.closing_effect_decision_barriers(crate::AbandonmentCause::ProcessLost),
+        )
+        .await?
+    else {
+        return Err("decision was not closed".into());
+    };
+    let head = agent.checkpoint();
+    let texts = committed_tool_result_texts(&head);
+    assert_eq!(texts.len(), 2);
+    assert!(
+        texts[0].contains("omitted"),
+        "recovered {} bytes",
+        texts[0].len()
+    );
+    assert!(
+        head.canonical()
+            .projection()
+            .items()
+            .iter()
+            .any(|result| result == item)
+    );
+    assert_eq!(
+        texts[1],
+        crate::runtime::prompts::PLAKOUS_RUNTIME_OBSERVATION_EXHAUSTED
+    );
+    assert_eq!(batch.ran(), [0x6000]);
+    agent.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn crash_mid_batch_closes_calls_in_source_order_without_dispatch() -> TestResult {
     let directory = tempfile::tempdir()?;
     let batch = DecisionBatch::new(directory.path(), 3, &[0x6002])?;
