@@ -98,7 +98,12 @@ impl ServerConfig {
         let file: File = if text.trim().is_empty() {
             File::default()
         } else {
-            toml::from_str(text).map_err(|error| format!("gateway.toml: {error}"))?
+            toml::from_str(text).map_err(|error| {
+                error.span().map_or_else(
+                    || "gateway.toml: invalid configuration".to_owned(),
+                    |span| format!("gateway.toml: invalid configuration at byte {}", span.start),
+                )
+            })?
         };
         let allow_non_tailnet = file.allow_non_tailnet.unwrap_or(false);
         let socket = match file.socket {
@@ -405,6 +410,17 @@ mod tests {
             assert!(load(refused).is_err(), "{refused}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn parse_error_locates_bad_input_without_echoing_it() {
+        let error = ServerConfig::parse_with_socket(
+            "max_inflight = 'misplaced-value'",
+            PathBuf::from("/gateway.sock"),
+        )
+        .unwrap_err();
+        assert!(!error.contains("misplaced-value"));
+        assert!(error.contains("byte 15"));
     }
 
     #[test]
