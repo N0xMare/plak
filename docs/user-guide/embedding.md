@@ -194,8 +194,8 @@ Store and workspace paths must not pass through a symlink; the store refuses
 them as storage unavailable. On macOS, `/tmp` and `/var` (and so the default
 temporary directory) are symlinks: canonicalize such a path first, as the
 examples do with `std::fs::canonicalize`.
-This runtime opens only **epoch 43** stores. It does not migrate earlier
-stores, and hosted exports from before this cut cannot restore those
+This runtime writes **epoch 44** and upgrades epoch 43 in place. It refuses
+earlier stores, and hosted exports from before epoch 43 cannot restore those
 sessions. A `SessionLocator` identifies a session in its store, not a portable
 copy. See [persisted versions](../spec/00-overview.md#persisted-versions).
 

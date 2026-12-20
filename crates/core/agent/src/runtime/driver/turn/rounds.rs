@@ -424,7 +424,7 @@ impl Driver {
                 provider_operation,
                 Ok(&response),
                 last_round_usage,
-                RoundDecision::ToolBatch,
+                RoundDecision::ToolBatch(self.observation_budget),
             )
             .await?;
             command

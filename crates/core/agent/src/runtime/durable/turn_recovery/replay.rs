@@ -52,7 +52,7 @@ pub(super) fn completed_tool_batch(
     let DurableOperationKind::Provider { attempt_id, .. } = record.kind() else {
         return None;
     };
-    (record.completed() && outcome.decision == RoundDecision::ToolBatch).then_some(*attempt_id)
+    (record.completed() && outcome.decision.tool_batch_budget().is_some()).then_some(*attempt_id)
 }
 
 /// The round boundary a dispatched root rests on when P is `Finalized` with
@@ -85,7 +85,7 @@ pub(in crate::runtime) fn closing_round_boundary(
         return None;
     }
     let boundary = match outcome.decision {
-        RoundDecision::ToolBatch => RoundBoundary::Tool,
+        RoundDecision::ToolBatch(_) | RoundDecision::Epoch43ToolBatch => RoundBoundary::Tool,
         RoundDecision::Continue => RoundBoundary::Model,
         _ => return None,
     };
@@ -109,10 +109,8 @@ pub(in crate::runtime) fn closing_round_boundary(
 pub(super) fn retained_round(record: &LedgerOperation) -> bool {
     record.is_folded()
         && provider_outcome(record).is_some_and(|outcome| {
-            matches!(
-                outcome.decision,
-                RoundDecision::ToolBatch | RoundDecision::Continue
-            )
+            outcome.decision.tool_batch_budget().is_some()
+                || outcome.decision == RoundDecision::Continue
         })
 }
 

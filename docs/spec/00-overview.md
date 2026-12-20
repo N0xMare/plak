@@ -176,20 +176,21 @@ Backward compatibility is not preserved outside the rules below.
 Remove obsolete paths rather than add compatibility layers, fallbacks or
 migrations. Unshipped APIs and databases have no compatibility claim.
 
-This build admits only runtime format epoch **43**. The latest release,
-0.0.7, writes epoch 40. Its sessions cannot cross this cut: the history
+This build reads runtime format epochs **43 and 44** and writes **44**.
+The latest release, 0.0.7, writes epoch 40. Its sessions cannot cross the
+epoch-43 cut: the history
 and binding encodings changed (chapter 02 §2.5.1).
 
 | Store | Owner | Current version |
 | --- | --- | --- |
-| Runtime session store, including the change feed: a SQLite file the caller names natively, a Line object's storage when hosted | Plakous | row schema **30**, format epoch **43**, context codec **5** |
+| Runtime session store, including the change feed: a SQLite file the caller names natively, a Line object's storage when hosted | Plakous | row schema **30**, format epoch **44**, context codec **5** |
 | Session export document | hosted Home and `plak` | writes **16**; admits **16** and **15** by envelope; Home restores **16** only |
 | Hosted Home, Tree and Line stores and the object protocol (preview) | `plakd-core` | admission row per object; two-phase revisions |
 
 Bump the runtime format epoch only when persisted runtime encoding changes,
 not on a release or protocol cadence. Epoch 43 is the last declared runtime
-format cut. The runtime admits only an epoch-43 store and refuses an
-epoch-42 or older one as unsupported; older stores need offline migration. Between
+format cut. Open advances epoch 43 to 44 in place and refuses an
+epoch-42 or older store as unsupported; older stores need offline migration. Between
 cuts, read the current and immediately previous epochs in place. Batch
 incompatible stored-format changes into declared cuts. Running host
 upgrades stay within a cut. Only a cut that preserves the history and

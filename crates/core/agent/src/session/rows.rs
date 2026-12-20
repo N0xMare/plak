@@ -1,4 +1,4 @@
-//! Epoch-43 rows: what one session's store holds and the deltas one commit
+//! Runtime rows: what one session's store holds and the deltas one commit
 //! applies. Every value is plain data the store writes and reads back
 //! without interpreting history, provider state or recovery decisions; an
 //! operation phase's body is the typed phase the agent encodes.
@@ -14,7 +14,7 @@ use crate::control::CommandId;
 use crate::feed::{FeedSeq, FeedTail};
 
 /// Runtime format epoch of the row store.
-pub const ROW_FORMAT_EPOCH: u32 = 43;
+pub const ROW_FORMAT_EPOCH: u32 = 44;
 /// The oldest runtime format epoch this build reads in place. A store of an
 /// older epoch is refused; its settled sessions cross by export and import.
 pub const OLDEST_ROW_FORMAT_EPOCH: u32 = 43;

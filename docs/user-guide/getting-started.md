@@ -16,7 +16,8 @@ Choose a path before installing:
   gateway. See the [security model](known-limits-and-security-model.md).
 
 Upgrading? This checkout uses wire protocol 14, runner protocol 11 and
-runtime epoch 43. Older stores and their exports cannot cross this cut.
+runtime epoch 44. It upgrades epoch 43 in place. Older stores and their
+exports cannot cross the epoch-43 cut.
 Read [persisted versions](../spec/00-overview.md#persisted-versions) and
 [runner upgrades](runners.md#versions-and-channels) first.
 

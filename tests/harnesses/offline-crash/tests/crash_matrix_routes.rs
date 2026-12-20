@@ -1743,19 +1743,45 @@ fn direct_route_reopens_at_turn_and_effect_boundaries() -> TestResult {
     )
 }
 
+fn traced_run(pilot: &Fixture) -> TestResult<(Vec<Value>, Vec<Value>)> {
+    let trace = pilot.root.path().join("commit-trace.jsonl");
+    CrashChild::spawn_with_trace(pilot, Mode::Run, Cut::None, Some((&trace, None)))?
+        .wait_success(Instant::now() + CHILD_DEADLINE)?;
+    let items = match read_reply(&pilot.command.reply)? {
+        Some(ChildReply::Finished { items, .. }) => items,
+        Some(ChildReply::Failed { message }) => return Err(message.into()),
+        _ => return Err("traced pilot did not finish".into()),
+    };
+    let commits = BufReader::new(File::open(trace)?)
+        .lines()
+        .map(|line| -> TestResult<Value> { Ok(serde_json::from_str(&line?)?) })
+        .collect::<TestResult<Vec<_>>>()?;
+    Ok((items, commits))
+}
+
+fn effect_cuts(commits: &[Value], state: &str) -> TestResult<Vec<u64>> {
+    let class = Value::from(format!("change:effect:{state}"));
+    commits
+        .iter()
+        .filter(|row| {
+            row["classes"]
+                .as_array()
+                .is_some_and(|classes| classes.contains(&class))
+        })
+        .map(|row| {
+            row["store_ordinal"]
+                .as_u64()
+                .ok_or_else(|| "missing trace ordinal".into())
+        })
+        .collect()
+}
+
 #[test]
 fn parallel_effect_claims_publish_as_one_crash_fence() -> TestResult {
     use plakous_offline_crash_harness::ledger_signature::inspect_ledger;
 
     let pilot = Fixture::new(Scenario::ParallelEffects)?;
-    let trace = pilot.root.path().join("commit-trace.jsonl");
-    CrashChild::spawn_with_trace(&pilot, Mode::Run, Cut::None, Some((&trace, None)))?
-        .wait_success(Instant::now() + CHILD_DEADLINE)?;
-    match read_reply(&pilot.command.reply)? {
-        Some(ChildReply::Finished { .. }) => {}
-        Some(ChildReply::Failed { message }) => return Err(message.into()),
-        _ => return Err("parallel-effect pilot did not finish".into()),
-    }
+    let (_, commits) = traced_run(&pilot)?;
     let (pilot_evidence, _) = pilot.evidence()?;
     assert_unique_dispatch_with_effect_limit(&pilot_evidence, 3)?;
     assert_eq!(
@@ -1765,25 +1791,10 @@ fn parallel_effect_claims_publish_as_one_crash_fence() -> TestResult {
             .count(),
         3
     );
-    let commits = BufReader::new(File::open(trace)?)
-        .lines()
-        .map(|line| -> TestResult<Value> { Ok(serde_json::from_str(&line?)?) })
-        .collect::<TestResult<Vec<_>>>()?;
-
     for state in ["prepared", "claimed", "dispatched"] {
-        let class = Value::from(format!("change:effect:{state}"));
-        let cuts = commits
-            .iter()
-            .filter(|row| {
-                row["classes"]
-                    .as_array()
-                    .is_some_and(|classes| classes.contains(&class))
-            })
-            .collect::<Vec<_>>();
+        let cuts = effect_cuts(&commits, state)?;
         assert_eq!(cuts.len(), 1, "{state} must publish the whole group");
-        let ordinal = cuts[0]["store_ordinal"]
-            .as_u64()
-            .ok_or("missing trace ordinal")?;
+        let ordinal = cuts[0];
         let fixture = Fixture::new(Scenario::ParallelEffects)?;
         let path = fixture.root.path().join("commit-trace.jsonl");
         CrashChild::spawn_with_trace(&fixture, Mode::Run, Cut::None, Some((&path, Some(ordinal))))?
@@ -1863,9 +1874,85 @@ fn a_cut_inside_a_running_process_session_is_abandoned_and_the_orphan_is_reporte
     )
 }
 
+fn second_growth_result(items: Vec<Value>) -> TestResult<String> {
+    let item: ConversationItem = serde_json::from_value(
+        items
+            .into_iter()
+            .filter(|item| item["blocks"][0].get("ToolResult").is_some())
+            .nth(1)
+            .ok_or("missing second result")?,
+    )?;
+    let [ContentBlock::ToolResult(result)] = item.blocks() else {
+        return Err("missing tool result".into());
+    };
+    let [ToolResultPart::Text(text)] = result.parts() else {
+        return Err("expected text".into());
+    };
+    Ok(text.text().to_owned())
+}
+
+/// The epoch-43 Growth child killed at the second effect settlement, with
+/// the WAL checkpointed. Its host workspace identity cannot move with the
+/// file, so inspect the exact reopen verdict before workspace revalidation.
+#[tokio::test]
+async fn epoch_43_growth_opens_in_place_without_a_recorded_allowance() -> TestResult {
+    use plakous::sessions::rehearsal::{OfflineReopenOutcome, inspect};
+    use std::os::unix::fs::OpenOptionsExt;
+    let fixture = Fixture::new(Scenario::Growth)?;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&fixture.command.database)?
+        .write_all(include_bytes!("fixtures/epoch-43/growth.sqlite3"))?;
+    let metadata = || {
+        rusqlite::Connection::open(&fixture.command.database)?.query_row(
+            "SELECT format_epoch, generation, session_id || '/' || branch_id || '/' || head FROM store_meta, sessions",
+            [],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?)),
+        )
+    };
+    let (epoch, generation, head) = metadata()?;
+    assert_eq!(epoch, 43);
+    for next in [generation + 1, generation + 2] {
+        let sessions = AgentSessions::new(SessionBackend::sqlite(&fixture.command.database)?)?;
+        let (inspection, _) = inspect(&sessions, head.parse()?).await?;
+        assert_eq!(
+            inspection.outcome,
+            OfflineReopenOutcome::RecoversAbandonedTurn
+        );
+        assert_eq!(metadata()?, (44, next, head.clone()));
+    }
+    Ok(())
+}
+
 #[test]
 fn clipped_growth_survives_reopen_without_replaying_the_effect() -> TestResult {
-    let complete = complete_history(Scenario::Growth)?;
+    let pilot = Fixture::new(Scenario::Growth)?;
+    let (complete, commits) = traced_run(&pilot)?;
+    let (evidence, fold) = pilot.evidence()?;
+    assert_no_duplicate_dispatch(&evidence)?;
+    assert_no_duplicate_dispatch(&fold)?;
+    let recovered = |state: &str| -> TestResult<String> {
+        let ordinal = *effect_cuts(&commits, state)?
+            .get(1)
+            .ok_or_else(|| format!("missing second {state} cut"))?;
+        let fixture = Fixture::new(Scenario::Growth)?;
+        let path = fixture.root.path().join("commit-trace.jsonl");
+        CrashChild::spawn_with_trace(&fixture, Mode::Run, Cut::None, Some((&path, Some(ordinal))))?
+            .wait_for_trace_kill()?;
+        let before = fixture.evidence()?;
+        let Report::Abandoned { items, .. } = probe(&fixture)? else {
+            return Err(format!("growth {state} cut did not abandon").into());
+        };
+        assert_eq!(before, fixture.evidence()?);
+        second_growth_result(items)
+    };
+    let folded = recovered("folded")?;
+    assert!(folded.contains("bytes omitted from the middle of this output"));
+    let completed = recovered("completed")?;
+    assert_eq!(completed.len(), folded.len());
+    assert_eq!(completed, folded);
     let text = serde_json::to_string(&complete)?;
     assert!(text.contains("bytes omitted from the middle of this output"));
     assert!(text.contains(PLACEHOLDER_MARKER));

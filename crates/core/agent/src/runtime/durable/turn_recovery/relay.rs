@@ -176,7 +176,8 @@ pub(in crate::runtime) async fn recover_relay_round(
             });
             let (decision, result) = match classification {
                 Ok(RoundDisposition::ToolsRequested(_)) => (
-                    RoundDecision::ToolBatch,
+                    // A reattached batch closes without admitting any tool output.
+                    RoundDecision::ToolBatch(super::ObservationBudget::new(0, None)),
                     ProviderAttemptResult::Response(*response),
                 ),
                 Ok(RoundDisposition::Terminal) if steering.is_empty() => (

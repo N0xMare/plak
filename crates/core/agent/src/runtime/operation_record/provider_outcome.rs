@@ -2,6 +2,7 @@
 //! attempt returned and what the driver decided on it, written as that
 //! attempt's terminal evidence.
 
+use crate::runtime::observation::budget::ObservationBudget;
 use crate::runtime::terminal::DurableAgentError;
 use crate::runtime::{ContextOverflowRemedy, OperationId};
 use plakous_model::{
@@ -52,20 +53,33 @@ pub(in crate::runtime) enum RoundDecision {
     Terminal,
     FailTurn(FailTurnShape),
     Continue,
-    ToolBatch,
+    #[serde(rename = "ToolBatchWithBudget")]
+    ToolBatch(ObservationBudget),
+    #[serde(rename = "ToolBatch")]
+    Epoch43ToolBatch,
     RetryOutputLimit,
     RetryContentFilter,
     OverflowFold,
 }
 
 impl RoundDecision {
+    pub(in crate::runtime) fn tool_batch_budget(&self) -> Option<ObservationBudget> {
+        match self {
+            Self::ToolBatch(budget) => Some(*budget),
+            // Epoch 43 recorded no starting allowance. Only those batches
+            // retain the previous recovery rule until the next format cut.
+            Self::Epoch43ToolBatch => Some(ObservationBudget::default()),
+            _ => None,
+        }
+    }
+
     /// The decision's stored variant name.
     pub(in crate::runtime) const fn name(&self) -> &'static str {
         match self {
             Self::Terminal => "Terminal",
             Self::FailTurn(_) => "FailTurn",
             Self::Continue => "Continue",
-            Self::ToolBatch => "ToolBatch",
+            Self::ToolBatch(_) | Self::Epoch43ToolBatch => "ToolBatch",
             Self::RetryOutputLimit => "RetryOutputLimit",
             Self::RetryContentFilter => "RetryContentFilter",
             Self::OverflowFold => "OverflowFold",
@@ -134,7 +148,9 @@ impl ProviderOutcome {
         let response = matches!(self.result, ProviderAttemptResult::Response(_));
         match self.decision {
             RoundDecision::Terminal => response && self.steering.is_empty(),
-            RoundDecision::Continue | RoundDecision::ToolBatch => response,
+            RoundDecision::Continue
+            | RoundDecision::ToolBatch(_)
+            | RoundDecision::Epoch43ToolBatch => response,
             RoundDecision::RetryOutputLimit
             | RoundDecision::RetryContentFilter
             | RoundDecision::OverflowFold => !response,
@@ -243,7 +259,7 @@ pub(in crate::runtime) mod test_support {
             Ok(response) => (
                 ProviderAttemptResult::Response(response.clone()),
                 if asks_for_tools(response) {
-                    RoundDecision::ToolBatch
+                    RoundDecision::ToolBatch(super::ObservationBudget::new(8192, None))
                 } else {
                     RoundDecision::Terminal
                 },

@@ -139,8 +139,9 @@ for workspace machines. `plakous-runner` defines the portable protocol;
 `plakd-runner` owns the native daemon, uplink and `git`/`jj` workspaces.
 See [runner upgrades and shutdown](docs/user-guide/runners.md#versions-and-channels).
 
-The runtime opens only **epoch 43** stores. Older sessions cannot cross this
-format cut, even by export and import. Check the
+The runtime writes **epoch 44** and upgrades epoch 43 in place. Sessions
+from before epoch 43 cannot cross the format cut, even by export and
+import. Check the
 [persisted versions](docs/spec/00-overview.md#persisted-versions) before
 upgrading. Releases in the `0.0.x` series make no general compatibility promise.
 

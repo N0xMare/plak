@@ -429,17 +429,18 @@ async fn completed_rounds_record_tool_batch_continue_and_terminal_at_stream_end(
     let result = turn.result().await?;
     assert!(matches!(result.outcome(), TurnResultOutcome::Completed(_)));
     let outcomes = committed_round_outcomes(&store, turn_id)?;
-    assert_eq!(
+    assert!(matches!(
         outcomes
             .iter()
-            .map(|outcome| outcome.decision.clone())
-            .collect::<Vec<_>>(),
+            .map(|outcome| &outcome.decision)
+            .collect::<Vec<_>>()
+            .as_slice(),
         [
-            RoundDecision::ToolBatch,
+            RoundDecision::ToolBatch(_),
             RoundDecision::Continue,
-            RoundDecision::Terminal,
+            RoundDecision::Terminal
         ]
-    );
+    ));
     assert_eq!(
         outcomes
             .iter()
@@ -482,7 +483,7 @@ async fn a_restored_frame_resumes_with_the_budgets_its_decision_recorded() -> Te
     let frame_budgets = decode_restored_continuation(&parked)?.budgets;
     let paused = round_outcomes(&parked, turn_id)?;
     assert_eq!(paused.len(), 1);
-    assert_eq!(paused[0].decision, RoundDecision::ToolBatch);
+    assert!(matches!(paused[0].decision, RoundDecision::ToolBatch(_)));
     assert_eq!(paused[0].budgets, frame_budgets);
     assert_eq!(frame_budgets.model_rounds, 1);
 
@@ -504,7 +505,10 @@ async fn a_restored_frame_resumes_with_the_budgets_its_decision_recorded() -> Te
             .iter()
             .map(|outcome| (outcome.decision.clone(), outcome.budgets.model_rounds))
             .collect::<Vec<_>>(),
-        [(RoundDecision::ToolBatch, 1), (RoundDecision::Terminal, 2)],
+        [
+            (paused[0].decision.clone(), 1),
+            (RoundDecision::Terminal, 2)
+        ],
         "the restored driver counts on from the frame's budgets"
     );
     agent.shutdown().await?;

@@ -233,7 +233,9 @@ pub(in crate::runtime::durable) async fn cut_text_turn(
                 // response does not validate, and the fixture keeps the
                 // original record to prove recovery refuses it.
                 if matches!(extra, ExtraCall::LocalRequested) {
-                    outcome.decision = RoundDecision::ToolBatch;
+                    outcome.decision = RoundDecision::ToolBatch(
+                        crate::runtime::observation::budget::ObservationBudget::new(0, None),
+                    );
                 }
             }
             Ok(LedgerOperation::new(Operation::Attempt(attempt)))

@@ -388,12 +388,8 @@ fn abandoned_round(
     let Some((provider, outcome)) = replay::newest_decision(ledger, turn) else {
         return Ok(None);
     };
-    if !provider.completed()
-        || !matches!(
-            outcome.decision,
-            RoundDecision::ToolBatch | RoundDecision::Continue
-        )
-    {
+    let batch = outcome.decision.tool_batch_budget();
+    if !provider.completed() || (batch.is_none() && outcome.decision != RoundDecision::Continue) {
         return Ok(None);
     }
     let corrupt = || AgentError::from_store(SessionStoreError::corrupt());
@@ -402,7 +398,7 @@ fn abandoned_round(
         return Ok(None);
     }
     let mut items = response.output().to_vec();
-    if outcome.decision == RoundDecision::ToolBatch {
+    if let Some(starting_budget) = batch {
         use crate::runtime::continuation::{ContinuationToolSlot, decision_frame};
 
         let DurableOperationKind::Provider { attempt_id, .. } = provider.kind() else {
@@ -449,7 +445,7 @@ fn abandoned_round(
         if frame.is_some_and(|frame| frame.provider_operation.0 != provider.operation_id()) {
             return Err(corrupt());
         }
-        let mut budget = frame.map_or_default(|frame| frame.observation_budget);
+        let mut budget = frame.map_or(starting_budget, |frame| frame.observation_budget);
         for (index, (call, effect)) in calls.into_iter().zip(effects).enumerate() {
             let slot = frame.map(|frame| &frame.slots[index]);
             items.push(match slot {

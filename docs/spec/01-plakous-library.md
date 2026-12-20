@@ -560,7 +560,8 @@ The runtime schema is independent of SQLite and portable export versions
 (chapter 00); its format epoch and schema revision are `ROW_FORMAT_EPOCH` and
 `ROW_SCHEMA_REVISION` (`crates/core/agent/src/session/rows.rs`). Product
 session and tree state live in the host's object stores, not canonical
-runtime authority (chapter 02, Section 2.2). An epoch-42 or older store is
+runtime authority (chapter 02, Section 2.2). Open advances epoch 43 to 44
+in the transaction that takes the writer generation. An epoch-42 or older store is
 refused as `UnsupportedSchema`. Settled sessions can cross a cut by export
 and import only within the same hosted home and only if the history and
 binding encodings remain compatible. Home refuses version 15 documents and
@@ -735,6 +736,12 @@ closes it at the turn boundary in one commit, under the Recovery reserve:
   a lost owner from one that released the turn. With
   `closing_effect_decision_barriers(cause)`, it closes the guarded effect as
   not started if it can abandon the turn; otherwise it restores the decision.
+
+Before the first tool runs, the batch records its starting observation
+allowance after the round's usage refresh. Recovery keeps the latest decision
+frame's clipped results and remaining allowance. Without a frame it spends
+the recorded starting allowance in call order. Only epoch-43 batches lack
+that allowance and recover without a batch limit when no frame exists.
 
 The terminal is `Cancelled` with the strongest closure claim, in order
 `RunningTool`, `ModelRequest`, `CompactionNotApplied`, `ToolRoundCompleted`,
@@ -4521,7 +4528,7 @@ the Lark grammars. The pragma parser is adapted from upstream Codex
 ### 9.2 Retired local composition
 
 The native agent has no programmatic-composition driver: every tool call is a
-Direct call. No epoch-43 store holds a composition operation, an interpreter
+Direct call. No supported store holds a composition operation, an interpreter
 observation or a composition marker, because composition was retired before
 the epoch-42 cut and older stores are refused in place (chapter 00), so the
 agent decodes none of them. The feed and event views retain

@@ -1,4 +1,4 @@
-//! Epoch-43 row store conformance, run against the native store.
+//! Row store conformance, run against the native store.
 
 use std::error::Error;
 use std::num::NonZeroUsize;
@@ -189,7 +189,7 @@ fn schema_is_twelve_strict_tables_six_indexes_and_no_triggers() -> TestResult {
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?;
-    assert_eq!(meta, (43, 30, 1));
+    assert_eq!(meta, (44, 30, 1));
     Ok(())
 }
 
@@ -242,6 +242,25 @@ fn refused_with_pending_wal(sql: &str) -> TestResult {
 fn a_current_header_with_a_legacy_table_is_refused_unchanged() -> TestResult {
     refused_with_pending_wal("DROP TABLE store_meta; CREATE TABLE runtime_objects (id INTEGER);")?;
     refused_with_pending_wal("CREATE TABLE runtime_objects (id INTEGER);")
+}
+
+#[test]
+fn refusing_epoch_42_does_not_switch_a_rollback_journal_store_to_wal() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("runtime.sqlite3");
+    drop(file_store(dir.path())?);
+    Connection::open(&path)?.execute_batch(
+        "PRAGMA journal_mode = DELETE;
+         PRAGMA ignore_check_constraints = ON;
+         UPDATE store_meta SET format_epoch = 42;",
+    )?;
+    let before = std::fs::read(&path)?;
+    refused(
+        SqliteRowStore::open(&path, limits()),
+        SessionStoreError::UnsupportedSchema,
+    )?;
+    assert!(before == std::fs::read(path)?);
+    Ok(())
 }
 
 /// N13: an epoch-42 store, and an epoch-42 meta row under this revision's

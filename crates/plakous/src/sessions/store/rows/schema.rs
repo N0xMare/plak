@@ -1,4 +1,4 @@
-//! The epoch-43 schema, its bootstrap and the writer fence.
+//! The row schema, its bootstrap and the writer fence.
 
 use plakous_agent::internal::SessionStoreError;
 use plakous_agent::internal::rows::{
@@ -24,7 +24,7 @@ CREATE TABLE store_meta (
   deleting     INTEGER NOT NULL DEFAULT 0 CHECK (deleting IN (0, 1)),
   pruning      INTEGER NOT NULL DEFAULT 0 CHECK (pruning >= 0)
 ) STRICT;
-INSERT INTO store_meta (id, format_epoch, schema_rev, generation) VALUES (1, 43, 30, 0);
+INSERT INTO store_meta (id, format_epoch, schema_rev, generation) VALUES (1, 44, 30, 0);
 
 CREATE TABLE sessions (
   session_id      TEXT PRIMARY KEY,
@@ -243,8 +243,8 @@ pub(in crate::sessions::store) fn bootstrap<C: Sql>(
         check_format(c)?;
         exactly_one(exec(
             c,
-            "UPDATE store_meta SET generation = generation + 1 WHERE id = 1",
-            bind![],
+            "UPDATE store_meta SET format_epoch = ?1, generation = generation + 1 WHERE id = 1",
+            bind![i64::from(ROW_FORMAT_EPOCH)],
         )?)?;
         let generation = one(c, "SELECT generation FROM store_meta WHERE id = 1", bind![], |row| {
             row.get::<_, i64>(0)
@@ -311,7 +311,7 @@ fn admit_seed<C: Sql>(c: &C, seed: Option<&str>) -> Result<Option<String>> {
     Ok(Some(seed.to_owned()))
 }
 
-/// The first statement of every write: the store is still at epoch 43 and
+/// The first statement of every write: the store is still at the writer epoch and
 /// no later open took the writer generation.
 pub(super) fn require_writer_epoch<C: Sql>(c: &C, generation: u64) -> Result<()> {
     let (epoch, current) = one(

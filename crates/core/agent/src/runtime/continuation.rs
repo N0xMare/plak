@@ -16,7 +16,7 @@ pub(super) use rehydrate::terminal_record_for_command;
 
 use crate::runtime::config::{AgentConfig, RUNTIME_COMPONENT_CODEC_REVISION};
 use crate::runtime::control::{actor_command_effect, control_error_from_durable};
-use crate::runtime::operation_record::{RoundDecision, TurnBudgets, provider_outcome};
+use crate::runtime::operation_record::{TurnBudgets, provider_outcome};
 use crate::runtime::terminal::{DurableTerminalResultRecord, TerminalRecordRejection};
 use crate::runtime::{CommandLedgerEntry, OperationId, ToolPresentation};
 use crate::tool_runtime::ToolRuntime;

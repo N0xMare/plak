@@ -377,7 +377,7 @@ async fn cold_recovery_uses_the_fenced_transmission_without_another_send() -> Te
                 if matches!(cut, Cut::ToolBatch | Cut::Continue) {
                     assert!(matches!(
                         outcome.decision,
-                        crate::runtime::operation_record::RoundDecision::ToolBatch
+                        crate::runtime::operation_record::RoundDecision::ToolBatch(_)
                             | crate::runtime::operation_record::RoundDecision::Continue
                     ));
                 }

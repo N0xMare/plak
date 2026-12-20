@@ -1,9 +1,9 @@
 use super::{
     AgentError, AgentErrorKind, AwaitEffectDecisionV1, ContinuationBindingReference,
     ContinuationToolSlot, DriverState, DurableCommandDisposition, DurableOperationKind,
-    ModelOperationRoot, RecoveryAction, RoundDecision, RuntimeContinuation, RuntimeLifecycle,
-    RuntimeWorkingRoot, SessionStoreError, WorkingProjection, WorkingRecoveryPhase,
-    provider_outcome, restore_frame_plan,
+    ModelOperationRoot, RecoveryAction, RuntimeContinuation, RuntimeLifecycle, RuntimeWorkingRoot,
+    SessionStoreError, WorkingProjection, WorkingRecoveryPhase, provider_outcome,
+    restore_frame_plan,
 };
 use crate::runtime::operation_record::OperationClass;
 
@@ -132,7 +132,7 @@ pub(in crate::runtime) fn decision_frame<'a>(
             outcome.response().is_some_and(|response| {
                 response.plan_digest() == frame.provider_plan_digest
                     && response.validate_for_commit().is_ok()
-            }) && outcome.decision == RoundDecision::ToolBatch
+            }) && outcome.decision.tool_batch_budget().is_some()
         })
     {
         return Err(AgentError::from_store(SessionStoreError::corrupt()));

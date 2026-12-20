@@ -196,7 +196,7 @@ pub mod internal {
         StoreBoundUsage, StoreCapacityBound, StoreFuture, StoreInvalidReason, StoreReclaimMode,
         StoreReclaimReport, StoreUsage,
     };
-    /// The epoch-43 row store port and its rows.
+    /// The runtime row store port and its rows.
     pub mod rows {
         pub use crate::session::row_store::*;
         pub use crate::session::rows::*;

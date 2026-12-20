@@ -119,7 +119,8 @@ FTS5 index `home_history_fts` and the read-only views `sessions_v`,
 `history_turns_v` and `usage_events_v`; revision 4 records when a control
 request settled and adds `home_wire_ticket` and `home_wire_upload`;
 revision 5 keeps the lines' MCP tool listings. The session store is the
-facade's epoch-43 row store. Epoch 43 is the last declared format cut: a line
+facade's epoch-44 row store; open upgrades epoch 43 in place. Epoch 43 is
+the last declared format cut: a line
 whose session store is from an earlier epoch is refused before admission,
 never migrated, and answers every delivery fenced; each activation's open
 takes the next writer
@@ -569,4 +570,3 @@ revision is refused. Each bump is **forward-only**:
 once an object activates on a newer Worker, an older Worker that reads only an
 earlier revision refuses to open its storage until rolled forward again. Keep
 a settings export before deploying a schema bump.
-

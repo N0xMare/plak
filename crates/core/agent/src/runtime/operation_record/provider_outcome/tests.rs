@@ -58,7 +58,7 @@ fn every_decision_round_trips_through_its_exact_canonical_bytes() -> TestResult 
         ),
         (
             ProviderAttemptResult::Response(response()?),
-            RoundDecision::ToolBatch,
+            RoundDecision::ToolBatch(ObservationBudget::new(4096, Some(2048))),
         ),
         (
             ProviderAttemptResult::Failure(failure(ModelErrorKind::ContextLimit)?),
@@ -108,7 +108,7 @@ fn an_incoherent_decision_is_corrupt() -> TestResult {
         ),
         (
             ProviderAttemptResult::Failure(failure(ModelErrorKind::Protocol)?),
-            RoundDecision::ToolBatch,
+            RoundDecision::ToolBatch(ObservationBudget::new(4096, Some(2048))),
             Vec::new(),
         ),
         (
@@ -157,10 +157,11 @@ fn an_incoherent_decision_is_corrupt() -> TestResult {
 /// silent re-pin.
 #[test]
 fn one_record_per_decision_has_frozen_bytes() -> TestResult {
-    const GOLDEN: [&str; 7] = [
+    const GOLDEN: [&str; 8] = [
         "0c9aacd9297418d9f4eb528791c1c99a893d32d76e1ae4ebba92860c5815a762",
         "a6d06eeab406ef75bb9026186c463e066576f88b7eced76008ab8f05bd921341",
         "c35bf1a7074af848c05a06ff8407a7a9d1658d5453b062fc176803766d4cca50",
+        "a898a6d12e70a2b4495d204ec3fb14f747d9a09a0ae612a43e64edc6146a9011",
         "d37a799e3a336c1608f8b93905cbdd2e81f0fd2d154c0d53233248df5e113c4c",
         "d55ace338052b453bd33672f799deaebe84d7d47ce5b3e454cd0be64b0e891e6",
         "0b8c0d558fd5834e69a5c92017d09964acc0d74cf8d75f8c854ebc955bf1efea",
@@ -183,7 +184,11 @@ fn one_record_per_decision_has_frozen_bytes() -> TestResult {
         ),
         (
             ProviderAttemptResult::Response(response()?),
-            RoundDecision::ToolBatch,
+            RoundDecision::Epoch43ToolBatch,
+        ),
+        (
+            ProviderAttemptResult::Response(response()?),
+            RoundDecision::ToolBatch(ObservationBudget::new(4096, Some(2048))),
         ),
         (
             ProviderAttemptResult::Failure(failure(ModelErrorKind::ContextLimit)?),
