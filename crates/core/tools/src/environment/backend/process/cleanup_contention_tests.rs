@@ -538,26 +538,36 @@ fn join_all_terminates_a_running_free_child_and_retains_the_contended_child()
 
 /// The session limit fits macOS's default soft open-file limit of 256: a
 /// session whose wake pipe would leave too little room polls instead, so no
-/// start is refused for want of descriptors. It lowers this process's limit,
-/// so it runs in the serial lane, one test per process.
+/// start is refused for want of descriptors. Only the child lowers its limit
+/// so parallel libtest workers cannot spend the same descriptor budget.
 #[test]
 fn the_session_limit_fits_a_256_descriptor_soft_limit() -> Result<(), TestError> {
     use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
-    struct Restore(Rlimit);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            let _ = setrlimit(Resource::Nofile, self.0);
-        }
+    const CHILD: &str = "PLAKOUS_NOFILE_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let output = Command::new(std::env::current_exe()?)
+            .arg("--exact")
+            .arg(concat!(
+                "environment::backend::process::cleanup_contention_tests::",
+                "the_session_limit_fits_a_256_descriptor_soft_limit"
+            ))
+            .env(CHILD, "1")
+            .output()?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Ok(());
     }
 
-    let original = getrlimit(Resource::Nofile);
-    let _restore = Restore(original);
     setrlimit(
         Resource::Nofile,
         Rlimit {
             current: Some(256),
-            maximum: original.maximum,
+            maximum: getrlimit(Resource::Nofile).maximum,
         },
     )?;
     let (_workspace, sessions) = sessions(120)?;
