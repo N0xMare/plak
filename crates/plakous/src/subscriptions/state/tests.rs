@@ -886,12 +886,10 @@ async fn newer_build_state_is_refused_untouched_until_a_confirmed_replacement()
 
             // The operator's confirmed replacement retires it; login then opens.
             let replaced = subscriptions.replace_newer_build_state(provider).await?;
-            assert!(
-                matches!(
-                    replaced,
-                    NativeAuthStatus::Revoked | NativeAuthStatus::SignedOut
-                ) || matches!(shape, NewerState::Receipt | NewerState::RecoveryMarker),
-                "{label}: {replaced:?}"
+            assert_eq!(
+                replaced,
+                !matches!(shape, NewerState::Receipt | NewerState::RecoveryMarker),
+                "{label}"
             );
             assert_ne!(
                 subscriptions.status(provider).await?.credential(),

@@ -619,11 +619,11 @@ impl GatewayAccounts {
         let pending = self.prepare_login(caller, &parsed, notice_revision, replace_newer);
         // Forget the slot the login prepared.
         self.login = None;
-        let pending = match pending {
+        let (pending, retired_newer) = match pending {
             Ok(pending) => pending,
             Err(refusal) => return refused(refusal),
         };
-        let warning = if pending.replaced_unusable_record() {
+        let warning = if retired_newer || pending.replaced_unusable_record() {
             BoundedText::new("Removed an unusable login locally. The old grant may still be active at the provider.").ok()
         } else {
             None
@@ -687,7 +687,7 @@ impl GatewayAccounts {
         account: &AccountRef,
         notice_revision: &str,
         replace_newer: bool,
-    ) -> Result<PendingNativeLogin, AdminRefusal> {
+    ) -> Result<(PendingNativeLogin, bool), AdminRefusal> {
         let rejected = |_| AdminRefusal::ProviderRejected {};
         let provider =
             subscription_provider(account.vertical()).ok_or(AdminRefusal::ProviderRejected {})?;
@@ -719,15 +719,17 @@ impl GatewayAccounts {
         if !caller.is_local_admin() && matches!(status.stored(), Stored::Unusable) {
             return Err(AdminRefusal::LocalAdminRequired {});
         }
-        if status.credential == Some(NativeAuthStatus::WrittenByNewerBuild) {
+        let retired_newer = if status.credential == Some(NativeAuthStatus::WrittenByNewerBuild) {
             if !replace_newer {
                 return Err(AdminRefusal::WrittenByNewerBuild {});
             }
             self.call_store(account, |subscriptions, provider| async move {
                 subscriptions.replace_newer_build_state(provider).await
             })
-            .map_err(rejected)?;
-        }
+            .map_err(rejected)?
+        } else {
+            false
+        };
         #[cfg(test)]
         if let Some(hook) = tests::AFTER_PREFLIGHT.take() {
             hook();
@@ -746,6 +748,7 @@ impl GatewayAccounts {
                     .await
             }
         })
+        .map(|pending| (pending, retired_newer))
         .map_err(|error| match error {
             AccountError::Subscription(NativeSubscriptionError::AccountReplacementRefused) => {
                 AdminRefusal::LocalAdminRequired {}
@@ -1118,6 +1121,7 @@ mod tests {
         assert!(AFTER_PREFLIGHT.take().is_none());
         assert_eq!(store.load().unwrap(), before);
         assert_eq!(response, refused(AdminRefusal::LocalAdminRequired {}));
+        assert!(local_challenge_warns(&mut accounts, false));
     }
 
     fn seeded_claude(home: &AccountHome) -> (GatewayAccounts, std::path::PathBuf) {
@@ -1136,6 +1140,31 @@ mod tests {
             ),
         ));
         (accounts, path)
+    }
+
+    #[test]
+    fn replacing_a_newer_login_warns_but_replacing_only_a_receipt_does_not() {
+        for receipt_only in [true, false] {
+            let (_dir, home) = crate::tests::home();
+            let (mut accounts, path) = seeded_claude(&home);
+            if receipt_only {
+                std::fs::remove_file(&path).unwrap();
+                let receipt = path
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join("compatibility/claude.json");
+                std::fs::write(
+                    receipt,
+                    br#"{"schema":3,"profile_id":"anthropic.claude.oauth.compat.2099-01-01.r1"}"#,
+                )
+                .unwrap();
+            } else {
+                std::fs::write(path, br#"{"format_version":999}"#).unwrap();
+            }
+            assert_eq!(local_challenge_warns(&mut accounts, true), !receipt_only);
+        }
     }
 
     #[test]
@@ -1166,16 +1195,21 @@ mod tests {
             );
             assert_eq!(response, refused(AdminRefusal::LocalAdminRequired {}));
         }
+        assert!(local_challenge_warns(&mut accounts, false));
+    }
+
+    fn local_challenge_warns(accounts: &mut GatewayAccounts, replace: bool) -> bool {
+        let notice = NativeSubscriptions::notice(NativeProvider::Claude).unwrap();
         let response = accounts.login_start(
             &Principal::LocalAdmin,
             account("claude"),
             notice.notice_revision(),
-            false,
+            replace,
         );
         let AdminResponse::Challenge { warning, .. } = response else {
             panic!("expected a challenge, got {response:?}");
         };
-        assert!(warning.unwrap().as_str().contains("grant"));
+        warning.is_some_and(|text| text.as_str().contains("grant"))
     }
 
     #[test]

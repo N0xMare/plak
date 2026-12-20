@@ -205,7 +205,8 @@ impl NativeSubscriptions {
     /// Replaces a newer build's login state after the operator explicitly
     /// confirmed it: the stored login is retired locally (that build must log
     /// in again), its recovery state is cleared and a newer receipt removed.
-    /// A receipt this build wrote is kept.
+    /// A receipt this build wrote is kept. Returns whether a credential was
+    /// retired, excluding changes to just the receipt or recovery state.
     ///
     /// # Errors
     ///
@@ -213,21 +214,17 @@ impl NativeSubscriptions {
     pub async fn replace_newer_build_state(
         &self,
         provider: NativeProvider,
-    ) -> Result<NativeAuthStatus, NativeSubscriptionError> {
+    ) -> Result<bool, NativeSubscriptionError> {
         route!(provider, {
             let lock = self.acquire_compatibility_lock(provider).await?;
-            if !self.written_by_newer_build_unlocked(provider).await? {
-                let status = self.status_unlocked(provider).await?.credential();
+            let retire = self.offline_credential_unlocked(provider).await?
+                == NativeAuthStatus::WrittenByNewerBuild;
+            if retire {
+                self.logout_local_unlocked(provider).await?;
+            } else if !self.compatibility_written_by_newer_build(provider).await? {
                 lock.verify()?;
-                return Ok(status);
+                return Ok(false);
             }
-            let status = if self.offline_credential_unlocked(provider).await?
-                == NativeAuthStatus::WrittenByNewerBuild
-            {
-                self.logout_local_unlocked(provider).await?
-            } else {
-                self.offline_credential_unlocked(provider).await?
-            };
             lock.verify()?;
             let paths = self.state.clone();
             let notice = Self::notice(provider)?;
@@ -237,7 +234,7 @@ impl NativeSubscriptions {
             })
             .await??;
             lock.verify()?;
-            Ok(status)
+            Ok(retire)
         })
     }
 

@@ -335,33 +335,31 @@ impl NativeSubscriptions {
         )
     }
 
-    /// Login must open even when a prior credential is quarantined / recovery is
-    /// armed — the operator's explicit login is how they heal that state. Retire
-    /// only a quarantined slot or a record this build cannot use (a retired
-    /// payload format or another profile); the latter is announced through
-    /// `replaced_unusable_record`. A healthy credential remains in place until
-    /// the new login commits. Returns whether an unusable record was replaced.
+    /// Recovery can be armed even with no live credential. Clearing just the
+    /// recovery markers must not trigger a warning about a provider grant.
     #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
     async fn retire_unusable_login(
         &self,
         provider: NativeProvider,
         lock: &PrivateFilesystemLock,
     ) -> Result<bool, NativeSubscriptionError> {
-        let retire = match self.status_unlocked(provider).await {
+        let replaced_unusable = match self.status_unlocked(provider).await {
             Ok(status) => match status.credential() {
                 // Only the operator's confirmed replacement may retire it.
                 NativeAuthStatus::WrittenByNewerBuild => {
                     return Err(NativeSubscriptionError::CredentialWrittenByNewerBuild);
                 }
-                NativeAuthStatus::Quarantined => Some(false),
-                NativeAuthStatus::LoginRequired => Some(true),
-                _ => None,
+                NativeAuthStatus::Quarantined => !matches!(
+                    self.offline_credential_unlocked(provider).await?,
+                    NativeAuthStatus::SignedOut | NativeAuthStatus::Revoked
+                ),
+                NativeAuthStatus::LoginRequired => true,
+                _ => return Ok(false),
             },
-            Err(NativeSubscriptionError::CredentialProfileChanged) => Some(true),
+            Err(NativeSubscriptionError::CredentialProfileChanged) => true,
             Err(error) => return Err(error),
         };
-        let replaced_unusable = retire == Some(true);
-        if retire.is_some() {
+        if replaced_unusable {
             let status = self.logout_local_unlocked(provider).await?;
             if !matches!(
                 status,
@@ -369,10 +367,10 @@ impl NativeSubscriptions {
             ) {
                 return Err(NativeSubscriptionError::CredentialUnavailable);
             }
-            let paths = self.state.clone();
-            run_blocking(move || paths.retire_login_recovery(provider)).await??;
-            lock.verify()?;
         }
+        let paths = self.state.clone();
+        run_blocking(move || paths.retire_login_recovery(provider)).await??;
+        lock.verify()?;
         Ok(replaced_unusable)
     }
 }
