@@ -171,17 +171,13 @@ pub async fn serve_socket(
     mut stop: tokio::sync::mpsc::Receiver<()>,
 ) -> Result<(), DaemonError> {
     check_socket_path(socket)?;
-    let directory = socket.parent().unwrap_or_else(|| Path::new("."));
-    private_directory(directory)?;
-    let lock = {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(socket.with_extension("lock"))?
-    };
+    let (parent, name) = socket
+        .parent()
+        .zip(socket.file_name())
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let directory = private_directory(parent)?;
+    let lock =
+        crate::home::open_private_append(&directory, &Path::new(name).with_extension("lock"))?;
     take_lock(&lock, socket).await?;
     // The lock file names its holder, so an operator, `plak-runner stop` or
     // a harness can find the daemon that serves a socket; the lock proves
@@ -201,7 +197,7 @@ pub async fn serve_socket(
     let mut bound = BoundSocket::new(socket);
     set_mode(socket, 0o600)?;
     let endpoint = bound.identify()?;
-    let owner = owner_uid(directory)?;
+    let owner = directory.metadata()?.uid();
     let mut connections = tokio::task::JoinSet::new();
     let mut idle_since: Option<tokio::time::Instant> = None;
     let mut reported_unknown = false;
@@ -476,8 +472,8 @@ pub fn check_socket_path(socket: &Path) -> io::Result<()> {
 
 /// Creates `directory` (mode 0700) or checks an existing one is the
 /// caller's own and closed to everyone else.
-fn private_directory(directory: &Path) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
+fn private_directory(directory: &Path) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::DirBuilderExt as _;
     let mut builder = std::fs::DirBuilder::new();
     builder.mode(0o700);
     match builder.create(directory) {
@@ -485,33 +481,23 @@ fn private_directory(directory: &Path) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
     }
-    let metadata = std::fs::symlink_metadata(directory)?;
-    if !metadata.is_dir() {
-        return Err(io::Error::other(format!(
-            "{} is not a directory",
-            directory.display()
-        )));
-    }
+    let handle = plakous_model::private_fs::open_directory(directory)?;
+    let metadata = handle.metadata()?;
     if metadata.uid() != rustix::process::geteuid().as_raw() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             format!("{} belongs to another user", directory.display()),
         ));
     }
-    if metadata.mode() & 0o077 != 0 {
-        std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))?;
+    if metadata.mode() & 0o7777 != 0o700 {
+        rustix::fs::fchmod(&handle, rustix::fs::Mode::RWXU)?;
     }
-    Ok(())
+    Ok(handle)
 }
 
 fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-}
-
-fn owner_uid(directory: &Path) -> io::Result<u32> {
-    use std::os::unix::fs::MetadataExt as _;
-    Ok(std::fs::metadata(directory)?.uid())
 }
 
 #[cfg(test)]
@@ -740,6 +726,26 @@ mod tests {
         let parent = root.path().join("missing-home");
         assert!(private_directory(&parent.join("run")).is_err());
         assert!(!parent.exists());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn runner_state_refuses_linked_pid_locks() {
+        let root = tempfile::tempdir().unwrap();
+        let socket = root.path().join("s.sock");
+        let lock = socket.with_extension("lock");
+        let target = root.path().join("target");
+        for link in [
+            std::os::unix::fs::symlink::<&Path, &Path>,
+            std::fs::hard_link,
+        ] {
+            std::fs::write(&target, "keep").unwrap();
+            link(&target, &lock).unwrap();
+            let result =
+                serve_socket(service(root.path()), &socket, Duration::ZERO, unstopped()).await;
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+            assert!(result.is_err());
+            std::fs::remove_file(&lock).unwrap();
+        }
     }
 
     #[tokio::test(start_paused = true)]

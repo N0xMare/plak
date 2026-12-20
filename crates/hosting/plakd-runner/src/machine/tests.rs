@@ -309,7 +309,7 @@ fn runner_state_refuses_linked_logs_before_chmod() {
         std::fs::hard_link,
     ] {
         link(&target, &log).unwrap();
-        assert!(open_log(&build).is_err());
+        assert!(home::open_private_append(&build, Path::new("serve.log")).is_err());
         assert_eq!(
             target.metadata().unwrap().permissions().mode() & 0o777,
             0o644

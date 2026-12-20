@@ -422,6 +422,33 @@ pub(crate) fn private_directory(path: &Path, private_root: &Path) -> io::Result<
     Ok(directory)
 }
 
+pub(crate) fn open_private_append(directory: &File, name: &Path) -> io::Result<File> {
+    let mode = Mode::RUSR | Mode::WUSR;
+    let file = fs::openat(
+        directory,
+        name,
+        OFlags::WRONLY
+            | OFlags::CREATE
+            | OFlags::APPEND
+            | OFlags::NOFOLLOW
+            | OFlags::NONBLOCK
+            | OFlags::CLOEXEC,
+        mode,
+    )?;
+    let stat = fs::fstat(&file)?;
+    if stat.st_uid != rustix::process::geteuid().as_raw()
+        || fs::FileType::from_raw_mode(stat.st_mode) != fs::FileType::RegularFile
+        || stat.st_nlink != 1
+    {
+        return Err(io::Error::other(format!(
+            "{} must be an owned single-link regular file",
+            name.display()
+        )));
+    }
+    fs::fchmod(&file, mode)?;
+    Ok(file.into())
+}
+
 pub(crate) fn read_at(directory: &File, name: &Path) -> io::Result<Vec<u8>> {
     let mut file = File::from(fs::openat(
         directory,

@@ -337,7 +337,7 @@ pub(crate) fn start_daemon(
     if edge && cfg!(target_os = "linux") && crate::environment::service_managed() {
         return start_managed_edge_daemon(home, &command);
     }
-    command.stderr(open_log(&build)?);
+    command.stderr(home::open_private_append(&build, Path::new("serve.log"))?);
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         let mut child = tokio::process::Command::from(command).spawn()?;
@@ -354,33 +354,6 @@ pub(crate) fn start_daemon(
             });
         Ok(())
     }
-}
-
-fn open_log(build: &std::fs::File) -> std::io::Result<std::fs::File> {
-    use rustix::fs::{self, FileType, Mode, OFlags};
-    let mode = Mode::RUSR | Mode::WUSR;
-    let log = fs::openat(
-        build,
-        "serve.log",
-        OFlags::WRONLY
-            | OFlags::CREATE
-            | OFlags::APPEND
-            | OFlags::NOFOLLOW
-            | OFlags::NONBLOCK
-            | OFlags::CLOEXEC,
-        mode,
-    )?;
-    let stat = fs::fstat(&log)?;
-    if stat.st_uid != rustix::process::geteuid().as_raw()
-        || FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
-        || stat.st_nlink != 1
-    {
-        return Err(std::io::Error::other(
-            "serve.log must be an owned single-link regular file",
-        ));
-    }
-    fs::fchmod(&log, mode)?;
-    Ok(log.into())
 }
 
 fn start_managed_edge_daemon(
