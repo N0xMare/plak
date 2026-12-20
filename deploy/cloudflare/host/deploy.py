@@ -10,7 +10,9 @@ them. Commands:
     deploy.py deploy  ENV_FILE OUT_TOML [--env preview] [--bundle DIR] [--prebuilt]
 
 `deploy` builds the bundle, checks the rendered config and runs `wrangler
-deploy`. Durable Object code updates stay deferred (the platform default):
+deploy`. `deploy.py deploy` uploads no Worker secrets, so run `deploy.py secrets`
+after creating or rotating `GATEWAY_KEY`, `ACCESS_ADMIN_CLIENT_ID` or `RUNNER_EDGE_KEY`.
+Durable Object code updates stay deferred (the platform default):
 running objects keep the old build until they restart. This tool has no
 immediate-update option; that is an incident action taken by hand.
 

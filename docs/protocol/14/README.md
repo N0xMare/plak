@@ -7,7 +7,7 @@ and the [client](../../../crates/hosting/plakd-wire-types/tests/fixtures/protoco
 and [host](../../../crates/hosting/plakd-wire-types/tests/fixtures/protocol-14-host.jsonl)
 examples are checked offline. The build-independent
 SHA-256 pin is
-`ecd10d72775cf0630448f5d1f1a40d6b948c5811fea7e455d8231f12a5fdad14`.
+`79d1e8defd6db6fa867d0f52de545eccd99b9ac8ebae974a018eb29950ace76f`.
 
 The host requires a protocol 14 Hello. A protocol 13 Hello receives only
 `version_mismatch` naming host version 14; clients that support both

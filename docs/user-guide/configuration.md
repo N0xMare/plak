@@ -80,7 +80,7 @@ range, and refuse the rest when the line is built.
 | `effort` | string or `null` | `none`, `low`, `medium`, `high`, `xhigh`, `max` or `ultra`. The `anthropic` and `xai-api` routes require one the model publishes. |
 | `processing_tier` | string or `null` | Subscription routes only: `null` for Standard, `priority` or `ultrafast`. Must be `null` on API routes and OpenRouter. |
 | `composition` | composition | `direct`, `plakous-default`, `code-mode-js` or `code-mode-py`. `plakous-default` selects `code-mode-js` for models enrolled for Code Mode and `direct` for other models. |
-| `protocol` | `auto`, `chat`, `responses`, `messages` | Must be `auto` except on OpenRouter, whose hosted lines use Chat. |
+| `protocol` | `auto`, `chat`, `responses`, `messages` | OpenRouter supports all three protocols and resolves `auto` to `chat`. Other routes require `auto`. |
 | `description` | string | The card a spawning model reads. |
 | `max_tier` | `read_only`, `mutate` | The template's capability ceiling. |
 | `tools` | array | Optional tools the route serves: `web_search` on every route but `openai-compat`; `web_fetch` on `claude` and `anthropic`; `x_search` on `grok` and `xai-api`; `image_gen` on `codex`, `openai`, `grok` and `xai-api`; `fetch_url` on every route. Any other tool refuses the line. Configure MCP servers and external agents through [`line_tools`](#top-level-keys) or `LINE_TOOLS`. |
@@ -156,7 +156,10 @@ the gateway's `openai-compat` API key.
 ## Deployment variables
 
 On Cloudflare, `deploy.py` renders the Wrangler configuration from an
-owner-private env file outside the checkout. Its docstring lists every key;
+owner-private env file outside the checkout. `deploy.py deploy` uploads no
+Worker secrets, so run `deploy.py secrets` after creating or rotating
+`GATEWAY_KEY`, `ACCESS_ADMIN_CLIENT_ID` or `RUNNER_EDGE_KEY`.
+The script's docstring lists every key;
 production keys start with `PLAK_HOST_` and the preview environment's with
 `PLAK_PREVIEW_`. The ones you will set:
 

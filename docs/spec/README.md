@@ -29,7 +29,7 @@ archive, states current behavior.
   [Testing and evidence](05-testing-and-evidence.md).
 - **canonical history** — durable model-facing conversation authority, distinct
   from displayed text; see [Plakous](01-plakous-library.md).
-- **agent tree** — plakd's composition of isolated Plakous agents, including
+- **agent tree** — Plak's composition of isolated Plakous agents, including
   grants, workspaces and result delivery; see [Orchestration](03-orchestration.md).
 - **admission** — the final pre-dispatch capacity and authority decision; see
   [Plakous](01-plakous-library.md) and [Security](04-security-and-boundaries.md).

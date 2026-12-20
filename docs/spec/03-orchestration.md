@@ -596,7 +596,7 @@ unless retrying an unsettled adoption; all failed retries of an unsettled
 adoption retain its hold and provenance, including conflict or changed
 target. Inspect and close, not blind replay.
 
-Follow [Git isolation](04-security-and-boundaries.md#26-plakds-own-git-steps)
+Follow [Git isolation](04-security-and-boundaries.md#26-plaks-own-git-steps)
 for supported Git, attribute/filter refusal and neutral subprocess
 environment. Product Git runs without prompts, hooks, helpers, fsmonitor or
 external diff. It uses private scratch and kills the process group at the

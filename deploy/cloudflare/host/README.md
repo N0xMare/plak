@@ -117,7 +117,8 @@ storage is revision 5: revision 2 adds `home_session_override`,
 `home_usage_event` and `home_blob`; revision 3 adds `home_history_turn`, its
 FTS5 index `home_history_fts` and the read-only views `sessions_v`,
 `history_turns_v` and `usage_events_v`; revision 4 records when a control
-request settled; revision 5 keeps the lines' MCP tool listings. The session store is the
+request settled and adds `home_wire_ticket` and `home_wire_upload`;
+revision 5 keeps the lines' MCP tool listings. The session store is the
 facade's epoch-43 row store. Epoch 43 is the last declared format cut: a line
 whose session store is from an earlier epoch is refused before admission,
 never migrated, and answers every delivery fenced; each activation's open
@@ -273,9 +274,10 @@ field outside it leaks, and the degraded answers.
 
 `deploy.py` renders the Wrangler config from an owner-private env file
 outside the checkout (account, Access audiences, VPC service and secret
-file paths), provisions the `GATEWAY_KEY` and `ACCESS_ADMIN_CLIENT_ID`
-Worker secrets from files, and deploys the built bundle. Its docstring
-lists the keys. Deploys keep the default deferred Durable Object code
+file paths). Its docstring lists the keys. `deploy.py deploy` uploads no
+Worker secrets, so run `deploy.py secrets` after creating or rotating
+`GATEWAY_KEY`, `ACCESS_ADMIN_CLIENT_ID` or `RUNNER_EDGE_KEY`.
+Deploys keep the default deferred Durable Object code
 updates; the tool has no immediate option.
 
     python3 deploy/cloudflare/host/deploy.py render  ~/host.env ~/host/wrangler.toml --env preview
@@ -393,7 +395,7 @@ uplink to dial a matching leg. The pinned TLS 1.3 raw-key carrier runs in
 the object, so the relay sees only ciphertext and holds no endpoint key.
 Configure:
 
-- `HOME_ID`: the home ID runners consent to with `runner allow <home-id>
+- `HOME_ID`: the home ID runners consent to with `plak-runner allow <home-id>
   --edge-key <host public key>`.
 - `RUNNER_EDGE_KEY` (Worker secret): the hosted endpoint's private key, the
   base64url (no padding) encoding of the file `plak-runner edge-key
@@ -477,8 +479,9 @@ as its own tool row, with `cell_id` and the starting call as
 `parent_call_id`, while the cell runs and on any later attach.
 
 With `external_agents`, a root line (never a spawned child) also registers
-`external_agent_spawn`, `_list`, `_status`, `_read` and `_send`, which run
-Amp threads with the credential gateway's `amp` token. The Worker holds no
+`external_agent_spawn`, `external_agent_list`, `external_agent_status`,
+`external_agent_read`, `external_agent_send` and `external_agent_wait`.
+They run Amp threads with the credential gateway's `amp` token. The Worker holds no
 Amp token: each call relays through `GATEWAY`, which adds the token only on
 the pinned `https://ampcode.com/api/v2` Threads calls. Line start never asks
 the gateway about `amp`; while it holds no ready token, each call answers

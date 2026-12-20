@@ -152,7 +152,7 @@ approval, and the hosted host requests none. Credentials are private plaintext, 
 code, a malicious same-UID writer and coherent whole-home/VM restore are
 outside the protection boundary.
 
-### 2.6 plakd's own git steps
+### 2.6 Plak's own git steps
 
 Operator Changes is not the occupancy query executor or a supported operator
 execution seam. It runs fixed read-only `git status` and `git diff` against a
@@ -196,7 +196,7 @@ every fresh connection, including embedded IPv4 in IPv6. Chapter 01 §13.1
 and the HTTP policy own address classes. Fixed provider/catalog/OAuth and
 operator-configured MCP origins do not install that destination filter.
 
-### 2.8 plakd-run network fetch
+### 2.8 Network fetch by Plak
 
 `fetch_url` alone chooses the destination from model input. Admit only
 public resolved addresses and verify the actual connect address on every
