@@ -244,6 +244,7 @@ fn admission_checks_settings_line_tools_against_templates_servers_and_secrets() 
     }
     for name in [
         "RUNNER_EDGE_KEY",
+        "LINE_WARM_MS",
         "GATEWAY_KEY",
         "HOME_ID",
         "RUNNERS",

@@ -226,7 +226,7 @@ const TRANSPORT_HEADERS: [&str; 6] = [
 /// `line_tools` server's `binding` or `bearer_secret` may not name one: a
 /// bearer secret is sent to the server, and a binding is called with the
 /// server's requests.
-pub const DEPLOYMENT_NAMES: [&str; 24] = [
+pub const DEPLOYMENT_NAMES: [&str; 25] = [
     "ACCESS_ADMIN_AUD",
     "ACCESS_ADMIN_CLIENT_ID",
     "ACCESS_BROWSER_AUD",
@@ -242,6 +242,7 @@ pub const DEPLOYMENT_NAMES: [&str; 24] = [
     "LINE",
     "LINE_TEST_HOOKS",
     "LINE_TOOLS",
+    "LINE_WARM_MS",
     "LOCAL_ADMIN_TOKEN",
     "LOCAL_BROWSER_TOKEN",
     "LOCAL_PRINCIPAL",

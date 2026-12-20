@@ -25,7 +25,7 @@ const MAX_WILDCARDS: usize = 8;
 /// Words refused anywhere outside string literals, as bare or quoted
 /// identifiers: every write, schema, transaction, pragma verb, recursion,
 /// and internal Home tables (defense in depth alongside relation allowlist).
-const FORBIDDEN: [&str; 44] = [
+const FORBIDDEN: [&str; 47] = [
     "insert",
     "update",
     "delete",
@@ -61,6 +61,9 @@ const FORBIDDEN: [&str; 44] = [
     "home_session_override",
     "home_usage_event",
     "home_blob",
+    "home_wire_ticket",
+    "home_wire_upload",
+    "home_mcp_listing",
     "home_history_turn",
     "cloud_admission",
     "fts5",
