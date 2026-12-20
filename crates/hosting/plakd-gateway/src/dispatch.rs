@@ -6,6 +6,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use plakous::auth::private_fs::WriteError;
 use plakous::gateway::protocol::Endpoint;
 use plakous::gateway::protocol::admin::{AdminRefusal, AdminRequest, AdminResponse, DisableTarget};
 use plakous::gateway::protocol::call::{self, CallError};
@@ -515,11 +516,16 @@ fn caller_add(
         Err(CallerError::Malformed(message)) if message.contains("source") => {
             refused_admin(AdminRefusal::ProviderRejected {})
         }
-        Err(CallerError::Unknown) => refused_admin(AdminRefusal::CallerUnknown {}),
-        Err(CallerError::Io(_) | CallerError::Malformed(_)) => {
-            refused_admin(AdminRefusal::Unavailable {})
-        }
+        Err(error) => caller_refusal(error),
     }
+}
+
+fn caller_refusal(error: CallerError) -> AdminResponse {
+    refused_admin(match error {
+        CallerError::Unknown => AdminRefusal::CallerUnknown {},
+        CallerError::Write(WriteError::Published(_)) => AdminRefusal::OutcomeUnknown {},
+        _ => AdminRefusal::Unavailable {},
+    })
 }
 
 fn caller_list(state: &GatewayState) -> AdminResponse {
@@ -531,8 +537,7 @@ fn caller_list(state: &GatewayState) -> AdminResponse {
 fn caller_rotate(state: &GatewayState, caller: &CallerId) -> AdminResponse {
     match lock(&state.callers).rotate(caller) {
         Ok(key) => issued(caller.clone(), &key.expose()),
-        Err(CallerError::Unknown) => refused_admin(AdminRefusal::CallerUnknown {}),
-        Err(_) => refused_admin(AdminRefusal::Unavailable {}),
+        Err(error) => caller_refusal(error),
     }
 }
 
@@ -541,8 +546,7 @@ fn caller_remove(state: &GatewayState, caller: &CallerId) -> AdminResponse {
         Ok(()) => AdminResponse::CallerRemoved {
             caller: caller.clone(),
         },
-        Err(CallerError::Unknown) => refused_admin(AdminRefusal::CallerUnknown {}),
-        Err(_) => refused_admin(AdminRefusal::Unavailable {}),
+        Err(error) => caller_refusal(error),
     }
 }
 
@@ -558,7 +562,7 @@ fn disable(state: &GatewayState, target: &DisableTarget, cut: bool) -> AdminResp
             DisableTarget::Caller { caller } => flags.disable_caller(caller.clone()),
         }
     };
-    if saved.is_err() {
+    if matches!(saved, Err(WriteError::Refused(_))) {
         return refused_admin(AdminRefusal::Unavailable {});
     }
     if cut {
@@ -569,7 +573,10 @@ fn disable(state: &GatewayState, target: &DisableTarget, cut: bool) -> AdminResp
             relay.token.cancel();
         }
     }
-    AdminResponse::Disabled {}
+    match saved {
+        Ok(()) => AdminResponse::Disabled {},
+        Err(_) => refused_admin(AdminRefusal::OutcomeUnknown {}),
+    }
 }
 
 fn enable(state: &GatewayState, target: &DisableTarget) -> AdminResponse {
@@ -581,7 +588,8 @@ fn enable(state: &GatewayState, target: &DisableTarget) -> AdminResponse {
     };
     match saved {
         Ok(()) => AdminResponse::Enabled {},
-        Err(_) => refused_admin(AdminRefusal::Unavailable {}),
+        Err(WriteError::Published(_)) => refused_admin(AdminRefusal::OutcomeUnknown {}),
+        Err(WriteError::Refused(_)) => refused_admin(AdminRefusal::Unavailable {}),
     }
 }
 

@@ -224,6 +224,26 @@ fn canonical_history_append_shares_prior_segment_payload() {
 }
 
 #[test]
+fn retained_history_charges_copied_entry_and_call_paths() {
+    let history = CanonicalHistory::new(vec![complete_exchange(10)]).expect("history");
+    let second = complete_exchange(20);
+    let payload = second.retained_bytes_upper_bound();
+    let (next, work) = history.append_with_work(second).expect("append");
+    assert_eq!(work.call_nodes_created, 2);
+    assert!(work.entry_nodes_created > 2);
+    assert!(
+        next.retained_bytes_upper_bound()
+            >= history.retained_bytes_upper_bound()
+                + size_of::<CanonicalHistoryInner>()
+                + size_of::<Arc<HistoryTree>>()
+                + payload
+                + 2 * size_of::<HistoryTree>()
+                + work.entry_nodes_created * size_of::<IdNode<EntryId>>()
+                + 2 * size_of::<IdNode<CallId>>()
+    );
+}
+
+#[test]
 fn persistent_append_work_is_logarithmically_bounded() {
     let mut history = CanonicalHistory::default();
     let mut first = None;

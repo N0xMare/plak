@@ -2,22 +2,15 @@
 
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
-use std::io::{self, Write as _};
+use std::io;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path};
 
-use rustix::fs::{AtFlags, Mode, OFlags};
+use rustix::fs::{Mode, OFlags};
 
 use super::{PrivateStoreError, private_temps};
 
-pub fn open_directory(path: &Path) -> io::Result<File> {
-    Ok(rustix::fs::open(
-        path,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?
-    .into())
-}
+pub use plakous_model::private_fs::{AtomicWriteStage, WriteError, open_directory, owner_only};
 
 pub fn open_child(parent: &File, name: &OsStr) -> io::Result<File> {
     Ok(rustix::fs::openat(
@@ -54,61 +47,40 @@ pub fn open_private_directory(path: &Path) -> Result<File, PrivateStoreError> {
     Ok(directory)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AtomicWriteStage {
-    BeforeFileSync,
-    BeforeDirectorySync,
-}
-
-#[derive(Debug)]
-pub enum WriteError {
-    Refused(io::Error),
-    Published(io::Error),
-}
-
-impl From<io::Error> for WriteError {
-    fn from(error: io::Error) -> Self {
-        Self::Refused(error)
-    }
-}
-
-/// Only the writer that created the staging file may remove it on failure.
+/// Credential and subscription stores require an exact private directory mode.
 pub fn write_at(
     directory: &File,
     name: &OsStr,
     temporary: &OsStr,
     bytes: &[u8],
-    mut hook: impl FnMut(AtomicWriteStage) -> io::Result<()>,
+    hook: impl FnMut(AtomicWriteStage) -> io::Result<()>,
 ) -> Result<(), WriteError> {
-    let mode = Mode::RUSR | Mode::WUSR;
-    let descriptor = rustix::fs::openat(
-        directory,
-        temporary,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        mode,
-    )
-    .map_err(io::Error::from)?;
-    let mut file = File::from(descriptor);
-    let result = (|| -> io::Result<()> {
-        rustix::fs::fchmod(&file, mode)?;
-        file.write_all(bytes)?;
-        hook(AtomicWriteStage::BeforeFileSync)?;
-        file.sync_all()?;
-        validate_file(&file.metadata()?).map_err(io::Error::other)?;
-        rustix::fs::renameat(directory, temporary, directory, name)?;
-        Ok(())
-    })();
-    if let Err(error) = result {
-        let _ = rustix::fs::unlinkat(directory, temporary, AtFlags::empty());
-        return Err(error.into());
-    }
-    hook(AtomicWriteStage::BeforeDirectorySync)
-        .and_then(|()| directory.sync_all())
-        .map_err(WriteError::Published)
+    validate_directory(&directory.metadata()?).map_err(io::Error::other)?;
+    plakous_model::private_fs::write_at(directory, name, temporary, bytes, hook)
 }
 
-/// Replace a host secret in its already established directory.
+/// Host secret directories may inherit setgid. Only the access bits must
+/// match 0700, unlike the exact mode required for subscription stores.
 pub fn replace(path: &Path, bytes: &[u8]) -> Result<(), WriteError> {
+    replace_with_hook(
+        path,
+        bytes,
+        |directory| {
+            if !directory.is_dir() || !owner_only(directory) || directory.mode() & 0o777 != 0o700 {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Ok(())
+        },
+        |_| Ok(()),
+    )
+}
+
+pub fn replace_with_hook(
+    path: &Path,
+    bytes: &[u8],
+    validate: impl FnOnce(&Metadata) -> io::Result<()>,
+    hook: impl FnMut(AtomicWriteStage) -> io::Result<()>,
+) -> Result<(), WriteError> {
     use std::fmt::Write as _;
     let name = path
         .file_name()
@@ -119,17 +91,7 @@ pub fn replace(path: &Path, bytes: &[u8]) -> Result<(), WriteError> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let directory = open_directory(parent)?;
-    match rustix::fs::statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(stat) if rustix::fs::FileType::from_raw_mode(stat.st_mode).is_symlink() => {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "refusing to replace symlink",
-            )
-            .into());
-        }
-        Ok(_) | Err(rustix::io::Errno::NOENT) => {}
-        Err(error) => return Err(io::Error::from(error).into()),
-    }
+    validate(&directory.metadata()?)?;
     if let Some(base) = name.to_str() {
         private_temps::sweep_hex_siblings(&directory, base);
     }
@@ -140,7 +102,7 @@ pub fn replace(path: &Path, bytes: &[u8]) -> Result<(), WriteError> {
         let _ = write!(temporary, "{byte:02x}");
     }
     temporary.push_str(".tmp");
-    write_at(&directory, name, OsStr::new(&temporary), bytes, |_| Ok(()))
+    plakous_model::private_fs::write_at(&directory, name, OsStr::new(&temporary), bytes, hook)
 }
 
 pub fn validate_directory(metadata: &Metadata) -> Result<(), PrivateStoreError> {
@@ -173,10 +135,38 @@ pub fn validate_file(metadata: &Metadata) -> Result<(), PrivateStoreError> {
 mod tests {
     use super::*;
     use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    #[test]
+    fn replacement_requires_a_private_parent_and_single_link_regular_target() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let target = root.path().join("target");
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o750))?;
+        assert!(matches!(
+            replace(&target, b"new"),
+            Err(WriteError::Refused(_))
+        ));
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
+        fs::write(&target, b"old")?;
+        fs::hard_link(&target, root.path().join("alias"))?;
+        assert!(matches!(
+            replace(&target, b"new"),
+            Err(WriteError::Refused(_))
+        ));
+        assert_eq!(fs::read(&target)?, b"old");
+        fs::remove_file(&target)?;
+        let _socket = std::os::unix::net::UnixListener::bind(&target)?;
+        assert!(matches!(
+            replace(&target, b"new"),
+            Err(WriteError::Refused(_))
+        ));
+        Ok(())
+    }
 
     #[test]
     fn publication_failure_preserves_the_owning_writers_file() -> io::Result<()> {
         let root = tempfile::tempdir()?;
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o700))?;
         let directory = File::open(root.path())?;
         let target = root.path().join("target");
         let temporary = root.path().join("stage");

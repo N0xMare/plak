@@ -667,11 +667,14 @@ impl LanguageModel for ArtifactModel {
         let wire_size = u64::try_from(wire_digest.bytes().len())
             .map_err(|_| PreparedCallError::InvalidWireSize)?;
         let mut counted_tokens = if self.byte_derived_context_tokens {
+            // Meter the growth attributable to the input, excluding the
+            // empty history allocation shared by all its prefixes.
             u64::try_from(
                 plan.request()
                     .input()
                     .history()
-                    .retained_bytes_upper_bound(),
+                    .retained_bytes_upper_bound()
+                    .saturating_sub(CanonicalHistory::default().retained_bytes_upper_bound()),
             )
             .unwrap_or(u64::MAX)
             .div_ceil(4)

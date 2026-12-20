@@ -11,6 +11,7 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
 use super::io_file::write_private;
+use plakous::auth::private_fs::WriteError;
 
 #[derive(Clone, Debug)]
 pub(crate) struct CallerRecord {
@@ -43,6 +44,7 @@ pub(crate) enum CallerError {
     Exists,
     Unknown,
     Io(String),
+    Write(WriteError),
     Malformed(String),
 }
 
@@ -104,8 +106,7 @@ impl Callers {
             secret_sha256: hash_secret(key.secret()),
             revoked_at_unix_ms: None,
         });
-        store_records(&self.path, &next)?;
-        self.records = next;
+        self.store(next)?;
         Ok(key)
     }
 
@@ -116,8 +117,7 @@ impl Callers {
         let mut next = self.records.clone();
         next[index].secret_sha256 = hash_secret(key.secret());
         next[index].issued_at_unix_ms = now_ms();
-        store_records(&self.path, &next)?;
-        self.records = next;
+        self.store(next)?;
         Ok(key)
     }
 
@@ -125,9 +125,21 @@ impl Callers {
         let index = self.live_index(caller)?;
         let mut next = self.records.clone();
         next[index].revoked_at_unix_ms = Some(now_ms());
-        store_records(&self.path, &next)?;
-        self.records = next;
-        Ok(())
+        self.store(next)
+    }
+
+    fn store(&mut self, next: Vec<CallerRecord>) -> Result<(), CallerError> {
+        let file = StoredFile {
+            version: 1,
+            callers: next.iter().map(encode_stored).collect(),
+        };
+        let bytes = serde_json::to_vec_pretty(&file)
+            .map_err(|error| CallerError::Malformed(error.to_string()))?;
+        let saved = write_private(&self.path, &bytes);
+        if !matches!(saved, Err(WriteError::Refused(_))) {
+            self.records = next;
+        }
+        saved.map_err(CallerError::Write)
     }
 
     /// Authenticates a key. A miss and a revoked key are the same answer.
@@ -159,16 +171,6 @@ impl Callers {
             .position(|record| record.caller == *caller && record.revoked_at_unix_ms.is_none())
             .ok_or(CallerError::Unknown)
     }
-}
-
-fn store_records(path: &Path, records: &[CallerRecord]) -> Result<(), CallerError> {
-    let file = StoredFile {
-        version: 1,
-        callers: records.iter().map(encode_stored).collect(),
-    };
-    let bytes = serde_json::to_vec_pretty(&file)
-        .map_err(|error| CallerError::Malformed(error.to_string()))?;
-    write_private(path, &bytes).map_err(|error| CallerError::Io(error.to_string()))
 }
 
 #[derive(serde::Serialize)]

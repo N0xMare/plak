@@ -350,6 +350,30 @@ async fn feed_items_retain_exact_entry_identity_and_never_guess() -> TestResult 
             .kind(),
         AgentSessionsErrorKind::InvalidInput
     );
+    sessions.archive(released).await?;
+    assert!(matches!(
+        sessions
+            .store
+            .rows_at(RowsRead {
+                session: request.session,
+                at: request.checkpoint,
+                target: store_api::rows::RowTarget::Items {
+                    branch: request.branch,
+                    first: request.first_ordinal,
+                    count: request.count,
+                },
+            })
+            .await,
+        Err(SessionStoreError::Archived)
+    ));
+    assert_eq!(
+        sessions
+            .feed_items(request)
+            .await
+            .expect_err("archived session")
+            .kind(),
+        AgentSessionsErrorKind::NotFound
+    );
     Ok(())
 }
 

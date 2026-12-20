@@ -266,8 +266,19 @@ fn named_api_keys_are_private_files_listed_by_name_only() {
     let debug = format!("{:?}", read_shelf_secret(&paths, openai, "github").unwrap());
     assert!(!debug.contains("sk-offline-fixture"), "{debug}");
 
-    // A replacement overwrites; no staging file survives.
+    // Rotation also works when the private shelf inherits setgid.
+    // Match the process's primary group so BSD/macOS chmod keeps S_ISGID under /tmp.
+    std::os::unix::fs::chown(&shelf, None, Some(rustix::process::getegid().as_raw())).unwrap();
+    fs::set_permissions(&shelf, fs::Permissions::from_mode(0o2700)).unwrap();
+    assert_eq!(
+        fs::metadata(&shelf).unwrap().permissions().mode() & 0o7777,
+        0o2700
+    );
     set_api_key(&paths, "openai/github", key("sk-second")).unwrap();
+    assert_eq!(
+        fs::metadata(&shelf).unwrap().permissions().mode() & 0o7777,
+        0o2700
+    );
     assert_eq!(
         resolve_api_key(&paths, "openai/github").unwrap().unwrap(),
         "sk-second"

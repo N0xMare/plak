@@ -163,13 +163,16 @@ async fn ledger_retirement_preserves_attempts_and_feed_across_reopen() -> TestRe
     }
     let directory = tempfile::tempdir()?;
     let workspace = Arc::new(WorkspacePolicy::host(directory.path(), ".")?);
-    let store = memory_store()?;
+    let database = directory.path().join("retirement.sqlite");
+    let open_store = || SqliteRowStore::open(&database, MemoryStoreLimits::default()).map(Arc::new);
+    let store = open_store()?;
     let model = FauxModel::new(
         tool_rounds(FIRST_TURN_TOOL_ROUNDS, "first")
             .chain(tool_rounds(16, "second"))
             .chain([FauxReply::from(faux::text("third"))]),
-    )?;
-    let sessions = sessions_over(&store, RuntimeDurability::Disabled)?;
+    )?
+    .durable();
+    let sessions = sessions_over(&store, RuntimeDurability::Required)?;
     let CreateSessionOutcome::Created { session, .. } = sessions
         .create(CreateSessionRequest::new(
             SessionOperationId::new("operation-retention:mid-turn")?,
@@ -189,10 +192,29 @@ async fn ledger_retirement_preserves_attempts_and_feed_across_reopen() -> TestRe
         "retirement kept the first turn's rounds: {remaining:?}"
     );
     completed(&session, "after retirement").await?;
+    let retained_attempts = |session: &OpenedSession| {
+        agent_checkpoint(session.agent())
+            .ledger()
+            .operations()
+            .into_iter()
+            .filter_map(|op| match op.kind() {
+                plakous_agent::internal::DurableOperationKind::Provider { attempt_id, .. } => {
+                    Some(*attempt_id)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let live = retained_attempts(&session);
+    assert_ne!(live, Vec::new());
     let head = session.release().await?;
     let retained = progress_rows(&store, session_id).await?;
     let before = feed::read_all(&sessions, session_id).await?;
-    let model = FauxModel::new([FauxReply::from(faux::text("reopened"))])?;
+    drop(sessions);
+    drop(store);
+    let store = open_store()?;
+    let sessions = sessions_over(&store, RuntimeDurability::Required)?;
+    let model = FauxModel::new([FauxReply::from(faux::text("reopened"))])?.durable();
     let OpenSessionOutcome::Opened { session, .. } = sessions
         .open(OpenSessionRequest::new(
             SessionOperationId::new("operation-retention:mid-turn:reopen")?,
@@ -203,6 +225,7 @@ async fn ledger_retirement_preserves_attempts_and_feed_across_reopen() -> TestRe
     else {
         return Err("the retired ledger did not reopen".into());
     };
+    assert_eq!(retained_attempts(&session), live);
     completed(&session, "after reopen").await?;
     session.release().await?;
     let records = feed::read_all(&sessions, session_id).await?;

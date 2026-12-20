@@ -197,6 +197,9 @@ pub(in crate::sessions::store) fn rows_at<C: Sql>(
     c.write(|c| {
         let row = readable(c, read.session)?;
         let (seq, epoch) = if let RowTarget::Items { branch, .. } = read.target {
+            if row.state == SessionState::Archived {
+                return Err(SessionStoreError::Archived);
+            }
             if branch != row.branch {
                 return Err(topology());
             }

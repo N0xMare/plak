@@ -1,18 +1,18 @@
 //! Stage 1 of automatic compaction: batched, offline observation masking.
 //!
-//! Probe bodies count about one fixture token per byte, and a 40,000-token
-//! window schedules compaction at 35,648 tokens, so Stage 1 aims at 26,736.
+//! The fixture meters retained history, including its persistent indexes.
+//! Leave room for the hot tail to finish after one masking pass.
 
 use super::placeholders::{placeholder_bodies, placeholder_fixture, placeholder_harness_notes};
 use super::*;
 use crate::runtime::compaction::instruction::SUMMARY_RETRIEVAL_FOOTER;
 
-const WINDOW: u64 = 40_000;
+const WINDOW: u64 = 43_000;
 /// The prompt waiting behind the host's scheduled compaction.
 const PENDING_PROMPT: &str = "pending ";
 const PENDING_REPEATS: usize = 1_000;
-/// The head and the pending prompt hold about 36.0k tokens, over the
-/// 35,648 trigger; four masked 6 KB results land both under 26,736.
+/// The head and the pending prompt cross the trigger; four masked 6 KB
+/// results land both under the target.
 const STAGE_ONE_MASKED: usize = 4;
 
 /// The probe results, oldest first, with the original text each still holds.
@@ -73,10 +73,9 @@ fn assert_oldest_masked(history: &CanonicalHistory, bodies: &[usize], masked: us
     }
 }
 
-/// One long tool turn crosses an 84 % trigger (33,600 tokens), well below
-/// capacity as a pricing cliff is, at its 14th result. The occupancy fence
-/// masks the oldest cold results once, lands below 75 % of the trigger with
-/// no paid call, and the turn runs on to its end.
+/// One long tool turn crosses an 84 % trigger during its smaller results.
+/// The occupancy fence masks the oldest cold results once, lands below
+/// 75 % of the trigger with no paid call, and the turn runs on to its end.
 #[tokio::test]
 async fn a_long_tool_turn_masks_cold_results_once_mid_turn_without_a_paid_fold() -> TestResult {
     let directory = tempfile::tempdir()?;
@@ -123,11 +122,14 @@ async fn a_long_tool_turn_masks_cold_results_once_mid_turn_without_a_paid_fold()
     let [(masked, before, after)] = replaced[..] else {
         panic!("one Stage 1 pass: {replaced:?}");
     };
-    // At the 14th result the head holds about 34.1k tokens. Three 6 KB
-    // results leave it near 25.9k, above 25,200; four is the shallowest
-    // landing depth.
+    // Three 6 KB results leave the head above the target; four is the
+    // shallowest landing depth.
     assert_eq!(masked, 4);
-    assert!(before > 33_600 && after <= 25_200, "{before} -> {after}");
+    let trigger = WINDOW * 84 / 100;
+    assert!(
+        before > trigger && after <= trigger * 3 / 4,
+        "{before} -> {after}"
+    );
     let checkpoint = agent.checkpoint();
     let history = checkpoint.canonical().history();
     assert_oldest_masked(history, &bodies, masked as usize);

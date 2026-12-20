@@ -44,6 +44,7 @@ exclude = [
     "/fixtures/",
     "/src/**/fixtures/**",
     "/src/**/pinned/**",
+    "/src/**/row_pins/**",
     "/src/**/tests/**/*.json",
 ]
 
@@ -150,8 +151,9 @@ test = ["*"]
 plakous-tools = ["plakous-image"]
 plakd-cloudflare = ["plakd-core", "plakd-wire-types"]
 plakd-core = ["plakd-wire-types"]
-# The runner machine's VCS workspaces name the canonical copy-shape vocabulary.
-plakd-runner = ["plakd-wire-types"]
+# The native runner uses the copy-shape vocabulary and the private home
+# writer directly, keeping the portable protocol free of filesystem code.
+plakd-runner = ["plakd-wire-types", "plakous-model"]
 # The `usage` projection builds the host's Usage view of one allowance read.
 plakd-accounts = ["plakd-wire-types"]
 # The allowance answer serializes the host's Usage view; the gateway's

@@ -2821,7 +2821,7 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   Inspection and qualification cannot read it. The read grants no adoption,
   transfer, lease, dispatch, acknowledgement or consumption. Lines and
   ordinary job snapshots lack terminal proof. Bounds and codec live in
-  `crates/runtimes/runner/src/service/job_terminals.rs`.
+  `crates/hosting/plakd-runner/src/service/job_terminals.rs`.
 - A paired host may qualify instead of binding, with the same protocol
   version and allowlisted host. Home-local daemons do not qualify. Only
   ping and the closed ownerless, non-replay `BuildRead` allowlist are
@@ -2834,7 +2834,7 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   by the first successful workspace read. No durable record remains.
   Unpaired inspection remains Lines/Ping only. Normal bind and the full
   first-bind barrier still precede effects. The allowlist is in
-  `crates/runtimes/runner/src/service/qualification.rs`.
+  `crates/hosting/plakd-runner/src/service/qualification.rs`.
 - **Liveness.** All links apply the dead window only during active calls
   or streams. Start a fresh window when work begins after idle; only the
   host sends application Ping and only during active work. An idle
@@ -2881,7 +2881,7 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   and terminates the runner service, without granting more credit.
   A spawn completing after disconnect terminates at once. Secrets cross
   by name only, resolved on the runner. Codec and credit bounds are in
-  `crates/runtimes/runner/src/streams.rs`.
+  `crates/hosting/plakd-runner/src/streams.rs`.
 - **Owners.** The runner keeps, per host and line, the newest owner it has
   accepted, ordered by `(generation, fence)`, and the line's holder: the host
   instance (`Bind`'s `host_instance`) whose transfer it last accepted. A host
@@ -3075,7 +3075,7 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   refusal reaches the host before failed calls return, then the bridge exits
   without waiting for stdin. Serve, connect and ps refuse overlong paths before
   setup, naming the path. Permissions, timing and platform path limits live in
-  `crates/runtimes/runner/src/daemon.rs` and the runner command.
+  `crates/hosting/plakd-runner/src/daemon.rs` and the runner command.
 - Because binds cross builds, any change to shared native payloads or
   semantics, including holder, fence, key, refusal, journal, floors or
   frame meaning, bumps `PROTOCOL_VERSION`. An independently advertised
@@ -3085,7 +3085,7 @@ Ready. Section 5.4 owns the driver parking rule that bars new paid work.
   Unsupported. It is an ownerless, unkeyed read on a bound connection that
   lists directories strictly inside the runner's configured roots, without
   following a link or running a process, under count, depth and time
-  bounds that `crates/runtimes/runner/src/workspace.rs` owns. A runner
+  bounds that `crates/hosting/plakd-runner/src/catalog.rs` owns. A runner
   without configured roots lists nothing.
   Ordinary Lines, including protocol-only embedded inspection, never
   probes foreign endpoints.

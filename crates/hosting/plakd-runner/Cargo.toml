@@ -22,6 +22,7 @@ neutral = false
 # Only the native runner: no provider, credential, Code Mode or session store
 # crate reaches a runner machine.
 plakous = { workspace = true, features = ["coding-tools", "runner-protocol"] }
+plakous-model = { workspace = true, features = ["private-fs"] }
 plakd-wire-types.workspace = true
 # Home resolution and private secret reads only; no API-key store.
 plakd-accounts.workspace = true
@@ -51,7 +52,6 @@ zeroize.workspace = true
 
 [dev-dependencies]
 plakous-agent.workspace = true
-plakous-model.workspace = true
 plakous-tools = { workspace = true, features = ["test-support"] }
 plakous-test-support = { path = "../../../tests/support/plakous-test-support" }
 tokio = { workspace = true, features = ["test-util"] }

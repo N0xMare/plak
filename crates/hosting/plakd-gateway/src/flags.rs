@@ -6,6 +6,7 @@ use plakous::gateway::protocol::GatewayAccount;
 use plakous::gateway::protocol::scope::CallerId;
 
 use super::io_file::write_private;
+use plakous::auth::private_fs::WriteError;
 
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 struct File {
@@ -70,11 +71,11 @@ impl Flags {
         self.callers.iter().any(|disabled| disabled == caller)
     }
 
-    pub(crate) fn disable_all(&mut self) -> Result<(), String> {
+    pub(crate) fn disable_all(&mut self) -> Result<(), WriteError> {
         self.update(|next| next.disabled_all = true)
     }
 
-    pub(crate) fn disable_account(&mut self, account: GatewayAccount) -> Result<(), String> {
+    pub(crate) fn disable_account(&mut self, account: GatewayAccount) -> Result<(), WriteError> {
         self.update(|next| {
             if !next.accounts.contains(&account) {
                 next.accounts.push(account);
@@ -82,7 +83,7 @@ impl Flags {
         })
     }
 
-    pub(crate) fn disable_caller(&mut self, caller: CallerId) -> Result<(), String> {
+    pub(crate) fn disable_caller(&mut self, caller: CallerId) -> Result<(), WriteError> {
         self.update(|next| {
             if !next.callers.contains(&caller) {
                 next.callers.push(caller);
@@ -90,26 +91,27 @@ impl Flags {
         })
     }
 
-    pub(crate) fn enable_all(&mut self) -> Result<(), String> {
+    pub(crate) fn enable_all(&mut self) -> Result<(), WriteError> {
         self.update(|next| next.disabled_all = false)
     }
 
-    pub(crate) fn enable_account(&mut self, account: &GatewayAccount) -> Result<(), String> {
+    pub(crate) fn enable_account(&mut self, account: &GatewayAccount) -> Result<(), WriteError> {
         self.update(|next| next.accounts.retain(|disabled| disabled != account))
     }
 
-    pub(crate) fn enable_caller(&mut self, caller: &CallerId) -> Result<(), String> {
+    pub(crate) fn enable_caller(&mut self, caller: &CallerId) -> Result<(), WriteError> {
         self.update(|next| next.callers.retain(|disabled| disabled != caller))
     }
 
-    /// Persist-before-commit: mutate a clone, write and fsync to disk, and
-    /// swap in-memory state only on success so I/O failures never desync.
-    fn update(&mut self, change: impl FnOnce(&mut Self)) -> Result<(), String> {
+    /// Rename changes the visible flags even if the directory sync fails.
+    fn update(&mut self, change: impl FnOnce(&mut Self)) -> Result<(), WriteError> {
         let mut next = self.clone();
         change(&mut next);
-        next.store()?;
-        *self = next;
-        Ok(())
+        let saved = next.store();
+        if !matches!(saved, Err(WriteError::Refused(_))) {
+            *self = next;
+        }
+        saved
     }
 
     pub(crate) fn summary(&self) -> String {
@@ -121,7 +123,7 @@ impl Flags {
         )
     }
 
-    fn store(&self) -> Result<(), String> {
+    fn store(&self) -> Result<(), WriteError> {
         let file = File {
             version: 1,
             disabled_all: self.disabled_all,
@@ -132,7 +134,7 @@ impl Flags {
                 .map(|id| id.as_str().to_owned())
                 .collect(),
         };
-        let bytes = serde_json::to_vec_pretty(&file).map_err(|error| error.to_string())?;
-        write_private(&self.path, &bytes).map_err(|error| error.to_string())
+        let bytes = serde_json::to_vec_pretty(&file).map_err(std::io::Error::other)?;
+        write_private(&self.path, &bytes)
     }
 }

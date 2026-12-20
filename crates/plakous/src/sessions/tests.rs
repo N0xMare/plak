@@ -2501,6 +2501,14 @@ async fn native_shaped_reopen_accepts_freshness_only_descriptor_rotation() -> Te
         return Err("freshness-only native-shaped reopen was not attached".into());
     };
     assert_eq!(session.locator(), locator);
+    assert_eq!(
+        session.binding().selected_provider_configuration(),
+        create_binding.selected_provider_configuration()
+    );
+    assert_eq!(
+        session.binding().effective_provider_configuration(),
+        create_binding.effective_provider_configuration()
+    );
     session.release().await?;
     Ok(())
 }
@@ -2663,7 +2671,18 @@ async fn exact_open_refuses_build_auth_and_model_drift_and_releases_failed_reser
         ))
         .await?;
     let CreateSessionOutcome::Created { session, .. } = created;
+    let binding = session.binding().clone();
     let locator = session.release().await?;
+    let CreateSessionOutcome::Created { session, .. } = sessions
+        .create(CreateSessionRequest::new(
+            SessionOperationId::new("create:other-account")?,
+            runtime_binding_for(Arc::clone(&workspace), descriptor()?, b"account-beta")?,
+        ))
+        .await?;
+    assert_eq!(binding.protocol(), session.binding().protocol());
+    assert_ne!(binding.identity(), session.binding().identity());
+    assert_ne!(&binding, session.binding());
+    session.release().await?;
 
     // The same model and account, but a tool policy a later build would bind.
     let drifted =

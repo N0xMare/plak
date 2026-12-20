@@ -165,17 +165,29 @@ pub struct SessionTargetBinding {
     pub(super) account_binding: Digest,
 }
 
-/// Protocol of the historical model binding.
+/// Exact historical model, route and account binding.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionBindingReport {
+    identity: Digest,
+    selected_provider_configuration: SelectedProviderConfigurationId,
+    effective_provider_configuration: EffectiveProviderConfigurationId,
     pub(super) protocol: ProtocolId,
 }
 
 impl SessionBindingReport {
-    pub(super) fn from_checkpoint(checkpoint: &DriverState) -> Self {
-        Self {
+    pub(super) fn from_checkpoint(checkpoint: &DriverState) -> Result<Self, AgentSessionsError> {
+        let configuration = checkpoint.provider_configuration();
+        Ok(Self {
+            selected_provider_configuration: configuration.selected_identity(),
+            effective_provider_configuration: configuration.effective_identity(),
+            identity: checkpoint.binding().route_binding_identity().map_err(|_| {
+                AgentSessionsError::new(
+                    AgentSessionsErrorKind::Integrity,
+                    "invalid session binding",
+                )
+            })?,
             protocol: checkpoint.binding().protocol().clone(),
-        }
+        })
     }
 }
 

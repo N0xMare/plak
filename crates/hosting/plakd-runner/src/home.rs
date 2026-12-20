@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use plakous::runner::protocol::VersionTriple;
+use plakous_model::private_fs;
 
 use crate::Failure;
 
@@ -409,17 +410,14 @@ fn check_private_directory(directory: &Path) -> crate::Result<()> {
 /// Writes `bytes` to `path` (mode 0600) through a temporary file in the
 /// same directory.
 pub fn write_private(path: &Path, bytes: &[u8]) -> crate::Result<()> {
-    let write = || -> std::io::Result<()> {
-        use std::os::unix::fs::PermissionsExt as _;
+    let write = || -> Result<(), private_fs::WriteError> {
         let parent = path.parent().unwrap_or_else(|| Path::new("."));
-        let mut staged = stage(parent)?;
-        staged
-            .as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        staged.write_all(bytes)?;
-        staged.as_file().sync_all()?;
-        staged.persist(path).map_err(|failure| failure.error)?;
-        std::fs::File::open(parent)?.sync_all()
+        let directory = private_fs::open_directory(parent)?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        let temporary = stage_name(parent);
+        private_fs::write_at(&directory, name, temporary.as_ref(), bytes, |_| Ok(()))
     };
     write()
         .map_err(|error| Failure::new(format!("{} could not be written: {error}", path.display())))
@@ -427,18 +425,15 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> crate::Result<()> {
 
 /// A private staging file beside `parent`'s published files, after a
 /// best-effort sweep of day-old staging files a crash left behind.
-fn stage(parent: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+fn stage_name(parent: &Path) -> String {
     const PREFIX: &str = ".runner-write-";
-    const RANDOM_CHARS: usize = 6;
     sweep_stale(parent, |name| {
         name.strip_prefix(PREFIX).is_some_and(|suffix| {
-            suffix.len() == RANDOM_CHARS && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
+            matches!(suffix.len(), 6 | 32)
+                && suffix.bytes().all(|byte| byte.is_ascii_alphanumeric())
         })
     });
-    tempfile::Builder::new()
-        .prefix(PREFIX)
-        .rand_bytes(RANDOM_CHARS)
-        .tempfile_in(parent)
+    format!("{PREFIX}{}", uuid::Uuid::new_v4().simple())
 }
 
 /// Removes at most 64 of this user's private regular files in `directory`

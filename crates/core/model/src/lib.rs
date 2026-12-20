@@ -51,6 +51,9 @@ mod hosted_retrieval;
 mod identity;
 mod model;
 mod portable_schema_v2;
+#[cfg(all(unix, feature = "private-fs"))]
+#[doc(hidden)]
+pub mod private_fs;
 mod prompts;
 #[doc(hidden)]
 pub mod redaction;

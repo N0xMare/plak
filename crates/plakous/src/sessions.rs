@@ -7,6 +7,10 @@
 //! Low-level persistence is deliberately
 //! absent. Fork and rebind publication is read from the change feed, not a
 //! separate cross-store receipt reconciliation API.
+//!
+//! `SessionLocator::from_str` returns [`InvalidSessionLocator`] on malformed
+//! input. [`SessionRecoveryAction`] and [`SessionRecoveryPhase`] re-export
+//! the agent's exhaustive recovery enums.
 
 use std::fmt;
 use std::str::FromStr;
@@ -363,9 +367,14 @@ impl AgentSessions {
         operation_id: SessionOperationId,
         agent: Agent,
     ) -> Result<OpenedSession, AgentSessionsError> {
-        let binding = SessionBindingReport::from_checkpoint(&agent_checkpoint(&agent));
-        let registration = match self.drivers.register(operation_id, &agent) {
-            Ok(registration) => registration,
+        let attached =
+            SessionBindingReport::from_checkpoint(&agent_checkpoint(&agent)).and_then(|binding| {
+                self.drivers
+                    .register(operation_id, &agent)
+                    .map(|registration| (binding, registration))
+            });
+        let (binding, registration) = match attached {
+            Ok(attached) => attached,
             Err(error) => {
                 agent
                     .shutdown()

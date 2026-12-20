@@ -204,6 +204,7 @@ REQUIRED_DEPENDENCY_FEATURE_EDGES = {
     ("plakous", "openrouter", "plakous-providers/openrouter"),
     ("plakous", "openai-compat", "plakous-providers/openai-compat"),
     ("plakous", "image-decode", "plakous-image/normalize"),
+    ("plakous-providers", "auth", "plakous-model/private-fs"),
     # Account labels use the facade everywhere. Only API-key writes need private storage.
     ("plakd-accounts", "api-keys", "plakous/auth"),
     ("plak-gateway", "test-support", "plakd-gateway/test-support"),

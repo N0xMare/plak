@@ -19,6 +19,11 @@ neutral = true
 
 [features]
 default = []
+# Shared only by native authentication and runner home publication.
+private-fs = ["dep:rustix"]
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "process"], optional = true }
 
 [dependencies]
 base64.workspace = true

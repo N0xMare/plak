@@ -919,8 +919,22 @@ fn disable_cut_ends_only_the_matching_relays_in_flight() {
     );
     assert!(by_caller.is_cancelled());
     assert!(!other_account.is_cancelled());
-    disable(DisableTarget::All {}, true);
+    assert_sync_failure(
+        &state,
+        &AdminRequest::Disable {
+            target: DisableTarget::All {},
+            cut: true,
+        },
+    );
     assert!(other_account.is_cancelled());
+    let mut flags = state.flags.lock().unwrap();
+    assert!(flags.disabled_all());
+    flags.enable_account(&first).unwrap();
+    assert!(
+        Flags::load(&super::server_config::flags_path(&paths))
+            .unwrap()
+            .disabled_all()
+    );
 }
 
 /// `plakd gateway drain` ends the service under a global disable: the
@@ -1551,6 +1565,63 @@ fn authorization_scope_bypasses_are_blocked_across_list_status_disable_login_and
             Err(GatewayRefusal::ScopeDenied {})
         );
     }
+}
+
+fn assert_sync_failure(state: &Arc<GatewayState>, request: &AdminRequest) {
+    super::io_file::FAIL_SYNC.set(true);
+    let response = dispatch::serve_authed(
+        state,
+        &super::auth::Principal::LocalAdmin,
+        None,
+        Endpoint::Admin,
+        &call::encode(request).unwrap(),
+        std::time::Instant::now(),
+    )
+    .unwrap();
+    assert!(matches!(
+        call::decode(&response).unwrap(),
+        AdminResponse::Refused {
+            refusal: plakous::gateway::protocol::admin::AdminRefusal::OutcomeUnknown {}
+        }
+    ));
+}
+
+#[test]
+fn published_revocation_survives_a_later_save_after_directory_sync_failure() {
+    let (_dir, paths) = home();
+    let state = state_for(&paths);
+    let key = CallerKey::parse(&mint(&state, "worker", "relay:*", "127.0.0.1")).unwrap();
+    assert_sync_failure(
+        &state,
+        &AdminRequest::CallerRemove {
+            caller: key.id().clone(),
+        },
+    );
+    assert!(state.callers.lock().unwrap().authenticate(&key).is_none());
+    mint(&state, "other", "relay:*", "127.0.0.1");
+    let reloaded = Callers::load(&super::server_config::callers_path(&paths)).unwrap();
+    assert!(reloaded.authenticate(&key).is_none());
+}
+
+#[test]
+fn gateway_accepts_owner_only_modes_but_not_group_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state");
+    let chmod = |path: &std::path::Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    chmod(dir.path(), 0o500);
+    super::io_file::ensure_private_dir(dir.path()).unwrap();
+    chmod(dir.path(), 0o2700);
+    super::io_file::write_private(&path, b"first").unwrap();
+    chmod(&path, 0o400);
+    super::io_file::write_private(&path, b"next").unwrap();
+    chmod(&path, 0o700);
+    super::io_file::private_file(&path).unwrap();
+    chmod(&path, 0o640);
+    assert!(super::io_file::private_file(&path).is_err());
+    chmod(dir.path(), 0o750);
+    assert!(super::io_file::write_private(&path, b"refused").is_err());
 }
 
 #[test]

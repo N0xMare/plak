@@ -653,6 +653,7 @@ struct AppendWork {
     root_handles_copied: usize,
     tree_nodes_created: usize,
     entry_nodes_created: usize,
+    call_nodes_created: usize,
 }
 
 impl CanonicalHistory {
@@ -814,11 +815,9 @@ impl CanonicalHistory {
         let mut entries = self.inner.entries.clone();
         let mut calls = self.inner.calls.clone();
         let mut retained_bytes = self
-            .inner
-            .retained_bytes
+            .retained_bytes_upper_bound()
             .saturating_add(segment.retained_bytes_upper_bound());
         for item in segment.items() {
-            retained_bytes = retained_bytes.saturating_add(size_of::<IdNode<EntryId>>());
             entries = Some(
                 IdNode::insert(entries.as_deref(), item.id(), &mut work.entry_nodes_created)
                     .map_err(|()| HistoryError::DuplicateEntry)?,
@@ -829,14 +828,24 @@ impl CanonicalHistory {
                         IdNode::insert(
                             calls.as_deref(),
                             call.call_id(),
-                            &mut work.entry_nodes_created,
+                            &mut work.call_nodes_created,
                         )
                         .map_err(|()| HistoryError::DuplicateCall)?,
                     );
-                    retained_bytes = retained_bytes.saturating_add(size_of::<IdNode<CallId>>());
                 }
             }
         }
+        // Parent histories keep the old AVL paths alive. Charge every copied
+        // node, including rotations, even if a later insert replaces it.
+        retained_bytes = retained_bytes
+            .saturating_add(
+                work.entry_nodes_created
+                    .saturating_mul(size_of::<IdNode<EntryId>>()),
+            )
+            .saturating_add(
+                work.call_nodes_created
+                    .saturating_mul(size_of::<IdNode<CallId>>()),
+            );
         let segment_identity = segment.identity();
         let appended_segment = segment.clone();
         let segment_item_count = segment.items().len();

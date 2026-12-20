@@ -25,7 +25,7 @@ transport = [
     "dep:rustls", "dep:sha2", "dep:tokio-rustls", "dep:webpki-roots",
 ]
 auth = [
-    "dep:base64", "dep:getrandom", "dep:plakous-model", "dep:rustix",
+    "dep:base64", "dep:getrandom", "plakous-model/private-fs", "dep:rustix",
     "dep:secrecy", "dep:serde", "dep:serde_json", "dep:sha2", "dep:subtle",
     "dep:thiserror", "dep:url", "dep:zeroize",
 ]

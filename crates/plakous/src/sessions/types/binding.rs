@@ -62,6 +62,24 @@ impl SessionTargetBinding {
 }
 
 impl SessionBindingReport {
+    /// Returns the historical caller-selected provider configuration.
+    #[must_use]
+    pub const fn selected_provider_configuration(&self) -> SelectedProviderConfigurationId {
+        self.selected_provider_configuration
+    }
+
+    /// Returns the historical compiled provider configuration.
+    #[must_use]
+    pub const fn effective_provider_configuration(&self) -> EffectiveProviderConfigurationId {
+        self.effective_provider_configuration
+    }
+
+    /// Returns the exact route, model, account, profile and admission identity.
+    #[must_use]
+    pub const fn identity(&self) -> Digest {
+        self.identity
+    }
+
     /// Returns the exact historical protocol/dialect.
     #[must_use]
     pub const fn protocol(&self) -> &ProtocolId {
