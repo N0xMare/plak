@@ -10,9 +10,8 @@ use crate::{Actor, ContentBlock, Digest, DigestDomain, DigestError};
 
 use super::{
     CONTEXT_PLANNER_POLICY_REVISION, CONTEXT_PLANNER_STRATEGY_REVISION, CanonicalHistory,
-    CanonicalSegmentIter, ConversationView, EntryNode, HistoryError, HistorySegment,
-    HistorySegmentKind, MAX_CONTEXT_PLANNER_SEGMENTS, SEMANTIC_COMPACTION_CUT_REVISION,
-    WorkingProjection,
+    CanonicalSegmentIter, ConversationView, HistoryError, HistorySegment, HistorySegmentKind,
+    IdNode, MAX_CONTEXT_PLANNER_SEGMENTS, SEMANTIC_COMPACTION_CUT_REVISION, WorkingProjection,
 };
 
 /// The sole whole-group history-selection strategy admitted by the driver policy.
@@ -872,7 +871,7 @@ impl SemanticCompactionCut {
     ) -> Result<CanonicalHistory, SemanticCompactionCutError> {
         if !is_canonical_compaction_summary(summary)
             || summary.items().iter().any(|item| {
-                EntryNode::contains(self.source.history().inner.entries.as_deref(), item.id())
+                IdNode::contains(self.source.history().inner.entries.as_deref(), item.id())
             })
         {
             return Err(SemanticCompactionCutError::InvalidSummary);

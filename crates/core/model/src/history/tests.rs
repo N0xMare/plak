@@ -18,12 +18,12 @@ fn million_history_parents_drop_on_a_small_stack() {
                         parent: Some(history.inner.clone()),
                         roots: Arc::new([]),
                         entries: None,
+                        calls: None,
                         appended_segment: None,
                         identity: history.inner.identity,
                         segment_count: 0,
                         item_count: 0,
-                        segment_retained_bytes: 0,
-                        tree_node_count: 0,
+                        retained_bytes: 0,
                     }),
                 };
             }
@@ -73,7 +73,11 @@ fn history_equality_uses_content_across_allocations() {
 }
 
 fn complete_exchange(value: u128) -> HistorySegment {
-    let call_id = CallId::try_from(Uuid::from_u128(value)).expect("call ID");
+    exchange(value, value)
+}
+
+fn exchange(value: u128, call: u128) -> HistorySegment {
+    let call_id = CallId::try_from(Uuid::from_u128(call)).expect("call ID");
     let correlation = ToolCorrelation::default();
     let call = entry(
         value.saturating_add(1),
@@ -108,6 +112,20 @@ fn complete_exchange(value: u128) -> HistorySegment {
     );
     HistorySegment::new(HistorySegmentKind::ToolExchange, vec![call, result])
         .expect("complete exchange")
+}
+
+#[test]
+fn fresh_entries_cannot_reuse_a_call_within_or_across_segments() {
+    let first = complete_exchange(10);
+    let repeated = exchange(20, 10);
+    let items = [first.items(), repeated.items()].concat();
+    assert_eq!(
+        CanonicalHistory::default().append(HistorySegment::inferred(items).expect("group")),
+        Err(HistoryError::DuplicateCall)
+    );
+    let history = CanonicalHistory::new(vec![first]).expect("history");
+    assert_eq!(history.append(repeated), Err(HistoryError::DuplicateCall));
+    history.append(complete_exchange(20)).expect("fresh call");
 }
 
 fn reasoning(value: u128) -> HistorySegment {
@@ -209,6 +227,7 @@ fn canonical_history_append_shares_prior_segment_payload() {
 fn persistent_append_work_is_logarithmically_bounded() {
     let mut history = CanonicalHistory::default();
     let mut first = None;
+    let mut tree_nodes = 0;
     for value in 1..=1_024_u128 {
         let segment = HistorySegment::new(
             HistorySegmentKind::Conversation,
@@ -219,6 +238,7 @@ fn persistent_append_work_is_logarithmically_bounded() {
             first = Some(segment.clone());
         }
         let (next, work) = history.append_with_work(segment).expect("append");
+        tree_nodes += work.tree_nodes_created;
         assert!(work.root_handles_copied <= HISTORY_ITER_STACK_CAPACITY);
         assert!(work.tree_nodes_created <= HISTORY_ITER_STACK_CAPACITY);
         assert!(
@@ -232,7 +252,7 @@ fn persistent_append_work_is_logarithmically_bounded() {
     assert_eq!(history.segments().len(), 1_024);
     assert_eq!(history.item_count(), 1_024);
     assert_eq!(history.inner.roots.len(), 1);
-    assert_eq!(history.inner.tree_node_count, 2_047);
+    assert_eq!(tree_nodes, 2_047);
     assert!(
         first
             .as_ref()

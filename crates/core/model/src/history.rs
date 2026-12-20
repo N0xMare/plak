@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize, Serializer};
 use thiserror::Error;
 
 use crate::semantic_json::{canonicalize_normalized_prevalidated, canonicalize_prevalidated};
-use crate::{Actor, ContentBlock, ConversationItem, Digest, DigestDomain, DigestError, EntryId};
+use crate::{
+    Actor, CallId, ContentBlock, ConversationItem, Digest, DigestDomain, DigestError, EntryId,
+};
 
 mod planning;
 mod rewrite;
@@ -72,6 +74,9 @@ pub enum HistoryError {
     /// Canonical history repeated a stable entry identity.
     #[error("canonical history contains a duplicate entry identity")]
     DuplicateEntry,
+    /// Two tool exchanges reused a call identity.
+    #[error("canonical history contains a duplicate call identity")]
+    DuplicateCall,
     /// Canonical JSON construction failed.
     #[error("canonical history serialization failed: {0}")]
     Serialization(String),
@@ -448,20 +453,20 @@ impl HistoryTree {
 }
 
 #[derive(Debug)]
-struct EntryNode {
-    key: EntryId,
+struct IdNode<K> {
+    key: K,
     height: u8,
-    left: Option<Arc<EntryNode>>,
-    right: Option<Arc<EntryNode>>,
+    left: Option<Arc<Self>>,
+    right: Option<Arc<Self>>,
 }
 
-impl EntryNode {
+impl<K: Copy + Ord> IdNode<K> {
     fn height(node: Option<&Self>) -> u8 {
         node.map_or(0, |node| node.height)
     }
 
     fn make(
-        key: EntryId,
+        key: K,
         left: Option<Arc<Self>>,
         right: Option<Arc<Self>>,
         nodes_created: &mut usize,
@@ -477,11 +482,7 @@ impl EntryNode {
         })
     }
 
-    fn insert(
-        node: Option<&Self>,
-        key: EntryId,
-        nodes_created: &mut usize,
-    ) -> Result<Arc<Self>, HistoryError> {
+    fn insert(node: Option<&Self>, key: K, nodes_created: &mut usize) -> Result<Arc<Self>, ()> {
         let Some(node) = node else {
             return Ok(Self::make(key, None, None, nodes_created));
         };
@@ -504,11 +505,11 @@ impl EntryNode {
                     nodes_created,
                 ))
             }
-            std::cmp::Ordering::Equal => Err(HistoryError::DuplicateEntry),
+            std::cmp::Ordering::Equal => Err(()),
         }
     }
 
-    fn contains(node: Option<&Self>, key: EntryId) -> bool {
+    fn contains(node: Option<&Self>, key: K) -> bool {
         let Some(node) = node else {
             return false;
         };
@@ -520,7 +521,7 @@ impl EntryNode {
     }
 
     fn balance(
-        key: EntryId,
+        key: K,
         left: Option<Arc<Self>>,
         right: Option<Arc<Self>>,
         nodes_created: &mut usize,
@@ -541,7 +542,7 @@ impl EntryNode {
         reason = "an AVL skew greater than one proves the required child exists"
     )]
     fn rotate_right(
-        key: EntryId,
+        key: K,
         left: Option<Arc<Self>>,
         right: Option<Arc<Self>>,
         nodes_created: &mut usize,
@@ -575,7 +576,7 @@ impl EntryNode {
         reason = "an AVL skew less than minus one proves the required child exists"
     )]
     fn rotate_left(
-        key: EntryId,
+        key: K,
         left: Option<Arc<Self>>,
         right: Option<Arc<Self>>,
         nodes_created: &mut usize,
@@ -608,14 +609,14 @@ impl EntryNode {
 #[derive(Clone, Debug)]
 struct CanonicalHistoryInner {
     roots: Arc<[Arc<HistoryTree>]>,
-    entries: Option<Arc<EntryNode>>,
+    entries: Option<Arc<IdNode<EntryId>>>,
+    calls: Option<Arc<IdNode<CallId>>>,
     parent: Option<Arc<CanonicalHistoryInner>>,
     appended_segment: Option<HistorySegment>,
     identity: Digest,
     segment_count: usize,
     item_count: usize,
-    segment_retained_bytes: usize,
-    tree_node_count: usize,
+    retained_bytes: usize,
 }
 
 impl Drop for CanonicalHistoryInner {
@@ -659,7 +660,7 @@ impl CanonicalHistory {
     ///
     /// # Errors
     ///
-    /// Returns an error for excessive segments, duplicate entry identities, or
+    /// Returns an error for excessive segments, duplicate entry or call identities, or
     /// digest construction failure.
     pub fn new(segments: Vec<HistorySegment>) -> Result<Self, HistoryError> {
         if segments.len() > MAX_HISTORY_SEGMENTS {
@@ -736,13 +737,7 @@ impl CanonicalHistory {
     #[must_use]
     pub fn retained_bytes_upper_bound(&self) -> usize {
         self.inner
-            .segment_retained_bytes
-            .saturating_add(
-                self.inner
-                    .tree_node_count
-                    .saturating_mul(size_of::<HistoryTree>()),
-            )
-            .saturating_add(self.inner.item_count.saturating_mul(size_of::<EntryNode>()))
+            .retained_bytes
             .saturating_add(
                 self.inner
                     .roots
@@ -793,13 +788,13 @@ impl CanonicalHistory {
             inner: Arc::new(CanonicalHistoryInner {
                 roots: Arc::new([]),
                 entries: None,
+                calls: None,
                 parent: None,
                 appended_segment: None,
                 identity,
                 segment_count: 0,
                 item_count: 0,
-                segment_retained_bytes: 0,
-                tree_node_count: 0,
+                retained_bytes: 0,
             }),
         })
     }
@@ -817,17 +812,34 @@ impl CanonicalHistory {
 
         let mut work = AppendWork::default();
         let mut entries = self.inner.entries.clone();
+        let mut calls = self.inner.calls.clone();
+        let mut retained_bytes = self
+            .inner
+            .retained_bytes
+            .saturating_add(segment.retained_bytes_upper_bound());
         for item in segment.items() {
-            entries = Some(EntryNode::insert(
-                entries.as_deref(),
-                item.id(),
-                &mut work.entry_nodes_created,
-            )?);
+            retained_bytes = retained_bytes.saturating_add(size_of::<IdNode<EntryId>>());
+            entries = Some(
+                IdNode::insert(entries.as_deref(), item.id(), &mut work.entry_nodes_created)
+                    .map_err(|()| HistoryError::DuplicateEntry)?,
+            );
+            for block in item.blocks() {
+                if let ContentBlock::ToolCall(call) = block {
+                    calls = Some(
+                        IdNode::insert(
+                            calls.as_deref(),
+                            call.call_id(),
+                            &mut work.entry_nodes_created,
+                        )
+                        .map_err(|()| HistoryError::DuplicateCall)?,
+                    );
+                    retained_bytes = retained_bytes.saturating_add(size_of::<IdNode<CallId>>());
+                }
+            }
         }
         let segment_identity = segment.identity();
         let appended_segment = segment.clone();
         let segment_item_count = segment.items().len();
-        let segment_retained_bytes = segment.retained_bytes_upper_bound();
 
         work.root_handles_copied = self.inner.roots.len();
         let mut roots = Vec::with_capacity(self.inner.roots.len().saturating_add(1));
@@ -859,19 +871,16 @@ impl CanonicalHistory {
             inner: Arc::new(CanonicalHistoryInner {
                 roots: roots.into(),
                 entries,
+                calls,
                 parent: Some(self.inner.clone()),
                 appended_segment: Some(appended_segment),
                 identity,
                 segment_count: self.inner.segment_count.saturating_add(1),
                 item_count: self.inner.item_count.saturating_add(segment_item_count),
-                segment_retained_bytes: self
-                    .inner
-                    .segment_retained_bytes
-                    .saturating_add(segment_retained_bytes),
-                tree_node_count: self
-                    .inner
-                    .tree_node_count
-                    .saturating_add(work.tree_nodes_created),
+                retained_bytes: retained_bytes.saturating_add(
+                    work.tree_nodes_created
+                        .saturating_mul(size_of::<HistoryTree>()),
+                ),
             }),
         };
         Ok((history, work))
