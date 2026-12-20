@@ -81,6 +81,7 @@ impl PendingCompatibilityConsent {
 
 pub(super) trait NativePendingLogin: Send {
     /// Holds a signed-in slot to its provider account at commit.
+    #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
     fn keep_signed_in_account(&mut self);
     fn instructions(&self) -> NativeLoginInstructions<'_>;
     fn validate_remote_input(&self, _input: &str) -> Result<(), NativeSubscriptionError> {
