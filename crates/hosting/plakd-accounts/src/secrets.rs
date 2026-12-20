@@ -3,8 +3,7 @@
 //! private to the current user.
 
 use std::fs;
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::home::{self, SecretHome};
 use crate::private_read;
@@ -289,66 +288,13 @@ fn fingerprint(secret: &str) -> String {
 }
 
 fn write_private_file(path: &Path, bytes: &[u8]) -> Result<(), ApiKeyWriteError> {
-    if let Ok(meta) = fs::symlink_metadata(path)
-        && meta.file_type().is_symlink()
-    {
-        return Err("refusing to write API key through a symlink"
-            .to_owned()
-            .into());
-    }
-    let staging =
-        random_staging_path(path).map_err(|_| "could not write API key file".to_owned())?;
-    if write_new_private_file(&staging, bytes).is_err() {
-        let _ = fs::remove_file(&staging);
-        return Err("could not write API key file".to_owned().into());
-    }
-    if fs::rename(&staging, path).is_err() {
-        let _ = fs::remove_file(&staging);
-        return Err("could not write API key file".to_owned().into());
-    }
-    if let Some(parent) = path.parent() {
-        #[cfg(unix)]
-        {
-            use rustix::fs::{Mode, OFlags, open};
-            open(
-                parent,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .map(fs::File::from)
-            .map_err(std::io::Error::from)
-            .and_then(|dir| dir.sync_all())
-            .map_err(|_| {
-                ApiKeyWriteError::OutcomeUnknown("could not sync the secrets directory".into())
-            })?;
+    use plakous::auth::private_fs::{self, WriteError};
+    private_fs::replace(path, bytes).map_err(|error| match error {
+        WriteError::Refused(_) => ApiKeyWriteError::Refused("could not write API key file".into()),
+        WriteError::Published(_) => {
+            ApiKeyWriteError::OutcomeUnknown("could not sync the secrets directory".into())
         }
-        #[cfg(not(unix))]
-        {
-            fs::File::open(parent)
-                .and_then(|dir| dir.sync_all())
-                .map_err(|_| {
-                    ApiKeyWriteError::OutcomeUnknown("could not sync the secrets directory".into())
-                })?;
-        }
-    }
-    Ok(())
-}
-
-fn random_staging_path(path: &Path) -> Result<PathBuf, String> {
-    #[cfg(unix)]
-    plakous::auth::private_temps::sweep_hex_siblings(path);
-    let mut entropy = [0_u8; 16];
-    getrandom::fill(&mut entropy).map_err(|error| error.to_string())?;
-    let mut suffix = String::with_capacity(entropy.len() * 2);
-    for byte in entropy {
-        use std::fmt::Write as _;
-        let _ = write!(suffix, "{byte:02x}");
-    }
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("secret");
-    Ok(path.with_file_name(format!(".{name}.{suffix}.tmp")))
+    })
 }
 
 pub use crate::private_read::{MAX_NAMED_SECRET_BYTES, NamedSecret, validate_secret_name};
@@ -373,27 +319,7 @@ fn store_shelf_secret(
     }
     home::ensure_secret_shelf_dir(paths, vertical)?;
     let path = home::secret_shelf_file(paths.home(), vertical, name);
-    if let Ok(meta) = fs::symlink_metadata(&path)
-        && meta.file_type().is_symlink()
-    {
-        return Err("refusing to write secret through a symlink"
-            .to_owned()
-            .into());
-    }
-    let staging =
-        random_staging_path(&path).map_err(|_| "could not store the secret".to_owned())?;
-    let written = write_new_private_file(&staging, value.as_bytes()).and_then(|()| {
-        fs::rename(&staging, &path).map_err(|_| "could not store the secret".to_owned())
-    });
-    if written.is_err() {
-        let _ = fs::remove_file(&staging);
-    }
-    written?;
-    fs::File::open(home::secret_shelf_dir(paths.home(), vertical))
-        .and_then(|dir| dir.sync_all())
-        .map_err(|_| {
-            ApiKeyWriteError::OutcomeUnknown("could not sync the secrets directory".into())
-        })
+    write_private_file(&path, value.as_bytes())
 }
 
 /// Removes one named key from `vertical`'s shelf. `false` when there was none.
@@ -459,33 +385,6 @@ pub fn read_shelf_secret(
         return Ok(None);
     };
     private_read::read(&directory, std::ffi::OsStr::new(&format!("{name}.secret")))
-}
-
-/// Exclusively creates `path` 0600 (`O_CREAT | O_EXCL | O_NOFOLLOW`) and writes and syncs `bytes`.
-fn write_new_private_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    #[cfg(unix)]
-    let mut file = {
-        use rustix::fs::{Mode, OFlags, open};
-        open(
-            path,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::from_raw_mode(0o600),
-        )
-        .map(fs::File::from)
-        .map_err(|_| "could not store the secret".to_owned())?
-    };
-    #[cfg(not(unix))]
-    let mut file = {
-        use std::fs::OpenOptions;
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|_| "could not store the secret".to_owned())?
-    };
-    file.write_all(bytes)
-        .and_then(|()| file.sync_all())
-        .map_err(|_| "could not store the secret".to_owned())
 }
 
 #[cfg(test)]

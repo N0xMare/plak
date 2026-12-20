@@ -1644,7 +1644,6 @@ dependencies = [
 name = "plakd-accounts"
 version = "0.0.7"
 dependencies = [
- "getrandom 0.4.3",
  "plakd-wire-types",
  "plakous",
  "proptest",

@@ -138,23 +138,7 @@ pub fn ensure_private_home(home: &Path) -> Result<(), String> {
 /// a home or secrets directory that is not private.
 pub fn ensure_secret_layout(home: &Path) -> Result<(), String> {
     ensure_private_home(home)?;
-    let secrets = secrets_dir(home);
-    match fs::symlink_metadata(&secrets) {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            create_private_directory(&secrets)
-                .or_else(|error| {
-                    if error.kind() == std::io::ErrorKind::AlreadyExists {
-                        Ok(())
-                    } else {
-                        Err(error)
-                    }
-                })
-                .map_err(|_| "could not create the private secrets directory".to_owned())?;
-        }
-        Err(_) => return Err("could not inspect plakd product directories".to_owned()),
-    }
-    require_private_directory(&secrets, "Plak secrets directory")
+    ensure_private_child(&secrets_dir(home), "secrets directory")
 }
 
 /// A product home whose secret files [`crate::private_read`] and, with

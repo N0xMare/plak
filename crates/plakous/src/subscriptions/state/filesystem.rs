@@ -1,12 +1,14 @@
 use super::{MAX_RECEIPT_BYTES, NativeSubscriptionError};
 #[cfg(unix)]
+use plakous_providers::auth::private_fs;
+#[cfg(unix)]
 use rustix::fs::{AtFlags, Mode, OFlags};
 use std::ffi::OsStr;
 #[cfg(unix)]
 use std::ffi::OsString;
 use std::fs::File;
 #[cfg(unix)]
-use std::io::{Read as _, Write as _};
+use std::io::Read as _;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path};
@@ -53,44 +55,18 @@ pub(super) fn ensure_state_root(_path: &Path) -> Result<File, NativeSubscription
 
 #[cfg(unix)]
 fn open_filesystem_root() -> Result<File, NativeSubscriptionError> {
-    rustix::fs::open(
-        "/",
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map(File::from)
-    .map_err(|_| NativeSubscriptionError::UnsafeStorage)
+    private_fs::open_directory(Path::new("/")).map_err(|_| NativeSubscriptionError::UnsafeStorage)
 }
 
 #[cfg(unix)]
 fn open_directory_child(parent: &File, name: &OsStr) -> Result<File, NativeSubscriptionError> {
-    rustix::fs::openat(
-        parent,
-        name,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map(File::from)
-    .map_err(|_| NativeSubscriptionError::UnsafeStorage)
+    private_fs::open_child(parent, name).map_err(|_| NativeSubscriptionError::UnsafeStorage)
 }
 
 #[cfg(unix)]
 fn open_absolute_directory(path: &Path) -> Result<File, NativeSubscriptionError> {
     validate_state_root(path)?;
-    let mut directory = open_filesystem_root()?;
-    for component in path.components() {
-        match component {
-            Component::RootDir => {}
-            Component::Normal(name) => {
-                directory = open_directory_child(&directory, name)?;
-            }
-            Component::Prefix(_) | Component::CurDir | Component::ParentDir => {
-                return Err(NativeSubscriptionError::UnsafeStorage);
-            }
-        }
-    }
-    validate_private_directory(&directory)?;
-    Ok(directory)
+    private_fs::open_private_directory(path).map_err(|_| NativeSubscriptionError::UnsafeStorage)
 }
 
 #[cfg(not(unix))]
@@ -140,14 +116,9 @@ fn open_existing_child(
     parent: &File,
     name: &OsStr,
 ) -> Result<Option<File>, NativeSubscriptionError> {
-    match rustix::fs::openat(
-        parent,
-        name,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) {
-        Ok(directory) => Ok(Some(File::from(directory))),
-        Err(rustix::io::Errno::NOENT) => Ok(None),
+    match private_fs::open_child(parent, name) {
+        Ok(directory) => Ok(Some(directory)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(_) => Err(NativeSubscriptionError::UnsafeStorage),
     }
 }
@@ -235,13 +206,7 @@ pub(super) fn validate_private_directory(directory: &File) -> Result<(), NativeS
     let metadata = directory
         .metadata()
         .map_err(|_| NativeSubscriptionError::UnsafeStorage)?;
-    if !metadata.is_dir()
-        || metadata.uid() != rustix::process::geteuid().as_raw()
-        || metadata.mode() & 0o7777 != 0o700
-    {
-        return Err(NativeSubscriptionError::UnsafeStorage);
-    }
-    Ok(())
+    private_fs::validate_directory(&metadata).map_err(|_| NativeSubscriptionError::UnsafeStorage)
 }
 
 #[cfg(unix)]
@@ -366,15 +331,7 @@ pub(super) fn write_private_atomic(
 }
 
 #[cfg(unix)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(
-    clippy::enum_variant_names,
-    reason = "test fault stages intentionally identify the exact pre-operation boundary"
-)]
-pub(crate) enum AtomicWriteStage {
-    BeforeFileSync,
-    BeforeDirectorySync,
-}
+pub(crate) use private_fs::AtomicWriteStage;
 
 /// Publishes `bytes` by writing a private temporary file in the same
 /// directory, syncing it and renaming it over `path`; a crash leaves the old
@@ -399,32 +356,10 @@ pub(super) fn write_private_atomic_with_hook(
         std::process::id(),
         NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed)
     ));
-    let result = (|| {
-        let descriptor = rustix::fs::openat(
-            &directory,
-            &temporary,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::from_raw_mode(0o600),
-        )
-        .map_err(|_| NativeSubscriptionError::UnsafeStorage)?;
-        let mut file = File::from(descriptor);
-        file.write_all(bytes)
-            .map_err(|_| NativeSubscriptionError::UnsafeStorage)?;
-        hook(AtomicWriteStage::BeforeFileSync)?;
-        file.sync_all()
-            .map_err(|_| NativeSubscriptionError::UnsafeStorage)?;
-        validate_private_file(&file)?;
-        rustix::fs::renameat(&directory, &temporary, &directory, &name)
-            .map_err(|_| NativeSubscriptionError::UnsafeStorage)?;
-        hook(AtomicWriteStage::BeforeDirectorySync)?;
-        directory
-            .sync_all()
-            .map_err(|_| NativeSubscriptionError::UnsafeStorage)
-    })();
-    if result.is_err() {
-        let _ = rustix::fs::unlinkat(&directory, &temporary, AtFlags::empty());
-    }
-    result
+    private_fs::write_at(&directory, &name, &temporary, bytes, |stage| {
+        hook(stage).map_err(|_| std::io::Error::other("private write interrupted"))
+    })
+    .map_err(|_| NativeSubscriptionError::UnsafeStorage)
 }
 
 #[cfg(not(unix))]
@@ -447,14 +382,7 @@ pub(super) fn validate_private_file(file: &File) -> Result<(), NativeSubscriptio
 pub(super) fn validate_private_file_metadata(
     metadata: &std::fs::Metadata,
 ) -> Result<(), NativeSubscriptionError> {
-    if !metadata.is_file()
-        || metadata.uid() != rustix::process::geteuid().as_raw()
-        || metadata.mode() & 0o7777 != 0o600
-        || metadata.nlink() != 1
-    {
-        return Err(NativeSubscriptionError::UnsafeStorage);
-    }
-    Ok(())
+    private_fs::validate_file(metadata).map_err(|_| NativeSubscriptionError::UnsafeStorage)
 }
 
 #[cfg(unix)]

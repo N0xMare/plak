@@ -1,10 +1,9 @@
 //! Bounded reclamation of abandoned private publication files.
 
 use std::os::fd::AsFd;
-use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat};
+use rustix::fs::{AtFlags, Dir, FileType, Mode, Stat};
 
 const MAX_ENTRIES: usize = 4096;
 const MAX_REMOVALS: usize = 64;
@@ -12,18 +11,6 @@ const MIN_AGE_SECS: i64 = 24 * 60 * 60;
 
 /// Best-effort cleanup beside a private atomic writer. Only its reserved
 /// staging names should match, never a published filename.
-pub fn sweep(directory: &Path, matches: impl Fn(&str) -> bool) {
-    let Ok(directory) = rustix::fs::open(
-        directory,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) else {
-        return;
-    };
-    sweep_at(&directory, matches);
-}
-
-/// Same sweep with the directory already open.
 pub fn sweep_at(directory: &impl AsFd, matches: impl Fn(&str) -> bool) {
     let Ok(now) = SystemTime::now().duration_since(UNIX_EPOCH) else {
         return;
@@ -79,15 +66,9 @@ fn eligible(stat: &Stat, uid: u32, cutoff: i64) -> bool {
 }
 
 /// Sweeps a target's dot-prefixed, 32-lowercase-hex temporary siblings.
-pub fn sweep_hex_siblings(target: &Path) {
-    let Some((directory, base)) = target
-        .parent()
-        .zip(target.file_name().and_then(|n| n.to_str()))
-    else {
-        return;
-    };
+pub(super) fn sweep_hex_siblings(directory: &impl AsFd, base: &str) {
     let prefix = format!(".{base}.");
-    sweep(directory, |name| {
+    sweep_at(directory, |name| {
         name.strip_prefix(&prefix)
             .and_then(|suffix| suffix.strip_suffix(".tmp"))
             .is_some_and(|hex| {

@@ -19,6 +19,9 @@ mod credential;
 pub mod custody;
 #[cfg(all(feature = "auth-jwt", not(target_arch = "wasm32")))]
 mod jwt_crypto;
+#[cfg(unix)]
+#[doc(hidden)]
+pub mod private_fs;
 #[cfg(not(target_arch = "wasm32"))]
 mod private_store;
 #[cfg(unix)]

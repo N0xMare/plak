@@ -421,7 +421,7 @@ pub use providers::*;
 pub mod auth {
     #[cfg(unix)]
     #[doc(hidden)]
-    pub use plakous_providers::auth::private_temps;
+    pub use plakous_providers::auth::private_fs;
     pub use plakous_providers::auth::{
         AccountBinding, CallbackBinding, CredentialFence, CredentialGeneration, CredentialSlotId,
         CredentialStatus, ExposeSecret, OfflineCredentialLifecycle, PkceS256, SecretBytes,

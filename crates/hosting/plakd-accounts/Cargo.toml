@@ -29,7 +29,6 @@ zeroize.workspace = true
 # the model's allowance types. A runner machine needs neither.
 plakd-wire-types = { workspace = true, optional = true }
 time = { version = "0.3", features = ["formatting", "local-offset"], optional = true }
-getrandom = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
@@ -39,7 +38,7 @@ tempfile.workspace = true
 [features]
 # The home's API-key store (`secrets/<account>.key` and the named API
 # shelves), for the host and the credential gateway.
-api-keys = ["plakous/auth", "dep:getrandom", "dep:sha2"]
+api-keys = ["plakous/auth", "dep:sha2"]
 # The Usage projection of one native subscription allowance read, shared by
 # the host's Usage surfaces and the credential gateway's allowance answer.
 usage = ["dep:plakd-wire-types", "dep:time"]
