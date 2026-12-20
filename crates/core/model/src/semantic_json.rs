@@ -105,8 +105,8 @@ impl SemanticJsonV1 {
         Self::from_value(strict_parse(raw, MAX_BYTES, SCHEMA_LIMITS)?)
     }
 
-    /// Strictly parses one JSON document whose owner bounds it by bytes
-    /// alone: the same duplicate-key, number and UTF-8 rules as
+    /// Strictly parses one JSON document within the caller's byte budget
+    /// and the document depth limit. Uses the same duplicate-key, number and UTF-8 rules as
     /// [`Self::parse`], without the tool-schema node and string limits, which
     /// model output such as a tool call writing a large file legitimately
     /// exceeds.
@@ -115,7 +115,7 @@ impl SemanticJsonV1 {
     ///
     /// Returns a content-free error for malformed, non-I-JSON, or over-bound input.
     pub fn parse_document(raw: &str, max_bytes: usize) -> Result<Value, SemanticJsonError> {
-        normalize_numbers(strict_parse(
+        let value = strict_parse(
             raw,
             max_bytes,
             ParseLimits {
@@ -123,7 +123,11 @@ impl SemanticJsonV1 {
                 nodes: usize::MAX,
                 string_bytes: max_bytes,
             },
-        )?)
+        )?;
+        if !within_container_depth(&value, MAX_DOCUMENT_DEPTH) {
+            return Err(SemanticJsonError::ResourceLimit);
+        }
+        normalize_numbers(value)
     }
 
     /// The canonical bytes [`Self::from_value`] would produce for a document
@@ -934,8 +938,23 @@ const SCHEMA_LIMITS: ParseLimits = ParseLimits {
     string_bytes: MAX_STRING_BYTES,
 };
 
-/// Below `serde_json`'s own recursion limit.
-const MAX_DOCUMENT_DEPTH: usize = 126;
+/// Leave 32 containers below `serde_json`'s recursion limit for row and export envelopes.
+pub(crate) const MAX_DOCUMENT_DEPTH: usize = 96;
+
+/// Empty arrays and objects also consume a level, even without a child for the parser to visit.
+pub(crate) fn within_container_depth(value: &Value, remaining: usize) -> bool {
+    match value {
+        Value::Array(_) | Value::Object(_) if remaining == 0 => false,
+        Value::Array(items) => items
+            .iter()
+            .all(|item| within_container_depth(item, remaining - 1)),
+        Value::Object(fields) => fields
+            .values()
+            .all(|item| within_container_depth(item, remaining - 1)),
+        _ => true,
+    }
+}
+
 struct StrictSeed {
     state: Rc<RefCell<ParseState>>,
     depth: usize,

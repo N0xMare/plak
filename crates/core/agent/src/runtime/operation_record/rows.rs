@@ -750,6 +750,7 @@ fn read_attempt(rows: &[AttemptPhaseRow]) -> Result<LedgerOperation, AgentError>
         Some(_) => return Err(corrupt()),
         None => AttemptRequest::Projection(projection),
     };
+    request.check_bound(provider).map_err(|_| corrupt())?;
     let attempt = AttemptOp {
         op,
         attempt: first.attempt,
@@ -786,7 +787,12 @@ impl RuntimeOperationLedger {
         let RootId::Turn(turn) = first.root else {
             return Err(corrupt());
         };
-        let PreparedCall { intent, request } = decode(first.body.as_deref().ok_or_else(corrupt)?)?;
+        let body = first.body.as_deref().ok_or_else(corrupt)?;
+        let PreparedCall { intent, request } = decode(body)?;
+        // The exact row wraps the request, so a small row proves the request fits.
+        if body.len() > crate::manifest::MAX_RUNTIME_OPERATION_COMPONENT_BYTES {
+            request.check_bound().map_err(|_| corrupt())?;
+        }
         let mut phases = vec![CallPhase::Prepared];
         for row in rest {
             if row.op != first.op || row.root != first.root {
@@ -873,12 +879,17 @@ impl RuntimeOperationLedger {
                 }
                 CommandRecord::Workflow(workflow) => {
                     progress_op(row, workflow.op, rows.session.next_op)?;
+                    workflow.request.check_bound().map_err(|_| corrupt())?;
                     let operation = Operation::Workflow(*workflow);
                     operation.check().map_err(|_| corrupt())?;
                     records.push(LedgerOperation::new(operation));
                 }
                 CommandRecord::RetainedAttempt(attempt) => {
                     progress_op(row, attempt.op, rows.session.next_op)?;
+                    attempt
+                        .request
+                        .check_bound(attempt.root)
+                        .map_err(|_| corrupt())?;
                     let operation = Operation::Attempt(*attempt);
                     operation.check().map_err(|_| corrupt())?;
                     let operation = LedgerOperation::new(operation);

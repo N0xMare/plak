@@ -406,9 +406,6 @@ struct ToolAuditIdentityWire {
 }
 
 /// Closed caller class projected onto a tool lifecycle observation.
-///
-/// Mirrors the canonical [`plakous_model::ToolCallerLineage`] discriminants
-/// without naming a provider, engine, or interpreter.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]

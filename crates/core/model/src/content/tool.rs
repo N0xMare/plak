@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::semantic_json::{MAX_DOCUMENT_DEPTH, within_container_depth};
 use crate::{CallId, McpServerId, ToolName};
 
 use super::{
@@ -164,7 +165,7 @@ validated_struct! {
 }
 
 impl ToolCallBlock {
-    /// Creates a tool call and parses its raw JSON arguments when valid.
+    /// Creates a tool call and parses valid JSON arguments up to 96 containers deep.
     ///
     /// `tool` is the name the model called; it is also the canonical name
     /// until [`Self::with_canonical_name`] records the resolved one.
@@ -188,7 +189,9 @@ impl ToolCallBlock {
             "tool arguments",
             MAX_CANONICAL_BLOCK_BYTES,
         )?;
-        let arguments = serde_json::from_str(&raw_arguments).ok();
+        let arguments = serde_json::from_str::<Value>(&raw_arguments)
+            .ok()
+            .filter(|value| within_container_depth(value, MAX_DOCUMENT_DEPTH));
         Ok(Self {
             call_id,
             canonical_name: tool.clone(),

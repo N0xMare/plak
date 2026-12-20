@@ -169,15 +169,19 @@ impl CallRequest {
     /// The request to prepare a call with, refused when its stored
     /// encoding exceeds the operation request bound.
     pub(in crate::runtime) fn bounded(self) -> Result<Request, AgentError> {
-        let failure = match &self {
+        self.check_bound()?;
+        Ok(Request::Call(self))
+    }
+
+    pub(super) fn check_bound(&self) -> Result<(), AgentError> {
+        let failure = match self {
             Self::Read { .. } => "tool operation input could not be captured",
             Self::Mutating(_) => "mutating effect intent could not be captured",
             Self::Undispatched { .. } => "rejected tool outcome could not be captured",
             Self::Decision(_) => "runtime continuation could not be canonically encoded",
             Self::Process(_) => "process session binding could not be captured",
         };
-        bound_json(&self, failure)?;
-        Ok(Request::Call(self))
+        bound_json(self, failure)
     }
 }
 
@@ -191,10 +195,15 @@ impl AttemptRequest {
         self,
         root: ModelOperationRoot,
     ) -> Result<Request, AgentError> {
-        if let (Self::Prepared(prepared), ModelOperationRoot::SessionWorkflow(_)) = (&self, root) {
+        self.check_bound(root)?;
+        Ok(Request::Attempt(self))
+    }
+
+    pub(super) fn check_bound(&self, root: ModelOperationRoot) -> Result<(), AgentError> {
+        if let (Self::Prepared(prepared), ModelOperationRoot::SessionWorkflow(_)) = (self, root) {
             crate::runtime::compaction::record::compaction_operation_bound(prepared)?;
         }
-        Ok(Request::Attempt(self))
+        Ok(())
     }
 }
 
@@ -202,18 +211,17 @@ impl CompactionRequest {
     /// The request to prepare a compaction workflow with, held to the
     /// compaction operation budget.
     pub(in crate::runtime) fn bounded(self) -> Result<Request, AgentError> {
-        match &self {
-            Self::Paid(request) => {
-                crate::runtime::compaction::record::compaction_operation_bound(request)?;
-            }
-            Self::Placeholders(request) => {
-                crate::runtime::compaction::record::compaction_operation_bound(request)?;
-            }
-            Self::Residency(request) => {
-                crate::runtime::compaction::record::compaction_operation_bound(request)?;
-            }
-        }
+        self.check_bound()?;
         Ok(Request::Workflow(self))
+    }
+
+    pub(super) fn check_bound(&self) -> Result<(), AgentError> {
+        use crate::runtime::compaction::record::compaction_operation_bound;
+        match self {
+            Self::Paid(request) => compaction_operation_bound(request),
+            Self::Placeholders(request) => compaction_operation_bound(request),
+            Self::Residency(request) => compaction_operation_bound(request),
+        }
     }
 }
 

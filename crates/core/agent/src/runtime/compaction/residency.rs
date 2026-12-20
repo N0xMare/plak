@@ -8,7 +8,7 @@ use crate::{AgentError, AgentErrorKind};
 use plakous_model::{
     Actor, CallId, CanonicalHistory, ContentBlock, ConversationItem, Digest, DigestDomain,
     HistorySegment, HistorySegmentKind, ImageBlock, ResidentImageBudget, ToolResultPart,
-    sha256_hex,
+    parse_hex_lower32, sha256_hex,
 };
 use serde::{Deserialize, Serialize};
 
@@ -76,8 +76,20 @@ pub(in crate::runtime) struct ImageSelection {
     pub kind: ImageSelectionKind,
     pub call_id: Option<CallId>,
     pub raw_bytes: Option<u64>,
+    #[serde(deserialize_with = "image_sha256")]
     pub sha256: Option<String>,
     pub encoded_bytes: Option<u64>,
+}
+
+fn image_sha256<'de, D: serde::Deserializer<'de>>(decoder: D) -> Result<Option<String>, D::Error> {
+    let digest = Option::<String>::deserialize(decoder)?;
+    if digest
+        .as_deref()
+        .is_some_and(|hex| parse_hex_lower32(hex).is_none())
+    {
+        return Err(serde::de::Error::custom("expected 64 lowercase hex digits"));
+    }
+    Ok(digest)
 }
 
 impl ImageSelection {

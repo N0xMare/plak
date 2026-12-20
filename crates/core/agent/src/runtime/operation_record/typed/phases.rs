@@ -785,15 +785,22 @@ fn check_call(call: &CallOp, kinds: &[PhaseKind]) -> Result<(), StateError> {
         return Err(invalid());
     }
     let request_matches = match (&call.intent, &call.request) {
-        (CallIntent::Effect { mutating, .. }, request) => {
-            *mutating == matches!(request, CallRequest::Mutating(_))
-                && matches!(
-                    request,
-                    CallRequest::Read { .. }
-                        | CallRequest::Mutating(_)
-                        | CallRequest::Undispatched { .. }
-                )
-        }
+        (
+            CallIntent::Effect {
+                call: expected,
+                mutating: false,
+                ..
+            },
+            CallRequest::Read { call, .. } | CallRequest::Undispatched { call, .. },
+        ) => call.call_id() == *expected,
+        (
+            CallIntent::Effect {
+                call: expected,
+                mutating: true,
+                ..
+            },
+            CallRequest::Mutating(envelope),
+        ) => envelope.call.call_id() == *expected,
         (CallIntent::Decision { .. }, CallRequest::Decision(_))
         | (CallIntent::Process { .. }, CallRequest::Process(_)) => true,
         _ => false,

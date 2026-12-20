@@ -178,8 +178,8 @@ Remove obsolete paths rather than add compatibility layers, fallbacks or
 migrations. Unshipped APIs and databases have no compatibility claim.
 
 This build admits only runtime format epoch **43**. The latest release,
-0.0.7, writes epoch 40; its settled sessions cross by export and import
-(chapter 02 §2.5.1).
+0.0.7, writes epoch 40. Its sessions cannot cross this cut: the history
+and binding encodings changed (chapter 02 §2.5.1).
 
 | Store | Owner | Current version |
 | --- | --- | --- |
@@ -193,9 +193,10 @@ format cut. The runtime admits only an epoch-43 store and refuses an
 epoch-42 or older one as unsupported; older stores need offline migration. Between
 cuts, read the current and immediately previous epochs in place. Batch
 incompatible stored-format changes into declared cuts. Running host
-upgrades stay within a cut. Sessions cross a cut offline by settled export
-and import (chapter 02 §2.5.1), never by opening an older-epoch store as
-session authority.
+upgrades stay within a cut. Only a cut that preserves the history and
+binding encodings lets settled sessions cross by offline export and import
+into the same hosted home (chapter 02 §2.5.1). An older-epoch store never
+serves as session authority across a cut.
 
 The first exception is the session export document. A reader MUST admit
 export documents of its own version and of the immediately previous version
@@ -220,8 +221,8 @@ the previous version's speaker is kept for one bump only.
 The third exception is in-place store revisions. Hosted Line objects store
 runtime sessions under the runtime rules above. The hosted Home, Tree and
 Line object stores and the object protocol (chapter 02 §4.8) carry no
-compatibility claim across hosted homes; a change that is not an additive
-revision starts a fresh hosted home and moves sessions by export and import.
+compatibility claim across hosted homes. A non-additive revision starts a
+fresh hosted home, which refuses imports from the retired home.
 Their revisions change in two phases, reading the next revision before
 writing it (chapter 02 §2.5).
 

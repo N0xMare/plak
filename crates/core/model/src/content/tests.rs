@@ -249,6 +249,54 @@ fn an_aliased_tool_call_round_trips_both_names() -> Result<(), Box<dyn std::erro
 }
 
 #[test]
+fn tool_arguments_leave_room_for_stored_envelopes() -> Result<(), Box<dyn std::error::Error>> {
+    // The outer object and each empty container count, but a scalar does not.
+    for (arrays, leaf, accepted) in [
+        (95, "0", true),
+        (94, "[]", true),
+        (94, "{}", true),
+        (96, "0", false),
+        (95, "[]", false),
+        (95, "{}", false),
+        (114, "0", false),
+    ] {
+        let raw = format!(
+            r#"{{"x":{}{leaf}{}}}"#,
+            "[".repeat(arrays),
+            "]".repeat(arrays)
+        );
+        let call = ToolCallBlock::new(
+            CallId::try_from(Uuid::from_u128(31))?,
+            ToolName::new("sum")?,
+            ToolExecutionOwner::Local,
+            ToolCallState::Requested,
+            ToolCorrelation::default(),
+            &raw,
+        )?;
+        let bytes = serde_json_canonicalizer::to_vec(&call)?;
+        let decoded: ToolCallBlock = serde_json::from_slice(&bytes)?;
+        assert_eq!(decoded, call);
+        assert_eq!(decoded.raw_arguments(), raw);
+        let document = crate::SemanticJsonV1::parse_document(&raw, raw.len());
+        assert_eq!(document.is_ok(), accepted, "{arrays} arrays around {leaf}");
+        assert_eq!(decoded.arguments(), document.as_ref().ok());
+        if accepted {
+            assert_eq!(
+                decoded.arguments(),
+                Some(&serde_json::from_str::<Value>(&raw)?)
+            );
+        } else {
+            assert!(decoded.arguments().is_none());
+            let mut wire: Value = serde_json::from_slice(&bytes)?;
+            assert_eq!(wire.get("arguments"), Some(&Value::Null));
+            wire["arguments"] = serde_json::from_str(&raw)?;
+            assert!(serde_json::from_value::<ToolCallBlock>(wire).is_err());
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn tool_arguments_validate_jcs_equivalence() -> Result<(), Box<dyn std::error::Error>> {
     for raw in [
         r#"{"a":21345.0,"b":42171.0}"#,

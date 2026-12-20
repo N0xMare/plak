@@ -10,6 +10,8 @@ use crate::runtime::terminal::{
 };
 use crate::{CheckpointId, CommandId, ControlError, ControlErrorKind, TurnCommand};
 
+mod reopen;
+
 /// Every control error kind and store admission class round-trips through
 /// the names command and terminal records already store.
 #[test]
@@ -805,6 +807,12 @@ pub(super) fn apply_operation_rows(
                     .ok_or("missing admission")?
                     .attempts
                     .push(row);
+            }
+            RowDelta::CloseRoot { root, .. } => {
+                assert_eq!(
+                    rows.open_root.take().ok_or("missing admission")?.root.root,
+                    root
+                );
             }
             _ => return Err("unexpected operation delta".into()),
         }

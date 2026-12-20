@@ -2,7 +2,23 @@ use super::*;
 use serde_json::json;
 
 #[test]
-fn documents_are_bounded_by_bytes_alone_under_the_same_strict_rules()
+fn document_depth_counts_empty_containers() {
+    for (leaf, arrays) in [("0", 96), ("[]", 95), ("{}", 95)] {
+        let at_limit = format!("{}{leaf}{}", "[".repeat(arrays), "]".repeat(arrays));
+        assert!(SemanticJsonV1::parse_document(&at_limit, at_limit.len()).is_ok());
+        let too_deep = format!(r#"{{"x":{at_limit}}}"#);
+        assert!(
+            matches!(
+                SemanticJsonV1::parse_document(&too_deep, too_deep.len()),
+                Err(SemanticJsonError::ResourceLimit)
+            ),
+            "leaf {leaf}"
+        );
+    }
+}
+
+#[test]
+fn documents_use_their_own_byte_budget_without_schema_node_or_string_limits()
 -> Result<(), Box<dyn std::error::Error>> {
     let long = format!(r#"{{"content":"{}"}}"#, "x".repeat(MAX_STRING_BYTES + 1));
     assert!(SemanticJsonV1::parse(&long).is_err());

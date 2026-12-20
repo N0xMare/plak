@@ -561,8 +561,10 @@ The runtime schema is independent of SQLite and portable export versions
 `ROW_SCHEMA_REVISION` (`crates/core/agent/src/session/rows.rs`). Product
 session and tree state live in the host's object stores, not canonical
 runtime authority (chapter 02, Section 2.2). An epoch-42 or older store is
-refused as `UnsupportedSchema`; its settled sessions move through session
-export (chapter 02, Section 2.5.1).
+refused as `UnsupportedSchema`. Settled sessions can cross a cut by export
+and import only within the same hosted home and only if the history and
+binding encodings remain compatible. Home refuses version 15 documents and
+documents from other homes (chapter 02, Section 2.5.1).
 
 The operation ledger is stored as typed phases: each phase an operation
 reaches is one row whose body is that phase's typed value, and the ledger is
@@ -2473,8 +2475,10 @@ private agent admission boundary
 decodes that string exactly once before V1 UTF-8 exposure or V2 `CustomUtf8`
 projection validation; pending-effect reconstruction uses the same boundary.
 Structured tool calls keep their canonical JSON object bytes. `ToolCallBlock`
-retains the exact raw argument text and reparses it when decoding history. Its
-redundant parsed value MUST agree with that text in the JCS byte domain, not in
+retains the exact raw argument text and reparses it when decoding history.
+Arguments deeper than the document limit retain only the raw text and encode
+the parsed field as `null`, leaving room for the enclosing row or export.
+Within the limit the parsed value MUST agree with that text in the JCS byte domain, not in
 the JSON parser's integer-versus-float representation: whole-number floats,
 negative zero, exponent notation, and binary64 rounding of large integers
 survive checkpoint round trips. Decoding retains the value reparsed from the raw
@@ -4517,8 +4521,9 @@ The native agent has no programmatic-composition driver: every tool call is a
 Direct call. No epoch-43 store holds a composition operation, an interpreter
 observation or a composition marker, because composition was retired before
 the epoch-42 cut and older stores are refused in place (chapter 00), so the
-agent decodes none of them. Only the feed retains a
-`FeedCallerLineage::LocalProgrammatic` variant.
+agent decodes none of them. The feed and event views retain
+`FeedCallerLineage::LocalProgrammatic` and `ToolCallerClass::LocalProgrammatic`
+for decoding. Canonical calls remain `Direct`.
 
 Provider configuration has no tool-surface mode: every configured tool is
 presented directly. A Codex catalog row whose tool mode is `code_mode` needs
