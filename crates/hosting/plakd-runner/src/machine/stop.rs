@@ -113,6 +113,16 @@ fn locks(root: &Path) -> io::Result<Vec<(PathBuf, File)>> {
             continue;
         }
         let build = Path::new(OsStr::from_bytes(name));
+        // A plain file beside the builds, such as Finder's `.DS_Store`, is
+        // not a build; a link still fails the no-follow open below.
+        let stat = match fs::statat(&builds, build, fs::AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => stat,
+            Err(rustix::io::Errno::NOENT) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        if fs::FileType::from_raw_mode(stat.st_mode) == fs::FileType::RegularFile {
+            continue;
+        }
         match open_lock(&builds, build) {
             Ok(file) => locks.push((build.to_owned(), file)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}

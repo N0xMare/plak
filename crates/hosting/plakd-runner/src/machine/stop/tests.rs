@@ -123,6 +123,8 @@ fn running_daemons_of_every_protocol_are_stopped() {
     ]);
     let mut older = daemon(&builds, 10, older);
     let mut current = daemon(&builds, 11, sleeper());
+    // A file beside the builds, such as Finder's, is not a build.
+    std::fs::write(builds.join(".DS_Store"), "").unwrap();
     let until = Instant::now() + Duration::from_secs(5);
     let job = loop {
         if let Some(pid) = std::fs::read_to_string(&job)
