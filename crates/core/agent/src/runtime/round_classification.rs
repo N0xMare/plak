@@ -20,13 +20,13 @@ pub(super) struct RoundClassificationInput<'a> {
 }
 
 #[derive(Debug)]
-pub(super) enum HostedRoundDisposition {
+pub(super) enum RoundDisposition {
     Terminal,
     AssistantContinuation,
-    CustomerToolsRequested(Vec<ToolCallBlock>),
+    ToolsRequested(Vec<ToolCallBlock>),
 }
 
-impl HostedRoundDisposition {
+impl RoundDisposition {
     /// Called after provider finalization, only for terminal/assistant rounds.
     /// Steering is sampled there, not before the driver's intervening awaits.
     pub(super) fn continuing(&self, has_pending_steering: bool) -> bool {
@@ -67,7 +67,7 @@ pub(super) fn output_limit_retry_eligible(
 
 pub(super) fn classify_round(
     input: RoundClassificationInput<'_>,
-) -> Result<HostedRoundDisposition, RoundClassificationError> {
+) -> Result<RoundDisposition, RoundClassificationError> {
     let response = input.response;
     let calls = collect_local_calls(response, input.history)
         .map_err(RoundClassificationError::InvalidCalls)?;
@@ -114,25 +114,22 @@ pub(super) fn classify_round(
                     ),
                 ));
             }
-            FinishReason::AssistantContinuation => HostedRoundDisposition::AssistantContinuation,
-            _ => HostedRoundDisposition::Terminal,
+            FinishReason::AssistantContinuation => RoundDisposition::AssistantContinuation,
+            _ => RoundDisposition::Terminal,
         }
     } else {
-        HostedRoundDisposition::CustomerToolsRequested(calls.into_iter().cloned().collect())
+        RoundDisposition::ToolsRequested(calls.into_iter().cloned().collect())
     };
     if input.over_budget
         && matches!(
             &disposition,
-            HostedRoundDisposition::CustomerToolsRequested(_)
-                | HostedRoundDisposition::AssistantContinuation
+            RoundDisposition::ToolsRequested(_) | RoundDisposition::AssistantContinuation
         )
     {
         return Err(RoundClassificationError::RoundLimit);
     }
-    if !matches!(
-        &disposition,
-        HostedRoundDisposition::CustomerToolsRequested(_)
-    ) && response.finish().reason() == FinishReason::ToolCalls
+    if !matches!(&disposition, RoundDisposition::ToolsRequested(_))
+        && response.finish().reason() == FinishReason::ToolCalls
     {
         return Err(RoundClassificationError::InvalidDisposition(
             ModelError::new(

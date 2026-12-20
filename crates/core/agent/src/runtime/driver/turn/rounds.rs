@@ -1,12 +1,12 @@
 use super::{
     Actor, AgentError, AgentErrorKind, AgentEventKind, ArtifactTransition, AttemptRetry,
     ContentBlock, ConversationItem, Driver, EventContext, HistorySegment, HistorySegmentKind,
-    HostedRoundDisposition, ModelError, ModelErrorPhase, ModelResponse,
-    OPERATION_BUDGET_WRAP_UP_NOTE, OperationId, PromptCommand, Provenance,
-    RoundClassificationError, RoundClassificationInput, RoundDecision, RoundRequest, SettledRound,
-    TextBlock, TurnId, TurnResult, Usage, apply_completed_model_round_occupancy, cancelled_error,
-    classify_round, output_limit_retry_eligible, output_limit_retry_note,
-    provider_artifact_transition, resolve_model_operation, round_failure_action,
+    ModelError, ModelErrorPhase, ModelResponse, OPERATION_BUDGET_WRAP_UP_NOTE, OperationId,
+    PromptCommand, Provenance, RoundClassificationError, RoundClassificationInput, RoundDecision,
+    RoundDisposition, RoundRequest, SettledRound, TextBlock, TurnId, TurnResult, Usage,
+    apply_completed_model_round_occupancy, cancelled_error, classify_round,
+    output_limit_retry_eligible, output_limit_retry_note, provider_artifact_transition,
+    resolve_model_operation, round_failure_action,
 };
 
 impl Driver {
@@ -273,7 +273,7 @@ impl Driver {
                 wire_output_limit,
             });
             let segment = match &classification {
-                Ok(HostedRoundDisposition::CustomerToolsRequested(_)) | Err(_) => Ok(None),
+                Ok(RoundDisposition::ToolsRequested(_)) | Err(_) => Ok(None),
                 Ok(_) => crate::runtime::terminal::response_segment(&response),
             };
             let _ = command.shared.events.publish(
@@ -394,10 +394,7 @@ impl Driver {
                     self.request_anchor = Some(anchor);
                 }
             }
-            if !matches!(
-                &disposition,
-                HostedRoundDisposition::CustomerToolsRequested(_)
-            ) {
+            if !matches!(&disposition, RoundDisposition::ToolsRequested(_)) {
                 match Box::pin(self.settle_model_round(
                     command,
                     &disposition,
@@ -412,7 +409,7 @@ impl Driver {
                     SettledRound::Finished(result) => return Ok(*result),
                 }
             }
-            let HostedRoundDisposition::CustomerToolsRequested(calls) = disposition else {
+            let RoundDisposition::ToolsRequested(calls) = disposition else {
                 return Err(AgentError::new(
                     AgentErrorKind::Internal,
                     "hosted round classification lost its customer-tool batch",

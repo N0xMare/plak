@@ -17,7 +17,7 @@ use crate::runtime::operation_record::{
     working_lifecycle,
 };
 use crate::runtime::round_classification::{
-    HostedRoundDisposition, RoundClassificationError, RoundClassificationInput, classify_round,
+    RoundClassificationError, RoundClassificationInput, RoundDisposition, classify_round,
     output_limit_retry_eligible, round_failure_action,
 };
 use crate::runtime::terminal::DurableAgentError;
@@ -175,18 +175,15 @@ pub(in crate::runtime) async fn recover_relay_round(
                 wire_output_limit: projection.output_limit(),
             });
             let (decision, result) = match classification {
-                Ok(HostedRoundDisposition::CustomerToolsRequested(_)) => (
+                Ok(RoundDisposition::ToolsRequested(_)) => (
                     RoundDecision::ToolBatch,
                     ProviderAttemptResult::Response(*response),
                 ),
-                Ok(HostedRoundDisposition::Terminal) if steering.is_empty() => (
+                Ok(RoundDisposition::Terminal) if steering.is_empty() => (
                     RoundDecision::Terminal,
                     ProviderAttemptResult::Response(*response),
                 ),
-                Ok(
-                    HostedRoundDisposition::AssistantContinuation
-                    | HostedRoundDisposition::Terminal,
-                ) => (
+                Ok(RoundDisposition::AssistantContinuation | RoundDisposition::Terminal) => (
                     RoundDecision::Continue,
                     ProviderAttemptResult::Response(*response),
                 ),

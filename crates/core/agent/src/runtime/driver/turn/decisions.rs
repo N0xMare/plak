@@ -1,10 +1,10 @@
 use super::{
     Actor, AgentError, AgentErrorKind, AttemptFailure, AttemptRetry, ContentBlock,
     ConversationItem, DecidedRemedy, Driver, DurableAgentError, FailTurnShape, HistorySegment,
-    HistorySegmentKind, HostedRoundDisposition, ModelError, ModelErrorKind, ModelErrorPhase,
-    ModelResponse, ModelRetryRisk, ModelRetryability, OperationId, PromptCommand, Provenance,
-    ProviderAttemptResult, ProviderOutcome, RoundDecision, SettledRound, TextBlock,
-    TurnConsequence, TurnId, Usage, cancelled_error, context_overflow_remedy, history_segment_kind,
+    HistorySegmentKind, ModelError, ModelErrorKind, ModelErrorPhase, ModelResponse, ModelRetryRisk,
+    ModelRetryability, OperationId, PromptCommand, Provenance, ProviderAttemptResult,
+    ProviderOutcome, RoundDecision, RoundDisposition, SettledRound, TextBlock, TurnConsequence,
+    TurnId, Usage, cancelled_error, context_overflow_remedy, history_segment_kind,
     output_limit_retry_eligible, provider_artifact_transition, turn_lifecycle_error,
 };
 
@@ -315,7 +315,7 @@ impl Driver {
     pub(super) async fn settle_model_round(
         &mut self,
         command: &PromptCommand,
-        disposition: &HostedRoundDisposition,
+        disposition: &RoundDisposition,
         provider_operation: OperationId,
         response: ModelResponse,
         last_round_usage: Option<Usage>,

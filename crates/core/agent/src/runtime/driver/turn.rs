@@ -19,7 +19,7 @@ use crate::runtime::operation_record::{
     DecidedRemedy, FailTurnShape, ProviderAttemptResult, ProviderOutcome, RoundDecision,
 };
 use crate::runtime::round_classification::{
-    HostedRoundDisposition, RoundClassificationError, RoundClassificationInput, classify_round,
+    RoundClassificationError, RoundClassificationInput, RoundDisposition, classify_round,
     output_limit_retry_eligible, round_failure_action,
 };
 use crate::runtime::terminal::{

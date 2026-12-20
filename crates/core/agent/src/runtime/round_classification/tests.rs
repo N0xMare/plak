@@ -79,7 +79,7 @@ fn response(
 fn classify(
     response: &ModelResponse,
     over_budget: bool,
-) -> Result<HostedRoundDisposition, RoundClassificationError> {
+) -> Result<RoundDisposition, RoundClassificationError> {
     classify_round(RoundClassificationInput {
         response,
         history: &ConversationView::default(),
@@ -97,7 +97,7 @@ fn round_classifier_terminal_finishes_stop_refusal_policy() -> TestResult {
     ] {
         assert!(matches!(
             classify(&response(finish, vec![], false)?, false),
-            Ok(HostedRoundDisposition::Terminal)
+            Ok(RoundDisposition::Terminal)
         ));
     }
     Ok(())
@@ -118,8 +118,7 @@ fn round_classifier_local_calls_preserve_order_and_owners() -> TestResult {
         vec![local.clone(), mcp.clone()],
         false,
     )?;
-    let Ok(HostedRoundDisposition::CustomerToolsRequested(calls)) = classify(&response, false)
-    else {
+    let Ok(RoundDisposition::ToolsRequested(calls)) = classify(&response, false) else {
         return Err("local calls not classified".into());
     };
     assert_eq!(calls, vec![local, mcp]);
@@ -133,7 +132,7 @@ fn round_classifier_assistant_continuation() -> TestResult {
             &response(FinishReason::AssistantContinuation, vec![], false)?,
             false
         ),
-        Ok(HostedRoundDisposition::AssistantContinuation)
+        Ok(RoundDisposition::AssistantContinuation)
     ));
     Ok(())
 }
@@ -236,7 +235,7 @@ fn round_classifier_over_budget_rejects_tools_and_assistant() -> TestResult {
 fn round_classifier_wrap_up_allows_terminal() -> TestResult {
     assert!(matches!(
         classify(&response(FinishReason::Stop, vec![], false)?, true),
-        Ok(HostedRoundDisposition::Terminal)
+        Ok(RoundDisposition::Terminal)
     ));
     Ok(())
 }
@@ -298,10 +297,10 @@ fn round_classifier_terminal_local_states_refuse_before_other_checks() -> TestRe
 
 #[test]
 fn round_classifier_steering_continuing() {
-    assert!(!HostedRoundDisposition::Terminal.continuing(false));
-    assert!(HostedRoundDisposition::Terminal.continuing(true));
-    assert!(HostedRoundDisposition::AssistantContinuation.continuing(false));
-    assert!(HostedRoundDisposition::AssistantContinuation.continuing(true));
+    assert!(!RoundDisposition::Terminal.continuing(false));
+    assert!(RoundDisposition::Terminal.continuing(true));
+    assert!(RoundDisposition::AssistantContinuation.continuing(false));
+    assert!(RoundDisposition::AssistantContinuation.continuing(true));
 }
 
 #[test]
@@ -334,7 +333,7 @@ fn round_classifier_length_visible_text_is_terminal_even_over_budget() -> TestRe
     for over_budget in [false, true] {
         assert!(matches!(
             classify(&response(FinishReason::Length, vec![], false)?, over_budget),
-            Ok(HostedRoundDisposition::Terminal)
+            Ok(RoundDisposition::Terminal)
         ));
     }
     Ok(())
