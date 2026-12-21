@@ -1828,9 +1828,8 @@ fn an_exported_session_restores_through_a_seeded_creation_only_where_it_still_fi
             refusal: WorkspaceRefusalKind::NotFound,
             canonical: None,
         };
-        assert!(
-            refusal(import(&document, &gone)?).contains("refused workspace `/work`: not_found")
-        );
+        let detail = refusal(import(&document, &gone)?);
+        assert!(detail.contains("refused the workspace: not_found") && !detail.contains("/work"));
         assert_eq!(
             tx.protocol().pending(&format!("tree:{IMPORT_TREE}"), 1)?,
             Vec::<Envelope>::new()

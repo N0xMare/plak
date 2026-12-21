@@ -1477,7 +1477,11 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                 };
                 if turn.is_none() {
                     self.discard(blobs)?;
-                    self.refused()?;
+                    let frame = frames::unavailable(
+                        self.request_id()?,
+                        "steering requires a running turn",
+                    )?;
+                    self.answer(frame)?;
                     return Ok(());
                 }
                 turn

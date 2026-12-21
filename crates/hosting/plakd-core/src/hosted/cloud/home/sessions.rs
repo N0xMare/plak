@@ -313,11 +313,11 @@ pub(super) fn request_uuid(request_id: &str) -> bool {
     uuid::Uuid::parse_str(request_id).is_ok_and(|id| !id.is_nil() && id.to_string() == request_id)
 }
 
-/// The creation refusal for a runner's verdict on `workspace`, or `None`
-/// when the runner admitted it or was not asked.
+/// The creation refusal for a runner's verdict on a workspace, or `None`
+/// when the runner admitted it or was not asked. It names the verdict and
+/// the correction the runner link kept, never the submitted path (spec 04 §5).
 pub(super) fn workspace_refusal(
     runner: &str,
-    workspace: &str,
     verdict: &WorkspaceVerdict,
 ) -> Result<Option<SessionCreation>> {
     let WorkspaceVerdict::Refused { refusal, canonical } = verdict else {
@@ -331,7 +331,7 @@ pub(super) fn workspace_refusal(
     Ok(Some(SessionCreation::Refused {
         code: None,
         message: Some(format!(
-            "runner `{runner}` refused workspace `{workspace}`: {}{resubmit}",
+            "runner `{runner}` refused the workspace: {}{resubmit}",
             kind.as_str().unwrap_or("refused")
         )),
     }))
@@ -369,7 +369,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
         {
             return Ok(SessionCreation::REFUSED);
         }
-        if let Some(refused) = workspace_refusal(&runner.name, &request.workspace, workspace)? {
+        if let Some(refused) = workspace_refusal(&runner.name, workspace)? {
             return Ok(refused);
         }
         let Some(document) = settings.document else {

@@ -1203,7 +1203,7 @@ async fn a_submission_that_cannot_proceed_discards_its_uploads() {
     );
     assert_eq!(
         frames[1][0]["outcome"]["refused"],
-        json!({"refusal":"session_unavailable","detail":"hosted session operation refused"})
+        json!({"refusal":"session_unavailable","detail":"steering requires a running turn"})
     );
     assert_eq!(uploads(&sockets), 0);
     assert!(sockets.host().submitted.borrow().is_empty());

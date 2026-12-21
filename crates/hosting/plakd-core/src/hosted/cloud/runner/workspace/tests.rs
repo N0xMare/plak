@@ -31,6 +31,28 @@ fn a_validate_answer_admits_only_the_exact_spelling() {
             canonical: None,
         })
     );
+    // A suggestion that cannot help is dropped: on another verdict, equal to
+    // the submitted spelling, or holding control characters.
+    for (answer, path) in [
+        (
+            json!({"Err": {"kind": "not_found", "canonical": "/real/app"}}),
+            "/work/app",
+        ),
+        (
+            json!({"Err": {"kind": "not_canonical", "canonical": "/work/app"}}),
+            "/work/app",
+        ),
+        (
+            json!({"Err": {"kind": "not_canonical", "canonical": "/real/\u{1b}[2J"}}),
+            "/work/app",
+        ),
+    ] {
+        let Ok(WorkspaceVerdict::Refused { canonical, .. }) = decode_verdict(answer.clone(), path)
+        else {
+            panic!("{answer}")
+        };
+        assert_eq!(canonical, None, "{answer}");
+    }
     for malformed in [
         json!({"Err": {"kind": "on_fire"}}),
         json!({"Ok": 7}),

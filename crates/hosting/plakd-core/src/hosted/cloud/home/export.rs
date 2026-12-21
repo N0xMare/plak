@@ -219,8 +219,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 source.settings_revision
             ));
         }
-        let path = runner.workspace_root.to_string_lossy();
-        if let Some(refused) = workspace_refusal(&runner.name, &path, workspace)? {
+        if let Some(refused) = workspace_refusal(&runner.name, workspace)? {
             return Ok(refused);
         }
         self.reserve_seeded(

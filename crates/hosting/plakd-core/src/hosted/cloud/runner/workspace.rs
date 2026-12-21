@@ -54,8 +54,16 @@ fn decode_verdict(payload: Value, path: &str) -> Result<WorkspaceVerdict, LinkEr
         #[serde(default)]
         canonical: Option<String>,
     }
-    let bounded = |canonical: Option<String>| {
-        canonical.filter(|canonical| canonical.len() <= PATH_BYTES && valid_root(canonical))
+    // A suggestion is kept only where it can help: a different, clean,
+    // valid spelling for a not_canonical refusal.
+    let suggestion = |kind: WorkspaceRefusalKind, canonical: Option<String>| {
+        canonical.filter(|canonical| {
+            kind == WorkspaceRefusalKind::NotCanonical
+                && canonical != path
+                && canonical.len() <= PATH_BYTES
+                && valid_root(canonical)
+                && !canonical.chars().any(char::is_control)
+        })
     };
     Ok(
         match serde_json::from_value(payload)
@@ -64,11 +72,11 @@ fn decode_verdict(payload: Value, path: &str) -> Result<WorkspaceVerdict, LinkEr
             Answer::Ok(canonical) if canonical == path => WorkspaceVerdict::Valid,
             Answer::Ok(canonical) => WorkspaceVerdict::Refused {
                 refusal: WorkspaceRefusalKind::NotCanonical,
-                canonical: bounded(Some(canonical)),
+                canonical: suggestion(WorkspaceRefusalKind::NotCanonical, Some(canonical)),
             },
             Answer::Err(Refused { kind, canonical }) => WorkspaceVerdict::Refused {
                 refusal: kind,
-                canonical: bounded(canonical),
+                canonical: suggestion(kind, canonical),
             },
         },
     )

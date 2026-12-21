@@ -577,7 +577,10 @@ pub(super) fn creation(id: RequestId, result: SessionCreation) -> Result<String,
         SessionCreation::Pending { .. } => unknown_outcome(id),
         SessionCreation::Refused { code, message } => match code {
             Some(code) => tree_refusal(id, code, message.as_deref()),
-            None => reply_refused(id),
+            None => match message {
+                Some(message) => unavailable(id, &message),
+                None => reply_refused(id),
+            },
         },
         SessionCreation::Created {
             tree_id,
@@ -783,6 +786,8 @@ fn answer(id: RequestId, answer: v14::AnswerV14) -> Result<String, WireError> {
 #[allow(clippy::unwrap_used, reason = "v14 DTO fixtures")]
 mod tests {
     use super::*;
+    use crate::hosted::cloud::runner::workspace::WorkspaceVerdict;
+    use plakd_wire_types::wire::WorkspaceRefusalKind;
     use serde_json::{Value, json};
 
     #[test]
@@ -851,6 +856,35 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<Value>(&creation).unwrap()["outcome"]["refused"]["refusal"],
             "backpressure"
+        );
+        // A runner's workspace refusal carries no topology code; its verdict
+        // and correction reach the client, never the submitted path.
+        let detail = |refusal, canonical: Option<&str>| {
+            let verdict = WorkspaceVerdict::Refused {
+                refusal,
+                canonical: canonical.map(str::to_owned),
+            };
+            let refused = super::super::sessions::workspace_refusal("tars1", &verdict)
+                .unwrap()
+                .unwrap();
+            let frame =
+                serde_json::from_str::<Value>(&super::creation(5, refused).unwrap()).unwrap();
+            assert_eq!(
+                frame["outcome"]["refused"]["refusal"],
+                "session_unavailable"
+            );
+            frame["outcome"]["refused"]["detail"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(
+            detail(WorkspaceRefusalKind::NotFound, None),
+            "runner `tars1` refused the workspace: not_found"
+        );
+        assert_eq!(
+            detail(WorkspaceRefusalKind::NotCanonical, Some("/srv/work/app")),
+            "runner `tars1` refused the workspace: not_canonical; resubmit it as `/srv/work/app`"
         );
     }
 }
