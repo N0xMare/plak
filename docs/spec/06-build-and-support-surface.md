@@ -373,7 +373,7 @@ SDKs are references/oracles, not production dependencies. The hosted
 composition root alone links rustls with the ring provider on wasm32 for
 the runner edge carrier; building it needs a Clang with the wasm32
 target and an archiver that preserves wasm objects. The hosted smoke
-gate runs on Linux only.
+gate runs on both Linux and macOS under `--full`; `batch-mac` skips it.
 The portable library closures stay free of both.
 
 ### 7.2 Licenses

@@ -88,8 +88,7 @@ Bounds are closed; admission names and refuses out-of-range values rather
 than clamp. Snapshot finalization clamps already-resolved tree inputs for
 defense in depth. Changing a ceiling requires a code and spec change.
 Per-account concurrency is the gateway's `max_inflight_per_account`,
-launch-bound and not epoch identity. Writer mode and the attempt cap are
-fixed at the epoch defaults in
+launch-bound and not epoch identity. The attempt cap uses the default in
 `crates/hosting/plakd-core/src/orchestration/epoch.rs`, not config; unknown
 keys refuse.
 
@@ -218,9 +217,9 @@ complete document before publishing it.
 ## 6. Epoch and digest rule
 
 Freeze root and the resolved epoch policy, roster and transitive working-set
-closure. The epoch digest covers the root bind, the frozen bounds and
-workspace policy, the working set, the resolved cards of the closure and the
-account hints (`crates/hosting/plakd-core/src/orchestration/epoch.rs`).
+closure. The epoch digest covers the root bind, `root_delegation`, the frozen
+bounds including `max_attempts`, workspace idle policy, the working set and
+the resolved roster (`crates/hosting/plakd-core/src/orchestration/epoch.rs`).
 Reopen uses frozen bytes, not live settings. A settings push applies to new
 sessions only: each tree reads the settings revision it pinned at creation
 (chapter 02 §2.2), so no key changes a running line. An explicit Fork starts

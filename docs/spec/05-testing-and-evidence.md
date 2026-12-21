@@ -93,9 +93,9 @@ paperwork or source-size quota. Canonical groups:
 | builds | `plak-gateway` and `plak-runner` default resolutions, warnings denied, and linkage proof over `plak`, `plak-gateway` and `plak-runner` |
 | rustdoc | workspace all-features, warnings denied |
 | rustdoc-alone | each supported L0 package, default resolution, isolated target, warnings denied |
-| standalone | each production package lints alone in its default resolution, warnings denied; all targets for supported surfaces; portable wasm libraries compile with warnings denied |
+| standalone | each production package lints alone in its default resolution, warnings denied; all targets for supported surfaces; portable wasm libraries compile and lint with warnings denied |
 | contracts | positive external consumer crates, runnable facade examples and the crates.io cohort packaging rehearsal |
-| tooling | Python tooling tests; fake private binding against the real loopback gateway |
+| tooling | Python tooling and host deployment tests; fake private binding against the real loopback gateway |
 | tests-parallel | offline nextest profile |
 | tests-durability | core crash and SQLite SIGKILL profile |
 | tests-serial | wall-clock bounded profile |

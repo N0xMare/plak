@@ -99,8 +99,7 @@ authority. A parent tier never limits child tier or adoption. A read-only
 node with the adoption grant can land a child's candidate even though it
 cannot patch the checkout with file tools.
 
-Inherit (default) shares live cwd; fork mints a mutable worktree or, below
-mutate, a detached snapshot.
+Inherit (default) shares live cwd; fork mints a mutable worktree at either tier.
 Share only file-disjoint writers or sequence them. Copy fences follow the
 actual checkout, including inherited copies, regardless of tier.
 
@@ -138,15 +137,7 @@ There is no independent catalog probe before resolution. One authenticated
 resolution affirms the exact model, mode and tier before create. If the mode
 drifts, refuse with the model and both modes and ask the caller to choose
 another model. Unlike a root model rebind, the child does not derive another
-presentation from the authenticated row. Transient catalog lookup follows
-chapter 01 section 6.2: one retry within the original startup budget, only if
-the bounded delay, full lookup and startup reserve fit; release compatibility
-and lifecycle locks and the Ready lease before waiting. Return the lookup
-cause instead of sleeping past that budget. Reopen and recovery use the
-ordinary operation budget with a startup reserve. They do not get a caller
-startup deadline during recovery or retasking. Do not retry authentication,
-policy, absent-model or invalid-evidence refusals. Keep safe causes and
-physical attempt counts, not response prose. OAuth re-resolution follows
+presentation from the authenticated row. OAuth re-resolution follows
 chapter 01 section 7.4 on the child's exact tuple between rounds: charge its
 own turn, report the remedy on refusal before inference, and never fail over.
 This check also applies when a Start, followup or mail wake occurs after the
@@ -165,29 +156,6 @@ readiness refusal spends no node, attempt or copy. Exact operation replay
 returns its recorded receipt before current readiness; conflicts and prepared
 operations cannot dispatch. A child line refused before its first turn
 fails its attempt `line_refused` with the line's reason (section 14.2).
-
-Creation, Start acknowledgement and live registration share one startup
-deadline, starting before reservation. Reserve part of it for startup after
-catalog resolution. The startup reservation fences sealing
-during unresolved startup. Persist the reservation before create, locator
-before Start, and acknowledged turn before registration. Deadline or
-cancellation requests the independent owner to cancel and release; no abort,
-replacement dispatch, rollback or partial seal. A late ack joins that
-release. Publish the released locator before clearing the reservation; a
-failed release stays fenced. Close and interrupt return after requesting
-cancellation; bounded joiners and shutdown use section 16. A durably
-registered turn can finish before its response, so never restore it over
-completion.
-
-A fresh accepted Start retains its exact-turn control/result observer even if
-already terminal. A Duplicate rejoins only that exact live turn; otherwise
-release and reconcile the recorded result rather than dispatch again. A
-retired Duplicate corrective Start returns a typed reconciliation refusal.
-Keep its prepared context and recovery-required status; the monitor cannot
-overwrite it, and reopen settles from the feed. Only a definitely
-storage-refused Start on a fresh genesis permits archive/delete, under an
-atomic cleanup claim before the first release/archive/delete await.
-Cancellation that wins first retains genesis for later explicit GC.
 
 ## 3. Grants: which tools a node sees
 
@@ -508,8 +476,8 @@ branch. The tree is the content identity; a deterministic wrapper commit
 includes parent when present and does not alter HEAD, real index or files.
 Git has no change id.
 
-Mint over the parent's live snapshot, not launch HEAD. A
-mutable copy owns its branch; a snapshot is detached. Only reclaim an orphan
+Mint over the parent's live snapshot, not launch HEAD. At either tier the
+fork owns its branch. Only reclaim an orphan
 destination with no recorded mint for the same tree-scoped identity; a stale
 branch can be reset only if not checked out elsewhere. Workspaces and shims
 are excluded from repository discovery as working changes. Publish the base
@@ -637,7 +605,7 @@ survive removal, and a reclaimed copy is not re-tasked (section 5.3).
 
 Only an idle Git live-state fork can refresh before followup. Rehydrate
 first. Require no jobs, attached owned branch, no unmerged or independent
-staged content. Snapshot, inherit and candidate-minted copies never refresh
+staged content. Inherited and candidate-minted copies never refresh
 and explicit true refuses; JJ reports skipped. Default catches up, false opts
 out. Preparation errors skip with a bounded reason.
 

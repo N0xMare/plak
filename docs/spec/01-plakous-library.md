@@ -148,13 +148,8 @@ credential field, not the upstream key, and cannot fall back to a direct
 exchange. Catalog reads retain the same bounds as native; the codec and
 dispatch still own admission, retry, SSE and usage.
 
-The example-only direct wasm Responses lane accepts host HTTP. The bridge
-pulls one chunk at a time, drops the exchange on abandonment, does not infer
-unsent from failed Fetch, and refuses a generation requiring a new connection
-if the host cannot force it. It issues no probe or side request and admits no
-tools. A wasm agent otherwise admits host-executed local tools; it has no
-workspace backend, so jobs, runners, daemons and provider-hosted tools stay
-native-only.
+A wasm agent admits host-executed tools. A hosted line can reach a runner
+over the portable protocol; the runner daemon and workspace stay native.
 
 An agent uses its supplied runtime or the Tokio handle current at build
 (required for that default), also from outside Tokio for job stop. Drivers,
@@ -3229,9 +3224,7 @@ The unsupported host seam is
 `plakous::tools::changes`. The host keeps execution identities behind opaque
 tokens, not free diff inputs. The environment verifies the live backend and
 uses the frozen node placement; lost remote I/O never falls back to a local
-pathname. The product enables Git; paired startup must explicitly grant
-`changes_git_enabled` and dispatch rechecks it. The gate is closed by
-default and neither the environment nor a client field can grant it.
+pathname.
 
 A dropped unkeyed workspace-construction probe releases its host pending-reply
 slot and sends Cancel. This cleanup does not retire an effect-call key or change
@@ -5854,12 +5847,9 @@ Transport idle refreshes on every received frame, including comments. Body timeo
 join the generation and use cost-only retry rules; cancellation stops the stream
 and cannot repeat paid compaction.
 
-Connections use standard dialing and the HTTP client's own pooling. Only
-inference shares connections, and only within one key of origin, route,
-account and credential authority; OAuth, refresh, catalog, discovery and usage
-open fresh connections, and caller-to-gateway exchanges are one-shot. Reuse is
-not a provider keep-alive promise and changes no classification: a failure on
-a reused connection keeps its own transmission fact. Every connection sets
+The native HTTP transport does not pool connections in v0.0.8. Each exchange,
+including inference, dials afresh: DNS resolution for named hosts, a new TCP
+connection and, for HTTPS, a new TLS handshake. Every TCP connection sets
 `TCP_NODELAY`. REST uses idle and whole-exchange bounds including the body;
 only lookup GETs use Section 6.2's retry. Transport defaults live in
 `crates/providers/plakous-providers/src/transport/limits.rs`.

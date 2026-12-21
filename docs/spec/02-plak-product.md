@@ -665,14 +665,16 @@ for the same reason.
 and dropped, so `plak-gateway gateway serve` runs `serve`. Every verb
 resolves the home and makes it private first.
 
-- **Service verbs** run against the home's own service files: `init
-  [--tcp IP:PORT]`, `serve`, `status [--dry-run]`, `check [--json]`,
-  `doctor`, `caller add|list|rm|rotate`, `disable [--account] [--caller]
-  [--cut]`, `enable [--account] [--caller]`, `drain` and `audit [--since]
-  [--caller]`. Their semantics are section 4.7.
+- **File-only verbs** need no running service: `init [--tcp IP:PORT]`,
+  `status --dry-run` and `audit [--since] [--caller]`. `serve` starts the
+  service from the home's files.
+- **Service controls and probes** use the running service's local admin link:
+  `status`, `check [--json]`, `doctor`, `caller add|list|rm|rotate`,
+  `disable [--account] [--caller] [--cut]`, `enable [--account] [--caller]`
+  and `drain`. Section 4.7 defines the service verbs.
 - **Account verbs** go to this home's running service over its local admin
   link: `accounts [ACCOUNT]`, `login ACCOUNT`, `logout ACCOUNT [--local]`,
-  `refresh ACCOUNT`, `key set|clear ACCOUNT`, `key status [ACCOUNT]` and
+  `refresh ACCOUNT`, `key set|clear ACCOUNT`, `key status [ACCOUNT]`, `key check [ACCOUNT]` and
   `remove ACCOUNT [--yes]`. Their semantics are section 8. An account verb
   with no running service fails; it never opens the credential store
   itself.
@@ -713,6 +715,8 @@ and dropped, so `<command> runner connect --stdio` is the same as
   bodies. `status` prints the runner home, the build identity, the
   configuration path with its root and host counts, the edge uplink, and
   then `ps`.
+- `stop` stops the daemons of all protocols in this runner home. A running
+  edge uplink can start a daemon again.
 
 A runner binds only a host of its runner protocol (chapter 01 section 8.4).
 Pairing, consent and the edge carrier follow chapter 04 section 2.9 and
@@ -1782,17 +1786,18 @@ same either way.
 The hosted host binds Direct, `code-mode-js` and `code-mode-py` on every
 row (section 4.1). A Codex row's tool mode is its account's live catalog
 row, from the one catalog read the line's configure also configures its
-route from; an `openai` row is `CodeModeOnly` when the reviewed OpenAI API
-model is in the hosted table (`OPENAI_API_CODE_MODE_ONLY` in
-`plakd-core`), and every other
-row is Direct. `plakous-default` binds `code-mode-js` on a `CodeModeOnly`
+route from. For routes without an authenticated catalog, `api_row_mode`
+selects `CodeModeOnly` for an `openai` model recognized by
+`OpenAiPlatformModelFacts::from_model_id` and Direct otherwise.
+`plakous-default` binds `code-mode-js` on a `CodeModeOnly`
 row and Direct otherwise; on `openai-compat`, which accepts only `direct` or
 `plakous-default`, it binds Direct.
 A line records the composition it first resolves and binds that record for
 its life, so a catalog, settings or build change never changes a live
 line's tools; a line whose session predates the record keeps Direct. A line
-binds its template at the settings revision its tree was created under; a
-root line's profile composition is not read. A child's composition is its
+binds its template at the settings revision its tree was created under.
+The profile's `root_composition` can override the root template's composition
+unless the request names its own root template. A child's composition is its
 own template's. A Code Mode line presents only its cells' `exec` and `wait`
 (`plakous::codemode`, chapter 01 section 9.1) and registers every other tool
 it has, the runner coding tools among them, as the cells' nested catalog,

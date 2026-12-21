@@ -677,8 +677,9 @@ Hosted retrieval and image generation are template-granted side requests
 on the exact session route/credential, bounded by the enrolled request
 and retry budget. Codex/SuperGrok side calls spend inference permits.
 OpenRouter search can bill even on a free model. Image generation is
-single-dispatch after possible acceptance, never crash replay; no shipped
-preset grants it. Hosted retrieval selection is owned by the preset TOML.
+single-dispatch after possible acceptance, never crash replay. The template's
+`tools` list grants optional tools. The line binds them against its route and
+line tools (chapter 07 §3.5).
 
 ### 4.4 Configuration and workspace text are data
 
