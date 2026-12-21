@@ -11,12 +11,6 @@ macro_rules! forward_rows {
         fn release(&self, session: SessionId, head: Head) -> StoreFuture<'_, ()> {
             self.inner.release(session, head)
         }
-        fn items(
-            &self,
-            read: ItemsRead,
-        ) -> StoreFuture<'_, Option<Vec<plakous_model::HistorySegment>>> {
-            self.inner.items(read)
-        }
         fn read_feed(
             &self,
             session: SessionId,
@@ -68,6 +62,12 @@ macro_rules! forward_rows {
         }
     };
     (reads_and_fork) => {
+        fn items(
+            &self,
+            read: ItemsRead,
+        ) -> StoreFuture<'_, Option<Vec<plakous_model::HistorySegment>>> {
+            self.inner.items(read)
+        }
         fn rows_at(&self, request: RowsRead) -> StoreFuture<'_, RowsAt> {
             self.inner.rows_at(request)
         }
@@ -91,6 +91,7 @@ pub(super) struct Probe {
     stopped: AtomicBool,
     pub(super) opens: AtomicUsize,
     pub(super) reads: AtomicUsize,
+    pub(super) item_reads: AtomicUsize,
 }
 
 impl Probe {
@@ -102,12 +103,14 @@ impl Probe {
             stopped: AtomicBool::new(false),
             opens: AtomicUsize::new(0),
             reads: AtomicUsize::new(0),
+            item_reads: AtomicUsize::new(0),
         })
     }
 
     pub(super) fn reset(&self) {
         self.opens.store(0, Ordering::SeqCst);
         self.reads.store(0, Ordering::SeqCst);
+        self.item_reads.store(0, Ordering::SeqCst);
     }
 
     pub(super) fn resume_commits(&self) {
@@ -127,6 +130,14 @@ impl RowStore for Probe {
     fn rows_at(&self, request: RowsRead) -> StoreFuture<'_, RowsAt> {
         self.reads.fetch_add(1, Ordering::SeqCst);
         self.inner.rows_at(request)
+    }
+
+    fn items(
+        &self,
+        read: ItemsRead,
+    ) -> StoreFuture<'_, Option<Vec<plakous_model::HistorySegment>>> {
+        self.item_reads.fetch_add(1, Ordering::SeqCst);
+        self.inner.items(read)
     }
 
     fn commit(&self, request: Commit) -> StoreFuture<'_, Committed> {

@@ -8,6 +8,7 @@
 
 mod notify;
 
+use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -40,6 +41,69 @@ pub use plakous_agent::internal::{
 pub const MAX_FEED_PAGE_RECORDS: usize = 256;
 /// Most items one [`AgentSessions::feed_items`] read returns.
 pub const MAX_FEED_ITEMS: u64 = 4_096;
+
+// Only immutable history is shared: the ledger always comes from the current head.
+struct CachedHistory {
+    key: (SessionId, CheckpointId),
+    floor: FeedSeq,
+    history: CanonicalHistory,
+}
+
+#[derive(Default)]
+struct Histories {
+    entries: VecDeque<CachedHistory>,
+    generation: u64,
+}
+
+impl Histories {
+    fn evict(&mut self, session: SessionId) {
+        self.entries.retain(|entry| entry.key.0 != session);
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    fn lookup(
+        &self,
+        key: (SessionId, CheckpointId),
+        floor: FeedSeq,
+    ) -> (u64, Option<CanonicalHistory>) {
+        let cached = self
+            .entries
+            .iter()
+            .find(|entry| entry.key == key && entry.floor == floor);
+        (self.generation, cached.map(|entry| entry.history.clone()))
+    }
+
+    fn insert(
+        &mut self,
+        generation: u64,
+        key: (SessionId, CheckpointId),
+        floor: FeedSeq,
+        history: &CanonicalHistory,
+    ) {
+        const MAX_ENTRIES: usize = 4;
+        const MAX_BYTES: usize = 16 * 1024 * 1024;
+        // A read racing a prune must not repopulate the evicted entry.
+        if generation != self.generation || history.retained_bytes_upper_bound() > MAX_BYTES {
+            return;
+        }
+        self.entries.retain(|entry| entry.key != key);
+        self.entries.push_back(CachedHistory {
+            key,
+            floor,
+            history: history.clone(),
+        });
+        while self.entries.len() > MAX_ENTRIES
+            || self
+                .entries
+                .iter()
+                .map(|entry| entry.history.retained_bytes_upper_bound())
+                .sum::<usize>()
+                > MAX_BYTES
+        {
+            self.entries.pop_front();
+        }
+    }
+}
 
 /// A consumer's position in one session's feed: the last applied sequence.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -671,6 +735,21 @@ impl AgentSessions {
         locator: SessionLocator,
         head: &DriverState,
     ) -> Result<Option<Arc<DriverState>>, AgentSessionsError> {
+        let key = (locator.session_id, locator.checkpoint_id);
+        // Reclaim (including inside admission) can trim the publication even
+        // without pruning its items. Re-resolve it when the feed floor moves.
+        let floor = self
+            .store
+            .feed_tail(locator.session_id)
+            .await
+            .map_err(store_error)?
+            .retained_from();
+        let (generation, cached) = self.feed.histories().lookup(key, floor);
+        if let Some(history) = cached {
+            return Ok(Some(Arc::new(
+                head.at_history(locator.checkpoint_id, history),
+            )));
+        }
         // Segment boundaries need not align with the requested item range.
         // Read the complete epoch, including any segment spanning its start.
         let segments = self
@@ -691,6 +770,9 @@ impl AgentSessions {
             Err(error) => return Err(store_error(error)),
         };
         let history = CanonicalHistory::new(segments).map_err(|_| invalid_rows())?;
+        self.feed
+            .histories()
+            .insert(generation, key, floor, &history);
         Ok(Some(Arc::new(
             head.at_history(locator.checkpoint_id, history),
         )))

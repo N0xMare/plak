@@ -42,9 +42,16 @@ impl Channel {
 #[derive(Default)]
 pub(in crate::sessions) struct FeedNotifier {
     channels: Mutex<HashMap<SessionId, Weak<Channel>>>,
+    histories: Mutex<super::Histories>,
 }
 
 impl FeedNotifier {
+    pub(super) fn histories(&self) -> MutexGuard<'_, super::Histories> {
+        self.histories
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn channels(&self) -> MutexGuard<'_, HashMap<SessionId, Weak<Channel>>> {
         self.channels.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -142,6 +149,28 @@ impl NotifyingStore {
             Ok(receipt)
         })
     }
+
+    fn invalidating<'a, T: 'a>(
+        &'a self,
+        session: SessionId,
+        write: StoreFuture<'a, T>,
+    ) -> StoreFuture<'a, T> {
+        // Even a cancelled waiter may have dispatched a write.
+        struct Evict<'a>(&'a FeedNotifier, SessionId);
+        impl Drop for Evict<'_> {
+            fn drop(&mut self) {
+                self.0.histories().evict(self.1);
+            }
+        }
+        Box::pin(async move {
+            let evict = Evict(&self.notifier, session);
+            let result = write.await;
+            drop(evict);
+            let receipt = result?;
+            self.notifier.notify(session);
+            Ok(receipt)
+        })
+    }
 }
 
 impl RowStore for NotifyingStore {
@@ -174,7 +203,7 @@ impl RowStore for NotifyingStore {
     }
 
     fn release(&self, session: SessionId, head: Head) -> StoreFuture<'_, ()> {
-        self.notifying(session, self.inner.release(session, head))
+        self.invalidating(session, self.inner.release(session, head))
     }
 
     fn items(&self, read: ItemsRead) -> StoreFuture<'_, Option<Vec<HistorySegment>>> {
@@ -211,11 +240,11 @@ impl RowStore for NotifyingStore {
     }
 
     fn delete(&self, request: DeleteSession) -> StoreFuture<'_, DeleteReceipt> {
-        self.notifying(request.session_id(), self.inner.delete(request))
+        self.invalidating(request.session_id(), self.inner.delete(request))
     }
 
     fn prune(&self, request: PruneSession) -> StoreFuture<'_, PruneReceipt> {
-        self.notifying(request.session, self.inner.prune(request))
+        self.invalidating(request.session, self.inner.prune(request))
     }
 
     fn reclaim(&self, mode: StoreReclaimMode) -> StoreFuture<'_, StoreReclaimReport> {
