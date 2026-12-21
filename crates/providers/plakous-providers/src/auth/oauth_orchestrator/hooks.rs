@@ -7,7 +7,7 @@ use crate::transport::{ExchangeControl, Request as HttpRequest};
 use super::CredentialRefreshObserver;
 use crate::auth::{
     ClaimedHttpError, ClaimedHttpResponse, CredentialFence, CredentialRecord, PrivateStoreError,
-    RefreshClaim,
+    RefreshClaim, SecretBytes,
 };
 
 /// How to dispose of an unstarted claim when request construction fails.
@@ -64,6 +64,13 @@ pub(crate) trait ExchangeDialect {
     fn restores_ready(&self, error: &Self::Error) -> bool {
         let _ = error;
         false
+    }
+
+    /// Optional scrubbed payload replacing the claimed Unknown record when a
+    /// post-rotation validation failure cannot restore Ready, preventing a
+    /// reclaimable dialect from replaying a superseded grant.
+    fn superseded_quarantine_payload(&mut self) -> Option<SecretBytes> {
+        None
     }
 }
 

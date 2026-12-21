@@ -376,6 +376,91 @@ struct Response {
     account: Option<claude::Account>,
 }
 
+#[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
+fn optional_present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(Option::<serde::de::IgnoredAny>::deserialize(d)?.is_some())
+}
+
+#[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
+fn optional_string_secret<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Secret>, D::Error> {
+    struct Visitor;
+    impl<'de> serde::de::Visitor<'de> for Visitor {
+        type Value = Option<Secret>;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("any JSON value")
+        }
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            Ok(Some(Secret(v.into())))
+        }
+        fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+            Ok(Some(Secret(v.into())))
+        }
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+            Ok(None)
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            while map
+                .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                .is_some()
+            {}
+            Ok(None)
+        }
+    }
+    d.deserialize_any(Visitor)
+}
+
+#[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
+#[derive(Deserialize)]
+struct RotationProbe {
+    #[serde(default, deserialize_with = "optional_present")]
+    error: bool,
+    #[serde(default, deserialize_with = "optional_string_secret")]
+    refresh_token: Option<Secret>,
+}
+
+/// Detects a valid replacement `refresh_token` in a JSON object before full
+/// typed deserialization so a malformed sibling field cannot hide rotation.
+#[cfg(all(feature = "auth-refresh", not(target_arch = "wasm32")))]
+fn rotated_refresh_token(body: &[u8], current_refresh: &str) -> bool {
+    if body.len() > 256 * 1024 {
+        return false;
+    }
+    let Ok(probe) = serde_json::from_slice::<RotationProbe>(body) else {
+        return false;
+    };
+    if probe.error {
+        return false;
+    }
+    probe
+        .refresh_token
+        .and_then(|secret| secret.checked(64 * 1024).ok())
+        .is_some_and(|secret| secret.expose_secret() != current_refresh)
+}
+
 fn response(body: &[u8]) -> Result<Response, OAuthError> {
     if body.len() > 256 * 1024 {
         return Err(OAuthError::Malformed);
@@ -425,8 +510,8 @@ mod native {
     use super::jwt;
     use super::{
         AccountBinding, AccountIdentity, CredentialFields, Duration, Grant, IdTokenVerifier,
-        OAuthError, OAuthProvider, SecretString, Serialize, TokenRequest, TokenSet, codex, fmt,
-        pkce, provider, usage,
+        OAuthError, OAuthProvider, SecretBytes, SecretString, Serialize, TokenRequest, TokenSet,
+        codex, fmt, pkce, provider, rotated_refresh_token, usage,
     };
     use crate::auth::custody::{
         AccountFacts, CredentialCustodian, CredentialHold, CustodyError, CustodyFuture,
@@ -817,7 +902,8 @@ mod native {
                         before.status == CustodyStatus::Ready
                             || before.status == CustodyStatus::RefreshRequired
                             || (before.status == CustodyStatus::Quarantined
-                                && self.provider.unknown_is_reclaimable())
+                                && self.provider.unknown_is_reclaimable()
+                                && self.reclaimable_unknown().await?)
                     }
                 };
                 if !eligible {
@@ -828,10 +914,28 @@ mod native {
                     fence: Some(fence),
                     permit: None,
                     rotation_received: false,
+                    superseded_payload: None,
                 };
                 claimed::run_claimed_refresh(&self.store, &self.http.client, &mut hooks).await?;
                 self.facts(slot).await
             })
+        }
+
+        async fn reclaimable_unknown(&self) -> Result<bool, CustodyError> {
+            let provider = self.provider;
+            Ok(self
+                .store
+                .on_disk(move |store| {
+                    store.inspect_payload(|payload| {
+                        provider
+                            .decode_payload(payload.expose_secret())
+                            .ok()
+                            .and_then(|(tokens, _)| tokens.refresh_token)
+                            .is_some()
+                    })
+                })
+                .await?
+                == Some(true))
         }
 
         /// Revoke exactly the observed grant. Claude only has local logout.
@@ -884,7 +988,13 @@ mod native {
             let (tokens, id) = self
                 .provider
                 .decode_payload(claim.payload().expose_secret())
-                .map_err(|_| BuildRequestFailure::Restore(CustodyError::Store))?;
+                .map_err(|_| {
+                    if claim.previous_status() == CredentialStatus::RefreshOutcomeUnknown {
+                        BuildRequestFailure::LeaveQuarantined(CustodyError::Store)
+                    } else {
+                        BuildRequestFailure::Restore(CustodyError::Store)
+                    }
+                })?;
             if id.account != claim.fence().account_binding().as_str() {
                 return Err(BuildRequestFailure::LeaveQuarantined(
                     CustodyError::AccountChanged,
@@ -920,9 +1030,15 @@ mod native {
             id: AccountIdentity,
             rotation_received: &mut bool,
         ) -> Result<(TokenSet, AccountIdentity), OAuthError> {
+            // Detect a rotated refresh grant before typed deserialization so a
+            // malformed sibling field or secondary validation failure never
+            // restores the superseded grant.
+            if rotated_refresh_token(body, old.refresh()) {
+                *rotation_received = true;
+            }
             let now = crate::oauth::unix_seconds().ok_or(OAuthError::Expired)?;
             let (mut tokens, check_subject) = if self.provider.kind() == "codex" {
-                codex::parse(body, now, Some((&old, rotation_received)))?
+                codex::parse(body, now, Some(&old))?
             } else {
                 (self.provider.parse_token(body, now)?, false)
             };
@@ -1125,6 +1241,7 @@ mod native {
         fence: Option<CredentialFence>,
         permit: Option<Box<dyn SubscriptionRequestPermit>>,
         rotation_received: bool,
+        superseded_payload: Option<SecretBytes>,
     }
     impl claimed::ClaimedRefreshHooks for Refresh<'_> {
         async fn fence_needing_refresh(&mut self) -> Result<Option<CredentialFence>, CustodyError> {
@@ -1193,14 +1310,29 @@ mod native {
             let body = claimed::pull_claimed_body(response, 256 * 1024)
                 .await
                 .map_err(|_| CustodyError::Unavailable)?;
-            let (tokens, id) = self
+            let scrubbed = self.core.provider.unknown_is_reclaimable().then(|| {
+                let empty = TokenSet {
+                    received_at: tokens.received_at,
+                    account_uuid: None,
+                    access_token: tokens.access_token.expose_secret().into(),
+                    refresh_token: None,
+                    id_token: None,
+                    access_expires_at_unix: tokens.access_expires_at_unix,
+                    scopes: tokens.scopes.clone(),
+                };
+                self.core.provider.encode_payload(&empty, &id)
+            });
+            let rotated = self
                 .core
                 .rotate(&body, tokens, id, &mut self.rotation_received)
-                .await
-                .map_err(|error| match error {
-                    OAuthError::Identity => CustodyError::AccountChanged,
-                    _ => CustodyError::Unavailable,
-                })?;
+                .await;
+            if self.rotation_received {
+                self.superseded_payload = scrubbed;
+            }
+            let (tokens, id) = rotated.map_err(|error| match error {
+                OAuthError::Identity => CustodyError::AccountChanged,
+                _ => CustodyError::Unavailable,
+            })?;
             let next = response
                 .refresh_fence()
                 .generation()
@@ -1225,6 +1357,11 @@ mod native {
         // Never restore a superseded grant or publish an unverified replacement.
         fn restores_ready(&self, error: &CustodyError) -> bool {
             !self.rotation_received && !matches!(error, CustodyError::AccountChanged)
+        }
+        fn superseded_quarantine_payload(&mut self) -> Option<SecretBytes> {
+            self.rotation_received
+                .then(|| self.superseded_payload.take())
+                .flatten()
         }
     }
     fn claimed_error(error: &ClaimedHttpError) -> CustodyError {

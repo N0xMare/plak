@@ -618,23 +618,15 @@ async fn device_approval_must_prove_its_pkce_challenge() {
     }
 }
 
-/// Without a valid Codex rotation, these invalid replies restore the stored
+/// Without a rotated refresh grant, these invalid replies restore the stored
 /// login, never a replacement.
 #[tokio::test]
 async fn successful_http_that_fails_validation_restores_ready() {
     for (kind, path, body) in [
         ("codex", "POST /oauth/token ", "{}"),
         ("codex", "POST /oauth/token ", r#"{"refresh_token":""}"#),
-        (
-            "grok",
-            "POST /oauth2/token ",
-            r#"{"refresh_token":"rotated"}"#,
-        ),
-        (
-            "claude",
-            "POST /v1/oauth/token ",
-            r#"{"refresh_token":"rotated"}"#,
-        ),
+        ("grok", "POST /oauth2/token ", "{}"),
+        ("claude", "POST /v1/oauth/token ", "{}"),
         (
             "grok",
             "POST /oauth2/token ",
@@ -659,6 +651,102 @@ async fn successful_http_that_fails_validation_restores_ready() {
         let lease = store(dir.path(), kind).try_current_ready().unwrap();
         assert!(lease.payload().expose_secret() == fixture(kind).2.as_bytes());
     }
+}
+
+/// Any provider returning a rotated refresh grant on a 2xx that fails typed
+/// deserialization or secondary validation must quarantine the credential and
+/// never restore or reclaim the superseded grant.
+#[tokio::test]
+async fn rotated_refresh_that_fails_validation_quarantines_without_replay() {
+    use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64};
+    for (kind, path, body, expected_gen) in [
+        (
+            "codex",
+            "POST /oauth/token ",
+            r#"{"refresh_token":"rotated","access_token":"second","expires_in":"3600"}"#,
+            8,
+        ),
+        (
+            "claude",
+            "POST /v1/oauth/token ",
+            r#"{"refresh_token":"rotated"}"#,
+            8,
+        ),
+        (
+            "claude",
+            "POST /v1/oauth/token ",
+            r#"{"refresh_token":"rotated","access_token":"second","expires_in":"3600"}"#,
+            8,
+        ),
+        (
+            "grok",
+            "POST /oauth2/token ",
+            r#"{"refresh_token":"rotated"}"#,
+            9,
+        ),
+    ] {
+        let dir = seed(kind);
+        let (core, slot, endpoint) = local(dir.path(), kind).await;
+        let (result, ()) = tokio::join!(
+            core.refresh(&slot, RefreshRequest::Operator),
+            serve(&endpoint, path, body)
+        );
+        assert!(matches!(result, Err(CustodyError::Unavailable)), "{kind}");
+        let facts = core.facts(&slot).await.unwrap();
+        assert_eq!(facts.status, CustodyStatus::Quarantined, "{kind}");
+        assert_eq!(facts.generation.unwrap().get(), expected_gen, "{kind}");
+        assert_eq!(
+            store(dir.path(), kind).status().unwrap(),
+            Some(CredentialStatus::RefreshOutcomeUnknown),
+            "{kind}"
+        );
+        let again = core.refresh(&slot, RefreshRequest::Operator).await.unwrap();
+        assert_eq!(again.status, CustodyStatus::Quarantined, "{kind}");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), endpoint.listener.accept())
+                .await
+                .is_err(),
+            "{kind} replayed the superseded refresh token"
+        );
+    }
+
+    // Grok rotation followed by JWKS verification failure must stay quarantined
+    // and never reclaim the superseded grant.
+    let id_token = format!(
+        "{}.{}.{}",
+        b64.encode(br#"{"alg":"ES256","kid":"test","typ":"JWT"}"#),
+        b64.encode(br#"{"sub":"subject"}"#),
+        b64.encode(b"unsigned")
+    );
+    let grok_rotated = format!(
+        r#"{{"access_token":"second","refresh_token":"rotated","id_token":"{id_token}","expires_in":3600}}"#
+    );
+    let dir = seed("grok");
+    let (core, slot, endpoint) = local(dir.path(), "grok").await;
+    let peer = async {
+        serve(&endpoint, "POST /oauth2/token ", &grok_rotated).await;
+        serve(&endpoint, "GET /.well-known/jwks.json ", r#"{"keys":[]}"#).await;
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(core.refresh(&slot, RefreshRequest::Operator), peer)
+    })
+    .await
+    .unwrap();
+    assert!(matches!(result, Err(CustodyError::Unavailable)));
+    let facts = core.facts(&slot).await.unwrap();
+    assert_eq!(facts.status, CustodyStatus::Quarantined);
+    assert_eq!(
+        store(dir.path(), "grok").status().unwrap(),
+        Some(CredentialStatus::RefreshOutcomeUnknown)
+    );
+    let again = core.refresh(&slot, RefreshRequest::Operator).await.unwrap();
+    assert_eq!(again.status, CustodyStatus::Quarantined);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), endpoint.listener.accept())
+            .await
+            .is_err(),
+        "grok reclaimed and replayed a superseded refresh token"
+    );
 }
 
 fn token_path(kind: &str) -> &'static str {

@@ -108,9 +108,14 @@ pub(super) async fn run<H: ExchangeDialect, T: Send + 'static>(
                 retryable || cause.is_some_and(|failure| failure.kind() != ErrorKind::Cancelled);
             drop(response);
             let restorable = retryable && hooks.restores_ready(&error);
-            let phase = if restorable && restore_ready(store, claimed).await {
+            let phase = if restorable && restore_ready(store, claimed.clone()).await {
                 Phase::Restored
             } else {
+                if let Some(payload) = hooks.superseded_quarantine_payload() {
+                    let _ = store
+                        .on_disk(move |store| store.seal_quarantined_unknown(&claimed, payload))
+                        .await;
+                }
                 Phase::Quarantined
             };
             let class = transport_failure_class(cause).unwrap_or_else(|| {

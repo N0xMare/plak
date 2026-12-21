@@ -188,15 +188,10 @@ impl OAuthProvider for Codex {
 pub(super) fn parse(
     body: &[u8],
     now: u64,
-    refresh: Option<(&TokenSet, &mut bool)>,
+    old: Option<&TokenSet>,
 ) -> Result<(TokenSet, bool), OAuthError> {
     let wire = response(body)?;
     let refresh_token = wire.refresh_token.map(|s| s.checked(MAX)).transpose()?;
-    // A valid successor supersedes the grant even if another field is unusable.
-    let old = refresh.map(|(old, rotation_received)| {
-        *rotation_received = refresh_token.is_some();
-        old
-    });
     let replaced = wire.access_token.is_some();
     let id_token = wire.id_token.map(|s| s.checked(MAX)).transpose()?;
     if !replaced && refresh_token.is_none() && id_token.is_none()
