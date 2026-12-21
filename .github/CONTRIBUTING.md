@@ -13,12 +13,17 @@ There is no CLA and no DCO sign-off.
 
 ## Build and test
 
-You need Rust 1.100.0 (pinned by `rust-toolchain.toml`), a C/C++ toolchain,
+You need rustup, Rust 1.100.0 (pinned by `rust-toolchain.toml`), a C/C++
+toolchain with wasm32-capable Clang,
 [`just`](https://github.com/casey/just), Python 3.11+ and `nm`. Supported
 platforms are Apple Silicon macOS and Linux x86_64 musl.
 
+`just dev-tools install` installs pinned cargo-nextest, cargo-deny, Ruff,
+wasm-bindgen-cli, workerd, wasm-opt and jj, plus the `wasm32-unknown-unknown`
+Rust target and, on macOS, LLVM tools.
+
 ```sh
-just dev-tools install   # once: pinned cargo-nextest, cargo-deny and ruff
+just dev-tools install   # once per checkout
 just fast PKG...         # worker gate; add --rdeps for dependent tests
 just steps static        # workspace static group
 ```

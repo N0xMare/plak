@@ -7,7 +7,7 @@ Provider implementations and their shared transport, auth and protocols live
 in the published-internal `plakous-providers` crate below the facade.
 The facade owns the session workflows and backends (`crates/plakous/src/sessions`),
 reusable composition, and prompt/profile primitives. Product composition and
-prompt selection stay in the core and shell.
+prompt selection stay in `plakd-core` and the binaries.
 The MCP client and file, process, and web packs live in the facade; portable
 tool contracts remain in `plakous-tools`.
 **The host** is one actor host: the `Home`, `Tree` and `Line` Durable
@@ -42,11 +42,11 @@ x86_64 musl and Apple Silicon macOS. All gates require a working jj: use
 just dev-tools install     # install pinned tools and the wasm32 target
 just fast [--rdeps] [PKG...] # worker gate; run any affected groups too
 just steps static          # workspace static group
-just batch                 # Linux integration gate; set PLAK_BATCH_BASE to the pre-batch commit
+just batch                 # Linux integration gate (musl evidence: just musl native --batch); set PLAK_BATCH_BASE to the pre-batch commit
 just batch-mac             # macOS integration gate
 just nextest ARGS          # manual tests in the isolated test environment
 just steps GROUPS          # named groups; tests-install for install-family changes
-just regenerate PART       # rebuild the affected derived pins or fixtures
+just regenerate PART       # gateway-protocol, nextest or runner-protocol
 just --list                # other recipes
 ```
 
@@ -57,8 +57,11 @@ Production install requires exact-tree batch and install evidence
 
 For a conflict in a [derived pin or fixture](docs/spec/05-testing-and-evidence.md#derived-pins-and-fixtures),
 take either side of the generated file or block, keep both sides' source
-changes as appropriate, run `just regenerate <part>` for the conflicted part,
-review the result, and commit it.
+changes as appropriate, and regenerate the conflicted part. Use `just regenerate
+<part>` for the three parts above. For wire and prompt pins, run the owning
+tests with `PLAK_PRINT_WIRE_PINS=1` or `PLAK_PRINT_PROMPT_PINS=1` and copy the
+printed pins. For provider goldens use `PLAK_UPDATE_GOLDENS=1`. Review the
+result and commit it.
 
 ## Where to read
 
@@ -72,7 +75,7 @@ are not prerequisites or authority for current behavior.
 | Work | Owning spec sections |
 | --- | --- |
 | Layering or compatibility | 00: [crate-set rule](docs/spec/00-overview.md#the-crate-set-rule) or [persisted versions](docs/spec/00-overview.md#persisted-versions) |
-| Library runtime, session backends, providers, auth, tools or facade | [01](docs/spec/01-plakous-library.md): §§1–5 loop and persistence; §§6–10 providers, auth, tool packs, MCP and compaction; §§11–13 observation, facade and errors; §§14–15 evidence and scope |
+| Library runtime, session backends, providers, auth, tools or facade | [01](docs/spec/01-plakous-library.md): §§1–5 loop and persistence; §§6–10 providers, auth, tool packs and MCP, Code Mode and compaction; §§11–13 observation, facade and errors; §§14–15 evidence and scope |
 | Runner wire | [01](docs/spec/01-plakous-library.md): §8.4 runner protocol |
 | Product storage, operator surfaces, host, wire, prompts or accounts | [02](docs/spec/02-plak-product.md): §1 product shape; §§2–5 storage, operator surfaces, sessions, wire and clients; §§6–8 prompts, usage and credentials; §9 limits |
 | Agent tree or workspaces | [03](docs/spec/03-orchestration.md): §§1–4 templates, workspaces and grants; §§5–13 lifecycle and tools; §§14–16 recovery and wire; §17 limits |
