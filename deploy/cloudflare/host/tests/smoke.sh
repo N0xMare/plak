@@ -17,7 +17,8 @@ sh "$host/tests/ingress.sh"
 
 bundle=$(mktemp -d)
 trap 'rm -rf -- "$bundle"' EXIT
-sh "$host/build.sh" "$bundle"
+unset PLAK_HOSTED_FLAVOR
+PLAK_CLOUDFLARE_FEATURES=runner-fixture sh "$host/build.sh" "$bundle"
 # The self-hosted local host over this bundle: settings persist across a restart.
 sh "$host/local/test.sh" "$bundle"
 cp "$host/tests/smoke.mjs" "$host/tests/smoke.capnp" "$host/tests/wire-native-v14.json" "$bundle/"

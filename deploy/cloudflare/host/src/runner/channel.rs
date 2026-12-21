@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::task::{Poll, Waker};
 use std::time::Duration;
 
+use futures_util::future::{Either, select};
 use js_sys::{Promise, Uint8Array};
 use plakd_core::line::actor::{HostError, LocalFuture};
 use plakd_core::runner::{RunnerBusy, RunnerChannel, RunnerHost, RunnerPin, RunnerRoute};
@@ -39,10 +40,10 @@ extern "C" {
 
     /// One accepted WebSocket leg.
     pub type RelaySocket;
-    #[wasm_bindgen(method, js_name = sendText)]
-    fn send_text(this: &RelaySocket, text: &str);
-    #[wasm_bindgen(method, js_name = sendBytes)]
-    fn send_bytes(this: &RelaySocket, bytes: &[u8]);
+    #[wasm_bindgen(method, catch, js_name = sendText)]
+    fn send_text(this: &RelaySocket, text: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch, js_name = sendBytes)]
+    fn send_bytes(this: &RelaySocket, bytes: &[u8]) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
     fn close(this: &RelaySocket);
     #[wasm_bindgen(method)]
@@ -221,12 +222,16 @@ impl RunnerHost for RelayHost {
     fn open(&self) -> LocalFuture<'_, Result<Rc<dyn RunnerChannel>, HostError>> {
         Box::pin(async move {
             let carrier = Carrier::host(self.key.clone(), self.runner_key.clone(), &self.relay)?;
+            let deadline = self.sleep(16_000);
             let promise = self
                 .opener
                 .open_runner(&self.deployment, &self.machine, &self.path)
                 .map_err(|_| "runner relay refused the leg")?;
-            let socket: RelaySocket = JsFuture::from(promise)
-                .await
+            let (opened, deadline) = match select(JsFuture::from(promise), deadline).await {
+                Either::Left(pair) => pair,
+                Either::Right(_) => return Err("runner relay timed out".into()),
+            };
+            let socket: RelaySocket = opened
                 .map_err(|error| -> HostError {
                     let error = error.dyn_ref::<js_sys::Error>();
                     let detail =
@@ -237,7 +242,7 @@ impl RunnerHost for RelayHost {
                     format!("runner relay is unavailable: {detail}").into()
                 })?
                 .unchecked_into();
-            Ok(Channel::attach(socket, carrier) as Rc<dyn RunnerChannel>)
+            Ok(Channel::attach(socket, carrier, deadline) as Rc<dyn RunnerChannel>)
         })
     }
 
@@ -303,13 +308,20 @@ type Listeners = (Closure<dyn FnMut(JsValue)>, Closure<dyn FnMut()>);
 
 /// One authenticated channel on one relay leg.
 struct Channel {
+    // The same timer covers opening the leg and every fragment of Hello.
+    hello: RefCell<Option<LocalFuture<'static, ()>>>,
+    intent_sent: std::cell::Cell<bool>,
     socket: Rc<RelaySocket>,
     state: Rc<RefCell<State>>,
     _listeners: Listeners,
 }
 
 impl Channel {
-    fn attach(socket: RelaySocket, carrier: Carrier) -> Rc<Self> {
+    fn attach(
+        socket: RelaySocket,
+        carrier: Carrier,
+        deadline: LocalFuture<'static, ()>,
+    ) -> Rc<Self> {
         let socket = Rc::new(socket);
         let state = Rc::new(RefCell::new(State {
             leg: Leg::default(),
@@ -343,6 +355,8 @@ impl Channel {
         });
         socket.listen(&message, &closed);
         Rc::new(Self {
+            hello: RefCell::new(Some(deadline)),
+            intent_sent: std::cell::Cell::new(false),
             socket,
             state,
             _listeners: (message, closed),
@@ -423,9 +437,13 @@ fn flush(socket: &RelaySocket, state: &Rc<RefCell<State>>) {
         return;
     };
     for message in messages {
-        match message {
+        let sent = match message {
             Message::Text(text) => socket.send_text(&text),
             Message::Binary(bytes) => socket.send_bytes(&bytes),
+        };
+        if sent.is_err() {
+            fail(socket, state);
+            return;
         }
     }
 }
@@ -448,6 +466,10 @@ fn fail(socket: &RelaySocket, state: &Rc<RefCell<State>>) {
 
 impl RunnerChannel for Channel {
     fn send(&self, bytes: Vec<u8>) -> Result<(), HostError> {
+        // Link sends intent first, then Bind only after verifying Hello.
+        if self.intent_sent.replace(true) {
+            self.hello.take();
+        }
         let admitted = {
             let mut state = self.state.borrow_mut();
             if state.closed {
@@ -472,7 +494,7 @@ impl RunnerChannel for Channel {
     }
 
     fn writable(&self) -> LocalFuture<'_, ()> {
-        Box::pin(std::future::poll_fn(move |context| {
+        let ready = std::future::poll_fn(move |context| {
             let mut state = self.state.borrow_mut();
             if state.closed || state.unsent.is_empty() {
                 return Poll::Ready(());
@@ -485,11 +507,30 @@ impl RunnerChannel for Channel {
                 state.writers.push(context.waker().clone());
             }
             Poll::Pending
-        }))
+        });
+        Box::pin(async move {
+            if self.state.borrow().unsent.is_empty() {
+                return;
+            }
+            let limit = Duration::from_secs(120);
+            if let Either::Right(_) = select(ready, Box::pin(plakous::runtime::sleep(limit))).await
+            {
+                self.close();
+            }
+        })
     }
 
     fn recv(&self) -> LocalFuture<'_, Option<Vec<u8>>> {
         Box::pin(std::future::poll_fn(move |context| {
+            if self
+                .hello
+                .borrow_mut()
+                .as_mut()
+                .is_some_and(|timer| timer.as_mut().poll(context).is_ready())
+            {
+                self.close();
+                return Poll::Ready(None);
+            }
             let mut state = self.state.borrow_mut();
             if let Some(bytes) = state.inbox.pop_front() {
                 return Poll::Ready(Some(bytes));

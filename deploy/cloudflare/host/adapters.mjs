@@ -37,37 +37,41 @@ function queryRows(storage, statement, limit, active) {
     const MAX_COLUMN_NAME_CHARS = 129;
     const MAX_CELL_CHARS = 16 * 1024 + 1;
     const MAX_QUERY_BYTES = 128 * 1024;
+    const encoder = new TextEncoder();
+    const size = value => encoder.encode(JSON.stringify(value)).length;
+    const clip = (value, length) => value.slice(0, length).replace(/[\uD800-\uDBFF]$/, "");
     try {
         const cursor = storage.sql.exec(statement);
         const columns = cursor.columnNames
             .slice(0, MAX_COLUMNS)
-            .map(name => String(name).slice(0, MAX_COLUMN_NAME_CHARS));
+            .map(name => clip(String(name), MAX_COLUMN_NAME_CHARS));
         const colCount = columns.length;
         const rows = [];
-        let approxBytes = columns.reduce((sum, name) => sum + name.length + 3, 0);
+        let remaining = MAX_QUERY_BYTES - size({ kind: "rows", columns, rows });
         for (const row of cursor.raw()) {
-            if (rows.length >= limit) break;
-            const out = new Array(colCount);
+            if (rows.length >= limit || remaining < 3) break;
+            remaining -= 3;
+            const out = [];
             for (let i = 0; i < colCount; i++) {
                 const cell = row[i];
-                if (cell instanceof ArrayBuffer) {
-                    out[i] = { blob_bytes: cell.byteLength };
-                    approxBytes += 24;
-                } else if (typeof cell === "string") {
-                    const clipped = cell.length > MAX_CELL_CHARS ? cell.slice(0, MAX_CELL_CHARS) : cell;
-                    out[i] = clipped;
-                    approxBytes += clipped.length + 3;
-                } else {
-                    out[i] = cell;
-                    approxBytes += 16;
+                let value = cell instanceof ArrayBuffer ? { blob_bytes: cell.byteLength }
+                    : typeof cell === "string" ? clip(cell, MAX_CELL_CHARS) : cell;
+                // Leave more than Rust's 64 KiB output budget on overflow,
+                // so it still detects and reports truncation.
+                let bytes = size(value) + 1;
+                if (bytes > remaining && typeof value === "string") {
+                    value = clip(value, Math.max(0, Math.floor((remaining - 3) / 6)));
+                    bytes = size(value) + 1;
                 }
+                if (bytes > remaining) { remaining = 0; break; }
+                out.push(value);
+                remaining -= bytes;
             }
             rows.push(out);
-            if (approxBytes >= MAX_QUERY_BYTES) break;
         }
         return JSON.stringify({ kind: "rows", columns, rows });
     } catch (error) {
-        return JSON.stringify({ kind: "failed", message: String(error?.message ?? error) });
+        return JSON.stringify({ kind: "failed", message: clip(String(error?.message ?? error), 512) });
     }
 }
 
@@ -156,12 +160,6 @@ export function objectStub(namespace, objectKey) {
     return namespace.getByName(objectKey);
 }
 
-// The binding and endpoint are fixed by host configuration, not RPC or wire
-// input. Only the binding has a route to the gateway; never fall back to fetch.
-export function gatewayHost(binding, endpoint) {
-    return init => binding.fetch(new Request(endpoint, { ...init, redirect: "manual" }));
-}
-
 const MCP_HEAD_BYTES = 64 * 1024;
 let mcpBindings;
 
@@ -230,19 +228,17 @@ export function abortMcp(exchange) {
     if (reader) void reader.cancel().catch(() => {}).finally(() => reader.releaseLock());
 }
 
-// Facade runtime scheduling: the isolate's monotonic clock and timers.
-export const monotonicMillis = () => performance.now();
-export const installTimer = (callback, delay) => setTimeout(callback, delay);
-export const clearTimer = id => clearTimeout(id);
-
 // One hosted channel leg on the machine's runner-link object, through the
 // cross-script binding. The leg carries only carrier ciphertext.
 export async function openRunnerLeg(namespace, deployment, machine, route) {
     if (namespace === undefined) throw new Error("no runner-link binding");
     const stub = namespace.get(namespace.idFromName(deployment + "/" + machine));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 16_000);
     const response = await stub.fetch("https://runner-link.invalid/hosted", {
+        signal: controller.signal,
         headers: { upgrade: "websocket", "plak-link-hosted": JSON.stringify({ route }) },
-    });
+    }).finally(() => clearTimeout(timer));
     const socket = response.webSocket;
     if (response.status === 429) {
         // The runner's channels are all in use: a refusal the line retries
@@ -257,6 +253,9 @@ export async function openRunnerLeg(namespace, deployment, machine, route) {
     socket.accept();
     // Binary chunks must arrive synchronously and in order, not as Blobs.
     socket.binaryType = "arraybuffer";
+    // Rust attaches listeners in the promise continuation. A timed-out or
+    // cancelled open leaves the socket unclaimed at the next task.
+    const unclaimed = setTimeout(() => socket.close(1000, "runner open cancelled"), 0);
     const guarded = callback => (...args) => {
         try { callback(...args); } catch { /* The channel was released. */ }
     };
@@ -267,6 +266,7 @@ export async function openRunnerLeg(namespace, deployment, machine, route) {
             try { socket.close(1000, "runner channel closed"); } catch { /* Already closed. */ }
         },
         listen(message, closed) {
+            clearTimeout(unclaimed);
             socket.addEventListener("message", guarded(event => message(event.data)));
             socket.addEventListener("close", guarded(() => closed()));
             socket.addEventListener("error", guarded(() => closed()));

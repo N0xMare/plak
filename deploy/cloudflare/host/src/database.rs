@@ -48,6 +48,28 @@ impl Drop for DoDatabase {
 /// A closure-scoped Durable Object transaction.
 pub(crate) struct DoTransaction<'a>(&'a Function);
 
+// Keep the JS boundary out of each caller's transaction specialization.
+#[inline(never)]
+fn transact(id: u32, operation: &mut dyn FnMut(&DoTransaction<'_>) -> bool) -> Result<(), Error> {
+    let host = HOSTS
+        .with_borrow(|hosts| hosts.get(&id).cloned())
+        .ok_or(Error::Unavailable)?;
+    let mut run = || operation(&DoTransaction(&host));
+    let callback = ScopedClosure::<dyn FnMut() -> bool>::borrow_mut_aborting(&mut run);
+    let ack = host
+        .call2(
+            &JsValue::UNDEFINED,
+            &JsValue::from_str("transaction"),
+            callback.as_js_value(),
+        )
+        .map_err(|error| js_sql_error(&error))?;
+    if ack.as_bool() == Some(true) {
+        Ok(())
+    } else {
+        Err(Error::Unavailable)
+    }
+}
+
 impl Database for DoDatabase {
     type Tx<'a> = DoTransaction<'a>;
 
@@ -55,38 +77,19 @@ impl Database for DoDatabase {
         &self,
         operation: impl FnOnce(&Self::Tx<'_>) -> Result<T, E>,
     ) -> Result<T, E> {
-        let host = HOSTS
-            .with_borrow(|hosts| hosts.get(&self.0).cloned())
-            .ok_or(Error::Unavailable)?;
-        let tx = DoTransaction(&host);
         let mut operation = Some(operation);
         let mut result = None;
-        let acknowledgement = {
-            let mut run = || {
-                let value = operation
-                    .take()
-                    .ok_or_else(|| E::from(Error::Unavailable))
-                    .and_then(|operation| operation(&tx));
-                let success = value.is_ok();
-                result = Some(value);
-                success
-            };
-            let callback = ScopedClosure::<dyn FnMut() -> bool>::borrow_mut_aborting(&mut run);
-            host.call2(
-                &JsValue::UNDEFINED,
-                &JsValue::from_str("transaction"),
-                callback.as_js_value(),
-            )
-            .map_err(|error| js_sql_error(&error))
-        };
+        let acknowledgement = transact(self.0, &mut |tx| {
+            let value = operation
+                .take()
+                .ok_or_else(|| E::from(Error::Unavailable))
+                .and_then(|operation| operation(tx));
+            let success = value.is_ok();
+            result = Some(value);
+            success
+        });
         match result {
-            Some(Ok(value))
-                if acknowledgement
-                    .as_ref()
-                    .is_ok_and(|ack| ack.as_bool() == Some(true)) =>
-            {
-                Ok(value)
-            }
+            Some(Ok(value)) if acknowledgement.is_ok() => Ok(value),
             Some(Err(error)) => Err(error),
             _ => Err(acknowledgement.err().unwrap_or(Error::Unavailable).into()),
         }
@@ -162,6 +165,18 @@ impl Sql for DoTransaction<'_> {
         statement: &str,
         binds: &[Bind<'_>],
         mut visit: impl FnMut(&Row) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.visit_rows(statement, binds, &mut visit)
+    }
+}
+
+impl DoTransaction<'_> {
+    #[inline(never)]
+    fn visit_rows(
+        &self,
+        statement: &str,
+        binds: &[Bind<'_>],
+        visit: &mut dyn FnMut(&Row) -> Result<(), Error>,
     ) -> Result<(), Error> {
         let rows = self.call("select", statement, binds)?;
         for row in js_sys::try_iter(&rows)

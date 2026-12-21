@@ -951,6 +951,7 @@ impl LineObject {
     }
 
     /// The runtime timers this activation holds, for the test driver.
+    #[cfg(feature = "runner-fixture")]
     #[wasm_bindgen(getter)]
     pub fn timers(&self) -> u32 {
         u32::try_from(self.runtime.pending_timers()).unwrap_or(u32::MAX)
@@ -1001,7 +1002,12 @@ impl LineObject {
                 history: LineHistory::from_portable(&history).map_err(js_error)?,
                 history_digest,
             };
-            serde_json::to_string(&ExportReply::Export(Box::new(export))).map_err(js_error)
+            let reply =
+                serde_json::to_string(&ExportReply::Export(Box::new(export))).map_err(js_error)?;
+            if reply.len() > crate::HISTORY_RPC_BYTES {
+                return refused("history exceeds the object RPC limit".to_owned());
+            }
+            Ok(reply)
         })
         .await
     }
@@ -1022,6 +1028,7 @@ impl LineObject {
 
     /// The runner owner this activation holds and its journaled calls, for
     /// the test driver and diagnostics.
+    #[cfg(feature = "runner-fixture")]
     pub fn runner_state(&self) -> Result<String, JsError> {
         let (calls, host) = self
             .actor

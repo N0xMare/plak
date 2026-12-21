@@ -54,16 +54,6 @@ impl TreeBinding {
         })
     }
 
-    /// The tree object's runner host instance, `<object key>:<generation>`,
-    /// for its tree operation steps. It binds through the same runner route
-    /// and channel as a line (`RunnerConfig::route`, `Link::connect`) and
-    /// holds no line.
-    pub fn runner_instance(&self, key: &str) -> Option<String> {
-        self.coordinator
-            .as_ref()
-            .map(|coordinator| format!("{key}:{}", coordinator.generation()))
-    }
-
     /// Hands the coordinator the paired runners Home proved, as Home's
     /// `pairedRunners` JSON (`{name: stable runner id}`), so a spawn naming
     /// another machine is checked against them. `null` or a malformed
