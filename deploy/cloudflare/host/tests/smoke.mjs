@@ -1170,7 +1170,7 @@ export const history = {
 
         const query = sql => historyTool(home, "sessions_query", { sql });
         const joined = (await query("SELECT s.session_id, count(t.id) AS n FROM sessions_v s JOIN history_turns_v t "
-            + "ON t.tree = s.tree WHERE s.workspace LIKE '/hist/%' GROUP BY s.session_id ORDER BY s.session_id;")).ok;
+            + "ON t.tree = s.tree WHERE s.workspace LIKE '/hist/%' GROUP BY s.tree ORDER BY s.tree;")).ok;
         check(JSON.stringify(joined?.columns) === '["session_id","n"]'
             && JSON.stringify(joined.rows) === '[["hist-a",3],["hist-b",1]]' && joined.truncated === false,
             "sessions_query joins the views: " + JSON.stringify(joined));
@@ -1178,6 +1178,7 @@ export const history = {
             + "on t.id = home_history_fts.rowid where home_history_fts match 'cookie'")).ok;
         check(JSON.stringify(fts?.rows) === '[["t1"]]', "sessions_query over FTS5");
         for (const attack of [
+            "SELECT count(*) FROM history_turns_v a, history_turns_v b, history_turns_v c",
             "WITH home_settings AS (SELECT 1 AS harmless) SELECT * FROM home_settings",
             "SELECT * FROM home_settings",
             "SELECT pin FROM home_runner_pin",

@@ -467,12 +467,31 @@ fn retention_prunes_the_oldest_rows_from_both_tables() {
 }
 
 #[test]
+fn query_refuses_cartesian_aggregates_and_join_sorts_before_execution() {
+    let (db, home) = seeded();
+    for sql in [
+        "SELECT count(*) FROM history_turns_v a, history_turns_v b, history_turns_v c",
+        "SELECT count(*) FROM history_turns_v a CROSS JOIN history_turns_v b",
+        "SELECT count(*) FROM history_turns_v a CROSS JOIN history_turns_v b WHERE a.id > 0",
+        "SELECT a.id FROM history_turns_v a JOIN history_turns_v b ON b.id=a.id ORDER BY b.text",
+    ] {
+        assert_eq!(refused(query(&db, &home, sql)), "query_refused", "{sql}");
+    }
+    let indexed = query(
+        &db,
+        &home,
+        "SELECT count(*) FROM history_turns_v a JOIN history_turns_v b ON b.id=a.id",
+    );
+    assert_eq!(ok(indexed)["rows"], json!([[4]]));
+}
+
+#[test]
 fn query_reads_the_allowlisted_views_with_row_and_byte_caps() {
     let (db, home) = seeded();
     let rows = |sql: &str| ok(query(&db, &home, sql));
     let joined = rows(
         "SELECT s.session_id, count(t.id) AS turns FROM sessions_v s \
-         JOIN history_turns_v t ON t.tree = s.tree GROUP BY s.session_id ORDER BY s.session_id;",
+         JOIN history_turns_v t ON t.tree = s.tree GROUP BY s.tree ORDER BY s.tree;",
     );
     assert_eq!(joined["columns"], json!(["session_id", "turns"]));
     assert_eq!(joined["rows"], json!([["alpha", 3], ["beta", 1]]));

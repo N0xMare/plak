@@ -635,6 +635,30 @@ impl<S: Sql> HomeTransaction<'_, S> {
             Ok(statement) => statement,
             Err(reason) => return Ok(HistoryToolReply::refused("query_refused", reason)),
         };
+        // Output limits cannot stop an aggregate from visiting a Cartesian
+        // product before returning its first row. Plan on the same connection.
+        const PLAN_LIMIT: usize = 128;
+        match self
+            .object
+            .sql()
+            .query(&format!("EXPLAIN QUERY PLAN {statement}"), PLAN_LIMIT)?
+        {
+            QueryOutcome::Failed { message } => {
+                return Ok(HistoryToolReply::refused(
+                    "query_failed",
+                    truncate(&message, 512),
+                ));
+            }
+            QueryOutcome::Rows { rows, .. }
+                if rows.len() == PLAN_LIMIT || !guard::bounded_plan(&rows) =>
+            {
+                return Ok(HistoryToolReply::refused(
+                    "query_refused",
+                    "use indexed joins without temporary sorting",
+                ));
+            }
+            QueryOutcome::Rows { .. } => {}
+        }
         let (mut columns, raw_rows) =
             match self.object.sql().query(&statement, MAX_QUERY_ROWS + 1)? {
                 QueryOutcome::Rows { columns, rows } => (columns, rows),
