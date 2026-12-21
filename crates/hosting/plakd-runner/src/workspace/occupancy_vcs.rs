@@ -340,7 +340,7 @@ pub fn unmint_copy(launch: &Path, path: &Path, namespace: &str) -> Result<(), Vc
             if !directory_gone || git_worktree_registered(launch, path)? {
                 let output = git_run(
                     launch,
-                    &["worktree", "remove", "--force", path_text.as_str()],
+                    &["worktree", "remove", "-f", "-f", path_text.as_str()],
                 )
                 .map_err(|_| {
                     VcsError::new(

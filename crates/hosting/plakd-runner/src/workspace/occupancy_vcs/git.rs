@@ -1808,10 +1808,7 @@ pub(super) fn reclaim_orphan_worktree(
         VcsError::mint_unavailable("unrecognized orphan identity; directory retained")
     })?;
     let dest_text = dest.display().to_string();
-    let _ = git_run(
-        launch,
-        &["worktree", "remove", "--force", dest_text.as_str()],
-    );
+    let _ = git_run(launch, &["worktree", "remove", "-f", "-f", &dest_text]);
     if dest.is_symlink() {
         std::fs::remove_file(dest)
     } else if dest.exists() {
@@ -1820,10 +1817,10 @@ pub(super) fn reclaim_orphan_worktree(
         Ok(())
     }
     .map_err(|_| VcsError::mint_failed("an orphaned worktree directory could not be removed"))?;
-    let pruned = git_run(launch, &["worktree", "prune"])
-        .map_err(|_| VcsError::mint_failed("git worktree prune could not run"))?;
-    if !pruned.status.success() {
-        return Err(VcsError::mint_failed("git worktree prune refused"));
+    if git_worktree_registered(launch, dest)? {
+        return Err(VcsError::mint_failed(
+            "orphan worktree registration remains",
+        ));
     }
     let reference = format!("refs/heads/{branch}");
     let present = git_run(
@@ -1842,7 +1839,7 @@ pub(super) fn reclaim_orphan_worktree(
 }
 
 pub(super) fn unmint_git_dest(launch: &Path, dest: &Path, dest_text: &str, branch: &str) {
-    let _ = git_run(launch, &["worktree", "remove", "--force", dest_text]);
+    let _ = git_run(launch, &["worktree", "remove", "-f", "-f", dest_text]);
     let _ = std::fs::remove_dir_all(dest);
     if !branch.is_empty() {
         // Safe even with an unadopted candidate: the candidate's commit is

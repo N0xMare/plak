@@ -1881,6 +1881,29 @@ fn unmint_of_an_already_removed_copy_drops_only_its_branch() {
     assert!(!listed.contains(live.path.to_str().unwrap()), "{listed}");
 }
 
+#[test]
+fn remint_reclaims_only_the_missing_locked_worktree() {
+    let repo = git_repo();
+    let launch = repo.path();
+    let mint = || mint_worktree_from(launch, "c1", launch, WorkspaceMode::Fork, None).unwrap();
+    let orphan = mint();
+    git_in(launch, &["worktree", "lock", orphan.path.to_str().unwrap()]);
+    std::fs::remove_dir_all(&orphan.path).unwrap();
+    let other = tempdir().unwrap();
+    let user = other.path().join("offline");
+    git_in(
+        launch,
+        &["worktree", "add", "--detach", user.to_str().unwrap()],
+    );
+    std::fs::remove_dir_all(&user).unwrap();
+    let copy = mint();
+    assert!(copy.path.join("SEED.txt").is_file());
+    git_in(launch, &["worktree", "lock", copy.path.to_str().unwrap()]);
+    unmint_copy(launch, &copy.path, &fixture_namespace("c1")).unwrap();
+    assert!(!git_worktree_registered(launch, &copy.path).unwrap());
+    assert!(git_worktree_registered(launch, &user).unwrap());
+}
+
 /// A crash between `git worktree add` and the tree recording the copy
 /// leaves a registered worktree and its `plak/<copy_id>` branch; a bare
 /// directory is left by a crash before registration. The next mint of

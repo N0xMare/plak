@@ -135,7 +135,7 @@ pub(super) fn mint_git_worktree(request: &super::MintRequest<'_>) -> Result<Mint
     let namespace_guard =
         super::reserve_copy_namespace(&super::pins::common(launch)?, request.namespace)?;
     let dest = launch.join(".plak/worktrees").join(&names.dir);
-    if dest.exists() || dest.is_symlink() {
+    if dest.exists() || dest.is_symlink() || super::git_worktree_registered(launch, &dest)? {
         reclaim_orphan_worktree(launch, &dest, &names.dir)?;
     }
     std::fs::create_dir_all(dest.parent().unwrap_or(launch))
