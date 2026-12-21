@@ -1233,6 +1233,90 @@ async fn dropping_a_browser_completion_while_its_callback_is_pending_leaves_no_r
 
 #[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
+async fn dropping_a_login_during_publication_keeps_recovery_and_the_lock_until_settled()
+-> Result<(), Box<dyn Error>> {
+    use plakous_providers::auth::{
+        AccountBinding, CredentialGeneration, CredentialRecord, CredentialSlotId, CredentialStatus,
+        LoginReplacement, PrivateCredentialStore, PrivateStoreError, SecretBytes,
+        SubscriptionIntegrationProfileId,
+    };
+    for commit in [false, true] {
+        let root = unique_test_root("dropped-publication")?;
+        let paths = SubscriptionPaths::from_xdg_state_home(&root)?;
+        let notice = fixture_notice();
+        let provider = notice.provider();
+        let now = notice.reviewed_at() + 1;
+        store_acceptance(&paths, notice, now)?;
+        let loaded = load_acceptance_exact(&paths, notice, now)?;
+        let state = SubscriptionState::new(paths.clone());
+        let consent = PendingCompatibilityConsent {
+            effects: NativeLoginEffects(Arc::default()),
+            state: state.clone(),
+            notice,
+            exact_receipt: loaded.exact_bytes,
+            generation: loaded.generation,
+        };
+        let profile = SubscriptionIntegrationProfileId::new(notice.profile_id())?;
+        let store = PrivateCredentialStore::open_slot(
+            paths.provider_record(provider),
+            profile.clone(),
+            CredentialSlotId::new(PRIMARY_SLOT)?,
+        )?;
+        let record = CredentialRecord::new(
+            profile,
+            AccountBinding::new("fixture")?,
+            CredentialGeneration::new(1)?,
+            CredentialStatus::Ready,
+            SecretBytes::new(b"fixture".to_vec()),
+        )?;
+        let (started, entered) = tokio::sync::oneshot::channel();
+        let (release, wait) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(async move {
+            complete_pending_with_consent(
+                &consent,
+                || Ok(now),
+                || async move {
+                    store
+                        .on_disk(move |store| {
+                            started.send(()).map_err(|()| PrivateStoreError::Io)?;
+                            wait.blocking_recv().map_err(|_| PrivateStoreError::Io)?;
+                            if !commit {
+                                return Err(PrivateStoreError::Io);
+                            }
+                            store.save_login(None, record, LoginReplacement::AnyAccount)
+                        })
+                        .await
+                        .map_err(|_| NativeSubscriptionError::LoginPersistence)?;
+                    Ok(NativeAuthStatus::Ready)
+                },
+            )
+            .await
+        });
+        tokio::time::timeout(Duration::from_secs(5), entered).await??;
+        task.abort();
+        assert!(task.await.is_err_and(|error| error.is_cancelled()));
+        assert!(
+            state
+                .try_acquire_compatibility_lock(provider)
+                .await?
+                .is_none()
+        );
+        assert!(login_recovery_required(&paths, provider)?);
+        release.send(()).map_err(|()| "publication stopped")?;
+        let _lock = tokio::time::timeout(
+            Duration::from_secs(5),
+            state.acquire_compatibility_lock(provider),
+        )
+        .await??;
+        assert_eq!(paths.provider_record(provider).exists(), commit);
+        assert_eq!(login_recovery_required(&paths, provider)?, commit);
+        fs::remove_dir_all(root)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
 async fn pending_login_revalidates_exact_consent_before_and_after_completion()
 -> Result<(), Box<dyn Error>> {
     let root = unique_test_root("pending-consent")?;

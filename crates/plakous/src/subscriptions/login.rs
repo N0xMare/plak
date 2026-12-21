@@ -159,6 +159,9 @@ where
     Fut: Future<Output = Result<NativeAuthStatus, NativeSubscriptionError>>,
     C: FnMut() -> Result<u64, NativeSubscriptionError>,
 {
+    use plakous_providers::auth::PrivateCredentialStore;
+    use std::sync::Arc;
+
     let subscriptions = NativeSubscriptions::from_state(consent.state.clone());
     let lock = subscriptions
         .acquire_compatibility_lock(consent.notice.provider())
@@ -170,7 +173,7 @@ where
         .0
         .store(true, std::sync::atomic::Ordering::Release);
     let mut armed = ArmedLoginRecovery {
-        consent,
+        consent: consent.clone(),
         operation: Some(consent.arm_recovery()?),
     };
     if let Err(error) = consent.validate_at(now()?).await {
@@ -179,9 +182,12 @@ where
         return Err(error);
     }
     lock.verify()?;
-    let result = operation().await;
-    // From here every exit settles the marker explicitly; only a future
-    // dropped while the provider exchange was pending reaches the guard.
+    // A running blocking write cannot be aborted. The last owner settles
+    // recovery before releasing the lock, even if this future is dropped.
+    let guard = Arc::new((armed, lock));
+    let result = PrivateCredentialStore::with_login_guard(guard.clone(), operation()).await;
+    let (mut armed, lock) =
+        Arc::try_unwrap(guard).map_err(|_| NativeSubscriptionError::Internal)?;
     let recovery = armed.settle();
     let status = match result {
         Ok(status) => status,
@@ -229,13 +235,13 @@ where
 /// have committed keeps its recovery marker. A killed process never runs
 /// this, so crash recovery still sees the armed marker.
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-struct ArmedLoginRecovery<'a> {
-    consent: &'a PendingCompatibilityConsent,
-    pub(super) operation: Option<LoginRecoveryOperation>,
+struct ArmedLoginRecovery {
+    consent: PendingCompatibilityConsent,
+    operation: Option<LoginRecoveryOperation>,
 }
 
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-impl ArmedLoginRecovery<'_> {
+impl ArmedLoginRecovery {
     fn settle(&mut self) -> LoginRecoveryOperation {
         self.operation
             .take()
@@ -244,7 +250,7 @@ impl ArmedLoginRecovery<'_> {
 }
 
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
-impl Drop for ArmedLoginRecovery<'_> {
+impl Drop for ArmedLoginRecovery {
     fn drop(&mut self) {
         let Some(operation) = self.operation.take() else {
             return;

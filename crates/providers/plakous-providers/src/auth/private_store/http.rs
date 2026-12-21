@@ -7,6 +7,11 @@ use crate::transport::{
     Headers as HttpHeaders, Request as HttpRequest, ResponseBody, StatusCode, TransmissionFact,
 };
 use std::fmt;
+use std::sync::Arc;
+
+tokio::task_local! {
+    static LOGIN_GUARD: Arc<dyn Send + Sync>;
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClaimedHttpDisposition {
@@ -139,13 +144,24 @@ impl fmt::Debug for ClaimedHttpResponse {
     }
 }
 impl PrivateCredentialStore {
+    /// Keep the login's compatibility lock and recovery marker alive in any
+    /// blocking store work that outlives the caller's completion future.
+    #[doc(hidden)]
+    pub async fn with_login_guard<F: Future>(guard: Arc<dyn Send + Sync>, login: F) -> F::Output {
+        LOGIN_GUARD.scope(guard, login).await
+    }
+
     #[doc(hidden)]
     pub async fn on_disk<T: Send + 'static>(
         &self,
         operation: impl FnOnce(&Self) -> Result<T, PrivateStoreError> + Send + 'static,
     ) -> Result<T, PrivateStoreError> {
         let store = self.clone();
-        let task = tokio::task::spawn_blocking(move || operation(&store));
+        let guard = LOGIN_GUARD.try_with(Arc::clone).ok();
+        let task = tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            operation(&store)
+        });
         let _abort_queued = AbortQueued(task.abort_handle());
         task.await.map_err(|_| PrivateStoreError::Io)?
     }

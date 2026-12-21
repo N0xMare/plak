@@ -618,12 +618,23 @@ async fn device_approval_must_prove_its_pkce_challenge() {
     }
 }
 
-/// A 2xx that fails validation restores Ready at the claimed generation
-/// with the stored token, never a replacement.
+/// Without a valid Codex rotation, these invalid replies restore the stored
+/// login, never a replacement.
 #[tokio::test]
 async fn successful_http_that_fails_validation_restores_ready() {
     for (kind, path, body) in [
         ("codex", "POST /oauth/token ", "{}"),
+        ("codex", "POST /oauth/token ", r#"{"refresh_token":""}"#),
+        (
+            "grok",
+            "POST /oauth2/token ",
+            r#"{"refresh_token":"rotated"}"#,
+        ),
+        (
+            "claude",
+            "POST /v1/oauth/token ",
+            r#"{"refresh_token":"rotated"}"#,
+        ),
         (
             "grok",
             "POST /oauth2/token ",
@@ -1024,10 +1035,35 @@ async fn grok_discovery_drift_asks_for_a_newer_build() {
     }
 }
 
-/// A signing-key set without the pinned algorithm during a refresh is drift,
-/// not an account change: the login returns to Ready instead of quarantine.
 #[tokio::test]
-async fn codex_refresh_without_the_pinned_algorithm_keeps_the_login() {
+async fn codex_rotation_survives_a_later_token_parse_error() {
+    for (case, body) in [
+        ("invalid id", r#"{"refresh_token":"rotated","id_token":""}"#),
+        (
+            "expired access",
+            r#"{"access_token":"e30.eyJleHAiOjF9.sig","refresh_token":"rotated"}"#,
+        ),
+    ] {
+        let dir = seed("codex");
+        let (core, slot, endpoint) = local(dir.path(), "codex").await;
+        let (result, _) = refresh_once(
+            &core,
+            &slot,
+            &endpoint,
+            "codex",
+            Answer::Status("200 OK", body),
+            None,
+        )
+        .await;
+        assert!(matches!(result, Err(CustodyError::Unavailable)));
+        assert_unknown(&core, &slot, dir.path(), &endpoint, "codex", case).await;
+    }
+}
+
+/// Signing-key drift is not an account change, but a rotated grant can no
+/// longer be replayed even if the provider kept the old access token.
+#[tokio::test]
+async fn codex_jwks_drift_quarantines_only_rotated_grants() {
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as b64};
     let id_token = format!(
         "{}.{}.{}",
@@ -1035,28 +1071,38 @@ async fn codex_refresh_without_the_pinned_algorithm_keeps_the_login() {
         b64.encode(br#"{"sub":"subject"}"#),
         b64.encode(b"unsigned")
     );
-    let rotated = format!(
-        r#"{{"access_token":"second","refresh_token":"rotated","id_token":"{id_token}","expires_in":3600}}"#
-    );
-    let dir = seed("codex");
-    let (core, slot, endpoint) = local(dir.path(), "codex").await;
-    let (refreshed, ()) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(core.refresh(&slot, RefreshRequest::Operator), async {
-            serve(&endpoint, token_path("codex"), &rotated).await;
-            serve(
-                &endpoint,
-                "GET /.well-known/jwks.json ",
-                r#"{"keys":[{"kid":"test","alg":"ES256","use":"sig"}]}"#,
-            )
-            .await;
+    for (access, refresh) in [(true, true), (false, true), (true, false)] {
+        let mut body = serde_json::json!({"id_token":id_token,"expires_in":3600});
+        if access {
+            body["access_token"] = "second".into();
+        }
+        if refresh {
+            body["refresh_token"] = "rotated".into();
+        }
+        let dir = seed("codex");
+        let (core, slot, endpoint) = local(dir.path(), "codex").await;
+        let (refreshed, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(core.refresh(&slot, RefreshRequest::Operator), async {
+                serve(&endpoint, token_path("codex"), &body.to_string()).await;
+                serve(
+                    &endpoint,
+                    "GET /.well-known/jwks.json ",
+                    r#"{"keys":[{"kid":"test","alg":"ES256","use":"sig"}]}"#,
+                )
+                .await;
+            })
         })
-    })
-    .await
-    .unwrap();
-    assert!(!matches!(refreshed, Err(CustodyError::AccountChanged)));
-    let facts = core.facts(&slot).await.unwrap();
-    assert_eq!(facts.status, CustodyStatus::Ready);
-    assert_eq!(facts.generation.unwrap().get(), 9);
+        .await
+        .unwrap();
+        assert!(matches!(refreshed, Err(CustodyError::Unavailable)));
+        if refresh {
+            assert_unknown(&core, &slot, dir.path(), &endpoint, "codex", "jwks").await;
+        } else {
+            let facts = core.facts(&slot).await.unwrap();
+            assert_eq!(facts.status, CustodyStatus::Ready);
+            assert_eq!(facts.generation.unwrap().get(), 9);
+        }
+    }
 }
 
 /// Codex neither offers nor accepts ultra: the admitted row's effort ladder,

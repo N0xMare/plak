@@ -922,7 +922,7 @@ mod native {
         ) -> Result<(TokenSet, AccountIdentity), OAuthError> {
             let now = crate::oauth::unix_seconds().ok_or(OAuthError::Expired)?;
             let (mut tokens, check_subject) = if self.provider.kind() == "codex" {
-                codex::parse(body, now, Some(&old))?
+                codex::parse(body, now, Some((&old, rotation_received)))?
             } else {
                 (self.provider.parse_token(body, now)?, false)
             };
@@ -935,7 +935,6 @@ mod native {
                 }
             }
             if check_subject {
-                *rotation_received = tokens.refresh_token.is_some();
                 // Retry only the read. Replaying the grant could invalidate its successor.
                 let mut delays = [100, 250].into_iter();
                 loop {
@@ -1069,9 +1068,17 @@ mod native {
                 }
                 Ok((tokens, id))
             };
+            // Bound the entire network exchange, never the local publication.
+            let network_deadline = Instant::now() + Duration::from_secs(20);
             let (tokens, id) = claimed::until_deadline(
-                authorization.deadline,
-                || OAuthError::Expired,
+                authorization.deadline.min(network_deadline),
+                || {
+                    if authorization.deadline <= network_deadline {
+                        OAuthError::Expired
+                    } else {
+                        OAuthError::Transport
+                    }
+                },
                 Box::pin(exchange),
             )
             .await?;
