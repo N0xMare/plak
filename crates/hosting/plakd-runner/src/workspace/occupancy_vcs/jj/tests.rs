@@ -581,6 +581,36 @@ fn adoption_refuses_to_overwrite_an_untracked_target_entry() {
 }
 
 #[test]
+fn landing_readback_requires_the_planned_tree_without_conflicts() {
+    if !jj_available() {
+        return;
+    }
+    let root = jj_repo();
+    let path = root.path();
+    let repo = super::Repo::open(path).unwrap();
+    let base = jj_snapshot(path).unwrap();
+    jj_in(path, &["new"]);
+    std::fs::write(path.join("SEED.txt"), "first\n").unwrap();
+    let first = jj_snapshot(path).unwrap();
+    assert_eq!(
+        adopt::verify_landing(&repo, &base.content)
+            .unwrap_err()
+            .kind,
+        VcsErrorKind::RecoveryRequired
+    );
+    jj_in(path, &["new", &base.commit]);
+    std::fs::write(path.join("SEED.txt"), "second\n").unwrap();
+    jj_in(path, &["new", "@", &first.commit]);
+    let conflicted = jj_snapshot(path).unwrap();
+    assert_eq!(
+        adopt::verify_landing(&repo, &conflicted.content)
+            .unwrap_err()
+            .kind,
+        VcsErrorKind::RecoveryRequired
+    );
+}
+
+#[test]
 fn a_conflict_refuses_without_touching_the_target() {
     if !jj_available() {
         return;

@@ -119,6 +119,7 @@ fn land(
     let after = if entries.is_empty() {
         before.clone()
     } else {
+        let expected = target.describe(&target.commit(&merged_rev)?)?;
         target
             .jj(
                 true,
@@ -138,15 +139,7 @@ fn land(
                     error.detail
                 ))
             })?;
-        target
-            .commit("@")
-            .and_then(|commit| target.describe(&commit))
-            .map_err(|error| {
-                recovery(format!(
-                    "JJ adoption published but readback failed: {}",
-                    error.detail
-                ))
-            })?
+        verify_landing(target, &expected.content)?
     };
     let refs = crate::workspace::occupancy_vcs::pins::landing(request, &head.id, &after.commit);
     let refs = refs
@@ -175,6 +168,28 @@ fn land(
         files,
         child_base: None,
     }))
+}
+
+pub(super) fn verify_landing(
+    target: &Repo,
+    expected: &str,
+) -> Result<super::VcsSnapshot, VcsError> {
+    let readback = || {
+        if !target.commits("@ & conflicts()")?.is_empty() {
+            return Err(refused("working copy has conflicts"));
+        }
+        let after = target.describe(&target.commit("@")?)?;
+        if after.content != expected {
+            return Err(refused("working copy differs from the planned merge"));
+        }
+        Ok(after)
+    };
+    readback().map_err(|error| {
+        recovery(format!(
+            "JJ adoption published but readback failed: {}",
+            error.detail
+        ))
+    })
 }
 
 /// The receipt for a clean landing, refusing what checkout must not write.
