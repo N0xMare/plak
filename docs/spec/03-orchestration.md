@@ -132,12 +132,8 @@ kind. Commit the exact resolved reference in the node and spawn receipt
 before bind. Replay, reopen, mail, recovery and followup keep it, including
 quota retries; a changed choice affects only new spawns.
 
-Native enrollment selects a candidate presentation, not fresh authority.
-There is no independent catalog probe before resolution. One authenticated
-resolution affirms the exact model, mode and tier before create. If the mode
-drifts, refuse with the model and both modes and ask the caller to choose
-another model. Unlike a root model rebind, the child does not derive another
-presentation from the authenticated row. OAuth re-resolution follows
+Hosted children use their card's composition when it specifies one and the
+presented composition otherwise. OAuth re-resolution follows
 chapter 01 section 7.4 on the child's exact tuple between rounds: charge its
 own turn, report the remedy on refusal before inference, and never fail over.
 This check also applies when a Start, followup or mail wake occurs after the

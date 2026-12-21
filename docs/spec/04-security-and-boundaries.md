@@ -481,8 +481,11 @@ secret buffers, without serialization, Debug or unbounded input.
 Persist the next generation as `Unknown` before sending a refresh or revoke;
 only that persisted claim reaches the wire. Proven unsent restores Ready at a
 new generation. A transport error other than cancellation, a 408, 429 or
-5xx whose whole body arrived, or a 2xx that fails validation also restores
-Ready at a new generation unless the account changed; any other possible send stays `Unknown` without replay. Finishing
+5xx whose whole body arrived, or a 2xx that fails validation before rotation
+also restores Ready at a new generation unless the account changed. Once the
+provider returns a rotated refresh grant, secondary validation failure leaves
+the claim `Unknown`; the superseded grant must never return to Ready. Any
+other ambiguous send stays `Unknown` without replay. Finishing
 requires a clean, complete, same-account Ready at the matching generation.
 Readers never wait for the network round trip and get no secret or dispatch
 authority from status. Inactive profiles cannot lease. A changed login
@@ -556,10 +559,8 @@ resend. The gateway follows no redirect (a 3xx is relayed unchanged) and
 never retries an upstream request. Reattachment reads only the exact
 admitted response, under both original binding and current caller checks
 (Section 2.11). It acquires no provider credentials; a generation refresh does
-not replace that admission. The gateway may reuse upstream inference
-connections only within one key of origin, gateway protocol version, custody
-slot, account and credential generation, so a different authority never uses
-another's socket. Inference credentials remain per-request headers. The
+not replace that admission. Chapter 01 Section 13.1 governs upstream connections.
+Inference credentials remain per-request headers. The
 gateway reserves its aggregate relay-buffer budget before reading incoming
 relay bodies (chapter 02, credential gateway).
 

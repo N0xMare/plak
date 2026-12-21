@@ -376,6 +376,9 @@ target and an archiver that preserves wasm objects. The hosted smoke
 gate runs on both Linux and macOS under `--full`; `batch-mac` skips it.
 The portable library closures stay free of both.
 
+Linux `batch` also adds `cloudflare` when hosted packages change. The musl
+qualification container drops that step.
+
 ### 7.2 Licenses
 
 Workspace MIT does not relicense adapted third-party code. The published

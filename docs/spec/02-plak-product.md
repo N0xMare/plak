@@ -1166,7 +1166,7 @@ account sets. Audit records bounded metadata, never headers, bodies,
 queries, keys, tokens or pastes (chapter 04 section 2.11); a hosted
 line's relays carry an untrusted label naming its tree and agent, which
 the relay's audit line records. Local
-upstream-failure details describe connection reuse, wire version, request
+upstream-failure details describe wire version, request
 progress and typed network cause (chapter 01 section 13.1), with unknown
 values null. Audit does not change custody, replay or the gateway protocol.
 `audit` reports drops and compares time filters by instant.
@@ -1194,14 +1194,10 @@ usage workflow and returns its projected usage view or an explicit
 unavailable reason.
 
 **Relays.** The gateway relays only pinned routes. It applies caller,
-permit, credential and pin checks on every exchange. Only marked inference
-rows can reuse its bounded HTTP/1.1 TLS pool, under identical origin,
-settings, protocol and credential fence and after a clean fully drained
-exchange. An expired idle socket is not reused. A reused socket may be
-replaced once only before any request plaintext is accepted; this is still
-one exchange. Other rows are one-shot (chapter 01 section 13.1). On the
-pinned Amp Threads calls the gateway adds the stored `amp` token; the host
-holds no Amp token. Credential probes use pinned authenticated `GET` relays
+permit, credential and pin checks on every exchange. Chapter 01 section 13.1
+governs upstream connections. On pinned Amp Threads calls the gateway adds
+the stored `amp` token; the host holds no Amp token. Credential probes use
+pinned authenticated `GET` relays
 (`crates/plakous/src/gateway/credential_probe.rs`); they never open a
 session, fall back to a public or cached catalog, or dispatch inference.
 
@@ -1976,11 +1972,13 @@ chapter 04 section 3.6.
 ### 8.4 Refresh, quarantine, and recovery
 
 Refresh is claim-based: the gateway records an outcome-unknown marker
-before dispatch (chapter 04 section 3.3). A transport error, a 408, 429 or
-5xx, or a 2xx that fails validation restores readiness on every login
-unless the account changed. Any other possibly sent outcome quarantines the
-credential: Codex and Claude until login, while SuperGrok may reclaim it
-with a new claim. Retrying is a new claim, never a replay of an ambiguous
+before dispatch (chapter 04 section 3.3). A non-cancellation transport error,
+a complete 408, 429 or 5xx response, or a 2xx that fails validation before
+rotation restores readiness unless the account changed. If a provider returns
+a rotated refresh grant and secondary validation fails, the gateway quarantines
+the credential rather than restoring the superseded grant. Other ambiguous
+outcomes also quarantine the credential. Codex and Claude require login;
+SuperGrok may reclaim it with a new claim. Never replay an ambiguous
 request.
 Quarantine is not expiry. Chapter 01 sections 7.3 and 13.1 own retry rules.
 A possibly effectful hosted request is `OutcomeUnknown`, never an automatic

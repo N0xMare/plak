@@ -25,11 +25,12 @@ jobs:
         if: github.ref_type == 'tag' && github.event_name == 'push'
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          case "$GITHUB_REF_NAME" in
-            "v$version") grep -Fq "PLAK_VERSION=$version " README.md || { echo 'README installer pin must match the release'; exit 1; } ;;
-            "v$version-rc."?*) ;;
-            *) echo "Expected v$version or v$version-rc.*"; exit 1 ;;
-          esac
+          if [[ $GITHUB_REF_NAME == "v$version" ]]; then
+            grep -Fq "plak/v$version/install.sh | PLAK_VERSION=$version sh" README.md || { echo 'README installer pin must match the release'; exit 1; }
+          elif [[ ! $GITHUB_REF_NAME =~ ^"v$version-rc."[1-9][0-9]*$ ]]; then
+            echo "Expected v$version or v$version-rc.<positive integer>"
+            exit 1
+          fi
       - name: Verify recorded upstream currency
         if: github.ref_type == 'tag' && github.event_name == 'push'
         run: python3 tools/dev/upstream_currency.py verify --tag-at "$(git log -1 --format=%cI)"

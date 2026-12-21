@@ -1046,7 +1046,52 @@ class CratesRegistryTests(unittest.TestCase):
         cargo.assert_not_called()
 
 
+class ProtocolPinTests(unittest.TestCase):
+    def test_documented_schema_digest(self) -> None:
+        schema = (
+            ROOT / "crates/hosting/plakd-wire-types/tests/fixtures/protocol-14-wire-schema.json"
+        )
+        digest = hashlib.sha256(schema.read_bytes()).hexdigest()
+        self.assertIn(f"`{digest}`", (ROOT / "docs/protocol/14/README.md").read_text())
+
+
 class ReleaseWorkflowTests(unittest.TestCase):
+    def test_release_tag_and_installer_pin(self) -> None:
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        step = workflow.split("- name: Verify release tag and final installer pin", 1)[1]
+        script = step.split("run: |\n", 1)[1].split("      - name:", 1)[0]
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            (root / "Cargo.toml").write_text(f'workspace.package.version = "{VERSION}"\n')
+            readme = root / "README.md"
+            pin = f"plak/v{VERSION}/install.sh | PLAK_VERSION={VERSION} sh"
+
+            def accepts(tag: str) -> bool:
+                return (
+                    subprocess.run(
+                        ["bash", "-ec", script],
+                        cwd=root,
+                        env={**os.environ, "GITHUB_REF_NAME": tag},
+                        capture_output=True,
+                    ).returncode
+                    == 0
+                )
+
+            for suffix in ("1", "12"):
+                self.assertTrue(accepts(f"v{VERSION}-rc.{suffix}"))
+            for suffix in ("", "0", "01", "x", "1a"):
+                self.assertFalse(accepts(f"v{VERSION}-rc.{suffix}"))
+            self.assertFalse(accepts("v0x0x2-rc.1"))
+            self.assertFalse(accepts(f"v{VERSION}-rcX1"))
+            for stale in (
+                pin.replace(f"v{VERSION}", "v0.0.1"),
+                pin.replace(f"={VERSION}", "=0.0.1"),
+            ):
+                readme.write_text(stale)
+                self.assertFalse(accepts(f"v{VERSION}"))
+            readme.write_text(pin)
+            self.assertTrue(accepts(f"v{VERSION}"))
+
     def test_the_only_workflow_publishes_only_on_final_tag_pushes_with_pinned_actions(self) -> None:
         import re
 

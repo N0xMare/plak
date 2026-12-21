@@ -50,7 +50,7 @@ template name, or an empty or duplicate principal.
 
 | Value | Fix |
 | --- | --- |
-| `unconfigured` | The host has no gateway binding or no `GATEWAY_KEY`. Locally, pass `--gateway` and `--gateway-key-file`; on Cloudflare, set `GATEWAY_SERVICE_ID` and `GATEWAY_KEY_FILE` and run `deploy.py secrets`. |
+| `unconfigured` | The host has no gateway binding or no `GATEWAY_KEY`. Locally, pass `--gateway` and `--gateway-key-file`; on Cloudflare, set `PLAK_HOST_GATEWAY_SERVICE_ID` and `PLAK_HOST_GATEWAY_KEY_FILE` (use the `PLAK_PREVIEW_` prefix for preview) and run `deploy.py secrets`. |
 | `unreachable` | Nothing answered. Check that `plak-gateway serve` runs and listens on the TCP address the host uses. |
 | `refused` | The gateway refused the host's key; `error` carries its code. Check the caller's `--source` networks and that the key was not rotated or removed (`plak-gateway caller list`). |
 | `incompatible` | The gateway does not serve protocol v3. Upgrade it. |

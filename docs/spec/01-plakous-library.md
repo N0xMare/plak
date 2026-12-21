@@ -2053,11 +2053,14 @@ that validates commits one replacement Ready or revoke tombstone, never both.
 A possibly sent request whose outcome is unknown stays `Unknown` and is never
 replayed: Codex and Claude require explicit login, and Grok's retryable
 Unknown can be reclaimed only as a new generation of the stored token.
-Transport errors other than cancellation, 408/429/5xx whose whole body arrived
-and failed validation of a 2xx restore Ready at a new generation only while the
-record stands at the claimed generation; other
-4xx, `invalid_grant` and `AccountChanged` stay Unknown. AfterRejection waits
-within the refresh bound and returns current facts; a changed login returns
+Transport errors other than cancellation, 408/429/5xx whose whole body arrived,
+and failed validation of a 2xx before any refresh grant rotates restore Ready
+at a new generation only while the record stands at the claimed generation.
+Once the provider returns a rotated refresh grant, a secondary validation
+failure leaves the claim `Unknown`; never restore the superseded grant to
+Ready. Other 4xx, `invalid_grant` and `AccountChanged` stay Unknown.
+AfterRejection waits within the refresh bound and returns current facts;
+a changed login returns
 `FenceMoved` without taking the replacement. Revoke rereads once for the same
 account; another account never dispatches. See chapter 04 Section 3.3.
 Provider modules own token clock and expiry skew. Telemetry reflects the
@@ -2313,9 +2316,8 @@ Template slugs cannot decode separators or dot segments; the pin matcher
 owns its closed spelling and escapes. Token, device, JWKS, UserInfo and
 discovery are never relayable; the only profile row is the read-only Claude
 subscription profile. The exact Custom Chat endpoint has a separate pin with
-the loopback exception in chapter 04 Section 3.4. Reuse upstream sockets only
-for marked inference rows
-(Section 13.1). In-process custody also serves the same-user Unix peer.
+the loopback exception in chapter 04 Section 3.4. Section 13.1 governs upstream
+connections. In-process custody also serves the same-user Unix peer.
 Repository-only dial overrides preserve logical checks and are absent from
 production. A custodian may hold the exact Ready lease through
 the response head, fencing refresh/replacement/logout. A cut token cancels
@@ -5544,9 +5546,8 @@ text, OS error text, and peer-controlled GOAWAY debug bytes are never formatted.
 `Failure::transport_error_class` prefers timeout normalization, then a
 known closed TLS cause, maps unexpected EOF and incomplete message to
 EOF, and otherwise uses the closed cause or failure kind. Code owns the
-labels. Checkout idle age includes replaced stale entries; connection use
-distinguishes fresh, reused and replaced-stale, and wire version is not
-the ALPN label. HTTP/1.1 accepted body bytes exclude the head, may omit
+labels. A measured connection is fresh; wire version is not the ALPN label.
+HTTP/1.1 accepted body bytes exclude the head, may omit
 errored-write progress and are zero when unsent. Unmeasured uploads
 (including HTTP/2) omit this field. It is neither debug output nor delivery
 evidence.
@@ -5847,7 +5848,7 @@ Transport idle refreshes on every received frame, including comments. Body timeo
 join the generation and use cost-only retry rules; cancellation stops the stream
 and cannot repeat paid compaction.
 
-The native HTTP transport does not pool connections in v0.0.8. Each exchange,
+The native HTTP transport does not pool connections. Each exchange,
 including inference, dials afresh: DNS resolution for named hosts, a new TCP
 connection and, for HTTPS, a new TLS handshake. Every TCP connection sets
 `TCP_NODELAY`. REST uses idle and whole-exchange bounds including the body;

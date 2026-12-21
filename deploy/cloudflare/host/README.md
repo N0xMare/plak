@@ -369,8 +369,8 @@ generation. `smoke.sh` runs it on its bundle.
 
 ## Runners
 
-A line whose node places it on a runner registers one `bash` tool. Each
-call is a keyed `process.execute` effect call on that runner, journaled in
+A line placed on a runner registers the coding tools: `read`, `edit`, `write`,
+`bash` and the process tools. Each call runs as a keyed runner effect, journaled in
 the line's SQL before it is sent and answered from the journal afterwards;
 a retried or reset call replays its key and gets the runner's retained
 outcome, never a second run. A reset during a call settles it as an unknown

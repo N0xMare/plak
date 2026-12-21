@@ -7,7 +7,7 @@ Provider implementations and their shared transport, auth and protocols live
 in the published-internal `plakous-providers` crate below the facade.
 The facade owns the session workflows and backends (`crates/plakous/src/sessions`),
 reusable composition, and prompt/profile primitives. Product composition and
-prompt selection stay in `plakd-core` and the binaries.
+prompt selection stay in `plakd-core`.
 The MCP client and file, process, and web packs live in the facade; portable
 tool contracts remain in `plakous-tools`.
 **The host** is one actor host: the `Home`, `Tree` and `Line` Durable
