@@ -185,6 +185,9 @@ fn finish_accounts(
 /// spin up one thread per host CPU core.
 const GATEWAY_WORKER_THREADS: usize = 4;
 
+/// One-request Unix connections reserved for local emergency control.
+const CONTROL_CAP: usize = 4;
+
 /// How long in-flight relays, refresh claims and admin calls may take to
 /// settle once the service stops accepting.
 const DRAIN_DEADLINE: Duration = Duration::from_secs(30);
@@ -228,6 +231,8 @@ async fn run(
             listeners.push(format!("tcp:{addr}"));
         }
     }
+    let server = server.with_max_connections(unix_cap + tcp_cap + CONTROL_CAP);
+    let unix_controls = Arc::new(Semaphore::new(CONTROL_CAP));
     let unix_connections = Arc::new(Semaphore::new(unix_cap));
     let tcp_connections = Arc::new(Semaphore::new(tcp_cap));
     let mut connections = JoinSet::new();
@@ -250,14 +255,23 @@ async fn run(
             _ = tcp_busy.join_next(), if !tcp_busy.is_empty() => {}
             accepted = unix.accept(), if unix_busy.is_empty() => {
                 let Some((stream, _)) = accepted_or_pause(accepted, &mut unix_busy) else { continue; };
-                let Ok(permit) = Arc::clone(&unix_connections).try_acquire_owned() else {
-                    unix_busy.spawn(async move { let _ = RelayServer::<ProductGateway>::serve_busy(stream).await; });
-                    continue;
-                };
                 let same_user = stream.peer_cred().map(|cred| cred.uid()).ok()
                     == Some(rustix::process::geteuid().as_raw());
                 let peer = Peer::Unix { same_user };
                 let task = server.clone();
+                let Ok(permit) = Arc::clone(&unix_connections).try_acquire_owned() else {
+                    if same_user && let Ok(permit) = Arc::clone(&unix_controls).try_acquire_owned() {
+                        connections.spawn(async move {
+                            let _permit = permit;
+                            let _ = task.serve_control(stream, peer, |body| {
+                                super::dispatch::decode(body).is_ok_and(|request| super::dispatch::emergency(&request))
+                            }).await;
+                        });
+                    } else {
+                        unix_busy.spawn(async move { let _ = RelayServer::<ProductGateway>::serve_busy(stream).await; });
+                    }
+                    continue;
+                };
                 connections.spawn(async move {
                     let _permit = permit;
                     let _ = task.serve(stream, peer).await;
@@ -389,7 +403,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn each_product_listener_answers_busy_at_its_own_cap() {
+    async fn saturated_listeners_reserve_only_local_control() {
+        use plakous::gateway::protocol::admin::DisableTarget;
+        use plakous::gateway::protocol::refusal::GatewayRefusal;
         use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
         async fn start_request(io: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> u16 {
@@ -450,10 +466,43 @@ mod tests {
             assert_eq!(start_request(&mut unix_hold).await, 200);
             let mut tcp_hold = tokio::net::TcpStream::connect(tcp).await.unwrap();
             assert_eq!(start_request(&mut tcp_hold).await, 401);
-            expect_busy(&mut tokio::net::UnixStream::connect(socket).await.unwrap()).await;
             expect_busy(&mut tokio::net::TcpStream::connect(tcp).await.unwrap()).await;
+            let relay = RelayClient::new(GatewayEndpoint::Unix(socket), None).unwrap();
+            let control = RelayClient::call_control();
+            assert!(matches!(
+                relay
+                    .call(
+                        Endpoint::Admin,
+                        call::encode(&AdminRequest::List {}).unwrap(),
+                        &control
+                    )
+                    .await,
+                Err(RelayCallError::Refused(GatewayRefusal::Busy { .. }))
+            ));
+            for (request, expected) in [
+                (
+                    AdminRequest::Disable {
+                        target: DisableTarget::All {},
+                        cut: true,
+                    },
+                    AdminResponse::Disabled {},
+                ),
+                (
+                    AdminRequest::Enable {
+                        target: DisableTarget::All {},
+                    },
+                    AdminResponse::Enabled {},
+                ),
+                (AdminRequest::Drain {}, AdminResponse::Draining {}),
+            ] {
+                let reply = relay
+                    .call(Endpoint::Admin, call::encode(&request).unwrap(), &control)
+                    .await
+                    .unwrap();
+                assert_eq!(call::decode::<AdminResponse>(&reply).unwrap(), expected);
+            }
             drop((unix_hold, tcp_hold));
-            stop.send(()).unwrap();
+            let _ = stop.send(());
             service.await.unwrap().unwrap();
         })
         .await

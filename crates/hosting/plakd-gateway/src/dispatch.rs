@@ -71,11 +71,12 @@ pub(crate) struct CallHold {
 
 impl CallHold {
     /// Count local admin work for shutdown without locking out emergency calls.
-    pub(crate) fn admin(
+    fn admin(
         state: &Arc<GatewayState>,
         principal: &Principal,
+        request: &AdminRequest,
     ) -> Result<Self, GatewayRefusal> {
-        if !principal.is_local_admin() {
+        if !principal.is_local_admin() || !emergency(request) {
             return Self::acquire(state, principal);
         }
         state.inflight.fetch_add(1, Ordering::AcqRel);
@@ -132,15 +133,11 @@ pub(crate) fn serve_authed(
     body: &[u8],
     started: std::time::Instant,
 ) -> Result<Vec<u8>, GatewayRefusal> {
-    let _hold = if endpoint == Endpoint::Admin {
-        CallHold::admin(state, principal)?
-    } else {
-        CallHold::acquire(state, principal)?
-    };
-    // The local administrator's admin calls decide the kill switch per verb
-    // (`admin_exempt`), so a global disable cannot lock out `enable`.
-    let local_admin_call = principal.is_local_admin() && endpoint == Endpoint::Admin;
-    if let Some(blocked) = killed(state, principal).filter(|_| !local_admin_call) {
+    if endpoint == Endpoint::Admin {
+        return admin(state, principal, scopes, body, started);
+    }
+    let _hold = CallHold::acquire(state, principal)?;
+    if let Some(blocked) = killed(state, principal) {
         audit(
             state,
             &principal.audit_name(),
@@ -152,7 +149,6 @@ pub(crate) fn serve_authed(
         return Err(blocked);
     }
     match endpoint {
-        Endpoint::Admin => admin(state, principal, scopes, body, started),
         Endpoint::Facts => facts(state, principal, scopes, body, started),
         Endpoint::Refresh => refresh(state, principal, scopes, body, started),
         _ => Err(GatewayRefusal::EnvelopeInvalid {}),
@@ -183,20 +179,37 @@ fn release_caller(state: &GatewayState, principal: &Principal) {
 }
 
 fn admin(
-    state: &GatewayState,
+    state: &Arc<GatewayState>,
     principal: &Principal,
     scopes: Option<&ScopeSet>,
     body: &[u8],
     started: std::time::Instant,
 ) -> Result<Vec<u8>, GatewayRefusal> {
     let call: AdminRequest = decode(body)?;
+    let _hold = CallHold::admin(state, principal, &call)?;
     let verb = admin_verb(&call);
     // Resolve pending-login attempt ownership and account before scope & flag
     // checks so cross-caller hijack and account-disable bypass are impossible.
+    let deadline = started + super::worker::WORKER_WAIT;
     let attempt_meta = match &call {
         AdminRequest::LoginComplete { attempt, .. }
         | AdminRequest::LoginPoll { attempt }
-        | AdminRequest::LoginCancel { attempt } => state.accounts.attempt_info(attempt),
+        | AdminRequest::LoginCancel { attempt } => {
+            match state.accounts.attempt_info(deadline, attempt) {
+                Ok(info) => info,
+                Err(refusal) => {
+                    audit(
+                        state,
+                        &principal.audit_name(),
+                        verb,
+                        None,
+                        refusal_name(&refusal).as_deref(),
+                        started,
+                    );
+                    return encode(&refused_admin(refusal));
+                }
+            }
+        }
         _ => None,
     };
     let account =
@@ -264,7 +277,7 @@ fn admin(
         other => filter_admin_response(
             principal,
             scopes,
-            state.accounts.call(principal, scopes, other),
+            state.accounts.call(deadline, principal, scopes, other),
         ),
     };
     let error = match &response {
@@ -481,14 +494,17 @@ fn accounts_scope(
 /// Relays, facts and refresh stay blocked for everyone.
 fn admin_exempt(principal: &Principal, request: &AdminRequest) -> bool {
     principal.is_local_admin()
-        && matches!(
-            request,
-            AdminRequest::Enable { .. }
-                | AdminRequest::Disable { .. }
-                | AdminRequest::Drain {}
-                | AdminRequest::CallerList {}
-                | AdminRequest::Status { .. }
-        )
+        && (emergency(request) || matches!(request, AdminRequest::CallerList {}))
+}
+
+pub(crate) fn emergency(request: &AdminRequest) -> bool {
+    matches!(
+        request,
+        AdminRequest::Enable { .. }
+            | AdminRequest::Disable { .. }
+            | AdminRequest::Drain {}
+            | AdminRequest::Status { .. }
+    )
 }
 
 /// A global or per-caller kill switch applies to every call, including
@@ -591,7 +607,6 @@ fn disable(state: &GatewayState, target: &DisableTarget, cut: bool) -> AdminResp
     }
     match saved {
         Ok(()) => AdminResponse::Disabled {},
-        Err(WriteError::Refused(_)) => refused_admin(AdminRefusal::Unavailable {}),
         Err(_) => refused_admin(AdminRefusal::OutcomeUnknown {}),
     }
 }

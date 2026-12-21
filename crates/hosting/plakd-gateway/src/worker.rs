@@ -22,7 +22,7 @@ use crate::holder::HolderLock;
 type Call = Box<dyn FnOnce(&mut GatewayAccounts) + Send>;
 type CallQueue = Arc<Mutex<Option<mpsc::Sender<Call>>>>;
 // Leave room for a deferred provider reply within the client's 30-second wait.
-const WORKER_WAIT: Duration = Duration::from_secs(8);
+pub(crate) const WORKER_WAIT: Duration = Duration::from_secs(8);
 
 /// Hands calls to the account worker thread.
 pub(crate) struct AccountWorker {
@@ -113,23 +113,27 @@ impl AccountWorker {
 
     pub(crate) fn call(
         &self,
+        deadline: Instant,
         caller: &Principal,
         scopes: Option<&ScopeSet>,
         request: AdminRequest,
     ) -> AdminResponse {
         let caller = caller.clone();
         let scopes = scopes.cloned();
-        self.run_until(Instant::now() + WORKER_WAIT, move |accounts| {
+        self.run_until(deadline, move |accounts| {
             accounts.call(&caller, scopes.as_ref(), request)
         })
         .map(crate::accounts::AccountReply::wait)
         .unwrap_or_else(|refusal| AdminResponse::Refused { refusal })
     }
 
-    pub(crate) fn attempt_info(&self, attempt: &UuidText) -> Option<(Principal, GatewayAccount)> {
+    pub(crate) fn attempt_info(
+        &self,
+        deadline: Instant,
+        attempt: &UuidText,
+    ) -> Result<Option<(Principal, GatewayAccount)>, AdminRefusal> {
         let attempt = attempt.clone();
-        self.run(move |accounts| accounts.attempt_info(&attempt))
-            .flatten()
+        self.run_until(deadline, move |accounts| accounts.attempt_info(&attempt))
     }
 
     pub(crate) fn facts(
@@ -194,6 +198,70 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stalled_lookup_cannot_dispatch_a_disabled_login() {
+        use crate::dispatch::{decode, encode, serve_authed};
+        use plakous::gateway::protocol::{Endpoint, SecretText};
+
+        let (_dir, home) = crate::tests::home();
+        let state = crate::tests::state_for(&home);
+        let account = GatewayAccount::new("claude").unwrap();
+        let seeded = account.clone();
+        let id = state
+            .accounts
+            .run(move |accounts| accounts.seed_login(Principal::LocalAdmin, seeded))
+            .unwrap();
+        state
+            .flags
+            .lock()
+            .unwrap()
+            .disable_account(account.clone())
+            .unwrap();
+        let (release, wait) = mpsc::channel();
+        state
+            .accounts
+            .calls
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .send(Box::new(move |_| wait.recv().unwrap()))
+            .unwrap();
+        for request in [
+            AdminRequest::LoginCancel {
+                attempt: id.clone(),
+            },
+            AdminRequest::LoginComplete {
+                attempt: id.clone(),
+                pasted: SecretText::new(zeroize::Zeroizing::new("fixture".to_owned())).unwrap(),
+            },
+        ] {
+            let response = serve_authed(
+                &state,
+                &Principal::LocalAdmin,
+                None,
+                Endpoint::Admin,
+                &encode(&request).unwrap(),
+                Instant::now().checked_sub(WORKER_WAIT).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                decode::<AdminResponse>(&response).unwrap(),
+                AdminResponse::Refused {
+                    refusal: AdminRefusal::OutcomeUnknown {}
+                }
+            );
+        }
+        release.send(()).unwrap();
+        assert_eq!(
+            state
+                .accounts
+                .attempt_info(Instant::now() + WORKER_WAIT, &id)
+                .unwrap(),
+            Some((Principal::LocalAdmin, account))
+        );
+    }
+
+    #[test]
     fn expired_waiter_does_not_run_a_queued_mutation_later() {
         let (_dir, home) = crate::tests::home();
         let state = crate::tests::state_for(&home);
@@ -231,6 +299,7 @@ mod tests {
         );
         assert!(matches!(
             worker.call(
+                Instant::now() + WORKER_WAIT,
                 &Principal::LocalAdmin,
                 None,
                 AdminRequest::Status {
@@ -242,7 +311,12 @@ mod tests {
         thread.close();
         assert!(thread.join_until(Instant::now() + Duration::from_secs(2)));
         assert_eq!(
-            worker.call(&Principal::LocalAdmin, None, AdminRequest::List {}),
+            worker.call(
+                Instant::now() + WORKER_WAIT,
+                &Principal::LocalAdmin,
+                None,
+                AdminRequest::List {}
+            ),
             AdminResponse::Refused {
                 refusal: AdminRefusal::Unavailable {}
             }

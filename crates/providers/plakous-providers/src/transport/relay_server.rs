@@ -469,6 +469,35 @@ impl<S: GatewayService> RelayServer<S> {
     where
         IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
+        self.serve_connection(io, peer, None).await
+    }
+
+    /// Serves one versions probe or admitted admin request on a reserved connection.
+    /// All other requests receive a capacity refusal.
+    ///
+    /// # Errors
+    /// Returns the HTTP/1.1 connection failure.
+    pub async fn serve_control<IO>(
+        &self,
+        io: IO,
+        peer: Peer,
+        admit: fn(&[u8]) -> bool,
+    ) -> Result<(), ServeError>
+    where
+        IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        self.serve_connection(io, peer, Some(admit)).await
+    }
+
+    async fn serve_connection<IO>(
+        &self,
+        io: IO,
+        peer: Peer,
+        admit: Option<fn(&[u8]) -> bool>,
+    ) -> Result<(), ServeError>
+    where
+        IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
         let Ok(_connection_permit) = Arc::clone(&self.inner.connection_limit).try_acquire_owned()
         else {
             return Self::serve_busy(io).await;
@@ -481,7 +510,7 @@ impl<S: GatewayService> RelayServer<S> {
             let inner = Arc::clone(&inner);
             let delivery = delivery.clone();
             async move {
-                let reply = inner.handle(request, peer).await;
+                let reply = inner.handle(request, peer, admit).await;
                 if let Some(active) = reply.extensions().get::<resume::Delivery>() {
                     let _ = delivery.try_send(active.clone());
                 }
@@ -489,7 +518,7 @@ impl<S: GatewayService> RelayServer<S> {
             }
         });
         let connection = hyper::server::conn::http1::Builder::new()
-            .keep_alive(true)
+            .keep_alive(admit.is_none())
             .header_read_timeout(self.inner.header_read_timeout)
             .timer(hyper_util::rt::TokioTimer::new())
             .serve_connection(TokioIo::new(io), service);
@@ -554,8 +583,13 @@ impl<S: GatewayService> RelayServer<S> {
 type Reply = http::Response<UnsyncBoxBody<Bytes, Infallible>>;
 
 impl<S: GatewayService> ServerInner<S> {
-    async fn handle(self: Arc<Self>, request: http::Request<Incoming>, peer: Peer) -> Reply {
-        match self.route(request, peer).await {
+    async fn handle(
+        self: Arc<Self>,
+        request: http::Request<Incoming>,
+        peer: Peer,
+        admit: Option<fn(&[u8]) -> bool>,
+    ) -> Reply {
+        match self.route(request, peer, admit).await {
             Ok(reply) => reply,
             Err(refusal) => refusal_reply(&refusal),
         }
@@ -565,9 +599,15 @@ impl<S: GatewayService> ServerInner<S> {
         self: &Arc<Self>,
         request: http::Request<Incoming>,
         peer: Peer,
+        admit: Option<fn(&[u8]) -> bool>,
     ) -> Result<Reply, GatewayRefusal> {
         let path = request.uri().path().to_owned();
         let key = request.headers().get(crate::gateway::protocol::KEY_HEADER);
+        if admit.is_some() && key.is_some() {
+            return Err(GatewayRefusal::Busy {
+                retry_after_ms: 500,
+            });
+        }
         let control = Endpoint::parse(&path).is_some_and(|(_, endpoint)| endpoint.resumable());
         let principal = if control {
             self.service
@@ -590,6 +630,11 @@ impl<S: GatewayService> ServerInner<S> {
         }
         let (version, endpoint) =
             Endpoint::parse(&path).ok_or(GatewayRefusal::EnvelopeInvalid {})?;
+        if admit.is_some() && endpoint != Endpoint::Admin {
+            return Err(GatewayRefusal::Busy {
+                retry_after_ms: 500,
+            });
+        }
         if !SUPPORTED_VERSIONS.contains(&version)
             || (endpoint.resumable() && version != crate::gateway::protocol::PROTOCOL_VERSION)
         {
@@ -617,6 +662,11 @@ impl<S: GatewayService> ServerInner<S> {
             return Ok(body_timeout_reply());
         };
         let (body, _) = body?;
+        if admit.is_some_and(|allows| !allows(&body)) {
+            return Err(GatewayRefusal::Busy {
+                retry_after_ms: 500,
+            });
+        }
         if endpoint.resumable() {
             return self
                 .delivery_control(endpoint, &peer, key.as_ref(), &body, try_only)

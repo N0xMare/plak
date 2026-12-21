@@ -704,6 +704,27 @@ fn saturation_and_drain_block_facts_but_keep_local_admin_available() {
         .store(state.config.max_inflight, Ordering::Relaxed);
     assert_eq!(fixture.remote_facts(), 503);
     assert_eq!(fixture.facts(&local(), None).status, 503);
+    for verb in [
+        AdminRequest::Refresh {
+            account: GatewayAccount::new("codex").unwrap(),
+        },
+        AdminRequest::Allowance {
+            account: GatewayAccount::new("claude").unwrap(),
+        },
+        AdminRequest::CallerList {},
+    ] {
+        let response = handle(
+            state,
+            &local(),
+            &request(
+                "POST",
+                &Endpoint::Admin.path(2),
+                None,
+                dispatch::encode(&verb).unwrap(),
+            ),
+        );
+        assert!(matches!(refusal(&response), GatewayRefusal::Busy { .. }));
+    }
     assert!(matches!(
         fixture.local(&AdminRequest::Disable {
             target: DisableTarget::All {},
@@ -1714,11 +1735,31 @@ fn failed_disable_write_still_cuts_and_blocks_relays() {
     assert!(matches!(
         response,
         AdminResponse::Refused {
-            refusal: plakous::gateway::protocol::admin::AdminRefusal::Unavailable {}
+            refusal: plakous::gateway::protocol::admin::AdminRefusal::OutcomeUnknown {}
         }
     ));
     assert!(token.is_cancelled());
     assert!(state.flags.lock().unwrap().disabled_all());
+}
+
+#[test]
+fn only_missing_flags_default_to_enabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("gateway/flags.json");
+    let mut flags = Flags::load(&path).unwrap();
+    assert!(!flags.disabled_all());
+    for text in ["", " \n", "{", "{}"] {
+        super::io_file::write_private(&path, text.as_bytes()).unwrap();
+        assert!(Flags::load(&path).is_err());
+    }
+    flags.disable_all().unwrap();
+    assert!(Flags::load(&path).unwrap().disabled_all());
+    let target = path.with_extension("saved");
+    std::fs::rename(&path, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    assert!(Flags::load(&path).is_err());
+    std::fs::remove_file(target).unwrap();
+    assert!(Flags::load(&path).is_err());
 }
 
 #[test]

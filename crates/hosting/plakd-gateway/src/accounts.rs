@@ -55,10 +55,14 @@ pub(crate) enum AccountReply {
 
 impl AccountReply {
     pub(crate) fn wait(self) -> AdminResponse {
+        self.wait_for(PROVIDER_WAIT)
+    }
+
+    fn wait_for(self, timeout: Duration) -> AdminResponse {
         match self {
             Self::Ready(response) => response,
             Self::Pending(result, failure) => result
-                .recv_timeout(PROVIDER_WAIT)
+                .recv_timeout(timeout)
                 .unwrap_or_else(|_| refused(failure)),
         }
     }
@@ -118,10 +122,21 @@ struct Attempt {
     method: LoginMethod,
     pending: Option<PendingNativeLogin>,
     device: Option<DeviceLogin>,
+    retired: bool,
+    completing: Option<std::sync::Weak<()>>,
+}
+
+impl Attempt {
+    /// The provider task, not the waiting caller, releases this reservation.
+    fn reserve_completion(&mut self) -> std::sync::Arc<()> {
+        let reservation = std::sync::Arc::new(());
+        self.completing = Some(std::sync::Arc::downgrade(&reservation));
+        reservation
+    }
 }
 
 struct DeviceLogin {
-    result: oneshot::Receiver<Result<NativeAuthStatus, NativeSubscriptionError>>,
+    result: oneshot::Receiver<(Result<NativeAuthStatus, NativeSubscriptionError>, bool)>,
     task: tokio::task::AbortHandle,
 }
 
@@ -134,7 +149,7 @@ impl Drop for DeviceLogin {
 impl DeviceLogin {
     fn outcome(&mut self, attempt: &UuidText) -> Option<AdminResponse> {
         Some(match self.result.try_recv() {
-            Ok(result) => completed(attempt.clone(), result),
+            Ok((result, effects)) => completed(attempt.clone(), result, effects),
             Err(oneshot::error::TryRecvError::Closed) => refused(AdminRefusal::OutcomeUnknown {}),
             Err(oneshot::error::TryRecvError::Empty) => return None,
         })
@@ -142,7 +157,7 @@ impl DeviceLogin {
 }
 
 /// The logins in flight, at most [`MAX_PENDING_LOGINS`] and one per account,
-/// each for [`LOGIN_LIFETIME`].
+/// each for [`LOGIN_LIFETIME`] or until an admitted completion settles.
 #[derive(Default)]
 struct AttemptBook {
     entries: Vec<Attempt>,
@@ -150,8 +165,10 @@ struct AttemptBook {
 
 impl AttemptBook {
     fn expire(&mut self) {
-        self.entries
-            .retain(|attempt| attempt.started.elapsed() < LOGIN_LIFETIME);
+        self.entries.retain(|attempt| match &attempt.completing {
+            Some(work) => work.strong_count() != 0,
+            None => attempt.started.elapsed() < LOGIN_LIFETIME,
+        });
     }
 
     fn check_start(&mut self, account: &GatewayAccount) -> Result<(), AdminRefusal> {
@@ -174,6 +191,7 @@ impl AttemptBook {
         method: LoginMethod,
         pending: Option<PendingNativeLogin>,
         device: Option<DeviceLogin>,
+        retired: bool,
     ) -> Result<UuidText, AdminRefusal> {
         self.check_start(&account)?;
         let Ok(id) = UuidText::new(uuid::Uuid::new_v4().to_string()) else {
@@ -188,6 +206,8 @@ impl AttemptBook {
             method,
             pending,
             device,
+            retired,
+            completing: None,
         });
         Ok(id)
     }
@@ -217,7 +237,9 @@ impl AttemptBook {
         let index = self
             .entries
             .iter()
-            .position(|attempt| attempt.id == *id && attempt.owner == *owner)
+            .position(|attempt| {
+                attempt.id == *id && attempt.owner == *owner && attempt.completing.is_none()
+            })
             .ok_or(AdminRefusal::AttemptUnknown {})?;
         Ok(self.entries.remove(index))
     }
@@ -327,14 +349,13 @@ impl GatewayAccounts {
         if self
             .block_on(async move {
                 tokio::spawn(async move {
-                    if let Ok(response) = tokio::time::timeout(PROVIDER_WAIT, work).await {
-                        let _ = reply.send(response);
-                    }
+                    // The caller's wait may end while a login is publishing locally.
+                    let _ = reply.send(work.await);
                 });
             })
             .is_err()
         {
-            return AccountReply::Ready(refused(AdminRefusal::Unavailable {}));
+            return AccountReply::Ready(refused(failure));
         }
         AccountReply::Pending(result, failure)
     }
@@ -667,7 +688,13 @@ impl GatewayAccounts {
             Ok(pending) => pending,
             Err(refusal) => return refused(refusal),
         };
-        let warning = if retired_newer || pending.replaced_unusable_record() {
+        let retired = retired_newer || pending.replaced_unusable_record();
+        let failure = if retired {
+            AdminRefusal::OutcomeUnknown {}
+        } else {
+            AdminRefusal::Unavailable {}
+        };
+        let warning = if retired {
             BoundedText::new("Removed an unusable login locally. The old grant may still be active at the provider.").ok()
         } else {
             None
@@ -677,13 +704,17 @@ impl GatewayAccounts {
             NativeLoginCompletion::DeviceCode => LoginMethod::DeviceCode,
             NativeLoginCompletion::AuthorizationCodeOrRedirectUrl => LoginMethod::Paste,
             NativeLoginCompletion::Automatic => {
-                return refused(AdminRefusal::DeviceLoginUnavailable {});
+                return refused(if retired {
+                    failure
+                } else {
+                    AdminRefusal::DeviceLoginUnavailable {}
+                });
             }
         };
         let Ok(authorize_url) = SecretText::new(zeroize::Zeroizing::new(
             instructions.verification_uri().to_owned(),
         )) else {
-            return refused(AdminRefusal::Unavailable {});
+            return refused(failure);
         };
         let device_code = instructions.device_code();
         let user_code = device_code.and_then(|code| {
@@ -696,11 +727,13 @@ impl GatewayAccounts {
             let (tx, result) = oneshot::channel();
             let Ok(task) = self.executor.block_on(async move {
                 let task = tokio::spawn(async move {
-                    let _ = tx.send(pending.complete().await);
+                    let effects = pending.effects();
+                    let result = pending.complete().await;
+                    let _ = tx.send((result, retired || effects.may_have_started()));
                 });
                 task.abort_handle()
             }) else {
-                return refused(AdminRefusal::Unavailable {});
+                return refused(failure);
             };
             (None, Some(DeviceLogin { result, task }))
         } else {
@@ -708,7 +741,7 @@ impl GatewayAccounts {
         };
         match self
             .attempts
-            .begin(caller.clone(), account, method, pending, device)
+            .begin(caller.clone(), account, method, pending, device, retired)
         {
             Ok(attempt) => AdminResponse::Challenge {
                 attempt,
@@ -718,6 +751,7 @@ impl GatewayAccounts {
                 expires_in_ms,
                 warning,
             },
+            Err(_) if retired => refused(failure),
             Err(refusal) => refused(refusal),
         }
     }
@@ -770,7 +804,7 @@ impl GatewayAccounts {
             self.call_store(account, |subscriptions, provider| async move {
                 subscriptions.replace_newer_build_state(provider).await
             })
-            .map_err(rejected)?
+            .map_err(|_| AdminRefusal::OutcomeUnknown {})?
         } else {
             false
         };
@@ -798,9 +832,12 @@ impl GatewayAccounts {
         })
         .map(|pending| (pending, retired_newer))
         .map_err(|error| match error {
+            _ if retired_newer => AdminRefusal::OutcomeUnknown {},
             AccountError::Subscription(NativeSubscriptionError::AccountReplacementRefused) => {
                 AdminRefusal::LocalAdminRequired {}
             }
+            // Local begin can retire a record that became unusable after preflight.
+            _ if caller.is_local_admin() => AdminRefusal::OutcomeUnknown {},
             AccountError::Subscription(NativeSubscriptionError::LoginTokenTransport) => {
                 AdminRefusal::Unavailable {}
             }
@@ -827,16 +864,17 @@ impl GatewayAccounts {
         if pending.validate_remote_input(pasted.expose()).is_err() {
             return reject(AdminRefusal::PasteInvalid {});
         }
-        let Ok(Attempt {
-            id,
-            pending: Some(pending),
-            ..
-        }) = self.attempts.take_for(caller, attempt)
-        else {
+        let Some(pending) = found.pending.take() else {
             return reject(AdminRefusal::AttemptUnknown {});
         };
+        let id = attempt.clone();
+        let retired = found.retired;
+        let reservation = found.reserve_completion();
         self.provider_call(AdminRefusal::OutcomeUnknown {}, async move {
-            completed(id, pending.complete_remote(pasted.expose()).await)
+            let effects = pending.effects();
+            let result = pending.complete_remote(pasted.expose()).await;
+            drop(reservation);
+            completed(id, result, retired || effects.may_have_started())
         })
     }
 
@@ -855,7 +893,12 @@ impl GatewayAccounts {
             let _ = self.attempts.take_for(caller, attempt);
             return outcome;
         }
-        progress(found.id.clone(), LoginPhase::AwaitingInput)
+        let phase = if found.completing.is_some() {
+            LoginPhase::Exchanging
+        } else {
+            LoginPhase::AwaitingInput
+        };
+        progress(found.id.clone(), phase)
     }
 
     fn login_cancel(&mut self, caller: &Principal, attempt: &UuidText) -> AdminResponse {
@@ -887,10 +930,12 @@ impl GatewayAccounts {
             return AccountReply::Ready(refused(AdminRefusal::Unavailable {}));
         };
         self.provider_call(AdminRefusal::Unavailable {}, async move {
-            crate::allowance::subscription(
-                &account,
-                subscriptions.subscription_usage(provider).await,
-            )
+            match tokio::time::timeout(PROVIDER_WAIT, subscriptions.subscription_usage(provider))
+                .await
+            {
+                Ok(usage) => crate::allowance::subscription(&account, usage),
+                Err(_) => refused(AdminRefusal::Unavailable {}),
+            }
         })
     }
 
@@ -1099,9 +1144,11 @@ fn refused(refusal: AdminRefusal) -> AdminResponse {
 fn completed(
     attempt: UuidText,
     result: Result<NativeAuthStatus, NativeSubscriptionError>,
+    effects: bool,
 ) -> AdminResponse {
     match result {
         Ok(_) => progress(attempt, LoginPhase::Succeeded),
+        Err(_) if effects => refused(AdminRefusal::OutcomeUnknown {}),
         Err(NativeSubscriptionError::AccountReplacementRefused) => {
             refused(AdminRefusal::LocalAdminRequired {})
         }
@@ -1140,7 +1187,7 @@ mod tests {
         /// provider exchange behind it.
         pub(crate) fn seed_login(&mut self, owner: Principal, account: GatewayAccount) -> UuidText {
             self.attempts
-                .begin(owner, account, LoginMethod::Paste, None, None)
+                .begin(owner, account, LoginMethod::Paste, None, None, false)
                 .unwrap()
         }
     }
@@ -1159,8 +1206,67 @@ mod tests {
             (Error::UnsafeStorage, AdminRefusal::Unavailable {}),
             (Error::LoginTokenRejected, AdminRefusal::ProviderRejected {}),
         ] {
-            assert_eq!(completed(id.clone(), Err(error)), refused(expected));
+            assert_eq!(completed(id.clone(), Err(error), false), refused(expected));
         }
+        for error in [
+            Error::LoginTokenTransport,
+            Error::UnsafeStorage,
+            Error::CredentialUnavailable,
+        ] {
+            assert_eq!(
+                completed(id.clone(), Err(error), true),
+                refused(AdminRefusal::OutcomeUnknown {})
+            );
+        }
+    }
+
+    #[test]
+    fn paste_reservation_outlives_the_waiter_and_expires_on_settlement() {
+        let (_dir, home) = crate::tests::home();
+        let mut accounts = crate::tests::open_accounts(&home);
+        let owner = Principal::LocalAdmin;
+        let id = accounts.seed_login(owner.clone(), account("claude"));
+        let entry = accounts.attempts.get_mut_for(&owner, &id).unwrap();
+        let reservation = entry.reserve_completion();
+        entry.started -= LOGIN_LIFETIME;
+        let (release, wait) = oneshot::channel();
+        let (settle, settled) = std::sync::mpsc::channel();
+        let reply = accounts.provider_call(AdminRefusal::OutcomeUnknown {}, async move {
+            wait.await.unwrap();
+            drop(reservation);
+            settle.send(()).unwrap();
+            refused(AdminRefusal::ProviderRejected {})
+        });
+        assert_eq!(
+            reply.wait_for(Duration::ZERO),
+            refused(AdminRefusal::OutcomeUnknown {})
+        );
+        assert_eq!(
+            accounts.login_poll(&owner, &id),
+            progress(id.clone(), LoginPhase::Exchanging)
+        );
+        let paste = SecretText::new(zeroize::Zeroizing::new("fixture".to_owned())).unwrap();
+        assert_eq!(
+            accounts.login_complete(&owner, &id, paste).wait(),
+            refused(AdminRefusal::AttemptUnknown {})
+        );
+        assert_eq!(
+            accounts.login_cancel(&owner, &id),
+            refused(AdminRefusal::AttemptUnknown {})
+        );
+        assert_eq!(
+            accounts.attempts.check_start(&account("claude")),
+            Err(AdminRefusal::AttemptLimit {})
+        );
+        accounts.seed_login(owner.clone(), account("codex"));
+        accounts.seed_login(owner, account("grok"));
+        assert_eq!(
+            accounts.attempts.check_start(&account("claude/other")),
+            Err(AdminRefusal::AttemptLimit {})
+        );
+        release.send(()).unwrap();
+        settled.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(accounts.attempts.check_start(&account("claude")).is_ok());
     }
 
     #[test]
@@ -1178,9 +1284,12 @@ mod tests {
             })
             .unwrap();
         assert!(matches!(
-            state
-                .accounts
-                .call(&Principal::LocalAdmin, None, AdminRequest::List {}),
+            state.accounts.call(
+                Instant::now() + crate::worker::WORKER_WAIT,
+                &Principal::LocalAdmin,
+                None,
+                AdminRequest::List {}
+            ),
             AdminResponse::Accounts { .. }
         ));
         release.send(()).unwrap();
@@ -1283,6 +1392,35 @@ mod tests {
     }
 
     #[test]
+    fn failed_preparation_after_retiring_a_newer_record_is_uncertain() {
+        let (_dir, home) = crate::tests::home();
+        let (mut accounts, path) = seeded_claude(&home);
+        std::fs::write(&path, br#"{"format_version":999}"#).unwrap();
+        let receipt = path
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("compatibility/claude.json");
+        AFTER_PREFLIGHT.set(Some(Box::new(move || {
+            assert!(!path.exists());
+            if receipt.exists() {
+                std::fs::remove_file(&receipt).unwrap();
+            }
+            std::fs::create_dir_all(receipt).unwrap();
+        })));
+        let notice = NativeSubscriptions::notice(NativeProvider::Claude).unwrap();
+        let response = accounts.login_start(
+            &Principal::LocalAdmin,
+            account("claude"),
+            notice.notice_revision(),
+            true,
+        );
+        assert!(AFTER_PREFLIGHT.take().is_none());
+        assert_eq!(response, refused(AdminRefusal::OutcomeUnknown {}));
+    }
+
+    #[test]
     fn replacing_a_newer_login_warns_but_replacing_only_a_receipt_does_not() {
         for receipt_only in [true, false] {
             let (_dir, home) = crate::tests::home();
@@ -1369,9 +1507,10 @@ mod tests {
                 LoginMethod::DeviceCode,
                 None,
                 Some(DeviceLogin { result, task }),
+                false,
             )
             .unwrap();
-        send.send(Ok(NativeAuthStatus::Ready)).unwrap();
+        send.send((Ok(NativeAuthStatus::Ready), true)).unwrap();
         assert_eq!(
             accounts.login_cancel(&Principal::LocalAdmin, &attempt),
             progress(attempt, LoginPhase::Succeeded)

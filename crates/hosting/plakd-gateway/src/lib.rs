@@ -127,10 +127,11 @@ pub fn status_text(home: &dyn SecretHome, address: &GatewayAddress) -> Result<St
             .join(",")
     ));
     lines.push(address.label());
-    let flags = flags::Flags::load(&server_config::flags_path(home)).ok();
-    if let Some(flags) = flags {
-        lines.push(format!("flags {}", flags.summary()));
-    }
+    let persisted = flags::Flags::load(&server_config::flags_path(home))
+        .map_or_else(|_| "unavailable".to_owned(), |flags| flags.summary());
+    lines.push(format!(
+        "persisted flags {persisted} (active flags may differ)"
+    ));
     Ok(lines.join("\n"))
 }
 

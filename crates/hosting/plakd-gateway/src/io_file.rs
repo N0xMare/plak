@@ -28,9 +28,17 @@ fn validate_parent(metadata: &fs::Metadata) -> io::Result<()> {
 }
 
 pub fn private_file(path: &Path) -> io::Result<File> {
+    open_private(path, OFlags::RDWR | OFlags::CREATE)
+}
+
+pub fn read_private(path: &Path) -> io::Result<File> {
+    open_private(path, OFlags::RDONLY | OFlags::NONBLOCK)
+}
+
+fn open_private(path: &Path, flags: OFlags) -> io::Result<File> {
     let fd = open(
         path,
-        OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        flags | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::from_raw_mode(0o600),
     )
     .map_err(io::Error::from)?;

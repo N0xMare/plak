@@ -26,18 +26,18 @@ pub(crate) struct Flags {
 
 impl Flags {
     pub(crate) fn load(path: &Path) -> Result<Self, String> {
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        let input = match super::io_file::read_private(path) {
+            Ok(input) => input,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self {
+                    path: path.to_path_buf(),
+                    ..Self::default()
+                });
+            }
             Err(error) => return Err(error.to_string()),
         };
-        if text.trim().is_empty() {
-            return Ok(Self {
-                path: path.to_path_buf(),
-                ..Self::default()
-            });
-        }
-        let file: File = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+        let file: File = serde_json::from_reader(std::io::BufReader::new(input))
+            .map_err(|error| error.to_string())?;
         if file.version != 1 {
             return Err("flags.json version is not 1".to_owned());
         }

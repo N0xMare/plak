@@ -395,7 +395,7 @@ impl ProductGateway {
         version: u16,
         account: GatewayAccount,
     ) -> Result<Vec<u8>, GatewayRefusal> {
-        let hold = CallHold::admin(&self.state, &principal.principal)?;
+        let hold = CallHold::acquire(&self.state, &principal.principal)?;
         let request = AdminRequest::Refresh {
             account: account.clone(),
         };
@@ -424,7 +424,7 @@ impl ProductGateway {
         principal: &Authed,
         account: &GatewayAccount,
     ) -> Result<Vec<u8>, GatewayRefusal> {
-        let _hold = CallHold::admin(&self.state, &principal.principal)?;
+        let _hold = CallHold::acquire(&self.state, &principal.principal)?;
         let request = AdminRequest::Allowance {
             account: account.clone(),
         };
