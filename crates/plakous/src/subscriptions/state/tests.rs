@@ -1180,12 +1180,47 @@ async fn device_approval_wait_leaves_no_recovery_when_cancelled_or_expired()
             |approved| async move {
                 assert_eq!(approved, "approved");
                 assert!(login_recovery_required(&armed_paths, provider)?);
-                Err(NativeSubscriptionError::LoginTokenRejected)
+                Err(NativeSubscriptionError::AccountReplacementRefused)
             },
         )
         .await,
-        Err(NativeSubscriptionError::LoginTokenRejected)
+        Err(NativeSubscriptionError::AccountReplacementRefused)
     );
+    assert!(consent.effects.publication_started());
+    assert!(consent.effects.recovery_restored());
+    assert!(
+        !consent.effects.try_cancel_before_publication(),
+        "cancel must lose once publication started"
+    );
+    no_residue(&paths)?;
+
+    // Cancelling before publication blocks entering the guarded exchange even
+    // if approval resolves concurrently.
+    let cancel_consent = PendingCompatibilityConsent {
+        effects: NativeLoginEffects(Arc::default()),
+        state: SubscriptionState::new(paths.clone()),
+        notice,
+        exact_receipt: consent.exact_receipt.clone(),
+        generation: consent.generation.clone(),
+    };
+    let cancel_calls = Arc::new(AtomicUsize::new(0));
+    assert!(cancel_consent.effects.try_cancel_before_publication());
+    let raced_calls = Arc::clone(&cancel_calls);
+    assert_eq!(
+        complete_approved_with_consent(
+            &cancel_consent,
+            || Ok(accepted_at + 2),
+            async { Ok("late-approval") },
+            move |_| async move {
+                raced_calls.fetch_add(1, AtomicOrdering::SeqCst);
+                Ok(NativeAuthStatus::Ready)
+            },
+        )
+        .await,
+        Err(NativeSubscriptionError::Internal)
+    );
+    assert_eq!(cancel_calls.load(AtomicOrdering::SeqCst), 0);
+    assert!(!cancel_consent.effects.publication_started());
     no_residue(&paths)?;
     fs::remove_dir_all(root)?;
     Ok(())

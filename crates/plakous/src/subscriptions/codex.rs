@@ -514,10 +514,7 @@ where
     Fut: Future<Output = Result<NativeAuthStatus, NativeSubscriptionError>>,
     C: FnMut() -> Result<u64, NativeSubscriptionError>,
 {
-    consent
-        .effects
-        .0
-        .store(true, std::sync::atomic::Ordering::Release);
+    consent.effects.mark_started();
     let approved = approval.await?;
     complete_pending_with_consent(consent, now, || operation(approved)).await
 }

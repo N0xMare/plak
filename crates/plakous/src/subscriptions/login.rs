@@ -168,10 +168,9 @@ where
         .await?;
     consent.validate_at(now()?).await?;
     lock.verify()?;
-    consent
-        .effects
-        .0
-        .store(true, std::sync::atomic::Ordering::Release);
+    if !consent.effects.enter_publication() {
+        return Err(NativeSubscriptionError::Internal);
+    }
     let mut armed = ArmedLoginRecovery {
         consent: consent.clone(),
         operation: Some(consent.arm_recovery()?),
@@ -179,6 +178,7 @@ where
     if let Err(error) = consent.validate_at(now()?).await {
         lock.verify()?;
         consent.restore_recovery(&armed.settle())?;
+        consent.effects.mark_recovery_restored();
         return Err(error);
     }
     lock.verify()?;
@@ -200,6 +200,7 @@ where
             {
                 consent.restore_recovery(&recovery)?;
                 lock.verify()?;
+                consent.effects.mark_recovery_restored();
             }
             return Err(error);
         }

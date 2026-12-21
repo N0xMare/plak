@@ -135,24 +135,80 @@ impl Attempt {
     }
 }
 
+#[derive(Debug)]
+struct DeviceOutcome {
+    result: Result<NativeAuthStatus, NativeSubscriptionError>,
+    retired: bool,
+    effects: bool,
+    recovery_restored: bool,
+}
+
+enum DeviceEffects {
+    Native(plakous::subscriptions::NativeLoginEffects),
+    #[cfg(test)]
+    Publishing(std::sync::Arc<std::sync::atomic::AtomicBool>),
+}
+
+impl DeviceEffects {
+    fn publication_started(&self) -> bool {
+        match self {
+            Self::Native(effects) => effects.publication_started(),
+            #[cfg(test)]
+            Self::Publishing(flag) => flag.load(std::sync::atomic::Ordering::Acquire),
+        }
+    }
+
+    fn try_cancel_before_publication(&self) -> bool {
+        match self {
+            Self::Native(effects) => effects.try_cancel_before_publication(),
+            #[cfg(test)]
+            Self::Publishing(flag) => !flag.load(std::sync::atomic::Ordering::Acquire),
+        }
+    }
+}
+
 struct DeviceLogin {
-    result: oneshot::Receiver<(Result<NativeAuthStatus, NativeSubscriptionError>, bool)>,
+    result: oneshot::Receiver<DeviceOutcome>,
+    effects: DeviceEffects,
     task: tokio::task::AbortHandle,
 }
 
 impl Drop for DeviceLogin {
     fn drop(&mut self) {
-        self.task.abort();
+        // Only abort before publication starts; once local publication is
+        // underway, let the task settle its recovery marker cleanly.
+        if self.effects.try_cancel_before_publication() {
+            self.task.abort();
+        }
     }
 }
 
 impl DeviceLogin {
     fn outcome(&mut self, attempt: &UuidText) -> Option<AdminResponse> {
         Some(match self.result.try_recv() {
-            Ok((result, effects)) => completed(attempt.clone(), result, effects),
+            Ok(done) => completed(
+                attempt.clone(),
+                done.result,
+                done.retired,
+                done.effects,
+                done.recovery_restored,
+            ),
             Err(oneshot::error::TryRecvError::Closed) => refused(AdminRefusal::OutcomeUnknown {}),
             Err(oneshot::error::TryRecvError::Empty) => return None,
         })
+    }
+
+    fn cancel(&mut self, attempt: &UuidText) -> AdminResponse {
+        if let Some(outcome) = self.outcome(attempt) {
+            return outcome;
+        }
+        if self.effects.try_cancel_before_publication() {
+            self.task.abort();
+            return progress(attempt.clone(), LoginPhase::Cancelled);
+        }
+        // Publication already started; check once more in case it just settled.
+        self.outcome(attempt)
+            .unwrap_or_else(|| refused(AdminRefusal::OutcomeUnknown {}))
     }
 }
 
@@ -725,17 +781,30 @@ impl GatewayAccounts {
         });
         let (pending, device) = if method == LoginMethod::DeviceCode {
             let (tx, result) = oneshot::channel();
+            let effects = pending.effects();
+            let task_effects = effects.clone();
             let Ok(task) = self.executor.block_on(async move {
                 let task = tokio::spawn(async move {
-                    let effects = pending.effects();
                     let result = pending.complete().await;
-                    let _ = tx.send((result, retired || effects.may_have_started()));
+                    let _ = tx.send(DeviceOutcome {
+                        result,
+                        retired,
+                        effects: task_effects.may_have_started(),
+                        recovery_restored: task_effects.recovery_restored(),
+                    });
                 });
                 task.abort_handle()
             }) else {
                 return refused(failure);
             };
-            (None, Some(DeviceLogin { result, task }))
+            (
+                None,
+                Some(DeviceLogin {
+                    result,
+                    effects: DeviceEffects::Native(effects),
+                    task,
+                }),
+            )
         } else {
             (Some(pending), None)
         };
@@ -874,7 +943,13 @@ impl GatewayAccounts {
             let effects = pending.effects();
             let result = pending.complete_remote(pasted.expose()).await;
             drop(reservation);
-            completed(id, result, retired || effects.may_have_started())
+            completed(
+                id,
+                result,
+                retired,
+                effects.may_have_started(),
+                effects.recovery_restored(),
+            )
         })
     }
 
@@ -893,7 +968,12 @@ impl GatewayAccounts {
             let _ = self.attempts.take_for(caller, attempt);
             return outcome;
         }
-        let phase = if found.completing.is_some() {
+        let phase = if found.completing.is_some()
+            || found
+                .device
+                .as_ref()
+                .is_some_and(|device| device.effects.publication_started())
+        {
             LoginPhase::Exchanging
         } else {
             LoginPhase::AwaitingInput
@@ -905,12 +985,8 @@ impl GatewayAccounts {
         let Ok(mut found) = self.attempts.take_for(caller, attempt) else {
             return refused(AdminRefusal::AttemptUnknown {});
         };
-        if let Some(outcome) = found
-            .device
-            .as_mut()
-            .and_then(|device| device.outcome(attempt))
-        {
-            return outcome;
+        if let Some(device) = found.device.as_mut() {
+            return device.cancel(attempt);
         }
         progress(found.id, LoginPhase::Cancelled)
     }
@@ -1144,11 +1220,18 @@ fn refused(refusal: AdminRefusal) -> AdminResponse {
 fn completed(
     attempt: UuidText,
     result: Result<NativeAuthStatus, NativeSubscriptionError>,
+    retired: bool,
     effects: bool,
+    recovery_restored: bool,
 ) -> AdminResponse {
     match result {
         Ok(_) => progress(attempt, LoginPhase::Succeeded),
-        Err(_) if effects => refused(AdminRefusal::OutcomeUnknown {}),
+        Err(NativeSubscriptionError::AccountReplacementRefused)
+            if !retired && (!effects || recovery_restored) =>
+        {
+            refused(AdminRefusal::LocalAdminRequired {})
+        }
+        Err(_) if retired || effects => refused(AdminRefusal::OutcomeUnknown {}),
         Err(NativeSubscriptionError::AccountReplacementRefused) => {
             refused(AdminRefusal::LocalAdminRequired {})
         }
@@ -1205,19 +1288,148 @@ mod tests {
             (Error::GatewayCustody, AdminRefusal::Unavailable {}),
             (Error::UnsafeStorage, AdminRefusal::Unavailable {}),
             (Error::LoginTokenRejected, AdminRefusal::ProviderRejected {}),
+            (
+                Error::AccountReplacementRefused,
+                AdminRefusal::LocalAdminRequired {},
+            ),
         ] {
-            assert_eq!(completed(id.clone(), Err(error), false), refused(expected));
+            assert_eq!(
+                completed(id.clone(), Err(error), false, false, false),
+                refused(expected)
+            );
         }
+        // Same-account refusal after normal completion without retirement or
+        // recovery failure must still surface as LocalAdminRequired.
+        assert_eq!(
+            completed(
+                id.clone(),
+                Err(Error::AccountReplacementRefused),
+                false,
+                true,
+                true,
+            ),
+            refused(AdminRefusal::LocalAdminRequired {})
+        );
+        // Retirement or unrestored recovery turns even replacement refusal into OutcomeUnknown.
+        assert_eq!(
+            completed(
+                id.clone(),
+                Err(Error::AccountReplacementRefused),
+                true,
+                true,
+                true,
+            ),
+            refused(AdminRefusal::OutcomeUnknown {})
+        );
+        assert_eq!(
+            completed(
+                id.clone(),
+                Err(Error::AccountReplacementRefused),
+                false,
+                true,
+                false,
+            ),
+            refused(AdminRefusal::OutcomeUnknown {})
+        );
         for error in [
             Error::LoginTokenTransport,
             Error::UnsafeStorage,
             Error::CredentialUnavailable,
         ] {
             assert_eq!(
-                completed(id.clone(), Err(error), true),
+                completed(id.clone(), Err(error), false, true, true),
                 refused(AdminRefusal::OutcomeUnknown {})
             );
         }
+    }
+
+    #[test]
+    fn device_cancel_during_publication_reports_outcome_unknown() {
+        use plakous::auth::{
+            AccountBinding, CredentialRecord, CredentialSlotId, CredentialStatus,
+            PrivateCredentialStore, SecretBytes, SubscriptionIntegrationProfileId,
+        };
+        let (_dir, home) = crate::tests::home();
+        let (mut accounts, path) = seeded_claude(&home);
+        let notice = NativeSubscriptions::notice(NativeProvider::Claude).unwrap();
+        let store = PrivateCredentialStore::open_slot(
+            &path,
+            SubscriptionIntegrationProfileId::new(notice.profile_id()).unwrap(),
+            CredentialSlotId::new("primary").unwrap(),
+        )
+        .unwrap();
+        let baseline = store.load().unwrap().unwrap();
+        let next = baseline.generation().next().unwrap();
+        let record = CredentialRecord::new(
+            SubscriptionIntegrationProfileId::new(notice.profile_id()).unwrap(),
+            AccountBinding::new(baseline.account_binding().as_str()).unwrap(),
+            next,
+            CredentialStatus::Ready,
+            SecretBytes::new(br#"{"written":true}"#.to_vec()),
+        )
+        .unwrap();
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (tx, result) = oneshot::channel();
+        let publishing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let task_publishing = std::sync::Arc::clone(&publishing);
+        let task_store = store.clone();
+        let task = accounts
+            .executor
+            .block_on(async move {
+                let task = tokio::spawn(async move {
+                    task_publishing.store(true, std::sync::atomic::Ordering::Release);
+                    let res = task_store
+                        .on_disk(move |s| {
+                            entered_tx.send(()).unwrap();
+                            release_rx.recv().unwrap();
+                            s.replace_selected_login(&baseline, record)
+                        })
+                        .await;
+                    let _ = tx.send(DeviceOutcome {
+                        result: res
+                            .map(|_| NativeAuthStatus::Ready)
+                            .map_err(|_| NativeSubscriptionError::LoginPersistence),
+                        retired: false,
+                        effects: true,
+                        recovery_restored: false,
+                    });
+                    let _ = done_tx.send(());
+                });
+                task.abort_handle()
+            })
+            .unwrap();
+        let owner = Principal::LocalAdmin;
+        let id = accounts
+            .attempts
+            .begin(
+                owner.clone(),
+                account("codex"),
+                LoginMethod::DeviceCode,
+                None,
+                Some(DeviceLogin {
+                    result,
+                    effects: DeviceEffects::Publishing(publishing),
+                    task,
+                }),
+                false,
+            )
+            .unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(
+            accounts.login_poll(&owner, &id),
+            progress(id.clone(), LoginPhase::Exchanging)
+        );
+        // Cancel while the blocking on_disk credential write is underway.
+        assert_eq!(
+            accounts.login_cancel(&owner, &id),
+            refused(AdminRefusal::OutcomeUnknown {})
+        );
+        release_tx.send(()).unwrap();
+        done_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(store.load().unwrap().unwrap().generation(), next);
     }
 
     #[test]
@@ -1506,11 +1718,23 @@ mod tests {
                 account("codex"),
                 LoginMethod::DeviceCode,
                 None,
-                Some(DeviceLogin { result, task }),
+                Some(DeviceLogin {
+                    result,
+                    effects: DeviceEffects::Publishing(std::sync::Arc::new(
+                        std::sync::atomic::AtomicBool::new(true),
+                    )),
+                    task,
+                }),
                 false,
             )
             .unwrap();
-        send.send((Ok(NativeAuthStatus::Ready), true)).unwrap();
+        send.send(DeviceOutcome {
+            result: Ok(NativeAuthStatus::Ready),
+            retired: false,
+            effects: true,
+            recovery_restored: false,
+        })
+        .unwrap();
         assert_eq!(
             accounts.login_cancel(&Principal::LocalAdmin, &attempt),
             progress(attempt, LoginPhase::Succeeded)
