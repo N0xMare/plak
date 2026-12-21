@@ -1041,6 +1041,15 @@ fn settled_control_fences_age_out_instead_of_filling_the_registry() {
 
 #[test]
 fn deleting_one_session_releases_only_its_accepted_images() {
+    check_image_cleanup(false);
+}
+
+#[test]
+fn legacy_image_fences_recover_ownership_before_the_delivery_log_rolls_over() {
+    check_image_cleanup(true);
+}
+
+fn check_image_cleanup(legacy: bool) {
     let db = database();
     let home = Home::open(&db, "home-id", 0).unwrap();
     let other = "00000000-0000-4000-8000-000000000006";
@@ -1084,10 +1093,27 @@ fn deleting_one_session_releases_only_its_accepted_images() {
                 }
             ));
         }
+        if legacy {
+            assert_eq!(tx.object.sql().run(
+                "UPDATE home_stop_session SET request=substr(request,-64) WHERE request LIKE 'tree:%'",
+                &[],
+            )?, 2);
+        }
         Ok(())
     });
     let home = Home::open(&db, "ignored", 3).unwrap();
     operation(&db, &home, |tx| {
+        tx.object
+            .sql()
+            .run("DELETE FROM object_protocol_settled", &[])?;
+        if legacy {
+            // The second tree's delivery evidence had already aged out at
+            // upgrade. Keep its unknown draft until the last tree is gone.
+            tx.object.sql().run(
+                "UPDATE home_stop_session SET request=substr(request,-64) WHERE request_id=?1",
+                &[Text(other)],
+            )?;
+        }
         tx.sweep(365 * 86_400_000)?;
         assert_eq!(tx.read_command_images(STOP)?.len(), 1);
         assert!(matches!(
@@ -1098,6 +1124,20 @@ fn deleting_one_session_releases_only_its_accepted_images() {
         tx.sweep(730 * 86_400_000)?;
         assert_eq!(tx.read_command_images(STOP)?, []);
         assert_eq!(tx.read_command_images(other)?.len(), 1);
+        assert!(
+            tx.object
+                .sql()
+                .optional(
+                    "SELECT request_id FROM home_stop_session WHERE request_id=?1",
+                    &[Text(STOP)],
+                    |_| Ok(())
+                )?
+                .is_none()
+        );
+        tx.delete_session(SESSION, 730 * 86_400_000)?;
+        tx.finish_cleanup(OTHER_TREE)?;
+        tx.sweep(731 * 86_400_000)?;
+        assert_eq!(tx.read_command_images(other)?, []);
         Ok(())
     });
 }

@@ -90,17 +90,50 @@ pub(super) const V4_INDEXES: &[&str] = &[
 /// the receipt; after it the row is pruned, so the registry never fills.
 pub(super) const CONTROL_REPLAY_MS: i64 = 86_400_000;
 
+/// Older image fences stored only a digest. Recover the destination while
+/// the protocol still remembers the command. A missing or ambiguous match
+/// is not evidence that a live tree has stopped holding the draft.
+pub(super) fn reconcile_images(tx: &impl Sql) -> Result<()> {
+    if tx
+        .optional("SELECT command_id FROM home_blob LIMIT 1", &[], |_| Ok(()))?
+        .is_none()
+    {
+        return Ok(());
+    }
+    tx.run(
+        "WITH destinations AS (
+            SELECT msg_id,dst FROM object_protocol_outbox
+            UNION ALL SELECT msg_id,dst FROM object_protocol_settled
+         ), owners AS (
+            SELECT msg_id,min(dst) AS tree FROM destinations
+            WHERE msg_id IN (SELECT command_id FROM home_blob JOIN home_stop_session
+                             ON request_id=command_id WHERE length(request)=64)
+              AND dst LIKE 'tree:%'
+            GROUP BY msg_id HAVING min(dst)=max(dst)
+         )
+         UPDATE home_stop_session SET request=owners.tree || ':' || request
+         FROM owners WHERE request_id=owners.msg_id AND length(request)=64",
+        &[],
+    )?;
+    tx.run(
+        "DELETE FROM home_blob WHERE command_id IN (
+            SELECT request_id FROM home_stop_session
+            WHERE (length(request)=64 AND settled_at IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM home_new_session)
+                   AND NOT EXISTS (SELECT 1 FROM home_directory WHERE row IS NOT NULL))
+               OR (request LIKE 'tree:%' AND substr(request,1,length(request)-65) IN
+                   (SELECT tree FROM home_directory WHERE row IS NULL)))",
+        &[],
+    )?;
+    Ok(())
+}
+
 /// Forgets a deleted session's live-session rows. Its directory row becomes
 /// a tombstone at the largest revision, which hides it and refuses every
 /// delayed Tree projection; its creation request and overrides go, and with
 /// them the settings revision only it pinned.
 fn purge_tree(tx: &impl Sql, tree_key: &str) -> Result<()> {
     let tree_id = tree_key.strip_prefix("tree:").unwrap_or(tree_key);
-    tx.run(
-        "DELETE FROM home_blob WHERE command_id IN
-         (SELECT request_id FROM home_stop_session WHERE instr(request,?1)=1)",
-        &[Text(&format!("{tree_key}:"))],
-    )?;
     tx.run(
         "INSERT INTO home_directory VALUES(?1,?2,NULL)
          ON CONFLICT(tree) DO UPDATE SET revision=excluded.revision,row=NULL",
@@ -114,6 +147,7 @@ fn purge_tree(tx: &impl Sql, tree_key: &str) -> Result<()> {
         "DELETE FROM home_new_session WHERE tree_id=?1",
         &[Text(tree_id)],
     )?;
+    reconcile_images(tx)?;
     prune_settings(tx)
 }
 
@@ -588,6 +622,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
     /// image blobs past their retention.
     pub fn sweep(&self, now: i64) -> Result<()> {
         let tx = self.object.sql();
+        reconcile_images(tx)?;
         prune_controls(tx, now)?;
         tx.run(
             "DELETE FROM home_blob WHERE created_at < ?1 AND NOT EXISTS

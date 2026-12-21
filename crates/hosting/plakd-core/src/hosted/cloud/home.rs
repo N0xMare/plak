@@ -165,6 +165,7 @@ impl Home {
             }
             let schema_revision = admission.schema_revision();
             let object = Object::attach(tx, KEY.to_owned(), admission, CODEC, now)?;
+            lifecycle::reconcile_images(tx)?;
             Ok(Self {
                 object,
                 id,

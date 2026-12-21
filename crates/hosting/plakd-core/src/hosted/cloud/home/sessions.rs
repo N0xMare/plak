@@ -722,6 +722,12 @@ impl<S: Sql> HomeTransaction<'_, S> {
             if previous != input && !(draft && previous == format!("tree:{tree_id}:{input}")) {
                 return Ok(SessionStop::Conflict);
             }
+            if previous == input && images.is_some() {
+                tx.run(
+                    "UPDATE home_stop_session SET request=?2 WHERE request_id=?1",
+                    &[Text(msg_id), Text(&format!("tree:{tree_id}:{input}"))],
+                )?;
+            }
             return match result {
                 Some(result) => Ok(serde_json::from_str(&result)?),
                 None => Ok(SessionStop::Pending),
