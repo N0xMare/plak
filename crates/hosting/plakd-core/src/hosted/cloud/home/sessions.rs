@@ -718,7 +718,8 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 ))
             },
         )? {
-            if previous != input {
+            // Older fences stored only the digest.
+            if previous != input && !(draft && previous == format!("tree:{tree_id}:{input}")) {
                 return Ok(SessionStop::Conflict);
             }
             return match result {
@@ -752,10 +753,13 @@ impl<S: Sql> HomeTransaction<'_, S> {
         {
             return Ok(SessionStop::Full);
         }
-        if let Some(images) = images
-            && !self.stage_command_images(msg_id, images, now)?
-        {
-            return Ok(SessionStop::Refused);
+        if let Some(images) = images {
+            if !self.stage_command_images(msg_id, images, now)? {
+                return Ok(SessionStop::Refused);
+            }
+            // Keep the owner beside the digest so deleting a tree can reclaim
+            // all of its images without retaining prompt text.
+            input = format!("tree:{tree_id}:{input}");
         }
         tx.run(
             "INSERT INTO home_stop_session(request_id,request) VALUES(?1,?2)",
@@ -927,7 +931,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
                                 outcome: ControlReply::Accepted
                             }
                         ) {
-                            let _ = self.delete_command_images(&submission.command_id);
+                            self.delete_command_images(&submission.command_id)?;
                         }
                         (
                             "UPDATE home_stop_session SET result=?1,settled_at=?3

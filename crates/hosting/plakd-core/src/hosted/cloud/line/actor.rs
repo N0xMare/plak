@@ -184,7 +184,12 @@ pub trait LineHost {
     }
 
     /// Reclaims staged image blobs in Home once a command has settled or been applied.
-    fn delete_command_images(&self, _command_id: &str) {}
+    fn delete_command_images<'a>(
+        &'a self,
+        _command_id: &'a str,
+    ) -> LocalFuture<'a, std::result::Result<(), HostError>> {
+        Box::pin(async { Ok(()) })
+    }
 
     /// Reports one settled turn's token and cost usage to Home (idempotent, best-effort).
     fn record_usage(&self, _event: &super::super::home::UsageEvent) {}
@@ -572,11 +577,9 @@ impl<H: LineHost> LineActor<H> {
         let applied = self.transaction(|protocol| super::edit_queue(protocol, edit, now))?;
         if applied {
             match edit {
-                super::QueueEdit::Delete { id, .. } => {
-                    self.host.delete_command_images(id);
-                    self.host.wake_flush();
-                }
-                super::QueueEdit::Recover => self.host.wake_flush(),
+                super::QueueEdit::Delete { .. }
+                | super::QueueEdit::DiscardHeld
+                | super::QueueEdit::Recover => self.host.wake_flush(),
                 _ => {}
             }
         }
@@ -730,6 +733,21 @@ impl<H: LineHost> LineActor<H> {
         self.published_alarm.set(AlarmPublication::Unknown);
         let now = self.host.now_ms();
         self.transaction(|protocol| super::take_due(protocol, now))
+    }
+
+    /// Only a successful, idempotent Home deletion retires a release timer.
+    pub async fn release_images(&self, commands: impl IntoIterator<Item = impl AsRef<str>>) {
+        for command in commands {
+            let command = command.as_ref();
+            if let Err(error) = self.host.delete_command_images(command).await {
+                self.host.report(&format!("line image release: {error}"));
+            } else if let Err(error) = self.transaction(|protocol| {
+                protocol.cancel_timer(super::LocalTimerKind::ImageRelease, command)
+            }) {
+                self.host
+                    .report(&format!("line image acknowledgement: {error}"));
+            }
+        }
     }
 
     /// The running turn's control when its cancellation was requested and
@@ -979,9 +997,7 @@ impl<H: LineHost> LineActor<H> {
             self.publish_feed().await?;
         }
         let now = self.host.now_ms();
-        if self.transaction(|protocol| super::withdraw_unstarted(protocol, &command, now))? {
-            self.host.delete_command_images(&command);
-        }
+        self.transaction(|protocol| super::withdraw_unstarted(protocol, &command, now))?;
         Ok(Step::Progress)
     }
 
@@ -1316,12 +1332,15 @@ impl<H: LineHost> LineActor<H> {
                 .report("line steer rejected without a durable receipt");
             return;
         }
-        if let Err(error) =
-            self.transaction(|protocol| super::mark_steer_applied(protocol, command))
-        {
+        if let Err(error) = self.transaction(|protocol| {
+            super::mark_steer_applied(protocol, command)?;
+            protocol.set_timer(
+                super::LocalTimerKind::ImageRelease,
+                command,
+                self.host.now_ms(),
+            )
+        }) {
             self.host.report(&format!("line mark steer: {error}"));
-        } else {
-            self.host.delete_command_images(command);
         }
     }
 
@@ -1680,6 +1699,13 @@ impl<H: LineHost> LineActor<H> {
                 super::jobs::watch_running(protocol, running, now)?;
             }
             super::settle_turn(protocol, command, turn)?;
+            // Try before releasing the idle activation. Only a failure or
+            // reset should need to wake the line again for cleanup.
+            protocol.set_timer(
+                super::LocalTimerKind::ImageRelease,
+                command,
+                now + super::DRIVE_INTERVAL_MS,
+            )?;
             if let Some(at) = release
                 && !super::runner::busy(protocol)?
             {
@@ -1687,7 +1713,7 @@ impl<H: LineHost> LineActor<H> {
             }
             Ok(())
         })?;
-        self.host.delete_command_images(command);
+        self.release_images([command]).await;
         self.reclaim().await;
         Ok(Step::Progress)
     }

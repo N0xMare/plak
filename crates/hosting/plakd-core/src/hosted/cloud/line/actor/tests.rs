@@ -30,6 +30,7 @@ struct FakeHost {
     flush_wakes: Cell<u32>,
     alarm_writes: Cell<u32>,
     deleted_images: RefCell<Vec<String>>,
+    fail_release: Cell<bool>,
     now: Cell<i64>,
     configures: Cell<u32>,
     /// Deliveries left to fail.
@@ -121,8 +122,17 @@ impl LineHost for FakeHost {
         self.alarm_writes.set(self.alarm_writes.get() + 1);
     }
 
-    fn delete_command_images(&self, command: &str) {
-        self.deleted_images.borrow_mut().push(command.to_owned());
+    fn delete_command_images<'a>(
+        &'a self,
+        command: &'a str,
+    ) -> LocalFuture<'a, std::result::Result<(), HostError>> {
+        Box::pin(async move {
+            if self.fail_release.replace(false) {
+                return Err("home unavailable".into());
+            }
+            self.deleted_images.borrow_mut().push(command.to_owned());
+            Ok(())
+        })
     }
 
     fn report(&self, _: &str) {}
@@ -171,6 +181,7 @@ fn actor_with(
         flush_wakes: Cell::new(0),
         alarm_writes: Cell::new(0),
         deleted_images: RefCell::default(),
+        fail_release: Cell::new(false),
         now: Cell::new(100),
         configures: Cell::new(0),
         failing: Cell::new(0),
@@ -192,8 +203,8 @@ fn actor_with(
     actor
 }
 
-#[test]
-fn only_a_recorded_steer_rejection_consumes_the_prompt_and_images() {
+#[tokio::test]
+async fn only_a_recorded_steer_rejection_consumes_the_prompt_and_images() {
     let actor = actor(oneshot::channel().1);
     actor
         .transaction(|tx| super::super::queue_line_steer(tx, "steer", "keep me", 100))
@@ -205,6 +216,10 @@ fn only_a_recorded_steer_rejection_consumes_the_prompt_and_images() {
     };
     actor.settle_steer("steer", CommandAckDisposition::Rejected, None);
     assert_eq!(pending()[0].text, "keep me");
+    assert_eq!(
+        actor.take_alarm().unwrap().release_images,
+        Vec::<String>::new()
+    );
     assert!(actor.host.deleted_images.borrow().is_empty());
     actor.settle_steer(
         "steer",
@@ -212,7 +227,21 @@ fn only_a_recorded_steer_rejection_consumes_the_prompt_and_images() {
         Some(FeedSeq::new(7)),
     );
     assert_eq!(pending(), Vec::new());
+    actor.host.fail_release.set(true);
+    actor
+        .release_images(actor.take_alarm().unwrap().release_images)
+        .await;
+    assert!(actor.host.deleted_images.borrow().is_empty());
+    actor.host.now.set(30_000);
+    actor
+        .release_images(actor.take_alarm().unwrap().release_images)
+        .await;
     assert_eq!(*actor.host.deleted_images.borrow(), ["steer"]);
+    actor.host.now.set(60_000);
+    assert_eq!(
+        actor.take_alarm().unwrap().release_images,
+        Vec::<String>::new()
+    );
 }
 
 #[test]

@@ -2136,7 +2136,16 @@ fn a_delete_drops_only_the_followups_a_paused_drain_holds() {
     publish(&line, 2, terminal_fact("cmd-1"));
     assert!(line.tx(|p| settle_turn(p, "cmd-1", Some("turn-1"))));
     assert!(line.state().paused);
+    assert_eq!(
+        line.tx(|p| take_due(p, 10)).release_images,
+        Vec::<String>::new()
+    );
     assert!(line.tx(|p| edit_queue(p, &QueueEdit::DiscardHeld, 11)));
+    line.restart(12);
+    assert_eq!(
+        line.tx(|p| take_due(p, 12)).release_images,
+        ["cmd-2", "cmd-3"]
+    );
     assert_eq!(queued(&line), Vec::<(String, u64, String)>::new());
     assert!(line.state().turn.is_none());
     let withdrawn: Vec<Value> = line

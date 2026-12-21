@@ -20,6 +20,8 @@ pub enum LocalTimerKind {
     IdleRelease,
     /// Run retention or garbage collection.
     Retention,
+    /// Release one consumed or withdrawn command's images in Home.
+    ImageRelease,
     /// Sweep expired browser socket credentials.
     SocketExpiry,
     /// Resume or keep alive a line's unsettled work.
@@ -38,6 +40,7 @@ impl LocalTimerKind {
             Self::ChildStart => "child_start",
             Self::IdleRelease => "idle_release",
             Self::Retention => "retention",
+            Self::ImageRelease => "image_release",
             Self::SocketExpiry => "socket_expiry",
             Self::LineDrive => "line_drive",
             Self::VcsStep => "vcs_step",
@@ -52,6 +55,7 @@ impl LocalTimerKind {
             "child_start" => Ok(Self::ChildStart),
             "idle_release" => Ok(Self::IdleRelease),
             "retention" => Ok(Self::Retention),
+            "image_release" => Ok(Self::ImageRelease),
             "socket_expiry" => Ok(Self::SocketExpiry),
             "line_drive" => Ok(Self::LineDrive),
             "vcs_step" => Ok(Self::VcsStep),
@@ -106,7 +110,17 @@ pub(super) const SCHEMA: &[(&str, &str)] = &[
 ];
 
 pub(super) fn rebuild(tx: &impl Sql, generation: u64, now: i64) -> Result<()> {
-    tx.run("DELETE FROM object_protocol_timer", &[])?;
+    // Image releases are themselves the durable work record. Unlike the
+    // drive timer they cannot be inferred from the remaining queue.
+    let release = Text(LocalTimerKind::ImageRelease.name());
+    tx.run(
+        "DELETE FROM object_protocol_timer WHERE kind<>?1",
+        &[release],
+    )?;
+    tx.run(
+        "UPDATE object_protocol_timer SET generation=?1",
+        &[U64(generation)],
+    )?;
     tx.run(
         "INSERT INTO object_protocol_timer
          SELECT ?1,dst,?2,?3,ack+1 FROM object_protocol_outbound WHERE ack<last_seq",

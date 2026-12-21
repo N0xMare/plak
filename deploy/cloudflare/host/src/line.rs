@@ -73,8 +73,8 @@ extern "C" {
     fn settings_at(this: &LinePlatform, revision: f64) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, catch, js_name = commandImages)]
     fn command_images(this: &LinePlatform, command_id: &str) -> Result<Promise, JsValue>;
-    #[wasm_bindgen(method, js_name = deleteCommandImages)]
-    fn delete_command_images(this: &LinePlatform, command_id: &str);
+    #[wasm_bindgen(method, catch, js_name = deleteCommandImages)]
+    fn delete_command_images(this: &LinePlatform, command_id: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, js_name = recordUsage)]
     fn record_usage(this: &LinePlatform, event: &str);
     #[wasm_bindgen(method, js_name = indexHistory)]
@@ -542,8 +542,20 @@ impl LineHost for Host {
         })
     }
 
-    fn delete_command_images(&self, command_id: &str) {
-        self.platform.delete_command_images(command_id);
+    fn delete_command_images<'a>(
+        &'a self,
+        command_id: &'a str,
+    ) -> LocalFuture<'a, Result<(), HostError>> {
+        Box::pin(async move {
+            let promise = self
+                .platform
+                .delete_command_images(command_id)
+                .map_err(|_| host_error("command image release refused"))?;
+            JsFuture::from(promise)
+                .await
+                .map_err(|_| host_error("command image release failed"))?;
+            Ok(())
+        })
     }
 
     fn record_usage(&self, event: &plakd_core::home::UsageEvent) {
@@ -833,6 +845,12 @@ impl LineObject {
     /// Claims due timers, then drives and delivers in the background.
     pub fn alarm(&self) -> Result<(), JsError> {
         let work = self.actor.take_alarm().map_err(js_error)?;
+        if !work.release_images.is_empty() {
+            let actor = self.actor.clone();
+            background(self.actor.clone(), self.runtime.clone(), async move {
+                actor.release_images(work.release_images).await;
+            });
+        }
         let actor = self.actor.clone();
         background(self.actor.clone(), self.runtime.clone(), async move {
             if work.renew {

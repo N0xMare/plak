@@ -488,7 +488,7 @@ pub fn admit<S: Sql>(tx: &S, id: String, now: i64) -> Result<Object> {
     if state(&protocol)?.is_some_and(|state| state.unsettled()) {
         protocol.set_timer(LocalTimerKind::LineDrive, DRIVE, now)?;
     }
-    // Admission drops every local timer; jobs that outlived the last turn
+    // Admission drops the job timer; jobs that outlived the last turn
     // are watched again at once.
     if !runner::host(&protocol)?.watched.is_empty() {
         runner::arm_job_watch(&protocol, now)?;
@@ -2436,6 +2436,7 @@ fn withdraw_queued<S: Sql>(
     let tx = protocol.sql();
     tx.run("DELETE FROM line_turn WHERE command=?1", &[Text(id)])?;
     tx.run("DELETE FROM line_queue WHERE command=?1", &[Text(id)])?;
+    protocol.set_timer(LocalTimerKind::ImageRelease, id, now)?;
     let request = TreeRequest::QueueWithdrawn {
         line: state.line.clone(),
         command: id.to_owned(),
@@ -2728,6 +2729,8 @@ pub struct AlarmWork {
     pub job_watch: bool,
     /// Destinations whose outbox should be delivered.
     pub redeliver: Vec<String>,
+    /// Commands whose staged attachments Home can reclaim.
+    pub release_images: Vec<String>,
 }
 
 /// Claims due timers. A due drive timer is consumed and, while the line is
@@ -2740,6 +2743,13 @@ pub fn take_due<S: Sql>(protocol: &ObjectTransaction<'_, S>, now: i64) -> Result
     for timer in protocol.due_timers(now, 64)? {
         match &timer.effect {
             super::DueTimer::Redelivery { dst, .. } => work.redeliver.push(dst.clone()),
+            super::DueTimer::Local {
+                kind: LocalTimerKind::ImageRelease,
+                key,
+            } => {
+                protocol.set_timer(LocalTimerKind::ImageRelease, key, now + DRIVE_INTERVAL_MS)?;
+                work.release_images.push(key.clone());
+            }
             super::DueTimer::Local {
                 kind: LocalTimerKind::LineDrive,
                 ..

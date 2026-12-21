@@ -934,10 +934,8 @@ export class Home extends DurableObject {
     /** Internal Line RPC: reclaim staged image blobs after a command settles. */
     async deleteCommandImages(commandId) {
         const admission = await this.#ready;
-        if (admission.kind !== "admitted" || typeof commandId !== "string" || !commandId) return;
-        try {
-            this.#activation.delete_command_images(commandId);
-        } catch { /* best-effort cleanup */ }
+        if (admission.kind !== "admitted") throw new Error("home is not admitted");
+        this.#activation.delete_command_images(commandId);
     }
 
     /**

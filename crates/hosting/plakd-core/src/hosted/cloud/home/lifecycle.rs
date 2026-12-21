@@ -97,6 +97,11 @@ pub(super) const CONTROL_REPLAY_MS: i64 = 86_400_000;
 fn purge_tree(tx: &impl Sql, tree_key: &str) -> Result<()> {
     let tree_id = tree_key.strip_prefix("tree:").unwrap_or(tree_key);
     tx.run(
+        "DELETE FROM home_blob WHERE command_id IN
+         (SELECT request_id FROM home_stop_session WHERE instr(request,?1)=1)",
+        &[Text(&format!("{tree_key}:"))],
+    )?;
+    tx.run(
         "INSERT INTO home_directory VALUES(?1,?2,NULL)
          ON CONFLICT(tree) DO UPDATE SET revision=excluded.revision,row=NULL",
         &[Text(tree_key), super::super::sql::Bind::U64(u64::MAX)],

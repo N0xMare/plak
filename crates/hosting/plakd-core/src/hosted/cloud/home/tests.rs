@@ -1036,6 +1036,69 @@ fn settled_control_fences_age_out_instead_of_filling_the_registry() {
 }
 
 #[test]
+fn deleting_one_session_releases_only_its_accepted_images() {
+    let db = database();
+    let home = Home::open(&db, "home-id", 0).unwrap();
+    let other = "00000000-0000-4000-8000-000000000006";
+    operation(&db, &home, |tx| {
+        tx.put_settings(0, &settings(&["browser"]))?;
+        let images = [StagedImageInput {
+            name: "shot.png".into(),
+            media_type: "image/png".into(),
+            bytes: b"\x89PNG\r\n\x1a\n".to_vec(),
+        }];
+        for (tree, session, id) in [(TREE, REQUEST, STOP), (OTHER_TREE, SESSION, other)] {
+            created_session(&tx, tree, session, 1)?;
+            let request = SubmitSession {
+                request_id: id.into(),
+                tree_id: tree.into(),
+                text: "held".into(),
+                mode: SubmitMode::FollowUp,
+                target_turn_id: None,
+                has_images: true,
+                images_digest: None,
+            };
+            let submit =
+                || tx.submit_session_with_images(&identity("browser"), &request, &images, 1);
+            assert_eq!(submit()?, SessionStop::Reserved);
+            let frame = tx.protocol().pending(&format!("tree:{tree}"), 1)?.remove(0);
+            tx.settle_delivery(
+                &Receipt {
+                    proto: frame.proto,
+                    admitted_revision: 1,
+                    stream: frame.stream,
+                    seq: frame.seq,
+                    msg_id: frame.msg_id,
+                    settlement: Settlement::Applied(json!(id)),
+                },
+                2,
+            )?;
+            assert!(matches!(
+                submit()?,
+                SessionStop::Settled {
+                    outcome: super::super::tree::ControlReply::Accepted
+                }
+            ));
+        }
+        Ok(())
+    });
+    let home = Home::open(&db, "ignored", 3).unwrap();
+    operation(&db, &home, |tx| {
+        tx.sweep(365 * 86_400_000)?;
+        assert_eq!(tx.read_command_images(STOP)?.len(), 1);
+        assert!(matches!(
+            tx.delete_session(REQUEST, 365 * 86_400_000)?,
+            LifecycleResult::Deleted { .. }
+        ));
+        tx.finish_cleanup(TREE)?;
+        tx.sweep(730 * 86_400_000)?;
+        assert_eq!(tx.read_command_images(STOP)?, []);
+        assert_eq!(tx.read_command_images(other)?.len(), 1);
+        Ok(())
+    });
+}
+
+#[test]
 fn deleting_a_session_drops_the_rows_only_it_needed() {
     let db = database();
     let home = Home::open(&db, "home-id", 0).unwrap();

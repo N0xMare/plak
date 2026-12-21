@@ -726,12 +726,7 @@ export class Line extends DurableObject {
                 if (typeof reply !== "string") throw new Error("invalid commandImages reply");
                 return reply;
             },
-            deleteCommandImages: commandId => {
-                if (!env.HOME || !commandId) return;
-                this.ctx.waitUntil(
-                    objectStub(env.HOME, "home").deleteCommandImages(commandId).catch(() => {}),
-                );
-            },
+            deleteCommandImages: async commandId => objectStub(env.HOME, "home").deleteCommandImages(commandId),
             recordUsage: event => {
                 if (!env.HOME) return;
                 try {
