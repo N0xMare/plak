@@ -134,7 +134,8 @@ pub fn history_tools() -> [(&'static str, String, Value); 4] {
                  cost_micros, recorded_at); and the FTS5 table home_history_fts(tree, turn_id, \
                  role, text) whose rowid is history_turns_v.id. Times are Unix milliseconds. \
                  At most {MAX_QUERY_BYTES} bytes, one statement, no parameters, no recursive \
-                 CTEs; returns at most 200 rows."
+                 CTEs; returns at most 200 rows. Each SELECT may scan or search a non-unique \
+                 key once; other joins must look up a complete unique key."
             ),
             schema(
                 json!({ "sql": { "type": "string", "minLength": 1, "maxLength": MAX_QUERY_BYTES } }),

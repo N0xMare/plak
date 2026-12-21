@@ -154,6 +154,7 @@ fn owner_can_replace_settings_with_obsolete_template_spellings() {
             &[U64(5), Text(&old.to_string())],
         )?;
         assert!(tx.settings().is_err());
+        assert_eq!(tx.stored_settings()?, (5, Some(old.to_string())));
         let clean = settings(&["keep"]);
         assert!(matches!(tx.put_settings(4, &clean)?, SettingsUpdate::Stale));
         assert!(matches!(tx.put_settings(5, &clean)?,

@@ -89,22 +89,25 @@ pub enum PairingProof {
 }
 
 impl<S: Sql> HomeTransaction<'_, S> {
+    /// Owner inspection must work even when a previous settings codec is obsolete.
+    pub fn stored_settings(&self) -> Result<(u64, Option<String>)> {
+        Ok(self
+            .object
+            .sql()
+            .optional(
+                "SELECT revision,document FROM home_settings ORDER BY revision DESC LIMIT 1",
+                &[],
+                |row| Ok((row.u64(0)?, Some(row.text(1)?.to_owned()))),
+            )?
+            .unwrap_or_default())
+    }
+
     /// Read the settings snapshot; the unconfigured home starts at revision 0.
     pub fn settings(&self) -> Result<SettingsSnapshot> {
-        let current = self.object.sql().optional(
-            "SELECT revision,document FROM home_settings ORDER BY revision DESC LIMIT 1",
-            &[],
-            |row| Ok((row.u64(0)?, row.text(1)?.to_owned())),
-        )?;
-        if let Some((revision, document)) = current {
-            return Ok(SettingsSnapshot {
-                revision,
-                document: Some(serde_json::from_str(&document)?),
-            });
-        }
+        let (revision, document) = self.stored_settings()?;
         Ok(SettingsSnapshot {
-            revision: 0,
-            document: None,
+            revision,
+            document: document.as_deref().map(serde_json::from_str).transpose()?,
         })
     }
 

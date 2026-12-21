@@ -64,6 +64,10 @@ export class Home extends inspectable(WorkerHome) {
             agent: { id: "a".repeat(128), mark } });
         return { tag, bytes: new TextEncoder().encode(JSON.stringify(state)).byteLength };
     }
+    primeLegacySettings(text) {
+        this.ctx.storage.sql.exec("UPDATE home_settings SET document=? WHERE revision=(SELECT max(revision) FROM home_settings)", text);
+    }
+
     primeRunner() {
         this.ctx.storage.transactionSync(() => this.ctx.storage.sql.exec(
             "INSERT INTO home_runner_pin VALUES(?,?,?)", "remote", pin.machine, JSON.stringify(pin),
@@ -372,6 +376,11 @@ async function homeInitial(env) {
     check((await put("1", mutate)).status === 400, "settings cannot change the runner pin");
     check((await home.readPin()).runner_key === pin.runner_key, "runner pin survived refusal");
     check((await put("0", settings([]))).status === 412, "stale settings CAS");
+    const legacy = JSON.stringify({ ...settings([browser().principal]), obsolete: true }, null, 2);
+    await home.primeLegacySettings(legacy);
+    const stored = await home.admin(owner(), get, null);
+    check(stored.status === 200 && stored.headers.get("etag") === '"1"' && await stored.text() === legacy,
+        "owner can inspect the exact obsolete document and revision before replacement");
     const second = await put("1", settings([browser().principal, "revoked-next"]));
     check(second.status === 204 && second.headers.get("etag") === '"2"', "next settings revision");
 
@@ -1169,16 +1178,24 @@ export const history = {
         check(page?.turns?.length === 1 && page.turns[0].role === "assistant", "sessions_read pages");
 
         const query = sql => historyTool(home, "sessions_query", { sql });
-        const joined = (await query("SELECT s.session_id, count(t.id) AS n FROM sessions_v s JOIN history_turns_v t "
-            + "ON t.tree = s.tree WHERE s.workspace LIKE '/hist/%' GROUP BY s.tree ORDER BY s.tree;")).ok;
+        // Filter turns so SQLite scans them and looks up each session by primary key.
+        const join = "FROM sessions_v s JOIN history_turns_v t ON t.tree = s.tree WHERE t.tree LIKE 'tree:hist-%'";
+        const joined = (await query(`SELECT s.session_id, count(t.id) AS n ${join} GROUP BY s.session_id ORDER BY s.session_id;`)).ok;
         check(JSON.stringify(joined?.columns) === '["session_id","n"]'
             && JSON.stringify(joined.rows) === '[["hist-a",3],["hist-b",1]]' && joined.truncated === false,
             "sessions_query joins the views: " + JSON.stringify(joined));
+        const recent = (await query(`SELECT t.created_at ${join} ORDER BY t.created_at DESC LIMIT 20`)).ok;
+        check(JSON.stringify(recent?.rows) === '[[20],[13],[11],[10]]', "sessions_query sorts a primary-key join");
+        const counts = (await query("SELECT count(*) FROM sessions_v WHERE workspace LIKE '/hist/%' "
+            + "UNION ALL SELECT count(*) FROM history_turns_v WHERE tree LIKE 'tree:hist-%'")).ok;
+        check(JSON.stringify(counts?.rows) === '[[2],[4]]', "sessions_query bounds each UNION ALL arm separately");
         const fts = (await query("select t.turn_id from home_history_fts join history_turns_v t "
             + "on t.id = home_history_fts.rowid where home_history_fts match 'cookie'")).ok;
         check(JSON.stringify(fts?.rows) === '[["t1"]]', "sessions_query over FTS5");
         for (const attack of [
             "SELECT count(*) FROM history_turns_v a, history_turns_v b, history_turns_v c",
+            "SELECT count(*) FROM history_turns_v a JOIN history_turns_v b USING(tree) JOIN history_turns_v c USING(tree)",
+            "SELECT count(*) FROM history_turns_v a JOIN history_turns_v b USING(role) JOIN history_turns_v c USING(role)",
             "WITH home_settings AS (SELECT 1 AS harmless) SELECT * FROM home_settings",
             "SELECT * FROM home_settings",
             "SELECT pin FROM home_runner_pin",

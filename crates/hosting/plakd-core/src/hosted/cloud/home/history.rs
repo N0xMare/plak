@@ -654,7 +654,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
             {
                 return Ok(HistoryToolReply::refused(
                     "query_refused",
-                    "use indexed joins without temporary sorting",
+                    "allow at most one scan or non-unique search per SELECT; join on complete unique keys",
                 ));
             }
             QueryOutcome::Rows { .. } => {}

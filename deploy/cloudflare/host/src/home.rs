@@ -225,6 +225,11 @@ impl HomeActivation {
         encode(&json!({"revision": settings.revision.to_string(), "document": settings.document}))
     }
 
+    pub fn stored_settings(&self) -> JsResult<String> {
+        let (revision, text) = self.run(|home| home.stored_settings())?;
+        encode(&json!({"revision": revision.to_string(), "text": text}))
+    }
+
     pub fn settings_at(&self, revision: u64) -> JsResult<String> {
         encode(&self.run(|home| home.settings_at(revision))?)
     }

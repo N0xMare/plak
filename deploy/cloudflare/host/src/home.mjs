@@ -498,8 +498,8 @@ export class Home extends DurableObject {
         if (!HomeActivation.is_owner(verified, owner, now())) return { kind: "refused" };
         switch (operation.kind) {
             case "getSettings": {
-                const snapshot = JSON.parse(this.#activation.settings());
-                return Response.json(snapshot.document, { headers: etag(snapshot.revision) });
+                const { revision, text } = JSON.parse(this.#activation.stored_settings());
+                return new Response(text ?? "null", { headers: { ...etag(revision), "content-type": "application/json" } });
             }
             case "putSettings": {
                 if (!validRevision(operation.expectedRevision)) return response(428);

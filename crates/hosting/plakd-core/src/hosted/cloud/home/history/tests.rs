@@ -465,13 +465,18 @@ fn retention_prunes_the_oldest_rows_from_both_tables() {
 }
 
 #[test]
-fn query_refuses_cartesian_aggregates_and_join_sorts_before_execution() {
+fn query_refuses_cartesian_and_non_unique_joins_before_execution() {
     let (db, home) = seeded();
     for sql in [
         "SELECT count(*) FROM history_turns_v a, history_turns_v b, history_turns_v c",
         "SELECT count(*) FROM history_turns_v a CROSS JOIN history_turns_v b",
         "SELECT count(*) FROM history_turns_v a CROSS JOIN history_turns_v b WHERE a.id > 0",
-        "SELECT a.id FROM history_turns_v a JOIN history_turns_v b ON b.id=a.id ORDER BY b.text",
+        "SELECT count(*) FROM history_turns_v a JOIN history_turns_v b USING(tree)",
+        "SELECT count(*) FROM history_turns_v a JOIN history_turns_v b USING(role)",
+        "SELECT count(*) FROM history_turns_v a JOIN history_turns_v b USING(tree) JOIN history_turns_v c USING(tree)",
+        "SELECT count(*) FROM history_turns_v a JOIN history_turns_v b USING(role) JOIN history_turns_v c USING(role)",
+        "SELECT a.tree FROM history_turns_v a WHERE EXISTS (SELECT 1 FROM history_turns_v b \
+         WHERE b.role=a.role UNION ALL SELECT 1)",
     ] {
         assert_eq!(refused(query(&db, &home, sql)), "query_refused", "{sql}");
     }
@@ -481,6 +486,12 @@ fn query_refuses_cartesian_aggregates_and_join_sorts_before_execution() {
         "SELECT count(*) FROM history_turns_v a JOIN history_turns_v b ON b.id=a.id",
     );
     assert_eq!(ok(indexed)["rows"], json!([[4]]));
+    let unique = query(
+        &db,
+        &home,
+        "SELECT count(*) FROM history_turns_v a JOIN history_turns_v b USING(tree,turn_id,ord)",
+    );
+    assert_eq!(ok(unique)["rows"], json!([[4]]));
 }
 
 #[test]
@@ -489,10 +500,21 @@ fn query_reads_the_allowlisted_views_with_row_and_byte_caps() {
     let rows = |sql: &str| ok(query(&db, &home, sql));
     let joined = rows(
         "SELECT s.session_id, count(t.id) AS turns FROM sessions_v s \
-         JOIN history_turns_v t ON t.tree = s.tree GROUP BY s.tree ORDER BY s.tree;",
+         JOIN history_turns_v t ON t.tree = s.tree GROUP BY s.session_id ORDER BY s.session_id;",
     );
     assert_eq!(joined["columns"], json!(["session_id", "turns"]));
     assert_eq!(joined["rows"], json!([["alpha", 3], ["beta", 1]]));
+    let recent = rows(
+        "SELECT s.session_id, t.created_at FROM sessions_v s JOIN history_turns_v t \
+         ON t.tree = s.tree ORDER BY t.created_at DESC LIMIT 20",
+    );
+    assert_eq!(
+        recent["rows"],
+        json!([["beta", 20], ["alpha", 13], ["alpha", 11], ["alpha", 10]])
+    );
+    let counts =
+        rows("SELECT count(*) FROM sessions_v UNION ALL SELECT count(*) FROM history_turns_v");
+    assert_eq!(counts["rows"], json!([[2], [4]]));
     let fts = rows(
         "select t.turn_id from home_history_fts join history_turns_v t \
          on t.id = home_history_fts.rowid where home_history_fts match 'cookie'",

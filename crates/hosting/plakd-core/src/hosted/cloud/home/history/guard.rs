@@ -19,35 +19,45 @@ pub const ALLOWED_RELATIONS: [&str; 4] = [
 /// Relation references (including subqueries and `VALUES`) one query may make.
 const MAX_RELATIONS: usize = 6;
 
-/// SQLite reports a full index walk as SCAN too. Only SEARCH narrows a
-/// loop, and a range lookup inside another loop can still visit every row.
+/// Each compound arm may walk one relation. Sorting its output is safe
+/// when every other loop looks up at most one row.
 pub(super) fn bounded_plan(rows: &[Vec<serde_json::Value>]) -> bool {
-    let mut scans = 0;
-    let mut loops = 0;
-    let mut sorts = false;
+    let mut compound = None;
+    let mut walking = false;
     for row in rows {
         let Some(detail) = row.get(3).and_then(serde_json::Value::as_str) else {
             return false;
         };
-        if detail.starts_with("SCAN ") {
-            scans += 1;
-            loops += 1;
-        } else if detail.starts_with("SEARCH ") {
-            if !detail.contains("=?") {
-                if loops > 0 {
-                    return false;
-                }
-                scans += 1;
+        // A correlated compound subquery must not reset the outer loop's budget.
+        if row[1] == 0 && (detail == "COMPOUND QUERY" || detail.starts_with("MERGE (")) {
+            compound = Some(&row[0]);
+        } else if compound == Some(&row[1]) {
+            walking = false;
+        } else if detail.starts_with("SCAN ")
+            || (detail.starts_with("SEARCH ") && !unique_lookup(detail))
+        {
+            if walking {
+                return false;
             }
-            // sessions_v's own one-to-one override lookup adds no fan-out.
-            if detail != "SEARCH o USING PRIMARY KEY (tree=?) LEFT-JOIN" {
-                loops += 1;
-            }
-        } else if detail.contains("TEMP B-TREE") {
-            sorts = true;
+            walking = true;
         }
     }
-    !rows.is_empty() && scans <= 1 && !(loops > 1 && sorts)
+    !rows.is_empty()
+}
+
+// SQLite also uses the unique history index for non-unique prefix searches.
+fn unique_lookup(detail: &str) -> bool {
+    let detail = detail.strip_suffix(" LEFT-JOIN").unwrap_or(detail);
+    matches!(
+        detail.rsplit_once(" USING ").map(|(_, access)| access),
+        Some(
+            "PRIMARY KEY (tree=?)"
+                | "PRIMARY KEY (id=?)"
+                | "INTEGER PRIMARY KEY (rowid=?)"
+                | "INDEX sqlite_autoindex_home_history_turn_1 (tree=? AND turn_id=? AND ord=?)"
+                | "COVERING INDEX sqlite_autoindex_home_history_turn_1 (tree=? AND turn_id=? AND ord=?)"
+        )
+    )
 }
 
 /// Wildcard (`*`) projections allowed in one query, preventing column bombs.
