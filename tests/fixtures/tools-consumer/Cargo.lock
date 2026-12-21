@@ -322,11 +322,11 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "plakous-image"
-version = "0.0.7"
+version = "0.0.8"
 
 [[package]]
 name = "plakous-model"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "base64",
  "futures-core",
@@ -343,7 +343,7 @@ dependencies = [
 
 [[package]]
 name = "plakous-tools"
-version = "0.0.7"
+version = "0.0.8"
 dependencies = [
  "base64",
  "filedescriptor",

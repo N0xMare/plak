@@ -44,7 +44,7 @@ puts all three executables in `~/.local/bin` without `sudo`. The host ships
 as source. Use the same release for the host, CLI, gateway and runners.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/N0xMare/plak/v0.0.7/install.sh | PLAK_VERSION=0.0.7 sh
+curl -fsSL https://raw.githubusercontent.com/N0xMare/plak/v0.0.8/install.sh | PLAK_VERSION=0.0.8 sh
 export PATH="$HOME/.local/bin:$PATH"
 ```
 

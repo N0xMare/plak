@@ -166,7 +166,7 @@ Remove obsolete paths rather than add compatibility layers, fallbacks or
 migrations. Unshipped APIs and databases have no compatibility claim.
 
 This build reads runtime format epochs **43 and 44** and writes **44**.
-The latest release, 0.0.7, writes epoch 40. Its sessions cannot cross the
+The previous release, 0.0.7, wrote epoch 40. Its sessions cannot cross the
 epoch-43 cut: the history
 and binding encodings changed (chapter 02 §2.5.1).
 

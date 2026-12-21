@@ -1,12 +1,70 @@
 # Changelog
 
 All notable changes to Plak and Plakous are recorded here. Workspace packages
-share a release version; the vendored Code Mode protocol keeps its upstream
-snapshot version. `0.0.x` releases carry no API, wire or
+share a release version. `0.0.x` releases carry no API, wire or
 persisted-format compatibility promise. Builds recognize the current and
 previous session export envelopes, but settled sessions cross builds only
 when history and binding encodings remain compatible. They cannot cross the
 epoch-43 cut. The credential gateway protocol supports its previous version.
+
+## 0.0.8
+
+### Host, CLI, runner and gateway
+
+- Breaking: `0.0.8` is a declared runtime storage and runner-protocol cut from
+  `0.0.7`. The runtime session store moves to row schema 30 and format epoch 44
+  (reading epochs 43 and 44; epoch 43 is the cut, refusing epoch-42 and older
+  stores untouched). Session export writes version 16, admits version 15 by
+  envelope for transport, and refuses to restore version 15 across the cut.
+  Delete `0.0.7` hosted sessions before deploying `0.0.8`.
+- Breaking: advance the runner protocol to **11**, removing job-retention
+  handoff between runner daemons; mismatched host and runner builds fail with
+  an error naming both protocols and the older side to upgrade. Keep wire
+  protocol 14 with opt-in `v14` client capabilities (session lookup, queue
+  previews, live ordinals, and bounded live and queue views).
+- Flatten the Cloudflare `Home`, `Tree` and `Line` Durable Objects over the
+  shared `plakd-core` host crate (trimming ~880 KB of raw Wasm), persist
+  publication, notification and command-image release debt across retries, add
+  `sessions_query` SQL plan guards (bounding `IN` lists, `OR` chains, joins and
+  multi-probe scans), and let owners replace legacy Home settings while
+  revoking removed principals.
+- Harden `plak-runner` workspaces and daemon lifecycle: add Git conflict mode
+  for `apply_agent_changes`, require conflict-free JJ squash readback matching
+  the merged tree, refuse sealing minted copies whose VCS resolves to the
+  launch root, reclaim locked Git copies without pruning unrelated
+  registrations, hold the runner-home lock across edge uplink reconnects, and
+  handle daemon hangups cleanly.
+- Harden `plak-gateway` custody and admin controls: add `plak-gateway key check`,
+  arbitrate device-login cancellation and expiry atomically against publication,
+  retain attempt capacity while publication completes, reserve local emergency
+  capacity, bound worker waits, fail closed on login/flag/relay persistence
+  errors, and quarantine rotated OAuth refresh grants uniformly (including
+  pre-dispatch sealing for reclaimable SuperGrok claims).
+- Harden `plak` CLI write semantics: exit with code 7 on uncertain writes,
+  retain session-creation IDs without suggesting post-settlement retries,
+  reject blank session prefixes before directory lookup, and decode structured
+  JSON 503 gateway refresh status replies.
+
+### Plakous
+
+- Replace the legacy `src/families` and `src/exchange` provider kernels with a
+  unified transport and attempt-state engine plus a single `OAuthCore`,
+  re-pinning native OAuth contracts to Claude `2.1.353`, Codex `0.179.0` and
+  SuperGrok `1.0.116` and eliminating ~272k net lines across the repository.
+- Redesign the session store around an append-only typed operation row ledger
+  (epochs 43–44, ~6.4x faster 128-turn median and ~10.5x fewer allocations),
+  persisting post-usage observation budgets for crash recovery and retiring
+  in-place durable fork/rebind, retired local-composition decode paths,
+  `ModelResponseAssembler`, `ToolPresentationMode`, and the vendored Codex
+  pragma crate (adapted in place with Apache-2.0 attribution).
+- Add the public scriptable `plakous::faux` provider for deterministic offline
+  embedding, examples and tests.
+- Harden runtime, Code Mode and MCP execution: bound `EventHub` terminal fences
+  and signal structural discontinuities on retired unpublished terminals,
+  serialize native SQLite on the blocking pool, apply Python nested tool
+  budgets to JavaScript cells, preserve uncertainty on Code Mode cancellation,
+  admit full MCP listings alongside deferred packs, and retry nonblocking PTY
+  writes until the deadline or shutdown.
 
 ## 0.0.7
 

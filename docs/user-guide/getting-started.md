@@ -36,7 +36,7 @@ platform. Use the script from the release tag you install, with
 `PLAK_VERSION` set to that release:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/N0xMare/plak/v0.0.7/install.sh | PLAK_VERSION=0.0.7 sh
+curl -fsSL https://raw.githubusercontent.com/N0xMare/plak/v0.0.8/install.sh | PLAK_VERSION=0.0.8 sh
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
