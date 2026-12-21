@@ -1,13 +1,4 @@
 #[cfg(all(feature = "gateway-client", any(feature = "codex", feature = "grok")))]
-mod catalog_share;
-#[cfg(all(feature = "gateway-client", any(feature = "codex", feature = "grok")))]
-mod gateway_reresolve;
-#[cfg(all(
-    feature = "gateway-client",
-    any(feature = "claude", feature = "codex", feature = "grok")
-))]
-mod gateway_routes;
-#[cfg(all(feature = "gateway-client", any(feature = "codex", feature = "grok")))]
 pub use catalog_share::{CatalogKey, CatalogShare, ShareFuture};
 #[cfg(all(feature = "gateway-client", feature = "codex"))]
 pub use gateway_routes::GatewayCodexCatalog;

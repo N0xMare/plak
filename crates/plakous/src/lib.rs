@@ -366,6 +366,15 @@ pub mod subscriptions {
         SubscriptionRequestLimits, TurnScopedSubscriptionRequestGate,
     };
 
+    #[cfg(all(feature = "gateway-client", any(feature = "codex", feature = "grok")))]
+    mod catalog_share;
+    #[cfg(all(feature = "gateway-client", any(feature = "codex", feature = "grok")))]
+    mod gateway_reresolve;
+    #[cfg(all(
+        feature = "gateway-client",
+        any(feature = "claude", feature = "codex", feature = "grok")
+    ))]
+    mod gateway_routes;
     include!("subscriptions/gateway_exports.rs");
     #[cfg(all(feature = "gateway-client", feature = "codex"))]
     mod guidance;

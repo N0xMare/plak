@@ -27,6 +27,8 @@ macro_rules! route {
 
 #[cfg(any(feature = "codex", feature = "grok", feature = "claude"))]
 mod catalog;
+#[cfg(all(feature = "gateway-client", any(feature = "codex", feature = "grok")))]
+mod catalog_share;
 #[cfg(feature = "claude")]
 mod claude;
 #[cfg(feature = "codex")]
@@ -38,6 +40,13 @@ mod credential;
 #[doc(hidden)]
 pub mod custody;
 mod error;
+#[cfg(all(feature = "gateway-client", any(feature = "codex", feature = "grok")))]
+mod gateway_reresolve;
+#[cfg(all(
+    feature = "gateway-client",
+    any(feature = "claude", feature = "codex", feature = "grok")
+))]
+mod gateway_routes;
 include!("subscriptions/gateway_exports.rs");
 #[cfg(feature = "grok")]
 mod grok;

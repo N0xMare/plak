@@ -42,7 +42,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import vcs_listing
-from cargo_diagnostics import compiler_diagnostics
+from cargo_diagnostics import cargo_diagnostic_env, compiler_diagnostics
 
 from plakous_policy import (
     ABOVE_FACADE_LAYERS,
@@ -885,7 +885,14 @@ def check_library_profiles(
     started = time.monotonic()
     profiles = library_compile_commands(package)
     for name, command in profiles:
-        result = subprocess.run(command, cwd=root, text=True, capture_output=True, check=False)
+        result = subprocess.run(
+            command,
+            cwd=root,
+            text=True,
+            capture_output=True,
+            check=False,
+            env=cargo_diagnostic_env(),
+        )
         diagnostics = compiler_diagnostics(result.stdout, result.stderr)
         for diagnostic in diagnostics:
             sys.stderr.write(diagnostic)

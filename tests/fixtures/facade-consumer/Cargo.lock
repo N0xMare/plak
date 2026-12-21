@@ -1045,7 +1045,6 @@ dependencies = [
  "time",
  "tokio",
  "tokio-rustls",
- "tracing",
  "url",
  "uuid",
  "webpki-roots",

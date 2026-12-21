@@ -33,9 +33,11 @@ on a runner can't read the gateway's provider keys:
 
 ## Run Plak
 
-For this checkout, [build all three executables from source](docs/user-guide/getting-started.md#build-from-source).
-The v0.0.7 runner installed below speaks protocol 10, incompatible with this
-host's protocol 11. Use the v0.0.7 host and [matching guide](https://github.com/N0xMare/plak/tree/v0.0.7/docs/user-guide).
+Use the same revision for the host, CLI, gateway, runners and guide: for this
+checkout, [build all three executables from source](docs/user-guide/getting-started.md#build-from-source);
+for a tagged release installed below, deploy the matching tag's host and follow
+that tag's guide (for example, `v0.0.7` runners speak protocol 10 while this
+checkout's host speaks protocol 11).
 
 On Linux x86_64 or Apple Silicon macOS, the tagged [installer](install.sh)
 puts all three executables in `~/.local/bin` without `sudo`. The host ships

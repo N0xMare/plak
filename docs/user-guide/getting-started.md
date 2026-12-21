@@ -23,9 +23,11 @@ Read [persisted versions](../spec/00-overview.md#persisted-versions) and
 
 ## Install the executables
 
-For this checkout, [build from source](#build-from-source). The v0.0.7
-runner speaks protocol 10 and cannot connect to this protocol 11 host.
-For the release below, use the host and [guide from v0.0.7](https://github.com/N0xMare/plak/tree/v0.0.7/docs/user-guide).
+Use the same revision for the host, executables and guide: for this checkout,
+[build from source](#build-from-source); for a tagged release installed below,
+deploy the matching tag's host and follow that tag's guide (for example,
+`v0.0.7` runners speak protocol 10 while this checkout's host speaks protocol
+11).
 
 `install.sh` installs the `plak` command line (see [The `plak` command
 line](cli.md)), `plak-gateway` and `plak-runner` from GitHub Releases for
@@ -71,7 +73,7 @@ With Rust 1.100.0 (pinned by `rust-toolchain.toml`) and a C toolchain:
 ```sh
 git clone https://github.com/N0xMare/plak.git
 cd plak
-cargo build --release --locked -p plak -p plak-gateway -p plak-runner
+CARGO_PROFILE_RELEASE_STRIP=debuginfo cargo build --release --locked -p plak -p plak-gateway -p plak-runner
 ```
 
 From the checkout root in each terminal, run

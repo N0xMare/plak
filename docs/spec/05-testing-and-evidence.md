@@ -128,9 +128,8 @@ files; choose longest-prefix package, shared Cargo/nextest/fixture
 inputs select workspace, standalone MCP test server is a package. No
 Rust inputs selects no parallel work.
 Absent batch base selects `all()`, never the fast base. Install and
-native full ignore batch scope. Add the runtime binary edges
-`tools/gate/changed_packages.py` declares on top of parallel reverse
-deps and follow them transitively. Mac intersects the same scope with
+native full ignore batch scope. Changed-package selection follows Cargo
+reverse dependencies transitively (`rdeps`). Mac intersects the same scope with
 `tools/gate/mac-selection.filter`; empty intersection passes. Shared checks run once on Linux.
 Batch always runs the mandatory tooling subset declared in the runner;
 changes to tool/test/config inputs, unknown scope or unscoped
@@ -276,9 +275,8 @@ and deterministic tests stay parallel; use notifications, settle markers and
 barriers, not sleeps, for ordering.
 
 Serial, durability and install are sequential lanes. Pin reviewed
-thread limits against env overrides. Weighted durability/install
-scale to a bounded host pool. Isolated install families reserve the
-full pool at late priority. Ensure a single partition across named
+thread limits against env overrides. Durability and install run at
+capped lane widths; isolated install families reserve the full lane. Ensure a single partition across named
 profiles; no empty required families. Install is
 unconditionally complete and not batch-scoped. Ignored full soaks run
 one at a time. A wall-clock hang watchdog is not a latency assertion;

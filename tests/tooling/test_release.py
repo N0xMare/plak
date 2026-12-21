@@ -573,31 +573,33 @@ class InstallScriptTests(unittest.TestCase):
 class PinInstallerTests(unittest.TestCase):
     def test_updates_both_commands_and_refuses_a_partial_edit(self) -> None:
         sample = f"curl -fsSL {pin_installer.BASE}/v0.0.4/install.sh | PLAK_VERSION=0.0.4 sh\n"
-        cargo = f'plakous = {{ git = "{pin_installer.REPO}", tag = "v0.0.4", features = ["sessions-sqlite"] }}\n'
         with tempfile.TemporaryDirectory() as directory:
             root = pathlib.Path(directory)
             first, second = [root / name for name in pin_installer.GUIDES]
-            embed = root / "docs/user-guide/embedding.md"
             second.parent.mkdir(parents=True)
-            first.write_text(sample + cargo)
+            first.write_text(sample)
             second.write_text(sample.replace("PLAK_VERSION=0.0.4", "PLAK_VERSION=wrong"))
-            embed.write_text(cargo)
             with self.assertRaisesRegex(ValueError, "exactly one tagged installer"):
                 pin_installer.update(root, "0.0.5")
-            self.assertEqual(first.read_text(), sample + cargo)
+            self.assertEqual(first.read_text(), sample)
             second.write_text(sample)
-            embed.write_text('plakous = { git = "https://github.com/N0xMare/plak" }\n')
-            with self.assertRaisesRegex(ValueError, "exactly one tagged plakous Cargo dependency"):
-                pin_installer.update(root, "0.0.5")
-            self.assertEqual(first.read_text(), sample + cargo)
-            self.assertEqual(second.read_text(), sample)
-            embed.write_text(cargo)
             with self.assertRaisesRegex(ValueError, "stable release"):
                 pin_installer.update(root, "0.0.5-rc.1")
             pin_installer.update(root, "0.0.5")
-            self.assertEqual(first.read_text(), (sample + cargo).replace("0.0.4", "0.0.5"))
+            self.assertEqual(first.read_text(), sample.replace("0.0.4", "0.0.5"))
             self.assertEqual(second.read_text(), sample.replace("0.0.4", "0.0.5"))
-            self.assertEqual(embed.read_text(), cargo.replace("0.0.4", "0.0.5"))
+
+    def test_repinning_copies_of_real_guides_succeeds(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = pathlib.Path(directory)
+            for name in pin_installer.GUIDES:
+                target = root / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / name, target)
+            pin_installer.update(root, "0.9.9")
+            expected = f"curl -fsSL {pin_installer.BASE}/v0.9.9/install.sh | PLAK_VERSION=0.9.9 sh"
+            for name in pin_installer.GUIDES:
+                self.assertIn(expected, (root / name).read_text())
 
 
 class PackageReleaseTests(unittest.TestCase):

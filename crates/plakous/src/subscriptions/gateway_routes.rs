@@ -17,8 +17,8 @@ use std::sync::Arc;
 
 use plakous_model::subscription_limit::TurnScopedSubscriptionRequestGate;
 use plakous_model::{
-    Clock, CompiledProviderConfiguration, ConfiguredLanguageModel, LanguageModel, ModelId, ProviderRouteSelection, RuntimeModelAuthority,
-    SelectedProviderConfiguration, Timestamp,
+    Clock, CompiledProviderConfiguration, ConfiguredLanguageModel, LanguageModel, ModelId,
+    ProviderRouteSelection, RuntimeModelAuthority, SelectedProviderConfiguration, Timestamp,
 };
 use plakous_providers::auth::custody::{
     AccountFacts, Consent, CredentialCustodian, CustodyError, CustodySlot,
@@ -186,9 +186,13 @@ pub fn gateway_route_selection(
     provider: NativeProvider,
     model: &str,
 ) -> Result<ProviderRouteSelection> {
-    let pins = provider.pins().ok_or(GatewaySubscriptionError::Unavailable)?;
-    let model = ModelId::new(model).map_err(|_| GatewaySubscriptionError::Configuration("invalid model id".to_owned()))?;
-    pins.selection(model).ok_or_else(|| GatewaySubscriptionError::Configuration("invalid route pin".to_owned()))
+    let pins = provider
+        .pins()
+        .ok_or(GatewaySubscriptionError::Unavailable)?;
+    let model = ModelId::new(model)
+        .map_err(|_| GatewaySubscriptionError::Configuration("invalid model id".to_owned()))?;
+    pins.selection(model)
+        .ok_or_else(|| GatewaySubscriptionError::Configuration("invalid route pin".to_owned()))
 }
 
 /// The gateway account `account`, once its login accepted the pinned notice

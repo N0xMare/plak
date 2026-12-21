@@ -1,9 +1,18 @@
 """Deny diagnostics without overriding Cargo's target or rustflags resolution."""
 
 import json
+import os
 import re
 import subprocess
 import sys
+
+
+def cargo_diagnostic_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    """Ensure Cargo never colors or suppresses stderr build-script warnings."""
+    merged = dict(os.environ if env is None else env)
+    merged["CARGO_TERM_COLOR"] = "never"
+    merged["CARGO_TERM_QUIET"] = "false"
+    return merged
 
 
 def compiler_diagnostics(stdout: str, stderr: str = "") -> list[str]:
@@ -50,7 +59,12 @@ def macos_unwind_size_note(diagnostic: dict[str, object]) -> bool:
 
 
 if __name__ == "__main__":
-    result = subprocess.run(sys.argv[1:], text=True, capture_output=True)
+    result = subprocess.run(
+        sys.argv[1:],
+        text=True,
+        capture_output=True,
+        env=cargo_diagnostic_env(),
+    )
     sys.stderr.write(result.stderr)
     diagnostics = compiler_diagnostics(result.stdout, result.stderr)
     for message in diagnostics:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -518,6 +519,40 @@ class CommandTests(unittest.TestCase):
             )
             self.assertEqual(dest.read_text(), original)
             self.assertEqual(path.read_text(), original)
+
+    def test_partial_xai_docs_fixture_refuses_drop_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            docs = root / "fixture/xai/docs"
+            docs.mkdir(parents=True)
+            shutil.copy2(FIXTURE / "xai/docs/grok-4.7.md", docs / "grok-4.7.md")
+            registry = root / "models.json"
+            original = census.registry_path(ROOT).read_text()
+            registry.write_text(original)
+            bundle = census.load_fixture(root / "fixture")
+            self.assertIsNone(bundle["xai"]["listed"])
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "tools/dev/api_model_census.py"),
+                    "--provider",
+                    "xai",
+                    "--fixture",
+                    str(root / "fixture"),
+                    "--write",
+                    "--drop-removed",
+                    "--registry",
+                    str(registry),
+                ],
+                cwd=ROOT,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("refusing --drop-removed", result.stderr)
+            self.assertEqual(registry.read_text(), original)
 
 
 if __name__ == "__main__":

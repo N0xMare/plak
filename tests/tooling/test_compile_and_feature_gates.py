@@ -312,6 +312,14 @@ class FacadeProfileTests(unittest.TestCase):
         )
         self.assertEqual(feature_gate.compiler_diagnostics(lint_named_elsewhere), ["warning: x\n"])
 
+    def test_cargo_diagnostic_env_disables_color_and_quiet(self):
+        env = feature_gate.cargo_diagnostic_env(
+            {"CARGO_TERM_COLOR": "always", "CARGO_TERM_QUIET": "true", "PATH": "/usr/bin"}
+        )
+        self.assertEqual(env["CARGO_TERM_COLOR"], "never")
+        self.assertEqual(env["CARGO_TERM_QUIET"], "false")
+        self.assertEqual(env["PATH"], "/usr/bin")
+
     def test_missing_facade_is_an_error(self):
         self.assertEqual(
             feature_gate.check_facade_profiles({}, ROOT),

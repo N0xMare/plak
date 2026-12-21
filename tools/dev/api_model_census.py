@@ -1236,6 +1236,10 @@ def load_fixture(path: Path) -> dict[str, Any]:
         }
     xai = path / "xai"
     if xai.is_dir():
+        listed: list[str] | None = None
+        models_path = xai / "models.json"
+        if models_path.is_file():
+            listed = parse_model_ids(json.loads(models_path.read_text()))
         details = []
         jsonl = xai / "models-per-id.jsonl"
         if jsonl.is_file():
@@ -1257,7 +1261,8 @@ def load_fixture(path: Path) -> dict[str, Any]:
                     raise CensusError(f"xAI page ID does not match {page.stem}")
                 docs[page.stem] = parsed
         observed, conflicts = observe_xai(details, language, docs)
-        listed = [row["id"] for row in details] or list(observed)
+        if listed is None and details:
+            listed = [row["id"] for row in details]
         bundle["xai"] = {"listed": listed, "observed": observed, "notes": conflicts}
     models_dev = path / "models.dev.json"
     if models_dev.is_file():
