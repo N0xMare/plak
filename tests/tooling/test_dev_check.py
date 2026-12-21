@@ -584,7 +584,10 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
             row for row in records if row.get('python') == ['tools/gate/check_features.py']
         )
         standalone = [
-            row for row in records if row.get('args', [])[:3] == ['clippy', '--locked', '-p']
+            row
+            for row in records
+            if row.get('args', [])[:3] == ['clippy', '--locked', '-p']
+            and row['target'] == 'host-triple'
         ]
         self.assertTrue(standalone)
         self.assertNotEqual(features['target_dir'], self.env['CARGO_TARGET_DIR'])
@@ -656,11 +659,16 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
                 'clippy',
                 'clippy',
                 'check',
+                'clippy',
                 'test',
             ],
         )
         self.assertEqual(
-            [c['args'][0:8] for c in calls if c['args'][0] == 'clippy' and '-p' in c['args']],
+            [
+                c['args'][0:8]
+                for c in calls
+                if c['args'][0] == 'clippy' and '-p' in c['args'] and c['target'] == 'host-triple'
+            ],
             [
                 [
                     'clippy',
@@ -801,11 +809,12 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         self.assertEqual(result.returncode, 0, result.stderr)
         for call in calls:
             args = call['args']
-            if args[0] == 'check' and 'wasm32-unknown-unknown' in args:
+            if 'wasm32-unknown-unknown' in args:
                 with self.subTest(args=args):
                     self.assertEqual(args[args.index('--target') + 1], 'wasm32-unknown-unknown')
                     self.assertEqual(call['target'], 'wasm32-unknown-unknown')
-                    self.assertIn('--message-format=json', args)
+                    if args[0] == 'check':
+                        self.assertIn('--message-format=json', args)
                 continue
             if args[0] in {'clippy', 'build', 'check', 'doc', 'test'} or args[:2] == [
                 'nextest',
@@ -822,8 +831,30 @@ with open(os.environ['GATE_VERIFY_CACHE'], 'a') as log:
         wasm = [call for call in calls if self.is_wasm_check(call)]
         self.assertEqual(len(wasm), 1)
         self.assertIn('--message-format=json', wasm[0]['args'])
+        lint = [
+            c['args']
+            for c in calls
+            if c['args'][0] == 'clippy' and c['target'] == 'wasm32-unknown-unknown'
+        ]
+        self.assertEqual(
+            lint,
+            [
+                [
+                    'clippy',
+                    '--locked',
+                    '-p',
+                    'plakous-model',
+                    '--lib',
+                    '--target',
+                    'wasm32-unknown-unknown',
+                    '--',
+                    '-D',
+                    'warnings',
+                ]
+            ],
+        )
         for call in calls:
-            if self.is_wasm_check(call):
+            if call['target'] == 'wasm32-unknown-unknown':
                 self.assertEqual(
                     call['args'][call['args'].index('--target') + 1], 'wasm32-unknown-unknown'
                 )

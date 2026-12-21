@@ -224,7 +224,7 @@ wasm_target_installed() {
 
 run_wasm_portability_checks() {
   local triple="$wasm_portability_target" crates crate feature action
-  local -a feature_args targets
+  local -a args
   if ! wasm_target_installed "$triple"; then
     if [[ "$qual_container" == true ]]; then
       echo "skip ${triple}: the preloaded musl qualification image does not include this rustc target (spec 06 section 7.5)"
@@ -246,14 +246,14 @@ run_wasm_portability_checks() {
   fi
   while read -r crate feature; do
     [[ -n "$crate" ]] || continue
-    feature_args=()
-    if [[ -n "$feature" ]]; then feature_args=(--no-default-features --features "$feature"); fi
-    targets=(--lib)
+    args=(--locked -p "$crate" --lib --target "$triple")
+    if [[ -n "$feature" ]]; then args+=(--no-default-features --features "$feature"); fi
     action=check
     if [[ "$crate" == plakd-cloudflare ]]; then action=build; fi
     echo "== wasm: ${crate}${feature:+/${feature}} (${triple}) =="
     CARGO_BUILD_TARGET="$triple" run_build_denying_warnings \
-      nice -n 5 cargo "$action" --locked -p "$crate" "${targets[@]}" --target "$triple" "${feature_args[@]}" || return 1
+      nice -n 5 cargo "$action" "${args[@]}" || return 1
+    CARGO_BUILD_TARGET="$triple" nice -n 5 cargo clippy "${args[@]}" -- -D warnings || return 1
   done <<<"$crates"
 }
 
@@ -266,8 +266,8 @@ run_static_tree_checks() {
   cargo fmt --all --check || failed=fmt
   # Ruff covers the maintainer Python trees.
   echo "== ruff =="
-  ruff check tools tests/tooling || failed="${failed:+$failed }ruff"
-  ruff format --check tools tests/tooling || failed="${failed:+$failed }ruff-format"
+  ruff check tools tests/tooling deploy/cloudflare/host/*.py || failed="${failed:+$failed }ruff"
+  ruff format --check tools tests/tooling deploy/cloudflare/host/*.py || failed="${failed:+$failed }ruff-format"
   echo "== structure: workspace =="
   python3 tools/gate/check_workspace.py || failed="${failed:+$failed }workspace"
   echo "== structure: Mac-sensitive paths =="
@@ -428,6 +428,7 @@ run_group() {
       echo "== structure: checker tests =="
       PLAK_GATE_INVENTORY=1 \
         python3 tools/gate/run_tooling_tests.py "${tooling_args[@]}" || tooling_status=$?
+      python3 -m unittest discover -s deploy/cloudflare/host -p test_deploy.py || tooling_status=$?
       PLAK_TEST_BINARY="$plak_host" sh deploy/cloudflare/host/tests/offline.sh || binding_status=$?
       return "$((tooling_status ? tooling_status : binding_status))" ;;
     cloudflare)

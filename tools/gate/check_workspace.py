@@ -349,13 +349,7 @@ TRACING_FREE_PACKAGES = ("plakous-agent", "plakous-model")
 FORBIDDEN_NEUTRAL_DEPENDENCY_PARTS = ("anthropic", "gemini", "openai", "openrouter", "xai")
 PROVIDER_NAMES = frozenset({"anthropic", "gemini", "openai", "openrouter", "xai"})
 PRODUCT_ACCOUNT_NAMES = frozenset({"claude", "codex", "grok", "supergrok"})
-PRODUCT_ACCOUNT_NAME_EXEMPTIONS: dict[tuple[str, str], set[str]] = {
-    ("plakous-tools", "src/exposure/projection.rs"): {"codex", "grok", "claude"},
-    ("plakous-tools", "src/exposure/lowering.rs"): {"claude"},
-    ("plakous-tools", "src/exposure/raising.rs"): {"claude", "grok"},
-    ("plakous-tools", "src/capabilities.rs"): {"codex", "grok", "claude"},
-    ("plakous-tools", "src/durable.rs"): {"codex"},
-}
+PRODUCT_ACCOUNT_NAME_EXEMPTIONS: dict[tuple[str, str], set[str]] = {}
 
 COMMIT_TRACE_SOURCE_PREFIXES = {
     "plakous": "src/sessions/store/",
