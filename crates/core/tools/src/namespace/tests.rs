@@ -8,10 +8,6 @@ fn pack(id: &'static str, exposed: &str, slot: &str) -> NamespacePresentation {
     NamespacePresentation::new(PresentationProvider::Pack(id), name(exposed), [name(slot)])
 }
 
-fn names(resolved: &[ToolName]) -> Vec<&str> {
-    resolved.iter().map(ToolName::as_str).collect()
-}
-
 #[test]
 fn distinct_names_resolve_unchanged_in_declaration_order() {
     let resolved = resolve_namespace(&[
@@ -19,17 +15,7 @@ fn distinct_names_resolve_unchanged_in_declaration_order() {
         pack("process", "bash", "plakous_exec"),
     ])
     .expect("no clash");
-    assert_eq!(names(&resolved), ["read", "bash"]);
-}
-
-#[test]
-fn a_different_slot_clash_takes_the_declared_alternate() {
-    let resolved = resolve_namespace(&[
-        pack("orchestration", "wait", "wait_agents"),
-        pack("pi", "wait", "plakous_wait_jobs").with_alternate(name("wait_jobs")),
-    ])
-    .expect("the alternate resolves the clash");
-    assert_eq!(names(&resolved), ["wait", "wait_jobs"]);
+    assert_eq!(resolved, [name("read"), name("bash")]);
 }
 
 #[test]
@@ -49,7 +35,7 @@ fn an_undeclared_clash_fails_with_a_typed_error_naming_both_providers() {
     assert_eq!(
         clash.to_string(),
         "tool name `wait` is presented by pack `plak.product-extensions.v1` and pack `pi` in \
-             one namespace; neither declares an alternate spelling"
+             one namespace; they present different capabilities"
     );
     let error = ToolRuntimeError::from(clash.clone());
     assert_eq!(error.kind(), ToolRuntimeErrorKind::Registration);
@@ -63,37 +49,13 @@ fn an_undeclared_clash_fails_with_a_typed_error_naming_both_providers() {
 }
 
 #[test]
-fn one_capability_presented_twice_is_refused_even_with_an_alternate() {
+fn one_capability_presented_twice_is_refused() {
     let clash = resolve_namespace(&[
         pack("a", "wait", "plakous_wait_jobs"),
-        pack("b", "wait", "plakous_wait_jobs").with_alternate(name("wait_jobs")),
+        pack("b", "wait", "plakous_wait_jobs"),
     ])
     .expect_err("same slot");
     assert_eq!(clash.reason(), NamespaceClashReason::SameSlot);
-}
-
-#[test]
-fn two_alternates_leave_no_owner_and_fail() {
-    let clash = resolve_namespace(&[
-        pack("a", "wait", "one").with_alternate(name("wait_one")),
-        pack("b", "wait", "two").with_alternate(name("wait_two")),
-    ])
-    .expect_err("ambiguous");
-    assert_eq!(clash.reason(), NamespaceClashReason::AmbiguousAlternate);
-}
-
-#[test]
-fn alternates_do_not_chain() {
-    let clash = resolve_namespace(&[
-        pack("a", "wait", "one"),
-        pack("b", "wait", "two").with_alternate(name("wait_jobs")),
-        pack("c", "wait_jobs", "three"),
-    ])
-    .expect_err("the alternate is taken");
-    assert_eq!(clash.name().as_str(), "wait_jobs");
-    assert_eq!(clash.first(), PresentationProvider::Pack("b"));
-    assert_eq!(clash.second(), PresentationProvider::Pack("c"));
-    assert_eq!(clash.reason(), NamespaceClashReason::AlternateTaken);
 }
 
 #[test]

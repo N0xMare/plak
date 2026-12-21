@@ -516,10 +516,9 @@ pub fn compile_over(
             declared.push((pack.id(), entry));
         }
     }
-    let names = resolve_declared(&declared)?;
+    resolve_declared(&declared)?;
     let mut entries = Vec::with_capacity(declared.len());
-    for ((_, mut entry), name) in declared.into_iter().zip(names) {
-        entry.exposed = Arc::from(name.as_str());
+    for (_, entry) in declared {
         entries.push((entry.ordinal(), resolve_entry(&registry, &target, &entry)?));
     }
     let ordered = order_entries(entries);
@@ -544,16 +543,14 @@ pub fn compile_over(
     })
 }
 
-/// Resolves the namespace of declared `(pack id, entry)` pairs and returns
-/// the entries' resolved names in declaration order.
-fn resolve_declared(
-    declared: &[(&'static str, MenuEntry)],
-) -> Result<Vec<ToolName>, ToolRuntimeError> {
+/// Checks the namespace of declared `(pack id, entry)` pairs.
+fn resolve_declared(declared: &[(&'static str, MenuEntry)]) -> Result<(), ToolRuntimeError> {
     let presentations = declared
         .iter()
         .map(|(id, entry)| entry.presentation(PresentationProvider::Pack(id)))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(resolve_namespace(&presentations)?)
+    resolve_namespace(&presentations)?;
+    Ok(())
 }
 
 /// An entry appended after the core menu is callable inside a composition
