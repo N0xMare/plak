@@ -1645,7 +1645,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                 Ok(rows)
             }
         })?;
-        let frame = frames::watch(
+        match frames::watch(
             directory,
             &DirectoryWatch {
                 attachment: watch.attachment,
@@ -1653,8 +1653,11 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                 include_archived: watch.include_archived,
                 changed,
             },
-        )?;
-        Ok((frame.len() <= frames::MAX_DIRECTORY_BYTES).then_some(frame))
+        ) {
+            Ok(frame) => Ok(Some(frame)),
+            Err(WireError::TooLarge) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn publish_watch(&mut self, changed: Option<String>) -> Result<()> {

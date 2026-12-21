@@ -696,13 +696,22 @@ async fn a_late_hello_is_refused_and_closed() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn oversized_directories_refuse_new_watches_and_end_only_the_affected_watch() {
+    check_oversized_directory(6_000).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn watches_over_the_wire_limit_also_detach_or_refuse_without_retry() {
+    check_oversized_directory(36_000).await;
+}
+
+async fn check_oversized_directory(count: usize) {
     let sockets = sockets(json!({"generation":"1"}));
     let watch = request(7, &json!({"op":"watch_sessions","include_archived":true}));
     sockets.route(&0, &watch, false, false).await.unwrap();
     assert_eq!(tags(&sent(&sockets)), [["response"], ["directory"]]);
     sockets
         .run(|home| {
-            for n in 0..6000 {
+            for n in 0..count {
                 let tree = format!("t{n}");
                 home.project_directory(&DirectoryProjection {
                     proto: 1,

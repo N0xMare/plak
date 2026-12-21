@@ -16,7 +16,7 @@ use plakd_wire_types::wire::{
 };
 use serde::Deserialize;
 
-use super::{answer, text};
+use super::{MAX_DIRECTORY_BYTES, answer};
 use crate::hosted::account::AccountRef;
 use crate::hosted::cloud::home::{DirectoryProjection, RunnerPin};
 use crate::hosted::line_settings::default_profile_name;
@@ -146,13 +146,31 @@ pub fn list(
 ) -> Result<String, WireError> {
     let rows = rows(projections, read);
     let frame = answer(id, v14::AnswerV14::Sessions { rows })?;
-    if frame.len() > super::MAX_DIRECTORY_BYTES {
+    if frame.len() > MAX_DIRECTORY_BYTES {
         return super::unavailable(
             id,
             "directory exceeds one frame; filter the list or use session_lookup",
         );
     }
     Ok(frame)
+}
+
+// Stop serde before it allocates a full directory larger than the socket
+// budget. Ordinary one-row deltas need no up-front megabyte allocation.
+struct WatchBuffer(Vec<u8>);
+
+impl std::io::Write for WatchBuffer {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > MAX_DIRECTORY_BYTES - self.0.len() {
+            return Err(std::io::ErrorKind::FileTooLarge.into());
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// On a tombstone, overflow or activation change the binding sends a full
@@ -176,12 +194,21 @@ pub fn watch(
     if !snapshot {
         rows.retain(|row| Some(&row.node.tree_id) == watch.changed.as_ref());
     }
-    text(&v14::HostFrameV14::Directory {
+    let frame = v14::HostFrameV14::Directory {
         attachment: watch.attachment,
         seq: watch.seq,
         snapshot,
         rows,
-    })
+    };
+    let mut buffer = WatchBuffer(Vec::new());
+    serde_json::to_writer(&mut buffer, &frame).map_err(|error| {
+        if error.io_error_kind() == Some(std::io::ErrorKind::FileTooLarge) {
+            WireError::TooLarge
+        } else {
+            WireError::Malformed(error.to_string())
+        }
+    })?;
+    String::from_utf8(buffer.0).map_err(|error| WireError::Malformed(error.to_string()))
 }
 
 /// The relay verdict and last reported roots for one runner pin.
