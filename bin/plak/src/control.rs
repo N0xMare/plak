@@ -530,28 +530,72 @@ fn timing(out: &Out, session: &str, view: &View) {
                 line.push(' ');
                 line.push_str(detail);
             }
-            // A mark that ends a span names its length: the latest opener
-            // before it, of the same tool for a tool call.
-            let opener = match mark.phase {
-                TimingPhase::Configured | TimingPhase::TurnEnded => Some(TimingPhase::Admitted),
-                TimingPhase::ModelDispatched => Some(TimingPhase::ModelQueued),
-                TimingPhase::FirstToken | TimingPhase::ModelEnded => {
-                    Some(TimingPhase::ModelStarted)
-                }
-                TimingPhase::ToolEnded => Some(TimingPhase::ToolStarted),
-                _ => None,
-            };
-            if let Some(opened) = opener.and_then(|opener| {
-                turn.marks[..at].iter().rfind(|open| {
-                    open.phase == opener
-                        && (opener != TimingPhase::ToolStarted || open.detail == mark.detail)
-                })
-            }) {
-                let _ = write!(line, "  ({} ms)", mark.at_ms.saturating_sub(opened.at_ms));
+            if let Some(ms) = span_ms(turn, at) {
+                let _ = write!(line, "  ({ms} ms)");
             }
             out.line(&line);
         }
     }
+}
+
+/// The length of the span the mark at `at` ends: from the latest opener
+/// before it, of the same tool for a tool call. Past an elision the opener
+/// may be among the dropped marks, so a span never pairs with an older one;
+/// `admitted` is always kept.
+fn span_ms(turn: &TurnTiming, at: usize) -> Option<u64> {
+    let mark = &turn.marks[at];
+    let opener = match mark.phase {
+        TimingPhase::Configured | TimingPhase::TurnEnded => TimingPhase::Admitted,
+        TimingPhase::ModelDispatched => TimingPhase::ModelQueued,
+        TimingPhase::FirstToken | TimingPhase::ModelEnded => TimingPhase::ModelStarted,
+        TimingPhase::ToolEnded => TimingPhase::ToolStarted,
+        _ => return None,
+    };
+    let floor = if turn.elided > 0 && at >= TurnTiming::KEPT_HEAD && opener != TimingPhase::Admitted
+    {
+        TurnTiming::KEPT_HEAD
+    } else {
+        0
+    };
+    let mut kept = &turn.marks[floor..at];
+    if opener == TimingPhase::ToolStarted {
+        // An elision can cut through a batch, so the tail counts tool calls
+        // only from its first model phase, where a round begins afresh.
+        if floor > 0 {
+            let round = kept.iter().position(|kept| {
+                matches!(
+                    kept.phase,
+                    TimingPhase::ModelStarted | TimingPhase::ModelEnded
+                )
+            })?;
+            kept = &kept[round..];
+        }
+        // Ends of one tool's overlapping calls cannot be told apart, so none
+        // of them names a length until every call of the overlap has ended.
+        let (mut open, mut overlapped) = (0_usize, false);
+        for kept in kept.iter().filter(|kept| kept.detail == mark.detail) {
+            match kept.phase {
+                TimingPhase::ToolStarted => {
+                    open += 1;
+                    overlapped |= open > 1;
+                }
+                TimingPhase::ToolEnded => {
+                    open = open.saturating_sub(1);
+                    overlapped &= open > 0;
+                }
+                _ => {}
+            }
+        }
+        if open == 0 || overlapped {
+            return None;
+        }
+    }
+    kept.iter()
+        .rfind(|open| {
+            open.phase == opener
+                && (opener != TimingPhase::ToolStarted || open.detail == mark.detail)
+        })
+        .map(|opened| mark.at_ms.saturating_sub(opened.at_ms))
 }
 
 /// Tokens and cost of finished turns. A cost some turns did not report is
@@ -686,4 +730,125 @@ pub async fn agents(out: &Out, host: Option<&str>, args: AgentsArgs) -> Result<E
         out.line(&format!("{verb} {target}"));
     }
     Ok(Exit::Completed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use plakd_wire_types::v14::TurnMark;
+
+    /// Past an elision a closing mark whose opener was dropped names no
+    /// length, rather than one measured from an older span in the kept head.
+    #[test]
+    fn timing_spans_never_pair_across_elided_marks() {
+        let mut turn = TurnTiming::default();
+        let mut push = |phase, at_ms, detail: Option<&str>| {
+            turn.push(TurnMark {
+                phase,
+                at_ms,
+                detail: detail.map(str::to_owned),
+            });
+        };
+        push(TimingPhase::Admitted, 0, None);
+        push(TimingPhase::Configured, 1, None);
+        for cycle in 0..40 {
+            let at = 100 * cycle + 10;
+            push(TimingPhase::ModelStarted, at, None);
+            push(TimingPhase::ModelEnded, at + 20, None);
+            push(TimingPhase::ToolStarted, at + 20, Some("exec"));
+            push(TimingPhase::ToolEnded, at + 25, Some("exec"));
+        }
+        push(TimingPhase::TurnEnded, 4_000, None);
+        let head = TurnTiming::KEPT_HEAD;
+        assert!(turn.elided > 0);
+        assert_eq!(span_ms(&turn, 5), Some(5), "a tool call in the kept head");
+        assert_eq!(turn.marks[head].phase, TimingPhase::ModelEnded);
+        assert_eq!(span_ms(&turn, head), None, "its model start was elided");
+        assert_eq!(turn.marks[head + 2].phase, TimingPhase::ToolEnded);
+        assert_eq!(
+            span_ms(&turn, head + 2),
+            Some(5),
+            "both ends kept after the elision"
+        );
+        assert_eq!(
+            span_ms(&turn, turn.marks.len() - 1),
+            Some(4_000),
+            "the turn from admission"
+        );
+    }
+
+    /// Two overlapping calls of one tool cannot be paired with their ends,
+    /// so neither end names a length; a later call on its own does.
+    #[test]
+    fn overlapping_calls_of_one_tool_name_no_length() {
+        let mark = |phase, at_ms| TurnMark {
+            phase,
+            at_ms,
+            detail: Some("read".to_owned()),
+        };
+        let turn = TurnTiming {
+            marks: vec![
+                TurnMark {
+                    phase: TimingPhase::Admitted,
+                    at_ms: 0,
+                    detail: None,
+                },
+                mark(TimingPhase::ToolStarted, 10),
+                mark(TimingPhase::ToolStarted, 30),
+                mark(TimingPhase::ToolEnded, 40),
+                mark(TimingPhase::ToolEnded, 70),
+                mark(TimingPhase::ToolStarted, 80),
+                mark(TimingPhase::ToolEnded, 90),
+            ],
+            elided: 0,
+        };
+        assert_eq!(span_ms(&turn, 3), None);
+        assert_eq!(span_ms(&turn, 4), None);
+        assert_eq!(span_ms(&turn, 6), Some(10));
+    }
+
+    /// An elision that drops one start of an overlap leaves the tail
+    /// mid-batch; no end there names a length until a later round.
+    #[test]
+    fn an_overlap_cut_by_the_elision_names_no_length() {
+        let mut turn = TurnTiming::default();
+        let mut push = |phase, at_ms, tool: bool| {
+            turn.push(TurnMark {
+                phase,
+                at_ms,
+                detail: tool.then(|| "read".to_owned()),
+            });
+        };
+        push(TimingPhase::Admitted, 0, false);
+        push(TimingPhase::Configured, 1, false);
+        for at in [2, 4] {
+            push(TimingPhase::ModelStarted, at, false);
+            push(TimingPhase::ModelEnded, at + 1, false);
+        }
+        push(TimingPhase::ToolStarted, 6, true);
+        push(TimingPhase::ToolEnded, 7, true);
+        // The first start is the one mark the elision drops.
+        push(TimingPhase::ToolStarted, 10, true);
+        push(TimingPhase::ToolStarted, 30, true);
+        push(TimingPhase::ToolEnded, 40, true);
+        push(TimingPhase::ToolEnded, 70, true);
+        push(TimingPhase::ModelStarted, 80, false);
+        push(TimingPhase::ModelEnded, 90, false);
+        push(TimingPhase::ToolStarted, 100, true);
+        push(TimingPhase::ToolEnded, 110, true);
+        for at in 0..49 {
+            push(TimingPhase::ModelStarted, 200 + 2 * at, false);
+        }
+        let head = TurnTiming::KEPT_HEAD;
+        assert_eq!(turn.elided, 1);
+        assert_eq!(turn.marks[head].at_ms, 30, "the 10 ms start was elided");
+        assert_eq!(span_ms(&turn, head + 1), None);
+        assert_eq!(span_ms(&turn, head + 2), None);
+        assert_eq!(turn.marks[head + 6].at_ms, 110);
+        assert_eq!(
+            span_ms(&turn, head + 6),
+            Some(10),
+            "the next round's lone call"
+        );
+    }
 }

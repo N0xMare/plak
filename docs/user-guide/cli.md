@@ -159,7 +159,9 @@ request `model_started`, `model_queued` and `model_dispatched` around a wait
 for an account slot,
 `first_token` and `model_ended`, then each tool call's start and end and
 `turn_ended`. A mark that ends a wait, request or tool call also prints how
-long it took. `--json` prints the recorded marks with their Unix
+long it took when its start is known: not when the start was among the
+dropped marks, nor for overlapping calls of one tool until they all end.
+`--json` prints the recorded marks with their Unix
 milliseconds. A turn keeps its first 8 and latest marks, at most 64, and
 says how many it dropped; a line that restarted during the turn times it
 from the restart. The last model request's own end can be missing when the
