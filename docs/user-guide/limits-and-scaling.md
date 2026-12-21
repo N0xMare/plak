@@ -4,6 +4,12 @@ This page collects the numbers that bound how much work one host, gateway
 account and runner take on at once, and what an agent does when it reaches
 one. Each number comes from the code that enforces it.
 
+## Session directory
+
+A Home's session directory can hold 1 MiB, roughly 1,400 to 1,500 sessions
+depending on entry size. Archived sessions still count. Delete sessions you
+no longer need to free space.
+
 ## Agent trees
 
 A session freezes its tree bounds from the settings document's

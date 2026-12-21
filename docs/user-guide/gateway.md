@@ -196,7 +196,7 @@ so this binding takes it over.
    Register a private HTTP service for it in the Connectivity Directory with
    origin `http://127.0.0.1:8181`, the same port. Never target a Unix socket
    or publish a gateway hostname. Put the service's ID in the deployment env
-   file as `GATEWAY_SERVICE_ID`.
+   file as `PLAK_HOST_GATEWAY_SERVICE_ID` for production.
 3. Issue the host a key scoped to the connector's loopback source and only
    the accounts it needs, without admin scope:
 
@@ -204,7 +204,7 @@ so this binding takes it over.
    plak-gateway caller add hosted-gateway --source 127.0.0.1/32 --relay anthropic --key-out ~/host/gateway.key
    ```
 
-   Repeat `--relay` for more accounts. Point `GATEWAY_KEY_FILE` in the env file
+   Repeat `--relay` for more accounts. Point `PLAK_HOST_GATEWAY_KEY_FILE` in the env file
    at that file and run `deploy.py secrets` (see the
    [host README](../../deploy/cloudflare/host/README.md#deploying)). The key,
    not the tunnel or the loopback address, authorizes the host.

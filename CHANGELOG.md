@@ -3,10 +3,10 @@
 All notable changes to Plak and Plakous are recorded here. Workspace packages
 share a release version; the vendored Code Mode protocol keeps its upstream
 snapshot version. `0.0.x` releases carry no API, wire or
-persisted-format compatibility promise; the session export document is the
-cross-build session carrier (a build imports its own and the previous version).
-The separate runner job-retention endpoint and credential gateway protocol
-also keep compatibility with their immediately preceding version.
+persisted-format compatibility promise. Builds recognize the current and
+previous session export envelopes, but settled sessions cross builds only
+when history and binding encodings remain compatible. They cannot cross the
+epoch-43 cut. The credential gateway protocol supports its previous version.
 
 ## 0.0.7
 

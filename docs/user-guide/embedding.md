@@ -167,8 +167,10 @@ for seeded histories and reopening by locator.
 With `openai`, use `OpenAiPlatformModelBuilder` to bind an exact reviewed
 model and caller-supplied API-key source. Set the caller's input budget with
 `context_envelope`, seal the builder, select behavior on the
-sealed authority and pass both to `OpenAiPlatformModel::new` on native builds
-or `with_http_transport` on wasm. Call `configured().await` on the resulting
+sealed authority and pass both to `OpenAiPlatformModel::new` on native builds.
+On wasm, use gateway custody: await `OpenAiPlatformModel::with_gateway`
+with the authority, selection, relayed transport and clock.
+Call `configured().await` on the resulting
 shared model before building the agent. If you need a native implementation of
 the portable HTTP port, construct
 `plakous::runtime::http::NativeHttpTransport::new(deadline)`; you do not need

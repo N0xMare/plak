@@ -2,12 +2,12 @@
 
 This Worker exposes a WSS rendezvous; a hibernating Durable Object forwards
 opaque byte chunks. It does not terminate the runner carrier, authorize
-runner operations, store jobs, or remember raw stream data. One host leg
-and one runner leg may be live for a machine. Losing either leg resets both.
-An authenticated same-role replacement closes the old pair before admitting
-the replacement. Host pairing, inspection, and qualification send
-`Plak-Runner-No-Replace: 1` and receive HTTP 409 when the host leg is
-occupied. Owner binds and reconnects can replace the live pair.
+runner operations, store jobs, or remember raw stream data. Each machine has
+one primary runner leg and at most one primary host leg. Hosted objects use
+separate channel pairs over the same rendezvous. On the primary pair, host
+pairing, inspection and qualification send `Plak-Runner-No-Replace: 1` and
+receive HTTP 409 when the host leg is occupied. Owner binds and reconnects
+can replace the primary pair.
 
 Copy this directory and its sibling dependency `../host/src/access.mjs`
 outside the repository, preserving their relative paths. Set the account,
@@ -74,7 +74,7 @@ with `Plak-Runner-Reset: 1` and `Plak-Runner-Role` for an allowed role.
 Old-generation admissions are refused. Endpoint consent and key revocation
 are independent of relay admission.
 
-The optional workerd check shares the pin used by the WASM Worker example.
+The optional workerd check uses the host's pin in `tools/gate/dev-tools.pins`.
 Run `just runner-link` with Node.js 22+ and that workerd version on PATH
 (or set `PLAK_WASM_NODE` and `PLAK_WASM_WORKERD`). The tooling gate reports
 the check as skipped if the tools are not installed.

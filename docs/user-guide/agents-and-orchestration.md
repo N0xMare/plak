@@ -135,8 +135,9 @@ unadopted candidates.
 Adopt and discard calls wait until the runner answers. If the runner restarts
 while an adopt is in flight and cannot say whether it landed, the call returns
 `outcome: "recovery_required"`: inspect your checkout before adopting from that
-copy again. A copy left idle for the profile's `workspace_idle_seconds` is
-removed once its work is sealed; its candidates stay adoptable.
+copy again. Session creation freezes `orchestration.workspace_idle_seconds`.
+After that much idle time, the runner removes a copy once its work is sealed;
+its candidates stay adoptable.
 
 ## What a child sees
 

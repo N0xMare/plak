@@ -19,10 +19,10 @@ install that release with its own tagged `install.sh` too.
 | Message | Fix |
 | --- | --- |
 | `run.sh: workerd <version> is required; run just dev-tools install` | Run `just dev-tools install` and put `.dev-tools/bin` on `PATH`, or set `PLAK_WASM_WORKERD`. |
-| `run.sh: <state> is in use by process <pid>; stop it first ...` | One host serves a state directory at a time. Stop the other one, or use another `--state`. |
+| `run.sh: state directory is in use` | One host serves a state directory at a time. Stop the other one, or use another `--state`. |
 | `run.sh: --port must be a TCP port other than 80` | Choose another port. |
 | `run.sh: --gateway takes a port and needs a readable --gateway-key-file` | Pass both flags, and check the key file's path and mode. |
-| `run.sh: <dir> is not a built host bundle` | Build it with `sh deploy/cloudflare/host/build.sh <dir>`, or drop `--bundle`. |
+| `unexpected files in bundle: <directory>`, `wrong bundle flavor`, `bundle identity mismatch` or `bundle refused: <error>` | Rebuild in a clean directory with `sh deploy/cloudflare/host/build.sh <dir>`, or drop `--bundle`. |
 
 ## HTTP answers from the host
 
@@ -206,6 +206,11 @@ The host closes a socket with code `1008` and one of these reasons:
 | `bad wire frame` | A frame did not decode, or the first frame was not a valid Hello. Check it against the schema. |
 
 ## Upgrading the host
+
+If your Home runs v0.0.6, run v0.0.7 once and open the Home to upgrade storage
+from revision 4 to 5. **Before deploying v0.0.8, delete all v0.0.7 hosted
+sessions**, including archived ones. Neither the sessions nor their exports
+can cross the epoch-43 cut.
 
 Home storage revision 5, Tree storage revision 2 and Line storage revision 10
 are forward-only: once an object runs on a Worker that writes them, an older

@@ -59,7 +59,7 @@ Access service token for the runner role.
 ### 1. Choose the identities
 
 - **The home ID**: a lowercase UUID the runner consents to. Generate one
-  once and keep it as `HOME_ID` in the deployment env file:
+  once and keep it as `PLAK_HOST_HOME_ID` in the production deployment env file:
 
   ```sh
   python3 -c 'import uuid; print(uuid.uuid4())'
@@ -96,13 +96,13 @@ plak-runner edge-key generate ~/host/edge/host.key
 
 It prints the host's public key. The Worker secret `RUNNER_EDGE_KEY` is the
 base64url encoding, without padding, of that key file. Write it to a private
-file and name that file as `RUNNER_EDGE_KEY_FILE` in the env file:
+file and name that file as `PLAK_HOST_RUNNER_EDGE_KEY_FILE` in the env file:
 
 ```sh
 (umask 077; python3 -c 'import base64, sys; print(base64.urlsafe_b64encode(open(sys.argv[1], "rb").read()).rstrip(b"=").decode())' ~/host/edge/host.key > ~/host/edge/host.key.b64)
 ```
 
-Also set `HOME_ID` and `RUNNER_LINK_SCRIPT` (the relay Worker's script name),
+Also set `PLAK_HOST_HOME_ID` and `PLAK_HOST_RUNNER_LINK_SCRIPT` (the relay Worker's script name),
 then provision the secrets and deploy with `deploy.py secrets` and
 `deploy.py deploy`.
 

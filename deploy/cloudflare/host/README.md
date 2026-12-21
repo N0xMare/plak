@@ -142,7 +142,7 @@ line or tree closes, so a streaming line does not wake its tree. A root line
 also sends the user and assistant prose of each commit to Home's
 `indexHistory` (best-effort, like `recordUsage`); Home redacts
 credential-shaped text, keeps 16 KiB per entry and the newest 10,000 entries,
-and deletes a session's history with the session. Every line offers the
+and deletes a session's history with the session. Only root lines offer the
 read-only `sessions_list`, `sessions_search` (FTS5, falling back to a literal
 phrase), `sessions_read` and `sessions_query` tools, which Home answers over
 `historyTool` in a transaction it rolls back. `sessions_query` admits only one
@@ -369,7 +369,7 @@ generation. `smoke.sh` runs it on its bundle.
 
 ## Runners
 
-A line whose node places it on a runner registers one `shell` tool. Each
+A line whose node places it on a runner registers one `bash` tool. Each
 call is a keyed `process.execute` effect call on that runner, journaled in
 the line's SQL before it is sent and answered from the journal afterwards;
 a retried or reset call replays its key and gets the runner's retained
@@ -562,6 +562,10 @@ Do not enable hosted-line custody or use real provider credentials in this
 trial. The offline proof does not qualify any VPC deployment.
 
 ## Schema migrations
+
+For a v0.0.6 Home, run v0.0.7 once and open the Home to upgrade revision 4
+to 5. Before deploying v0.0.8, delete all v0.0.7 hosted sessions, including
+archived ones. Neither the sessions nor their exports cross the epoch-43 cut.
 
 `Home` durable object storage is revision `5` and keeps it in place; a Home
 at an earlier revision is refused. `Tree` storage is written at revision `2` and `Line` storage at
