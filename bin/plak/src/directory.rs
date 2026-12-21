@@ -173,7 +173,12 @@ pub async fn delete(
             Err(Error::Refused(refusal))
                 if refusal.busy() && deadline.is_some_and(|deadline| Instant::now() < deadline) =>
             {
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                if let Some(at) = deadline {
+                    tokio::time::sleep_until(at.min(Instant::now() + Duration::from_secs(1))).await;
+                    if Instant::now() >= at {
+                        return Err(Error::Refused(refusal));
+                    }
+                }
             }
             Err(error) => return Err(error),
             Ok(_) => return Ok(()),

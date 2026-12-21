@@ -79,13 +79,35 @@ pub async fn export(out: &Out, host: Option<&str>, args: ExportArgs) -> Result<E
 /// one that exists.
 fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt as _;
+    let temp = path.with_file_name(format!(".plak-{}", uuid::Uuid::new_v4()));
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(path)?;
-    file.write_all(bytes)?;
-    file.sync_all()
+        .open(&temp)?;
+    let result = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| std::fs::hard_link(&temp, path));
+    let _ = std::fs::remove_file(temp);
+    result
+}
+
+#[test]
+fn an_export_never_replaces_an_existing_file() -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    std::fs::create_dir(&dir)?;
+    let path = dir.join("export");
+    write_new(&path, b"original")?;
+    assert_eq!(
+        std::fs::metadata(&path)?.permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(write_new(&path, b"other").is_err());
+    assert_eq!(std::fs::read(&path)?, b"original");
+    assert_eq!(std::fs::read_dir(&dir)?.count(), 1);
+    std::fs::remove_dir_all(dir)
 }
 
 pub async fn import(out: &Out, host: Option<&str>, args: ImportArgs) -> Result<Exit, Failure> {

@@ -21,6 +21,9 @@ fn json(path: &str, reply: &Reply, accept: &[u16]) -> Result<Value> {
         return Err(http());
     }
     if reply.status == 503 {
+        if !path.starts_with("/api/gateway/") {
+            return Err(http());
+        }
         return serde_json::from_str::<Value>(&text)
             .ok()
             .filter(Value::is_object)
@@ -135,10 +138,15 @@ mod tests {
     #[test]
     fn only_a_json_503_reads_as_a_body() {
         let accept = [200, 503];
-        let gateway = json("/api/gateway", &reply(503, r#"{"state":"down"}"#), &accept);
+        assert!(json("/api/runners/status", &reply(503, "{}"), &accept).is_err());
+        let gateway = json(
+            "/api/gateway/status",
+            &reply(503, r#"{"state":"down"}"#),
+            &accept,
+        );
         assert_eq!(gateway.ok(), Some(serde_json::json!({"state": "down"})));
         for body in ["", "<html>Service Unavailable</html>", "\"down\""] {
-            let read = json("/api/gateway", &reply(503, body), &accept);
+            let read = json("/api/gateway/status", &reply(503, body), &accept);
             assert!(
                 matches!(read, Err(Error::Http { status: 503, .. })),
                 "{body:?}: {read:?}"

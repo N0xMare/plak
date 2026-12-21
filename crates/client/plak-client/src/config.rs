@@ -243,8 +243,8 @@ impl Host {
     pub(crate) fn admin_credentials(&self) -> Result<Vec<(&'static str, String)>> {
         let Some(path) = &self.config.admin_file else {
             return Err(Error::Config(format!(
-                "host {}: the owner's routes need admin_file; try: plak host add {} {} --admin-file FILE",
-                self.name, self.name, self.config.url
+                "host {}: edit the existing host entry in place to set admin_file to the owner credentials file",
+                self.name
             )));
         };
         let text = read_private(path)?;
@@ -358,7 +358,7 @@ mod tests {
         assert!(
             matches!(admin(Some(three)), Err(Error::Config(text)) if text.contains("two lines"))
         );
-        assert!(matches!(admin(None), Err(Error::Config(text)) if text.contains("--admin-file")));
+        assert!(matches!(admin(None), Err(Error::Config(text)) if text.contains("admin_file")));
 
         let half = file(dir.path(), "half", "id.access\n", 0o600);
         let refused = host(HostConfig {

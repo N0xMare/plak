@@ -319,24 +319,26 @@ pub async fn run(out: &Out, host: Option<&str>, args: RunArgs) -> Result<Exit, F
         )
         .await;
     }
-    let result = finish(
+    let finished = finish(
         out,
         &mut connection,
         &mut view,
         &session,
         Some(sent),
         args.timeout,
+    )
+    .await?;
+    let ended = matches!(finished.outcome, Outcome::Ended { .. });
+    let result = conclude(
+        out,
+        &mut connection,
+        &mut view,
+        &session,
+        finished,
+        args.timeout,
         started,
     )
     .await;
-    // A turn that ended, however it ended, leaves an idle session to delete.
-    let ended = match &result {
-        Ok(_) => true,
-        Err(failure) => matches!(
-            failure.exit,
-            Exit::TurnError | Exit::Refused | Exit::Interrupted
-        ),
-    };
     if args.rm && ended {
         let deleted =
             crate::directory::delete(&mut connection, &session, Some(Duration::from_secs(30)))
@@ -389,12 +391,21 @@ pub async fn send(out: &Out, host: Option<&str>, mut args: SendArgs) -> Result<E
         )
         .await;
     }
-    finish(
+    let finished = finish(
         out,
         &mut connection,
         &mut view,
         &row.session,
         Some(sent),
+        args.timeout,
+    )
+    .await?;
+    conclude(
+        out,
+        &mut connection,
+        &mut view,
+        &row.session,
+        finished,
         args.timeout,
         started,
     )
@@ -406,6 +417,10 @@ pub async fn wait(out: &Out, host: Option<&str>, args: WaitArgs) -> Result<Exit,
     let started = Instant::now();
     let mut view = crate::attach(&mut connection, &row.node).await?;
     if view.idle() {
+        connection
+            .older(&mut view, &|v| v.last_prompt().is_some())
+            .await
+            .map_err(|error| Failure::from_error("read older history", &error))?;
         let finished = view.last_turn();
         return conclude(
             out,
@@ -418,12 +433,21 @@ pub async fn wait(out: &Out, host: Option<&str>, args: WaitArgs) -> Result<Exit,
         )
         .await;
     }
-    finish(
+    let finished = finish(
         out,
         &mut connection,
         &mut view,
         &row.session,
         None,
+        args.timeout,
+    )
+    .await?;
+    conclude(
+        out,
+        &mut connection,
+        &mut view,
+        &row.session,
+        finished,
         args.timeout,
         started,
     )
@@ -476,7 +500,7 @@ fn unknown_hint(failure: Failure, session: &str) -> Failure {
 /// unknown, and it must not be sent again.
 fn lost(error: &Error, session: &str, delivered: bool) -> Failure {
     let failure = Failure::from_error("wait for the turn", error);
-    if delivered && matches!(failure.exit, Exit::Connect | Exit::Timeout) {
+    if delivered {
         return Failure::new(
             Exit::Unknown,
             format!(
@@ -616,8 +640,7 @@ async fn finish(
     session: &str,
     sent: Option<Sent>,
     timeout: Option<Duration>,
-    started: Instant,
-) -> Result<Exit, Failure> {
+) -> Result<Finished, Failure> {
     let deadline = timeout.map(|timeout| Instant::now() + timeout);
     // Progress shows only what appears after the wait begins: the rows
     // already held fill `shown` as printing them would.
@@ -641,7 +664,7 @@ async fn finish(
     };
     let sent = sent.map(|sent| (sent, Until::Ended));
     let finished = await_turn(connection, view, session, sent, deadline, &mut progress).await?;
-    conclude(out, connection, view, session, finished, timeout, started).await
+    Ok(finished)
 }
 
 /// Waits until `sent` is admitted or its turn ends, as `until` says, or
@@ -885,10 +908,11 @@ pub async fn read(
         None => session.node.clone(),
     };
     let mut view = crate::attach(connection, &node).await?;
-    if !matches!(range, Range::Last) {
+    {
         let reached = |view: &View| match range {
+            Range::Last => view.last_prompt().is_some(),
             Range::Since(since) => view.rows().next().is_some_and(|row| row.key <= since),
-            _ => false,
+            Range::All => false,
         };
         connection
             .older(&mut view, &reached)

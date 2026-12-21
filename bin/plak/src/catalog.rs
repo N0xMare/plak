@@ -264,6 +264,9 @@ fn account_line(row: &Value) -> String {
         line.push_str("  exhausted");
     }
     for meter in row["allowance"]["meters"].as_array().into_iter().flatten() {
+        if let Some(group) = meter["group"].as_str() {
+            let _ = write!(line, "  {group}:");
+        }
         let _ = write!(line, "  {}", text(meter, "label"));
         if let Some(used) = meter["percent_used"].as_u64() {
             let _ = write!(line, " {used}% used");
@@ -283,10 +286,10 @@ fn exhausted(allowance: &Value) -> bool {
         .into_iter()
         .flatten()
         .any(|meter| {
-            meter["percent_left"].as_u64() == Some(0)
-                || meter["percent_used"]
-                    .as_u64()
-                    .is_some_and(|used| used >= 100)
+            meter["percent_used"].as_u64().map_or_else(
+                || meter["percent_left"].as_u64() == Some(0),
+                |used| used >= 100,
+            )
         });
     at_limit
         || allowance["remaining_usd"]
@@ -484,6 +487,7 @@ mod tests {
             "claude  claude  ready  ready  exhausted  5h limit 3% used  Weekly limit 100% used"
         );
         assert!(!account_line(&row(weekly(99, 1))).contains("exhausted"));
+        assert!(!account_line(&row(weekly(99, 0))).contains("exhausted"));
         let credit =
             |left: f64| json!({"kind": "openrouter", "limit_usd": 10.0, "remaining_usd": left});
         assert!(account_line(&row(credit(0.0))).contains("ready  exhausted"));

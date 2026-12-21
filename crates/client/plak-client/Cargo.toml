@@ -34,7 +34,6 @@ tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
 tokio-tungstenite = { workspace = true, features = ["handshake"] }
 toml.workspace = true
 url.workspace = true
-uuid = { workspace = true, features = ["v4"] }
 webpki-roots.workspace = true
 
 [dev-dependencies]

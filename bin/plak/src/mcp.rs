@@ -235,15 +235,30 @@ fn reply_error(id: &Value, code: i32, message: &str) {
 async fn call(host: Option<&str>, name: &str, arguments: &Map<String, Value>) -> Value {
     let started = Instant::now();
     let args = Arguments(arguments);
-    let result = match name {
-        "plak_run" => run(host, &args, started).await,
-        "plak_send" => send_prompt(host, &args, started).await,
-        "plak_wait" => wait(host, &args, started).await,
-        "plak_read" => read(host, &args).await,
-        "plak_list" => list(host, &args).await,
-        "plak_stop" => stop(host, &args).await,
-        _ => catalog(host, &args).await,
+    let mut phase = match arguments.get("session").and_then(Value::as_str) {
+        Some(id) if name == "plak_send" => format!("session {id}: prompt not submitted"),
+        Some(id) => format!("session {id}: setup"),
+        None => String::from("setup"),
     };
+    let dispatch = async {
+        match name {
+            "plak_run" => run(host, &args, started, &mut phase).await,
+            "plak_send" => send_prompt(host, &args, started, &mut phase).await,
+            "plak_wait" => wait(host, &args, started, &mut phase).await,
+            "plak_read" => read(host, &args, &mut phase).await,
+            "plak_list" => list(host, &args).await,
+            "plak_stop" => stop(host, &args, &mut phase).await,
+            _ => catalog(host, &args).await,
+        }
+    };
+    let result = tokio::time::timeout_at(started + WAIT_CAP, dispatch)
+        .await
+        .unwrap_or_else(|_| {
+            Err(Failure::new(
+                Exit::Timeout,
+                format!("{name} timed out after 50 seconds: {phase}"),
+            ))
+        });
     match result {
         Ok(value) => json!({"content": [{"type": "text", "text": value.to_string()}]}),
         Err(failure) => {
@@ -430,7 +445,12 @@ fn located(mut failure: Failure, session: &str, view: Option<&View>) -> Failure 
     failure
 }
 
-async fn run(host: Option<&str>, args: &Arguments<'_>, started: Instant) -> Result<Value, Failure> {
+async fn run(
+    host: Option<&str>,
+    args: &Arguments<'_>,
+    started: Instant,
+    phase: &mut String,
+) -> Result<Value, Failure> {
     args.check(&[
         "prompt",
         "machine",
@@ -459,15 +479,21 @@ async fn run(host: Option<&str>, args: &Arguments<'_>, started: Instant) -> Resu
     if new.model.is_some() && new.template.is_none() {
         return Err(Failure::usage("model needs template"));
     }
-    let images = turn::images(&args.paths("images")?)?;
+    let paths = args.paths("images")?;
+    let images = tokio::task::spawn_blocking(move || turn::images(&paths))
+        .await
+        .map_err(|_| Failure::usage("image read failed"))??;
     let wait = args.seconds("wait_seconds")?;
     let host = crate::host(host)?;
     let mut connection = crate::connect(&host).await?;
+    *phase = "session creation outcome unknown; check plak_list before retrying".into();
     let created = turn::create(&mut connection, &new).await?;
     let session = created.session;
+    *phase = format!("session {session}: prompt not submitted");
     let mut view = crate::attach(&mut connection, &created.node)
         .await
         .map_err(|failure| located(failure, &session, None))?;
+    *phase = format!("session {session}: submission outcome unknown; do not resend; use plak_read");
     let sent = turn::submit(
         &mut connection,
         &view,
@@ -478,6 +504,7 @@ async fn run(host: Option<&str>, args: &Arguments<'_>, started: Instant) -> Resu
     )
     .await
     .map_err(|failure| located(failure, &session, None))?;
+    *phase = format!("session {session}: prompt delivered; do not resend; use plak_wait");
     follow(&mut connection, &mut view, &session, sent, wait, started).await
 }
 
@@ -485,6 +512,7 @@ async fn send_prompt(
     host: Option<&str>,
     args: &Arguments<'_>,
     started: Instant,
+    phase: &mut String,
 ) -> Result<Value, Failure> {
     args.check(&["session", "prompt", "mode", "wait_seconds"])?;
     let prompt = args.required("prompt")?;
@@ -495,8 +523,13 @@ async fn send_prompt(
     };
     let wait = args.seconds("wait_seconds")?;
     let (mut connection, row) = session(host, args).await?;
+    *phase = format!("session {}: prompt not submitted", row.session);
     let mut view = crate::attach(&mut connection, &row.node).await?;
     turn::refuse_busy(&view, mode, &row.session)?;
+    *phase = format!(
+        "session {}: submission outcome unknown; do not resend; use plak_read",
+        row.session
+    );
     let sent = turn::submit(
         &mut connection,
         &view,
@@ -507,6 +540,10 @@ async fn send_prompt(
     )
     .await
     .map_err(|failure| located(failure, &row.session, Some(&view)))?;
+    *phase = format!(
+        "session {}: prompt delivered; do not resend; use plak_wait",
+        row.session
+    );
     follow(
         &mut connection,
         &mut view,
@@ -550,12 +587,18 @@ async fn wait(
     host: Option<&str>,
     args: &Arguments<'_>,
     started: Instant,
+    phase: &mut String,
 ) -> Result<Value, Failure> {
     args.check(&["session", "timeout_seconds"])?;
     let timeout = args.seconds("timeout_seconds")?;
     let (mut connection, row) = session(host, args).await?;
+    *phase = format!("waiting for session {}", row.session);
     let mut view = crate::attach(&mut connection, &row.node).await?;
     if view.idle() {
+        connection
+            .older(&mut view, &|v| v.last_prompt().is_some())
+            .await
+            .map_err(|error| Failure::from_error("read older history", &error))?;
         if view.last_prompt().is_none() {
             return Ok(json!({"session": row.session, "state": "idle"}));
         }
@@ -627,7 +670,19 @@ fn cut(text: &str, max: usize) -> (&str, bool) {
     (&text[..end], true)
 }
 
-async fn read(host: Option<&str>, args: &Arguments<'_>) -> Result<Value, Failure> {
+/// Keep the first row even when it alone needs the whole byte budget.
+fn first_row(text: &str) -> Option<String> {
+    (text.len() > MAX_BYTES).then(|| {
+        let (head, _) = cut(text, MAX_BYTES - '…'.len_utf8());
+        format!("{head}…")
+    })
+}
+
+async fn read(
+    host: Option<&str>,
+    args: &Arguments<'_>,
+    phase: &mut String,
+) -> Result<Value, Failure> {
     args.check(&["session", "since", "agent", "detail"])?;
     let full = args.choice("detail", &["summary", "full"])? == "full";
     let range = match args.text("since")?.as_deref() {
@@ -637,6 +692,7 @@ async fn read(host: Option<&str>, args: &Arguments<'_>) -> Result<Value, Failure
     };
     let agent = args.text("agent")?;
     let (mut connection, row) = session(host, args).await?;
+    *phase = format!("reading session {}", row.session);
     let (mut view, rows) = turn::read(&mut connection, &row, agent.as_deref(), range).await?;
     // The last turn keeps its newest rows; a page forward keeps its oldest
     // and names where the next one starts.
@@ -649,6 +705,7 @@ async fn read(host: Option<&str>, args: &Arguments<'_>) -> Result<Value, Failure
     let mut used = 0;
     let mut next: Option<RowKey> = rows.last().map(|row| row.key);
     let mut left = 0;
+    let mut partial = None;
     for (taken, at) in order.iter().enumerate() {
         let whole = connection
             .whole(&mut view, &rows[*at])
@@ -657,23 +714,26 @@ async fn read(host: Option<&str>, args: &Arguments<'_>) -> Result<Value, Failure
         let Some(text) = turn::row_text(&whole.row, full) else {
             continue;
         };
-        if used + text.len() + 1 > MAX_BYTES {
-            if !lines.is_empty() {
-                left = order.len() - taken;
-                if forward {
-                    next = taken.checked_sub(1).map(|before| rows[order[before]].key);
-                }
-                break;
-            }
-            let (head, _) = cut(&text, MAX_BYTES);
-            lines.push(format!("{head}…"));
+        if lines.is_empty()
+            && let Some(head) = first_row(&text)
+        {
+            lines.push(head);
+            partial = Some(whole.key);
             left = order.len() - taken - 1;
             if forward {
                 next = Some(whole.key);
             }
             break;
         }
-        used += text.len() + 1;
+        let separator = usize::from(!lines.is_empty());
+        if used + text.len() + separator > MAX_BYTES {
+            left = order.len() - taken;
+            if forward {
+                next = taken.checked_sub(1).map(|before| rows[order[before]].key);
+            }
+            break;
+        }
+        used += text.len() + separator;
         lines.push(text);
     }
     if !forward {
@@ -685,6 +745,11 @@ async fn read(host: Option<&str>, args: &Arguments<'_>) -> Result<Value, Failure
     }
     if let Some(next) = next {
         object["next"] = turn::key_text(next).into();
+    }
+    if let Some(key) = partial {
+        object["partial_row"] = turn::key_text(key).into();
+        object["text_cut"] =
+            format!("row truncated; plak log {} prints it whole", row.session).into();
     }
     if left > 0 {
         object[if forward { "more" } else { "omitted_rows" }] = left.into();
@@ -731,10 +796,15 @@ async fn list(host: Option<&str>, args: &Arguments<'_>) -> Result<Value, Failure
     Ok(object)
 }
 
-async fn stop(host: Option<&str>, args: &Arguments<'_>) -> Result<Value, Failure> {
+async fn stop(
+    host: Option<&str>,
+    args: &Arguments<'_>,
+    phase: &mut String,
+) -> Result<Value, Failure> {
     args.check(&["session", "mode"])?;
     let mode = args.choice("mode", &["interrupt", "stop"])?;
     let (mut connection, row) = session(host, args).await?;
+    *phase = format!("session {}: stop outcome unknown", row.session);
     let mut view = crate::attach(&mut connection, &row.node).await?;
     if mode == "stop" {
         connection
@@ -824,6 +894,16 @@ mod tests {
     use serde_json::json;
 
     use super::{Arguments, cut, tool_hint};
+
+    #[test]
+    fn only_an_oversized_row_needs_a_partial_row_marker() {
+        let exact = "é".repeat(10_000);
+        assert_eq!(super::first_row(&exact), None);
+        assert_eq!(
+            super::first_row(&format!("{exact}x")),
+            Some(format!("{}…", "é".repeat(9_998)))
+        );
+    }
 
     #[test]
     fn a_cut_keeps_whole_characters() {
