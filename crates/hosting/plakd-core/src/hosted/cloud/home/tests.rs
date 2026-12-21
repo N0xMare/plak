@@ -142,6 +142,30 @@ fn settings_cas_only_revokes_after_a_committed_update() {
 }
 
 #[test]
+fn owner_can_replace_settings_with_obsolete_template_spellings() {
+    use super::super::sql::Bind::{Text, U64};
+
+    let db = database();
+    let home = Home::open(&db, "home-id", 0).unwrap();
+    operation(&db, &home, |tx| {
+        let mut old = serde_json::to_value(settings(&["keep", "remove"]))?;
+        old["templates"]["coder"]["max_tier"] = json!("execute");
+        old["templates"]["coder"]["composition"] = json!("native-ptc");
+        tx.object.sql().run(
+            "INSERT INTO home_settings VALUES(?1,?2)",
+            &[U64(5), Text(&old.to_string())],
+        )?;
+        assert!(tx.settings().is_err());
+        let clean = settings(&["keep"]);
+        assert!(matches!(tx.put_settings(4, &clean)?, SettingsUpdate::Stale));
+        assert!(matches!(tx.put_settings(5, &clean)?,
+            SettingsUpdate::Updated { revision: 6, removed } if removed == ["remove"]));
+        assert_eq!(tx.settings()?.revision, 6);
+        Ok(())
+    });
+}
+
+#[test]
 fn pin_changes_require_proof_outside_settings() {
     let db = database();
     let home = Home::open(&db, "home-id", 0).unwrap();

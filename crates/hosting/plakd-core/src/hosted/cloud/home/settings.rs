@@ -128,19 +128,32 @@ impl<S: Sql> HomeTransaction<'_, S> {
     /// A settings push contains exactly the W11 document and never carries runner
     /// pins. Its strict decoder refuses any attempted inline pin mutation.
     pub fn put_settings(&self, expected: u64, document: &HostedSettings) -> Result<SettingsUpdate> {
-        let current = self.settings()?;
-        if current.revision != expected {
+        let tx = self.object.sql();
+        let current = tx.optional(
+            "SELECT revision FROM home_settings ORDER BY revision DESC LIMIT 1",
+            &[],
+            |row| row.u64(0),
+        )?;
+        if current.unwrap_or_default() != expected {
             return Ok(SettingsUpdate::Stale);
         }
         admit_hosted_settings(document).map_err(|error| Error::Operation(Box::new(error)))?;
         let revision = expected.checked_add(1).ok_or(Error::CounterExhausted)?;
-        let removed = current
-            .document
-            .into_iter()
-            .flat_map(|settings| settings.principals)
-            .filter(|principal| !document.principals.contains(principal))
-            .collect();
-        let tx = self.object.sql();
+        // An owner can replace obsolete template spellings. Only the old
+        // allowlist matters for closing sockets after commit.
+        let mut removed = Vec::new();
+        tx.visit(
+            "SELECT p.value FROM home_settings s, json_each(s.document,'$.principals') p
+             WHERE s.revision=?1",
+            &[U64(expected)],
+            |row| {
+                let principal = row.text(0)?.to_owned();
+                if !document.principals.contains(&principal) {
+                    removed.push(principal);
+                }
+                Ok(())
+            },
+        )?;
         tx.run(
             "INSERT INTO home_settings VALUES(?1,?2)",
             &[U64(revision), Text(&serde_json::to_string(document)?)],
