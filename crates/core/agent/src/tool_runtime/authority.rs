@@ -1,5 +1,6 @@
 //! Agent-owned admitted invocation and replay-prevention capabilities.
 
+use super::ActiveToolAttempt;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -163,7 +164,7 @@ pub struct AuthorizedToolInvocation {
     invocation: ToolInvocation,
     grant: EffectAuthorizationGrant,
     fence: LiveDispatchFence,
-    capability: ToolAttemptCapability,
+    capability: ActiveToolAttempt,
 }
 
 /// Fresh process-local dispatch authority. It has no serializable form.
@@ -203,30 +204,7 @@ impl LiveDispatchFence {
     }
 }
 
-struct ToolAttemptCapability {
-    authority: Arc<ToolRuntimeAuthority>,
-    key: ToolAttemptKey,
-    binding: Digest,
-    state: ToolAttemptState,
-    armed: bool,
-}
-
-impl ToolAttemptCapability {
-    fn new(
-        authority: Arc<ToolRuntimeAuthority>,
-        invocation: &ToolInvocation,
-        binding: Digest,
-        state: ToolAttemptState,
-    ) -> Self {
-        Self {
-            authority,
-            key: ToolAttemptKey::for_invocation(invocation),
-            binding,
-            state,
-            armed: true,
-        }
-    }
-
+impl ActiveToolAttempt {
     fn belongs_to(&self, authority: &Arc<ToolRuntimeAuthority>) -> bool {
         Arc::ptr_eq(&self.authority, authority)
     }
@@ -234,38 +212,6 @@ impl ToolAttemptCapability {
     fn into_authority(mut self) -> Arc<ToolRuntimeAuthority> {
         self.armed = false;
         Arc::clone(&self.authority)
-    }
-
-    fn transition(&mut self, next: ToolAttemptState) -> bool {
-        if self
-            .authority
-            .transition(self.key, self.binding, self.state, next)
-        {
-            self.state = next;
-            true
-        } else {
-            false
-        }
-    }
-}
-
-impl Drop for ToolAttemptCapability {
-    fn drop(&mut self) {
-        if self.armed {
-            if matches!(
-                self.state,
-                ToolAttemptState::Journaled | ToolAttemptState::DispatchStarted
-            ) {
-                let _ = self.authority.transition(
-                    self.key,
-                    self.binding,
-                    self.state,
-                    ToolAttemptState::Terminal,
-                );
-            } else {
-                let _ = self.authority.release(self.key, self.binding, self.state);
-            }
-        }
     }
 }
 
@@ -278,9 +224,9 @@ impl AuthorizedToolInvocation {
         environment: Arc<ExecutionEnvironment>,
     ) -> Self {
         let fence = LiveDispatchFence::new(Arc::clone(&authority), registry, environment);
-        let capability = ToolAttemptCapability::new(
+        let capability = ActiveToolAttempt::adopt(
             authority,
-            &invocation,
+            ToolAttemptKey::for_invocation(&invocation),
             grant.binding().digest(),
             ToolAttemptState::Authorized,
         );
@@ -315,7 +261,9 @@ impl AuthorizedToolInvocation {
     }
 
     pub(crate) fn mark_journaled(&mut self) -> bool {
-        self.capability.transition(ToolAttemptState::Journaled)
+        self.capability
+            .transition(ToolAttemptState::Journaled)
+            .is_ok()
     }
 
     pub(crate) fn into_parts(
@@ -355,7 +303,7 @@ pub struct PendingEffectDecision {
     invocation: ToolInvocation,
     binding: EffectAuthorizationBinding,
     prompt: EffectDecisionPrompt,
-    capability: ToolAttemptCapability,
+    capability: ActiveToolAttempt,
 }
 
 impl PendingEffectDecision {
@@ -365,9 +313,9 @@ impl PendingEffectDecision {
         prompt: EffectDecisionPrompt,
         authority: Arc<ToolRuntimeAuthority>,
     ) -> Self {
-        let capability = ToolAttemptCapability::new(
+        let capability = ActiveToolAttempt::adopt(
             authority,
-            &invocation,
+            ToolAttemptKey::for_invocation(&invocation),
             binding.digest(),
             ToolAttemptState::DecisionPending,
         );
