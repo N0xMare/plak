@@ -209,14 +209,22 @@ struct AttemptBook {
 
 impl AttemptBook {
     fn expire(&mut self) {
-        self.entries.retain(|attempt| match &attempt.completing {
-            Some(work) => work.strong_count() != 0,
-            None => {
-                attempt.started.elapsed() < LOGIN_LIFETIME
-                    || attempt.device.as_ref().is_some_and(|device| {
-                        device.effects.publication_started() && device.running.strong_count() != 0
-                    })
+        self.entries.retain(|attempt| {
+            if let Some(work) = &attempt.completing {
+                return work.strong_count() != 0;
             }
+            if attempt.started.elapsed() < LOGIN_LIFETIME {
+                return true;
+            }
+            if let Some(device) = &attempt.device {
+                // Arbitrate expiry atomically against publication entry:
+                // if cancellation wins, dropping DeviceLogin aborts the
+                // polling task; if publication already won, keep the slot
+                // reserved until the publishing task settles.
+                return !device.effects.try_cancel_before_publication()
+                    && device.running.strong_count() != 0;
+            }
+            false
         });
     }
 
@@ -1476,6 +1484,66 @@ mod tests {
                 .attempts
                 .check_start(&account("codex/work"))
                 .is_ok()
+        );
+    }
+
+    #[test]
+    fn expired_device_login_aborts_before_publication_and_frees_slot() {
+        let (_dir, home) = crate::tests::home();
+        let mut accounts = crate::tests::open_accounts(&home);
+        let owner = Principal::LocalAdmin;
+        let (_tx, result) = oneshot::channel();
+        let publishing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reservation = std::sync::Arc::new(());
+        let running = std::sync::Arc::downgrade(&reservation);
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (dropped_tx, dropped_rx) = std::sync::mpsc::channel();
+        let task = accounts
+            .executor
+            .block_on(async move {
+                struct DropNotify {
+                    _reservation: std::sync::Arc<()>,
+                    tx: std::sync::mpsc::Sender<()>,
+                }
+                impl Drop for DropNotify {
+                    fn drop(&mut self) {
+                        let _ = self.tx.send(());
+                    }
+                }
+                let task = tokio::spawn(async move {
+                    let _guard = DropNotify {
+                        _reservation: reservation,
+                        tx: dropped_tx,
+                    };
+                    let _ = started_tx.send(());
+                    std::future::pending::<()>().await;
+                });
+                task.abort_handle()
+            })
+            .unwrap();
+        started_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let id = accounts
+            .attempts
+            .begin(
+                owner.clone(),
+                account("codex"),
+                LoginMethod::DeviceCode,
+                None,
+                Some(DeviceLogin {
+                    result,
+                    effects: DeviceEffects::Publishing(publishing),
+                    running,
+                    task,
+                }),
+                false,
+            )
+            .unwrap();
+        accounts.attempts.get_mut_for(&owner, &id).unwrap().started -= LOGIN_LIFETIME;
+        assert!(accounts.attempts.check_start(&account("codex")).is_ok());
+        dropped_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(
+            accounts.login_poll(&owner, &id),
+            refused(AdminRefusal::AttemptUnknown {})
         );
     }
 
