@@ -141,6 +141,15 @@ pub async fn ls(out: &Out, host: Option<&str>, args: LsArgs) -> Result<Exit, Fai
             .next()
             .await
             .map_err(|error| Failure::from_error("watch sessions", &error))?;
+        if let plakd_wire_types::v14::HostFrame::Shared(shared) = &frame
+            && let wire::HostFrame::Detached { attachment: seen } = shared.as_inner()
+            && *seen == attachment
+        {
+            return Err(Failure::new(
+                Exit::Refused,
+                "the host ended the directory watch",
+            ));
+        }
         if let plakd_wire_types::v14::HostFrame::Draft(draft) = &frame
             && let plakd_wire_types::v14::HostFrameV14::Directory {
                 attachment: seen,

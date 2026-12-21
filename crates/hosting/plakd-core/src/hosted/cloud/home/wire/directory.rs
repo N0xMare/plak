@@ -146,7 +146,7 @@ pub fn list(
 ) -> Result<String, WireError> {
     let rows = rows(projections, read);
     let frame = answer(id, v14::AnswerV14::Sessions { rows })?;
-    if frame.len() > 1_048_576 {
+    if frame.len() > super::MAX_DIRECTORY_BYTES {
         return super::unavailable(
             id,
             "directory exceeds one frame; filter the list or use session_lookup",

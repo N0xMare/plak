@@ -857,14 +857,21 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                     return Ok(());
                 }
                 let attachment = self.connection.next;
-                self.connection.next += 1;
-                self.connection.watch = Some(Watch {
+                let mut watch = Watch {
                     attachment,
                     seq: 0,
                     include_archived,
-                });
-                if self.ok(wire::Answer::Watching { attachment })? {
-                    self.publish_watch(None)?;
+                };
+                let Some(snapshot) = self.watch_frame(&watch, None)? else {
+                    self.refuse(RequestRefusal::SessionUnavailable {
+                        detail: "directory exceeds one watch frame; use session_lookup".into(),
+                    })?;
+                    return Ok(());
+                };
+                if self.ok(wire::Answer::Watching { attachment })? && self.send(&[snapshot])? {
+                    self.connection.next += 1;
+                    watch.seq = 1;
+                    self.connection.watch = Some(watch);
                 }
             }
             Request::Unwatch { attachment } => {
@@ -1622,10 +1629,7 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
         }
     }
 
-    fn publish_watch(&mut self, changed: Option<String>) -> Result<()> {
-        let Some(watch) = self.connection.watch.clone() else {
-            return Ok(());
-        };
+    fn watch_frame(&self, watch: &Watch, changed: Option<String>) -> Result<Option<String>> {
         let directory = self.sockets.run(|home| {
             let extended = self.connection.extended();
             let rows = home.directory_rows(changed.as_deref(), extended)?;
@@ -1650,6 +1654,20 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                 changed,
             },
         )?;
+        Ok((frame.len() <= frames::MAX_DIRECTORY_BYTES).then_some(frame))
+    }
+
+    fn publish_watch(&mut self, changed: Option<String>) -> Result<()> {
+        let Some(watch) = self.connection.watch.as_ref() else {
+            return Ok(());
+        };
+        // A refresh can require a full replacement after the directory grows.
+        // End only this attachment rather than sending a partial directory.
+        let Some(frame) = self.watch_frame(watch, changed)? else {
+            self.send(&[frames::detached(watch.attachment)?])?;
+            self.connection.watch = None;
+            return Ok(());
+        };
         if self.send(&[frame])?
             && let Some(watch) = self.connection.watch.as_mut()
         {

@@ -33,6 +33,8 @@ use wire::WorkspaceProbe;
 type Answer = wire::Answer;
 type Frame = wire::HostFrame;
 
+pub(super) const MAX_DIRECTORY_BYTES: usize = 1_048_576;
+
 /// One uploaded chunk of a forthcoming intent's image.
 pub(super) struct Chunk {
     pub(super) blob: String,

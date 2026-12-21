@@ -695,6 +695,56 @@ async fn a_late_hello_is_refused_and_closed() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn oversized_directories_refuse_new_watches_and_end_only_the_affected_watch() {
+    let sockets = sockets(json!({"generation":"1"}));
+    let watch = request(7, &json!({"op":"watch_sessions","include_archived":true}));
+    sockets.route(&0, &watch, false, false).await.unwrap();
+    assert_eq!(tags(&sent(&sockets)), [["response"], ["directory"]]);
+    sockets
+        .run(|home| {
+            for n in 0..6000 {
+                let tree = format!("t{n}");
+                home.project_directory(&DirectoryProjection {
+                    proto: 1,
+                    stream: Stream {
+                        src: format!("tree:{tree}"),
+                        dst: "home".into(),
+                    },
+                    revision: 1,
+                    body: Some(
+                        json!({"session":tree,"node":{"tree_id":tree,"agent_id":"root"},
+                    "workspace":"/work","runner":{"name":"runner","runner_id":"machine",
+                    "workspace_root":"/work","workspace_cwd":"/work"},"status":"completed",
+                    "created_at":1000,"updated_at":1000,"archived":false}),
+                    ),
+                })?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    sockets.tree_changed("t1").unwrap();
+    settle(&sockets).await;
+    let delta = reply(&sockets);
+    assert_eq!(delta["snapshot"], false);
+    assert_eq!(delta["rows"][0]["session"], "t1");
+    sockets.tree_changed("removed").unwrap();
+    settle(&sockets).await;
+    let end = reply(&sockets);
+    assert_eq!(end, json!({"frame":"detached","attachment":1}));
+    serde_json::from_value::<plakd_wire_types::v14::HostFrame>(end).unwrap();
+    sockets.route(&0, &watch, false, false).await.unwrap();
+    let refusal = reply(&sockets);
+    assert_eq!(
+        refusal["outcome"]["refused"]["refusal"],
+        "session_unavailable"
+    );
+    serde_json::from_value::<plakd_wire_types::v14::HostFrame>(refusal).unwrap();
+    assert!(saved(&sockets)["watch"].is_null());
+    assert_eq!(saved(&sockets)["next"], 2);
+    assert!(sockets.host().closed.borrow().is_none());
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn watch_answers_then_sends_the_first_directory_and_refuses_a_second() {
     let sockets = sockets(json!({"generation": "1", "next": 4}));
     let watch = json!({"op": "watch_sessions", "include_archived": true});
