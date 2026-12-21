@@ -101,6 +101,7 @@ fn apply(
     }
     for change in changes {
         match change {
+            RowDelta::RecoveryAdmission => {}
             RowDelta::AdmitRoot { root, command } => {
                 if rows.open_root.is_some() {
                     return Err(SessionStoreError::Conflict);

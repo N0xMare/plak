@@ -99,7 +99,9 @@ pub(super) fn classify<C: Sql>(c: &C, commit: &Commit) -> Result<StoreAdmission>
             }
         )
     });
-    if recovery {
+    // Recovery outranks every inferred class, including a dispatch fence
+    // recorded after the fact from operator evidence.
+    if recovery || commit.rows.contains(&RowDelta::RecoveryAdmission) {
         return Ok(StoreAdmission::Recovery);
     }
     let mut settles = false;

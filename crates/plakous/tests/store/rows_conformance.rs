@@ -1599,9 +1599,15 @@ fn commits_are_held_to_their_admission_class() -> TestResult {
     refusal(StoreAdmission::Settlement, 16, 15)(block_on(store.commit(commit(
         &at,
         0x1460,
-        vec![masked],
+        vec![masked.clone()],
     )?)))?;
     assert_eq!(block_on(store.usage())?.bounds()[0].used(), 15);
+    block_on(store.commit(commit(
+        &at,
+        0x1460,
+        vec![masked, RowDelta::RecoveryAdmission],
+    )?))?;
+    assert_eq!(block_on(store.usage())?.bounds()[0].used(), 16);
     Ok(())
 }
 

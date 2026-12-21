@@ -367,6 +367,8 @@ pub enum NamedStateWrite {
 /// One row change, applied in order inside one commit.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RowDelta {
+    /// Declares recovery admission for the transaction. Never persisted.
+    RecoveryAdmission,
     /// Admits a root. Refused while another root is open.
     AdmitRoot {
         /// The root.

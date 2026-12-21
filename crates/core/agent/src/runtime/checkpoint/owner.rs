@@ -54,6 +54,13 @@ impl DurableBranchFacts {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Publication {
+    Opening,
+    OperatorEvidence,
+    Live,
+}
+
 struct CheckpointAuthority {
     storage_interrupt: super::storage_pause::StorageInterruptSlot,
     storage_pause: super::storage_pause::StoragePause,
@@ -64,10 +71,7 @@ struct CheckpointAuthority {
     abandoned: bool,
     released: bool,
     pending_line_terminals: Vec<crate::manifest::LineJobTerminal>,
-    // Whether this owner publishes an operator's recovered effect evidence,
-    // the one commit that may land a mutating effect's dispatch with its
-    // settlement (`Operation::commits_together`).
-    operator_evidence: bool,
+    publication: Publication,
 }
 impl CheckpointAuthority {
     fn conversation(&self) -> ConversationView {
@@ -313,7 +317,7 @@ impl CheckpointOwner {
         branch: DurableBranchFacts,
     ) -> Self {
         let owner = Self::new(checkpoint, Some(branch));
-        lock_mutex(&owner.state).operator_evidence = true;
+        lock_mutex(&owner.state).publication = Publication::OperatorEvidence;
         owner
     }
     fn new(checkpoint: Arc<DriverState>, durable: Option<DurableBranchFacts>) -> Self {
@@ -328,7 +332,7 @@ impl CheckpointOwner {
                 abandoned: false,
                 released: false,
                 pending_line_terminals: Vec::new(),
-                operator_evidence: false,
+                publication: Publication::Opening,
             })),
             publication: Arc::default(),
         }
@@ -486,13 +490,13 @@ async fn publish_rows(
     telemetry: Option<&DurabilityCommitTelemetry>,
     recorded: Vec<crate::feed::FeedFact>,
 ) -> Result<Arc<DriverState>, AgentError> {
-    let (prior, durable, terminals, operator_evidence) = {
+    let (prior, durable, terminals, publication) = {
         let current = lock_mutex(state);
         (
             current.checkpoint(),
             current.durable.clone(),
             current.pending_line_terminals.clone(),
-            current.operator_evidence,
+            current.publication,
         )
     };
     facts.jobs = facts
@@ -505,7 +509,17 @@ async fn publish_rows(
         revision: BranchRevision::from_store(topology.branch_revision),
         checkpoint: prior.id(),
     };
-    let (next, mut request) = successor_candidate(&prior, facts, expected, operator_evidence)?;
+    let (next, mut request) = successor_candidate(
+        &prior,
+        facts,
+        expected,
+        publication == Publication::OperatorEvidence,
+    )?;
+    if publication != Publication::Live {
+        request
+            .rows
+            .push(crate::internal::rows::RowDelta::RecoveryAdmission);
+    }
     request.facts.extend(recorded);
     if !terminals.is_empty() {
         request
@@ -742,6 +756,7 @@ impl PreparedCheckpoint {
         self
     }
     pub(in crate::runtime) fn start(self) -> CheckpointOwner {
+        lock_mutex(&self.0.state).publication = Publication::Live;
         self.0
     }
 

@@ -387,6 +387,7 @@ fn apply<C: Sql>(c: &C, session: &mut SessionRow, seq: u64, delta: &RowDelta) ->
     let id = session.session.to_string();
     let seq_i = int(seq)?;
     match delta {
+        RowDelta::RecoveryAdmission => {}
         RowDelta::AdmitRoot { root, command } => {
             let text = root_text(*root);
             let busy = one(
