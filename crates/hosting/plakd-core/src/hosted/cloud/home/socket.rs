@@ -944,8 +944,9 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                         session,
                         title,
                     } => {
-                        self.ok(wire::Answer::Renamed { session, title })?;
+                        let reply = self.ok(wire::Answer::Renamed { session, title });
                         self.sockets.publish_lifecycle(&tree_id).await?;
+                        reply?;
                     }
                     LifecycleResult::UnknownSession => {
                         self.refuse(RequestRefusal::UnknownSession)?;
@@ -970,8 +971,9 @@ impl<H: HomeHost + HomeBinding> Exchange<'_, '_, H> {
                         session,
                         archived,
                     } => {
-                        self.ok(wire::Answer::ArchiveUpdated { session, archived })?;
+                        let reply = self.ok(wire::Answer::ArchiveUpdated { session, archived });
                         self.sockets.publish_lifecycle(&tree_id).await?;
+                        reply?;
                     }
                     _ => {
                         self.refuse(RequestRefusal::UnknownSession)?;

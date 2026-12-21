@@ -232,8 +232,9 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
     }
 
     pub(super) async fn publish_lifecycle(&self, tree: &str) -> Result<()> {
-        if self.tree_changed(tree).is_err() {
-            self.run(|home| home.publication(tree, true))?;
+        if self.tree_changed(tree).is_ok() {
+            self.run(|home| home.published(tree))?;
+        } else {
             self.host.arm(self.host.now_ms() + 1000).await?;
         }
         Ok(())
@@ -257,7 +258,7 @@ impl<H: HomeHost + HomeBinding> HomeSockets<H> {
         for (tree, session, deleting) in self.run(|home| home.lifecycle_work())? {
             if !deleting {
                 if self.tree_changed(&tree).is_ok() {
-                    self.run(|home| home.publication(&tree, false))?;
+                    self.run(|home| home.published(&tree))?;
                 }
                 continue;
             }

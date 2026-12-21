@@ -417,7 +417,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 stored_title.as_deref().map_or(Null, Text),
                 I64(title_set),
                 I64(i64::from(existing.archived)),
-                I64(now),
+                I64(!now),
             ],
         )?;
         let effective = if title_set != 0 {
@@ -454,7 +454,7 @@ impl<S: Sql> HomeTransaction<'_, S> {
                 existing.title.as_deref().map_or(Null, Text),
                 I64(i64::from(existing.title_set)),
                 I64(i64::from(archived)),
-                I64(now),
+                I64(!now),
             ],
         )?;
         Ok(LifecycleResult::ArchiveUpdated {
@@ -508,8 +508,10 @@ impl<S: Sql> HomeTransaction<'_, S> {
         Ok(())
     }
 
-    pub(super) fn publication(&self, tree: &str, failed: bool) -> Result<()> {
-        self.object.sql().run("UPDATE home_session_override SET updated_at=-1-updated_at WHERE tree=?1 AND (updated_at>=0)=?2", &[Text(&format!("tree:{tree}")), I64(i64::from(failed))])?;
+    // Rename and archive commit the complemented timestamp until watchers
+    // have been notified. This also represents a pending change at time zero.
+    pub(super) fn published(&self, tree: &str) -> Result<()> {
+        self.object.sql().run("UPDATE home_session_override SET updated_at=~updated_at WHERE tree=?1 AND updated_at<0", &[Text(&format!("tree:{tree}"))])?;
         Ok(())
     }
 

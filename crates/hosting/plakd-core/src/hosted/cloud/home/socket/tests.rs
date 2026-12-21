@@ -866,6 +866,42 @@ fn project(sockets: &HomeSockets<Host>) {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn lost_lifecycle_replies_do_not_lose_watcher_notifications() {
+    for op in [
+        json!({"op":"rename_session","session":"s1","title":"named"}),
+        json!({"op":"archive_session","session":"s1","archived":true}),
+    ] {
+        for retry in [false, true] {
+            let sockets = sockets(json!({"generation":"1"}));
+            project(&sockets);
+            let watcher = peer(
+                &sockets,
+                "w",
+                json!({"watch":{"attachment":9,"seq":0,"include_archived":true}}),
+            );
+            sockets.host().fails.borrow_mut().push("send");
+            if retry {
+                sockets.host().fails.borrow_mut().push("sockets");
+            }
+            assert!(
+                sockets
+                    .route(&0, &request(3, &op), false, false)
+                    .await
+                    .is_err()
+            );
+            sockets.host().fails.borrow_mut().clear();
+            if retry {
+                assert_eq!(sockets.run(|home| home.lifecycle_work()).unwrap().len(), 1);
+                sockets.retry().await.unwrap();
+            }
+            settle(&sockets).await;
+            assert_eq!(tags(&peer_sent(&sockets, watcher)), [["directory"]]);
+            assert_eq!(sockets.run(|home| home.lifecycle_work()).unwrap(), []);
+        }
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn renames_and_archives_change_the_directory_and_answer_for_the_session() {
     let sockets = sockets(json!({"generation": "1"}));
     project(&sockets);
