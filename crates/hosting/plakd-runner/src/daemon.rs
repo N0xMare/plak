@@ -192,12 +192,12 @@ pub(crate) async fn serve_socket_at(
         .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
     let lock =
         crate::home::open_private_append(&directory, &Path::new(name).with_extension("lock"))?;
+    // No probe may observe the old pid between acquisition and publication.
+    let publication = crate::home::open_private_append(&directory, Path::new("s.publish"))?;
+    take_lock(&publication, socket).await?;
     take_lock(&lock, socket).await?;
-    // The lock file names its holder, so an operator, `plak-runner stop` or
-    // a harness can find the daemon that serves a socket; the lock proves
-    // the name current. Recorded first, so it is stale only for as long as
-    // this takes.
     record_lock_holder(&lock)?;
+    drop(publication);
     // Construction may predate the incumbent's last durable transfer. Only
     // exclusive native custody makes its final floors safe to cache.
     service.reload_owner_floors()?;
@@ -243,7 +243,7 @@ pub(crate) async fn serve_socket_at(
                 signalled = true;
                 break Ok(());
             }
-            accepted = listener.accept() => {
+            accepted = listener.accept(), if connections.len() < 256 => {
                 let stream = match accepted {
                     Ok((stream, _)) => stream,
                     Err(error) if transient_accept(&error) => {
@@ -286,6 +286,13 @@ pub(crate) async fn serve_socket_at(
         while connections.join_next().await.is_some() {}
         service.shutdown().await;
     };
+    tokio::pin!(cleanup);
+    if !signalled {
+        tokio::select! {
+            () = &mut cleanup => {},
+            Some(()) = stop.recv() => signalled = true,
+        }
+    }
     if signalled {
         use std::io::Write as _;
         tokio::select! {
@@ -299,8 +306,6 @@ pub(crate) async fn serve_socket_at(
                 let _ = writeln!(io::stderr(), "runner stop: a second signal ended the cleanup");
             }
         }
-    } else {
-        cleanup.await;
     }
     drop(bound);
     drop(lock);
@@ -400,9 +405,9 @@ async fn take_lock(lock: &File, socket: &Path) -> Result<(), DaemonError> {
 /// # Errors
 ///
 /// No daemon answered, `start` failed, or the bridge failed.
-pub async fn bridge_stdio(
+pub(crate) async fn bridge_stdio(
     socket: &Path,
-    start: impl FnOnce() -> io::Result<()>,
+    start: impl FnOnce() -> io::Result<()> + Send + 'static,
     wait: Duration,
 ) -> io::Result<()> {
     use tokio::io::AsyncWriteExt as _;
@@ -440,27 +445,41 @@ pub async fn bridge_stdio(
     }
 }
 
+pub(crate) fn absent(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+    )
+}
 /// Opens the native daemon socket, starting it once on demand if absent.
 ///
 /// # Errors
 /// Startup fails, the socket does not answer within the deadline, or the
 /// socket peer is not owned by the invoking user.
-pub async fn connect_or_start(
+pub(crate) async fn connect_or_start(
     socket: &Path,
-    start: impl FnOnce() -> io::Result<()>,
+    start: impl FnOnce() -> io::Result<()> + Send + 'static,
     wait: Duration,
 ) -> io::Result<UnixStream> {
+    static START: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     check_socket_path(socket)?;
-    let stream = if let Ok(stream) = UnixStream::connect(socket).await {
-        stream
-    } else {
-        start()?;
-        let deadline = Instant::now() + wait;
-        loop {
-            match UnixStream::connect(socket).await {
-                Ok(stream) => break stream,
-                Err(error) if Instant::now() >= deadline => return Err(error),
-                Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+    let _startup = START.lock().await;
+    let stream = match UnixStream::connect(socket).await {
+        Ok(stream) => stream,
+        Err(error) if !absent(&error) => return Err(error),
+        Err(_) => {
+            tokio::task::spawn_blocking(start)
+                .await
+                .map_err(io::Error::other)??;
+            let deadline = Instant::now() + wait;
+            loop {
+                match UnixStream::connect(socket).await {
+                    Ok(stream) => break stream,
+                    Err(error) if !absent(&error) || Instant::now() >= deadline => {
+                        return Err(error);
+                    }
+                    Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+                }
             }
         }
     };

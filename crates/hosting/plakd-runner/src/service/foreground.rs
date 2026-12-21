@@ -261,6 +261,28 @@ impl RunnerService {
             };
         }
         let owner = transfer.to.clone();
+        // The line gate serializes publication through the durable write. Other
+        // lines can still renew their leases while the filesystem syncs.
+        let floors = lock(&self.inner.tables).floors();
+        if current.as_ref().is_none_or(|(old, _)| old != &owner)
+            && let Some(floors) = floors
+        {
+            let floor = crate::floors::Floor {
+                owner: owner.clone(),
+                holder: instance.to_owned(),
+            };
+            let name = host.to_owned();
+            if let Err(error) = tokio::task::spawn_blocking(move || floors.record(&name, &floor))
+                .await
+                .map_err(std::io::Error::other)
+                .and_then(std::convert::identity)
+            {
+                return RunnerFrame::TransferRefused {
+                    control_id: transfer.control_id,
+                    detail: format!("the owner could not be recorded: {error}"),
+                };
+            }
+        }
         let mut answer = {
             let key = (host.to_owned(), instance.to_owned());
             let mut leases = lock(&self.inner.leases);
@@ -281,13 +303,7 @@ impl RunnerService {
                 };
             }
             let holding = live && tables.has_adopted_lines(host, instance);
-            let answer = tables.transfer(
-                host,
-                instance,
-                transfer.control_id,
-                transfer.from.as_ref(),
-                transfer.to,
-            );
+            let answer = tables.adopt(host, instance, transfer.control_id, transfer.to);
             if matches!(answer, RunnerFrame::TransferAccepted { .. }) && !holding {
                 leases.insert(key, self.lease_now());
             }

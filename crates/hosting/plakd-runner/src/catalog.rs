@@ -435,7 +435,7 @@ impl WorkspaceCatalog {
                 for entry in entries {
                     if visits == 0 || started.elapsed() >= DIRECTORY_DEADLINE {
                         truncated = true;
-                        break 'walk;
+                        break;
                     }
                     visits -= 1;
                     let Ok(entry) = entry else {
@@ -470,6 +470,9 @@ impl WorkspaceCatalog {
                         found.push((rank, depth, root, text, name));
                     }
                     next.push((path, root));
+                }
+                if truncated {
+                    break 'walk;
                 }
             }
             level = next;

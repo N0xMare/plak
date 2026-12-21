@@ -18,9 +18,8 @@ use plakous::model::{AttemptId, BranchId, CallId, CancellationToken, LineId, Tim
 use plakous::tools::runner::{
     RunnerExtension, RunnerSecretResolver, RunnerVerb, RunnerVerbFamily, ServeFailure, ServeFuture,
     check_workspace, decode_preempt, environment_failure, job_capacity, line_sessions,
-    requested_workspace, runner_descriptor, serve, serve_failure, serve_jobs_watch, serve_probe,
-    serve_service_spawn, serve_service_terminate, serve_sessions, service_spawned,
-    terminated_service,
+    requested_workspace, runner_descriptor, serve, serve_failure, serve_probe, serve_service_spawn,
+    serve_service_terminate, serve_sessions, service_spawned, terminated_service,
 };
 use plakous::tools::{
     ExecutionEnvironment, ExecutionEnvironmentError, JoinedProcessHostCapacity,
@@ -102,6 +101,8 @@ struct Inner {
     /// is keyed, so a replay that moved the key's request id still reaches
     /// it.
     running: Mutex<HashMap<(String, RunKey), Running>>,
+    admission: Arc<tokio::sync::Semaphore>,
+    controls: Arc<tokio::sync::Semaphore>,
     /// Each line's process sessions, per host. They outlive connections and
     /// owner changes: a newer owner of the line finds its jobs here.
     lines: Mutex<HashMap<(String, String), (JoinedProcessSessions, ExecutionEnvironment)>>,
@@ -111,22 +112,27 @@ struct Inner {
 }
 
 struct Connection {
-    sender: mpsc::UnboundedSender<RunnerFrame>,
+    sender: crate::connection::Sender,
     closer: CancellationToken,
     id: u64,
     calls: Arc<link_activity::Calls>,
 }
 
 struct Running {
-    instance: String,
     cancellation: CancellationToken,
     preempt: watch::Sender<ToolPreempt>,
 }
 
 struct Hosted {
+    stopped: CancellationToken,
     ends: StreamEnds,
     handle: Option<ServiceHandle>,
     connection: u64,
+}
+impl Drop for Hosted {
+    fn drop(&mut self) {
+        self.stopped.cancel();
+    }
 }
 
 /// What a runner says about itself in its hello.
@@ -295,6 +301,8 @@ impl RunnerService {
                 closing: AtomicBool::new(false),
                 next_stream: AtomicU64::new(0),
                 running: Mutex::default(),
+                admission: Arc::new(tokio::sync::Semaphore::new(256)),
+                controls: Arc::new(tokio::sync::Semaphore::new(16)),
                 lines: Mutex::default(),
                 services: Mutex::default(),
             }),
@@ -316,9 +324,9 @@ impl RunnerService {
         S: AsyncRead + AsyncWrite + Send + 'static,
     {
         let (reader, writer) = tokio::io::split(stream);
-        let (sender, frames) = mpsc::unbounded_channel();
         let calls = Arc::new(link_activity::Calls::default());
         let closer = calls.closer.clone();
+        let (sender, frames) = crate::connection::outgoing(closer.clone());
         {
             let mut links = lock(&self.inner.links);
             links.retain(|link| link.strong_count() != 0);
@@ -391,7 +399,7 @@ impl RunnerService {
         &self,
         bind: &Bind,
         reader: &mut FrameStream<R>,
-        sender: mpsc::UnboundedSender<RunnerFrame>,
+        sender: crate::connection::Sender,
         closer: CancellationToken,
         calls: Arc<link_activity::Calls>,
     ) {
@@ -453,7 +461,7 @@ impl RunnerService {
         &self,
         host: &str,
         instance: &str,
-        sender: &mpsc::UnboundedSender<RunnerFrame>,
+        sender: &crate::connection::Sender,
         closer: &CancellationToken,
         calls: Arc<link_activity::Calls>,
     ) -> u64 {
@@ -495,7 +503,7 @@ impl RunnerService {
     async fn serve_read_only<R: AsyncRead + Unpin>(
         &self,
         reader: &mut FrameStream<R>,
-        sender: &mpsc::UnboundedSender<RunnerFrame>,
+        sender: &crate::connection::Sender,
         closer: &CancellationToken,
         calls: &link_activity::Calls,
         mode: ReadOnly<'_>,
@@ -512,7 +520,19 @@ impl RunnerService {
                 }
                 _ = tasks.join_next(), if !tasks.is_empty() => continue,
             };
-            let Some(Ok(frame)) = frame else { return };
+            let frame = match frame {
+                None => return,
+                Some(Ok(frame)) => frame,
+                Some(Err(error)) => {
+                    let _ = sender.send(refused(
+                        None,
+                        Refusal::Malformed {
+                            detail: error.to_string(),
+                        },
+                    ));
+                    return;
+                }
+            };
             read_deadline = tokio::time::Instant::now() + self.inner.dead;
             calls.received(&frame);
             match (mode, frame) {
@@ -756,7 +776,7 @@ impl RunnerService {
         instance: &str,
         connection: u64,
         frame: HostFrame,
-        sender: &mpsc::UnboundedSender<RunnerFrame>,
+        sender: &crate::connection::Sender,
     ) {
         self.expire_leases(self.lease_now());
         match frame {
@@ -764,18 +784,20 @@ impl RunnerService {
                 self.admit(host, instance, connection, request, sender);
             }
             HostFrame::Cancel { request_id } => {
-                let run = self.run_key(host, instance, request_id);
-                if let Some(running) = lock(&self.inner.running).get(&(host.to_owned(), run))
-                    && running.instance == instance
-                {
+                let tables = lock(&self.inner.tables);
+                let run = tables
+                    .key_for(host, instance, &request_id)
+                    .map_or(RunKey::Request(instance.to_owned(), request_id), RunKey::Op);
+                if let Some(running) = lock(&self.inner.running).get(&(host.to_owned(), run)) {
                     running.cancellation.cancel();
                 }
             }
             HostFrame::Preempt { request_id, value } => {
-                let run = self.run_key(host, instance, request_id);
-                if let Some(running) = lock(&self.inner.running).get(&(host.to_owned(), run))
-                    && running.instance == instance
-                {
+                let tables = lock(&self.inner.tables);
+                let run = tables
+                    .key_for(host, instance, &request_id)
+                    .map_or(RunKey::Request(instance.to_owned(), request_id), RunKey::Op);
+                if let Some(running) = lock(&self.inner.running).get(&(host.to_owned(), run)) {
                     let _ = running.preempt.send(decode_preempt(&value));
                 }
             }
@@ -787,10 +809,15 @@ impl RunnerService {
             }
             HostFrame::TransferOwner(transfer) => {
                 let service = self.clone();
+                let Ok(permit) = self.inner.controls.clone().try_acquire_owned() else {
+                    sender.close();
+                    return;
+                };
                 let host = host.to_owned();
                 let instance = instance.to_owned();
                 let sender = sender.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let answer = service
                         .transfer_foreground(&host, &instance, transfer)
                         .await;
@@ -799,9 +826,14 @@ impl RunnerService {
             }
             HostFrame::Lines { request_id } => {
                 let service = self.clone();
+                let Ok(permit) = self.inner.admission.clone().try_acquire_owned() else {
+                    sender.close();
+                    return;
+                };
                 let host = host.to_owned();
                 let sender = sender.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let lines = service.lines(Some(&host)).await;
                     let _ = sender.send(RunnerFrame::Lines { request_id, lines });
                 });
@@ -852,7 +884,7 @@ impl RunnerService {
         instance: &str,
         connection: u64,
         request: Request,
-        sender: &mpsc::UnboundedSender<RunnerFrame>,
+        sender: &crate::connection::Sender,
     ) {
         let id = request.request_id.clone();
         let Some(verb) = RunnerVerb::parse(&request.operation.verb) else {
@@ -894,16 +926,22 @@ impl RunnerService {
                 return;
             }
         };
-        let (admission, previous) = {
-            let mut tables = lock(&self.inner.tables);
-            let previous = tables.waiting_request(host, &request);
-            (
-                tables.admit(host, instance, &request, Instant::now()),
-                previous,
-            )
+        // A full set of long-running calls must still admit stop requests.
+        let slots = if matches!(request.class, RequestClass::OwnerControl { .. }) {
+            &self.inner.controls
+        } else {
+            &self.inner.admission
         };
-        let key = match admission {
+        let Ok(permit) = slots.clone().try_acquire_owned() else {
+            sender.close();
+            return;
+        };
+        // Publish the controls before any replay can take over this key.
+        let mut tables = lock(&self.inner.tables);
+        let previous = tables.waiting_request(host, &request);
+        let key = match tables.admit(host, instance, &request, Instant::now()) {
             Admission::Answer(frame) => {
+                drop(tables);
                 if matches!(frame, RunnerFrame::InProgress { .. })
                     && let Some((previous_instance, previous_id)) = previous
                     && (previous_instance != instance || previous_id != id)
@@ -917,17 +955,18 @@ impl RunnerService {
             }
             Admission::Run(key) => key,
         };
-        let run = key
-            .clone()
-            .map_or_else(|| RunKey::Request(id.clone()), RunKey::Op);
+        let run = key.clone().map_or_else(
+            || RunKey::Request(instance.to_owned(), id.clone()),
+            RunKey::Op,
+        );
         lock(&self.inner.running).insert(
             (host.to_owned(), run),
             Running {
-                instance: instance.to_owned(),
                 cancellation,
                 preempt,
             },
         );
+        drop(tables);
         let service = self.clone();
         let host = host.to_owned();
         let instance = instance.to_owned();
@@ -944,7 +983,7 @@ impl RunnerService {
             RunnerVerbFamily::Extension => self.serve_extension(verb, payload),
             RunnerVerbFamily::Sessions if verb == RunnerVerb::JobsWatch => {
                 let line = request.owner.map_or_default(|owner| owner.line);
-                self.watch_jobs(&host, connection, &line, &payload)
+                self.watch_jobs(&host, connection, &line, &payload, control)
             }
             RunnerVerbFamily::Sessions => {
                 self.fenced_sessions(&host, &instance, request.owner, verb, payload, control)
@@ -955,6 +994,7 @@ impl RunnerService {
             RunnerVerbFamily::Service => self.terminate_service(&host, payload),
         };
         tokio::spawn(async move {
+            let _permit = permit;
             let answer = answer_frame(id.clone(), served.await);
             service.finish(&host, &instance, &id, key.as_ref(), answer);
         });
@@ -970,9 +1010,10 @@ impl RunnerService {
         key: Option<&OpKey>,
         answer: RunnerFrame,
     ) {
-        let run = key
-            .cloned()
-            .map_or_else(|| RunKey::Request(request_id.to_owned()), RunKey::Op);
+        let run = key.cloned().map_or_else(
+            || RunKey::Request(instance.to_owned(), request_id.to_owned()),
+            RunKey::Op,
+        );
         lock(&self.inner.running).remove(&(host.to_owned(), run));
         let (answer, waiting) = match key {
             Some(key) => lock(&self.inner.tables).answer(host, key, answer, Instant::now()),
@@ -982,12 +1023,6 @@ impl RunnerService {
         if let Some(connection) = lock(&self.inner.hosts).get(&(host.to_owned(), waiting)) {
             let _ = connection.sender.send(answer);
         }
-    }
-
-    fn run_key(&self, host: &str, instance: &str, request_id: String) -> RunKey {
-        lock(&self.inner.tables)
-            .key_for(host, instance, &request_id)
-            .map_or(RunKey::Request(request_id), RunKey::Op)
     }
 
     /// Answers a session verb from the line's sessions, made on first use.
@@ -1045,22 +1080,66 @@ impl RunnerService {
 
     /// Opens the line's job event stream on this connection. Nothing is sent
     /// on it until the host grants credit.
-    fn watch_jobs(&self, host: &str, connection: u64, line: &str, payload: &Value) -> ServeFuture {
+    fn watch_jobs(
+        &self,
+        host: &str,
+        connection: u64,
+        line: &str,
+        payload: &Value,
+        control: OperationContext,
+    ) -> ServeFuture {
         if requested_workspace(payload).is_none() {
             return Box::pin(std::future::ready(Err(ServeFailure::Unsupported)));
         }
-        let (sessions, _) = match self.line(host, line, payload) {
+        let (sessions, environment) = match self.line(host, line, payload) {
             Ok(found) => found,
             Err(failure) => return Box::pin(std::future::ready(Err(failure))),
         };
-        let events = serve_jobs_watch(&sessions, &self.inner.hello.instance);
+        let (events, mut writer) = tokio::io::duplex(64 * 1024);
+        let instance = self.inner.hello.instance.clone();
+        let payload = payload.clone();
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            let mut changes = sessions.job_terminal_changes();
+            let mut last = None;
+            loop {
+                let Ok(snapshot) = serve_sessions(
+                    &environment,
+                    &sessions,
+                    &instance,
+                    RunnerVerb::JobsSnapshot.as_str(),
+                    payload.clone(),
+                    control.clone(),
+                )
+                .await
+                else {
+                    return;
+                };
+                if last.as_ref() != Some(&snapshot) {
+                    if writer
+                        .write_all(format!("{snapshot}\n").as_bytes())
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    last = Some(snapshot);
+                }
+                let mut byte = [0];
+                tokio::select! {
+                    _ = writer.read(&mut byte) => return,
+                    _ = changes.changed() => {},
+                    () = tokio::time::sleep(Duration::from_millis(100)) => {},
+                }
+            }
+        });
         let stream = self.inner.next_stream.fetch_add(1, Ordering::Relaxed);
         self.carry(
             host,
             connection,
             stream,
             Box::pin(tokio::io::sink()),
-            events,
+            Box::pin(events),
             None,
         );
         Box::pin(std::future::ready(Ok(service_spawned(stream))))
@@ -1173,6 +1252,7 @@ impl RunnerService {
             sender.send(RunnerFrame::Stream(frame)).is_ok()
         });
         let (chunks, received) = mpsc::unbounded_channel();
+        let stopped = CancellationToken::new();
         let credit = Credit::new(0);
         let window = Window::new(INITIAL_CREDIT);
         {
@@ -1189,6 +1269,7 @@ impl RunnerService {
             services.insert(
                 (host.to_owned(), stream),
                 Hosted {
+                    stopped: stopped.clone(),
                     ends: StreamEnds::new(
                         chunks,
                         Arc::clone(&credit),
@@ -1200,16 +1281,16 @@ impl RunnerService {
                 },
             );
         }
-        tokio::spawn(receive_stream(stdin, received, window, Arc::clone(&out)));
-        tokio::spawn(send_stream(stdout, credit, out));
+        tokio::spawn(async move {
+            tokio::select! {
+                () = stopped.cancelled() => {},
+                () = async { tokio::join!(receive_stream(stdin, received, window, Arc::clone(&out)), send_stream(stdout, credit, out)); } => {},
+            }
+        });
     }
 
     /// The sender of `host`'s connection `connection`, while it is current.
-    fn connection_sender(
-        &self,
-        host: &str,
-        connection: u64,
-    ) -> Option<mpsc::UnboundedSender<RunnerFrame>> {
+    fn connection_sender(&self, host: &str, connection: u64) -> Option<crate::connection::Sender> {
         lock(&self.inner.hosts)
             .iter()
             .find(|((owner, _), current)| owner == host && current.id == connection)
@@ -1323,7 +1404,7 @@ fn terminate_later(handle: Option<ServiceHandle>) {
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 enum RunKey {
     Op(OpKey),
-    Request(String),
+    Request(String, String),
 }
 
 /// Clears what a line's jobs ran and printed, for an inspector that is not

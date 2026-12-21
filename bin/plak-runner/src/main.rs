@@ -167,7 +167,7 @@ async fn status(machine: &Machine, stdout: &mut dyn std::io::Write) -> plakd_run
     let config = home.config()?;
     let edge = plakd_runner::edge::uplink_url(&home).unwrap_or_else(|| "not configured".into());
     let text = format!(
-        "home {}\nversion {} {} protocol {}\nconfig {} ({} roots, {} hosts)\nedge {edge}\n",
+        "home {}\ninstalled version {} {} protocol {}\nconfig {} ({} roots, {} hosts)\nedge {edge}\n",
         machine.home.display(),
         machine.version.source_revision,
         machine.version.flavor,
@@ -179,7 +179,17 @@ async fn status(machine: &Machine, stdout: &mut dyn std::io::Write) -> plakd_run
     stdout
         .write_all(text.as_bytes())
         .map_err(|_| plakd_runner::Failure::new("stdout failed"))?;
-    machine::ps(machine, stdout).await
+    let Some((version, lines)) = machine::inspect(machine).await? else {
+        return writeln!(stdout, "no runner is running")
+            .map_err(|_| plakd_runner::Failure::new("stdout failed"));
+    };
+    writeln!(
+        stdout,
+        "serving version {} {} protocol {}",
+        version.source_revision, version.flavor, version.protocol
+    )
+    .map_err(|_| plakd_runner::Failure::new("stdout failed"))?;
+    machine::render_lines(&lines, stdout)
 }
 
 #[cfg(test)]

@@ -43,7 +43,7 @@ async fn job_terminals_join_all_pages_without_claiming_or_acknowledging_effects(
         request_id,
         owner: read_owner,
         after,
-    } = frames.recv().await.unwrap()
+    } = frames.recv().await.unwrap().0
     else {
         panic!("terminal read")
     };
@@ -61,7 +61,7 @@ async fn job_terminals_join_all_pages_without_claiming_or_acknowledging_effects(
     );
     let HostFrame::JobTerminals {
         request_id, after, ..
-    } = frames.recv().await.unwrap()
+    } = frames.recv().await.unwrap().0
     else {
         panic!("next terminal page")
     };
@@ -93,7 +93,7 @@ async fn job_terminals_refuse_owner_drift_partial_pages_and_unknown_outcomes() {
         let (client, mut frames) = connected(&journal);
         let reading = client.clone();
         let task = tokio::spawn(async move { reading.job_terminals(&owner()).await });
-        let HostFrame::JobTerminals { request_id, .. } = frames.recv().await.unwrap() else {
+        let HostFrame::JobTerminals { request_id, .. } = frames.recv().await.unwrap().0 else {
             panic!("terminal read")
         };
         let mut reply_owner = owner();

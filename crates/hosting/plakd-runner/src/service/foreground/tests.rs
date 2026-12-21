@@ -23,7 +23,7 @@ async fn renewal_refuses_an_old_connection_of_the_current_holder() {
     let (service, _link) = queued_link(root.path(), scope).await;
     let host = "home";
     let instance = "holder";
-    let (sender, _frames) = tokio::sync::mpsc::unbounded_channel();
+    let (sender, _frames) = crate::connection::outgoing(plakous_model::CancellationToken::new());
     let old = service.enter(
         host,
         instance,
@@ -818,13 +818,12 @@ async fn shutdown_stops_a_process_published_after_its_first_snapshot() {
     let ids = local.active_session_ids();
     let pending = (
         "home".into(),
-        super::super::RunKey::Request("publishing".into()),
+        super::super::RunKey::Request("before".into(), "publishing".into()),
     );
     let cancellation = plakous_model::CancellationToken::new();
     lock(&service.inner.running).insert(
         pending.clone(),
         super::super::Running {
-            instance: "before".into(),
             cancellation: cancellation.clone(),
             preempt: tokio::sync::watch::channel(plakous_tools::ToolPreempt::default()).0,
         },

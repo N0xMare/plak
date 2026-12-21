@@ -196,3 +196,24 @@ fn a_daemon_that_does_not_exit_within_the_wait_fails_the_stop() {
     stubborn.kill().unwrap();
     stubborn.wait().unwrap();
 }
+
+#[test]
+fn a_contended_stale_pid_cannot_stop_an_unrelated_process_or_block_other_protocols() {
+    let home = tempfile::tempdir().unwrap();
+    let builds = home.path().join("builds");
+    let run = builds.join("v10-old/run");
+    std::fs::create_dir_all(&run).unwrap();
+    let mut unrelated = sleeper().spawn().unwrap();
+    let path = run.join("s.lock");
+    std::fs::write(&path, unrelated.id().to_string()).unwrap();
+    let probe = File::open(&path).unwrap();
+    probe.lock().unwrap();
+    let mut current = daemon(&builds, 11, sleeper());
+    let (result, out) = stopped(&builds, Duration::from_secs(3));
+    assert!(result.is_err());
+    assert!(out.contains("stopped the protocol 11 runner"));
+    assert!(unrelated.try_wait().unwrap().is_none());
+    unrelated.kill().unwrap();
+    unrelated.wait().unwrap();
+    assert!(!current.wait().unwrap().success());
+}

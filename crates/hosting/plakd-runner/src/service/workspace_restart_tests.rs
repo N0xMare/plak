@@ -158,7 +158,15 @@ async fn workspace_observations_validate_an_existing_line() {
     let wrong = envelope(&root, &checkout);
     assert_workspace_refusal(snapshot(&service, wrong.clone()).await, "workspace root");
     assert_workspace_refusal(
-        service.watch_jobs("host", 0, "line", &wrong).await,
+        service
+            .watch_jobs(
+                "host",
+                0,
+                "line",
+                &wrong,
+                OperationContext::new(CancellationToken::new()),
+            )
+            .await,
         "workspace root",
     );
     snapshot(&service, envelope(&checkout, &checkout))
@@ -299,13 +307,29 @@ async fn workspace_free_watch_refuses_on_cold_and_bound_lines() {
     let root = directory.path().canonicalize().unwrap();
     let service = observation_runner(&root, true);
     assert_eq!(
-        service.watch_jobs("host", 0, "line", &json!({})).await,
+        service
+            .watch_jobs(
+                "host",
+                0,
+                "line",
+                &json!({}),
+                OperationContext::new(CancellationToken::new())
+            )
+            .await,
         Err(ServeFailure::Unsupported)
     );
     assert_eq!(service.lines(Some("host")).await, Vec::new());
     snapshot(&service, envelope(&root, &root)).await.unwrap();
     assert_eq!(
-        service.watch_jobs("host", 0, "line", &json!({})).await,
+        service
+            .watch_jobs(
+                "host",
+                0,
+                "line",
+                &json!({}),
+                OperationContext::new(CancellationToken::new())
+            )
+            .await,
         Err(ServeFailure::Unsupported)
     );
 }

@@ -1,9 +1,8 @@
 //! `runner stop`: signals the daemon of every protocol in this runner home
 //! and waits for each to release its lock (spec 01 §8.4).
 //!
-//! A daemon holds its build's `run/s.lock` for its whole life and records
-//! its process id there once it holds it, so a held lock proves the recorded
-//! id current; a lock nobody holds names a daemon that is gone.
+//! A publication guard serializes startup and probes. Check the recorded
+//! process holds this exact lock before signalling it.
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -58,17 +57,34 @@ fn stop_daemons(root: &Path, wait: Duration, stdout: &mut dyn Write) -> Result<(
         return print("no runner is running".into());
     }
     let mut running = 0;
-    for (build, file) in locks {
+    let deadline = Instant::now() + wait;
+    let mut pending = Vec::new();
+    let mut failure = None;
+    for (build, record) in locks {
+        let lock = root.join("builds").join(&build).join("run/s.lock");
+        let result = record
+            .map_err(|error| Failure::new(format!("{}: {error}", lock.display())))
+            .and_then(|(file, publication)| {
+                let pid = signal(&file, &publication, &lock)?;
+                Ok((file, publication, pid))
+            });
+        match result {
+            Ok(held) => pending.push((build, lock, held)),
+            Err(error) => {
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    for (build, lock, (file, _publication, pid)) in pending {
         let protocol: Option<u32> = build
             .to_str()
             .and_then(|name| name.strip_prefix('v')?.split_once('-')?.0.parse().ok());
-        let lock = root.join("builds").join(build).join("run/s.lock");
         let label = protocol.map_or_else(
             || format!("runner of {}", lock.display()),
             |protocol| format!("protocol {protocol} runner"),
         );
         let older = protocol.is_some_and(|protocol| protocol < FIRST_STOPPING_PROTOCOL);
-        match stop_daemon(&file, &lock, wait)? {
+        match wait_for(&file, pid, deadline)? {
             Outcome::Gone => print(format!("the {label} was already gone"))?,
             Outcome::Stopped { pid } => {
                 print(format!("stopped the {label} (pid {pid})"))?;
@@ -89,6 +105,9 @@ fn stop_daemons(root: &Path, wait: Duration, stdout: &mut dyn Write) -> Result<(
             }
         }
     }
+    if let Some(error) = failure {
+        return Err(error);
+    }
     if running > 0 {
         return Err(Failure::new("a runner did not stop"));
     }
@@ -97,7 +116,8 @@ fn stop_daemons(root: &Path, wait: Duration, stdout: &mut dyn Write) -> Result<(
 
 /// Verify every lock before signalling any daemon. The build names are
 /// only for ordering and reporting; never reopen a discovered path.
-fn locks(root: &Path) -> io::Result<Vec<(PathBuf, File)>> {
+type LockRecord = (PathBuf, io::Result<(File, File)>);
+fn locks(root: &Path) -> io::Result<Vec<LockRecord>> {
     let builds = match open_private_directory_at(fs::CWD, root)
         .and_then(|runner| open_private_directory_at(runner, Path::new("builds")))
     {
@@ -124,44 +144,111 @@ fn locks(root: &Path) -> io::Result<Vec<(PathBuf, File)>> {
             continue;
         }
         match open_lock(&builds, build) {
-            Ok(file) => locks.push((build.to_owned(), file)),
+            Ok(file) => locks.push((build.to_owned(), Ok(file))),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(error) => locks.push((build.to_owned(), Err(error))),
         }
     }
     locks.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(locks)
 }
 
-fn open_lock(builds: &File, build: &Path) -> io::Result<File> {
+fn open_lock(builds: &File, build: &Path) -> io::Result<(File, File)> {
     let directory = open_private_directory_at(builds, build)?;
     let run = open_private_directory_at(directory, Path::new("run"))?;
     let name = Path::new("s.lock");
     let file = File::from(fs::openat(
-        run,
+        &run,
         name,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )?);
     crate::home::check_private_file(&file, name)?;
-    Ok(file)
+    let publication = crate::home::open_private_append(&run, Path::new("s.publish"))?;
+    Ok((file, publication))
 }
 
-fn stop_daemon(file: &File, lock: &Path, wait: Duration) -> Result<Outcome> {
+fn signal(file: &File, publication: &File, lock: &Path) -> Result<Option<i32>> {
+    publication
+        .try_lock()
+        .map_err(|_| Failure::new(format!("{}: runner PID publication busy", lock.display())))?;
     let failure = |error: io::Error| Failure::new(format!("{}: {error}", lock.display()));
     if !held(file).map_err(failure)? {
-        return Ok(Outcome::Gone);
+        return Ok(None);
     }
     let pid = read_pid(file, lock)?;
-    if let Some(process) = Pid::from_raw(pid) {
-        let _ = rustix::process::kill_process(process, Signal::TERM);
+    signal_holder(file, lock, pid).map_err(failure)?;
+    Ok(Some(pid))
+}
+
+#[cfg(target_os = "linux")]
+fn signal_holder(file: &File, _: &Path, pid: i32) -> io::Result<()> {
+    use rustix::process::{PidfdFlags, pidfd_open, pidfd_send_signal};
+    use std::os::unix::fs::MetadataExt as _;
+    let process = pidfd_open(
+        Pid::from_raw(pid).ok_or(io::ErrorKind::InvalidData)?,
+        PidfdFlags::empty(),
+    )?;
+    let lock = file.metadata()?;
+    for entry in std::fs::read_dir(format!("/proc/{pid}/fd"))? {
+        let entry = entry?;
+        if std::fs::metadata(entry.path())
+            .is_ok_and(|fd| fd.dev() == lock.dev() && fd.ino() == lock.ino())
+        {
+            let info = std::fs::read_to_string(
+                PathBuf::from(format!("/proc/{pid}/fdinfo")).join(entry.file_name()),
+            )?;
+            if info.lines().any(|line| {
+                line.starts_with("lock:") && line.contains("FLOCK") && line.contains("WRITE")
+            }) {
+                return Ok(pidfd_send_signal(process, Signal::TERM)?);
+            }
+        }
     }
-    let deadline = Instant::now() + wait;
+    Err(io::Error::other(
+        "recorded pid does not hold the runner lock",
+    ))
+}
+
+#[cfg(target_os = "macos")]
+fn signal_holder(file: &File, path: &Path, pid: i32) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+    let info = std::process::Command::new("/usr/sbin/lsof")
+        .args(["-nP", "-a", "-p", &pid.to_string(), "-Ffl"])
+        .arg(path)
+        .output()?;
+    let lock = file.metadata()?;
+    let current = path.symlink_metadata()?;
+    if !info.status.success()
+        || lock.dev() != current.dev()
+        || lock.ino() != current.ino()
+        || !String::from_utf8_lossy(&info.stdout)
+            .lines()
+            .any(|line| line == "lW")
+        || !held(file)?
+    {
+        return Err(io::Error::other(
+            "recorded pid does not hold the runner lock",
+        ));
+    }
+    Ok(rustix::process::kill_process(
+        Pid::from_raw(pid).ok_or(io::ErrorKind::InvalidData)?,
+        Signal::TERM,
+    )?)
+}
+
+fn wait_for(file: &File, pid: Option<i32>, deadline: Instant) -> Result<Outcome> {
+    let Some(pid) = pid else {
+        return Ok(Outcome::Gone);
+    };
+    let failure = |error: io::Error| Failure::new(error.to_string());
     while held(file).map_err(failure)? {
         if Instant::now() >= deadline {
             return Ok(Outcome::Running { pid });
         }
-        std::thread::sleep(Duration::from_millis(50));
+        std::thread::sleep(
+            Duration::from_millis(50).min(deadline.saturating_duration_since(Instant::now())),
+        );
     }
     Ok(Outcome::Stopped { pid })
 }

@@ -8,15 +8,54 @@ use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 
+use crate::protocol::RunnerFrame;
+pub(crate) type Queued<T> = (T, Vec<u8>, tokio::sync::OwnedSemaphorePermit);
+
+#[derive(Clone)]
+pub(crate) struct Sender<T = RunnerFrame> {
+    queue: mpsc::Sender<Queued<T>>,
+    bytes: std::sync::Arc<tokio::sync::Semaphore>,
+    closer: CancellationToken,
+}
+
+pub(crate) fn outgoing<T>(closer: CancellationToken) -> (Sender<T>, mpsc::Receiver<Queued<T>>) {
+    let (queue, receiver) = mpsc::channel(256);
+    let bytes = std::sync::Arc::new(tokio::sync::Semaphore::new(32 * 1024 * 1024));
+    (
+        Sender {
+            queue,
+            bytes,
+            closer,
+        },
+        receiver,
+    )
+}
+
+impl<T: Serialize> Sender<T> {
+    pub(crate) fn close(&self) {
+        self.closer.cancel();
+    }
+    pub(crate) fn send(&self, frame: T) -> Result<(), ()> {
+        if let Ok(bytes) = encode(&frame)
+            && let Ok(size) = u32::try_from(bytes.len())
+            && let Ok(permit) = self.bytes.clone().try_acquire_many_owned(size)
+            && self.queue.try_send((frame, bytes, permit)).is_ok()
+        {
+            return Ok(());
+        }
+        self.closer.cancel();
+        Err(())
+    }
+}
+
 /// Drain queued refusals before close and bound each write to a stalled peer.
 pub(crate) async fn write_frames<W, T>(
     mut writer: W,
-    mut control: mpsc::UnboundedReceiver<T>,
+    mut control: mpsc::Receiver<Queued<T>>,
     closer: CancellationToken,
     written_frame: impl Fn(&T),
 ) where
     W: AsyncWrite + Unpin,
-    T: Serialize,
 {
     loop {
         let frame = tokio::select! {
@@ -27,9 +66,7 @@ pub(crate) async fn write_frames<W, T>(
         let Some(frame) = frame else {
             break;
         };
-        let Ok(bytes) = encode(&frame) else {
-            continue;
-        };
+        let (frame, bytes, _permit) = frame;
         let written = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             writer.write_all(&bytes).await?;
             writer.flush().await
@@ -47,6 +84,16 @@ pub(crate) async fn write_frames<W, T>(
 /// Whether `frame` fits in one frame.
 pub(crate) fn fits(frame: &impl Serialize) -> bool {
     encode(frame).is_ok()
+}
+
+#[test]
+fn a_full_writer_closes_instead_of_growing() {
+    let closer = CancellationToken::new();
+    let (mut sender, _receiver) = outgoing(closer.clone());
+    sender.bytes = std::sync::Arc::new(tokio::sync::Semaphore::new(16));
+    assert!(sender.send("12345678").is_ok());
+    assert!(sender.send("12345678").is_err());
+    assert!(closer.is_cancelled());
 }
 
 /// The reading half of a connection.

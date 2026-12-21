@@ -19,21 +19,20 @@ use crate::home::{RunnerHome, validate_host_id};
 use crate::machine::{Machine, START_WAIT, checked_socket, start_daemon};
 use crate::{Failure, Result};
 
-pub use keys::public_key;
-pub use relay::diagnostic as relay_diagnostic;
+pub(crate) use keys::public_key;
 
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 /// Canonical relay URL and transcript scope, with no inline credentials.
-pub struct Relay {
+struct Relay {
     url: Url,
     machine: String,
     home: String,
 }
 
 impl Relay {
-    pub fn parse(value: &str) -> io::Result<Self> {
+    fn parse(value: &str) -> io::Result<Self> {
         if value.len() > 512 || !value.starts_with("wss://") {
             return Err(failed());
         }
@@ -79,15 +78,10 @@ impl Relay {
     fn matches_machine(&self, machine: &str) -> bool {
         self.machine == hex_digest(&Sha256::digest(machine.as_bytes()))
     }
-
-    /// The relay URL, exactly as configured.
-    pub fn url(&self) -> &Url {
-        &self.url
-    }
 }
 
 /// Lowercase hexadecimal of `bytes`.
-pub fn hex_digest(bytes: &[u8]) -> String {
+pub(crate) fn hex_digest(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 16] = b"0123456789abcdef";
     bytes
         .iter()
@@ -103,11 +97,11 @@ pub fn hex_digest(bytes: &[u8]) -> String {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 /// Home-configured dial and credential references for an edge runner.
-pub struct EdgeEndpoint {
-    pub relay: Relay,
-    pub key_file: PathBuf,
-    pub token_file: PathBuf,
-    pub peer: String,
+struct EdgeEndpoint {
+    relay: Relay,
+    key_file: PathBuf,
+    token_file: PathBuf,
+    peer: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -150,7 +144,7 @@ impl UplinkConfig {
     }
 }
 
-pub fn private_path(path: &Path) -> bool {
+fn private_path(path: &Path) -> bool {
     path.is_absolute()
         && path.as_os_str().len() <= 4096
         && path.file_name().is_some()
@@ -240,11 +234,11 @@ impl Intent {
     async fn connect(
         self,
         socket: &Path,
-        start: impl FnOnce() -> io::Result<()>,
+        start: impl FnOnce() -> io::Result<()> + Send + 'static,
     ) -> io::Result<tokio::net::UnixStream> {
         crate::daemon::connect_or_start(
             socket,
-            || match self {
+            move || match self {
                 Self::Bind => start(),
                 Self::Qualify => Err(io::Error::other("the runner must already be serving")),
             },
@@ -277,10 +271,6 @@ pub async fn uplink(runner: &Machine) -> Result<()> {
         .map_err(|error| Failure::new(format!("runner edge key: {error}")))?;
     keys::read(&endpoint_config.token_file)
         .map_err(|error| Failure::new(format!("runner edge token file: {error}")))?;
-    let start = || {
-        let config = home.config().map_err(|_| failed())?;
-        start_daemon(runner, &home, &config, true)
-    };
     let mut backoff = Duration::from_millis(250);
     let mut last = None;
     eprintln!("runner edge: connecting to relay");
@@ -290,7 +280,7 @@ pub async fn uplink(runner: &Machine) -> Result<()> {
             && ep.relay.matches_machine(&machine)
             && crate::home::existing_host_id(&runner.home).is_ok_and(|local| ep.relay.home != local)
         {
-            match runner_link(runner, &home, &socket, ep, start).await {
+            match runner_link(runner, &home, &socket, ep).await {
                 Ok(()) => "link closed".to_owned(),
                 Err(error) => relay::diagnostic(&error),
             }
@@ -348,13 +338,25 @@ async fn runner_link(
     home: &RunnerHome,
     socket: &Path,
     ep: EdgeEndpoint,
-    start: impl Fn() -> io::Result<()>,
 ) -> io::Result<()> {
     use futures_util::StreamExt as _;
     let key = keys::load(&ep.key_file)?;
     let public = keys::encoded_public(&key)?;
     let peer = public_key(&ep.peer)?;
     let allowed = consent_guard(home, &ep, public);
+    let token = keys::read(&ep.token_file)?;
+    let fingerprint = Sha256::digest(&*token);
+    let guard = allowed.clone();
+    let path = ep.token_file.clone();
+    let revoked = relay::revoked(tokio::time::interval(Duration::from_secs(1)), move || {
+        guard() && keys::read(&path).is_ok_and(|t| Sha256::digest(&*t) == fingerprint)
+    });
+    let runner_copy = runner.clone();
+    let home_copy = home.clone();
+    let start = move || {
+        let config = home_copy.config().map_err(|_| failed())?;
+        start_daemon(&runner_copy, &home_copy, &config, true)
+    };
     let cap = channel_cap(crate::environment::runner_edge_channels().as_deref());
     fit_open_files(cap);
     let (requests, mut opened) = tokio::sync::mpsc::channel(cap);
@@ -367,27 +369,28 @@ async fn runner_link(
         }
     };
     let primary = async {
-        let wire = relay::open_leg(
+        let (wire, bridge) = relay::open_leg(
             &ep.relay,
             Role::Runner,
-            &ep.token_file,
+            &token,
             false,
             None,
             Some(requests),
             Some(load),
-            allowed.clone(),
         )
         .await?;
-        serve_link(
+        tokio::select! {
+            result = bridge => result,
+            result = serve_link(
             wire,
             ep.clone(),
             socket,
             key.clone(),
             peer.clone(),
             allowed.clone(),
-            &start,
-        )
-        .await
+            start.clone(),
+            ) => result,
+        }
     };
     // Each hosted object's channel is its own leg, carrier and daemon
     // connection, authenticated exactly as the primary leg is.
@@ -397,21 +400,17 @@ async fn runner_link(
             key.clone(),
             peer.clone(),
             allowed.clone(),
-            &start,
+            start.clone(),
         );
+        let token = &token;
         async move {
-            let wire = relay::open_leg(
-                &ep.relay,
-                Role::Runner,
-                &ep.token_file,
-                false,
-                Some(&id),
-                None,
-                None,
-                allowed.clone(),
-            )
-            .await?;
-            serve_link(wire, ep, socket, key, peer, allowed, start).await
+            let (wire, bridge) =
+                relay::open_leg(&ep.relay, Role::Runner, token, false, Some(&id), None, None)
+                    .await?;
+            tokio::select! {
+                result = bridge => result,
+                result = serve_link(wire, ep, socket, key, peer, allowed, start) => result,
+            }
         }
     };
     let channels = async {
@@ -431,6 +430,7 @@ async fn runner_link(
         }
     };
     tokio::select! {
+        () = revoked => Err(failed()),
         result = primary => result,
         () = channels => Ok(()),
         () = sampler => Ok(()),
@@ -444,7 +444,7 @@ async fn serve_link(
     key: std::sync::Arc<rustls::sign::CertifiedKey>,
     peer: Vec<u8>,
     allowed: impl Fn() -> bool,
-    start: impl FnOnce() -> io::Result<()>,
+    start: impl FnOnce() -> io::Result<()> + Send + 'static,
 ) -> io::Result<()> {
     let mut stream = tokio::time::timeout(
         HANDSHAKE_WAIT,

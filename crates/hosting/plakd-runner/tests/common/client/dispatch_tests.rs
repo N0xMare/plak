@@ -42,8 +42,13 @@ impl CallJournal for ClosingJournal {
     }
 }
 
-fn connected(journal: &Arc<ClosingJournal>) -> (RunnerClient, mpsc::UnboundedReceiver<HostFrame>) {
-    let (sender, frames) = mpsc::unbounded_channel();
+fn connected(
+    journal: &Arc<ClosingJournal>,
+) -> (
+    RunnerClient,
+    mpsc::Receiver<crate::connection::Queued<HostFrame>>,
+) {
+    let (sender, frames) = crate::connection::outgoing(journal.closer.clone());
     let client = RunnerClient {
         inner: Arc::new(Inner {
             foreground: foreground::Calls::default(),

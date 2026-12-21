@@ -294,11 +294,12 @@ pub async fn connect(machine: &Machine, no_start: bool) -> Result<()> {
     let home = machine.runner_home();
     let socket = checked_socket(&home)?;
     let config = home.config()?;
-    let start = || {
+    let machine = machine.clone();
+    let start = move || {
         if no_start {
             return Err(std::io::Error::other("the runner must already be serving"));
         }
-        start_daemon(machine, &home, &config, false)
+        start_daemon(&machine, &home, &config, false)
     };
     daemon::bridge_stdio(&socket, start, START_WAIT)
         .await
@@ -560,9 +561,16 @@ pub async fn ps(machine: &Machine, stdout: &mut dyn std::io::Write) -> Result<()
 /// The lines this machine's daemon holds for every host, or none when no
 /// daemon runs.
 pub async fn held_lines(machine: &Machine) -> Result<Option<Vec<LineStatus>>> {
+    Ok(inspect(machine).await?.map(|(_, lines)| lines))
+}
+
+/// The actual serving build and its lines from the same inspection connection.
+pub async fn inspect(machine: &Machine) -> Result<Option<(VersionTriple, Vec<LineStatus>)>> {
     let socket = checked_socket(&machine.runner_home())?;
-    let Ok(stream) = tokio::net::UnixStream::connect(&socket).await else {
-        return Ok(None);
+    let stream = match tokio::net::UnixStream::connect(&socket).await {
+        Ok(stream) => stream,
+        Err(error) if daemon::absent(&error) => return Ok(None),
+        Err(error) => return Err(Failure::new(format!("the runner: {error}"))),
     };
     let bind = machine.bind(host_id(&machine.home)?, true);
     tokio::time::timeout(Duration::from_secs(30), list_lines(stream, bind))
@@ -575,7 +583,7 @@ pub async fn held_lines(machine: &Machine) -> Result<Option<Vec<LineStatus>>> {
 async fn list_lines(
     mut stream: tokio::net::UnixStream,
     bind: Bind,
-) -> std::io::Result<Vec<LineStatus>> {
+) -> std::io::Result<(VersionTriple, Vec<LineStatus>)> {
     use plakous::runner::protocol::{HostFrame, RunnerFrame, frame};
     use std::io::Error;
     use tokio::io::AsyncWriteExt as _;
@@ -605,7 +613,9 @@ async fn list_lines(
             .await?;
     }
     match read(&mut stream).await? {
-        RunnerFrame::Lines { request_id, lines } if request_id == "ps" => Ok(lines),
+        RunnerFrame::Lines { request_id, lines } if request_id == "ps" => {
+            Ok((hello.version, lines))
+        }
         RunnerFrame::Refused { refusal, .. } => {
             Err(Error::other(format!("inspection refused: {refusal:?}")))
         }

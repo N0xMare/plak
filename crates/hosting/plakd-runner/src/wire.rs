@@ -85,7 +85,7 @@ pub(super) fn request_answer(
             Err(RunnerFailure::Unavailable(
                 "the runner never saw the call; nothing ran".into(),
             )),
-            false,
+            true,
         ),
         RunnerFrame::Spent { request_id } => (request_id, Err(RunnerFailure::Spent), false),
         RunnerFrame::Expired { request_id } => (

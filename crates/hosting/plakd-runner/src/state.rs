@@ -64,7 +64,6 @@ struct Op {
     request_id: String,
     instance: String,
     state: OpState,
-    at: Instant,
 }
 
 /// What to do with one request.
@@ -99,6 +98,8 @@ struct Owned {
 pub(crate) struct Tables {
     owners: HashMap<(String, String), Owned>,
     ops: HashMap<(String, OpKey), Op>,
+    waiters: HashMap<(String, String, String), OpKey>,
+    expiry: std::collections::VecDeque<(Instant, String, OpKey)>,
     /// Where accepted owners are recorded before they are accepted, so a
     /// restart never accepts an owner older than one it accepted before.
     floors: Option<Arc<FileOwnerFloors>>,
@@ -149,8 +150,8 @@ impl Tables {
             .collect();
         Self {
             owners,
-            ops: HashMap::new(),
             floors: Some(floors),
+            ..Self::default()
         }
     }
 
@@ -162,6 +163,7 @@ impl Tables {
     /// the line's head lease can present. A newer owner is accepted only
     /// from the accepted owner (`from`, a compare-and-swap) or onto a line
     /// with none, and is recorded first when floors are kept.
+    #[cfg(test)]
     pub(crate) fn transfer(
         &mut self,
         host: &str,
@@ -190,6 +192,21 @@ impl Tables {
                 detail: format!("the owner could not be recorded: {error}"),
             };
         }
+        self.adopt(host, instance, control_id, to)
+    }
+
+    pub(crate) fn floors(&self) -> Option<Arc<FileOwnerFloors>> {
+        self.floors.clone()
+    }
+
+    pub(crate) fn adopt(
+        &mut self,
+        host: &str,
+        instance: &str,
+        control_id: String,
+        to: LineOwner,
+    ) -> RunnerFrame {
+        let line = (host.to_owned(), to.line.clone());
         self.owners.insert(
             line,
             Owned {
@@ -328,17 +345,21 @@ impl Tables {
             if op.digest != request.digest {
                 return Admission::Answer(RunnerFrame::StaleRequest { request_id: id });
             }
+            // A settled tombstone still suppresses late originals, but they
+            // cannot reinstate its idle hold or displace a reused waiter id.
+            let waiter = (host.to_owned(), op.instance.clone(), op.request_id.clone());
+            if self.waiters.get(&waiter) == Some(key) {
+                self.waiters.remove(&waiter);
+                op.request_id.clone_from(&id);
+                instance.clone_into(&mut op.instance);
+                self.waiters.insert(
+                    (host.to_owned(), instance.to_owned(), id.clone()),
+                    key.clone(),
+                );
+            }
             return Admission::Answer(match &op.state {
-                OpState::Running => {
-                    op.request_id.clone_from(&id);
-                    instance.clone_into(&mut op.instance);
-                    RunnerFrame::InProgress { request_id: id }
-                }
-                OpState::Answered(answer) => {
-                    op.request_id.clone_from(&id);
-                    instance.clone_into(&mut op.instance);
-                    with_request_id((**answer).clone(), id)
-                }
+                OpState::Running => RunnerFrame::InProgress { request_id: id },
+                OpState::Answered(answer) => with_request_id((**answer).clone(), id),
                 OpState::Tombstone => RunnerFrame::NotSeen { request_id: id },
                 OpState::Spent => RunnerFrame::Spent { request_id: id },
             });
@@ -365,6 +386,13 @@ impl Tables {
         } else {
             OpState::Running
         };
+        self.waiters.insert(
+            (host.to_owned(), instance.to_owned(), id.clone()),
+            key.clone(),
+        );
+        if request.replay {
+            self.expiry.push_back((now, host.to_owned(), key.clone()));
+        }
         self.ops.insert(
             (host.to_owned(), key.clone()),
             Op {
@@ -372,7 +400,6 @@ impl Tables {
                 request_id: id.clone(),
                 instance: instance.to_owned(),
                 state,
-                at: now,
             },
         );
         if request.replay {
@@ -462,20 +489,28 @@ impl Tables {
     }
 
     fn expire(&mut self, now: Instant) {
-        self.ops.retain(|_, op| {
-            matches!(op.state, OpState::Running) || now.duration_since(op.at) < RETENTION
-        });
+        while self
+            .expiry
+            .front()
+            .is_some_and(|(at, ..)| now.saturating_duration_since(*at) >= RETENTION)
+        {
+            if let Some((_, host, key)) = self.expiry.pop_front()
+                && let Some(op) = self.ops.remove(&(host.clone(), key.clone()))
+            {
+                let waiter = (host, op.instance, op.request_id);
+                if self.waiters.get(&waiter) == Some(&key) {
+                    self.waiters.remove(&waiter);
+                }
+            }
+        }
     }
 
     /// The key a running or answered request id of `instance` names, if it
     /// is keyed.
     pub(crate) fn key_for(&self, host: &str, instance: &str, request_id: &str) -> Option<OpKey> {
-        self.ops
-            .iter()
-            .find(|((op_host, _), op)| {
-                op_host == host && op.instance == instance && op.request_id == request_id
-            })
-            .map(|((_, key), _)| key.clone())
+        self.waiters
+            .get(&(host.to_owned(), instance.to_owned(), request_id.to_owned()))
+            .cloned()
     }
 
     /// Records a keyed request's answer and returns it addressed to the
@@ -492,21 +527,22 @@ impl Tables {
         };
         let answer = with_request_id(answer, op.request_id.clone());
         op.state = OpState::Answered(Box::new(answer.clone()));
-        op.at = now;
+        self.expiry.push_back((now, host.to_owned(), key.clone()));
         (answer, Some(op.instance.clone()))
     }
 
     /// `instance` recorded `request_id`'s answer: its key is spent. Another
     /// instance's acknowledgement under the same id spends nothing.
     pub(crate) fn acknowledge(&mut self, host: &str, instance: &str, request_id: &str) {
-        for ((op_host, _), op) in &mut self.ops {
-            if op_host == host
-                && op.instance == instance
-                && op.request_id == request_id
-                && matches!(op.state, OpState::Answered(_))
-            {
+        let waiter = (host.to_owned(), instance.to_owned(), request_id.to_owned());
+        if let Some(key) = self.waiters.get(&waiter)
+            && let Some(op) = self.ops.get_mut(&(host.to_owned(), key.clone()))
+            && !matches!(op.state, OpState::Running)
+        {
+            if matches!(op.state, OpState::Answered(_)) {
                 op.state = OpState::Spent;
             }
+            self.waiters.remove(&waiter);
         }
     }
 
@@ -514,12 +550,7 @@ impl Tables {
     /// acknowledged, or is running.
     pub(crate) fn holds_unacknowledged(&mut self, now: Instant) -> bool {
         self.expire(now);
-        self.ops.values().any(|op| {
-            matches!(
-                op.state,
-                OpState::Running | OpState::Answered(_) | OpState::Tombstone
-            )
-        })
+        !self.waiters.is_empty()
     }
 }
 

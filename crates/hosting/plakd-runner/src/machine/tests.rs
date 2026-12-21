@@ -33,7 +33,11 @@ async fn ps_inspects_an_unpaired_daemon_only_on_the_same_protocol() {
         let (result, ()) = tokio::join!(list_lines(client, bind), service.serve_connection(daemon));
         result
     };
-    assert_eq!(inspect(bind.clone()).await.unwrap(), Vec::new());
+    bind.version.source_revision = "different".into();
+    assert_eq!(
+        inspect(bind.clone()).await.unwrap(),
+        (version(), Vec::new())
+    );
     bind.version.protocol += 1;
     assert!(
         inspect(bind)

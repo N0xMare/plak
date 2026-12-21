@@ -1,11 +1,9 @@
 use std::io;
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use rustls::pki_types::ServerName;
-use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
@@ -18,7 +16,7 @@ use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
 use tokio_tungstenite::tungstenite::protocol::{Message, WebSocketConfig};
 
 use super::policy::{CHUNK, CREDIT, IDLE, READ, READY, RECEIPT, WINDOW};
-use super::{Relay, Role, failed, keys};
+use super::{Relay, Role, failed};
 
 const PROBE: &str = "edge-probe-v1";
 const OPEN: &str = "edge-open-v2:";
@@ -86,35 +84,23 @@ fn channel_id(text: &str) -> Option<String> {
 /// `channels` and, while it waits for them, sends each new `load` sample to a
 /// relay that asks for it; a runner channel leg names the `channel` it
 /// answers.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one leg's settings, passed through once"
-)]
 pub(super) async fn open_leg(
     url: &Relay,
     role: Role,
-    token_path: &Path,
+    token: &[u8],
     no_replace: bool,
     channel: Option<&str>,
     channels: Option<ChannelRequests>,
     load: Option<watch::Receiver<Option<String>>>,
-    allowed: impl Fn() -> bool + Send + 'static,
-) -> io::Result<DuplexStream> {
-    let token = keys::read(token_path)?;
-    let fingerprint = Sha256::digest(&*token);
+) -> io::Result<(DuplexStream, impl Future<Output = io::Result<()>> + use<>)> {
     // A primary leg declares its uplink's channel cap, the capacity of its
     // request queue, so the relay refuses hosted legs past it at once.
     let cap = channels.as_ref().map(mpsc::Sender::max_capacity);
     let (mut socket, wants_load) =
-        timeout(IO_WAIT, dial(url, role, &token, no_replace, channel, cap))
+        timeout(IO_WAIT, dial(url, role, token, no_replace, channel, cap))
             .await
             .map_err(|_| failed())??;
     let mut load = load.filter(|_| wants_load);
-    drop(token);
-    let path = token_path.to_path_buf();
-    let allowed = move || {
-        allowed() && keys::read(&path).is_ok_and(|token| Sha256::digest(&*token) == fingerprint)
-    };
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut probe = tokio::time::interval(KEEPALIVE);
     probe.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -122,7 +108,7 @@ pub(super) async fn open_leg(
     loop {
         tokio::select! {
             _ = tick.tick() => {
-                if !allowed() || heard.elapsed() >= DEAD {
+                if heard.elapsed() >= DEAD {
                     return Err(failed());
                 }
             }
@@ -151,17 +137,8 @@ pub(super) async fn open_leg(
             }
         }
     }
-    if !allowed() {
-        return Err(failed());
-    }
     let (local, wire) = tokio::io::duplex(2 * CHUNK);
-    tokio::spawn(async move {
-        tokio::select! {
-            () = revoked(tick, allowed) => {}
-            _ = bridge(socket, wire, probe, channels) => {}
-        }
-    });
-    Ok(local)
+    Ok((local, bridge(socket, wire, probe, channels)))
 }
 
 /// The next load sample, or never without a sampler.
@@ -183,10 +160,17 @@ async fn next_sample(load: &mut Option<watch::Receiver<Option<String>>>) -> Stri
 #[allow(clippy::unwrap_used, reason = "in-process relay fixtures")]
 mod tests;
 
-pub(super) async fn revoked(mut tick: tokio::time::Interval, allowed: impl Fn() -> bool) {
+pub(super) async fn revoked(
+    mut tick: tokio::time::Interval,
+    allowed: impl Fn() -> bool + Clone + Send + 'static,
+) {
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
-        if !allowed() {
+        if !tokio::task::spawn_blocking(allowed.clone())
+            .await
+            .unwrap_or(false)
+        {
             break;
         }
     }

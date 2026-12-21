@@ -51,9 +51,8 @@ mod failure;
 pub mod home;
 pub mod machine;
 pub mod remote_vcs;
-#[doc(hidden)]
-pub mod runner_reader;
-pub mod workspace;
+mod runner_reader;
+mod workspace;
 
 pub use environment::{inherited_home, inherited_path, inherited_user, login_shell};
 pub use failure::{Failure, Result};

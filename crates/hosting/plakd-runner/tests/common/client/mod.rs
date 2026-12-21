@@ -154,7 +154,7 @@ enum InspectionAnswer {
 }
 
 struct State {
-    sender: Option<mpsc::UnboundedSender<HostFrame>>,
+    sender: Option<crate::connection::Sender<HostFrame>>,
     connection: u64,
     /// Ends the current connection: a newer one, or a silent link.
     closer: CancellationToken,
@@ -565,8 +565,8 @@ impl RunnerClient {
                 runner: hello.version,
             });
         }
-        let (sender, frames) = mpsc::unbounded_channel();
         let closer = CancellationToken::new();
+        let (sender, frames) = crate::connection::outgoing(closer.clone());
         tokio::spawn(write_frames(writer, frames, closer.clone(), |_| {}));
         let first = if self.inner.qualification {
             HostFrame::Qualify {

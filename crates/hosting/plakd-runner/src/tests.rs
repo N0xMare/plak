@@ -145,12 +145,15 @@ fn a_replayed_unseen_key_is_tombstoned_so_a_late_original_never_runs() {
             request_id: "r1".into()
         })
     );
+    tables.acknowledge(HOST, INSTANCE, "r1");
+    assert!(!tables.holds_unacknowledged(now));
     assert_eq!(
         tables.admit(HOST, INSTANCE, &effect("r1", &head, "d", false), now),
         Admission::Answer(RunnerFrame::NotSeen {
             request_id: "r1".into()
         })
     );
+    assert!(!tables.holds_unacknowledged(now));
     // Past retention the tombstone is gone, and the key is new again.
     assert!(matches!(
         tables.admit(
@@ -424,6 +427,8 @@ fn a_keys_answer_and_acknowledgement_belong_to_the_instance_that_last_sent_it() 
         }
     );
     tables.admit(HOST, "instance-b", &effect("s1", &head, "d", true), now);
+    assert_eq!(tables.key_for(HOST, INSTANCE, "r1"), None);
+    assert_eq!(tables.key_for(HOST, "instance-b", "s1"), Some(key.clone()));
     assert_eq!(
         tables.answer(HOST, &key, result("r1"), now),
         (result("s1"), Some("instance-b".to_owned()))

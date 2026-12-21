@@ -96,19 +96,19 @@ fn uplink_channel_cap_accepts_only_whole_numbers_in_range() {
 
 #[tokio::test]
 async fn shared_daemon_entry_starts_only_when_the_socket_is_absent() {
-    use std::cell::RefCell;
     let dir = private_dir();
     let path = dir.path().join("s.sock");
-    let listener = RefCell::new(None);
-    let start = || {
-        let server = tokio::net::UnixListener::bind(&path)?;
-        assert!(listener.replace(Some(server)).is_none());
+    let (send, listener) = tokio::sync::oneshot::channel();
+    let socket = path.clone();
+    let start = move || {
+        let server = tokio::net::UnixListener::bind(&socket)?;
+        send.send(server).unwrap();
         Ok(())
     };
     let stream = crate::daemon::connect_or_start(&path, start, Duration::from_secs(1))
         .await
         .unwrap();
-    let listening = listener.into_inner().unwrap();
+    let listening = listener.await.unwrap();
     let accepted = listening.accept().await.unwrap().0;
     let second = crate::daemon::connect_or_start(
         &path,
@@ -168,7 +168,7 @@ async fn revocation_drops_an_idle_channel() {
     let admitted = Arc::new(AtomicBool::new(true));
     let live = admitted.clone();
     let monitor = tokio::spawn(async move {
-        relay::revoked(tokio::time::interval(Duration::from_secs(1)), || {
+        relay::revoked(tokio::time::interval(Duration::from_secs(1)), move || {
             live.load(Ordering::Relaxed)
         })
         .await;
@@ -237,8 +237,9 @@ async fn authenticated_bind_starts_on_demand_and_config_revocation_closes_the_li
     let (a, b) = duplex(8192);
     let expected = frame::encode(&HostFrame::Bind(fixture_bind())).unwrap();
     let startup_frame = expected.clone();
-    let start = || {
-        let listener = tokio::net::UnixListener::bind(&socket)?;
+    let path = socket.clone();
+    let start = move || {
+        let listener = tokio::net::UnixListener::bind(&path)?;
         tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             stream.write_all(&[0, 0, 0, 1, 42]).await.unwrap();
