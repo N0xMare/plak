@@ -14,6 +14,36 @@ use crate::{
 };
 
 #[test]
+fn placeholders_bound_nested_expansion_across_required_properties() {
+    let nodes = SemanticJsonV1::maximum_nodes();
+    let bytes = SemanticJsonV1::maximum_string_bytes();
+    let array = json!({"type":"array", "minItems": nodes / 2, "items":{"type":"boolean"}});
+    for schema in [
+        json!({"type":"string", "minLength":bytes + 1}),
+        json!({"type":"array", "minItems":nodes, "items":{"type":"boolean"}}),
+        json!({"type":"array", "minItems":2, "items":array}),
+        json!({"type":"object", "properties":{"a":array,"b":array}, "required":["a","b"]}),
+        json!({"type":"array", "minItems":5, "items":{"type":"string","minLength":bytes}}),
+    ] {
+        assert_eq!(
+            lowering::placeholder_for(&schema).unwrap_err().kind(),
+            ToolRuntimeErrorKind::Registration
+        );
+    }
+}
+
+#[test]
+fn placeholders_respect_upper_bounds_without_minima() {
+    for (schema, expected) in [
+        (json!({"type":"string","maxLength":0}), json!("")),
+        (json!({"type":"integer","maximum":-2}), json!(-2)),
+        (json!({"type":"number","maximum":-0.5}), json!(-0.5)),
+    ] {
+        assert_eq!(lowering::placeholder_for(&schema).unwrap(), expected);
+    }
+}
+
+#[test]
 fn missing_required_fields_names_only_absent_schema_keys() {
     let schema = PortableToolSchemaV2::new(json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",

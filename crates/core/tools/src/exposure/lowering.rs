@@ -11,21 +11,59 @@ use crate::capabilities::PROCESS_OBSERVATION_BYTES;
 use crate::{ExecutionEnvironment, ToolRuntimeError, ToolRuntimeErrorKind};
 
 pub(super) fn placeholder_for(schema: &Value) -> Result<Value, ToolRuntimeError> {
+    build_placeholder(
+        schema,
+        1,
+        &mut SemanticJsonV1::maximum_nodes(),
+        &mut SemanticJsonV1::maximum_bytes(),
+    )
+}
+
+// Charge every copy of an array's element before allocating even the first
+// string. The final instance parser checks JSON punctuation and escaping too.
+fn build_placeholder(
+    schema: &Value,
+    copies: usize,
+    nodes: &mut usize,
+    bytes: &mut usize,
+) -> Result<Value, ToolRuntimeError> {
+    let over_budget = || registration_error("projection placeholder exceeds semantic JSON limits");
+    *nodes = nodes.checked_sub(copies).ok_or_else(over_budget)?;
+    let mut charge_string = |len: usize| {
+        if len > SemanticJsonV1::maximum_string_bytes() {
+            return Err(over_budget());
+        }
+        *bytes = bytes
+            .checked_sub(len.saturating_mul(copies))
+            .ok_or_else(over_budget)?;
+        Ok(())
+    };
     if let Some(value) = schema
         .get("enum")
         .and_then(Value::as_array)
         .and_then(|values| values.first())
     {
+        if let Some(text) = value.as_str() {
+            charge_string(text.len())?;
+        }
         return Ok(value.clone());
     }
     match schema.get("type").and_then(Value::as_str) {
-        Some("string") => Ok(Value::String(
-            "x".repeat(
-                usize::try_from(schema.get("minLength").and_then(Value::as_u64).unwrap_or(1))
-                    .map_err(|_| registration_error("projection string bound is not portable"))?,
-            ),
-        )),
-        Some("integer" | "number") => Ok(schema.get("minimum").cloned().unwrap_or(Value::from(0))),
+        Some("string") => {
+            let len = usize::try_from(schema.get("minLength").and_then(Value::as_u64).unwrap_or(0))
+                .map_err(|_| over_budget())?;
+            charge_string(len)?;
+            Ok(Value::String("x".repeat(len)))
+        }
+        Some("integer" | "number") => Ok(schema
+            .get("minimum")
+            .or_else(|| {
+                schema
+                    .get("maximum")
+                    .filter(|value| value.as_f64().is_some_and(|n| n < 0.0))
+            })
+            .cloned()
+            .unwrap_or(Value::from(0))),
         Some("boolean") => Ok(Value::Bool(false)),
         Some("array") => {
             let min_items = schema
@@ -40,7 +78,12 @@ pub(super) fn placeholder_for(schema: &Value) -> Result<Value, ToolRuntimeError>
             let items = schema
                 .get("items")
                 .ok_or_else(|| registration_error("projection schema type is unsupported"))?;
-            let element = placeholder_for(items)?;
+            let element = build_placeholder(
+                items,
+                copies.checked_mul(count).ok_or_else(over_budget)?,
+                nodes,
+                bytes,
+            )?;
             Ok(Value::Array(vec![element; count]))
         }
         Some("object") => {
@@ -56,7 +99,13 @@ pub(super) fn placeholder_for(schema: &Value) -> Result<Value, ToolRuntimeError>
                     .get("properties")
                     .and_then(|properties| properties.get(name))
                     .ok_or_else(|| registration_error("projection schema type is unsupported"))?;
-                object.insert(name.to_owned(), placeholder_for(property)?);
+                *bytes = bytes
+                    .checked_sub(name.len().saturating_mul(copies))
+                    .ok_or_else(over_budget)?;
+                object.insert(
+                    name.to_owned(),
+                    build_placeholder(property, copies, nodes, bytes)?,
+                );
             }
             Ok(Value::Object(object))
         }

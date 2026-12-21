@@ -1069,13 +1069,12 @@ fn validate_projection_defaults(
         })?;
         let _ = instance;
     }
-    let mut complete = defaults.clone();
-    for required_name in required.iter().filter_map(Value::as_str) {
-        complete.insert(
-            required_name.to_owned(),
-            placeholder_for(&properties[required_name])?,
-        );
-    }
+    let Value::Object(mut complete) = placeholder_for(schema.document().value())? else {
+        return Err(registration_error(
+            "projection input schema root is not an object",
+        ));
+    };
+    complete.extend(defaults.clone());
     schema
         .parse_instance(&Value::Object(complete).to_string())
         .map_err(|error| {
