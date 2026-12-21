@@ -33,7 +33,33 @@ if (nodeModule.registerHooks) {
         export { resolve, load };`;
     nodeModule.register("data:text/javascript," + encodeURIComponent(source));
 }
-const { ImportStages, stopEachLine, processGroups } = await import("../src/home.mjs");
+const { ImportStages, stopEachLine, processGroups, publishDirectory } = await import("../src/home.mjs");
+
+function testPublicationRetry() {
+    let revision = 0, fail = true;
+    const events = [];
+    const activation = { project_directory(encoded) {
+        const next = JSON.parse(encoded).revision;
+        if (next <= revision) return JSON.stringify(next === revision ? "current" : "unchanged");
+        revision = next;
+        return JSON.stringify("applied");
+    } };
+    const wire = { tree_changed(tree) {
+        if (fail) { fail = false; throw Error("socket enumeration failed"); }
+        events.push(`notified:${tree}`);
+    } };
+    const publish = revision => {
+        const frame = { stream: { src: "tree:a" }, revision, body: {} };
+        const reply = publishDirectory(activation, wire, frame, () => events.push("applied"));
+        if (["applied", "unchanged"].includes(reply.kind)) events.push(`paid:${revision}`);
+    };
+    assert.throws(() => publish(2), /socket enumeration/);
+    assert.deepEqual(events, ["applied"]);
+    publish(2);
+    publish(1);
+    assert.deepEqual(events, ["applied", "notified:a", "paid:2", "paid:1"]);
+}
+testPublicationRetry();
 
 async function testImportRecovery() {
     const saved = new Map(), reserved = new Set();

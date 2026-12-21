@@ -364,6 +364,16 @@ export class SharedCatalogs {
     }
 }
 
+// A retry after the SQL commit must finish notification before Tree can
+// retire its publication debt. Never replay stale closure side effects.
+export function publishDirectory(activation, wire, frame, applied) {
+    const encoded = JSON.stringify({ ...frame, revision: JSON.rawJSON(String(frame.revision)) });
+    const kind = JSON.parse(activation.project_directory(encoded));
+    if (kind === "applied") applied();
+    if (kind === "applied" || kind === "current") wire.tree_changed(frame.stream.src.slice(5));
+    return { kind: kind === "current" ? "unchanged" : kind };
+}
+
 export class Home extends DurableObject {
     #ready;
     #activation;
@@ -729,9 +739,7 @@ export class Home extends DurableObject {
         const value = frame.revision;
         if (!Object.hasOwn(frame, "body") || (typeof value !== "bigint" && !Number.isSafeInteger(value))
             || value < 0 || value > 0xffff_ffff_ffff_ffffn) return { kind: "refused" };
-        const encoded = JSON.stringify({ ...frame, revision: JSON.rawJSON(String(value)) });
-        const kind = JSON.parse(this.#activation.project_directory(encoded));
-        if (kind === "applied") {
+        return publishDirectory(this.#activation, this.#wire, frame, () => {
             if (frame.body === null || frame.body?.status === "closed") {
                 for (const key of this.#lineOwners.keys()) {
                     if (JSON.parse(key)[0] === frame.stream.src) this.#lineOwners.delete(key);
@@ -739,9 +747,7 @@ export class Home extends DurableObject {
                 this.#wire.forget_live(frame.stream.src);
             }
             for (const line of closedLines) this.closeLiveStream(frame.stream.src, line);
-            this.#wire.tree_changed(frame.stream.src.slice(5));
-        }
-        return { kind };
+        });
     }
 
     /**

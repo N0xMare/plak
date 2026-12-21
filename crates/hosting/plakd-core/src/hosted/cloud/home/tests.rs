@@ -85,6 +85,10 @@ fn directory_reordering_does_not_resurrect_a_tombstone() {
             ProjectionResult::Applied
         );
         assert_eq!(
+            home.project_directory(&frame("tree:a", 10, Some(json!("new"))))?,
+            ProjectionResult::Current
+        );
+        assert_eq!(
             home.project_directory(&frame("tree:a", 9, Some(json!("old"))))?,
             ProjectionResult::Unchanged
         );

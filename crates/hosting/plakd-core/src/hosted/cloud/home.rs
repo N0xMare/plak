@@ -82,7 +82,9 @@ pub type DirectoryProjection = TreeProjection<Option<Value>>;
 pub enum ProjectionResult {
     /// Installed a new row or tombstone.
     Applied,
-    /// The stored row already has this revision or a newer one.
+    /// Exact retry of the committed projection. Notification may still be owed.
+    Current,
+    /// A stale or conflicting projection.
     Unchanged,
     /// The sender uses a newer protocol.
     RetryLater,
@@ -275,20 +277,32 @@ impl<S: Sql> HomeTransaction<'_, S> {
             .as_ref()
             .map(serde_json::to_string)
             .transpose()?;
+        let values = [
+            Text(&stream.src),
+            U64(projection.revision),
+            row.as_deref().map_or(super::sql::Bind::Null, Text),
+        ];
         let changed = self.object.sql().run(
             "INSERT INTO home_directory VALUES(?1,?2,?3)
              ON CONFLICT(tree) DO UPDATE SET revision=excluded.revision,row=excluded.row
              WHERE excluded.revision > home_directory.revision",
-            &[
-                Text(&stream.src),
-                U64(projection.revision),
-                row.as_deref().map_or(super::sql::Bind::Null, Text),
-            ],
+            &values,
         )?;
-        Ok(if changed == 0 {
-            ProjectionResult::Unchanged
-        } else {
+        Ok(if changed != 0 {
             ProjectionResult::Applied
+        } else if self
+            .object
+            .sql()
+            .optional(
+                "SELECT tree FROM home_directory WHERE tree=?1 AND revision=?2 AND row IS ?3",
+                &values,
+                |_| Ok(()),
+            )?
+            .is_some()
+        {
+            ProjectionResult::Current
+        } else {
+            ProjectionResult::Unchanged
         })
     }
 
