@@ -466,7 +466,24 @@ impl RunnerSessions {
                 },
                 Self::observing(observer),
             )
-            .await?;
+            .await;
+        // Older protocol-11 runners reject the extra field before reading.
+        // Fall back to their bounded cursor observation, preserving more_output.
+        if let Err(error) = &result
+            && error.kind() == ExecutionBackendErrorKind::InvalidRequest
+            && error.message() == wire::malformed().message()
+        {
+            return self
+                .observe(
+                    id,
+                    JoinedProcessOutputCursor::new(0),
+                    max_bytes,
+                    max_records,
+                    observer,
+                )
+                .await;
+        }
+        let result = result?;
         self.update(id, result.status());
         Ok(result)
     }

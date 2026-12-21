@@ -414,10 +414,14 @@ impl JoinedProcessSessions {
         let skipped_bytes = records
             .first()
             .map_or(shared.output.next_cursor, |record| record.cursor);
+        let status = shared.status;
+        let next_cursor = JoinedProcessOutputCursor(shared.output.next_cursor);
+        drop(shared);
+        session.join_finished_owner(status)?;
         Ok(JoinedProcessCursorPollResult {
             records: records.into(),
-            status: shared.status,
-            next_cursor: JoinedProcessOutputCursor(shared.output.next_cursor),
+            status,
+            next_cursor,
             more_output: false,
             skipped_bytes,
         })

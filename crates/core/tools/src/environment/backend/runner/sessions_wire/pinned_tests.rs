@@ -33,6 +33,21 @@ const PINNED_VERSION: u32 = 11;
 /// Its session payloads, one JSON value per line.
 const PINNED: &str = include_str!("pinned/v11.jsonl");
 
+#[test]
+fn protocol_11_cursor_polls_round_trip_without_a_tail_field() {
+    let legacy = PINNED
+        .lines()
+        .find(|line| line.contains("\"wait_ms\""))
+        .unwrap();
+    let poll: PollWire = serde_json::from_str(legacy).unwrap();
+    assert!(!poll.tail);
+    assert_eq!(poll.cursor, 10);
+    assert_eq!(
+        to_value(&poll).unwrap(),
+        serde_json::from_str::<Value>(legacy).unwrap()
+    );
+}
+
 fn session() -> JoinedProcessSessionId {
     JoinedProcessSessionId([7; 16])
 }

@@ -3,7 +3,7 @@
 
 use std::str::FromStr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use plakous_model::{AttemptId, BranchId, CallId, CancellationToken, LineId, RunId};
@@ -33,6 +33,7 @@ struct Loopback {
     calls: AtomicUsize,
     probes: AtomicUsize,
     elsewhere: AtomicUsize,
+    legacy_poll: AtomicBool,
 }
 
 impl RunnerLink for Loopback {
@@ -46,6 +47,11 @@ impl RunnerLink for Loopback {
             self.elsewhere.fetch_add(1, Ordering::SeqCst);
         }
         let control = OperationContext::new(call.cancellation().clone());
+        let mut payload = call.payload().clone();
+        if self.legacy_poll.load(Ordering::SeqCst) && payload.get("tail").is_some() {
+            // Exercise protocol 11's strict unknown-field refusal.
+            payload["unknown_to_v11"] = true.into();
+        }
         let served = match call.verb().family() {
             RunnerVerbFamily::Probe => {
                 self.probes.fetch_add(1, Ordering::SeqCst);
@@ -62,7 +68,7 @@ impl RunnerLink for Loopback {
                 &self.sessions,
                 "instance",
                 call.verb().as_str(),
-                call.payload().clone(),
+                payload,
                 control,
             ),
             _ => return Box::pin(std::future::ready(Err(RunnerFailure::Unsupported))),
@@ -152,6 +158,7 @@ async fn async_entries_run_a_runner_session_end_to_end_without_blocking() -> Tes
         calls: AtomicUsize::new(0),
         probes: AtomicUsize::new(0),
         elsewhere: AtomicUsize::new(0),
+        legacy_poll: AtomicBool::new(false),
     });
     let descriptor = runner_descriptor(&runner_side, RunnerId::new("loopback")?)?;
     let link: Arc<dyn RunnerLink> = runner.clone();
@@ -187,10 +194,26 @@ async fn async_entries_run_a_runner_session_end_to_end_without_blocking() -> Tes
     sessions
         .write_stdin_async(id, b"hi\n", JoinedProcessInputDisposition::Close)
         .await?;
+    // Tail must be the first observation of exit: a cursor read would join
+    // the owner and mask a missing join on the tail path.
+    let local = runner.sessions.session(id)?;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !sessions
+            .poll_tail_async(id, 2, 1, &control)
+            .await?
+            .status()
+            .is_terminal()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        TestResult::Ok(())
+    })
+    .await??;
+    assert!(sessions.is_drained());
+    assert!(local.owner.lock().map_err(|_| "owner lock")?.is_none());
     let (output, status) = output_once_ended(&sessions, id, &control).await?;
     assert_eq!(output, "ready got:hi");
     // A contended session must yield the executor before its lock is released.
-    let local = runner.sessions.session(id)?;
     let (locked, ready) = tokio::sync::oneshot::channel();
     let (release, done) = std::sync::mpsc::channel();
     let holder = std::thread::spawn(move || {
@@ -211,6 +234,12 @@ async fn async_entries_run_a_runner_session_end_to_end_without_blocking() -> Tes
     assert_eq!(tail.records()[0].bytes().as_ref(), b"hi");
     assert_eq!(tail.skipped_bytes(), 10);
     assert!(!tail.more_output());
+    runner.legacy_poll.store(true, Ordering::SeqCst);
+    let legacy = sessions.poll_tail_async(id, 2, 1, &control).await?;
+    assert_eq!(legacy.records()[0].bytes().as_ref(), b"re");
+    assert_eq!(legacy.next_cursor().get(), 2);
+    assert!(legacy.more_output());
+    runner.legacy_poll.store(false, Ordering::SeqCst);
     assert_eq!(status, JoinedProcessStatus::Exited(Some(0)));
     assert_eq!(
         sessions.join_async(id, &control).await?,
@@ -311,6 +340,7 @@ async fn a_restore_after_an_awaited_job_read_keeps_a_live_job_on_the_runner() ->
         calls: AtomicUsize::new(0),
         probes: AtomicUsize::new(0),
         elsewhere: AtomicUsize::new(0),
+        legacy_poll: AtomicBool::new(false),
     });
     let service = || -> TestResult<JoinedProcessSessions> {
         let link: Arc<dyn RunnerLink> = runner.clone();
