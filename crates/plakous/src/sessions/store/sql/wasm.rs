@@ -239,6 +239,13 @@ pub(in crate::sessions::store) struct Row<'a> {
 }
 
 impl Row<'_> {
+    pub(in crate::sessions::store) fn blob(&self, index: usize) -> Result<&[u8], SqlError> {
+        match self.cells.get(index) {
+            Some(CellValue::Blob(bytes)) => Ok(bytes),
+            _ => Err(SqlError::Shape),
+        }
+    }
+
     pub(in crate::sessions::store) fn get<I: ColumnIndex, T: Decode>(
         &self,
         index: I,

@@ -150,7 +150,7 @@ pub(super) fn require_session_capacity<C: Sql>(c: &C, meta: &Meta) -> Result<()>
     Ok(())
 }
 
-pub(super) fn seed_rows<C: Sql>(c: &C, session: &SessionRow, rows: &[RowDelta]) -> Result<()> {
+pub(super) fn seed_rows<C: Sql>(c: &C, session: &mut SessionRow, rows: &[RowDelta]) -> Result<()> {
     for delta in rows {
         if !matches!(delta, RowDelta::Job(_) | RowDelta::NamedState(_)) {
             return Err(topology());
@@ -212,7 +212,7 @@ fn create_once<C: Sql>(c: &mut C, meta: &Meta, request: &NewSession) -> Result<C
         let before = usage_counts(c)?;
         contiguous(0, &request.items)?;
         let line = LineId::started_by(request.branch);
-        let row = SessionRow {
+        let mut row = SessionRow {
             session: request.session,
             state: SessionState::Live,
             durability: request.durability,
@@ -236,7 +236,7 @@ fn create_once<C: Sql>(c: &mut C, meta: &Meta, request: &NewSession) -> Result<C
         for item in &request.items {
             insert_segment(c, request.session, 0, 0, 1, item)?;
         }
-        seed_rows(c, &row, &request.rows)?;
+        seed_rows(c, &mut row, &request.rows)?;
         append_feed(
             c,
             &row,
@@ -324,12 +324,11 @@ fn commit_once<C: Sql>(c: &mut C, meta: &Meta, request: &Commit) -> Result<Commi
         if changed != 1 {
             return Err(head_refusal(c, request.session)?);
         }
-        let before = load_session(c, request.session, false)?.ok_or_else(corrupt)?;
-        let seq = before.feed.tail().get();
+        let mut after = load_session(c, request.session, false)?.ok_or_else(corrupt)?;
+        let seq = after.feed.tail().get();
         for delta in &request.rows {
-            apply(c, &before, seq, delta)?;
+            apply(c, &mut after, seq, delta)?;
         }
-        let after = load_session(c, request.session, false)?.ok_or_else(corrupt)?;
         let change = FeedChange::Advanced {
             parent: request.expected.checkpoint,
             checkpoint: request.id,
@@ -359,8 +358,8 @@ fn commit_once<C: Sql>(c: &mut C, meta: &Meta, request: &Commit) -> Result<Commi
 fn live_end<C: Sql>(c: &C, session: SessionId, epoch: u64) -> Result<u64> {
     let end = one(
         c,
-        "SELECT COALESCE(max(ordinal + count), 0) FROM items
-         WHERE session_id = ?1 AND epoch = ?2 AND part = 0",
+        "SELECT ordinal + count FROM items
+         WHERE session_id = ?1 AND epoch = ?2 AND part = 0 ORDER BY ordinal DESC, rev DESC LIMIT 1",
         bind![session.to_string(), int(epoch)?],
         |row| row.get::<_, i64>(0),
     )?
@@ -384,7 +383,7 @@ fn require_open_root<C: Sql>(c: &C, session: SessionId, root: &str) -> Result<()
 }
 
 /// Applies one delta at feed sequence `seq`.
-fn apply<C: Sql>(c: &C, session: &SessionRow, seq: u64, delta: &RowDelta) -> Result<()> {
+fn apply<C: Sql>(c: &C, session: &mut SessionRow, seq: u64, delta: &RowDelta) -> Result<()> {
     let id = session.session.to_string();
     let seq_i = int(seq)?;
     match delta {
@@ -393,7 +392,7 @@ fn apply<C: Sql>(c: &C, session: &SessionRow, seq: u64, delta: &RowDelta) -> Res
             let busy = one(
                 c,
                 "SELECT EXISTS(SELECT 1 FROM turns WHERE session_id = ?1
-                    AND (terminal_seq IS NULL OR root_id = ?2))",
+                    AND terminal_seq IS NULL) OR EXISTS(SELECT 1 FROM turns WHERE session_id = ?1 AND root_id = ?2)",
                 bind![id, text],
                 |row| row.get::<_, bool>(0),
             )?;
@@ -425,14 +424,14 @@ fn apply<C: Sql>(c: &C, session: &SessionRow, seq: u64, delta: &RowDelta) -> Res
             }
         }
         RowDelta::AppendItems(rows) => {
-            let epoch = current_epoch(c, session.session)?;
+            let epoch = session.history_epoch;
             contiguous(live_end(c, session.session, epoch)?, rows)?;
             for row in rows {
                 insert_segment(c, session.session, epoch, 0, seq, row)?;
             }
         }
         RowDelta::RewriteItems(rows) => {
-            let epoch = current_epoch(c, session.session)?;
+            let epoch = session.history_epoch;
             for row in rows {
                 let current = one(
                     c,
@@ -463,8 +462,7 @@ fn apply<C: Sql>(c: &C, session: &SessionRow, seq: u64, delta: &RowDelta) -> Res
             }
         }
         RowDelta::OpenEpoch { epoch, items } => {
-            if Some(*epoch) != current_epoch(c, session.session)?.checked_add(1) || items.is_empty()
-            {
+            if Some(*epoch) != session.history_epoch.checked_add(1) || items.is_empty() {
                 return Err(topology());
             }
             contiguous(0, items)?;
@@ -496,6 +494,7 @@ fn apply<C: Sql>(c: &C, session: &SessionRow, seq: u64, delta: &RowDelta) -> Res
                 "UPDATE sessions SET history_epoch = ?2 WHERE session_id = ?1",
                 bind![id, int(*epoch)?],
             )?)?;
+            session.history_epoch = *epoch;
         }
         RowDelta::Call(row) => insert_call(c, session.session, seq, row)?,
         RowDelta::Attempt(row) => insert_attempt(c, session.session, seq, row)?,
@@ -653,12 +652,6 @@ fn apply<C: Sql>(c: &C, session: &SessionRow, seq: u64, delta: &RowDelta) -> Res
         },
     }
     Ok(())
-}
-
-fn current_epoch<C: Sql>(c: &C, session: SessionId) -> Result<u64> {
-    Ok(load_session(c, session, false)?
-        .ok_or_else(corrupt)?
-        .history_epoch)
 }
 
 fn insert_call<C: Sql>(c: &C, session: SessionId, seq: u64, row: &CallPhaseRow) -> Result<()> {

@@ -131,7 +131,10 @@ impl AgentSessions {
     }
 
     /// Loads and validates one exact historical head without substituting
-    /// current defaults. Working state returns recovery-only authority.
+    /// current defaults. A quiescent head returns `Opened`. At a restorable
+    /// decision barrier, `RestoredWorking` attaches the original turn with
+    /// its control handle. Other working heads return `RecoveryRequired`
+    /// without an ordinary runtime.
     ///
     /// # Errors
     ///

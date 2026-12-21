@@ -15,11 +15,11 @@ use plakous_model::{CheckpointId, HistorySegment};
 
 use super::Meta;
 use super::codec::{
-    Body, Result, all, blob_at, corrupt, decode_record, decode_segment, int, int_at, load_session,
-    one, root_text, session_head, topology, uint_at,
+    Body, Result, all, blob_at, borrowed_blob, corrupt, decode_record, int, load_session, map, one,
+    read_segments, root_text, session_head, topology, uint_at,
 };
 use super::open::{ATTEMPT_COLUMNS, CALL_COLUMNS, decode_attempt, decode_call};
-use crate::sessions::store::sql::{MAX_SAFE_INTEGER, Sql, bind};
+use crate::sessions::store::sql::{MAX_SAFE_INTEGER, Sql, bind, exact_bindings};
 
 /// The feed sequence and history epoch a checkpoint was published at.
 fn resolve<C: Sql>(c: &C, session: SessionId, at: CheckpointId) -> Result<(u64, u64)> {
@@ -56,34 +56,42 @@ pub(super) fn live_segments<C: Sql>(
 ) -> Result<Option<Vec<HistorySegment>>> {
     let id = session.to_string();
     let cap = MAX_SAFE_INTEGER.unsigned_abs();
+    if as_of == u64::MAX {
+        let mut segments = Vec::new();
+        read_segments(
+            c,
+            "SELECT p.ordinal, p.part, p.bytes, p.count, p.kind, p.byte_len
+             FROM items AS p JOIN items AS h USING (session_id, epoch, ordinal, rev)
+             WHERE p.session_id = ?1 AND p.epoch = ?2 AND p.ordinal >= ?3 AND p.ordinal < ?4
+               AND h.part = 0 AND h.rev = (SELECT max(rev) FROM items
+                 WHERE session_id = ?1 AND epoch = ?2 AND ordinal = p.ordinal AND part = 0)
+             ORDER BY p.ordinal, p.rev, p.part",
+            bind![id, int(epoch)?, int(first.min(cap))?, int(end.min(cap))?],
+            &mut segments,
+        )?;
+        return Ok(Some(segments));
+    }
     let heads = all(
         c,
-        "SELECT ordinal, rev, seq, count, kind, byte_len FROM items
+        "SELECT ordinal, rev, seq FROM items
          WHERE session_id = ?1 AND epoch = ?2 AND part = 0 AND ordinal >= ?3 AND ordinal < ?4
          ORDER BY ordinal, rev",
         bind![id, int(epoch)?, int(first.min(cap))?, int(end.min(cap))?],
-        |r| {
-            Ok((
-                uint_at(r, 0)?,
-                uint_at(r, 1)?,
-                uint_at(r, 2)?,
-                (uint_at(r, 3)?, int_at(r, 4)?, uint_at(r, 5)?),
-            ))
-        },
+        |r| Ok((uint_at(r, 0)?, uint_at(r, 1)?, uint_at(r, 2)?)),
     )?;
     // Per ordinal: its lowest retained revision and the highest revision
     // committed at or before `as_of`.
     let mut chosen = BTreeMap::new();
     let mut lowest = BTreeMap::new();
-    for (ordinal, rev, seq, meta) in heads {
+    for (ordinal, rev, seq) in heads {
         lowest.entry(ordinal).or_insert(rev);
         if seq <= as_of {
-            chosen.insert(ordinal, (rev, meta));
+            chosen.insert(ordinal, rev);
         }
     }
     let mut segments = Vec::with_capacity(chosen.len());
     for (ordinal, lowest) in lowest {
-        let Some((rev, (count, kind, byte_len))) = chosen.remove(&ordinal) else {
+        let Some(rev) = chosen.remove(&ordinal) else {
             // Revision 0 still stored and newer than `as_of`: the segment
             // did not exist yet. Otherwise the revision this read needs was
             // pruned under a later one.
@@ -92,14 +100,13 @@ pub(super) fn live_segments<C: Sql>(
             }
             return Ok(None);
         };
-        let parts = all(
+        read_segments(
             c,
-            "SELECT part, bytes FROM items WHERE session_id = ?1 AND epoch = ?2 AND ordinal = ?3
+            "SELECT ordinal, part, bytes, count, kind, byte_len FROM items WHERE session_id = ?1 AND epoch = ?2 AND ordinal = ?3
                 AND rev = ?4 ORDER BY part",
             bind![id, int(epoch)?, int(ordinal)?, int(rev)?],
-            |r| Ok((int_at(r, 0)?, blob_at(r, 1)?)),
+            &mut segments,
         )?;
-        segments.push(decode_segment(&parts, count, kind, byte_len)?);
     }
     Ok(Some(segments))
 }
@@ -124,7 +131,7 @@ pub(in crate::sessions::store) fn items<C: Sql>(
     c.write(|c| {
         let row = readable(c, read.session)?;
         let (as_of, epoch) = match read.at {
-            None => (row.feed.tail().get(), row.history_epoch),
+            None => (u64::MAX, row.history_epoch),
             Some(at) => resolve(c, read.session, at)?,
         };
         if !retained(c, &row, epoch)? {
@@ -171,7 +178,11 @@ fn item_range(
         c,
         row.session,
         epoch,
-        seq,
+        if seq == row.feed.tail().get() {
+            u64::MAX
+        } else {
+            seq
+        },
         start,
         first.saturating_add(count),
     )?
@@ -274,26 +285,27 @@ pub(in crate::sessions::store) fn read_feed<C: Sql>(
                 head: row.head,
             });
         }
-        let encoded = all(
-            c,
-            "SELECT seq, record FROM feed WHERE session_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3",
-            bind![
-                session.to_string(),
-                int(after.get())?,
-                int(u64::try_from(limit.get()).unwrap_or(u64::MAX))?
-            ],
-            |r| Ok((uint_at(r, 0)?, blob_at(r, 1)?)),
-        )?;
+        let statement =
+            "SELECT seq, record FROM feed WHERE session_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3";
+        let id = session.to_string();
+        let start = int(after.get())?;
+        let limit = int(u64::try_from(limit.get()).unwrap_or(u64::MAX))?;
+        let bindings: crate::sessions::store::sql::Bindings<'_> = bind![id, start, limit];
+        let statement = exact_bindings(statement, bindings);
+        let mut prepared = c.select(&statement).map_err(map)?;
+        let mut rows = prepared.scan(bindings).map_err(map)?;
         let mut records = Vec::new();
         let mut bytes = 0_usize;
-        for (expected, (seq, encoded)) in (after.get() + 1..).zip(encoded) {
-            if seq != expected {
+        while let Some(row) = rows.next().map_err(map)? {
+            let seq = uint_at(row, 0)?;
+            let encoded = borrowed_blob(row, 1)?;
+            if seq != after.get() + 1 + records.len() as u64 {
                 return Err(corrupt());
             }
             if !records.is_empty() && bytes.saturating_add(encoded.len()) > MAX_FEED_PAGE_BYTES {
                 break;
             }
-            let record = decode_record(&encoded)?;
+            let record = decode_record(encoded)?;
             if record.header().session_id != session || record.header().seq.get() != seq {
                 return Err(corrupt());
             }

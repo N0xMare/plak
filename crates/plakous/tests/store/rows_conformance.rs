@@ -543,7 +543,7 @@ fn reads_as_of_a_checkpoint_survive_rewrites_epochs_and_prune() -> TestResult {
         SessionStoreError::Conflict,
     )?;
 
-    let masked = segment(0x600, "[masked]")?;
+    let masked = text_segment(0x600, &[ITEM_PART_BYTES])?;
     let masked_at = block_on(store.commit(commit(
         &appended,
         0x620,
@@ -552,6 +552,10 @@ fn reads_as_of_a_checkpoint_survive_rewrites_epochs_and_prune() -> TestResult {
             RowDelta::RewriteItems(rows(0, vec![masked.clone()])),
         ],
     )?))?;
+    assert_eq!(
+        read_items(&store, session, None)?,
+        Some(canonical(&[masked.clone(), tool.clone()]))
+    );
     let summary = segment(0x630, "summary")?;
     let compacted_at = block_on(store.commit(commit(
         &masked_at,
@@ -560,8 +564,9 @@ fn reads_as_of_a_checkpoint_survive_rewrites_epochs_and_prune() -> TestResult {
             call(root, CallPhase::Settled(CallOutcome::Completed)),
             RowDelta::OpenEpoch {
                 epoch: 1,
-                items: rows(0, vec![summary.clone(), tool.clone()]),
+                items: rows(0, vec![summary.clone()]),
             },
+            RowDelta::AppendItems(rows(1, vec![tool.clone()])),
         ],
     )?))?;
     let closed_at = block_on(store.commit(commit(&compacted_at, 0x640, vec![close(root)])?))?;
@@ -611,8 +616,8 @@ fn reads_as_of_a_checkpoint_survive_rewrites_epochs_and_prune() -> TestResult {
         expected: later.head,
         below: later.seq,
     }))?;
-    // Epoch 0 held the seed at revisions 0 and 1 and the tool segment.
-    assert_eq!(pruned.items, 3);
+    // Epoch 0 held the seed, its two-part replacement and the tool segment.
+    assert_eq!(pruned.items, 4);
     assert_eq!((pruned.calls, pruned.attempts), (3, 1));
     check(true)?;
     assert_eq!(read_items(&store, session, None)?, Some(latest));

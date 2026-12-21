@@ -536,28 +536,67 @@ pub(super) fn contiguous(start: u64, rows: &[SegmentRow]) -> Result<u64> {
     })
 }
 
-/// Reassembles one segment from its parts and checks part 0's columns.
-pub(super) fn decode_segment(
-    parts: &[(i64, Vec<u8>)],
-    count: u64,
-    kind: i64,
-    byte_len: u64,
-) -> Result<HistorySegment> {
-    let mut bytes = Vec::with_capacity(usize::try_from(byte_len).map_err(|_| corrupt())?);
-    for (expected, (part, chunk)) in parts.iter().enumerate() {
-        if usize::try_from(*part).ok() != Some(expected) {
+/// Reads ordered (ordinal, part, bytes, count, kind, byte_len) rows. Only
+/// part zero carries metadata. A single-part segment borrows the cursor row.
+pub(super) fn read_segments(
+    c: &impl Sql,
+    statement: &str,
+    bindings: Bindings<'_>,
+    segments: &mut Vec<HistorySegment>,
+) -> Result<()> {
+    let statement = exact_bindings(statement, bindings);
+    let mut prepared = c.select(&statement).map_err(map)?;
+    let mut rows = prepared.scan(bindings).map_err(map)?;
+    while let Some(head) = rows.next().map_err(map)? {
+        let ordinal = uint_at(head, 0)?;
+        let count = uint_at(head, 3)?;
+        let kind = int_at(head, 4)?;
+        let len = usize::try_from(uint_at(head, 5)?).map_err(|_| corrupt())?;
+        let first = borrowed_blob(head, 2)?;
+        if uint_at(head, 1)? != 0 || len > 64 * 1024 * 1024 || first.is_empty() || first.len() > len
+        {
             return Err(corrupt());
         }
-        bytes.extend_from_slice(chunk);
+        let mut joined;
+        let bytes = if first.len() == len {
+            first
+        } else {
+            joined = Vec::with_capacity(len);
+            joined.extend_from_slice(first);
+            let mut expected = 1;
+            while joined.len() < len {
+                let part = rows.next().map_err(map)?.ok_or_else(corrupt)?;
+                let chunk = borrowed_blob(part, 2)?;
+                if uint_at(part, 0)? != ordinal
+                    || uint_at(part, 1)? != expected
+                    || chunk.is_empty()
+                    || chunk.len() > len - joined.len()
+                {
+                    return Err(corrupt());
+                }
+                joined.extend_from_slice(chunk);
+                expected += 1;
+            }
+            joined.as_slice()
+        };
+        let segment = HistorySegment::from_canonical(bytes).map_err(|_| corrupt())?;
+        if segment.items().len() as u64 != count || segment_kind(segment.kind())? != kind {
+            return Err(corrupt());
+        }
+        segments.push(segment);
     }
-    if bytes.len() as u64 != byte_len {
-        return Err(corrupt());
-    }
-    let segment = HistorySegment::from_canonical(&bytes).map_err(|_| corrupt())?;
-    if segment.items().len() as u64 != count || segment_kind(segment.kind())? != kind {
-        return Err(corrupt());
-    }
-    Ok(segment)
+    Ok(())
+}
+
+pub(super) fn borrowed_blob<'a>(row: &'a Row<'_>, index: usize) -> Result<&'a [u8]> {
+    #[cfg(not(target_arch = "wasm32"))]
+    return row
+        .get_ref(index)
+        .map_err(map)?
+        .as_blob()
+        .map_err(|_| corrupt());
+    #[cfg(target_arch = "wasm32")]
+    return row.blob(index).map_err(map);
 }
 
 const SESSION_COLUMNS: &str = "session_id, state, durability, created_s, created_ns, branch_id,
