@@ -320,12 +320,7 @@ pub(super) fn loopback_response(
             )
             .map_err(invalid_model_fixture)?,
         )
-    } else if round == 1
-        || (round == 2 && matches!(scenario, LoopbackScenario::ContentSensitiveEffect))
-    {
-        // The growth scenario reads twice: the placeholder rung never touches the
-        // batch the current round just received, so a single read leaves it
-        // nothing to act on.
+    } else if round == 1 {
         ContentBlock::ToolCall(
             ToolCallBlock::new(
                 CallId::try_from(loopback_identity(plan, identity_namespace, round, b"call")?)
@@ -381,12 +376,7 @@ pub(super) fn loopback_response(
             vec![output]
         },
         FinishDetails::new(
-            if (round == 1
-                && matches!(
-                    *scenario,
-                    LoopbackScenario::Effect | LoopbackScenario::ContentSensitiveEffect
-                ))
-                || (round == 2 && matches!(*scenario, LoopbackScenario::ContentSensitiveEffect))
+            if (round == 1 && matches!(*scenario, LoopbackScenario::Effect))
                 || (round <= 2 && matches!(*scenario, LoopbackScenario::ExitedChildContinuation))
                 || (round <= 3 && matches!(*scenario, LoopbackScenario::Topology))
             {
@@ -408,17 +398,6 @@ pub(super) fn loopback_response(
                 finish: FinishReason::Length,
                 ..
             } => Some(plakous::model::Usage::new(64, 4_096, 4_095, 0, 0)),
-            // The growth scenario reports its counts only on the terminal
-            // response and never mid-stream. That is the shape several live
-            // routes have, and the one that left the host's prepared-input
-            // peak unpopulated until it was recorded here too.
-            LoopbackScenario::ContentSensitiveEffect => Some(plakous::model::Usage::new(
-                prepared_input_tokens,
-                1,
-                0,
-                0,
-                0,
-            )),
             _ => None,
         },
         None,

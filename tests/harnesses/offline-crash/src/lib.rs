@@ -7,7 +7,6 @@ pub use plakous::sessions::test_support::commit_trace;
 
 use std::io::{self, BufRead, BufReader};
 
-mod artifact_fixture;
 mod crossed_root;
 /// Fsynced physical provider/effect evidence records.
 pub mod evidence;
@@ -29,16 +28,13 @@ pub use fixture::{
     BoundaryController, compaction_runtime_binding,
     compaction_runtime_binding_with_projected_input,
     compaction_runtime_binding_with_projected_input_and_identity_namespace,
-    construction_refused_runtime_binding, exited_child_process_runtime_binding,
-    failing_effect_runtime_binding, overflow_runtime_binding, parallel_effect_registration,
-    placeholder_runtime_binding, projected_scripted_runtime_binding,
-    projected_scripted_runtime_binding_named, projected_scripted_runtime_binding_with,
-    projected_terminal_failure_runtime_binding, runtime_binding, runtime_binding_for_account,
-    runtime_binding_for_account_with_identity_namespace, scripted_agent_builder,
-    scripted_agent_builder_with_extensions, scripted_artifact_runtime_binding,
-    scripted_compaction_runtime_binding, scripted_compaction_runtime_binding_with_finish,
-    scripted_pi_runtime_binding, scripted_pi_runtime_binding_with_extensions,
-    scripted_runtime_binding, scripted_runtime_binding_for_account,
+    exited_child_process_runtime_binding, parallel_effect_registration,
+    projected_scripted_runtime_binding, projected_scripted_runtime_binding_named,
+    projected_scripted_runtime_binding_with, projected_terminal_failure_runtime_binding,
+    runtime_binding, runtime_binding_for_account, scripted_agent_builder,
+    scripted_agent_builder_with_extensions, scripted_compaction_runtime_binding,
+    scripted_compaction_runtime_binding_with_finish, scripted_pi_runtime_binding,
+    scripted_pi_runtime_binding_with_extensions, scripted_runtime_binding,
     scripted_runtime_binding_with_cursor, scripted_runtime_binding_with_extensions,
     scripted_runtime_binding_with_telemetry, scripted_topology_runtime_binding,
     scripted_topology_runtime_binding_with_clock, terminal_failure_runtime_binding,

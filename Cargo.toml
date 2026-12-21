@@ -156,9 +156,8 @@ plakd-core = ["plakd-wire-types"]
 plakd-runner = ["plakd-wire-types", "plakous-model"]
 # The `usage` projection builds the host's Usage view of one allowance read.
 plakd-accounts = ["plakd-wire-types"]
-# The allowance answer serializes the host's Usage view; the gateway's
-# repository test hook dials a loopback upstream.
-plakd-gateway = ["plakd-wire-types", "plakous-offline-crash-harness"]
+# The gateway's repository test hook dials a loopback upstream.
+plakd-gateway = ["plakous-offline-crash-harness"]
 
 [workspace.metadata.plakous.layout]
 core = ["crates/core/{short}"]
@@ -194,6 +193,7 @@ private_intra_doc_links = "allow"
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 allow_attributes_without_reason = "warn"
+large_futures = "warn"
 dbg_macro = "deny"
 expect_used = "deny"
 todo = "deny"

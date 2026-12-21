@@ -9,8 +9,7 @@ use super::{
     ScriptFaultPhase, StreamExt, Timestamp, ToolContext, ToolExecutor, ToolFuture, ToolInvocation,
     ToolOutcome, ToolRuntimeError, ToolRuntimeErrorKind, ValidatedRequestPlan, descriptor,
     fixture_time, io, loopback_response, model_evidence_error, native_summary_response,
-    scripted_error, scripted_stall_is_deaf, scripted_stream, seal_fixture_artifact, stall, stream,
-    with_account_reasoning,
+    scripted_error, scripted_stall_is_deaf, scripted_stream, stall, stream, with_account_reasoning,
 };
 
 impl LoopbackModel {
@@ -57,7 +56,6 @@ impl LoopbackModel {
             } else {
                 LoopbackScenario::Effect
             },
-            seal_final_artifact: false,
             identity_namespace: account.iter().fold(1_u128, |value, byte| {
                 value.wrapping_mul(257).wrapping_add(u128::from(*byte))
             }) & 0x0000_0000_0000_0000_0000_ffff_ffff_ffff,
@@ -195,9 +193,7 @@ impl LanguageModel for LoopbackModel {
             // Scripted folds measure source and successor on this model. A flat
             // counter would publish a fold that did not shrink. The summary
             // request itself stays on the identity projection below.
-            LoopbackScenario::Compaction
-            | LoopbackScenario::ContentSensitiveEffect
-            | LoopbackScenario::ScriptedSummary(_, _) => true,
+            LoopbackScenario::Compaction | LoopbackScenario::ScriptedSummary(_, _) => true,
             // Turn scripts opt in. Otherwise a host pass compares identity-sized
             // counts and no placeholder successor can shrink.
             LoopbackScenario::Scripted(script) => script.content_sensitive_projection,
@@ -427,11 +423,6 @@ impl LanguageModel for LoopbackModel {
                         &self.descriptor,
                         self.authority.account_binding(),
                     )?
-                } else {
-                    response
-                };
-                let response = if self.seal_final_artifact {
-                    seal_fixture_artifact(&plan, &response)?
                 } else {
                     response
                 };

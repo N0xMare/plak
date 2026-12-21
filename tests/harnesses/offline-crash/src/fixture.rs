@@ -54,7 +54,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::artifact_fixture::{artifact_fixture_descriptor, seal_fixture_artifact};
 use crate::evidence::{EvidenceKind, FsyncEvidenceLog, write_fsynced_json};
 use crate::protocol::{
     BlockedWorkingWorkflow, ChildReply, CrashBoundary, PROTOCOL_VERSION, ProbeReport,
@@ -117,16 +116,11 @@ struct LoopbackModel {
     next_round: Arc<AtomicU64>,
     scenario: LoopbackScenario,
     identity_namespace: u128,
-    seal_final_artifact: bool,
 }
 
 #[derive(Clone)]
 enum LoopbackScenario {
     Effect,
-    /// [`LoopbackScenario::Effect`] whose projected count follows the request's
-    /// own bytes, so an oversized tool result really does grow the context and
-    /// replacing it really does shrink it.
-    ContentSensitiveEffect,
     TerminalFailure(ModelErrorKind),
     Text {
         prefix: &'static str,
@@ -213,7 +207,6 @@ impl ToolPolicy for DecisionRequiredPolicy {
 
 enum ScriptedOperation {
     Turn(Arc<AtomicU64>),
-    ArtifactTurn(Arc<AtomicU64>),
     Compact(FinishReason),
 }
 

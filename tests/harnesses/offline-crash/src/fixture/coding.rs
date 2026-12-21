@@ -30,11 +30,6 @@ impl ScriptedOperation {
     ) -> HarnessResult<Arc<dyn LanguageModel>> {
         let mut model = LoopbackModel::with_descriptor(controller, account, false, descriptor)?;
         match self {
-            Self::ArtifactTurn(cursor) => {
-                model.scenario = LoopbackScenario::Scripted(Arc::clone(script));
-                model = model.with_shared_round(cursor);
-                model.seal_final_artifact = true;
-            }
             Self::Turn(cursor) => {
                 model.scenario = LoopbackScenario::Scripted(Arc::clone(script));
                 model = model.with_shared_round(cursor);

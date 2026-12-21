@@ -3,15 +3,15 @@ use super::{
     CapabilityConstraints, CapabilitySet, CapacityCertificate, CapacityRule, ContextContract,
     ContextEvidenceSource, CountCertificateKind, DecisionRequiredPolicy, Digest, DigestDomain,
     EvidenceFreshness, FactProvenance, FactSource, FeatureSupport, FixedClock, HarnessResult,
-    LOOPBACK_PROTOCOL, LanguageModel, LoopbackEffect, LoopbackModel, LoopbackScenario,
-    MeasurementCertificate, ModelAdapterProfileId, ModelFamilyId, ModelId, NamespaceId, Path,
-    ProcessSessionTools, ProtocolId, RegisteredToolId, ResolvedModelDescriptor, RouteId,
-    RuntimeModelAuthority, ScriptPlan, ScriptToolPolicy, ScriptedOperation, SessionRuntimeBinding,
-    Support, SystemIdGenerator, ToolConcurrency, ToolDefinition, ToolEffect, ToolExecutorId,
-    ToolExposure, ToolExposureMap, ToolInputContract, ToolName, ToolOutputContract, ToolPolicy,
-    ToolRegistration, ToolRegistryBuilder, WorkspacePolicy, artifact_fixture_descriptor,
-    configured_model, configured_model_with_configured_tools, configured_model_with_tools,
-    descriptor_with_projected_input, direct_configured_tools, fixture_time, json,
+    LOOPBACK_PROTOCOL, LanguageModel, LoopbackEffect, LoopbackModel, MeasurementCertificate,
+    ModelAdapterProfileId, ModelFamilyId, ModelId, NamespaceId, Path, ProcessSessionTools,
+    ProtocolId, RegisteredToolId, ResolvedModelDescriptor, RouteId, RuntimeModelAuthority,
+    ScriptPlan, ScriptToolPolicy, ScriptedOperation, SessionRuntimeBinding, Support,
+    SystemIdGenerator, ToolConcurrency, ToolDefinition, ToolEffect, ToolExecutorId, ToolExposure,
+    ToolExposureMap, ToolInputContract, ToolName, ToolOutputContract, ToolPolicy, ToolRegistration,
+    ToolRegistryBuilder, WorkspacePolicy, configured_model, configured_model_with_configured_tools,
+    configured_model_with_tools, descriptor_with_projected_input, direct_configured_tools,
+    fixture_time, json,
 };
 
 pub(super) fn descriptor(account: &[u8]) -> HarnessResult<ResolvedModelDescriptor> {
@@ -253,26 +253,6 @@ pub fn runtime_binding(
     runtime_binding_for_account(workspace, controller, b"offline-loopback-account")
 }
 
-/// Builds the loopback runtime whose one tool reports a bounded execution
-/// failure, so a driver can be scripted against a turn with a tool error.
-///
-/// # Errors
-///
-/// Returns an error when the deterministic model, tool, or workspace fixture is invalid.
-pub fn failing_effect_runtime_binding(
-    workspace: &Path,
-    controller: BoundaryController,
-) -> HarnessResult<SessionRuntimeBinding> {
-    runtime_binding_inner(
-        workspace,
-        controller,
-        b"offline-loopback-account",
-        10_000_000,
-        None,
-        true,
-    )
-}
-
 /// Builds a deterministic loopback runtime binding for an exact account identity.
 ///
 /// # Errors
@@ -283,47 +263,9 @@ pub fn runtime_binding_for_account(
     controller: BoundaryController,
     account: &[u8],
 ) -> HarnessResult<SessionRuntimeBinding> {
-    runtime_binding_with_input(workspace, controller, account, 10_000_000, None)
-}
-
-/// Builds an account-bound loopback runtime with a distinct response-identity namespace.
-///
-/// The namespace affects only synthetic response entry/call identities. It is
-/// intentionally outside provider/model semantic authority so tests can create
-/// multiple runtime instances for one exact binding without inventing duplicate
-/// provider response identities across forked history.
-///
-/// # Errors
-///
-/// Returns an error when the account-bound model, tool, or workspace fixture is invalid.
-pub fn runtime_binding_for_account_with_identity_namespace(
-    workspace: &Path,
-    controller: BoundaryController,
-    account: &[u8],
-    identity_namespace: u128,
-) -> HarnessResult<SessionRuntimeBinding> {
-    runtime_binding_with_input(
-        workspace,
-        controller,
-        account,
-        10_000_000,
-        Some(identity_namespace),
-    )
-}
-
-/// Builds a loopback runtime whose admitted input ceiling is one token.
-///
-/// An empty conversation still overflows because the loopback wire projection
-/// is larger than that ceiling, so inspect can report overflow without a paid turn.
-///
-/// # Errors
-///
-/// Returns an error when the deterministic model, tool, or workspace fixture is invalid.
-pub fn overflow_runtime_binding(
-    workspace: &Path,
-    controller: BoundaryController,
-) -> HarnessResult<SessionRuntimeBinding> {
-    runtime_binding_with_input(workspace, controller, b"offline-loopback-account", 1, None)
+    Ok(SessionRuntimeBinding::new(loopback_builder(
+        workspace, controller, account,
+    )?))
 }
 
 /// Builds a deterministic canonical joined-process lifecycle whose first
@@ -554,141 +496,14 @@ pub(super) fn scripted_topology_runtime_binding_inner(
     Ok(SessionRuntimeBinding::new(builder))
 }
 
-fn runtime_binding_with_input(
-    workspace: &Path,
-    controller: BoundaryController,
-    account: &[u8],
-    maximum_projected_input: u64,
-    identity_namespace: Option<u128>,
-) -> HarnessResult<SessionRuntimeBinding> {
-    runtime_binding_inner(
-        workspace,
-        controller,
-        account,
-        maximum_projected_input,
-        identity_namespace,
-        false,
-    )
-}
-
-fn runtime_binding_inner(
-    workspace: &Path,
-    controller: BoundaryController,
-    account: &[u8],
-    maximum_projected_input: u64,
-    identity_namespace: Option<u128>,
-    fail_effect: bool,
-) -> HarnessResult<SessionRuntimeBinding> {
-    runtime_binding_inner_with_body(
-        workspace,
-        controller,
-        account,
-        maximum_projected_input,
-        identity_namespace,
-        fail_effect,
-        None,
-    )
-}
-
-/// Builds a loopback binding whose admitted ceiling a large tool body crosses.
-///
-/// The placeholder rung only has something to do when a committed tool result is
-/// big relative to the window, so this is the one fixture whose effect body
-/// size and admitted ceiling are both dialled in.
-///
-/// # Errors
-///
-/// Returns an error when the exact model, tool, or workspace authority cannot
-/// be constructed.
-pub fn placeholder_runtime_binding(
-    workspace: &Path,
-    controller: BoundaryController,
-) -> HarnessResult<SessionRuntimeBinding> {
-    runtime_binding_inner_with_body(
-        workspace,
-        controller,
-        b"offline-loopback-account",
-        20_000,
-        None,
-        false,
-        // The second read clips at the 20k ceiling. Pressure replaces the first
-        // body, so the crash matrix exercises both clipping and placeholders.
-        Some(5_800),
-    )
-}
-
-fn runtime_binding_inner_with_body(
-    workspace: &Path,
-    controller: BoundaryController,
-    account: &[u8],
-    maximum_projected_input: u64,
-    identity_namespace: Option<u128>,
-    fail_effect: bool,
-    body_bytes: Option<usize>,
-) -> HarnessResult<SessionRuntimeBinding> {
-    Ok(SessionRuntimeBinding::new(loopback_builder(
-        workspace,
-        controller,
-        account,
-        maximum_projected_input,
-        identity_namespace,
-        fail_effect,
-        body_bytes,
-    )?))
-}
-
-/// Builds a loopback binding agent construction refuses before it writes
-/// anything: its instruction prefix exceeds the canonical block limit. A
-/// create with it fails `Revalidation` and leaves no session behind, the way a
-/// product binding whose tool projection is not admitted does.
-///
-/// # Errors
-///
-/// Returns an error when the deterministic model, tool, or workspace fixture is invalid.
-pub fn construction_refused_runtime_binding(
-    workspace: &Path,
-    controller: BoundaryController,
-) -> HarnessResult<SessionRuntimeBinding> {
-    let instructions = (0..257)
-        .map(|_| {
-            plakous::model::InstructionBlock::new(
-                plakous::model::InstructionSource::Developer,
-                "over the canonical block limit",
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let builder = loopback_builder(
-        workspace,
-        controller,
-        b"offline-loopback-account",
-        10_000_000,
-        None,
-        false,
-        None,
-    )?;
-    Ok(SessionRuntimeBinding::new(
-        builder.instructions(instructions),
-    ))
-}
-
 fn loopback_builder(
     workspace: &Path,
     controller: BoundaryController,
     account: &[u8],
-    maximum_projected_input: u64,
-    identity_namespace: Option<u128>,
-    fail_effect: bool,
-    body_bytes: Option<usize>,
 ) -> HarnessResult<AgentBuilder> {
-    let descriptor = descriptor_with_projected_input(account, maximum_projected_input)?;
-    let mut model =
+    let descriptor = descriptor(account)?;
+    let model =
         LoopbackModel::with_descriptor(controller.clone(), account, false, descriptor.clone())?;
-    if let Some(identity_namespace) = identity_namespace {
-        model.identity_namespace = identity_namespace;
-    }
-    if body_bytes.is_some() {
-        model.scenario = LoopbackScenario::ContentSensitiveEffect;
-    }
     let model: Arc<dyn LanguageModel> = Arc::new(model);
     let definition = ToolDefinition::new(
         ToolName::new("loopback_effect")?,
@@ -721,8 +536,8 @@ fn loopback_builder(
         definition,
         Arc::new(LoopbackEffect {
             controller,
-            fail: fail_effect,
-            body_bytes,
+            fail: false,
+            body_bytes: None,
             images: 0,
         }),
     ))?;
@@ -731,14 +546,8 @@ fn loopback_builder(
         Arc::new(FixedClock::new(fixture_time()?)),
         Arc::new(SystemIdGenerator),
     );
-    let builder = builder.tool_policy(Arc::new(AlwaysAllowPolicy));
-    // Only the placeholder pass fixture arms the between-rounds fence; every other
-    // loopback binding keeps the default so its observations stay unchanged.
-    Ok(if body_bytes.is_some() {
-        builder.with_scheduled_compaction_enabled(true)
-    } else {
-        builder
-    })
+
+    Ok(builder.tool_policy(Arc::new(AlwaysAllowPolicy)))
 }
 
 /// Builds the loopback binding one declarative script drives.
@@ -762,25 +571,6 @@ pub fn scripted_runtime_binding(
     script: Arc<ScriptPlan>,
 ) -> HarnessResult<SessionRuntimeBinding> {
     scripted_runtime_binding_with_cursor(workspace, controller, script, Arc::new(AtomicU64::new(1)))
-}
-
-/// Scripted process fixture whose final response seals a managed family artifact.
-///
-/// # Errors
-/// Returns invalid fixture construction inputs.
-pub fn scripted_artifact_runtime_binding(
-    workspace: &Path,
-    controller: BoundaryController,
-    script: &Arc<ScriptPlan>,
-) -> HarnessResult<SessionRuntimeBinding> {
-    scripted_runtime_binding_with_cursor_inner(
-        workspace,
-        controller,
-        script,
-        ScriptedOperation::ArtifactTurn(Arc::new(AtomicU64::new(1))),
-        Vec::new(),
-        None,
-    )
 }
 
 /// [`scripted_runtime_binding`] over a caller-owned script cursor.
@@ -894,34 +684,6 @@ pub fn scripted_runtime_binding_with_telemetry(
     Ok(binding)
 }
 
-/// [`scripted_runtime_binding_with_cursor`] bound to an exact account
-/// identity, so a rebind onto another account continues the same script.
-///
-/// # Errors
-///
-/// As [`scripted_runtime_binding_with_cursor`].
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "the caller hands the script's ownership to the binding it builds"
-)]
-pub fn scripted_runtime_binding_for_account(
-    workspace: &Path,
-    controller: BoundaryController,
-    script: Arc<ScriptPlan>,
-    cursor: Arc<AtomicU64>,
-    account: &[u8],
-) -> HarnessResult<SessionRuntimeBinding> {
-    scripted_runtime_binding_for(
-        workspace,
-        controller,
-        &script,
-        ScriptedOperation::Turn(cursor),
-        Vec::new(),
-        None,
-        account,
-    )
-}
-
 pub(super) fn scripted_runtime_binding_with_cursor_inner(
     workspace: &Path,
     controller: BoundaryController,
@@ -950,14 +712,7 @@ fn scripted_runtime_binding_for(
     telemetry: Option<Arc<plakous::agent::TelemetryEmitter>>,
     account: &[u8],
 ) -> HarnessResult<SessionRuntimeBinding> {
-    let descriptor = if matches!(&operation, ScriptedOperation::ArtifactTurn(_)) {
-        profile_descriptor(
-            artifact_fixture_descriptor(account, script.maximum_projected_input)?,
-            script,
-        )?
-    } else {
-        script_descriptor(account, script)?
-    };
+    let descriptor = script_descriptor(account, script)?;
     let model = operation.model(controller.clone(), account, descriptor.clone(), script)?;
     if script.process_tools {
         if !extensions.is_empty() {

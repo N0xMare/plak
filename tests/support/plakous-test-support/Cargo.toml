@@ -17,10 +17,8 @@ futures-core.workspace = true
 futures-util = { workspace = true, features = ["std"] }
 plakous-model.workspace = true
 plakous-tools.workspace = true
-serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tempfile.workspace = true
-thiserror.workspace = true
 
 [dev-dependencies]
 futures = { workspace = true, features = ["async-await", "executor", "std"] }

@@ -23,8 +23,36 @@ use plakous_model::{
 };
 
 fn register_cancellation(token: &CancellationToken, context: &mut Context<'_>) {
-    let mut cancelled = Box::pin(token.cancelled());
-    let _ = cancelled.as_mut().poll(context);
+    if std::pin::pin!(token.cancelled()).poll(context).is_ready() {
+        context.waker().wake_by_ref();
+    }
+}
+
+#[test]
+fn cancellation_wakes_on_either_side_of_registration() {
+    use std::sync::atomic::AtomicUsize;
+    use std::task::Wake;
+
+    #[derive(Default)]
+    struct Counter(AtomicUsize);
+    impl Wake for Counter {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    for before in [true, false] {
+        let token = CancellationToken::new();
+        let counter = Arc::new(Counter::default());
+        let waker = Waker::from(counter.clone());
+        if before {
+            token.cancel();
+        }
+        register_cancellation(&token, &mut Context::from_waker(&waker));
+        assert_eq!(counter.0.load(Ordering::Relaxed), usize::from(before));
+        token.cancel();
+        assert_eq!(counter.0.load(Ordering::Relaxed), 1);
+    }
 }
 
 /// The fixture count used by compaction proofs that must shrink real content.
@@ -283,10 +311,14 @@ fn exactly_matches_before_runtime_harness_plan(
     expected: &ModelRequest,
     actual: &ModelRequest,
 ) -> bool {
-    expected.resolved_harness_plan_identity().is_none()
-        && actual.resolved_harness_plan_identity().is_some()
-        && expected.selected_provider_configuration_id()
-            == actual.selected_provider_configuration_id()
+    matches!(
+        (
+            expected.resolved_harness_plan_identity(),
+            actual.resolved_harness_plan_identity()
+        ),
+        (None, Some(_))
+    ) && expected.selected_provider_configuration_id()
+        == actual.selected_provider_configuration_id()
         && expected.effective_provider_configuration_id()
             == actual.effective_provider_configuration_id()
         && expected.instructions() == actual.instructions()
