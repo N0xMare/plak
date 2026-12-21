@@ -248,10 +248,26 @@ impl Intent {
     }
 }
 
+fn lock_uplink(root: &Path) -> Result<std::fs::File> {
+    let lock = crate::home::private_directory(root, root)
+        .and_then(|dir| crate::home::open_private_append(&dir, Path::new("edge.lock")))
+        .map_err(|error| Failure::new(format!("cannot open edge.lock: {error}")))?;
+    lock.try_lock().map_err(|error| match error {
+        std::fs::TryLockError::WouldBlock => {
+            Failure::new("an edge uplink is already running for this runner home")
+        }
+        std::fs::TryLockError::Error(error) => {
+            Failure::new(format!("cannot lock edge.lock: {error}"))
+        }
+    })?;
+    Ok(lock)
+}
+
 /// `runner connect --edge`: the outbound uplink to the edge relay, for as
 /// long as the process runs, reconnecting with backoff.
 pub async fn uplink(runner: &Machine) -> Result<()> {
     let home = runner.runner_home();
+    let _lock = lock_uplink(home.root())?;
     let socket = checked_socket(&home)?;
     let endpoint_config = endpoint(&home)
         .map_err(|_| Failure::new("runner edge configuration or consent is unavailable"))?;

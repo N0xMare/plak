@@ -12,6 +12,21 @@ fn private_dir() -> tempfile::TempDir {
     temp
 }
 
+#[test]
+fn only_one_edge_uplink_can_hold_a_runner_home() {
+    let temp = private_dir();
+    let root = temp.path().canonicalize().unwrap();
+    let first = lock_uplink(&root).unwrap();
+    assert!(
+        lock_uplink(&root)
+            .unwrap_err()
+            .message()
+            .contains("already running")
+    );
+    drop(first);
+    assert!(lock_uplink(&root).is_ok());
+}
+
 fn relay(machine: &str, home: &str) -> Relay {
     Relay::parse(&format!(
         "wss://edge.invalid/v1/test/{}/{home}",
