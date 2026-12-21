@@ -36,23 +36,23 @@ pub(crate) fn record_header(record: &McpToolRecord) -> String {
 /// Returns an execution error when the content cannot form an outcome.
 pub(crate) fn map_call_result(
     record: &McpToolRecord,
-    result: McpCallResult,
+    result: &McpCallResult,
 ) -> Result<ToolOutcome, ToolRuntimeError> {
     let mut text = Vec::new();
     let mut images = Vec::new();
-    for block in result.content {
+    for block in &result.content {
         match block {
-            McpContent::Text { text: block } => text.push(block),
-            McpContent::Image { data, mime_type } => match inline_image(&mime_type, &data) {
+            McpContent::Text { text: block } => text.push(block.clone()),
+            McpContent::Image { data, mime_type } => match inline_image(mime_type, data) {
                 Some(image) if images.len() < MAX_INLINE_IMAGES => images.push(image),
                 _ => text.push(format!(
                     "[image omitted: {mime_type}, {} bytes]",
-                    decoded_len(&data)
+                    decoded_len(data)
                 )),
             },
             McpContent::Audio { data, mime_type } => text.push(format!(
                 "[audio omitted: {mime_type}, {} bytes]",
-                decoded_len(&data)
+                decoded_len(data)
             )),
             McpContent::ResourceLink { uri } => text.push(format!("resource {uri}")),
             McpContent::Resource { resource } => match (

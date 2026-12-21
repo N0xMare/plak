@@ -59,8 +59,6 @@ pub use protocol::{
 };
 #[cfg(feature = "mcp")]
 pub use record::MAX_DESCRIPTION_BYTES;
-#[cfg(all(feature = "mcp", feature = "codemode"))]
-pub(crate) use result::map_call_result;
 #[cfg(feature = "mcp")]
 pub use result::{MAX_INLINE_TEXT_BYTES, untrusted_header};
 #[cfg(all(feature = "mcp", not(target_arch = "wasm32")))]

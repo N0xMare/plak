@@ -222,10 +222,23 @@ impl ToolExecutor for McpToolExecutor {
             )
             .await?
             {
-                Ok(result) => map_call_result(&self.record, result),
+                Ok(result) => bounded_outcome(&self.record, &result),
                 Err(outcome) => Ok(outcome),
             }
         })
+    }
+}
+
+fn bounded_outcome(
+    record: &McpToolRecord,
+    result: &McpCallResult,
+) -> Result<ToolOutcome, ToolRuntimeError> {
+    match map_call_result(record, result) {
+        Ok(outcome) if outcome.retained_bytes() <= OUTPUT_MAX_BYTES as usize => Ok(outcome),
+        _ => ToolOutcome::outcome_unknown_text(format!(
+            "{}\nThe result could not be represented; the tool may have acted; nothing was retried",
+            record_header(record)
+        )),
     }
 }
 
@@ -296,7 +309,7 @@ impl McpClient {
     /// cell, with the checks its pack's executor makes: a cancelled call is
     /// refused before dispatch, a tool whose live definition changed is
     /// refused, a call cancelled after it was sent is outcome-unknown, and
-    /// a result over the tool's 1 MiB output bound is a failure.
+    /// a raw result over 1 MiB is returned as the pack's mapped outcome.
     /// `Ok(Err(outcome))` is what the call reports instead of a result.
     ///
     /// # Errors
@@ -308,6 +321,18 @@ impl McpClient {
         arguments: Map<String, Value>,
         cancellation: &CancellationToken,
     ) -> Result<Result<McpCallResult, ToolOutcome>, ToolRuntimeError> {
+        let (raw, outcome) = self.call_mapped(record, arguments, cancellation).await?;
+        Ok(raw
+            .filter(|result| result_bytes(result) <= OUTPUT_MAX_BYTES as usize)
+            .ok_or(outcome))
+    }
+
+    pub(crate) async fn call_mapped(
+        &self,
+        record: &McpToolRecord,
+        arguments: Map<String, Value>,
+        cancellation: &CancellationToken,
+    ) -> Result<(Option<McpCallResult>, ToolOutcome), ToolRuntimeError> {
         if cancellation.is_cancelled() {
             return Err(ToolRuntimeError::new(
                 ToolRuntimeErrorKind::Cancelled,
@@ -315,20 +340,13 @@ impl McpClient {
             ));
         }
         let _call_guard = self.lock_call().await;
-        let result = match checked_call(self, record, arguments, cancellation).await? {
-            Ok(result) => result,
-            Err(outcome) => return Ok(Err(outcome)),
-        };
-        if result_bytes(&result) > OUTPUT_MAX_BYTES as usize {
-            return ToolOutcome::failure_text(format!(
-                "mcp result of {}/{} exceeds {} MiB",
-                record.server(),
-                record.exposed_name().as_str(),
-                OUTPUT_MAX_BYTES >> 20
-            ))
-            .map(Err);
+        match checked_call(self, record, arguments, cancellation).await? {
+            Ok(result) => {
+                let outcome = bounded_outcome(record, &result)?;
+                Ok((Some(result), outcome))
+            }
+            Err(outcome) => Ok((None, outcome)),
         }
-        Ok(Ok(result))
     }
 }
 

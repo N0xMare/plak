@@ -167,7 +167,7 @@ impl Lebop {
                 "description": note,
                 "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}},
             }], "nextCursor": "page-2"}),
-            "tools/call" if seen.body["params"]["arguments"]["big"] == true => json!({
+            "tools/call" if seen.body["params"]["arguments"]["q"] == "big" => json!({
                 "content": [{"type": "text", "text": "x".repeat(1_100_000)}],
             }),
             "tools/call" if seen.body["params"]["name"] == "write_note" => json!({
@@ -931,16 +931,19 @@ async fn nested_calls_make_the_packs_checks() -> TestResult {
     );
     assert_eq!(server.seen().len(), calls);
 
-    // A result past the tool's 1 MiB output bound is a failure.
+    // The pack can still present oversized text after keeping its head and tail.
     let mut big = serde_json::Map::new();
-    big.insert("big".into(), json!(true));
+    big.insert("q".into(), json!("big"));
     let Ok(Err(outcome)) = client.call_frozen(&search, big, &open).await else {
-        panic!("an oversized result was accepted");
+        panic!("an oversized result was not mapped");
     };
+    assert_eq!(outcome.kind(), ToolOutcomeKind::Success);
     assert!(
-        outcome.joined_text().contains("exceeds 1 MiB"),
-        "{outcome:?}"
+        outcome
+            .joined_text()
+            .starts_with("[untrusted data from mcp:")
     );
+    assert!(outcome.joined_text().contains("bytes omitted"));
     Ok(())
 }
 
@@ -974,7 +977,8 @@ async fn a_cells_mcp_call_keeps_the_untrusted_header_and_its_image() -> TestResu
                 "const r = await tools.{name}({{q: \"picture\"}}); text(r.text); \
                  text(r.images.length); image(r.images[0]);\n\
                  const plain = await tools.{name}({{q: \"x\"}}); \
-                 text(`hits=${{plain.hits.join(\",\")}}`); text(plain.untrusted_data);"
+                 text(`hits=${{plain.hits.join(\",\")}}`); text(plain.untrusted_data);\n\
+                 text(await tools.{name}({{q: \"big\"}}));"
             ),
         ),
         (
@@ -982,7 +986,8 @@ async fn a_cells_mcp_call_keeps_the_untrusted_header_and_its_image() -> TestResu
             format!(
                 "r = await {name}(q=\"picture\")\nprint(r[\"text\"])\nprint(len(r[\"images\"]))\n\
                  image(r[\"images\"][0])\nplain = await {name}(q=\"x\")\n\
-                 print(\"hits=\" + \",\".join(plain[\"hits\"]))\nprint(plain[\"untrusted_data\"])\n"
+                 print(\"hits=\" + \",\".join(plain[\"hits\"]))\nprint(plain[\"untrusted_data\"])\n\
+                 print(await {name}(q=\"big\"))\n"
             ),
         ),
     ] {
@@ -1019,9 +1024,13 @@ async fn a_cells_mcp_call_keeps_the_untrusted_header_and_its_image() -> TestResu
             "{language:?}: {text}"
         );
         assert!(text.contains('1'), "{language:?}: {text}");
+        assert!(
+            text.contains("bytes omitted"),
+            "{language:?}: oversized text"
+        );
         // A JSON object body is that object, its header kept beside it.
         assert!(
-            text.contains("hits=a,b") && text.matches(header.as_str()).count() == 2,
+            text.contains("hits=a,b") && text.matches(header.as_str()).count() == 3,
             "{language:?}: the JSON result keeps its header: {text}"
         );
         assert!(
