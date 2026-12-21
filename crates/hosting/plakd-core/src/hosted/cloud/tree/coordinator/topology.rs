@@ -1064,7 +1064,7 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
             self.enqueue_control(
                 tx,
                 line,
-                &format!("interrupt-withdrawn:{line}"),
+                &format!("interrupt-withdrawn:{line}:{command_id}"),
                 Expectations {
                     attempt: node.attempt_id.clone(),
                     ..Expectations::default()

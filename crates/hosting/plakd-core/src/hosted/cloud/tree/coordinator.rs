@@ -454,6 +454,16 @@ impl<D: Database + Send + Sync> TreeCoordinator<D> {
                     rows::settle_effect(tx, tree, frame, receipt).map_err(operation)?;
                 if outcome != ControlReply::Accepted {
                     let withdrawn = tree.withdraw_command(&effect.command.command_id);
+                    // A fenced child start will never receive a feed fact.
+                    if !withdrawn && outcome == ControlReply::Rejected && effect.root.is_none() {
+                        tree.hosted_command_fact(
+                            &effect.command.recipient,
+                            &effect.command.command_id,
+                            crate::orchestration::tree::CommandFact::Rejected,
+                            None,
+                            0,
+                        );
+                    }
                     // The client was told its prompt is accepted, and no
                     // feed fact will name a command the line refused.
                     if withdrawn && let Some(root) = &effect.root {

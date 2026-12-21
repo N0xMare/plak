@@ -849,10 +849,15 @@ impl ProductAgentTree {
                 "this agent never produced a session and cannot be re-tasked; spawn a new agent",
             ));
         }
-        let unstarted = self
-            .commands
-            .values()
-            .any(|command| command.recipient == target.agent_id && command.unresolved());
+        // Withdrawal cannot recall a Start already on its way to the Line.
+        // Keep its attempt current until the Line rejects it or binds a turn.
+        let unstarted = self.commands.values().any(|command| {
+            command.recipient == target.agent_id
+                && (command.unresolved()
+                    || (command.attempt_id == target.attempt_id
+                        && starts_attempt_turn(command.kind)
+                        && command.fact.is_none()))
+        });
         if unstarted
             || (target.status == NodeStatus::Interrupted
                 && self

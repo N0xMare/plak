@@ -2846,6 +2846,65 @@ fn a_root_interrupt_cascades_to_every_running_child() {
 }
 
 #[test]
+fn interrupt_before_acceptance_waits_for_the_line_before_retasking() {
+    let dir = tempfile::tempdir().unwrap();
+    let tree = reopen(dir.path(), 10);
+    create(&tree, None);
+    drain(&tree, dir.path(), 10);
+    tool(&tree, 1, "spawn", spawn());
+    drain(&tree, dir.path(), 110);
+    for round in 0_u8..2 {
+        let start = tree.alarm(120).unwrap().remove(0);
+        let effect: CommandEffect = decode(&start.envelope.body).unwrap();
+        let child = line_object(&effect.line_id);
+        let command = &effect.command.command_id;
+        tree.acknowledge(&fake_line(dir.path(), &start, true, false), 120)
+            .unwrap();
+        let seq = 2 + 3 * i64::from(round);
+        tool(
+            &tree,
+            seq,
+            &format!("stop-{round}"),
+            stop(StopMode::Interrupt),
+        );
+        let retask = || TopologyTool::MessageAgent(mail_to("c1", "retry"));
+        let early = tool(&tree, seq + 1, &format!("early-{round}"), retask());
+        assert_eq!(refusal(&early), "followup_not_idle", "{early:?}");
+        let n = 1 + round * 2;
+        let turn = turn(n);
+        send(
+            &tree,
+            &child,
+            i64::from(n),
+            facts("c1", u64::from(n), vec![accepted(command, turn)]),
+            130,
+        );
+        let interrupt = tree.alarm(130).unwrap().remove(0);
+        assert_eq!(
+            interrupt.envelope.msg_id,
+            format!("interrupt-withdrawn:{}:{command}", effect.line_id)
+        );
+        tree.acknowledge(&fake_line(dir.path(), &interrupt, true, false), 130)
+            .unwrap();
+        let outcome = FeedTurnOutcome::Cancelled {
+            cause: plakous::sessions::feed::FeedCancelCause::Requested,
+        };
+        send(
+            &tree,
+            &child,
+            i64::from(n + 1),
+            facts("c1", u64::from(n + 1), vec![ended(command, turn, outcome)]),
+            140,
+        );
+        let retry = tool(&tree, seq + 2, &format!("retry-{round}"), retask());
+        assert!(
+            matches!(&retry, Settlement::Applied(body) if body["result"]["disposition"] == "started"),
+            "{retry:?}"
+        );
+    }
+}
+
+#[test]
 fn parent_mail_steers_a_running_child_and_retasks_a_finished_one() {
     use crate::orchestration::protocol::NodeStatus;
 
