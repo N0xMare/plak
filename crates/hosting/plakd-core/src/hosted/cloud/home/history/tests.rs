@@ -467,6 +467,25 @@ fn retention_prunes_the_oldest_rows_from_both_tables() {
 #[test]
 fn query_refuses_cartesian_and_non_unique_joins_before_execution() {
     let (db, home) = seeded();
+    let p300 = (0..300)
+        .map(|i| format!("'p{i}'"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let n300 = (0..300)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let in_join_bomb = format!(
+        "SELECT count(*) FROM history_turns_v a JOIN history_turns_v b \
+         ON b.tree IN (a.tree,0,1,2,3,4) AND b.turn_id IN ({p300}) AND b.ord IN ({n300})"
+    );
+    let over_cap_in = format!(
+        "SELECT count(*) FROM sessions_v WHERE session_id IN ({})",
+        (0..33)
+            .map(|i| format!("'s{i}'"))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
     for sql in [
         "SELECT count(*) FROM history_turns_v a, history_turns_v b, history_turns_v c",
         "SELECT count(*) FROM history_turns_v a CROSS JOIN history_turns_v b",
@@ -477,9 +496,22 @@ fn query_refuses_cartesian_and_non_unique_joins_before_execution() {
         "SELECT count(*) FROM history_turns_v a JOIN history_turns_v b USING(role) JOIN history_turns_v c USING(role)",
         "SELECT a.tree FROM history_turns_v a WHERE EXISTS (SELECT 1 FROM history_turns_v b \
          WHERE b.role=a.role UNION ALL SELECT 1)",
+        "SELECT count(*) FROM history_turns_v a JOIN history_turns_v b \
+         ON b.tree IN (a.tree, 'other') AND b.turn_id = a.turn_id AND b.ord = a.ord",
+        "SELECT count(*) FROM sessions_v a JOIN sessions_v b ON b.tree IN (a.tree, 'other')",
+        "SELECT count(*) FROM history_turns_v a LEFT JOIN history_turns_v o \
+         ON o.tree IN (a.tree, 'other') AND o.turn_id = a.turn_id AND o.ord = a.ord",
+        in_join_bomb.as_str(),
+        over_cap_in.as_str(),
     ] {
         assert_eq!(refused(query(&db, &home, sql)), "query_refused", "{sql}");
     }
+    let single_in = query(
+        &db,
+        &home,
+        "SELECT session_id FROM sessions_v WHERE session_id IN ('alpha', 'beta') ORDER BY session_id",
+    );
+    assert_eq!(ok(single_in)["rows"], json!([["alpha"], ["beta"]]));
     let indexed = query(
         &db,
         &home,
@@ -728,17 +760,19 @@ fn query_refuses_every_write_secret_table_and_bypass() {
 #[test]
 fn the_guard_runs_exactly_the_tokens_it_checked() {
     assert_eq!(
-        admit_query("select /* x */ 1--y\n;").unwrap(),
+        admit_query("select /* x */ 1--y\n;").unwrap().sql,
         "select 1",
         "comments and the trailing semicolon are dropped"
     );
     assert_eq!(
-        admit_query("SELECT 1 - -1").unwrap(),
+        admit_query("SELECT 1 - -1").unwrap().sql,
         "SELECT 1 - - 1",
         "no comment is formed"
     );
     assert_eq!(
-        admit_query("SELECT CASE WHEN 1 THEN 'a' END, x'00', 1.5e3, 0x1F").unwrap(),
+        admit_query("SELECT CASE WHEN 1 THEN 'a' END, x'00', 1.5e3, 0x1F")
+            .unwrap()
+            .sql,
         "SELECT CASE WHEN 1 THEN 'a' END , x'00' , 1.5e3 , 0x1F"
     );
     // `IS DISTINCT FROM` is a comparison operator, not a `FROM` clause.

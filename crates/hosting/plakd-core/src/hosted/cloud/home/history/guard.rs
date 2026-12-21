@@ -19,9 +19,33 @@ pub const ALLOWED_RELATIONS: [&str; 4] = [
 /// Relation references (including subqueries and `VALUES`) one query may make.
 const MAX_RELATIONS: usize = 6;
 
+/// Values allowed in a single `IN (...)` list.
+const MAX_IN_VALUES: usize = 32;
+
+/// An admitted query and plan-guard flags: `IN` turns unique index lookups
+/// into multi-probe loops invisible to `EXPLAIN QUERY PLAN`, and `has_outer_join`
+/// tells `bounded_plan` whether a `LEFT-JOIN` plan row could be user-authored
+/// rather than `sessions_v`'s built-in `home_session_override` lookup.
+#[derive(Debug, Eq, PartialEq)]
+pub struct Admitted {
+    /// Comment-free token stream joined by single spaces.
+    pub sql: String,
+    /// Whether the statement contains any `IN` operator.
+    pub has_in: bool,
+    /// Whether the statement contains `LEFT`, `RIGHT`, `FULL`, or `OUTER`.
+    pub has_outer_join: bool,
+}
+
 /// Each compound arm may walk one relation. Sorting its output is safe
-/// when every other loop looks up at most one row.
-pub(super) fn bounded_plan(rows: &[Vec<serde_json::Value>]) -> bool {
+/// when every other loop looks up at most one row. When `allow_unique` is
+/// false (the query contains `IN`), every `SEARCH` counts as a walk except
+/// `sessions_v`'s internal `home_session_override` primary-key `LEFT-JOIN`
+/// (when the user query itself contains no outer join).
+pub(super) fn bounded_plan(
+    rows: &[Vec<serde_json::Value>],
+    allow_unique: bool,
+    allow_view_override: bool,
+) -> bool {
     let mut compound = None;
     let mut walking = false;
     for row in rows {
@@ -34,7 +58,10 @@ pub(super) fn bounded_plan(rows: &[Vec<serde_json::Value>]) -> bool {
         } else if compound == Some(&row[1]) {
             walking = false;
         } else if detail.starts_with("SCAN ")
-            || (detail.starts_with("SEARCH ") && !unique_lookup(detail))
+            || (detail.starts_with("SEARCH ")
+                && !(allow_unique && unique_lookup(detail))
+                && !(allow_view_override
+                    && detail == "SEARCH o USING PRIMARY KEY (tree=?) LEFT-JOIN"))
         {
             if walking {
                 return false;
@@ -438,12 +465,13 @@ enum Ctes {
     Done,
 }
 
-/// Checks `sql` and returns the statement to run: its tokens joined by
-/// single spaces, without comments or a trailing semicolon.
+/// Checks `sql` and returns the admitted statement to run: its tokens joined by
+/// single spaces, without comments or a trailing semicolon, plus whether it
+/// contains an `IN` operator.
 ///
 /// # Errors
 /// Returns why the statement is refused.
-pub fn admit(sql: &str) -> Result<String, String> {
+pub fn admit(sql: &str) -> Result<Admitted, String> {
     if sql.trim().is_empty() {
         return Err("the query is empty".into());
     }
@@ -480,7 +508,7 @@ pub fn admit(sql: &str) -> Result<String, String> {
     if tokens.iter().skip(1).any(|token| token.word("with")) {
         return Err("WITH is allowed only at the start of the query".into());
     }
-    let cte_names = relations(&tokens)?;
+    let (cte_names, has_in) = relations(&tokens)?;
     // Enforce a strict function allowlist on every `ident(...)` that is not
     // an actual CTE header (`WITH name(col, ...) AS (...)`) or SQL keyword.
     for (idx, token) in tokens.iter().enumerate() {
@@ -493,11 +521,19 @@ pub fn admit(sql: &str) -> Result<String, String> {
             return Err(format!("function `{}` is not allowed", token.raw));
         }
     }
-    Ok(tokens
-        .iter()
-        .map(|token| token.raw)
-        .collect::<Vec<_>>()
-        .join(" "))
+    let has_outer_join = tokens.iter().any(|token| {
+        token.kind == Kind::Word
+            && matches!(token.name.as_str(), "left" | "right" | "full" | "outer")
+    });
+    Ok(Admitted {
+        sql: tokens
+            .iter()
+            .map(|token| token.raw)
+            .collect::<Vec<_>>()
+            .join(" "),
+        has_in,
+        has_outer_join,
+    })
 }
 
 /// Proves every relation the statement reads is allowlisted or a top-level
@@ -505,8 +541,8 @@ pub fn admit(sql: &str) -> Result<String, String> {
 /// statement, so a CTE name never falls through to a stored table; a CTE
 /// that names itself or a later CTE (recursion) is refused. Returns the
 /// token indices of CTE header names so the function allowlist ignores
-/// `WITH cte(col, ...) AS (...)`.
-fn relations(tokens: &[Token<'_>]) -> Result<BTreeSet<usize>, &'static str> {
+/// `WITH cte(col, ...) AS (...)`, and whether the query contains `IN`.
+fn relations(tokens: &[Token<'_>]) -> Result<(BTreeSet<usize>, bool), &'static str> {
     let mut frames = vec![Frame::default()];
     let mut ctes = if tokens[0].word("with") {
         Ctes::Name
@@ -516,6 +552,7 @@ fn relations(tokens: &[Token<'_>]) -> Result<BTreeSet<usize>, &'static str> {
     let mut pending = String::new();
     let mut defined = BTreeSet::new();
     let mut cte_name_indices = BTreeSet::new();
+    let mut has_in = false;
     let mut expect = false;
     let mut named = 0;
     let mut at = usize::from(ctes == Ctes::Name);
@@ -611,8 +648,11 @@ fn relations(tokens: &[Token<'_>]) -> Result<BTreeSet<usize>, &'static str> {
         } else if token.is(",") && top.from {
             expect = true;
         } else if token.word("in") {
+            has_in = true;
             // `x IN name` reads a table; SQLite also takes a string there.
-            if tokens.get(at).is_some_and(|next| !next.is("(")) {
+            if tokens.get(at).is_some_and(|next| next.is("(")) {
+                check_in_list(tokens, at)?;
+            } else if tokens.get(at).is_some() {
                 relation(tokens, at, &defined, &mut named)?;
                 at += 1;
             }
@@ -627,7 +667,38 @@ fn relations(tokens: &[Token<'_>]) -> Result<BTreeSet<usize>, &'static str> {
     if frames.len() != 1 || ctes != Ctes::Done {
         return Err("unbalanced parentheses");
     }
-    Ok(cte_name_indices)
+    Ok((cte_name_indices, has_in))
+}
+
+/// Caps `IN (...)` value lists (including `IN (VALUES ...)`), leaving
+/// `IN (SELECT ...)` subqueries to the relation and query-plan guards.
+fn check_in_list(tokens: &[Token<'_>], open: usize) -> Result<(), &'static str> {
+    if tokens.get(open + 1).is_some_and(|next| next.word("select")) {
+        return Ok(());
+    }
+    if tokens.get(open + 1).is_some_and(|next| next.is(")")) {
+        return Ok(());
+    }
+    let mut depth = 0_usize;
+    let mut items = 1_usize;
+    let mut pos = open + 1;
+    while let Some(token) = tokens.get(pos) {
+        if token.is("(") {
+            depth += 1;
+        } else if token.is(")") {
+            if depth == 0 {
+                return Ok(());
+            }
+            depth -= 1;
+        } else if token.is(",") && depth == 0 {
+            items += 1;
+            if items > MAX_IN_VALUES {
+                return Err("at most 32 values are allowed in an IN list");
+            }
+        }
+        pos += 1;
+    }
+    Err("unbalanced parentheses")
 }
 
 /// Checks the relation named at `at`.
