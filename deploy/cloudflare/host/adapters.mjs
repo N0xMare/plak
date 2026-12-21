@@ -137,6 +137,26 @@ export class RedeliveryFailures {
     }
 }
 
+// Duplicate deadlines share the in-flight write, including its failure.
+export function alarmWriter(storage) {
+    let last, pending;
+    return {
+        fired() { last = undefined; },
+        write(at) {
+            at ??= null;
+            if (last === at) return pending;
+            const write = at === null ? storage.deleteAlarm() : storage.setAlarm(at);
+            last = at;
+            const result = write.catch(error => {
+                if (pending === result) last = undefined;
+                throw error;
+            });
+            pending = result;
+            return result;
+        },
+    };
+}
+
 export function alarmHost(storage) {
     return {
         get: () => storage.getAlarm(),

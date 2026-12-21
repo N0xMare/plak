@@ -5,6 +5,24 @@
 #[cfg(target_arch = "wasm32")]
 const HISTORY_RPC_BYTES: usize = 32 * 1024 * 1024 - 1024;
 
+#[cfg(any(target_arch = "wasm32", test))]
+fn same_principals(stored: &[String], proposed: &[String]) -> bool {
+    use std::collections::BTreeSet;
+    let principals = proposed.iter().collect::<BTreeSet<_>>();
+    principals.len() == proposed.len() && principals == stored.iter().collect()
+}
+
+#[test]
+fn browser_may_reorder_but_not_duplicate_or_change_principals() {
+    let stored = ["a".to_owned(), "b".to_owned()];
+    assert!(same_principals(&stored, &["b".into(), "a".into()]));
+    assert!(!same_principals(
+        &stored,
+        &["a".into(), "b".into(), "b".into()]
+    ));
+    assert!(!same_principals(&stored, &["a".into(), "c".into()]));
+}
+
 #[cfg(target_arch = "wasm32")]
 mod database;
 #[cfg(all(target_arch = "wasm32", feature = "runner-fixture"))]

@@ -1,6 +1,7 @@
 // A session-wide process stop asks every Line, whatever the Lines before it
 // answered, and reports a refusal only when every Line refused.
 import * as nodeModule from "node:module";
+import assert from "node:assert/strict";
 
 // Home's module loads without the Workers runtime or the wasm build: only
 // its stop aggregation runs here.
@@ -32,7 +33,51 @@ if (nodeModule.registerHooks) {
         export { resolve, load };`;
     nodeModule.register("data:text/javascript," + encodeURIComponent(source));
 }
-const { stopEachLine, processGroups } = await import("../src/home.mjs");
+const { ImportStages, stopEachLine, processGroups } = await import("../src/home.mjs");
+
+async function testImportRecovery() {
+    const saved = new Map(), reserved = new Set();
+    let interrupt = "stage";
+    const storage = {
+        sql: { exec: (_, tree) => ({ toArray: () => reserved.has(tree) ? [1] : [] }) },
+        get: async key => Array.isArray(key) ? new Map(key.map(k => [k, saved.get(k)])) : saved.get(key),
+        async put(key, value) {
+            if (typeof key === "string") return saved.set(key, value);
+            for (const [k, v] of Object.entries(key)) saved.set(k, v);
+            if (interrupt === "stage" && Object.keys(key).length === 8) throw Error("reset");
+        },
+        async delete(key) {
+            if (!Array.isArray(key)) return saved.delete(key);
+            for (const k of key) saved.delete(k);
+            if (interrupt === "delete") throw Error("reset");
+        },
+    };
+    const text = "a".repeat(128 * 1024 - 1) + "💡" + "b".repeat(1024 * 1024);
+    const stage = tree => new ImportStages(storage).stage({ tree, key: "seed", bytes: new TextEncoder().encode(text) },
+        () => { reserved.add(tree); if (interrupt === "commit") throw Error("reset"); });
+    await assert.rejects(stage("a"), /reset/);
+    const imports = new ImportStages(storage);
+    await imports.resume();
+    assert.equal(saved.size, 0);
+    interrupt = "commit";
+    await assert.rejects(stage("b"), /reset/);
+    await imports.resume();
+    interrupt = null;
+    await stage("c");
+    await imports.release("b");
+    assert.equal(await imports.read("seed"), text);
+    saved.delete("plak:import:seed:1");
+    await assert.rejects(imports.read("seed"), /missing import chunk/);
+    interrupt = "delete";
+    await assert.rejects(imports.release("c"), /reset/);
+    assert.ok(saved.has("plak:import-tree:c"));
+    interrupt = null;
+    await new ImportStages(storage).resume();
+    assert.equal(saved.size, 0);
+    assert.equal(await imports.read("seed"), null);
+}
+
+await testImportRecovery();
 
 function check(condition, message, value) {
     if (!condition) throw new Error(message + (value === undefined ? "" : ": " + JSON.stringify(value)));

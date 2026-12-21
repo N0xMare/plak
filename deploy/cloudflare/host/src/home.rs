@@ -76,12 +76,12 @@ impl HomeTreeRequest {
     pub fn import(
         identity: &str,
         request_id: String,
-        import: &SessionImport,
+        import: SessionImport,
         workspace: &str,
         tree: String,
         session: String,
     ) -> JsResult<Self> {
-        let document = Box::new(import.document.clone());
+        let document = Box::new(import.document);
         let workspace = serde_json::from_str(workspace)?;
         Self::new(
             identity,
@@ -237,19 +237,28 @@ impl HomeActivation {
         let Ok(expected) = expected.parse::<u64>() else {
             return encode(&json!({"kind":"invalid","reason":"the expected revision is invalid"}));
         };
-        let document: HostedSettings = match serde_json::from_str(body) {
-            Ok(document) => document,
-            Err(error) => return encode(&json!({"kind":"invalid","reason":error.to_string()})),
-        };
+        let document = serde_json::from_str::<HostedSettings>(body);
         match self.run(|home| {
-            if !owner
-                && home
-                    .settings()?
-                    .document
-                    .and_then(|stored| stored.line_tools)
-                    != document.line_tools
+            let current = if owner { None } else { Some(home.settings()?) };
+            if current
+                .as_ref()
+                .is_some_and(|stored| stored.revision != expected)
             {
-                return Ok(None);
+                return Ok(Some(SettingsUpdate::Stale));
+            }
+            let document = document.map_err(|error| Error::Operation(Box::new(error)))?;
+            if let Some(current) = current {
+                let Some(stored) = current.document else {
+                    return Ok(None);
+                };
+                if !crate::same_principals(&stored.principals, &document.principals) {
+                    return Err(Error::Operation(
+                        "only the owner may change principals".into(),
+                    ));
+                }
+                if stored.line_tools != document.line_tools {
+                    return Ok(None);
+                }
             }
             home.put_settings(expected, &document).map(Some)
         }) {
@@ -593,8 +602,18 @@ impl SessionImport {
     }
 
     /// The root line's export reply its restored line seeds from.
-    pub fn staged_reply(&self) -> JsResult<String> {
-        Ok(self.document.staged_reply()?)
+    pub fn staged_reply(&self) -> JsResult<Vec<u8>> {
+        #[derive(Serialize)]
+        struct Reply<'a> {
+            export: &'a plakd_core::line::LineExport,
+        }
+        let bytes = serde_json::to_vec(&Reply {
+            export: &self.document.export,
+        })?;
+        if bytes.len() > crate::HISTORY_RPC_BYTES {
+            return Err(JsError::new("history exceeds the object RPC limit"));
+        }
+        Ok(bytes)
     }
 }
 

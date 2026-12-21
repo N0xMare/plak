@@ -2,7 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 import { LineObject, LineTools, RunnerOptions, TreeBinding, initSync } from "./plakd_cloudflare.js";
 import wasm from "./plakd_cloudflare_bg.wasm";
 import {
-    RedeliveryFailures, alarmHost, installMcpBindings, objectStub, openRunnerLeg, redeliveryDelay, sqlHost,
+    RedeliveryFailures, alarmHost, alarmWriter, installMcpBindings, objectStub, openRunnerLeg, redeliveryDelay, sqlHost,
 } from "./adapters.mjs";
 import { installGatewayBinding } from "./gateway.mjs";
 import { serveIngress } from "./src/ingress.mjs";
@@ -126,7 +126,11 @@ export class Tree extends DurableObject {
             // Home learns what committed, even when a later message failed.
             // Calling it here, where no other request can enter, makes the
             // call one hop deeper than this delivery and no more.
-            this.ctx.waitUntil(this.#projectDirectory(tree));
+            const update = JSON.parse(tree.directory());
+            if (update) {
+                await this.#owe(tree, update.projection.revision, Date.now() + 1000);
+                this.ctx.waitUntil(this.#projectDirectory(tree, update));
+            }
             // Earlier messages may have committed even if a later one failed.
             await this.#schedule(tree);
             return outcome;
@@ -264,7 +268,7 @@ export class Tree extends DurableObject {
         let published;
         try {
             const pending = JSON.parse(tree.alarm(BigInt(Date.now())));
-            published = this.#projectDirectory(tree);
+            published = this.#projectDirectory(tree, JSON.parse(tree.directory()));
             const streams = Map.groupBy(pending, ({ envelope }) => envelope.stream.dst);
             await Promise.all([...streams.values()].map(async deliveries => {
                 for (const delivery of deliveries) await this.#deliverToLine(tree, delivery);
@@ -277,11 +281,11 @@ export class Tree extends DurableObject {
                 this.ctx.waitUntil(this.#vcs);
             }
         } finally {
+            await published;
+            await this.#publishLater(tree);
             await this.#schedule(tree);
         }
         if (await this.ctx.storage.get(FORGET) && await this.#erase(tree)) return;
-        await published;
-        await this.#publishLater(tree);
         this.ctx.waitUntil(this.#pairMachines(tree));
     }
 
@@ -335,8 +339,8 @@ export class Tree extends DurableObject {
         }
         // What the run settled may owe deliveries now.
         try {
-            await this.#schedule(tree, false);
             await this.#publishLater(tree);
+            await this.#schedule(tree, false);
         } catch (error) {
             console.error("tree vcs schedule:", error);
         }
@@ -391,27 +395,19 @@ export class Tree extends DurableObject {
     // Publishes the latest directory snapshot to Home and returns its
     // revision. A publication Home did not acknowledge is owed: the alarm
     // publishes the snapshot again, with backoff, until Home does.
-    async #projectDirectory(tree) {
-        let update;
-        try {
-            update = JSON.parse(tree.directory());
-        } catch (error) {
-            console.error("tree publication: directory:", String(error?.message ?? error));
-            return null;
-        }
+    async #projectDirectory(tree, update) {
         if (!update) return null;
         const { revision } = update.projection;
         let failure;
         try {
             const reply = await objectStub(this.env.HOME, "home").projectDirectory(update.projection, update.closed_lines);
-            // Home answers `retry_later` until it admits its store.
-            if (reply?.kind === "retry_later") failure = "home is not admitted";
+            if (reply?.kind !== "applied" && reply?.kind !== "unchanged") failure = "home did not acknowledge";
         } catch (error) {
             failure = String(error?.message ?? error);
         }
         try {
             if (failure === undefined) {
-                await this.#paid(revision);
+                if (await this.#paid(revision)) await this.#schedule(tree);
             } else {
                 console.error(`tree publication failed: ${update.projection.stream.src} revision ${revision}: ${failure}`);
                 const failures = await this.#failures.failed(PUBLICATION);
@@ -426,12 +422,8 @@ export class Tree extends DurableObject {
     // What changed since Home last acknowledged a snapshot is published by
     // the next alarm, which starts a new chain, rather than by this call.
     async #publishLater(tree) {
-        try {
-            const revision = JSON.parse(tree.directory())?.projection.revision;
-            if (revision !== undefined && revision > this.#acknowledged) await this.#owe(tree, revision, Date.now());
-        } catch (error) {
-            console.error("tree publication: owe:", String(error?.message ?? error));
-        }
+        const revision = JSON.parse(tree.directory())?.projection.revision;
+        if (revision !== undefined && revision > this.#acknowledged) await this.#owe(tree, revision, Date.now());
     }
 
     // The highest revision Home acknowledged in this activation.
@@ -453,8 +445,8 @@ export class Tree extends DurableObject {
             const next = { revision: Math.max(revision, owed?.revision ?? revision),
                 at: failed ? at : Math.min(at, owed?.at ?? at) };
             if (owed?.revision === next.revision && owed.at === next.at) return;
-            this.#owed = next;
             await this.ctx.storage.put(OWED, next);
+            this.#owed = next;
             await this.#schedule(tree);
         });
         this.#owing = change.catch(() => {});
@@ -467,9 +459,10 @@ export class Tree extends DurableObject {
         const change = this.#owing.then(async () => {
             const owed = await this.#loadOwed();
             if (!owed || owed.revision > revision) return;
-            this.#owed = null;
             await this.ctx.storage.delete(OWED);
+            this.#owed = null;
             await this.#failures.settled(PUBLICATION);
+            return true;
         });
         this.#owing = change.catch(() => {});
         return change;
@@ -583,6 +576,7 @@ function lineWarmMs(value) {
 // follow-up turn skips configuring and opening it; its runner channel is
 // released apart from that, as on any line.
 export class Line extends DurableObject {
+    #alarm;
     #active;
     #object;
     #id;
@@ -598,6 +592,7 @@ export class Line extends DurableObject {
 
     constructor(ctx, env) {
         super(ctx, env);
+        this.#alarm = alarmWriter(ctx.storage);
         this.#active = this.#admit();
     }
 
@@ -776,6 +771,7 @@ export class Line extends DurableObject {
                 // A Home that fails leaves the seed transient, never refused.
                 const staged = env.HOME ? await objectStub(env.HOME, "home").stagedExport(line, head, digest) : null;
                 if (typeof staged === "string") return staged;
+                if (staged !== null) throw new Error("Home did not resolve the staged history");
                 const reply = await objectStub(env.LINE, "line:" + line).exportHistory(head);
                 if (typeof reply !== "string") throw new Error("source line did not export");
                 return reply;
@@ -789,8 +785,7 @@ export class Line extends DurableObject {
                     proto, stream: { src: this.#id, dst: "home" }, revision, body: { tree, deltas: body },
                 }).catch(() => {});
             },
-            alarm: at => (at === undefined || at === null ? ctx.storage.deleteAlarm()
-                : ctx.storage.setAlarm(at)),
+            alarm: at => ctx.waitUntil(this.#alarm.write(at).catch(() => ctx.abort("Line alarm write failed"))),
             report: message => console.error(message),
             openRunner: (deployment, machine, route) => openRunnerLeg(env.RUNNER_LINK, deployment, machine, route),
             cut: name => this[lineHooks.cut](name),
@@ -853,6 +848,7 @@ export class Line extends DurableObject {
 
     async alarm() {
         // A refused line does nothing and re-arms nothing.
+        this.#alarm.fired();
         await this.#call(({ object }) => object?.alarm(), true);
     }
 

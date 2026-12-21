@@ -641,6 +641,9 @@ async function browserSettings(home) {
         ["stale CAS", "0", SETTINGS, 412],
         ["future CAS", "2", SETTINGS, 412],
         ["stale CAS with changed principals", "0", { ...SETTINGS, principals: [] }, 412],
+        ["stale CAS with malformed principal", "0", { ...SETTINGS, principals: [1] }, 412],
+        ["duplicate principal", "1", { ...SETTINGS, principals: [...SETTINGS.principals, ...SETTINGS.principals] }, 400],
+        ["overflow CAS", "18446744073709551616", SETTINGS, 428],
         ["malformed CAS", "01", SETTINGS, 428],
     ]) {
         const reply = await push(revision, document);

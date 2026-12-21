@@ -1,5 +1,21 @@
 import assert from "node:assert/strict";
-import { openRunnerLeg, sqlHost } from "../adapters.mjs";
+import { alarmWriter, openRunnerLeg, sqlHost } from "../adapters.mjs";
+
+const writes = [];
+const alarm = alarmWriter({
+    setAlarm: async at => { if (writes.push(at) === 1) throw Error("write failed"); },
+    deleteAlarm: async () => writes.push(null),
+});
+const failed = alarm.write(17);
+assert.equal(alarm.write(17), failed);
+await assert.rejects(failed, /write failed/);
+await alarm.write(17);
+await alarm.write(17);
+alarm.fired();
+await alarm.write(17);
+await alarm.write(null);
+await alarm.write(undefined);
+assert.deepEqual(writes, [17, 17, 17, null]);
 
 for (const text of ["💡", "界", "\0", "\\", "x"]) {
     const row = Array(65).fill(text.repeat(17_000));
