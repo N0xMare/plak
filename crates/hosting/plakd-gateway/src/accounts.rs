@@ -170,6 +170,7 @@ impl DeviceEffects {
 struct DeviceLogin {
     result: oneshot::Receiver<DeviceOutcome>,
     effects: DeviceEffects,
+    running: std::sync::Weak<()>,
     task: tokio::task::AbortHandle,
 }
 
@@ -197,19 +198,6 @@ impl DeviceLogin {
             Err(oneshot::error::TryRecvError::Empty) => return None,
         })
     }
-
-    fn cancel(&mut self, attempt: &UuidText) -> AdminResponse {
-        if let Some(outcome) = self.outcome(attempt) {
-            return outcome;
-        }
-        if self.effects.try_cancel_before_publication() {
-            self.task.abort();
-            return progress(attempt.clone(), LoginPhase::Cancelled);
-        }
-        // Publication already started; check once more in case it just settled.
-        self.outcome(attempt)
-            .unwrap_or_else(|| refused(AdminRefusal::OutcomeUnknown {}))
-    }
 }
 
 /// The logins in flight, at most [`MAX_PENDING_LOGINS`] and one per account,
@@ -223,7 +211,12 @@ impl AttemptBook {
     fn expire(&mut self) {
         self.entries.retain(|attempt| match &attempt.completing {
             Some(work) => work.strong_count() != 0,
-            None => attempt.started.elapsed() < LOGIN_LIFETIME,
+            None => {
+                attempt.started.elapsed() < LOGIN_LIFETIME
+                    || attempt.device.as_ref().is_some_and(|device| {
+                        device.effects.publication_started() && device.running.strong_count() != 0
+                    })
+            }
         });
     }
 
@@ -783,9 +776,12 @@ impl GatewayAccounts {
             let (tx, result) = oneshot::channel();
             let effects = pending.effects();
             let task_effects = effects.clone();
+            let reservation = std::sync::Arc::new(());
+            let running = std::sync::Arc::downgrade(&reservation);
             let Ok(task) = self.executor.block_on(async move {
                 let task = tokio::spawn(async move {
                     let result = pending.complete().await;
+                    drop(reservation);
                     let _ = tx.send(DeviceOutcome {
                         result,
                         retired,
@@ -802,6 +798,7 @@ impl GatewayAccounts {
                 Some(DeviceLogin {
                     result,
                     effects: DeviceEffects::Native(effects),
+                    running,
                     task,
                 }),
             )
@@ -982,12 +979,35 @@ impl GatewayAccounts {
     }
 
     fn login_cancel(&mut self, caller: &Principal, attempt: &UuidText) -> AdminResponse {
-        let Ok(mut found) = self.attempts.take_for(caller, attempt) else {
+        let Ok(found) = self.attempts.get_mut_for(caller, attempt) else {
             return refused(AdminRefusal::AttemptUnknown {});
         };
-        if let Some(device) = found.device.as_mut() {
-            return device.cancel(attempt);
+        if found.completing.is_some() {
+            return refused(AdminRefusal::AttemptUnknown {});
         }
+        if let Some(device) = found.device.as_mut() {
+            if let Some(outcome) = device.outcome(attempt) {
+                let _ = self.attempts.take_for(caller, attempt);
+                return outcome;
+            }
+            if device.effects.try_cancel_before_publication() {
+                device.task.abort();
+                let _ = self.attempts.take_for(caller, attempt);
+                return progress(attempt.clone(), LoginPhase::Cancelled);
+            }
+            if let Some(outcome) = device.outcome(attempt) {
+                let _ = self.attempts.take_for(caller, attempt);
+                return outcome;
+            }
+            // Publication is already underway: keep the capacity reservation
+            // until the publishing task settles.
+            found.completing = Some(device.running.clone());
+            found.device = None;
+            return refused(AdminRefusal::OutcomeUnknown {});
+        }
+        let Ok(found) = self.attempts.take_for(caller, attempt) else {
+            return refused(AdminRefusal::AttemptUnknown {});
+        };
         progress(found.id, LoginPhase::Cancelled)
     }
 
@@ -1375,6 +1395,8 @@ mod tests {
         let (tx, result) = oneshot::channel();
         let publishing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let task_publishing = std::sync::Arc::clone(&publishing);
+        let reservation = std::sync::Arc::new(());
+        let running = std::sync::Arc::downgrade(&reservation);
         let task_store = store.clone();
         let task = accounts
             .executor
@@ -1396,6 +1418,7 @@ mod tests {
                         effects: true,
                         recovery_restored: false,
                     });
+                    drop(reservation);
                     let _ = done_tx.send(());
                 });
                 task.abort_handle()
@@ -1412,24 +1435,48 @@ mod tests {
                 Some(DeviceLogin {
                     result,
                     effects: DeviceEffects::Publishing(publishing),
+                    running,
                     task,
                 }),
                 false,
             )
             .unwrap();
+        accounts.seed_login(owner.clone(), account("claude"));
+        accounts.seed_login(owner.clone(), account("grok"));
         entered_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        // Publishing device login survives LOGIN_LIFETIME expiry.
+        accounts.attempts.get_mut_for(&owner, &id).unwrap().started -= LOGIN_LIFETIME;
+        assert_eq!(
+            accounts.attempts.check_start(&account("codex/work")),
+            Err(AdminRefusal::AttemptLimit {})
+        );
         assert_eq!(
             accounts.login_poll(&owner, &id),
             progress(id.clone(), LoginPhase::Exchanging)
         );
-        // Cancel while the blocking on_disk credential write is underway.
+        // Cancel while the blocking on_disk credential write is underway:
+        // reports OutcomeUnknown and retains the attempt slot until settlement.
         assert_eq!(
             accounts.login_cancel(&owner, &id),
             refused(AdminRefusal::OutcomeUnknown {})
         );
+        assert_eq!(
+            accounts.attempts.check_start(&account("codex/work")),
+            Err(AdminRefusal::AttemptLimit {})
+        );
+        assert_eq!(
+            accounts.attempts.check_start(&account("codex")),
+            Err(AdminRefusal::AttemptLimit {})
+        );
         release_tx.send(()).unwrap();
         done_rx.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(store.load().unwrap().unwrap().generation(), next);
+        assert!(
+            accounts
+                .attempts
+                .check_start(&account("codex/work"))
+                .is_ok()
+        );
     }
 
     #[test]
@@ -1723,6 +1770,7 @@ mod tests {
                     effects: DeviceEffects::Publishing(std::sync::Arc::new(
                         std::sync::atomic::AtomicBool::new(true),
                     )),
+                    running: std::sync::Weak::new(),
                     task,
                 }),
                 false,
