@@ -336,11 +336,11 @@ async fn spill(
 /// A wasm32 host's only process service is a runner's, which binds no jobs
 /// root here, so nothing is spilled and nothing is minimized.
 #[cfg(target_arch = "wasm32")]
-async fn spill(
+fn spill(
     _sessions: JoinedProcessSessions,
     _output: String,
-) -> Option<plakous_tools::JobOutputFile> {
-    None
+) -> std::future::Ready<Option<plakous_tools::JobOutputFile>> {
+    std::future::ready(None)
 }
 
 #[cfg(test)]

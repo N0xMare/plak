@@ -122,17 +122,15 @@ impl JoinedProcessSessions {
             number
         };
         // The writer closes its file at the end of this block, before release.
-        let file = {
+        {
             let mut writer = {
                 let mut outputs = lock(&self.inner.outputs);
                 let outputs = outputs.as_mut()?;
                 outputs.create(number).ok()?
             };
             writer.append(bytes);
-            drop(writer);
-            let outputs = lock(&self.inner.outputs);
-            outputs.as_ref()?.file(number)?
-        };
+        }
+        let file = self.job_output_file(number)?;
         self.release_job_outputs(vec![number]);
         file.write_failed_after.is_none().then_some(file)
     }
